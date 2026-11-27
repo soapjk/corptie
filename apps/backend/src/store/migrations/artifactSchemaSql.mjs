@@ -3,7 +3,7 @@ import { queueArtifactDependents } from "../artifactRetentionSql.mjs";
 
 export const artifactSchemaSql = `
       CREATE TABLE IF NOT EXISTS artifact_storage_directories (
-        entity_kind TEXT NOT NULL CHECK (entity_kind IN ('work', 'task', 'session', 'artifact')),
+        entity_kind TEXT NOT NULL CHECK (entity_kind IN ('project', 'task', 'session', 'artifact')),
         entity_id TEXT NOT NULL,
         directory_key TEXT NOT NULL,
         directory_name TEXT NOT NULL,
@@ -40,13 +40,13 @@ export const artifactSchemaSql = `
       CREATE INDEX IF NOT EXISTS artifact_promotion_target ON artifact_repository_promotions(repository_path, target_path, content_hash);
       CREATE TABLE IF NOT EXISTS artifacts (
         artifact_id TEXT PRIMARY KEY,
-        work_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
         title TEXT NOT NULL,
         summary TEXT NOT NULL DEFAULT '',
         visibility TEXT NOT NULL CHECK (visibility IN (
-          'work_private', 'task_private', 'session_private', 'repository_tracked'
+          'project_private', 'task_private', 'session_private', 'repository_tracked'
         )),
-        scope TEXT NOT NULL DEFAULT 'work',
+        scope TEXT NOT NULL DEFAULT 'project',
         kind TEXT NOT NULL DEFAULT 'other',
         category_path TEXT NOT NULL DEFAULT '',
         tags_json TEXT NOT NULL DEFAULT '[]',
@@ -64,14 +64,14 @@ export const artifactSchemaSql = `
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         resource_version INTEGER NOT NULL DEFAULT 1,
-        FOREIGN KEY (work_id) REFERENCES works(id) ON DELETE CASCADE,
+        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
         FOREIGN KEY (bound_task_id) REFERENCES tasks(id) ON DELETE RESTRICT
       );
 
-      CREATE INDEX IF NOT EXISTS idx_artifacts_work
-      ON artifacts(work_id, status, updated_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_artifacts_work_page
-      ON artifacts(work_id, updated_at DESC, artifact_id);
+      CREATE INDEX IF NOT EXISTS idx_artifacts_project
+      ON artifacts(project_id, status, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_artifacts_project_page
+      ON artifacts(project_id, updated_at DESC, artifact_id);
       CREATE INDEX IF NOT EXISTS idx_artifacts_global_page ON artifacts(updated_at DESC, artifact_id);
       CREATE INDEX IF NOT EXISTS idx_artifacts_source_page ON artifacts(source_session_id, updated_at DESC, artifact_id);
 
@@ -108,7 +108,7 @@ export const artifactSchemaSql = `
       CREATE TABLE IF NOT EXISTS artifact_references (
         reference_id TEXT PRIMARY KEY,
         artifact_id TEXT NOT NULL,
-        work_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
         task_id TEXT,
         session_id TEXT,
         relation TEXT NOT NULL CHECK (relation IN (
@@ -128,7 +128,7 @@ export const artifactSchemaSql = `
         revocation_reason TEXT,
         resource_version INTEGER NOT NULL DEFAULT 1,
         FOREIGN KEY (artifact_id) REFERENCES artifacts(artifact_id) ON DELETE CASCADE,
-        FOREIGN KEY (work_id) REFERENCES works(id) ON DELETE CASCADE,
+        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
         FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
         FOREIGN KEY (artifact_id, pinned_version)
           REFERENCES artifact_versions(artifact_id, version) ON DELETE RESTRICT
@@ -137,15 +137,15 @@ export const artifactSchemaSql = `
       CREATE INDEX IF NOT EXISTS idx_artifact_references_task
       ON artifact_references(task_id, revoked_at, required, relation);
 
-      CREATE INDEX IF NOT EXISTS idx_artifact_references_work_task
-      ON artifact_references(work_id, task_id, revoked_at);
+      CREATE INDEX IF NOT EXISTS idx_artifact_references_project_task
+      ON artifact_references(project_id, task_id, revoked_at);
 
-      CREATE INDEX IF NOT EXISTS idx_artifact_references_work_session
-      ON artifact_references(work_id, session_id, revoked_at);
+      CREATE INDEX IF NOT EXISTS idx_artifact_references_project_session
+      ON artifact_references(project_id, session_id, revoked_at);
 
       CREATE TABLE IF NOT EXISTS task_file_references (
         reference_id TEXT PRIMARY KEY,
-        work_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
         task_id TEXT NOT NULL,
         canonical_path TEXT NOT NULL,
         workspace_root TEXT NOT NULL,
@@ -160,7 +160,7 @@ export const artifactSchemaSql = `
         authorized_by_actor_id TEXT NOT NULL,
         authorized_by_session_id TEXT NOT NULL,
         authorized_at TEXT NOT NULL,
-        FOREIGN KEY (work_id) REFERENCES works(id) ON DELETE CASCADE,
+        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
         FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
         UNIQUE (task_id, canonical_path)
       );
@@ -170,7 +170,7 @@ export const artifactSchemaSql = `
 
       CREATE TABLE IF NOT EXISTS artifact_worker_create_operations (
         session_id TEXT NOT NULL,
-        work_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
         task_id TEXT NOT NULL,
         idempotency_key TEXT NOT NULL,
         request_fingerprint TEXT NOT NULL,
@@ -181,18 +181,18 @@ export const artifactSchemaSql = `
         UNIQUE (artifact_id),
         UNIQUE (reference_id),
         FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE,
-        FOREIGN KEY (work_id) REFERENCES works(id) ON DELETE CASCADE,
+        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
         FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
         FOREIGN KEY (artifact_id) REFERENCES artifacts(artifact_id) ON DELETE CASCADE,
         FOREIGN KEY (reference_id) REFERENCES artifact_references(reference_id) ON DELETE CASCADE
       );
 
       CREATE INDEX IF NOT EXISTS idx_artifact_worker_create_scope
-      ON artifact_worker_create_operations(work_id, task_id, created_at DESC);
+      ON artifact_worker_create_operations(project_id, task_id, created_at DESC);
 
       CREATE TABLE IF NOT EXISTS artifact_worker_publish_operations (
         actor_scope_id TEXT NOT NULL,
-        work_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
         task_id TEXT NOT NULL,
         idempotency_key TEXT NOT NULL,
         request_fingerprint TEXT NOT NULL,
@@ -204,19 +204,19 @@ export const artifactSchemaSql = `
         created_at TEXT NOT NULL,
         PRIMARY KEY (actor_scope_id, idempotency_key),
         UNIQUE (artifact_id, version),
-        FOREIGN KEY (work_id) REFERENCES works(id) ON DELETE CASCADE,
+        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
         FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
         FOREIGN KEY (artifact_id, version) REFERENCES artifact_versions(artifact_id, version) ON DELETE RESTRICT,
         FOREIGN KEY (reference_id) REFERENCES artifact_references(reference_id) ON DELETE RESTRICT
       );
 
       CREATE INDEX IF NOT EXISTS idx_artifact_worker_publish_scope
-      ON artifact_worker_publish_operations(work_id, task_id, artifact_id, created_at DESC);
+      ON artifact_worker_publish_operations(project_id, task_id, artifact_id, created_at DESC);
 
       CREATE TABLE IF NOT EXISTS artifact_audit_events (
         audit_id TEXT PRIMARY KEY,
         artifact_id TEXT,
-        work_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
         action TEXT NOT NULL,
         actor_id TEXT NOT NULL,
         session_id TEXT,
@@ -226,11 +226,11 @@ export const artifactSchemaSql = `
         details_json TEXT NOT NULL DEFAULT '{}',
         created_at TEXT NOT NULL,
         FOREIGN KEY (artifact_id) REFERENCES artifacts(artifact_id) ON DELETE SET NULL,
-        FOREIGN KEY (work_id) REFERENCES works(id) ON DELETE CASCADE
+        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
       );
 
-      CREATE INDEX IF NOT EXISTS idx_artifact_audit_work
-      ON artifact_audit_events(work_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_artifact_audit_project
+      ON artifact_audit_events(project_id, created_at DESC);
 
       CREATE TABLE IF NOT EXISTS artifact_content_operations (
         operation_id TEXT PRIMARY KEY,
@@ -321,7 +321,7 @@ export const artifactSchemaSql = `
         storage_key TEXT PRIMARY KEY, task_id TEXT NOT NULL, bytes INTEGER NOT NULL, last_error TEXT
       );
       CREATE INDEX IF NOT EXISTS child_artifact_cleanup_task ON child_artifact_cleanup_files(task_id);
-      CREATE INDEX IF NOT EXISTS idx_tasks_work_id ON tasks(work_id);
+      CREATE INDEX IF NOT EXISTS idx_tasks_project_id ON tasks(project_id);
       CREATE INDEX IF NOT EXISTS idx_tasks_lifecycle_state ON tasks(lifecycle_state);
 
 `;

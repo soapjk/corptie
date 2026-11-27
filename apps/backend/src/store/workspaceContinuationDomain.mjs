@@ -13,7 +13,7 @@ class WorkspaceContinuationDatabase {
     if (!transition?.continuationPrompt || transition.phase !== "committed") return null;
     if (transition.continuationState === "completed") return null;
     const logical = this.requireCommittedRoute(transition);
-    const ownership = this.store.assertLogicalWorkSessionBinding(transition.logicalSessionId);
+    const ownership = this.store.assertLogicalProjectSessionBinding(transition.logicalSessionId);
     const sessionId = logical.legacySessionId;
     const agent = this.resolveAgent(sessionId);
     if (!agent) throw new Error(`Session ${sessionId} has no Agent identity for workspace continuation.`);
@@ -33,7 +33,7 @@ class WorkspaceContinuationDatabase {
     };
     const existing=this.store.getAgentTask(continuationTaskId(transitionId));
     if(existing && (awaitingDispatchReceipt(existing)||['running','completed','failed','cancelled'].includes(existing.status)))return existing;
-    if(existing&&!sameWorkTarget(existing.source,source))throw Object.assign(new Error('Workspace continuation target changed.'),{code:'STALE_WORKSPACE_CONTINUATION'});
+    if(existing&&!sameProjectTarget(existing.source,source))throw Object.assign(new Error('Workspace continuation target changed.'),{code:'STALE_WORKSPACE_CONTINUATION'});
     let task = this.enqueueWork({
       taskId: continuationTaskId(transitionId),
       agentId: agent.agentId,
@@ -45,7 +45,7 @@ class WorkspaceContinuationDatabase {
       localVisibility: "status_only",
       createdAt: transition.updatedAt
     });
-    if (task && !sameWorkTarget(task.source, source)) {
+    if (task && !sameProjectTarget(task.source, source)) {
       task = this.store.updateAgentTask(task.taskId, { source });
     }
     const state = task?.status === "running" ? "running" : "queued";
@@ -59,7 +59,7 @@ class WorkspaceContinuationDatabase {
     return task;
   }
 
-  assertWorkTarget(task) {
+  assertProjectTarget(task) {
     const transitionId = continuationTransitionId(task);
     if (!transitionId) return null;
     const transition = this.store.getWorkspaceTransition(transitionId);
@@ -67,7 +67,7 @@ class WorkspaceContinuationDatabase {
       throw new Error(`Workspace continuation ${transitionId} no longer has a committed transition.`);
     }
     const logical = this.requireCommittedRoute(transition);
-    const ownership = this.store.assertLogicalWorkSessionBinding(transition.logicalSessionId);
+    const ownership = this.store.assertLogicalProjectSessionBinding(transition.logicalSessionId);
     const source = task.source ?? {};
     if (task.sessionId !== logical.legacySessionId
       || source.productSessionId !== logical.legacySessionId
@@ -107,7 +107,7 @@ class WorkspaceContinuationDatabase {
       }
       try {
         this.requireCommittedRoute(transition);
-        this.store.assertLogicalWorkSessionBinding(transition.logicalSessionId);
+        this.store.assertLogicalProjectSessionBinding(transition.logicalSessionId);
       } catch (error) {
         if(awaitingDispatchReceipt(task))continue;
         if (task && ["queued", "running"].includes(task.status)) {
@@ -188,7 +188,7 @@ function continuationTransitionId(task) {
     : null;
 }
 
-function sameWorkTarget(actual, expected) {
+function sameProjectTarget(actual, expected) {
   return actual?.type === expected.type
     && actual.transitionId === expected.transitionId
     && actual.logicalSessionId === expected.logicalSessionId
@@ -202,7 +202,7 @@ function sameWorkTarget(actual, expected) {
 function execute(store,method,args){const domain=new WorkspaceContinuationDatabase(store);const value=domain[method](...args);return {value,events:domain.events};}
 export const workspaceContinuationDomainHandlers=Object.freeze({
  enqueueWorkspaceTransitionContinuation:(store,id)=>execute(store,'enqueueForTransition',[id]),
- assertWorkspaceContinuationTarget:(store,task)=>execute(store,'assertWorkTarget',[store.getAgentTask(task.taskId)??task]),
+ assertWorkspaceContinuationTarget:(store,task)=>execute(store,'assertProjectTarget',[store.getAgentTask(task.taskId)??task]),
  readWorkspaceContinuationCommittedRoute:(store,transition)=>execute(store,'requireCommittedRoute',[transition]),
  recoverWorkspaceTransitionContinuations:(store)=>execute(store,'recover',[]),
  recordWorkspaceContinuationRequeued:(store,task)=>execute(store,'recordWorkRequeued',[store.getAgentTask(task.taskId)??task]),

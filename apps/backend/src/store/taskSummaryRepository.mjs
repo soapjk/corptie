@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { TASK_SUMMARY_PROMPT_VERSION, taskSummaryDefinitionHash } from "../application/taskSummaryContract.mjs";
-import { validateEntityName } from "../domain/workTaskValidation.mjs";
+import { validateEntityName } from "../domain/projectTaskValidation.mjs";
 
 export function migrateTaskSummary(store) {
   store.ensureColumn("tasks", "user_summary_json", "TEXT");

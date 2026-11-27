@@ -1,5 +1,5 @@
-import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
-import { WorkApplicationService } from "../src/application/workApplicationService.mjs";
+import { projectWorkspaceTestStore } from "./helpers/projectWorkspaceTestStore.mjs";
+import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -98,14 +98,14 @@ test("Workspace listing uses bounded queries and local-only listing adds no SSH 
   assert.deepEqual(store.selectAll("PRAGMA foreign_key_check"), []);
 });
 
-test("an unverified remote Workspace cannot create a Work or accidentally launch a local Session", async t => {
+test("an unverified remote Workspace cannot create a Project or accidentally launch a local Session", async t => {
   const { store } = await fixture(t);
-  const port = workWorkspaceTestStore(store);
+  const port = projectWorkspaceTestStore(store);
   await port.sshWorkspaceRegisterConnection(connection());
   const workspace = await port.sshWorkspaceRegisterWorkspace({ connectionId: "ssh-connection:one", rootPath: "/source" });
-  const before = store.listWorks().length;
-  const service = new WorkApplicationService({ store: port });
-  await assert.rejects(service.createWork({ name: "Remote", workspaceId: workspace.workspaceId, contributorAgentIds: ["agent:one"] }),
+  const before = store.listProjects().length;
+  const service = new ProjectApplicationService({ store: port });
+  await assert.rejects(service.createProject({ name: "Remote", workspaceId: workspace.workspaceId, contributorAgentIds: ["agent:one"] }),
     { code: "SSH_EXECUTION_NOT_VERIFIED" });
-  assert.equal(store.listWorks().length, before);
+  assert.equal(store.listProjects().length, before);
 });

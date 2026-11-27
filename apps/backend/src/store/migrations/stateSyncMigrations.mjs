@@ -53,11 +53,11 @@ export function ensureStateSyncTables({ db }) {
   const tracked = [
     ["sessions", "session", "id"],
     ["tasks", "task", "id"],
-    ["works", "work", "id"],
+    ["projects", "project", "id"],
     ["agents", "agent", "agent_id"],
     ["skill_registry", "skill", "skill_id"],
     ["git_repositories", "repository", "repository_id"],
-    ["project_integration_runs", "integrationRun", "id"],
+    ["repository_integration_runs", "integrationRun", "id"],
     // Artifact collections are fetched through their dedicated paginated
     // endpoints, so the State stream carries invalidations instead of the
     // potentially large content projection. All three authoritative tables
@@ -84,7 +84,7 @@ export function ensureStateSyncTables({ db }) {
     sessions: [
       "id", "title", "agent", "provider", "command", "args_json", "cwd", "status",
       "progress", "summary", "accent", "created_at", "updated_at", "archived", "pinned",
-      "sort_order", "active_choice_json", "raw_json", "work_id", "task_id",
+      "sort_order", "active_choice_json", "raw_json", "project_id", "task_id",
       "session_kind", "agent_id", "archive_dependency_version", "deleted_at"
     ],
     agents: [
@@ -139,7 +139,7 @@ export function ensureStateSyncTables({ db }) {
       WHERE session_kind = 'worker' AND task_id = NEW.id;
     END
   `);
-  db.run("DROP TRIGGER IF EXISTS state_sync_work_chat_presentation_dependency_update");
+  db.run("DROP TRIGGER IF EXISTS state_sync_project_chat_presentation_dependency_update");
   // A scheduled wake is projected on its owning Corptie Task row. Keep that
   // derived UI state on the ordinary Task change stream instead of adding a
   // second collection for every client to join. Only fields that can change

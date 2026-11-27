@@ -1,3 +1,3 @@
 export const sessionLaunchPreparationDomainOperations = Object.freeze({
-  claimPreparedWorkSessionLaunch: Object.freeze({method:'claimPreparedWorkSessionLaunch',kind:'write'})
+  claimPreparedProjectSessionLaunch: Object.freeze({method:'claimPreparedProjectSessionLaunch',kind:'write'})
 });

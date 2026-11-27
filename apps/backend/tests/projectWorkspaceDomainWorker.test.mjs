@@ -7,13 +7,13 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {CorptieStore} from '../src/store/corptieStore.mjs';
 import {AsyncCorptieStore} from '../src/store/asyncCorptieStore.mjs';
-import {WorkSessionStartupCoordinator} from '../src/application/workSessionStartupCoordinator.mjs';
-import {WorkApplicationService} from '../src/application/workApplicationService.mjs';
+import {ProjectSessionStartupCoordinator} from '../src/application/projectSessionStartupCoordinator.mjs';
+import {ProjectApplicationService} from '../src/application/projectApplicationService.mjs';
 import {TaskCompletionService} from '../src/application/taskCompletionService.mjs';
 
 const oid='a'.repeat(40),treeOid='b'.repeat(40),hash='c'.repeat(64);
 async function fixture(fault=null, taskId="task:one", prepareSeed=null){
- const directory=await mkdtemp(join(tmpdir(),'corptie-work-domain-'));
+ const directory=await mkdtemp(join(tmpdir(),'corptie-project-domain-'));
  const paths={dbPath:join(directory,'db.sqlite'),configPath:join(directory,'config.json'),dataRoot:directory};
  const seed=new CorptieStore(paths);let store;
  try{
@@ -23,10 +23,10 @@ async function fixture(fault=null, taskId="task:one", prepareSeed=null){
   const now=new Date().toISOString(),path=join(directory,'worktree');await mkdir(path);
   seed.db.run('INSERT INTO git_repositories (repository_id,workspace_id,common_git_dir,discovered_at,last_validated_at) VALUES (?,?,?,?,?)',['repository:one','workspace:one',join(directory,'.git'),now,now]);
   seed.db.run(`INSERT INTO git_worktrees (worktree_id,repository_id,path,canonical_path,git_dir,is_main,availability,head_oid,branch_ref,branch_name,detached,inventory_version,observed_at,raw_json) VALUES ('worktree:one','repository:one',?,?,?,0,'available',?,'refs/heads/task/one','task/one',0,'inventory:one',?,'{}')`,[path,path,join(directory,'.git','worktrees','one'),oid,now]);
-  seed.createWork({id:'work:one',name:'Work',workspaceId:'workspace:one',contributorAgentIds:['agent:worker']});
-  const task=seed.createTask({id:taskId,workId:'work:one',title:'Authoritative_startup',mainAgentId:'agent:worker'});
-  for(const [id,kind,cwd]of [['source','workChat',directory],['worker','worker',path]]){
-   seed.createSession({id,title:id,provider:'provider:test',agentId:'agent:worker',sessionKind:kind,workId:'work:one',...(kind==='worker'?{taskId:task.id,deferTaskProjection:true}:{}),cwd});
+  seed.createProject({id:'project:one',name:'Project',workspaceId:'workspace:one',contributorAgentIds:['agent:worker']});
+  const task=seed.createTask({id:taskId,projectId:'project:one',title:'Authoritative_startup',mainAgentId:'agent:worker'});
+  for(const [id,kind,cwd]of [['source','projectChat',directory],['worker','worker',path]]){
+   seed.createSession({id,title:id,provider:'provider:test',agentId:'agent:worker',sessionKind:kind,projectId:'project:one',...(kind==='worker'?{taskId:task.id,deferTaskProjection:true}:{}),cwd});
    seed.createLogicalSessionRoute({logicalSessionId:`session:${id}`,legacySessionId:id,providerThreadId:`native:${id}`,providerSessionId:`native:${id}`,providerId:'provider:test',boundCwd:cwd,sessionName:id});
   }
   prepareSeed?.(seed);
@@ -36,10 +36,10 @@ async function fixture(fault=null, taskId="task:one", prepareSeed=null){
   const counts={prepare:0,create:0,bind:0,activate:0,compensate:0};
   const input={taskId:task.id,sourceSessionId:'session:source',assigneeAgentId:'agent:worker',expectedTaskVersion:task.resource_version,providerId:'provider:test',idempotencyKey:'start-one'};
   const allocation={repositoryId:'repository:one',worktreeId:'worktree:one',canonicalWorktreePath:path,headIdentity:{kind:'branch',branch:'task/one'},sourceCommitOid:oid,sourceTreeOid:treeOid,baseRef:'main',repositoryInventoryVersion:'inventory:one',workspaceResourceVersion:1,reused:false};
-  const service=()=>new WorkSessionStartupCoordinator({store,leaseOwner:'test-owner',authorizeStart:command=>store.authorizeWorkSessionStartup(command),
+  const service=()=>new ProjectSessionStartupCoordinator({store,leaseOwner:'test-owner',authorizeStart:command=>store.authorizeProjectSessionStartup(command),
    prepareWorktree:async({startupOperationId})=>{counts.prepare++;return {...allocation,createdByStartupOperationId:startupOperationId};},
    inspectWorktree:async({allocation})=>allocation,
-   providerWorkSessionPort:{
+   providerProjectSessionPort:{
     createSession:async()=>{counts.create++;return store.getSession('worker');},
     inspectBinding:async()=>{throw Object.assign(new Error('No binding proof'),{code:'START_PROVIDER_BINDING_NOT_FOUND'});},
     bindWorkspace:async input=>{counts.bind++;return {providerBindingId:input.providerBindingId,bindingGeneration:input.bindingGeneration,canonicalWorkingDirectory:path,trustedContextHash:input.trustedContextHash,providerResourceId:'native:worker'};},
@@ -52,27 +52,27 @@ async function fixture(fault=null, taskId="task:one", prepareSeed=null){
  }catch(error){await seed.close().catch(()=>{});await store?.close().catch(()=>{});await rm(directory,{recursive:true,force:true});throw error;}
 }
 
-test('Work startup keeps authorization and version arbitration in the real writer',async()=>{
+test('Project startup keeps authorization and version arbitration in the real writer',async()=>{
  const f=await fixture();try{
-  await assert.rejects(f.store.allocateWorkSessionStartup(f.context,{...f.input,expectedTaskVersion:f.input.expectedTaskVersion+1}),{code:'TASK_VERSION_CONFLICT'});
-  const claims=await Promise.allSettled([f.store.allocateWorkSessionStartup(f.context,f.input),f.store.allocateWorkSessionStartup(f.context,{...f.input,idempotencyKey:'another'})]);
+  await assert.rejects(f.store.allocateProjectSessionStartup(f.context,{...f.input,expectedTaskVersion:f.input.expectedTaskVersion+1}),{code:'TASK_VERSION_CONFLICT'});
+  const claims=await Promise.allSettled([f.store.allocateProjectSessionStartup(f.context,f.input),f.store.allocateProjectSessionStartup(f.context,{...f.input,idempotencyKey:'another'})]);
   assert.equal(claims.filter(value=>value.status==='fulfilled').length,1);
   assert.equal(claims.find(value=>value.status==='rejected').reason.code,'START_ALREADY_IN_PROGRESS');
   assert.equal((await f.store.getTask(f.input.taskId)).current_session_id,null);
  }finally{await f.close();}
 });
 
-test('Work completion refusal commits its immutable audit without completing the Task',async()=>{
+test('Project completion refusal commits its immutable audit without completing the Task',async()=>{
  const f=await fixture();try{
-  const work=new WorkApplicationService({store:f.store});
-  await assert.rejects(work.updateTask(f.input.taskId,{lifecycleState:'done'}),{code:'TASK_COMPLETION_INTENT_REQUIRED'});
-  assert.equal((await work.getTask(f.input.taskId)).lifecycle_state,'todo');
+  const project=new ProjectApplicationService({store:f.store});
+  await assert.rejects(project.updateTask(f.input.taskId,{lifecycleState:'done'}),{code:'TASK_COMPLETION_INTENT_REQUIRED'});
+  assert.equal((await project.getTask(f.input.taskId)).lifecycle_state,'todo');
   const audit=await new TaskCompletionService({store:f.store}).listAudit(f.input.taskId);
   assert.equal(audit.length,1);assert.equal(audit[0].result,'rejected');
  }finally{await f.close();}
 });
 
-for(const method of ['claimWorkSessionStartupEffect','recordWorkSessionProviderActivation','commitWorkSessionStartupReady']){
+for(const method of ['claimProjectSessionStartupEffect','recordProjectSessionProviderActivation','commitProjectSessionStartupReady']){
  test(`lost ${method} ACK is decided by its receipt and survives restart without Provider replay or compensation`,async()=>{
   const f=await fixture(method);try{
    let ticks=0;const timer=setInterval(()=>ticks++,5);
@@ -92,9 +92,9 @@ for(const method of ['claimWorkSessionStartupEffect','recordWorkSessionProviderA
  });
 }
 
-test('completion rejects unauthenticated preparation before invoking child Git work',async()=>{
+test('completion rejects unauthenticated preparation before invoking child Git project',async()=>{
  const f=await fixture();try{
-  const child=await f.store.workTaskCreateTask({id:'task:child',workId:'work:one',title:'Child',parentTaskId:f.input.taskId,mainAgentId:'agent:worker'});
+  const child=await f.store.projectTaskCreateTask({id:'task:child',projectId:'project:one',title:'Child',parentTaskId:f.input.taskId,mainAgentId:'agent:worker'});
   const service=new TaskCompletionService({store:f.store});let prepared=0;
   service.childDelivery={prepareVersion:async()=>{prepared++;throw new Error('must not prepare');}};
   await assert.rejects(service.issueUserIntent(child.id,{requestId:'malicious'}, {type:'session',id:'source'}),{code:'DIRECT_USER_INTENT_REQUIRED'});
@@ -140,7 +140,7 @@ test('lost runtime release claim resolves unknown and fences restore after resta
 
 test('lost Task tombstone ACK reconciles only its persisted cleanup owner after restart',async()=>{
  const f=await fixture('finalizeTaskDeletion');try{
-  const task=await new WorkApplicationService({store:f.store}).createTask({workId:'work:one',title:'Retire_without_session',mainAgentId:'agent:worker'});
+  const task=await new ProjectApplicationService({store:f.store}).createTask({projectId:'project:one',title:'Retire_without_session',mainAgentId:'agent:worker'});
   const op=await f.store.beginTaskDeletionOperation(task.id,{actor:{type:'user',id:'user:local-macos'}},'delete:lost-ack');
   await f.store.claimTaskDeletionPass(op.operationId);
   await f.store.updateTaskDeletionOperation(op.operationId,{state:'running',stage:'finalizing',startedAt:new Date().toISOString()});
@@ -155,7 +155,7 @@ test('lost Task tombstone ACK reconciles only its persisted cleanup owner after 
 
 test('a tombstone cannot revive an older failed deletion or settle a task with no terminal proof',async()=>{
  const f=await fixture();try{
-  const task=await new WorkApplicationService({store:f.store}).createTask({workId:'work:one',title:'Retire_current_owner',mainAgentId:'agent:worker'});
+  const task=await new ProjectApplicationService({store:f.store}).createTask({projectId:'project:one',title:'Retire_current_owner',mainAgentId:'agent:worker'});
   const actor={type:'user',id:'user:local-macos'},old=await f.store.beginTaskDeletionOperation(task.id,{actor},'delete:old');
   await f.store.updateTaskDeletionOperation(old.operationId,{state:'failed',stage:'cleanup',retryable:true});await f.store.markTaskDeletion(task.id,'delete_failed');
   const current=await f.store.beginTaskDeletionOperation(task.id,{actor},'delete:current');await f.store.claimTaskDeletionPass(current.operationId);

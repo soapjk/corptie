@@ -111,7 +111,7 @@ export class CoordinationTurnDatabaseService {
     const task = this.taskFor(reference);
     if (!checkpoint || checkpoint.version !== 1 || operation.sessionId !== reference.sessionId
       || checkpoint.logicalSessionId !== reference.logicalSessionId || checkpoint.taskId !== task?.id
-      || checkpoint.workId !== task?.work_id || (!this.dispatch.shadow?.forShadow(reference.logicalSessionId) && task?.coordination_enabled !== 1)
+      || checkpoint.projectId !== task?.project_id || (!this.dispatch.shadow?.forShadow(reference.logicalSessionId) && task?.coordination_enabled !== 1)
       || !["queued", "running"].includes(operation.status)
       || !this.store.getSessionTurn(reference.sessionId, checkpoint.rootBindingId, checkpoint.rootTurnId)) {
       throw failure("COORDINATION_CONTINUATION_RETIRED", "协调续作已取消、所属会话变化或原请求不存在；不会退回普通开发执行。");
@@ -154,7 +154,7 @@ export class CoordinationTurnDatabaseService {
     const reference = this.resolveReference(saved.logicalSessionId);
     const task = this.taskFor(reference);
     if (reference.sessionId !== operation.sessionId || reference.bindingId !== saved.rootBindingId
-      || task?.id !== saved.taskId || task.work_id !== saved.workId) return null;
+      || task?.id !== saved.taskId || task.project_id !== saved.projectId) return null;
     return reference;
   }
   *recoverableShadowReviews(mainId = null) {
@@ -409,8 +409,8 @@ export class CoordinationTurnDatabaseService {
     this.live(execution);const {reference,task,request,shadow,ownerId,reportBatchId,originalSource,saved,rootTurnId,message}=execution;
     const reads=saved?.readResults??[];
       const session = this.store.getSession(reference.sessionId);
-      const work = this.store.getWork(task.work_id);
-      const contributors = (work?.contributorAgentIds ?? []).map(id => this.store.getAgent(id)).filter(Boolean)
+      const project = this.store.getProject(task.project_id);
+      const contributors = (project?.contributorAgentIds ?? []).map(id => this.store.getAgent(id)).filter(Boolean)
         .map(role => ({ agentId: role.agentId, name: role.name }));
       const history = this.store.readContextConversationPage(reference.sessionId, { limit: 12 }).items ?? [];
       const requestContext = request ? { requestId: request.request_id,

@@ -1,7 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {join,resolve} from 'node:path';
 import {isMainThread} from 'node:worker_threads';
-import {authorizeStartupDatabase} from './workSessionStartupDomain.mjs';
+import {authorizeStartupDatabase} from './projectSessionStartupDomain.mjs';
 class ManagedSandboxDatabase {
  constructor(store,{root,now}){if(isMainThread)throw new Error('Sandbox data requires database Worker.');this.store=store;this.root=root;this.clock=()=>now;}
  allocate(input){authorizeStartupDatabase(this.store,input.command);return this.#allocate(input);}
@@ -9,7 +9,7 @@ class ManagedSandboxDatabase {
  view(row,replay){return this.#view(this.#row(row.execution_space_id),replay);}
  prepared(id){const current=this.#row(id);this.#assertNotDeleting(current.task_id);if(!['preparing','prepareFailed'].includes(current.status))throw coded('START_READY_COMMIT_CONFLICT','Sandbox phase changed.',409);return this.#update(id,{status:'preparing',preparedAt:this.clock(),errorCode:null,errorMessage:null});}
  bound(id,sessionId,effect){const row=this.#row(id),session=this.store.getSession(sessionId),logical=this.store.getLogicalSessionByLegacySessionId(sessionId);this.#assertNotDeleting(row.task_id);
-  if(row.status!=='preparing'||!session||session.taskId!==row.task_id||session.workId!==row.work_id||resolve(logical?.activeBinding?.boundCwd??'')!==row.root_path)throw coded('START_SESSION_BIND_FAILED','Sandbox Session binding changed.',409);
+  if(row.status!=='preparing'||!session||session.taskId!==row.task_id||session.projectId!==row.project_id||resolve(logical?.activeBinding?.boundCwd??'')!==row.root_path)throw coded('START_SESSION_BIND_FAILED','Sandbox Session binding changed.',409);
   const result=this.#update(id,{status:'binding',sessionId,logicalSessionId:logical.logicalSessionId});this.settle(effect,{sessionId});return result;
  }
  released(id){const row=this.#row(id);if(this.store.getTask(row.task_id)?.deletion_status!=='deleting')throw coded('TASK_DELETE_FORBIDDEN','Task must be deleting.',403);return this.#update(id,{status:'released'});}
@@ -66,12 +66,12 @@ class ManagedSandboxDatabase {
     const revision = digest(`${workspaceId}\0${authorization.workspaceUpdatedAt ?? ""}\0${sourcePath}`);
     this.store.db.run(
       `INSERT INTO execution_spaces (
-        execution_space_id, work_id, task_id, session_id, logical_session_id, workspace_id,
+        execution_space_id, project_id, task_id, session_id, logical_session_id, workspace_id,
         strategy, status, root_path, source_workspace_path, base_workspace_revision,
         idempotency_key, request_fingerprint, receipt_json, error_code, error_message,
         resource_version, created_at, updated_at, prepared_at, ready_at, released_at
       ) VALUES (?, ?, ?, NULL, NULL, ?, 'managedSandbox', 'preparing', ?, ?, ?, ?, ?, NULL, NULL, NULL, 1, ?, ?, NULL, NULL, NULL)`,
-      [operationId, authorization.workId, command.taskId, workspaceId, rootPath, sourcePath,
+      [operationId, authorization.projectId, command.taskId, workspaceId, rootPath, sourcePath,
         revision, command.idempotencyKey, fingerprint, now, now]
     );
     this.store.scheduleSave();

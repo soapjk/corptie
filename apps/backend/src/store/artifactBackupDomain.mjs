@@ -10,7 +10,7 @@ export function createArtifactBackupDomain(store, service, authority) {
     readArtifactBackupScope: (context, input) => service.backupScopeDatabase(authority(context), input),
     readArtifactBackupPage: (context, input, after = "") => {
       const { context: scope } = service.backupScopeDatabase(authority(context), input);
-      const artifacts = store.selectAll("SELECT artifact_id FROM artifacts WHERE work_id IS ? AND artifact_id>? ORDER BY artifact_id LIMIT 16", [scope.workId, after]).map(row => store.getArtifact(row.artifact_id));
+      const artifacts = store.selectAll("SELECT artifact_id FROM artifacts WHERE project_id IS ? AND artifact_id>? ORDER BY artifact_id LIMIT 16", [scope.projectId, after]).map(row => store.getArtifact(row.artifact_id));
       return { entries: artifacts.map(artifact => ({ artifact, versions: store.listArtifactVersions(artifact.artifactId),
         references: store.listArtifactReferences({ artifactId: artifact.artifactId, includeRevoked: true }) })),
       storageDirectories: artifactStorageDirectorySnapshots(store, artifacts) };
@@ -69,7 +69,7 @@ export function createArtifactBackupDomain(store, service, authority) {
       for (const reference of entry.references ?? []) {
         if (store.getArtifactReference(reference.referenceId)) continue;
         if (reference.taskId && !store.getTask(reference.taskId) || reference.sessionId && !store.getSession(reference.sessionId)) continue;
-        const created = store.createArtifactReference({ ...reference, workId: context.workId, artifactId: artifact.artifactId,
+        const created = store.createArtifactReference({ ...reference, projectId: context.projectId, artifactId: artifact.artifactId,
           actorId: context.actorId, authorizedAt: reference.authorizedAt ?? new Date().toISOString() });
         if (reference.revokedAt) store.updateArtifactReference(created.referenceId, { revokedAt: reference.revokedAt,
           revokedByActorId: reference.revokedByActorId ?? context.actorId, revocationReason: reference.revocationReason ?? "Restored revoked reference" });

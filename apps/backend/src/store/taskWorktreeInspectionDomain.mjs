@@ -18,7 +18,7 @@ export function readTaskWorktreeOccupancy(store, taskId, repositoryId, worktreeI
 
 export function readTaskStartupWorktree(store, taskId, repositoryId) {
         const startup = store.selectOne(
-          `SELECT worktree_id FROM work_session_startup_operations
+          `SELECT worktree_id FROM project_session_startup_operations
            WHERE task_id=? AND worktree_id IS NOT NULL
            ORDER BY allocated_at DESC LIMIT 1`,
           [taskId]
@@ -35,7 +35,7 @@ export function readTaskStartupWorktree(store, taskId, repositoryId) {
 export function readFailedStartupAllocation(store, task, session) {
   const blocked = (blocker = "NO_WORKSPACE_ROUTE") => ({blocker});
   const operations = store.selectAll(
-    "SELECT * FROM work_session_startup_operations WHERE task_id=? AND worktree_id IS NOT NULL",
+    "SELECT * FROM project_session_startup_operations WHERE task_id=? AND worktree_id IS NOT NULL",
     [task.id]
   );
   if (!operations.length || new Set(operations.map(row => row.worktree_id)).size !== 1) return blocked();
@@ -58,7 +58,7 @@ export function readFailedStartupAllocation(store, task, session) {
   });
   if (!owner || (target.createdByStartupOperationId && target.createdByStartupOperationId !== owner.startup_operation_id)) return blocked();
   const otherOwner = store.selectOne(
-    "SELECT task_id FROM work_session_startup_operations WHERE worktree_id=? AND task_id<>? LIMIT 1",
+    "SELECT task_id FROM project_session_startup_operations WHERE worktree_id=? AND task_id<>? LIMIT 1",
     [target.worktreeId, task.id]
   );
   if (otherOwner) return blocked("SHARED_WITH_ACTIVE_TASK");

@@ -61,7 +61,7 @@ import {
 import { createdAtFrom, createdAtFromOrNow } from "../utils/timestamps.mjs";
 import {
   associationError
-} from "../domain/workTaskValidation.mjs";
+} from "../domain/projectTaskValidation.mjs";
 import { queryCallerSource } from "./queryObservability.mjs";
 import { SshWorkspaceRepository } from "./sshWorkspaceRepository.mjs";
 import { migrateSceneDomain } from "../scenes/sceneSchema.mjs";
@@ -104,12 +104,12 @@ export class CorptieStore {
         scheduleSave: (...args) => this.scheduleSave(...args),
         getTask: (...args) => this.getTask(...args),
         listGitWorktrees: (...args) => this.listGitWorktrees(...args),
-        getWork: (...args) => this.getWork(...args),
+        getProject: (...args) => this.getProject(...args),
         getAgent: (...args) => this.getAgent(...args),
-        getProjectIntegrationRun: (...args) => this.getProjectIntegrationRun(...args),
-        getWorkChatSession: (...args) => this.getWorkChatSession(...args),
+        getRepositoryIntegrationRun: (...args) => this.getRepositoryIntegrationRun(...args),
+        getProjectChatSession: (...args) => this.getProjectChatSession(...args),
         runInTransaction: (...args) => this.runInTransaction(...args),
-        listWorks: (...args) => this.listWorks(...args),
+        listProjects: (...args) => this.listProjects(...args),
         getWorkspace: (...args) => this.getWorkspace(...args),
         listTasks: (...args) => this.listTasks(...args),
         listSessions: (...args) => this.listSessions(...args),
@@ -128,14 +128,14 @@ export class CorptieStore {
         getSessionEvent: (...args) => this.getSessionEvent(...args),
         assertAssignableAgent: (...args) => this.assertAssignableAgent(...args),
         createWorkspace: (...args) => this.createWorkspace(...args),
-        listTasksByWork: (...args) => this.listTasksByWork(...args),
+        listTasksByProject: (...args) => this.listTasksByProject(...args),
         getSessionItem: (...args) => this.getSessionItem(...args),
         notifyTimelineDirty: (...args) => this.notifyTimelineDirty(...args),
         rowToSession: (...args) => this.rowToSession(...args),
         upsertTimelineItemProjection: (...args) => this.upsertTimelineItemProjection(...args),
         upsertSessionTurn: (...args) => this.upsertSessionTurn(...args),
         getGitWorktree: (...args) => this.getGitWorktree(...args),
-        assertLogicalWorkSessionBinding: (...args) => this.assertLogicalWorkSessionBinding(...args),
+        assertLogicalProjectSessionBinding: (...args) => this.assertLogicalProjectSessionBinding(...args),
         getProviderThreadBinding: (...args) => this.getProviderThreadBinding(...args),
         getSessionToolCatalogMaterialization: (...args) => this.getSessionToolCatalogMaterialization(...args),
         insertAppliedSessionToolCatalogMaterialization: (...args) => this.#insertAppliedSessionToolCatalogMaterialization(...args),
@@ -583,10 +583,10 @@ export class CorptieStore {
     await writer?.close();
   }
 
-  async searchArtifactDocumentsAsync(workId,query,limit) {
+  async searchArtifactDocumentsAsync(projectId,query,limit) {
     await this.flushArtifactIndex();
     if(!this.artifactIndexPool) throw new Error("Artifact search unavailable");
-    return this.artifactIndexPool.searchArtifactDocuments({workId,query,limit});
+    return this.artifactIndexPool.searchArtifactDocuments({projectId,query,limit});
   }
 
   enqueueArtifactSearchDocument(input) {
@@ -699,9 +699,9 @@ export class CorptieStore {
     return this.sessionMutationRepository.upsertSession(session);
   }
 
-  // 将已有 Session 归属到某个 Task（及其 Work），只更新归属两列，不覆盖其它字段。
-  bindSessionToTask(sessionId, taskId, workId) {
-    return this.sessionAssociationRepository.bindSessionToTask(sessionId, taskId, workId);
+  // 将已有 Session 归属到某个 Task（及其 Project），只更新归属两列，不覆盖其它字段。
+  bindSessionToTask(sessionId, taskId, projectId) {
+    return this.sessionAssociationRepository.bindSessionToTask(sessionId, taskId, projectId);
   }
 
   assertSessionAssociation(input) {
@@ -720,8 +720,8 @@ export class CorptieStore {
     return this.sessionAssociationRepository.finalizeConflictResolutionLaunch(input);
   }
 
-  bindSessionToWork(sessionId, workId) {
-    return this.sessionAssociationRepository.bindSessionToWork(sessionId, workId);
+  bindSessionToProject(sessionId, projectId) {
+    return this.sessionAssociationRepository.bindSessionToProject(sessionId, projectId);
   }
 
   setSessionKind(sessionId, sessionKind, agentId = null) {
@@ -786,12 +786,12 @@ export class CorptieStore {
     return this.sessionReadRepository.listSessionsByTask(taskId);
   }
 
-  listSessionsByWork(workId) {
-    return this.sessionReadRepository.listSessionsByWork(workId);
+  listSessionsByProject(projectId) {
+    return this.sessionReadRepository.listSessionsByProject(projectId);
   }
 
-  getWorkChatSession(workId) {
-    return this.sessionReadRepository.getWorkChatSession(workId);
+  getProjectChatSession(projectId) {
+    return this.sessionReadRepository.getProjectChatSession(projectId);
   }
 
   listSessionsByAgent(agentId) {

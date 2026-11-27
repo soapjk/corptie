@@ -18,13 +18,13 @@ export class ArtifactRepository {
   createArtifactMetadata(input) {
     this.db.run(
       `INSERT INTO artifacts (
-         artifact_id, work_id, title, summary, visibility, scope, kind,
+         artifact_id, project_id, title, summary, visibility, scope, kind,
          category_path, tags_json, aliases_json, keywords_json, bound_task_id,
          bound_session_id, repository_locator, source_session_id, source_event_id,
          created_by_actor_id, created_at, updated_at
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        input.artifactId, input.workId, input.title, input.summary ?? "", input.visibility,
+        input.artifactId, input.projectId, input.title, input.summary ?? "", input.visibility,
         input.scope ?? artifactScopeForVisibility(input.visibility), input.kind ?? "other",
         input.categoryPath ?? "", JSON.stringify(input.tags ?? []),
         JSON.stringify(input.aliases ?? []), JSON.stringify(input.keywords ?? []),
@@ -50,11 +50,11 @@ export class ArtifactRepository {
     ).map(artifactFromRow);
   }
 
-  resourceArtifactPage({ workId = null, sourceSessionId = null, taskId = null, query = "", status = "all", sort = "updated", after = null, limit = 50, offset = 0 } = {}) {
+  resourceArtifactPage({ projectId = null, sourceSessionId = null, taskId = null, query = "", status = "all", sort = "updated", after = null, limit = 50, offset = 0 } = {}) {
     const column = sort === "created" ? "created_at" : "updated_at";
     const clauses = ["a.status <> 'revoked'"];
     const params = [];
-    if (workId) { clauses.push("a.work_id = ?"); params.push(workId); }
+    if (projectId) { clauses.push("a.project_id = ?"); params.push(projectId); }
     if (sourceSessionId) {
       clauses.push("(a.source_session_id = ? OR EXISTS (SELECT 1 FROM artifact_references r WHERE r.artifact_id = a.artifact_id AND r.revoked_at IS NULL AND (r.session_id = ? OR r.task_id = ?)))");
       params.push(sourceSessionId, sourceSessionId, taskId);
@@ -71,36 +71,36 @@ export class ArtifactRepository {
     if (status === "draft") clauses.push("v.approval_status = 'draft'");
     if (status === "approved") clauses.push("v.approval_status = 'approved'");
     if (after) { clauses.push(`(a.${column} < ? OR (a.${column} = ? AND a.artifact_id > ?))`); params.push(after.time, after.time, after.id); }
-    return this.selectAll(`SELECT a.*, w.name AS work_name, s.title AS source_title, s.deleted_at AS source_deleted,
+    return this.selectAll(`SELECT a.*, w.name AS project_name, s.title AS source_title, s.deleted_at AS source_deleted,
         ${match ? "selected.version AS matched_version,selected.content_hash AS matched_hash," : ""}
         v.content_hash AS preview_hash, v.mime_type AS preview_mime, v.approval_status AS preview_state
-      FROM artifacts a ${matchJoin} LEFT JOIN works w ON w.id = a.work_id
+      FROM artifacts a ${matchJoin} LEFT JOIN projects w ON w.id = a.project_id
       LEFT JOIN sessions s ON s.id = a.source_session_id
       LEFT JOIN artifact_versions v ON v.artifact_id = a.artifact_id AND v.version = a.current_version
       WHERE ${clauses.join(" AND ")} ORDER BY a.${column} DESC, a.artifact_id LIMIT ? OFFSET ?`, [...params, limit, offset])
-      .map(row => ({ ...artifactFromRow(row), workName: row.work_name, sourceTitle: row.source_title, sourceDeleted: row.source_deleted,
+      .map(row => ({ ...artifactFromRow(row), projectName: row.project_name, sourceTitle: row.source_title, sourceDeleted: row.source_deleted,
         ...(match ? { matchedVersion: row.matched_version, matchedHash: row.matched_hash } : {}),
         previewHash: row.preview_hash, previewMime: row.preview_mime, previewState: row.preview_state }));
   }
 
-  listArtifactsByWork(workId, { includeRevoked = false, limit = null, offset = 0, query = null } = {}) {
+  listArtifactsByProject(projectId, { includeRevoked = false, limit = null, offset = 0, query = null } = {}) {
     const pagination = limit == null ? "" : "LIMIT ? OFFSET ?";
     const patterns = typeof query === "string"
       ? query.trim().split(/\s+/u).filter(Boolean).slice(0, 8)
         .map((term) => `%${term.replaceAll("%", "\\%").replaceAll("_", "\\_")}%`) : [];
     return this.selectAll(
-      `SELECT * FROM artifacts WHERE work_id = ? ${includeRevoked ? "" : "AND status <> 'revoked'"}
+      `SELECT * FROM artifacts WHERE project_id = ? ${includeRevoked ? "" : "AND status <> 'revoked'"}
        ${patterns.length ? `AND (${patterns.map(() => "title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\'").join(" OR ")})` : ""}
        ORDER BY updated_at DESC, artifact_id ${pagination}`,
-      [workId, ...patterns.flatMap((pattern) => [pattern, pattern]), ...(limit == null ? [] : [limit, offset])]
+      [projectId, ...patterns.flatMap((pattern) => [pattern, pattern]), ...(limit == null ? [] : [limit, offset])]
     ).map(artifactFromRow);
   }
 
-  countArtifactsByWork(workId, { includeRevoked = false } = {}) {
+  countArtifactsByProject(projectId, { includeRevoked = false } = {}) {
     return Number(this.selectOne(
       `SELECT COUNT(*) AS count FROM artifacts
-       WHERE work_id = ? ${includeRevoked ? "" : "AND status <> 'revoked'"}`,
-      [workId]
+       WHERE project_id = ? ${includeRevoked ? "" : "AND status <> 'revoked'"}`,
+      [projectId]
     )?.count ?? 0);
   }
 
@@ -203,17 +203,17 @@ export class ArtifactRepository {
     this.db.run("SAVEPOINT artifact_search_update");
     try {
       const located = this.selectOne("SELECT fts_rowid FROM artifact_search_rows WHERE artifact_id=?", [input.artifactId]);
-      const values = [input.workId, input.title ?? "", input.summary ?? "", input.kind ?? "other",
+      const values = [input.projectId, input.title ?? "", input.summary ?? "", input.kind ?? "other",
         input.categoryPath ?? "", (input.tags ?? []).join(" "), (input.aliases ?? []).join(" "),
         (input.keywords ?? []).join(" ")];
       if (located) {
         // Metadata-only updates keep body in SQLite instead of materializing it
         // in JavaScript. Row lookup is by FTS rowid, not an UNINDEXED column.
-        this.db.run(`UPDATE artifact_search_fts SET work_id=?,title=?,summary=?,kind=?,category_path=?,
+        this.db.run(`UPDATE artifact_search_fts SET project_id=?,title=?,summary=?,kind=?,category_path=?,
           tags=?,aliases=?,keywords=?${input.body == null ? "" : ",body=?"} WHERE rowid=?`,
           [...values, ...(input.body == null ? [] : [input.body]), located.fts_rowid]);
       } else {
-        this.db.run(`INSERT INTO artifact_search_fts(artifact_id,work_id,title,summary,kind,category_path,
+        this.db.run(`INSERT INTO artifact_search_fts(artifact_id,project_id,title,summary,kind,category_path,
           tags,aliases,keywords,body) VALUES(?,?,?,?,?,?,?,?,?,?)`, [input.artifactId,...values,input.body ?? ""]);
         this.db.run("INSERT INTO artifact_search_rows(artifact_id,fts_rowid) VALUES(?,last_insert_rowid())", [input.artifactId]);
       }
@@ -225,7 +225,7 @@ export class ArtifactRepository {
     }
   }
 
-  searchArtifactDocuments(workId, query, limit = 50) {
+  searchArtifactDocuments(projectId, query, limit = 50) {
     const boundedLimit = Math.max(1, Math.min(200, Number(limit) || 50));
     const normalized = String(query ?? "").trim();
     if (!normalized) return [];
@@ -237,9 +237,9 @@ export class ArtifactRepository {
         ranked = this.selectAll(
           `SELECT artifact_id, bm25(artifact_search_fts, 0, 0, 10, 6, 4, 4, 5, 7, 5, 1) AS score
            FROM artifact_search_fts
-           WHERE (? IS NULL OR work_id = ?) AND artifact_search_fts MATCH ?
+           WHERE (? IS NULL OR project_id = ?) AND artifact_search_fts MATCH ?
            ORDER BY score ASC LIMIT ?`,
-          [workId, workId, terms.join(" OR "), boundedLimit]
+          [projectId, projectId, terms.join(" OR "), boundedLimit]
         );
       } catch {
         ranked = [];
@@ -248,11 +248,11 @@ export class ArtifactRepository {
     const seen = new Set(ranked.map((row) => row.artifact_id));
     const fallback = this.selectAll(
       `SELECT artifact_id, 1000 AS score FROM artifact_search_fts
-       WHERE (? IS NULL OR work_id = ?) AND LOWER(
+       WHERE (? IS NULL OR project_id = ?) AND LOWER(
          title || ' ' || summary || ' ' || kind || ' ' || category_path || ' '
          || tags || ' ' || aliases || ' ' || keywords || ' ' || body
        ) LIKE LOWER(?) LIMIT ?`,
-      [workId, workId, `%${normalized}%`, boundedLimit]
+      [projectId, projectId, `%${normalized}%`, boundedLimit]
     ).filter((row) => !seen.has(row.artifact_id));
     return [...ranked, ...fallback].slice(0, boundedLimit).map((row) => ({
       artifactId: row.artifact_id,
@@ -308,11 +308,11 @@ export class ArtifactRepository {
   createArtifactReference(input) {
     this.db.run(
       `INSERT INTO artifact_references (
-         reference_id, artifact_id, work_id, task_id, session_id, relation, required,
+         reference_id, artifact_id, project_id, task_id, session_id, relation, required,
          version_policy, pinned_version, pinned_hash, authorized_by_actor_id, authorized_at
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        input.referenceId, input.artifactId, input.workId, input.taskId ?? null,
+        input.referenceId, input.artifactId, input.projectId, input.taskId ?? null,
         input.sessionId ?? null, input.relation, input.required, input.versionPolicy,
         input.pinnedVersion, input.pinnedHash, input.actorId, input.authorizedAt
       ]
@@ -331,11 +331,11 @@ export class ArtifactRepository {
   createArtifactWorkerCreateOperation(input) {
     this.db.run(
       `INSERT INTO artifact_worker_create_operations (
-         session_id, work_id, task_id, idempotency_key, request_fingerprint,
+         session_id, project_id, task_id, idempotency_key, request_fingerprint,
          artifact_id, reference_id, created_at
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        input.sessionId, input.workId, input.taskId, input.idempotencyKey,
+        input.sessionId, input.projectId, input.taskId, input.idempotencyKey,
         input.requestFingerprint, input.artifactId, input.referenceId, input.createdAt
       ]
     );
@@ -353,11 +353,11 @@ export class ArtifactRepository {
   createArtifactWorkerPublishOperation(input) {
     this.db.run(
       `INSERT INTO artifact_worker_publish_operations (
-         actor_scope_id, work_id, task_id, idempotency_key, request_fingerprint,
+         actor_scope_id, project_id, task_id, idempotency_key, request_fingerprint,
          artifact_id, reference_id, version, content_hash, operation_status, created_at
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        input.actorScopeId, input.workId, input.taskId, input.idempotencyKey,
+        input.actorScopeId, input.projectId, input.taskId, input.idempotencyKey,
         input.requestFingerprint, input.artifactId, input.referenceId, input.version,
         input.contentHash, input.operationStatus ?? "completed", input.createdAt
       ]
@@ -389,12 +389,12 @@ export class ArtifactRepository {
   createTaskFileReference(input) {
     this.db.run(
       `INSERT INTO task_file_references (
-         reference_id, work_id, task_id, canonical_path, workspace_root,
+         reference_id, project_id, task_id, canonical_path, workspace_root,
          display_name, relation, required, byte_length, modified_at,
          authorized_by_actor_id, authorized_by_session_id, authorized_at
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        input.referenceId, input.workId, input.taskId, input.canonicalPath,
+        input.referenceId, input.projectId, input.taskId, input.canonicalPath,
         input.workspaceRoot, input.displayName, input.relation, input.required,
         input.byteLength, input.modifiedAt, input.actorId, input.sessionId, input.authorizedAt
       ]
@@ -444,22 +444,22 @@ export class ArtifactRepository {
   appendArtifactAudit(input) {
     this.db.run(
       `INSERT INTO artifact_audit_events (
-         audit_id, artifact_id, work_id, action, actor_id, session_id, task_id,
+         audit_id, artifact_id, project_id, action, actor_id, session_id, task_id,
          from_version, to_version, details_json, created_at
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        input.auditId, input.artifactId ?? null, input.workId, input.action, input.actorId,
+        input.auditId, input.artifactId ?? null, input.projectId, input.action, input.actorId,
         input.sessionId ?? null, input.taskId ?? null, input.fromVersion ?? null,
         input.toVersion ?? null, JSON.stringify(input.details ?? {}), input.createdAt
       ]
     );
   }
 
-  listArtifactAudit(workId, artifactId = null) {
+  listArtifactAudit(projectId, artifactId = null) {
     return this.selectAll(
-      `SELECT * FROM artifact_audit_events WHERE work_id IS ? ${artifactId ? "AND artifact_id = ?" : ""}
+      `SELECT * FROM artifact_audit_events WHERE project_id IS ? ${artifactId ? "AND artifact_id = ?" : ""}
        ORDER BY created_at DESC`,
-      artifactId ? [workId, artifactId] : [workId]
+      artifactId ? [projectId, artifactId] : [projectId]
     ).map(artifactAuditFromRow);
   }
 
@@ -654,7 +654,7 @@ export class ArtifactRepository {
 function artifactFromRow(row) {
   return {
     artifactId: row.artifact_id,
-    workId: row.work_id,
+    projectId: row.project_id,
     title: row.title,
     summary: row.summary ?? "",
     visibility: row.visibility,
@@ -682,7 +682,7 @@ function artifactFromRow(row) {
 function artifactScopeForVisibility(visibility) {
   if (visibility === "task_private") return "task";
   if (visibility === "session_private") return "session";
-  return "work";
+  return "project";
 }
 
 function artifactVersionFromRow(row) {
@@ -706,7 +706,7 @@ function artifactReferenceFromRow(row) {
   return {
     referenceId: row.reference_id,
     artifactId: row.artifact_id,
-    workId: row.work_id,
+    projectId: row.project_id,
     taskId: row.task_id ?? null,
     sessionId: row.session_id ?? null,
     relation: row.relation,
@@ -728,7 +728,7 @@ function artifactReferenceFromRow(row) {
 function taskFileReferenceFromRow(row) {
   return {
     referenceId: row.reference_id,
-    workId: row.work_id,
+    projectId: row.project_id,
     taskId: row.task_id,
     path: row.canonical_path,
     workspaceRoot: row.workspace_root,
@@ -747,7 +747,7 @@ function artifactAuditFromRow(row) {
   return {
     auditId: row.audit_id,
     artifactId: row.artifact_id ?? null,
-    workId: row.work_id,
+    projectId: row.project_id,
     action: row.action,
     actorId: row.actor_id,
     sessionId: row.session_id ?? null,

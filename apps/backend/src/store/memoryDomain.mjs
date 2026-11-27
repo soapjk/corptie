@@ -145,20 +145,20 @@ function requireSession(store, sessionId) {
 }
 function assertScope(store, scope = {}) {
   const session = scope.sessionId ? requireSession(store, scope.sessionId) : null;
-  if (session) for (const key of ["workId", "taskId", "agentId"]) {
+  if (session) for (const key of ["projectId", "taskId", "agentId"]) {
     if (scope[key] != null && scope[key] !== session[key]) fail("MEMORY_SCOPE_MISMATCH");
   }
   const task = scope.taskId ? store.getTask(scope.taskId) : null;
-  if (scope.taskId && (!task || scope.workId && task.work_id !== scope.workId)) fail("MEMORY_SCOPE_MISMATCH");
-  if (scope.workId && !store.getWork(scope.workId)) fail("WORK_NOT_FOUND");
+  if (scope.taskId && (!task || scope.projectId && task.project_id !== scope.projectId)) fail("MEMORY_SCOPE_MISMATCH");
+  if (scope.projectId && !store.getProject(scope.projectId)) fail("PROJECT_NOT_FOUND");
   return { session, task };
 }
 function scopeProofFor(store, scope) {
   const { session, task } = assertScope(store, scope);
   const route = session ? store.getLogicalSessionByLegacySessionId(session.id) : null;
-  return hash({ scope, session: session ? { id: session.id, agentId: session.agentId, workId: session.workId,
+  return hash({ scope, session: session ? { id: session.id, agentId: session.agentId, projectId: session.projectId,
     taskId: session.taskId, kind: session.sessionKind, archived: session.archived } : null,
-  task: task ? { id: task.id, workId: task.work_id, currentSessionId: task.current_session_id,
+  task: task ? { id: task.id, projectId: task.project_id, currentSessionId: task.current_session_id,
     deletionStatus: task.deletion_status, resourceVersion: task.resource_version } : null,
   route: route ? { bindingId: route.activeBinding?.bindingId, bindingState: route.activeBinding?.state,
     routingVersion: route.routingVersion, activeThreadId: route.activeThreadId, archived: route.archived } : null });
@@ -168,7 +168,7 @@ function assertScopeProof(store, scope, proof) {
   if (proof != null && current !== proof) fail("MEMORY_SCOPE_MISMATCH");
 }
 function visible(store, scope) {
-  const owners = [["task", scope.taskId], ["work", scope.workId], ["global", "user:local"], ["agent", scope.agentId]].filter(([, id]) => id);
+  const owners = [["task", scope.taskId], ["project", scope.projectId], ["global", "user:local"], ["agent", scope.agentId]].filter(([, id]) => id);
   const now = new Date().toISOString();
   return owners.flatMap(([type, id]) => store.selectAll(`SELECT * FROM memories
     WHERE owner_type=? AND owner_id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)
@@ -185,7 +185,7 @@ function matchingMemory(store, stamp) {
 function recallOwnerFilter(store, scope) {
   const session = scope.sessionId ? requireSession(store, scope.sessionId) : null;
   const owners = new Map([["global", "user:local"]]);
-  for (const [type, key] of [["task", "taskId"], ["work", "workId"], ["agent", "agentId"]]) {
+  for (const [type, key] of [["task", "taskId"], ["project", "projectId"], ["agent", "agentId"]]) {
     if (scope[key] && (!session || session[key] === scope[key])) owners.set(type, scope[key]);
   }
   return memory => memory && owners.has(memory.owner_type) && owners.get(memory.owner_type) === memory.owner_id;
@@ -197,10 +197,10 @@ function resolveSelected(store, visibleNow, stamps) {
 function topicSnapshot(store, sessionId) {
   const session = requireSession(store, sessionId);
   const profile = store.getSessionMemoryTopics(sessionId)?.profile ?? null;
-  const scope = { sessionId, workId: session.workId ?? null, taskId: session.taskId ?? null, agentId: session.agentId ?? null };
+  const scope = { sessionId, projectId: session.projectId ?? null, taskId: session.taskId ?? null, agentId: session.agentId ?? null };
   return { session, profile, profileHash: hash(profile), scopeProof: scopeProofFor(store, scope),
     taskTitle: session.taskId ? store.getTask(session.taskId)?.title ?? "" : "",
-    work: session.workId ? store.getWork(session.workId) : null,
+    project: session.projectId ? store.getProject(session.projectId) : null,
     idle: !session.archived && session.status !== "running" && !store.getRunningAgentTaskForSession(sessionId)
       && store.listQueuedAgentTasksForSession(sessionId, 1).length === 0 };
 }

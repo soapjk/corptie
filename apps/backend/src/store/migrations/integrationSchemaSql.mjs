@@ -1,8 +1,8 @@
 // Schema text is ordered by migrations/index.mjs; execution remains owned by CorptieStore.
-export const integrationSchemaSql = `      CREATE TABLE IF NOT EXISTS project_integration_runs (
+export const integrationSchemaSql = `      CREATE TABLE IF NOT EXISTS repository_integration_runs (
         id TEXT PRIMARY KEY,
         repository_id TEXT NOT NULL,
-        work_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
         status TEXT NOT NULL,
         main_head_before TEXT NOT NULL,
         main_head_after TEXT,
@@ -17,12 +17,12 @@ export const integrationSchemaSql = `      CREATE TABLE IF NOT EXISTS project_in
         completed_at TEXT
       );
 
-      CREATE INDEX IF NOT EXISTS idx_project_integration_runs_scope
-      ON project_integration_runs(repository_id, work_id, created_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_project_integration_runs_recent
-      ON project_integration_runs(created_at DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_repository_integration_runs_scope
+      ON repository_integration_runs(repository_id, project_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_repository_integration_runs_recent
+      ON repository_integration_runs(created_at DESC, id DESC);
 
-      CREATE TABLE IF NOT EXISTS project_integration_items (
+      CREATE TABLE IF NOT EXISTS repository_integration_items (
         run_id TEXT NOT NULL,
         worktree_id TEXT NOT NULL,
         task_id TEXT NOT NULL,
@@ -35,11 +35,11 @@ export const integrationSchemaSql = `      CREATE TABLE IF NOT EXISTS project_in
         error TEXT,
         updated_at TEXT NOT NULL,
         PRIMARY KEY (run_id, worktree_id),
-        FOREIGN KEY (run_id) REFERENCES project_integration_runs(id) ON DELETE CASCADE
+        FOREIGN KEY (run_id) REFERENCES repository_integration_runs(id) ON DELETE CASCADE
       );
 
-      CREATE INDEX IF NOT EXISTS idx_project_integration_items_status
-      ON project_integration_items(run_id, status, ordinal);
+      CREATE INDEX IF NOT EXISTS idx_repository_integration_items_status
+      ON repository_integration_items(run_id, status, ordinal);
 
       CREATE TABLE IF NOT EXISTS worktree_integration_jobs (
         id TEXT PRIMARY KEY,
@@ -64,7 +64,7 @@ export const integrationSchemaSql = `      CREATE TABLE IF NOT EXISTS project_in
       CREATE INDEX IF NOT EXISTS idx_worktree_integration_jobs_repository
       ON worktree_integration_jobs(repository_id, created_at DESC);
 
-      CREATE TABLE IF NOT EXISTS work_task_association_audit (
+      CREATE TABLE IF NOT EXISTS project_task_association_audit (
         audit_id TEXT PRIMARY KEY,
         entity_type TEXT NOT NULL,
         entity_id TEXT NOT NULL,
@@ -78,15 +78,15 @@ export const integrationSchemaSql = `      CREATE TABLE IF NOT EXISTS project_in
       );
 
       CREATE INDEX IF NOT EXISTS idx_entity_association_audit_status
-      ON work_task_association_audit(status, entity_type, entity_id);
+      ON project_task_association_audit(status, entity_type, entity_id);
 
       CREATE TABLE IF NOT EXISTS session_association_repair_audit (
         audit_id TEXT PRIMARY KEY,
         session_id TEXT NOT NULL,
         anomaly_code TEXT NOT NULL,
-        previous_work_id TEXT,
+        previous_project_id TEXT,
         previous_task_id TEXT,
-        repaired_work_id TEXT NOT NULL,
+        repaired_project_id TEXT NOT NULL,
         repaired_task_id TEXT NOT NULL,
         source_operation_id TEXT NOT NULL,
         repaired_by TEXT NOT NULL,

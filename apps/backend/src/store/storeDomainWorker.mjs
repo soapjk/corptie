@@ -33,7 +33,7 @@ import { createSessionApplicationDomain } from "./sessionApplicationDomain.mjs";
 import { createMemoryUserDomain } from "./memoryUserDomain.mjs";
 import { createKnowledgeDomainBundle } from "./knowledgeDomainBundle.mjs";
 import { createEntityPresentationDomain } from "./entityPresentationDomain.mjs";
-import { createWorkWorkspaceDomain } from "./workWorkspaceDomain.mjs";
+import { createProjectWorkspaceDomain } from "./projectWorkspaceDomain.mjs";
 import { createSessionInteractionDomain } from "./sessionInteractionDomain.mjs";
 import { createProviderTerminalDomain } from "./providerTerminalDomain.mjs";
 import { createCoordinationDatabaseDomain } from "./coordinationDomainCommands.mjs";
@@ -157,7 +157,7 @@ handlers = {
   ...abilityHandlers,
   ...productEvents,
   ...coordination.handlers,
-  ...createWorkWorkspaceDomain(store),
+  ...createProjectWorkspaceDomain(store),
   ...createEntityPresentationDomain(store),
   ...knowledge.handlers,
   ...createMemoryUserDomain(store),
@@ -264,11 +264,11 @@ handlers = {
     }
     return true;
   },
-  firstRunHasWorks: () => Boolean(store.selectOne("SELECT 1 FROM works LIMIT 1")),
+  firstRunHasProjects: () => Boolean(store.selectOne("SELECT 1 FROM projects LIMIT 1")),
   firstRunHasProviderUsage: id => store.sessionReadRepository.hasVisibleProvider(id),
-  firstRunWorkSession: () => {
-    const work = store.selectOne("SELECT id FROM works ORDER BY created_at DESC LIMIT 1");
-    const session = work && store.getWorkChatSession(work.id);
+  firstRunProjectSession: () => {
+    const project = store.selectOne("SELECT id FROM projects ORDER BY created_at DESC LIMIT 1");
+    const session = project && store.getProjectChatSession(project.id);
     return session ? { id: session.id } : null;
   },
   firstRunAssistantSession: () => {

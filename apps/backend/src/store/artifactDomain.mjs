@@ -64,7 +64,7 @@ export function createArtifactDomain(store) {
       return stored;
     });
     const context = { kind: isSessionDelivery(operation.actor) ? "child_delivery" : "local_user",
-      actorId: operation.actor.id, workId: operation.workId, childDeliveryOperationId: operation.operationId,
+      actorId: operation.actor.id, projectId: operation.projectId, childDeliveryOperationId: operation.operationId,
       childDeliverySnapshot: operation.snapshot };
     return { operation, pin, versions, context };
   }

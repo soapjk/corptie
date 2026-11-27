@@ -25,9 +25,9 @@ export function readGitArtifactPromotionReceipts(store,p0,p1,p2) { return store.
         WHERE p.repository_path=? AND p.target_path=? AND p.content_hash=?`,[p0,p1,p2]); }
 export function readWorktreeDeliveryOwner(store,p0) { return store.selectOne("SELECT 1 FROM task_delivery_worktrees WHERE worktree_id=? LIMIT 1",[p0]); }
 export function readWorktreeDeliveryOwnerForRemoval(store,p0) { return store.selectOne("SELECT 1 FROM task_delivery_worktrees WHERE worktree_id=? LIMIT 1",[p0]); }
-export function readRetiredWorktreeStartups(store,p0) { return store.selectAll("SELECT startup_operation_id,worktree_base_context_json FROM work_session_startup_operations WHERE worktree_id=?",[p0]); }
+export function readRetiredWorktreeStartups(store,p0) { return store.selectAll("SELECT startup_operation_id,worktree_base_context_json FROM project_session_startup_operations WHERE worktree_id=?",[p0]); }
 export function readSnapshotDeliveryReferences(store,p0,p1) { return store.selectAll("SELECT task_id FROM task_delivery_worktrees WHERE base_commit_oid=? AND worktree_id<>?",[p0,p1]); }
-export function readSnapshotStartupReferences(store,p0,p1) { return store.selectAll("SELECT startup_operation_id,worktree_base_context_json FROM work_session_startup_operations WHERE startup_operation_id<>? AND (worktree_id IS NULL OR worktree_id<>?)",[p0,p1]); }
+export function readSnapshotStartupReferences(store,p0,p1) { return store.selectAll("SELECT startup_operation_id,worktree_base_context_json FROM project_session_startup_operations WHERE startup_operation_id<>? AND (worktree_id IS NULL OR worktree_id<>?)",[p0,p1]); }
 export function readSnapshotIntegrationReferences(store,p0) { return store.selectAll("SELECT details_json FROM worktree_integration_jobs WHERE repository_id=? AND status IN ('queued','running','paused','cancellation_requested','replanning')",[p0]); }
 export function readGitRepositoryForPath(store,p0,p1) { return store.selectOne("SELECT repository_id FROM git_worktrees WHERE path=? OR canonical_path=? LIMIT 1",[p0,p1]); }
 export function readConflictDecisionWait(store, taskId, sessionId, instructionId) {
@@ -66,7 +66,7 @@ export function readApprovedChildDeliveryRow(store, operationId) {
 }
 export function readFailedTaskDeletion(store,p0) { return store.selectOne("SELECT operation_id FROM task_deletion_operations WHERE task_id=? AND state='failed' ORDER BY rowid DESC LIMIT 1",[p0]); }
 export function readPriorFailedTaskDeletion(store,p0) { return store.selectOne("SELECT operation_id FROM task_deletion_operations WHERE task_id=? AND state='failed' ORDER BY rowid DESC LIMIT 1",[p0]); }
-export function readTaskActiveStartup(store,p0) { return store.selectOne(`SELECT startup_operation_id FROM work_session_startup_operations WHERE task_id=?
+export function readTaskActiveStartup(store,p0) { return store.selectOne(`SELECT startup_operation_id FROM project_session_startup_operations WHERE task_id=?
        AND state IN ('allocated','worktree_prepared','session_bound','provider_bound','compensating') LIMIT 1`,[p0]); }
 export function readTaskActiveExecutionSpace(store,p0) { return store.selectOne("SELECT execution_space_id FROM execution_spaces WHERE task_id=? AND status IN ('pending','preparing','binding') LIMIT 1",[p0]); }
 export function readDeletionChildTasks(store,p0) { return store.selectAll("SELECT id FROM tasks WHERE parent_task_id=? AND COALESCE(deletion_status,'')<>'deleted' ORDER BY id",[p0]); }

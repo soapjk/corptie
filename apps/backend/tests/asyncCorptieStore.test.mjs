@@ -101,12 +101,12 @@ test("a blocked read does not block the event loop or independent writer, and it
     const result = await store.createSession({ id: "independent-write" });
     assert.equal(result.id, "independent-write");
     await blocked;
-    assert.ok(beats >= 3, "database work must not execute on the parent event loop");
+    assert.ok(beats >= 3, "database project must not execute on the parent event loop");
     assert.equal((await store.getSession({ id: "after-replacement" })).id, "after-replacement");
   } finally { clearInterval(heartbeat); await store.close(); }
 });
 
-test("read cancellation retires the reader and queued work has a bounded deadline", async () => {
+test("read cancellation retires the reader and queued project has a bounded deadline", async () => {
   const store = fakeStore({ readQueueCapacity: 1, readTimeoutMs: 3000 });
   await store.initialize();
   const controller = new AbortController();
@@ -137,7 +137,7 @@ test("a timed-out write is settled without an unknown state and is never replaye
       error => error.code === "STORE_WRITE_NOT_COMMITTED" && error.retryable === true);
     assert.equal(changes, 0, "no commit notification for a write that did not commit");
     // Reads are unaffected and later writes run on a replacement Worker.
-    assert.equal((await store.getSession({ id: "reads-still-work" })).id, "reads-still-work");
+    assert.equal((await store.getSession({ id: "reads-still-project" })).id, "reads-still-project");
     assert.equal((await store.createSession({ id: "next-command" })).id, "next-command");
   } finally { await store.close(); await rm(directory, { recursive: true, force: true }); }
 });
@@ -152,7 +152,7 @@ test("writer crash is decided by the receipt and does not poison later reads or 
   } finally { await store.close(); }
 });
 
-test("close rejects queued work without submission and settles an active write without an unknown state", async () => {
+test("close rejects queued project without submission and settles an active write without an unknown state", async () => {
   const store = fakeStore({ writeTimeoutMs: 5000 });
   await store.initialize();
   // Shutdown cannot wait for a replacement Worker, so the write is reported as
@@ -222,13 +222,13 @@ test("real domain Worker performs SQLite reads and transactions without a parent
     assert.deepEqual(await store.getItems(created.id), []);
     await store.renameSession(created.id, "Renamed");
     assert.equal((await store.getSession(created.id)).title, "Renamed");
-    const work = await store.createWork({ name: "RPC_Work", contributorAgentIds: [PLATFORM_ASSISTANT_ID] });
-    const task = await store.createTask({ title: "RPC_Task", workId: work.id });
+    const project = await store.createProject({ name: "RPC_Project", contributorAgentIds: [PLATFORM_ASSISTANT_ID] });
+    const task = await store.createTask({ title: "RPC_Task", projectId: project.id });
     const beforeBindingRefusal = committed;
-    await assert.rejects(store.bindSessionToTask(created.id, task.id, "work:wrong"), { code: "SESSION_TASK_WORK_MISMATCH" });
+    await assert.rejects(store.bindSessionToTask(created.id, task.id, "project:wrong"), { code: "SESSION_TASK_PROJECT_MISMATCH" });
     assert.equal(committed, beforeBindingRefusal);
     assert.equal((await store.getTask(task.id)).current_session_id, null);
-    assert.equal((await store.bindSessionToTask(created.id, task.id, work.id)).taskId, task.id);
+    assert.equal((await store.bindSessionToTask(created.id, task.id, project.id)).taskId, task.id);
     assert.equal((await store.getTask(task.id)).current_session_id, created.id);
     await store.renameSession(created.id, "WorkerName");
     assert.equal((await store.getSession(created.id)).title, "WorkerName");

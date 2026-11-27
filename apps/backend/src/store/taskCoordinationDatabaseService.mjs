@@ -258,7 +258,7 @@ export class TaskCoordinationDatabaseService {
       const child = session?.taskId && this.store.getTask(session.taskId);
       const parent = child?.parent_task_id && this.store.getTask(child.parent_task_id);
       const main = parent?.current_session_id && this.store.getLogicalSessionByLegacySessionId(parent.current_session_id);
-      if (!child || child.id !== authorization.childTaskId || child.work_id !== parent?.work_id
+      if (!child || child.id !== authorization.childTaskId || child.project_id !== parent?.project_id
         || row.source_id !== work.taskId || main?.logicalSessionId !== authorization.mainSessionId) fail("COORDINATION_REPORT_SCOPE_INVALID");
       this.shadow?.assertRecipient(row, main.logicalSessionId);
       return;
@@ -430,7 +430,7 @@ export class TaskCoordinationDatabaseService {
     // this explicit retry to that attempt before asynchronous work begins.
     // The Task is not a dispatch target until its Session is actually ready.
     const startup = !row.target_task_id && this.store.selectOne(`SELECT o.startup_operation_id
-      FROM tasks t JOIN work_session_startup_operations o ON o.task_id=t.id
+      FROM tasks t JOIN project_session_startup_operations o ON o.task_id=t.id
       WHERE t.created_by_session_id=? AND t.idempotency_key=? ORDER BY o.rowid DESC LIMIT 1`,
       [row.source_session_id, `coordination:${id}`]);
     if (startup) request.retryStartupOperationId = startup.startup_operation_id;
@@ -547,7 +547,7 @@ export class TaskCoordinationDatabaseService {
     if (latest?.task_id !== work.taskId) return;
     const parent = this.store.getTask(child.parent_task_id);
     const main = parent?.current_session_id && this.store.getLogicalSessionByLegacySessionId(parent.current_session_id);
-    if (!main || parent.work_id !== child.work_id) return;
+    if (!main || parent.project_id !== child.project_id) return;
     const target = this.shadow.mailboxRecipient(main.logicalSessionId);
     const key = `child-stop:${work.taskId}:${work.targetTurnId ?? "none"}:${work.status}`;
     if (this.store.selectOne("SELECT 1 FROM session_mailbox_messages WHERE source_type='background' AND source_id=? AND json_extract(authorization_json,'$.idempotencyKey')=? LIMIT 1", [work.taskId,key])) {

@@ -6,7 +6,7 @@ import { recoveryStableJson } from "../recoveryStableJson.mjs";
 import { sessionEventFromRow } from "../sessionEventRow.mjs";
 
 export class SessionRecoveryRepository {
-  constructor({ getDatabase, selectOne, selectAll, runInTransaction, getLogicalSession, getSession, assertLogicalSessionRoute, assertLogicalWorkSessionBinding, getSessionToolCatalogMaterialization, listArtifactReferences, listSessionContextReferences, scheduleSave, insertAppliedSessionToolCatalogMaterialization }) {
+  constructor({ getDatabase, selectOne, selectAll, runInTransaction, getLogicalSession, getSession, assertLogicalSessionRoute, assertLogicalProjectSessionBinding, getSessionToolCatalogMaterialization, listArtifactReferences, listSessionContextReferences, scheduleSave, insertAppliedSessionToolCatalogMaterialization }) {
     this.getDatabase = getDatabase;
     this.selectOne = selectOne;
     this.selectAll = selectAll;
@@ -14,7 +14,7 @@ export class SessionRecoveryRepository {
     this.getLogicalSession = getLogicalSession;
     this.getSession = getSession;
     this.assertLogicalSessionRoute = assertLogicalSessionRoute;
-    this.assertLogicalWorkSessionBinding = assertLogicalWorkSessionBinding;
+    this.assertLogicalProjectSessionBinding = assertLogicalProjectSessionBinding;
     this.getSessionToolCatalogMaterialization = getSessionToolCatalogMaterialization;
     this.listArtifactReferences = listArtifactReferences;
     this.listSessionContextReferences = listSessionContextReferences;
@@ -77,7 +77,7 @@ export class SessionRecoveryRepository {
         throw error;
       }
       this.assertLogicalSessionRoute(logicalSessionId);
-      const workBinding = this.assertLogicalWorkSessionBinding(logicalSessionId);
+      const projectBinding = this.assertLogicalProjectSessionBinding(logicalSessionId);
       const triggerDeliveryId = input.triggerDeliveryId == null
         ? null
         : requiredText(input.triggerDeliveryId, "triggerDeliveryId");
@@ -136,8 +136,8 @@ export class SessionRecoveryRepository {
         workspaceId: logical.activeWorkspaceId ?? null,
         worktreeId: binding.worktreeId ?? null,
         boundCwd: binding.boundCwd,
-        workId: workBinding.workId ?? session.workId ?? null,
-        taskId: workBinding.taskId ?? session.taskId ?? null,
+        projectId: projectBinding.projectId ?? session.projectId ?? null,
+        taskId: projectBinding.taskId ?? session.taskId ?? null,
         instructionSources: binding.instructionSources ?? [],
         permissionSnapshot: binding.permissionSnapshot ?? {},
         toolCatalog: toolCatalog ? {
@@ -660,7 +660,7 @@ export class SessionRecoveryRepository {
         [JSON.stringify(replacement), JSON.stringify(input.metrics ?? {}), timestamp, timestamp, attempt.attemptId]
       );
       this.assertLogicalSessionRoute(attempt.logicalSessionId);
-      this.assertLogicalWorkSessionBinding(attempt.logicalSessionId);
+      this.assertLogicalProjectSessionBinding(attempt.logicalSessionId);
     });
     this.scheduleSave();
     return this.getSessionRecoveryAttempt(attempt.attemptId);

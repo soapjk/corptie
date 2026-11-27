@@ -182,7 +182,7 @@ export class TaskDeletionRepository {
       throw error;
     }
     this.runInTransaction(() => {
-      this.db.run(`UPDATE project_integration_runs SET conflict_task_id=NULL WHERE conflict_task_id=?`, [id]);
+      this.db.run(`UPDATE repository_integration_runs SET conflict_task_id=NULL WHERE conflict_task_id=?`, [id]);
       // A retained Worktree remains in the project inventory, but no longer
       // participates as a live Task delivery. Historical receipts stay intact.
       this.db.run("DELETE FROM task_delivery_worktrees WHERE task_id=?", [id]);

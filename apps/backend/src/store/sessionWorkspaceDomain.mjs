@@ -49,12 +49,12 @@ class SessionWorkspaceDatabase {
     this.store.db.run(
       `INSERT INTO workspace_creation_requests (
         operation_id, idempotency_key, input_fingerprint, source_role_id,
-        source_session_id, logical_session_id, work_id, task_id,
+        source_session_id, logical_session_id, project_id, task_id,
         repository_id, target_path, status, failure_stage, request_json, result_json,
         error_code, error_message, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'workspace_creation', ?, NULL, NULL, NULL, ?, ?)`,
       [operationId, idempotencyKey, fingerprint, scope.session.agentId ?? null, scope.session.id,
-        scope.logical.logicalSessionId, scope.session.workId, scope.session.taskId ?? null,
+        scope.logical.logicalSessionId, scope.session.projectId, scope.session.taskId ?? null,
         scope.logical.repositoryId, targetPath, JSON.stringify(input), timestamp, timestamp]
     );
     this.store.scheduleSave();
@@ -81,16 +81,16 @@ class SessionWorkspaceDatabase {
         "context_validation"
       );
     }
-    const workId = required(
-      metadata?.workId,
-      "x-corptie-work-id",
-      "WORKSPACE_WORK_CONTEXT_REQUIRED",
+    const projectId = required(
+      metadata?.projectId ?? metadata?.workId,
+      "x-corptie-project-id",
+      "WORKSPACE_PROJECT_CONTEXT_REQUIRED",
       "context_validation"
     );
-    if (!session.workId || session.workId !== workId) {
+    if (!session.projectId || session.projectId !== projectId) {
       throw coded(
-        "WORKSPACE_WORK_CONTEXT_MISMATCH",
-        `Request Work ${workId} does not match source Session ${logical.logicalSessionId}.`,
+        "WORKSPACE_PROJECT_CONTEXT_MISMATCH",
+        `Request Project ${projectId} does not match source Session ${logical.logicalSessionId}.`,
         403,
         "context_validation"
       );
@@ -108,22 +108,22 @@ class SessionWorkspaceDatabase {
       || session.archived || logical.archived) {
       throw coded("WORKSPACE_SESSION_ROUTE_STALE", "Workspace access requires the current Session binding.", 409, "route_validation");
     }
-    if (session.sessionKind === "worker" && (binding.taskSessionAuthorization !== "current" || this.store.getTask(session.taskId)?.work_id !== workId)) {
+    if (session.sessionKind === "worker" && (binding.taskSessionAuthorization !== "current" || this.store.getTask(session.taskId)?.project_id !== projectId)) {
       throw coded("WORKSPACE_SESSION_FORBIDDEN", "The Worker Session has no current Task authorization.", 403, "authorization");
     }
-    const work = this.store.getWork(workId);
-    if (!work) {
-      throw coded("WORKSPACE_WORK_NOT_FOUND", `Work ${workId} was not found.`, 404, "context_validation");
+    const project = this.store.getProject(projectId);
+    if (!project) {
+      throw coded("WORKSPACE_PROJECT_NOT_FOUND", `Project ${projectId} was not found.`, 404, "context_validation");
     }
-    if (!logical.repositoryId || this.store.getGitRepositoryForWorkspace(work.workspaceId)?.id !== logical.repositoryId) {
+    if (!logical.repositoryId || this.store.getGitRepositoryForWorkspace(project.workspaceId)?.id !== logical.repositoryId) {
       throw coded(
-        "WORKSPACE_WORK_ACCESS_DENIED",
-        `Work ${workId} is not authorized for Session repository ${logical.repositoryId ?? "<missing>"}.`,
+        "WORKSPACE_PROJECT_ACCESS_DENIED",
+        `Project ${projectId} is not authorized for Session repository ${logical.repositoryId ?? "<missing>"}.`,
         403,
         "authorization"
       );
     }
-    return { session, logical, work };
+    return { session, logical, project };
   }
 
 }
@@ -132,7 +132,7 @@ function context(scope) {
   return {
     sourceSessionId: scope.logical.logicalSessionId,
     providerSessionId: scope.session.id,
-    workId: scope.session.workId,
+    projectId: scope.session.projectId,
     taskId: scope.session.taskId ?? null,
     repositoryId: scope.logical.repositoryId
   };

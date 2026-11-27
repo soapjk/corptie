@@ -1,6 +1,6 @@
 // Schema text is ordered by migrations/index.mjs; execution remains owned by CorptieStore.
-export const workTaskSchemaSql = `
-      CREATE TABLE IF NOT EXISTS works (
+export const projectTaskSchemaSql = `
+      CREATE TABLE IF NOT EXISTS projects (
         id TEXT PRIMARY KEY,
         workspace_id TEXT NOT NULL UNIQUE,
         name TEXT NOT NULL,
@@ -14,23 +14,23 @@ export const workTaskSchemaSql = `
         FOREIGN KEY (workspace_id) REFERENCES workspaces(workspace_id) ON DELETE RESTRICT
       );
 
-      CREATE TABLE IF NOT EXISTS work_contributors (
-        work_id TEXT NOT NULL,
+      CREATE TABLE IF NOT EXISTS project_contributors (
+        project_id TEXT NOT NULL,
         agent_id TEXT NOT NULL,
         role TEXT NOT NULL DEFAULT 'contributor' CHECK (role IN ('contributor')),
         is_primary INTEGER NOT NULL DEFAULT 0 CHECK (is_primary IN (0, 1)),
         created_at TEXT NOT NULL,
-        PRIMARY KEY (work_id, agent_id),
-        FOREIGN KEY (work_id) REFERENCES works(id) ON DELETE CASCADE,
+        PRIMARY KEY (project_id, agent_id),
+        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
         FOREIGN KEY (agent_id) REFERENCES agents(agent_id) ON DELETE RESTRICT
       );
 
-      CREATE UNIQUE INDEX IF NOT EXISTS idx_work_contributors_one_primary
-      ON work_contributors(work_id) WHERE is_primary = 1;
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_project_contributors_one_primary
+      ON project_contributors(project_id) WHERE is_primary = 1;
 
       CREATE TABLE IF NOT EXISTS tasks (
         id TEXT PRIMARY KEY,
-        work_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
         title TEXT NOT NULL,
         priority TEXT NOT NULL DEFAULT 'medium',
         lifecycle_state TEXT NOT NULL DEFAULT 'todo',
@@ -42,7 +42,7 @@ export const workTaskSchemaSql = `
         revision INTEGER NOT NULL DEFAULT 1,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
-        FOREIGN KEY (work_id) REFERENCES works(id) ON DELETE CASCADE,
+        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
         FOREIGN KEY (main_agent_id) REFERENCES agents(agent_id) ON DELETE RESTRICT
       );
 
@@ -70,7 +70,7 @@ export const workTaskSchemaSql = `
         receipt_id TEXT PRIMARY KEY,
         token_hash TEXT NOT NULL UNIQUE,
         task_id TEXT NOT NULL,
-        work_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
         source_type TEXT NOT NULL CHECK (source_type IN (
           'direct_macos_ui_action', 'direct_session_user_instruction'
         )),
@@ -88,7 +88,7 @@ export const workTaskSchemaSql = `
         consumed_at TEXT,
         metadata_json TEXT NOT NULL DEFAULT '{}',
         FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE RESTRICT,
-        FOREIGN KEY (work_id) REFERENCES works(id) ON DELETE RESTRICT
+        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE RESTRICT
       );
 
       CREATE UNIQUE INDEX IF NOT EXISTS idx_task_completion_intent_request
@@ -97,18 +97,18 @@ export const workTaskSchemaSql = `
       CREATE TABLE IF NOT EXISTS task_completion_authorizations (
         operation_id TEXT PRIMARY KEY,
         task_id TEXT NOT NULL,
-        work_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
         source_type TEXT NOT NULL,
         nonce TEXT NOT NULL UNIQUE,
         validated_at TEXT NOT NULL,
         FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE RESTRICT,
-        FOREIGN KEY (work_id) REFERENCES works(id) ON DELETE RESTRICT
+        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE RESTRICT
       );
 
       CREATE TABLE IF NOT EXISTS task_completion_operations (
         operation_id TEXT PRIMARY KEY,
         task_id TEXT NOT NULL,
-        work_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
         result TEXT NOT NULL CHECK (result IN ('succeeded', 'rejected')),
         source_type TEXT NOT NULL,
         logical_session_id TEXT,
@@ -125,7 +125,7 @@ export const workTaskSchemaSql = `
         details_json TEXT NOT NULL DEFAULT '{}',
         created_at TEXT NOT NULL,
         FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE RESTRICT,
-        FOREIGN KEY (work_id) REFERENCES works(id) ON DELETE RESTRICT
+        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE RESTRICT
       );
 
       CREATE UNIQUE INDEX IF NOT EXISTS idx_task_completion_idempotency
@@ -136,7 +136,7 @@ export const workTaskSchemaSql = `
       CREATE TABLE IF NOT EXISTS task_cancellation_operations (
         operation_id TEXT PRIMARY KEY,
         task_id TEXT NOT NULL,
-        work_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
         source_type TEXT NOT NULL,
         actor_session_id TEXT,
         authority_type TEXT NOT NULL,
@@ -149,7 +149,7 @@ export const workTaskSchemaSql = `
         canceled_at TEXT NOT NULL,
         created_at TEXT NOT NULL,
         FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE RESTRICT,
-        FOREIGN KEY (work_id) REFERENCES works(id) ON DELETE RESTRICT
+        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE RESTRICT
       );
 
       CREATE UNIQUE INDEX IF NOT EXISTS idx_task_cancellation_idempotency
@@ -202,9 +202,9 @@ export const workTaskSchemaSql = `
       CREATE INDEX IF NOT EXISTS idx_task_deletion_recovery
       ON task_deletion_operations(state, updated_at);
 
-      CREATE TABLE IF NOT EXISTS work_session_startup_operations (
+      CREATE TABLE IF NOT EXISTS project_session_startup_operations (
         startup_operation_id TEXT PRIMARY KEY,
-        work_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
         task_id TEXT NOT NULL,
         assignee_agent_id TEXT NOT NULL,
         expected_task_version INTEGER NOT NULL,
@@ -253,7 +253,7 @@ export const workTaskSchemaSql = `
         UNIQUE (task_id, idempotency_key),
         CHECK ((state='ready' AND ready_at IS NOT NULL) OR (state<>'ready' AND ready_at IS NULL)),
         FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE RESTRICT,
-        FOREIGN KEY (work_id) REFERENCES works(id) ON DELETE RESTRICT,
+        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE RESTRICT,
         FOREIGN KEY (assignee_agent_id) REFERENCES agents(agent_id) ON DELETE RESTRICT,
         FOREIGN KEY (repository_id) REFERENCES git_repositories(repository_id) ON DELETE RESTRICT,
         FOREIGN KEY (worktree_id) REFERENCES git_worktrees(worktree_id) ON DELETE RESTRICT,
@@ -261,21 +261,21 @@ export const workTaskSchemaSql = `
         FOREIGN KEY (legacy_session_id) REFERENCES sessions(id) ON DELETE RESTRICT
       );
 
-      CREATE UNIQUE INDEX IF NOT EXISTS idx_work_session_startup_active_task
-      ON work_session_startup_operations(task_id)
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_project_session_startup_active_task
+      ON project_session_startup_operations(task_id)
       WHERE state IN ('allocated', 'worktree_prepared', 'session_bound', 'provider_bound', 'compensating');
 
-      CREATE UNIQUE INDEX IF NOT EXISTS idx_work_session_startup_ready_task
-      ON work_session_startup_operations(task_id)
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_project_session_startup_ready_task
+      ON project_session_startup_operations(task_id)
       WHERE state='ready';
 
-      CREATE INDEX IF NOT EXISTS idx_work_session_startup_recovery
-      ON work_session_startup_operations(state, lease_expires_at, updated_at);
+      CREATE INDEX IF NOT EXISTS idx_project_session_startup_recovery
+      ON project_session_startup_operations(state, lease_expires_at, updated_at);
 
-      CREATE TABLE IF NOT EXISTS work_session_startup_bindings (
+      CREATE TABLE IF NOT EXISTS project_session_startup_bindings (
         provider_binding_id TEXT PRIMARY KEY,
         startup_operation_id TEXT NOT NULL UNIQUE,
-        work_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
         task_id TEXT NOT NULL,
         logical_session_id TEXT NOT NULL,
         repository_id TEXT NOT NULL,
@@ -306,26 +306,26 @@ export const workTaskSchemaSql = `
         UNIQUE (logical_session_id, binding_generation),
         CHECK ((head_kind='branch' AND branch IS NOT NULL AND detached_commit_oid IS NULL)
           OR (head_kind='detached' AND branch IS NULL AND detached_commit_oid IS NOT NULL)),
-        FOREIGN KEY (startup_operation_id) REFERENCES work_session_startup_operations(startup_operation_id) ON DELETE RESTRICT,
+        FOREIGN KEY (startup_operation_id) REFERENCES project_session_startup_operations(startup_operation_id) ON DELETE RESTRICT,
         FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE RESTRICT,
-        FOREIGN KEY (work_id) REFERENCES works(id) ON DELETE RESTRICT,
+        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE RESTRICT,
         FOREIGN KEY (repository_id) REFERENCES git_repositories(repository_id) ON DELETE RESTRICT,
         FOREIGN KEY (worktree_id) REFERENCES git_worktrees(worktree_id) ON DELETE RESTRICT
       );
 
-      CREATE UNIQUE INDEX IF NOT EXISTS idx_work_session_startup_current_generation
-      ON work_session_startup_bindings(logical_session_id)
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_project_session_startup_current_generation
+      ON project_session_startup_bindings(logical_session_id)
       WHERE status IN ('binding', 'ready');
 
-      CREATE TRIGGER IF NOT EXISTS work_session_startup_binding_path_immutable
-      BEFORE UPDATE OF canonical_worktree_path ON work_session_startup_bindings
+      CREATE TRIGGER IF NOT EXISTS project_session_startup_binding_path_immutable
+      BEFORE UPDATE OF canonical_worktree_path ON project_session_startup_bindings
       WHEN NEW.canonical_worktree_path IS NOT OLD.canonical_worktree_path
       BEGIN
         SELECT RAISE(ABORT, 'START_BINDING_PATH_IMMUTABLE');
       END;
 
-      CREATE TRIGGER IF NOT EXISTS work_session_startup_binding_ready_guard
-      BEFORE UPDATE OF status ON work_session_startup_bindings
+      CREATE TRIGGER IF NOT EXISTS project_session_startup_binding_ready_guard
+      BEFORE UPDATE OF status ON project_session_startup_bindings
       WHEN NEW.status='ready' AND (
         NEW.provider_resource_id IS NULL OR TRIM(NEW.provider_resource_id)=''
         OR NEW.provider_cwd_proof IS NULL OR TRIM(NEW.provider_cwd_proof)=''
@@ -337,7 +337,7 @@ export const workTaskSchemaSql = `
         SELECT RAISE(ABORT, 'START_PROVIDER_PROOF_REQUIRED');
       END;
 
-      CREATE TABLE IF NOT EXISTS work_session_startup_receipts (
+      CREATE TABLE IF NOT EXISTS project_session_startup_receipts (
         startup_operation_id TEXT PRIMARY KEY,
         provider_binding_id TEXT NOT NULL,
         binding_generation INTEGER NOT NULL,
@@ -346,11 +346,11 @@ export const workTaskSchemaSql = `
         receipt_json TEXT NOT NULL,
         created_at TEXT NOT NULL,
         resource_version INTEGER NOT NULL,
-        FOREIGN KEY (startup_operation_id) REFERENCES work_session_startup_operations(startup_operation_id) ON DELETE RESTRICT,
-        FOREIGN KEY (provider_binding_id) REFERENCES work_session_startup_bindings(provider_binding_id) ON DELETE RESTRICT
+        FOREIGN KEY (startup_operation_id) REFERENCES project_session_startup_operations(startup_operation_id) ON DELETE RESTRICT,
+        FOREIGN KEY (provider_binding_id) REFERENCES project_session_startup_bindings(provider_binding_id) ON DELETE RESTRICT
       );
 
-      CREATE TABLE IF NOT EXISTS work_session_startup_audit (
+      CREATE TABLE IF NOT EXISTS project_session_startup_audit (
         audit_id TEXT PRIMARY KEY,
         startup_operation_id TEXT NOT NULL,
         event TEXT NOT NULL,
@@ -361,16 +361,16 @@ export const workTaskSchemaSql = `
         binding_generation INTEGER,
         details_json TEXT NOT NULL DEFAULT '{}',
         created_at TEXT NOT NULL,
-        FOREIGN KEY (startup_operation_id) REFERENCES work_session_startup_operations(startup_operation_id) ON DELETE RESTRICT
+        FOREIGN KEY (startup_operation_id) REFERENCES project_session_startup_operations(startup_operation_id) ON DELETE RESTRICT
       );
 
-      CREATE INDEX IF NOT EXISTS idx_work_session_startup_audit_operation
-      ON work_session_startup_audit(startup_operation_id, created_at, audit_id);
+      CREATE INDEX IF NOT EXISTS idx_project_session_startup_audit_operation
+      ON project_session_startup_audit(startup_operation_id, created_at, audit_id);
 
-      CREATE TRIGGER IF NOT EXISTS work_session_startup_operation_ready_guard
-      BEFORE UPDATE OF state ON work_session_startup_operations
+      CREATE TRIGGER IF NOT EXISTS project_session_startup_operation_ready_guard
+      BEFORE UPDATE OF state ON project_session_startup_operations
       WHEN NEW.state='ready' AND NOT EXISTS (
-        SELECT 1 FROM work_session_startup_receipts receipt
+        SELECT 1 FROM project_session_startup_receipts receipt
         WHERE receipt.startup_operation_id=NEW.startup_operation_id
           AND receipt.provider_binding_id=NEW.provider_binding_id
           AND receipt.binding_generation=NEW.binding_generation

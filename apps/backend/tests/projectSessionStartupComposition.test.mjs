@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { createWorkSessionStartupComposition } from "../src/application/workSessionStartupComposition.mjs";
+import { createProjectSessionStartupComposition } from "../src/application/projectSessionStartupComposition.mjs";
 
 function fixture() {
   const calls = [];
@@ -21,7 +21,7 @@ function fixture() {
     getGitWorktree: () => null
   };
   const options = {
-    store, workService: { getTask: () => ({ id: "task:1", title: "Task", work_id: "work:1" }) },
+    store, projectService: { getTask: () => ({ id: "task:1", title: "Task", project_id: "project:1" }) },
     agentProviderRegistry: {},
     sessionApplicationService: {
       resumeSession: async (...args) => calls.push(["resume", ...args]),
@@ -30,17 +30,17 @@ function fixture() {
     forkContextForTask: async (id) => ({ taskId: id }),
     prepareConversationForkWorkspace: async () => {},
     ensureTaskWorkspace: async () => {},
-    createProviderWorkSession: async (input) => { calls.push(["create", input]); return session; },
+    createProviderProjectSession: async (input) => { calls.push(["create", input]); return session; },
     requiredWorkspaceInstructionSources: async () => ["workspace"],
     knownGlobalInstructionSources: async () => ["global"],
     admitReliableSessionMessage: async (...args) => calls.push(["admit", ...args]),
     projectApplicationService: {}, gitWorkspaces: {}, projectCodeApplicationService: {},
     resolveSessionProviderId: (id) => id, emitEvent: () => {}
   };
-  const composition = createWorkSessionStartupComposition(options);
+  const composition = createProjectSessionStartupComposition(options);
   return {
     ...composition, store, session, calls,
-    port: composition.workSessionStartupCoordinator.providerWorkSessionPort
+    port: composition.projectSessionStartupCoordinator.providerProjectSessionPort
   };
 }
 
@@ -114,13 +114,13 @@ test("activation reports Tool finalization failures separately from initial Turn
 
 test("both execution strategies share one Provider port and one application authorization owner", () => {
   const f = fixture();
-  assert.equal(f.workSessionStartApplicationService.coordinator, f.workSessionStartupCoordinator);
-  assert.equal(f.workSessionStartApplicationService.managedSandboxCoordinator.providerWorkSessionPort, f.port);
+  assert.equal(f.projectSessionStartApplicationService.coordinator, f.projectSessionStartupCoordinator);
+  assert.equal(f.projectSessionStartApplicationService.managedSandboxCoordinator.providerProjectSessionPort, f.port);
 });
 
 test("compensation refuses to remove a Worktree whose inventory identity is missing", async () => {
   const f = fixture();
-  const result = await f.workSessionStartupCoordinator.compensateWorktree({
+  const result = await f.projectSessionStartupCoordinator.compensateWorktree({
     operation: {}, allocation: { worktreeId: "missing", repositoryId: "repository:1" }
   });
   assert.deepEqual(result, { manualRequired: true, removed: false });

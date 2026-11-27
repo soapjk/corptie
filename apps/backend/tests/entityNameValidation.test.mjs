@@ -5,19 +5,19 @@ import { generatedEntityTitle, isValidEntityTitle } from "../src/domain/entityTi
 import {
   validateEntityName,
   validateTaskInput,
-  validateWorkInput
-} from "../src/domain/workTaskValidation.mjs";
+  validateProjectInput
+} from "../src/domain/projectTaskValidation.mjs";
 
-test("Work, Task, and Agent names accept the unified title whitelist", () => {
-  for (const value of ["Work任务2026", "ABCxyz123", "纯中文名称", "MarketCow-SDK", "策略_v2", "_123", "-名称"]) {
+test("Project, Task, and Agent names accept the unified title whitelist", () => {
+  for (const value of ["Project任务2026", "ABCxyz123", "纯中文名称", "MarketCow-SDK", "策略_v2", "_123", "-名称"]) {
     assert.equal(validateEntityName(value, "name", "Agent"), value);
   }
   assert.equal(
-    validateWorkInput({ name: "Work甲1", contributorAgentIds: ["agent:one"] }).name,
-    "Work甲1"
+    validateProjectInput({ name: "Project甲1", contributorAgentIds: ["agent:one"] }).name,
+    "Project甲1"
   );
   assert.equal(
-    validateTaskInput({ workId: "work:one", title: "Task甲1" }).title,
+    validateTaskInput({ projectId: "project:one", title: "Task甲1" }).title,
     "Task甲1"
   );
 });
@@ -39,11 +39,11 @@ test("backend and all Swift clients share the same Unicode and punctuation corpu
   for (const { value, valid } of corpus) {
     assert.equal(isValidEntityTitle(value), valid, JSON.stringify(value));
     if (valid) {
-      assert.equal(validateTaskInput({ workId: "work:test", title: value }).title, value);
-      assert.equal(validateWorkInput({ name: value, contributorAgentIds: ["agent:test"] }).name, value);
+      assert.equal(validateTaskInput({ projectId: "project:test", title: value }).title, value);
+      assert.equal(validateProjectInput({ name: value, contributorAgentIds: ["agent:test"] }).name, value);
     } else {
-      assert.throws(() => validateTaskInput({ workId: "work:test", title: value }));
-      assert.throws(() => validateWorkInput({ name: value, contributorAgentIds: ["agent:test"] }));
+      assert.throws(() => validateTaskInput({ projectId: "project:test", title: value }));
+      assert.throws(() => validateProjectInput({ name: value, contributorAgentIds: ["agent:test"] }));
     }
   }
   for (const value of ["123 project", "Task。", "%", "name.with space", "旧标题（测试）"]) {
@@ -51,5 +51,5 @@ test("backend and all Swift clients share the same Unicode and punctuation corpu
   }
   // Updates without a title must not revalidate or rewrite historical titles.
   assert.deepEqual(validateTaskInput({ description: "New description" }, "update"), { description: "New description" });
-  assert.deepEqual(validateWorkInput({ description: "New description" }, "update"), { description: "New description" });
+  assert.deepEqual(validateProjectInput({ description: "New description" }, "update"), { description: "New description" });
 });

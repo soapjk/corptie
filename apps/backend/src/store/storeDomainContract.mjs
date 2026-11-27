@@ -5,7 +5,7 @@ import { sessionApplicationDomainOperations } from "./sessionApplicationDomainCo
 import { memoryUserDomainOperations } from "./memoryUserDomainContract.mjs";
 import { knowledgeDomainBundleOperations } from "./knowledgeDomainBundleContract.mjs";
 import { entityPresentationDomainOperations } from "./entityPresentationDomainContract.mjs";
-import { workWorkspaceDomainOperations } from "./workWorkspaceDomainContract.mjs";
+import { projectWorkspaceDomainOperations } from "./projectWorkspaceDomainContract.mjs";
 import { sessionInteractionDomainOperations } from "./sessionInteractionDomainContract.mjs";
 import { providerTerminalDomainOperations } from "./providerTerminalDomainContract.mjs";
 import { coordinationDomainContract } from "./coordinationDomainContract.mjs";
@@ -41,7 +41,7 @@ const reads = [
   "countActiveScheduledSessionRuns", "countPendingScheduledSessionRunsForLogicalSession", "getScheduledSessionRun", "getScheduledSessionRunByKey", "getScheduledSessionRunForAgentTask", "getScheduledSessionTask", "listExpiredActiveScheduledSessionTasks", "listExpiredScheduledSessionRuns", "listScheduledSessionEvents", "listScheduledSessionRuns", "listAllGitWorktrees",
   "sshWorkspaceConnection", "sshWorkspaceListConnections", "sshWorkspaceLocation", "sshWorkspaceObservation",
   "readSessionToolMetadata", "readSessionToolBinding", "readProspectiveSessionToolBinding", "readSessionToolInvocation",
-  "assertLogicalWorkSessionBinding", "readProjectCodeContext", "requireProjectCodeStartupReceipt", "readProjectStartupReceiptByReference",
+  "assertLogicalProjectSessionBinding", "readProjectCodeContext", "requireProjectCodeStartupReceipt", "readProjectStartupReceiptByReference",
   "getLatestProjectCodeSnapshot", "getProjectCodeReceipt", "getProjectCodeReceiptById", "readTaskCollaborationEdges",
   "getSessionEvent", "taskSummaryPendingPage", "taskSummaryBasis", "taskSummaryGet", "summaryRunningJobs", "summaryMissingJobs", "summaryOutdatedPage", "summaryBlockedJobs", "summaryContextMessages",
   "lastSessionEventSequence", "readDshTimelineRevisions", "readDataRootMigrationBlockers",
@@ -51,12 +51,12 @@ const reads = [
   "readStartupBootstrapCandidates", "readWorkspaceTransitionCheckpoint", "listEmptyActiveProviderBindings", "listLegacyHistoryRepairCandidates",
   "listUnusableReplacedTaskSessionIds", "listResumableSessionRecoveryAttempts", "listPendingWorkspaceTransitions",
   "listMemoryPage", "listProviderSessionBindings", "listProviderActiveThreads", "providerHasActiveRun",
-  "readProviderWorkspaceProof", "firstRunHasWorks", "firstRunHasProviderUsage", "firstRunWorkSession", "firstRunAssistantSession",
-  "getCoordinationRequestForUserOperation", "getSessionReferenceData", "getHistoricalSessionReferenceData", "getSession", "getTask", "getWork", "getAgent", "getWorkspace",
+  "readProviderWorkspaceProof", "firstRunHasProjects", "firstRunHasProviderUsage", "firstRunProjectSession", "firstRunAssistantSession",
+  "getCoordinationRequestForUserOperation", "getSessionReferenceData", "getHistoricalSessionReferenceData", "getSession", "getTask", "getProject", "getAgent", "getWorkspace",
   "listAgents", "listRegistrySkills", "listScheduledSessionTasks", "latestFailedSessionTurn",
-  "listSessions", "listSessionsByTask", "listSessionsByWork", "listSessionsByAgent",
-  "getWorkChatSession", "listSessionPage", "listSessionTitleIdentities",
-  "listTasks", "listTasksByWork", "listTaskPage", "listWorks", "listWorkspaces",
+  "listSessions", "listSessionsByTask", "listSessionsByProject", "listSessionsByAgent",
+  "getProjectChatSession", "listSessionPage", "listSessionTitleIdentities",
+  "listTasks", "listTasksByProject", "listTaskPage", "listProjects", "listWorkspaces",
   "getItems", "getSessionItem", "getSessionContextUsage", "getDetail", "getItemsForTurn", "getFileChangeItemsForTurn",
   "getLatestTimelineItemWindow", "getTimelineItemWindow", "getSessionTimelineHistoryPage",
   "sessionTimelineRevision", "sessionTimelineChangesAfter", "listSessionTimelineRevisions",
@@ -64,7 +64,7 @@ const reads = [
   "getMessageDelivery", "getMessageDeliveryForMessage", "getMessageDeliveryForProviderTurn",
   "getAgentTask", "getRunningAgentTaskForSession", "getSessionRuntimeBlocker",
   "getGitRepository", "getGitRepositoryForWorkspace", "getGitWorktree", "listGitWorktrees",
-  "getTaskDeliveryBinding", "getTaskWorkspaceContext", "getArtifact", "getArtifactVersion", "getArtifactReference", "countArtifactsReferencedByTask", "countArtifactsByWork",
+  "getTaskDeliveryBinding", "getTaskWorkspaceContext", "getArtifact", "getArtifactVersion", "getArtifactReference", "countArtifactsReferencedByTask", "countArtifactsByProject",
   "getRuntimeState", "getSessionContextReference", "listSessionContextReferences"
 ];
 const writes = [
@@ -89,8 +89,8 @@ const writes = [
   "putProjectCodeReceipt", "changeClientInspectorMemory", "pollAutomationNotifications", "upsertProviderModelUsage", "ensureAssistantAgent", "ensureFirstRunAssistantGreeting",
   "createSession", "upsertSession", "closeSession", "archiveSession", "pinSession",
   "reorderSessions", "renameSession", "setActiveChoicePrompt", "clearActiveChoicePrompt",
-  "createTask", "setTaskArchived", "createWork", "updateWork", "createWorkspace",
-  "bindSessionToTask", "bindSessionToWork", "setSessionKind", "createUserMessageDelivery",
+  "createTask", "setTaskArchived", "createProject", "updateProject", "createWorkspace",
+  "bindSessionToTask", "bindSessionToProject", "setSessionKind", "createUserMessageDelivery",
   "upsertTimelineItemProjection", "markSessionMessagesRead", "updateMessageDelivery",
   "touchSessionProjectionDependency", "setRuntimeState", "createSessionContextReference", "updateSessionContextReference",
   "deleteSessionContextReference"
@@ -108,7 +108,7 @@ export const storeDomainOperations = Object.freeze(Object.fromEntries([
   ...Object.entries(providerTerminalDomainOperations),
   ...Object.entries(sessionInteractionDomainOperations),
   ...Object.entries(coordinationDomainContract),
-  ...Object.entries(workWorkspaceDomainOperations),
+  ...Object.entries(projectWorkspaceDomainOperations),
   ...Object.entries(entityPresentationDomainOperations),
   ...Object.entries(memoryUserDomainOperations),
   ...Object.entries(knowledgeDomainBundleOperations),

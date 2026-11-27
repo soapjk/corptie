@@ -21,7 +21,7 @@ parentPort.on('message', ({ requestId, operation, input }) => {
       const task = store.getTask(input.taskId);
       if (!task || task.archived || task.deletion_status) throw Object.assign(new Error('Child task is no longer available.'),
         { code: 'CHILD_DELIVERY_SCOPE_INVALID', statusCode: 409 });
-      if (input.expected && (task.work_id !== input.expected.workId
+      if (input.expected && (task.project_id !== input.expected.projectId
         || task.parent_task_id !== input.expected.parentTaskId
         || task.resource_version !== input.expected.resourceVersion)) {
         throw Object.assign(new Error('Child task changed before artifact inspection.'),

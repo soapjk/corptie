@@ -4,7 +4,7 @@ import { registrySchemaSql } from "./registrySchemaSql.mjs";
 import { collaborationSchemaSql } from "./collaborationSchemaSql.mjs";
 import { executionQueueSchemaSql } from "./executionQueueSchemaSql.mjs";
 import { workspaceSchemaSql } from "./workspaceSchemaSql.mjs";
-import { workTaskSchemaSql } from "./workTaskSchemaSql.mjs";
+import { projectTaskSchemaSql } from "./projectTaskSchemaSql.mjs";
 import { artifactSchemaSql } from "./artifactSchemaSql.mjs";
 import { integrationSchemaSql } from "./integrationSchemaSql.mjs";
 
@@ -18,8 +18,8 @@ export const sessionRuntimeSchemaSql = [
   workspaceSchemaSql
 ].join("");
 
-export const workDomainSchemaSql = [
-  workTaskSchemaSql,
+export const projectDomainSchemaSql = [
+  projectTaskSchemaSql,
   artifactSchemaSql,
   integrationSchemaSql
 ].join("");

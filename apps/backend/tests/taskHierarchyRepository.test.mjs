@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
-import { WorkApplicationService } from "../src/application/workApplicationService.mjs";
+import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
 import { readTaskHierarchyPage } from "../src/application/taskHierarchyService.mjs";
-import { validateTaskInput } from "../src/domain/workTaskValidation.mjs";
+import { validateTaskInput } from "../src/domain/projectTaskValidation.mjs";
 import { handleEntityHttpRequest } from "../src/application/entityHttpApi.mjs";
 import { ClientDeviceGateway } from "../src/application/clientDeviceGateway.mjs";
 import { TaskCompletionService } from "../src/application/taskCompletionService.mjs";
@@ -44,7 +44,7 @@ test("repository counts share delivery participation and retain failed tasks wit
   assert.equal(read().byParentTaskId.get(f.root.id).length,1);
   assert.equal(f.store.hasTaskChildren(f.root.id),false);
   assert.equal(f.store.hierarchySummaries([f.root.id]).get(f.root.id).childCount,0);
-  f.store.upsertSession({id:"session:historical-child",title:"History",provider:"provider:test",status:"complete",workId:f.work.id,taskId:child.id});
+  f.store.upsertSession({id:"session:historical-child",title:"History",provider:"provider:test",status:"complete",projectId:f.project.id,taskId:child.id});
   assert.equal(read().byTaskId.get(child.id).participation,"required");
   assert.equal(f.store.hasTaskChildren(f.root.id),true);
   assert.equal(f.store.hierarchySummaries([f.root.id]).get(f.root.id).childCount,1);
@@ -56,16 +56,16 @@ async function fixture(t) {
   await store.initialize({resolveDataPath:false});
   t.after(()=>store.close());
   const agent = store.createAgent({name:"Hierarchy",role:"independentContributor"});
-  const service = new WorkApplicationService({store});
-  const work = service.createWork({name:"Hierarchy",contributorAgentIds:[agent.agentId]});
-  const root = store.createTask({workId:work.id,title:"Parent",mainAgentId:agent.agentId});
-  const child = (title="Child", parent=root) => store.createTask({workId:work.id,title,parentTaskId:parent.id}, {}, {expectedParentResourceVersion:store.getTask(parent.id).resource_version});
-  return {store,service,work,root,child};
+  const service = new ProjectApplicationService({store});
+  const project = service.createProject({name:"Hierarchy",contributorAgentIds:[agent.agentId]});
+  const root = store.createTask({projectId:project.id,title:"Parent",mainAgentId:agent.agentId});
+  const child = (title="Child", parent=root) => store.createTask({projectId:project.id,title,parentTaskId:parent.id}, {}, {expectedParentResourceVersion:store.getTask(parent.id).resource_version});
+  return {store,service,project,root,child};
 }
 
-test("child creation is atomic, multi-level and same-Work without a parent version", async t => {
+test("child creation is atomic, multi-level and same-Project without a parent version", async t => {
   const f=await fixture(t);
-  const child=f.store.createTask({workId:f.work.id,title:"No_version",parentTaskId:f.root.id});
+  const child=f.store.createTask({projectId:f.project.id,title:"No_version",parentTaskId:f.root.id});
   assert.equal(child.parent_task_id,f.root.id);
   assert.equal(f.store.getTask(f.root.id).hierarchy_revision,2);
   assert.equal(f.store.getTask(f.root.id).resource_version,f.root.resource_version);
@@ -73,11 +73,11 @@ test("child creation is atomic, multi-level and same-Work without a parent versi
   assert.equal(grandchild.parent_task_id,child.id);
   const summary=f.store.hierarchySummaries([grandchild.id]).get(grandchild.id);
   assert.equal(summary.depth,2);assert.equal(summary.rootTaskId,f.root.id);
-  const page=readTaskHierarchyPage(f.store,f.work.id,new URLSearchParams({parentTaskId:child.id}));
+  const page=readTaskHierarchyPage(f.store,f.project.id,new URLSearchParams({parentTaskId:child.id}));
   assert.equal(page.tasks[0].id,grandchild.id);
   assert.deepEqual(f.store.taskHierarchyAncestors([grandchild]).map(task=>task.id),[child.id,f.root.id]);
-  const other=f.service.createWork({name:"Other",contributorAgentIds:f.work.contributorAgentIds});
-  assert.throws(()=>f.store.createTask({workId:other.id,title:"Wrong",parentTaskId:f.root.id},{},{expectedParentResourceVersion:1}),{code:"TASK_PARENT_UNAVAILABLE"});
+  const other=f.service.createProject({name:"Other",contributorAgentIds:f.project.contributorAgentIds});
+  assert.throws(()=>f.store.createTask({projectId:other.id,title:"Wrong",parentTaskId:f.root.id},{},{expectedParentResourceVersion:1}),{code:"TASK_PARENT_UNAVAILABLE"});
   const before=f.store.listTasks().length;
   const run=f.store.db.run;
   f.store.db.run=function(sql,...args){if(sql.includes("INSERT INTO task_creation_origins")) throw new Error("rollback");return run.call(this,sql,...args);};
@@ -98,34 +98,34 @@ test("invalid parent state and any reparenting are rejected, including direct SQ
   assert.throws(()=>f.store.deleteTask(child.id),/TASK_HIERARCHY_DEPENDENCY/);
   assert.throws(()=>f.store.finalizeTaskDeletion(f.root.id),/TASK_HIERARCHY_DEPENDENCY/);
   f.store.updateTask(f.root.id,{});
-  assert.equal(f.store.createTask({workId:f.work.id,title:"Stale_legacy",parentTaskId:f.root.id},{},{expectedParentResourceVersion:1}).parent_task_id,f.root.id);
+  assert.equal(f.store.createTask({projectId:f.project.id,title:"Stale_legacy",parentTaskId:f.root.id},{},{expectedParentResourceVersion:1}).parent_task_id,f.root.id);
 });
 
 test("hierarchy pages preserve root/child/search scope and return hidden ancestors",async t=>{
   const f=await fixture(t);
   f.child("Match_one"); f.child("Match_two");
   const query = value=>new URLSearchParams(value);
-  const roots=readTaskHierarchyPage(f.store,f.work.id,query("limit=1"));
+  const roots=readTaskHierarchyPage(f.store,f.project.id,query("limit=1"));
   assert.deepEqual(roots.tasks.map(t=>t.id),[f.root.id]);
   assert.equal(roots.tasks[0].hierarchy.childCount,2);
-  const children=readTaskHierarchyPage(f.store,f.work.id,query(`parentTaskId=${f.root.id}&limit=1`));
+  const children=readTaskHierarchyPage(f.store,f.project.id,query(`parentTaskId=${f.root.id}&limit=1`));
   assert.equal(children.hasMore,true);
   assert.equal(children.ancestors[0].id,f.root.id);
-  const next=readTaskHierarchyPage(f.store,f.work.id,query(`parentTaskId=${f.root.id}&limit=1&cursor=${children.nextCursor}`));
+  const next=readTaskHierarchyPage(f.store,f.project.id,query(`parentTaskId=${f.root.id}&limit=1&cursor=${children.nextCursor}`));
   assert.notEqual(next.tasks[0].id,children.tasks[0].id);
   assert.equal(next.hasMore,false);
-  assert.throws(()=>readTaskHierarchyPage(f.store,f.work.id,query(`cursor=${children.nextCursor}`)),{code:"INVALID_CURSOR"});
-  const search=readTaskHierarchyPage(f.store,f.work.id,query("q=Match"));
+  assert.throws(()=>readTaskHierarchyPage(f.store,f.project.id,query(`cursor=${children.nextCursor}`)),{code:"INVALID_CURSOR"});
+  const search=readTaskHierarchyPage(f.store,f.project.id,query("q=Match"));
   assert.equal(search.tasks.length,2);
   assert.deepEqual(search.ancestors.map(t=>t.id),[f.root.id]);
-  assert.throws(()=>readTaskHierarchyPage(f.store,f.work.id,query("limit=101")),{code:"INVALID_QUERY"});
-  assert.throws(()=>readTaskHierarchyPage(f.store,f.work.id,query("q=x&q=y")),{code:"INVALID_QUERY"});
+  assert.throws(()=>readTaskHierarchyPage(f.store,f.project.id,query("limit=101")),{code:"INVALID_QUERY"});
+  assert.throws(()=>readTaskHierarchyPage(f.store,f.project.id,query("q=x&q=y")),{code:"INVALID_QUERY"});
   assert.equal(roots.taskHierarchyCapabilities.worktreeOperations,true);
 });
 
 test("creation replay compares null parent as well as child parent",async t=>{
   const f=await fixture(t); const child=f.child();
-  assert.throws(()=>f.service.createTask({id:child.id,workId:f.work.id,title:child.title}),{code:"ENTITY_CREATION_CONFLICT"});
+  assert.throws(()=>f.service.createTask({id:child.id,projectId:f.project.id,title:child.title}),{code:"ENTITY_CREATION_CONFLICT"});
   const summary=f.store.hierarchySummaries([f.root.id,child.id]);
   assert.equal(summary.get(child.id).actions.createChild.available,true);
   assert.equal(summary.get(f.root.id).childCount,1);
@@ -136,7 +136,7 @@ test("local and authenticated device hierarchy routes share pagination and rejec
   const local=await new Promise(resolve=>{
     const response={headersSent:false,writeHead(status){this.status=status;},end(text){resolve({status:this.status,body:JSON.parse(text)});}};
     handleEntityHttpRequest({request:{method:"GET",headers:{}},response,
-      url:new URL(`http://localhost/works/${encodeURIComponent(f.work.id)}/task-hierarchy?parentTaskId=${f.root.id}`),workService:f.service});
+      url:new URL(`http://localhost/projects/${encodeURIComponent(f.project.id)}/task-hierarchy?parentTaskId=${f.root.id}`),projectService:f.service});
   });
   assert.equal(local.status,200);
   assert.equal(local.body.tasks[0].parentTaskId,f.root.id);
@@ -145,7 +145,7 @@ test("local and authenticated device hierarchy routes share pagination and rejec
   const device=async (method,token="a".repeat(43))=>{
     let output;
     const response={writeHead(status){this.status=status;},end(text){output={status:this.status,body:JSON.parse(text)};}};
-    await gateway.handle({method,url:`/client/v1/works/${encodeURIComponent(f.work.id)}/task-hierarchy?parentTaskId=${f.root.id}`,
+    await gateway.handle({method,url:`/client/v1/projects/${encodeURIComponent(f.project.id)}/task-hierarchy?parentTaskId=${f.root.id}`,
       headers:{authorization:`Bearer ${token}`},socket:{encrypted:true,remoteAddress:"127.0.0.1"}},response);
     return output;
   };
@@ -159,9 +159,9 @@ test("Git parent completion requires integration acceptance but audit remains re
   f.store.createWorkspace({workspaceId:"workspace:hierarchy",kind:"linkedLocal",ownership:"userManaged",rootPath:"/unused-hierarchy-repo"});
   const now=new Date().toISOString();
   f.store.db.run("INSERT INTO git_repositories (repository_id,workspace_id,common_git_dir,discovered_at,last_validated_at) VALUES ('repository:hierarchy','workspace:hierarchy','/unused-hierarchy-repo/.git',?,?)",[now,now]);
-  const work=f.service.createWork({name:"Code",workspaceId:"workspace:hierarchy",contributorAgentIds:f.work.contributorAgentIds});
-  const root=f.store.createTask({workId:work.id,title:"Code_parent"});
-  f.store.createTask({workId:work.id,title:"Code_child",parentTaskId:root.id},{},{expectedParentResourceVersion:root.resource_version});
+  const project=f.service.createProject({name:"Code",workspaceId:"workspace:hierarchy",contributorAgentIds:f.project.contributorAgentIds});
+  const root=f.store.createTask({projectId:project.id,title:"Code_parent"});
+  f.store.createTask({projectId:project.id,title:"Code_child",parentTaskId:root.id},{},{expectedParentResourceVersion:root.resource_version});
   const completion=new TaskCompletionService({store:f.store});
   assert.deepEqual(completion.listAudit(root.id),[]);
   const input={requestId:"test:hierarchy",interactionId:"interaction:hierarchy",uiSurface:"task_completion_confirmation",displayedTaskId:root.id,displayedTaskTitle:root.title};
@@ -171,7 +171,7 @@ test("Git parent completion requires integration acceptance but audit remains re
   const receipt=await completion.issueMacOSIntent(root.id,input,{type:"user",id:"user:local-macos"});
   completion.integrationAcceptance.assertCompletionAllowed=guard;
   await completion.completeFromMacOS(root.id,{intentToken:receipt.intentToken,requestId:input.requestId,idempotencyKey:"complete:hierarchy"});
-  await assert.rejects(()=>completion.completeFromSession({targetTaskId:root.id},{}),{code:"WORK_ID_REQUIRED"});
+  await assert.rejects(()=>completion.completeFromSession({targetTaskId:root.id},{}),{code:"PROJECT_ID_REQUIRED"});
   assert.equal(f.store.getTask(root.id).lifecycle_state,"done");
 });
 
@@ -194,9 +194,9 @@ test("sidebar follows creation before allocation, blocked recovery and purge thr
   await store.initialize({resolveDataPath:false});
   t.after(()=>store.close());
   const agent=store.createAgent({name:"Outline",role:"independentContributor"});
-  const work=store.createWork({name:"Outline",contributorAgentIds:[agent.agentId]});
-  const root=store.createTask({workId:work.id,title:"Parent"});
-  const createChild=title=>store.createTask({workId:work.id,title,parentTaskId:root.id});
+  const project=store.createProject({name:"Outline",contributorAgentIds:[agent.agentId]});
+  const root=store.createTask({projectId:project.id,title:"Parent"});
+  const createChild=title=>store.createTask({projectId:project.id,title,parentTaskId:root.id});
   const summary=id=>store.hierarchySummaries([id]).get(id);
   store.db.run(`INSERT INTO task_coordination_dispatches
     (dispatch_id,source_session_id,parent_task_id,source_role_id,idempotency_key,request_json,runtime_json,mode_at_admission,status,created_at,updated_at)
@@ -217,8 +217,8 @@ test("sidebar follows creation before allocation, blocked recovery and purge thr
   assert.ok(plans.some(line=>line.includes("child_delivery_latest")));
   assert.ok(plans.some(line=>line.includes("task_coordination_creation_source")));
   store.db.run(`INSERT INTO child_task_delivery_operations
-    (operation_id,child_task_id,parent_task_id,work_id,approval_operation_id,snapshot_json,actor_json,state,phase,error_code,error_message,created_at,updated_at)
-    VALUES ('delivery:pause',?,?,?,'approval','{}','{}','waiting','code','CHILD_PAUSED_BY_USER','恢复自动推进','now','now')`,[child.id,root.id,work.id]);
+    (operation_id,child_task_id,parent_task_id,project_id,approval_operation_id,snapshot_json,actor_json,state,phase,error_code,error_message,created_at,updated_at)
+    VALUES ('delivery:pause',?,?,?,'approval','{}','{}','waiting','code','CHILD_PAUSED_BY_USER','恢复自动推进','now','now')`,[child.id,root.id,project.id]);
   assert.deepEqual(summary(child.id).activity,{phase:"code_delivery",state:"paused",reason:"恢复自动推进"});
   store.db.run("UPDATE child_task_delivery_operations SET error_code=NULL,error_message=NULL WHERE operation_id='delivery:pause'");
   assert.equal(summary(child.id).activity.state,"waiting_dependency");

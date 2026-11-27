@@ -113,7 +113,7 @@ export class CoordinationRequestDatabaseService {
     const cwd = this.store.getLogicalSession(row.main_session_id)?.activeBinding?.boundCwd ?? session.external?.cwd ?? session.cwd;
     return {providerId:JSON.parse(row.config_json).providerId,input:{title:`请求影子_${id.split(':')[1]}`,sessionKind:'worker',cwd,
       runtimeWorkspaceRoots:delegatedWorktreePaths(this.store,this.store.getTask(row.parent_task_id),cwd),
-      model:JSON.parse(row.config_json).model,reasoningLevel:JSON.parse(row.config_json).reasoningLevel},context:{deferToolHostFinalization:true,source:'coordination-request',requestId:id,shadowOwnerSessionId:row.main_session_id,expectedOwnerBindingId:main.bindingId,actorId:session.agentId,workId:session.workId,taskId:session.taskId}};
+      model:JSON.parse(row.config_json).model,reasoningLevel:JSON.parse(row.config_json).reasoningLevel},context:{deferToolHostFinalization:true,source:'coordination-request',requestId:id,shadowOwnerSessionId:row.main_session_id,expectedOwnerBindingId:main.bindingId,actorId:session.agentId,projectId:session.projectId,taskId:session.taskId}};
   }
   beginExecution(id) {
     const row=this.get(id);if(!row||terminal.has(row.status))return null;
@@ -164,7 +164,7 @@ export class CoordinationRequestDatabaseService {
     if (!delegation) throw fault("REQUEST_SCOPE_INVALID");
     const main = this.owner(row), reference = this.resolveReference(id);
     const a = this.store.getSession(main.sessionId), b = this.store.getSession(reference.sessionId);
-    if (!b || b.taskId !== a.taskId || b.workId !== a.workId) throw fault("REQUEST_SCOPE_INVALID");
+    if (!b || b.taskId !== a.taskId || b.projectId !== a.projectId) throw fault("REQUEST_SCOPE_INVALID");
     return row;
   }
   relate(id, relation, targetId) {

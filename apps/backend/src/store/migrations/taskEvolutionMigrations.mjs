@@ -27,9 +27,9 @@ export function migrateTaskProjectionColumns({ ensureColumn, db, migrateTaskSumm
         id DESC
       )
       WHERE COALESCE(deletion_status, '') <> 'deleted'`);
-    db.run(`CREATE INDEX IF NOT EXISTS idx_tasks_work_browse_page
+    db.run(`CREATE INDEX IF NOT EXISTS idx_tasks_project_browse_page
       ON tasks(
-        work_id,
+        project_id,
         CASE WHEN lifecycle_state = 'done' THEN 1 ELSE 0 END,
         updated_at DESC,
         id DESC
@@ -74,7 +74,7 @@ export function migrateTaskLifecycleGuards({ db }) {
          SELECT 1 FROM task_completion_authorizations authorization
          WHERE authorization.operation_id = NEW.completion_operation_id
            AND authorization.task_id = NEW.id
-           AND authorization.work_id = NEW.work_id
+           AND authorization.project_id = NEW.project_id
        )
       BEGIN
         SELECT RAISE(ABORT, 'TASK_COMPLETION_INTENT_REQUIRED');

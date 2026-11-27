@@ -20,17 +20,17 @@ async function fixture(options = {}) {
   });
   await store.initialize();
   const agent = store.createAgent({ id: "agent:migration", name: "Migration", role: "independentContributor" });
-  const work = store.createWork({
-    id: "work:migration", name: "Migration", contributorAgentIds: [agent.agentId]
+  const project = store.createProject({
+    id: "project:migration", name: "Migration", contributorAgentIds: [agent.agentId]
   });
   store.upsertSession({
     id: "session:migration", title: "Migration", provider: "codex-app-server",
-    status: "idle", sessionKind: "workChat", workId: work.id
+    status: "idle", sessionKind: "projectChat", projectId: project.id
   });
   const artifacts = new ArtifactService({ store });
   await artifacts.initialize();
   const artifact = await artifacts.create(
-    { kind: "local_user", actorId: "local", workId: work.id },
+    { kind: "local_user", actorId: "local", projectId: project.id },
     { title: "Evidence", content: "content whose sha256 must survive migration" }
   );
   await Promise.all([
@@ -138,7 +138,7 @@ test("migration verifies a full copy, commits only the selector, and requires re
     assert.equal(restarted.settings().dataRoot, targetRoot);
     assert.equal(status.phase, "completed");
     assert.equal(status.operationId, operation.operationId);
-    assert.equal(restarted.getWork("work:migration").name, "Migration");
+    assert.equal(restarted.getProject("project:migration").name, "Migration");
     await restarted.close();
   } finally {
     f.store.db?.setWriteBlocked(false);

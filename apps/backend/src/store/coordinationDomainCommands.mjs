@@ -25,7 +25,7 @@ import { CoordinationDecisionDatabaseService as CoordinationDecisionService } fr
 import { TaskCoordinationDatabaseService } from "./taskCoordinationDatabaseService.mjs";
 import { createCoordinationDispatchExecution } from "./coordinationDispatchExecution.mjs";
 import { SessionCollaborationDatabaseService as SessionCollaborationService, collaborationSessionEligibility } from "./sessionCollaborationDatabaseService.mjs";
-import { createWorkTaskDatabaseDomain } from "./workTaskDomainCommands.mjs";
+import { createProjectTaskDatabaseDomain } from "./projectTaskDomainCommands.mjs";
 import { createProductEventDomain } from "./productEventDomain.mjs";
 import { readMailboxDispatchPage } from "./dispatchReadQueries.mjs";
 import { coordinationDomainOperations } from "./coordinationDomainContract.mjs";
@@ -90,10 +90,10 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
       return result;
     } });
   const shadow = new CoordinationShadowDatabaseService({ store, emitEvent });
-  const work = options.workDomain ?? createWorkTaskDatabaseDomain(store);
-  work.workService.emit=(type,entity,action)=>{emitEvent(type,{entity,action});return entity;};
+  const project = options.projectDomain ?? createProjectTaskDatabaseDomain(store);
+  project.projectService.emit=(type,entity,action)=>{emitEvent(type,{entity,action});return entity;};
   const collaboration = new SessionCollaborationService({ store, databaseOnly: true,
-    workService: work.workService, collaborationCore: core, channels, defaultProviderId:options.defaultProviderId, artifactService: options.artifactDomain?.service ?? options.artifactDomain ?? null });
+    projectService: project.projectService, collaborationCore: core, channels, defaultProviderId:options.defaultProviderId, artifactService: options.artifactDomain?.service ?? options.artifactDomain ?? null });
   const dispatch = new TaskCoordinationDatabaseService({ store, collaboration, mailbox, shadow, emitEvent,
     changed: taskId => { if (taskId) emitEvent("TaskChanged", { taskId, action: "coordination-state",
       entity: { ...store.getTask(taskId), coordinationDispatches: store.listTaskCoordinationDispatches(taskId) } }); } });

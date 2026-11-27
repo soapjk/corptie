@@ -23,8 +23,8 @@ export function createEntityPresentationDomain(store) {
       const hierarchy = store.hierarchySummaries(page.items.map(task => task.id));
       return { ...page, items: page.items.map(task => present(task, hierarchy, true)) };
     },
-    readEntityTaskHierarchyPage(workId, queryEntries) {
-      return readTaskHierarchyPage(store, workId, new URLSearchParams(queryEntries));
+    readEntityTaskHierarchyPage(projectId, queryEntries) {
+      return readTaskHierarchyPage(store, projectId, new URLSearchParams(queryEntries));
     },
     readMissingRegistrySkills(ids) {
       if (!Array.isArray(ids) || ids.length > 500) throw Object.assign(new Error("Invalid Skill list."), { code: "SKILL_LIST_INVALID", statusCode: 400 });

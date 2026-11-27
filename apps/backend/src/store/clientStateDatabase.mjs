@@ -2,7 +2,7 @@ import {isMainThread} from "node:worker_threads";
 const ENTITY_COLLECTION = Object.freeze({
   session: "sessions",
   task: "tasks",
-  work: "works",
+  project: "projects",
   agent: "agents",
   skill: "skills",
   repository: "repositories",
@@ -12,7 +12,7 @@ const ENTITY_COLLECTION = Object.freeze({
 const ENTITY_ID = Object.freeze({
   sessions: (entity) => entity.id,
   tasks: (entity) => entity.id,
-  works: (entity) => entity.id,
+  projects: (entity) => entity.id,
   agents: (entity) => entity.agentId,
   skills: (entity) => entity.skillId,
   repositories: (entity) => entity.id,
@@ -71,7 +71,8 @@ export class ClientStateDatabase {
     }
 
     const rows = this.store.stateChangesAfter(after);
-    if (rows.length === 0 || rows.at(-1).revision !== currentRevision) {
+    if (rows.length === 0 || rows.at(-1).revision !== currentRevision
+      || rows.some(row => row.entityType === "protocol")) {
       return { snapshotRequired: true, currentRevision };
     }
     // Existing clients normally need only the entities named by the durable

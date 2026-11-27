@@ -15,7 +15,7 @@ test("completed-status migration rolls back a failed copy and can be retried", a
     ).sql;
     const oldSchema = tableSQL().replace("'cancelled', 'completed', 'expired'", "'cancelled', 'expired'");
     assert.notEqual(oldSchema, tableSQL());
-    const legacySchema = oldSchema.replace(/source_type TEXT CHECK[\s\S]*?(?=FOREIGN KEY \(work_id\))/, "creator_type TEXT NOT NULL, creator_id TEXT NOT NULL, ");
+    const legacySchema = oldSchema.replace(/source_type TEXT CHECK[\s\S]*?(?=FOREIGN KEY \(project_id\))/, "creator_type TEXT NOT NULL, creator_id TEXT NOT NULL, ");
     store.db.run("PRAGMA foreign_keys = OFF");
     store.db.run("DROP TABLE scheduled_session_tasks");
     store.db.run(legacySchema);
