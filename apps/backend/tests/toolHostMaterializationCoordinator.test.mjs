@@ -631,6 +631,75 @@ test("an existing restricted-gateway binding hot-loads a newly registered deferr
   }
 });
 
+test("a persisted receipt written under a retired domain id still materializes", async () => {
+  // Regression: the catalog renamed work-chat to project-chat. Receipts written
+  // before that cutover stay in the Store, and the desired-state planner unions
+  // them back in on every apply, so losing the alias makes every later dispatch
+  // in that Session fail with TOOL_DOMAIN_NOT_FOUND.
+  const catalog = new HostToolCatalog([
+    { id: "artifacts", tools: [{ name: "corptie_artifact_get", inputSchema: { type: "object" } }], execute: () => null },
+    { id: "project-chat", tools: [{ name: "corptie_project_context", inputSchema: { type: "object" } }], execute: () => null }
+  ]);
+  const value = await fixture({ catalog });
+  try {
+    const applied = await value.coordinator.ensureApplied({
+      logicalSessionId: value.binding.logicalSessionId,
+      providerBindingId: value.binding.providerBindingId,
+      desiredDomains: ["project-chat"]
+    });
+    assert.equal(applied.status, "applied");
+
+    // Rewrite the persisted row to the pre-rename shape.
+    for (const column of ["desired_domains_json", "applied_domains_json"]) {
+      value.store.db.run(
+        `UPDATE session_tool_catalog_materializations SET ${column} = replace(${column}, '"project-chat"', '"work-chat"')
+         WHERE logical_session_id = ? AND provider_binding_id = ?`,
+        [value.binding.logicalSessionId, value.binding.providerBindingId]
+      );
+    }
+
+    // The dispatch itself only needs the canonical plan; the applied receipt may
+    // keep the retired label until the Provider next re-applies the domain.
+    const rematerialized = await value.coordinator.ensureApplied({
+      logicalSessionId: value.binding.logicalSessionId,
+      providerBindingId: value.binding.providerBindingId
+    });
+
+    assert.equal(rematerialized.status, "applied");
+    assert.deepEqual(
+      rematerialized.record.desiredDomains.map((domain) => domain.domainId).sort(),
+      ["artifacts", "project-chat"],
+      "the retired id must resolve to its canonical domain, not be looked up"
+    );
+  } finally {
+    value.store.close();
+    await rm(value.directory, { recursive: true, force: true });
+  }
+});
+
+test("an unmaterializable domain reports that no Turn was submitted", async () => {
+  // The dispatch queue can only settle a failure it knows was local. Without
+  // this tag the operation is held open forever as an unacknowledged send.
+  const value = await fixture();
+  try {
+    await assert.rejects(
+      value.coordinator.ensureApplied({
+        logicalSessionId: value.binding.logicalSessionId,
+        providerBindingId: value.binding.providerBindingId,
+        desiredDomains: ["retired-domain"]
+      }),
+      (error) => {
+        assert.equal(error.code, "TOOL_DOMAIN_NOT_FOUND");
+        assert.equal(error.dispatchState, "not_dispatched");
+        return true;
+      }
+    );
+  } finally {
+    value.store.close();
+    await rm(value.directory, { recursive: true, force: true });
+  }
+});
+
 test("catalog search tokenizes natural-language intent and normalized domain hints", async () => {
   const value = await fixture();
   try {

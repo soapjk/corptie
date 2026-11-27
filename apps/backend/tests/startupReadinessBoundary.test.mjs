@@ -93,10 +93,13 @@ test("Provider initialization and recovery stay outside the backend readiness pa
     /PROVIDER_BINDING_RECOVERY_REQUIRED/,
     "a proven unavailable zero-Turn binding must not require manual recovery"
   );
-  const bindingProjection = await readFile(new URL("../src/application/sessionToolBindingProjection.mjs", import.meta.url), "utf8");
-  assert.match(
-    bindingProjection,
-    /domainId === "work-item-acceptance" \? "task-acceptance" : domainId/,
+  // Legacy Tool Domain ids must normalize before active binding recovery. This
+  // is asserted behaviorally: a retired id persisted in an older receipt must
+  // resolve to a domain the current catalog actually contains.
+  const { desiredToolDomainIds } = await import("../src/application/sessionToolBindingProjection.mjs");
+  assert.deepEqual(
+    desiredToolDomainIds({ appliedDomains: [{ domainId: "work-item-acceptance" }, { domainId: "work-chat" }] }),
+    ["project-chat", "task-acceptance"],
     "legacy Tool Domain ids must normalize before active binding recovery"
   );
 });

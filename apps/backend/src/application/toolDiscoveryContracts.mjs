@@ -102,6 +102,20 @@ const EXAMPLE_OVERRIDES = Object.freeze({
 
 const READ_OPERATIONS = /(?:^|_)(?:get|list|search|read|discover|describe|capabilities|context|load)(?:_|$)/;
 
+// Product taxonomy renames keep retired ids as valid *intent* for persisted
+// Tool materialization receipts, but every lookup must resolve to a domain that
+// exists in the current catalog. Add a new rename here once — never as an
+// ad-hoc comparison at a call site, and never delete an entry while receipts
+// written under the old id can still be read.
+const TOOL_DOMAIN_ALIASES = Object.freeze({
+  "work-item-acceptance": "task-acceptance",
+  "work-chat": "project-chat"
+});
+
+export function canonicalToolDomainId(domainId) {
+  return TOOL_DOMAIN_ALIASES[domainId] ?? domainId;
+}
+
 export function domainDiscoveryProfile(domainId) {
   return DOMAIN_PROFILES[domainId] ?? profile([domainId], null);
 }

@@ -6,7 +6,7 @@ import {
   providerContractHashFromReceipt,
   stableStringify
 } from "./hostToolCatalog.mjs";
-import { rankDiscoveryCandidates, domainDiscoveryProfile } from "./toolDiscoveryContracts.mjs";
+import { canonicalToolDomainId, rankDiscoveryCandidates, domainDiscoveryProfile } from "./toolDiscoveryContracts.mjs";
 import {
   appliedToolMaterializationReceipt,
   validateToolMaterializationReceipt
@@ -41,7 +41,20 @@ export class ToolHostMaterializationCoordinator {
     if (typeof this.resolveBinding !== "function") throw new TypeError("Tool Host Materialization Coordinator requires resolveBinding().");
   }
 
+  // Every failure raised while preparing Tool materialization happens before a
+  // Turn is submitted to the Provider. Tag it as "never sent" so the dispatch
+  // queue settles the operation instead of holding it open forever: an untagged
+  // error is read as a lost acknowledgement, which can never be resolved.
   async ensureApplied(input = {}) {
+    try {
+      return await this.#ensureDesiredApplied(input);
+    } catch (error) {
+      if (error && !error.dispatchState) error.dispatchState = "not_dispatched";
+      throw error;
+    }
+  }
+
+  async #ensureDesiredApplied(input = {}) {
     const binding = await this.#binding(input.logicalSessionId, input.providerBindingId);
     const capability = await this.providerPort.probeToolSchemaCapabilities(binding);
     const context = catalogContext(binding);
@@ -741,13 +754,6 @@ function desiredDomains(binding, explicit, current = null) {
   for (const domain of current?.appliedDomains ?? []) domains.add(canonicalToolDomainId(domain.domainId));
   if (binding.sessionKind === "worker") domains.add("artifacts");
   return [...domains].sort();
-}
-
-function canonicalToolDomainId(domainId) {
-  // Product taxonomy renamed WorkItem to Task. Persisted Tool materialization
-  // receipts from before that cutover remain valid intent, but must resolve to
-  // the canonical catalog domain before lookup and replacement planning.
-  return domainId === "work-item-acceptance" ? "task-acceptance" : domainId;
 }
 
 function materializedDomains(catalog, context, snapshot, desiredDomainIds, surface) {
