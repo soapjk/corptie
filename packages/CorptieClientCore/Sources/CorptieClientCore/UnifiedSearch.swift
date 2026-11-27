@@ -37,29 +37,3 @@ public struct ClientUnifiedSearchAPI: Sendable {
         return try JSONDecoder().decode(UnifiedSearchPage.self, from: data)
     }
 }
-
-extension UnifiedSearchHit {
-    private enum CodingKeys: String, CodingKey {
-        case id, kind, resourceId, title, snippet, createdAt
-        case projectId, sessionId, taskId, messageId, projectTitle, taskTitle
-        case archived
-    }
-
-    public init(from decoder: Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        id = try values.decode(String.self, forKey: .id)
-        let wireKind = try values.decode(String.self, forKey: .kind)
-        kind = wireKind == "work" ? "project" : wireKind
-        resourceId = try values.decode(String.self, forKey: .resourceId)
-        title = try values.decode(String.self, forKey: .title)
-        snippet = try values.decode(String.self, forKey: .snippet)
-        createdAt = try values.decode(String.self, forKey: .createdAt)
-        projectId = try values.decodeIfPresent(String.self, forKey: .projectId)
-        sessionId = try values.decodeIfPresent(String.self, forKey: .sessionId)
-        taskId = try values.decodeIfPresent(String.self, forKey: .taskId)
-        messageId = try values.decodeIfPresent(String.self, forKey: .messageId)
-        projectTitle = try values.decodeIfPresent(String.self, forKey: .projectTitle)
-        taskTitle = try values.decodeIfPresent(String.self, forKey: .taskTitle)
-        archived = try values.decode(Bool.self, forKey: .archived)
-    }
-}

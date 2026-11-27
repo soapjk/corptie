@@ -58,7 +58,7 @@ public enum ConversationReferenceSymbol {
         switch targetType {
         case "localFile": "doc"
         case "webURL": "globe"
-        case "project", "work": "scope"
+        case "project": "scope"
         case "task": "checklist"
         case "agent": "person.2"
         case "session": "bubble.left.and.bubble.right"

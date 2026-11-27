@@ -157,37 +157,3 @@ public struct ClientResourceAPI: Sendable {
         return try JSONDecoder().decode(T.self, from: data)
     }
 }
-
-extension ClientResourceSummary {
-    private enum CodingKeys: String, CodingKey {
-        case id, type, title, summary, owner, projectId
-        case projectName, sourceSessionId, sourceTitle, updatedAt, createdAt, revision
-        case status, currentVersion, approvedVersion, previewHash, previewState, capabilities
-        case matchedVersion, matchedHash
-    }
-
-    public init(from decoder: Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        id = try values.decode(String.self, forKey: .id)
-        type = try values.decode(String.self, forKey: .type)
-        title = try values.decode(String.self, forKey: .title)
-        summary = try values.decode(String.self, forKey: .summary)
-        let decodedOwner = try values.decode(Owner.self, forKey: .owner)
-        owner = decodedOwner.type == "work" ? Owner(type: "project", id: decodedOwner.id) : decodedOwner
-        projectId = try values.decodeIfPresent(String.self, forKey: .projectId)
-        projectName = try values.decode(String.self, forKey: .projectName)
-        sourceSessionId = try values.decodeIfPresent(String.self, forKey: .sourceSessionId)
-        sourceTitle = try values.decode(String.self, forKey: .sourceTitle)
-        updatedAt = try values.decode(String.self, forKey: .updatedAt)
-        createdAt = try values.decode(String.self, forKey: .createdAt)
-        revision = try values.decode(Int.self, forKey: .revision)
-        status = try values.decode(String.self, forKey: .status)
-        currentVersion = try values.decode(Int.self, forKey: .currentVersion)
-        approvedVersion = try values.decodeIfPresent(Int.self, forKey: .approvedVersion)
-        previewHash = try values.decodeIfPresent(String.self, forKey: .previewHash)
-        previewState = try values.decodeIfPresent(String.self, forKey: .previewState)
-        capabilities = try values.decode([String].self, forKey: .capabilities)
-        matchedVersion = try values.decodeIfPresent(Int.self, forKey: .matchedVersion)
-        matchedHash = try values.decodeIfPresent(String.self, forKey: .matchedHash)
-    }
-}
