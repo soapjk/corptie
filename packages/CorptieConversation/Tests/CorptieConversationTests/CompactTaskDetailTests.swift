@@ -48,6 +48,7 @@ import AppKit
             }))
             window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 324, height: 650),
                 styleMask: [.borderless], backing: .buffered, defer: false)
+            host.sizingOptions = []
             window.isReleasedWhenClosed = false; window.contentView = host; window.orderBack(nil)
         }
 

@@ -140,7 +140,7 @@ export function createMemoryDomain(store) {
 
 function requireSession(store, sessionId) {
   const session = store.getSession(sessionId);
-  if (!session || session.deletedAt) fail("SESSION_NOT_FOUND");
+  if (!session || session.deletedAt) fail("SESSION_NOT_FOUND", 404);
   return session;
 }
 function assertScope(store, scope = {}) {
@@ -207,4 +207,4 @@ function topicSnapshot(store, sessionId) {
 function active(memory) { return memory.promotion_status === "active" && !memory.revoked_at && isTrustedMemory(memory)
   && (!memory.expires_at || Date.parse(memory.expires_at) > Date.now()); }
 function hash(value) { return createHash("sha256").update(JSON.stringify(value)).digest("hex"); }
-function fail(code) { throw Object.assign(new Error(code), { code, statusCode: 409 }); }
+function fail(code, statusCode = 409) { throw Object.assign(new Error(code), { code, statusCode }); }

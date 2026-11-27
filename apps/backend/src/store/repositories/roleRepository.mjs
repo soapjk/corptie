@@ -61,6 +61,7 @@ export class RoleRepository {
           if (existing.request_hash !== requestHash) {
             const error = new Error("Idempotency key was already used for different Agent creation parameters.");
             error.code = "IDEMPOTENCY_CONFLICT";
+            error.statusCode = 409;
             error.existingRequestId = existing.request_id;
             throw error;
           }
@@ -106,6 +107,7 @@ export class RoleRepository {
         if (!agent) {
           const error = new Error(`Agent not found: ${agentId}`);
           error.code = "AGENT_NOT_FOUND";
+          error.statusCode = 404;
           throw error;
         }
         if (normalized) this.#replaceAgentRegistrySkills(agentId, normalized);
@@ -125,6 +127,7 @@ export class RoleRepository {
       if (!this.getRole(agentId)) {
         const error = new Error(`Agent not found: ${agentId}`);
         error.code = "AGENT_NOT_FOUND";
+        error.statusCode = 404;
         throw error;
       }
         this.#replaceAgentRegistrySkills(agentId, normalized);

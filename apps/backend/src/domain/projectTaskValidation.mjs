@@ -29,6 +29,7 @@ export class EntityValidationError extends TypeError {
     super(message ?? `Invalid value for field "${field}".`);
     this.name = "EntityValidationError";
     this.code = code;
+    this.statusCode = code === "ASSOCIATION_OUT_OF_SCOPE" || code === "ASSOCIATION_INTEGRITY_ERROR" ? 409 : 400;
     this.field = field;
     this.expected = expected;
     this.received = summarizeReceived(received);

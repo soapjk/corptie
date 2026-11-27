@@ -11,11 +11,11 @@ import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { builtinRoleAvatarId } from "../src/domain/builtinRoleAvatar.mjs";
 import { ProjectApplicationService, ProjectNotFoundError } from "../src/application/projectApplicationService.mjs";
 import { ProjectDiscussionApplicationService } from "../src/application/projectDiscussionApplicationService.mjs";
-import { HubService } from "../src/application/hubService.mjs";
+import { AsyncHubService } from "../src/application/asyncHubService.mjs";
 import { CollaborationRouter } from "../src/application/collaborationRouter.mjs";
-import { MemoryExtractor } from "../src/application/memoryExtractor.mjs";
-import { MemoryRecallService } from "../src/application/memoryRecallService.mjs";
-import { MemoryLifecycleService } from "../src/application/memoryLifecycleService.mjs";
+import { AsyncMemoryExtractor } from "../src/application/asyncMemoryExtractor.mjs";
+import { AsyncMemoryRecallService } from "../src/application/asyncMemoryRecallService.mjs";
+import { AsyncMemoryLifecycleService } from "../src/application/asyncMemoryLifecycleService.mjs";
 import { AssistantService } from "../src/application/assistantService.mjs";
 import { handleEntityHttpRequest } from "../src/application/entityHttpApi.mjs";
 import { SkillRegistryService } from "../src/application/skillRegistryService.mjs";
@@ -115,7 +115,7 @@ async function createServices() {
   const taskCompletionService = new TaskCompletionService({ store: port, onCompleted: (entity) => {
     onEntityChanged("TaskChanged", { action: "user-intent-completion", entity });
   } });
-  const hubService = new HubService({ store: port });
+  const hubService = new AsyncHubService({ store: port });
   return {
     store,
     directory,
@@ -124,10 +124,10 @@ async function createServices() {
     projectService,
     taskCompletionService,
     hubService,
-    memoryRecallService: new MemoryRecallService({ store: port, hubService }),
-    memoryLifecycleService: new MemoryLifecycleService({ store: port }),
+    memoryRecallService: new AsyncMemoryRecallService({ store: port, hubService }),
+    memoryLifecycleService: new AsyncMemoryLifecycleService({ store: port }),
     router: new CollaborationRouter({ store: port }),
-    memoryExtractor: new MemoryExtractor({ store: port }),
+    memoryExtractor: new AsyncMemoryExtractor({ store: port }),
     assistantService: new AssistantService({ store: port, projectService, onEntityChanged }),
     skillRegistryService: new SkillRegistryService({ store: projectWorkspaceTestStore(store), skillsDirs: {}, cacheRoot: join(directory, "skill-cache") })
   };
@@ -1125,7 +1125,7 @@ test("POST /projects → 创建，GET /projects → 列表", async () => {
     assert.ok(created.body.projectChat.logicalSessionId);
     const chat = services.store.getProjectChatSession(created.body.id);
     assert.ok(chat);
-    assert.equal(chat.title, "重构Corptie · 讨论");
+    assert.equal(chat.title, "重构Corptie_Chat");
 
     const listed = await callApi({ method: "GET", pathname: "/projects", ...services });
     assert.equal(listed.statusCode, 200);
@@ -2105,7 +2105,7 @@ test("GET /memories + GET /hub/search 走通", async () => {
   const services = await createServices();
   try {
     services.store.createAgent({ id: "a1", name: "Memory Agent" });
-    services.hubService.store.createMemory({
+    services.store.createMemory({
       ownerType: "agent",
       ownerId: "a1",
       kind: "procedure",
@@ -2999,7 +2999,7 @@ test("Session 创建响应返回可直接增量写入客户端的完整分类与
     assert.equal(worker.body.session.sessionKind, "worker");
     assert.equal(worker.body.session.taskId, task.body.id);
     assert.equal(worker.body.session.agentId, contributor.body.agent.agentId);
-    assert.equal(worker.body.session.title, "任务");
+    assert.equal(worker.body.session.title, "自定义 Worker");
     assert.equal(Object.hasOwn(worker.body.session, "avatarPath"), false);
 
     const assistant = await callApi({

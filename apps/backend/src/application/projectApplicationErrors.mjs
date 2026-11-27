@@ -3,6 +3,7 @@ export class ProjectNotFoundError extends Error {
     super(`Project not found: ${projectId}`);
     this.name = "ProjectNotFoundError";
     this.code = "PROJECT_NOT_FOUND";
+    this.statusCode = 404;
   }
 }
 
@@ -11,6 +12,7 @@ export class TaskNotFoundError extends Error {
     super(`Task not found: ${taskId}`);
     this.name = "TaskNotFoundError";
     this.code = "TASK_NOT_FOUND";
+    this.statusCode = 404;
   }
 }
 
@@ -19,6 +21,7 @@ export class SessionNotFoundError extends Error {
     super(`Session not found: ${sessionId}`);
     this.name = "SessionNotFoundError";
     this.code = "SESSION_NOT_FOUND";
+    this.statusCode = 404;
   }
 }
 
@@ -38,5 +41,6 @@ export class DependencyCycleError extends Error {
     );
     this.name = "DependencyCycleError";
     this.code = "CYCLE_DETECTED";
+    this.statusCode = 409;
   }
 }

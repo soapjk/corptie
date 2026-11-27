@@ -954,7 +954,7 @@ export function handleEntityHttpRequest({
           }
           if (input.lifecycleState === "done") {
             if (!taskCompletionService) throw apiError("CAPABILITY_UNAVAILABLE", "Task completion is unavailable.", 503);
-            taskCompletionService.rejectNonDirectAttempt(id, { callSurface: "macos_task_patch" });
+            await taskCompletionService.rejectNonDirectAttempt(id, { callSurface: "macos_task_patch" });
           }
           return sendJson(
             response,
@@ -1078,7 +1078,7 @@ export function handleEntityHttpRequest({
       if (request.method === "GET" && completionAuditMatch) {
         if (!taskCompletionService) throw apiError("CAPABILITY_UNAVAILABLE", "Task completion audit is unavailable.", 503);
         return sendJson(response, 200, {
-          operations: taskCompletionService.listAudit(
+          operations: await taskCompletionService.listAudit(
             decodeURIComponent(completionAuditMatch[1]), url.searchParams.get("limit")
           )
         });
@@ -1088,7 +1088,7 @@ export function handleEntityHttpRequest({
       if (request.method === "GET" && completionOperationMatch) {
         if (!taskCompletionService) throw apiError("CAPABILITY_UNAVAILABLE", "Task completion audit is unavailable.", 503);
         return sendJson(response, 200, {
-          operation: taskCompletionService.getAuditOperation(
+          operation: await taskCompletionService.getAuditOperation(
             decodeURIComponent(completionOperationMatch[1])
           )
         });
