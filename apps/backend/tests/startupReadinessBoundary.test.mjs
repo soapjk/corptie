@@ -93,15 +93,24 @@ test("Provider initialization and recovery stay outside the backend readiness pa
     /PROVIDER_BINDING_RECOVERY_REQUIRED/,
     "a proven unavailable zero-Turn binding must not require manual recovery"
   );
-  // Legacy Tool Domain ids must normalize before active binding recovery. This
-  // is asserted behaviorally: a retired id persisted in an older receipt must
-  // resolve to a domain the current catalog actually contains.
-  const { desiredToolDomainIds } = await import("../src/application/sessionToolBindingProjection.mjs");
-  assert.deepEqual(
-    desiredToolDomainIds({ appliedDomains: [{ domainId: "work-item-acceptance" }, { domainId: "work-chat" }] }),
-    ["project-chat", "task-acceptance"],
-    "legacy Tool Domain ids must normalize before active binding recovery"
+  // A retired Tool Domain id is rewritten in the stored intent at startup. It is
+  // never translated on the read path: the persisted materialization row is
+  // unioned back into the desired set on every Turn, so a read-time alias would
+  // keep every rename alive in the catalog forever.
+  const recovery = await readFile(new URL("../src/store/startupExecutionRepair.mjs", import.meta.url), "utf8");
+  assert.match(
+    recovery,
+    /repairRetiredToolDomainIds\(\{/,
+    "startup must rewrite retired Tool Domain ids before any Turn is dispatched"
   );
+  for (const module of ["toolDiscoveryContracts", "toolHostMaterializationCoordinator", "sessionToolBindingProjection"]) {
+    const moduleSource = await readFile(new URL(`../src/application/${module}.mjs`, import.meta.url), "utf8");
+    assert.doesNotMatch(
+      moduleSource,
+      /"work-chat"|"work-item-acceptance"/,
+      `${module} must not carry a legacy Tool Domain alias`
+    );
+  }
 });
 
 test("SQLite migration cannot block the fixed-cost transport event loop", async () => {

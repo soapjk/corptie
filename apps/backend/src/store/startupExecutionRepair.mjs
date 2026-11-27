@@ -3,6 +3,7 @@ import { isDirectUserMessageSource } from "../application/directUserTaskCreation
 import { parseJson } from "./storedJson.mjs";
 import { ExecutionChecklistService } from "../application/executionChecklistService.mjs";
 import { ExecutionChecklistContinuationDatabaseService } from "./executionChecklistContinuationDatabaseService.mjs";
+import { repairRetiredToolDomainIds } from "./migrations/retiredToolDomainRepair.mjs";
 import { isMainThread } from "node:worker_threads";
 
 export const RESTART_INTERRUPTION = "Execution interrupted by application restart; the message was not resent.";
@@ -61,6 +62,14 @@ export function reconcileStartupExecution(store, coordinationTurns) {
   }
   const startedAt = Date.now();
   ensureStartupRecoveryIndexes(store);
+
+  // A renamed Tool Domain must reach the stored intent before anything is
+  // dispatched, otherwise the row replays the retired id on every Turn. This is
+  // a one-shot data repair keyed by the migration marker, not a read path.
+  repairRetiredToolDomainIds({
+    db: store.db,
+    runDataMigrationOnce: (...args) => store.runDataMigrationOnce(...args)
+  });
 
   // Candidate probes run with no transaction at all: each one is index-bounded
   // and an idle database pays no write lock for asking whether anything is live.

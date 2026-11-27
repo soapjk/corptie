@@ -6,7 +6,7 @@ import {
   providerContractHashFromReceipt,
   stableStringify
 } from "./hostToolCatalog.mjs";
-import { canonicalToolDomainId, rankDiscoveryCandidates, domainDiscoveryProfile } from "./toolDiscoveryContracts.mjs";
+import { rankDiscoveryCandidates, domainDiscoveryProfile } from "./toolDiscoveryContracts.mjs";
 import {
   appliedToolMaterializationReceipt,
   validateToolMaterializationReceipt
@@ -749,9 +749,9 @@ export function authorizationScopeFingerprint(binding) {
 }
 
 function desiredDomains(binding, explicit, current = null) {
-  const domains = new Set((Array.isArray(explicit) ? explicit : []).map(canonicalToolDomainId));
-  for (const domain of current?.desiredDomains ?? []) domains.add(canonicalToolDomainId(domain.domainId));
-  for (const domain of current?.appliedDomains ?? []) domains.add(canonicalToolDomainId(domain.domainId));
+  const domains = new Set(Array.isArray(explicit) ? explicit : []);
+  for (const domain of current?.desiredDomains ?? []) domains.add(domain.domainId);
+  for (const domain of current?.appliedDomains ?? []) domains.add(domain.domainId);
   if (binding.sessionKind === "worker") domains.add("artifacts");
   return [...domains].sort();
 }

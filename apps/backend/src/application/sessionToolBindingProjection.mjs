@@ -1,5 +1,4 @@
 import { catalogPermission } from "./platformCatalogPermission.mjs";
-import { canonicalToolDomainId } from "./toolDiscoveryContracts.mjs";
 import { resolvePlatformAdminSession } from "../utils/platformAssistantIdentity.mjs";
 import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
 // Provider-neutral Session identity and Tool Host authorization projection.
@@ -139,8 +138,7 @@ export function desiredToolDomainIds(materialization = null) {
     ...(materialization?.desiredDomains ?? []),
     ...(materialization?.appliedDomains ?? [])
   ].map((domain) => typeof domain === "string" ? domain : domain?.domainId)
-    .filter(Boolean)
-    .map(canonicalToolDomainId))].sort();
+    .filter(Boolean))].sort();
 }
 
 export function appliedToolDomainIds(materialization = null) {

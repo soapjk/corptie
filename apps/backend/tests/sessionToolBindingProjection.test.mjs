@@ -23,7 +23,7 @@ function fixture() {
     getLogicalSessionByLegacySessionId: () => logical,
     getLogicalSessionByProviderThreadId: () => logical,
     getSessionToolCatalogMaterialization: () => ({
-      desiredDomains: ["work-item-acceptance"], appliedDomains: [{ domainId: "git" }]
+      desiredDomains: ["task-acceptance"], appliedDomains: [{ domainId: "git" }]
     }),
     selectOne: (sql, args) => { queries.push({ sql, args }); return null; }
   };

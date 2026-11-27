@@ -11,6 +11,7 @@ import {
 import { appliedToolMaterializationReceipt } from "../src/agent-provider/toolSchemaCapabilities.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { scheduledSessionTaskDynamicTools } from "../src/application/scheduledSessionTaskDynamicTools.mjs";
+import { repairRetiredToolDomainIds } from "../src/store/migrations/retiredToolDomainRepair.mjs";
 import { executionChecklistDynamicTools } from "../src/application/executionChecklistDynamicTools.mjs";
 import { collaborationDynamicTools } from "../src/collaboration/collaborationDynamicTools.mjs";
 
@@ -631,11 +632,11 @@ test("an existing restricted-gateway binding hot-loads a newly registered deferr
   }
 });
 
-test("a persisted receipt written under a retired domain id still materializes", async () => {
-  // Regression: the catalog renamed work-chat to project-chat. Receipts written
-  // before that cutover stay in the Store, and the desired-state planner unions
-  // them back in on every apply, so losing the alias makes every later dispatch
-  // in that Session fail with TOOL_DOMAIN_NOT_FOUND.
+test("a receipt written under a retired domain id is rewritten before the next Turn", async () => {
+  // A rename cannot be absorbed on the read path: the desired set for the next
+  // Turn is the union of the persisted row, so a translated id would be replayed
+  // forever. Startup rewrites the stored intent once, drops the signed receipt
+  // that still names the old id, and closes the row so it is re-materialized.
   const catalog = new HostToolCatalog([
     { id: "artifacts", tools: [{ name: "corptie_artifact_get", inputSchema: { type: "object" } }], execute: () => null },
     { id: "project-chat", tools: [{ name: "corptie_project_context", inputSchema: { type: "object" } }], execute: () => null }
@@ -658,18 +659,36 @@ test("a persisted receipt written under a retired domain id still materializes",
       );
     }
 
-    // The dispatch itself only needs the canonical plan; the applied receipt may
-    // keep the retired label until the Provider next re-applies the domain.
+    const repaired = repairRetiredToolDomainIds({
+      db: value.store.db,
+      runDataMigrationOnce: (...args) => value.store.runDataMigrationOnce(...args)
+    });
+    assert.equal(repaired.rewritten, 1, "the retired id must be rewritten once, in the stored intent");
+
+    const row = value.store.db.get(
+      `SELECT status, applied_version, provider_receipt_json, desired_domains_json
+       FROM session_tool_catalog_materializations WHERE logical_session_id = ? AND provider_binding_id = ?`,
+      [value.binding.logicalSessionId, value.binding.providerBindingId]
+    );
+    assert.equal(row.status, "stale", "the row must be re-materialized, not trusted");
+    assert.equal(row.applied_version, null);
+    assert.equal(row.provider_receipt_json, null, "a receipt that names the old id must never be reused");
+    assert.doesNotMatch(row.desired_domains_json, /work-chat/);
+
+    // A second pass is a no-op: the migration marker makes this one-shot.
+    assert.equal(repairRetiredToolDomainIds({
+      db: value.store.db,
+      runDataMigrationOnce: (...args) => value.store.runDataMigrationOnce(...args)
+    }).rewritten, 0);
+
     const rematerialized = await value.coordinator.ensureApplied({
       logicalSessionId: value.binding.logicalSessionId,
       providerBindingId: value.binding.providerBindingId
     });
-
     assert.equal(rematerialized.status, "applied");
     assert.deepEqual(
       rematerialized.record.desiredDomains.map((domain) => domain.domainId).sort(),
-      ["artifacts", "project-chat"],
-      "the retired id must resolve to its canonical domain, not be looked up"
+      ["artifacts", "project-chat"]
     );
   } finally {
     value.store.close();
@@ -716,7 +735,7 @@ test("catalog search tokenizes natural-language intent and normalized domain hin
     const materialized = await value.coordinator.ensureApplied({
       logicalSessionId: value.binding.logicalSessionId,
       providerBindingId: value.binding.providerBindingId,
-      desiredDomains: ["work-item-acceptance"]
+      desiredDomains: ["task-acceptance"]
     });
     assert.equal(materialized.status, "applied");
     assert.equal(
