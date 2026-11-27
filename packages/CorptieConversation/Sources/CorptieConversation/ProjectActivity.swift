@@ -7,7 +7,7 @@ import QuartzCore
 /// macOS draws the running title through a Core Animation layer, so the native
 /// font weight must be passed explicitly (SwiftUI `Font` has no public NSFont
 /// conversion). SwiftUI still owns the layout, wrapping and truncation.
-public enum ConsoleWorkTitleWeight: Sendable {
+public enum ConsoleProjectTitleWeight: Sendable {
     case regular, medium, semibold
 
     #if os(macOS)
@@ -21,7 +21,7 @@ public enum ConsoleWorkTitleWeight: Sendable {
     #endif
 }
 
-public enum ConsoleWorkOutlineMetrics {
+public enum ConsoleProjectOutlineMetrics {
     public static let childIndent: CGFloat = 24
     public static let groupCornerRadius: CGFloat = 8
     public static let groupHorizontalInset: CGFloat = 6
@@ -30,20 +30,20 @@ public enum ConsoleWorkOutlineMetrics {
     public static let workingGradientFrameInterval: Double = 1.0 / 24.0
 }
 
-public enum WorkActivityAnimation {
+public enum ProjectActivityAnimation {
     public static let duration = 2.6
     public static let frameInterval = 1.0 / 24.0
 }
-public enum ConsoleWorkFlowingGradientPolicy {
+public enum ConsoleProjectFlowingGradientPolicy {
     public static func progress(at date: Date) -> CGFloat {
-        let elapsed = date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: WorkActivityAnimation.duration)
-        return CGFloat(elapsed / WorkActivityAnimation.duration)
+        let elapsed = date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: ProjectActivityAnimation.duration)
+        return CGFloat(elapsed / ProjectActivityAnimation.duration)
     }
 }
-/// Shared running-title treatment for Work groups and experimental Task cards.
-public struct ConsoleWorkTitle: View {
+/// Shared running-title treatment for Project groups and experimental Task cards.
+public struct ConsoleProjectTitle: View {
     public init(title: String, isWorking: Bool, isActive: Bool = true,
-                fontSize: CGFloat = 13, weight: ConsoleWorkTitleWeight = .regular) {
+                fontSize: CGFloat = 13, weight: ConsoleProjectTitleWeight = .regular) {
         self.title = title
         self.isWorking = isWorking
         self.isActive = isActive
@@ -56,11 +56,11 @@ public struct ConsoleWorkTitle: View {
     let isWorking: Bool
     var isActive = true
     var fontSize: CGFloat = 13
-    var weight: ConsoleWorkTitleWeight = .regular
+    var weight: ConsoleProjectTitleWeight = .regular
 
     public var body: some View {
         if isWorking {
-            ConsoleFlowingGradientWorkTitle(
+            ConsoleFlowingGradientProjectTitle(
                 title: title,
                 animates: !accessibilityReduceMotion && isActive,
                 fontSize: fontSize,
@@ -72,11 +72,11 @@ public struct ConsoleWorkTitle: View {
     }
 }
 
-private struct ConsoleFlowingGradientWorkTitle: View {
+private struct ConsoleFlowingGradientProjectTitle: View {
     let title: String
     let animates: Bool
     var fontSize: CGFloat = 13
-    var weight: ConsoleWorkTitleWeight = .regular
+    var weight: ConsoleProjectTitleWeight = .regular
     #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
     @State private var isVisible = false
@@ -96,7 +96,7 @@ private struct ConsoleFlowingGradientWorkTitle: View {
                     startPoint: UnitPoint(x: phase - 1, y: 0.5),
                     endPoint: UnitPoint(x: phase + 1, y: 0.5)))
             } keyframes: { _ in
-                LinearKeyframe(CGFloat(1), duration: WorkActivityAnimation.duration)
+                LinearKeyframe(CGFloat(1), duration: ProjectActivityAnimation.duration)
             }
             .onAppear { isVisible = true }
             .onDisappear { isVisible = false }
@@ -109,7 +109,7 @@ private struct ConsoleFlowingGradientWorkTitle: View {
             Text(title)
                 .foregroundStyle(Color.clear)
                 .overlay {
-                    WorkTitleFlowLayer(title: title, fontSize: fontSize, weight: weight)
+                    ProjectTitleFlowLayer(title: title, fontSize: fontSize, weight: weight)
                         .allowsHitTesting(false)
                 }
                 .accessibilityElement(children: .ignore)
@@ -134,28 +134,28 @@ private struct ConsoleFlowingGradientWorkTitle: View {
 }
 
 #if os(macOS)
-/// A paint-only Core Animation flow for a running Work title. SwiftUI keeps
+/// A paint-only Core Animation flow for a running Project title. SwiftUI keeps
 /// the Text (font, wrapping, truncation, layout); this overlay fills exactly
 /// that frame and paints a moving rainbow through a text-shaped mask.
 /// No SwiftUI animation, no Timer, no per-frame attribute-graph work.
-struct WorkTitleFlowLayer: NSViewRepresentable {
+struct ProjectTitleFlowLayer: NSViewRepresentable {
     let title: String
     let fontSize: CGFloat
-    let weight: ConsoleWorkTitleWeight
+    let weight: ConsoleProjectTitleWeight
 
-    func makeNSView(context: Context) -> WorkTitleFlowLayerView {
-        let view = WorkTitleFlowLayerView()
+    func makeNSView(context: Context) -> ProjectTitleFlowLayerView {
+        let view = ProjectTitleFlowLayerView()
         view.configure(title: title, fontSize: fontSize, weight: weight)
         return view
     }
 
-    func updateNSView(_ nsView: WorkTitleFlowLayerView, context: Context) {
+    func updateNSView(_ nsView: ProjectTitleFlowLayerView, context: Context) {
         nsView.configure(title: title, fontSize: fontSize, weight: weight)
     }
 
     func sizeThatFits(
         _ proposal: ProposedViewSize,
-        nsView: WorkTitleFlowLayerView,
+        nsView: ProjectTitleFlowLayerView,
         context: Context
     ) -> CGSize? {
         // Never grow the row: the overlay is exactly the base Text's frame.
@@ -164,9 +164,9 @@ struct WorkTitleFlowLayer: NSViewRepresentable {
     }
 }
 
-final class WorkTitleFlowLayerView: NSView {
+final class ProjectTitleFlowLayerView: NSView {
     private enum Key {
-        static let flow = "corptie.work-title.flow"
+        static let flow = "corptie.project-title.flow"
     }
 
     private let masked = CALayer()
@@ -222,7 +222,7 @@ final class WorkTitleFlowLayerView: NSView {
         gradient.locations = (0...10).map { NSNumber(value: Double($0) / 10.0) }
     }
 
-    func configure(title: String, fontSize: CGFloat, weight: ConsoleWorkTitleWeight) {
+    func configure(title: String, fontSize: CGFloat, weight: ConsoleProjectTitleWeight) {
         let nextFont = NSFont.systemFont(ofSize: fontSize, weight: weight.native)
         let contentChanged = title != self.title
             || nextFont.pointSize != font.pointSize
@@ -268,7 +268,7 @@ final class WorkTitleFlowLayerView: NSView {
         let flow = CABasicAnimation(keyPath: "transform.translation.x")
         flow.fromValue = 0
         flow.toValue = bounds.width
-        flow.duration = WorkActivityAnimation.duration
+        flow.duration = ProjectActivityAnimation.duration
         flow.repeatCount = .infinity
         flow.timingFunction = CAMediaTimingFunction(name: .linear)
         flow.isRemovedOnCompletion = false
@@ -352,10 +352,10 @@ public struct ConsoleDiscussionActivityBorder: View {
         Group {
             if isRunning {
                 TimelineView(.animation(
-                    minimumInterval: WorkActivityAnimation.frameInterval,
+                    minimumInterval: ProjectActivityAnimation.frameInterval,
                     paused: !isVisible || !isActive || reduceMotion
                 )) { context in
-                    let progress = reduceMotion ? 0 : ConsoleWorkFlowingGradientPolicy.progress(at: context.date)
+                    let progress = reduceMotion ? 0 : ConsoleProjectFlowingGradientPolicy.progress(at: context.date)
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .strokeBorder(AngularGradient(
                             colors: [.cyan, .blue, .purple, .pink, .orange, .cyan],

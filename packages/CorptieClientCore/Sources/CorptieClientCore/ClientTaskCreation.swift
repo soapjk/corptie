@@ -2,7 +2,7 @@ import Foundation
 
 public struct ClientTaskCreation: Codable, Sendable {
     public let requestId: String
-    public let workId: String
+    public let projectId: String
     public let title: String
     public let mainRoleId: String
     public let providerId: String
@@ -17,7 +17,7 @@ public struct ClientTaskCreation: Codable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(requestId, forKey: .requestId)
-        try values.encode(workId, forKey: .workId)
+        try values.encode(projectId, forKey: .projectId)
         try values.encode(title, forKey: .title)
         try values.encode(mainRoleId, forKey: .mainRoleId)
         try values.encode(providerId, forKey: .providerId)
@@ -27,9 +27,9 @@ public struct ClientTaskCreation: Codable, Sendable {
         try values.encodeIfPresent(parentTaskId, forKey: .parentTaskId)
     }
 
-    public init(requestId: String, workId: String, title: String, mainRoleId: String, providerId: String) {
+    public init(requestId: String, projectId: String, title: String, mainRoleId: String, providerId: String) {
         self.requestId = requestId
-        self.workId = workId
+        self.projectId = projectId
         self.title = title
         self.mainRoleId = mainRoleId
         self.providerId = providerId
@@ -37,7 +37,7 @@ public struct ClientTaskCreation: Codable, Sendable {
     // Legacy transport names remain stable; business code uses Role.
     enum CodingKeys: String, CodingKey {
         case requestId
-        case workId
+        case projectId
         case title
         case mainRoleId = "mainAgentId"
         case providerId
@@ -52,10 +52,10 @@ public struct ClientTaskCreation: Codable, Sendable {
 public struct ClientTaskCreationResult: Codable, Sendable, Equatable {
     public let taskId: String
     public let sessionId: String
-    public let workId: String
+    public let projectId: String
     public var startupOperationId: String?
-    public init(taskId: String, sessionId: String, workId: String, startupOperationId: String? = nil) {
-        self.taskId = taskId; self.sessionId = sessionId; self.workId = workId
+    public init(taskId: String, sessionId: String, projectId: String, startupOperationId: String? = nil) {
+        self.taskId = taskId; self.sessionId = sessionId; self.projectId = projectId
         self.startupOperationId = startupOperationId
     }
 }
@@ -74,7 +74,7 @@ public struct ClientTaskCreationOptions: Decodable, Sendable {
     }
     public let schemaVersion: Int
     public let sourceSessionId: String
-    public let work: Resource
+    public let project: Resource
     public let roles: [Resource]
     public let providers: [Provider]
     public let providerId: String?
@@ -88,7 +88,7 @@ public struct ClientTaskCreationOptions: Decodable, Sendable {
     enum CodingKeys: String, CodingKey {
         case schemaVersion
         case sourceSessionId
-        case work
+        case project
         case roles = "agents"
         case providers
         case providerId
@@ -98,5 +98,59 @@ public struct ClientTaskCreationOptions: Decodable, Sendable {
         case currentReasoningLevel
         case priorities
         case taskHierarchyCapabilities
+    }
+}
+
+extension ClientTaskCreation {
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        requestId = try values.decode(String.self, forKey: .requestId)
+        projectId = try values.contains(.projectId)
+            ? values.decode(String.self, forKey: .projectId)
+            : decoder.container(keyedBy: LegacyProjectKey.self).decode(String.self, forKey: .workId)
+        title = try values.decode(String.self, forKey: .title)
+        mainRoleId = try values.decode(String.self, forKey: .mainRoleId)
+        providerId = try values.decode(String.self, forKey: .providerId)
+        priority = try values.decodeIfPresent(String.self, forKey: .priority)
+        model = try values.decodeIfPresent(String.self, forKey: .model)
+        reasoningLevel = try values.decodeIfPresent(String.self, forKey: .reasoningLevel)
+        parentTaskId = try values.decodeIfPresent(String.self, forKey: .parentTaskId)
+        expectedParentResourceVersion = try values.decodeIfPresent(Int.self, forKey: .expectedParentResourceVersion)
+    }
+}
+
+extension ClientTaskCreationResult {
+    private enum CodingKeys: String, CodingKey {
+        case taskId, sessionId, projectId, startupOperationId
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        taskId = try values.decode(String.self, forKey: .taskId)
+        sessionId = try values.decode(String.self, forKey: .sessionId)
+        projectId = try values.contains(.projectId)
+            ? values.decode(String.self, forKey: .projectId)
+            : decoder.container(keyedBy: LegacyProjectKey.self).decode(String.self, forKey: .workId)
+        startupOperationId = try values.decodeIfPresent(String.self, forKey: .startupOperationId)
+    }
+}
+
+extension ClientTaskCreationOptions {
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
+        sourceSessionId = try values.decode(String.self, forKey: .sourceSessionId)
+        project = try values.contains(.project)
+            ? values.decode(Resource.self, forKey: .project)
+            : decoder.container(keyedBy: LegacyProjectKey.self).decode(Resource.self, forKey: .work)
+        roles = try values.decode([Resource].self, forKey: .roles)
+        providers = try values.decode([Provider].self, forKey: .providers)
+        providerId = try values.decodeIfPresent(String.self, forKey: .providerId)
+        defaultProviderId = try values.decodeIfPresent(String.self, forKey: .defaultProviderId)
+        models = try values.decode([ClientComposerConfiguration.Model].self, forKey: .models)
+        currentModel = try values.decodeIfPresent(String.self, forKey: .currentModel)
+        currentReasoningLevel = try values.decodeIfPresent(String.self, forKey: .currentReasoningLevel)
+        priorities = try values.decode([String].self, forKey: .priorities)
+        taskHierarchyCapabilities = try values.decodeIfPresent(TaskHierarchyCapabilities.self, forKey: .taskHierarchyCapabilities)
     }
 }

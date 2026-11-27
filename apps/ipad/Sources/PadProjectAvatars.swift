@@ -4,12 +4,12 @@ import UIKit
 import CorptieClientCore
 import CorptieConversation
 
-/// Work avatar raster cache for the sidebar. Bytes are fetched once per
-/// (work, updatedAt), decoded and downsampled off the main actor, and the
+/// Project avatar raster cache for the sidebar. Bytes are fetched once per
+/// (project, updatedAt), decoded and downsampled off the main actor, and the
 /// outline row only ever reads a ready `UIImage`. Missing / undecodable
 /// avatars fall back to the shared gradient + initials, exactly like macOS.
 @MainActor @Observable
-final class PadWorkAvatarStore {
+final class PadProjectAvatarStore {
     /// Downsampled edge in pixels: 22pt @3x is 66px; 96px keeps a sharp squircle
     /// without retaining the original raster.
     nonisolated static let thumbnailEdge: CGFloat = 96
@@ -19,12 +19,12 @@ final class PadWorkAvatarStore {
     @ObservationIgnored private var inflight: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var scope = ""
 
-    func image(for work: ClientWork) -> UIImage? {
-        work.hasAvatar ? images[work.id] : nil
+    func image(for project: ClientProject) -> UIImage? {
+        project.hasAvatar ? images[project.id] : nil
     }
 
-    /// Idempotent per (scope, work, version): safe to call from every row appearance.
-    func ensure(_ work: ClientWork, connection: PadConnection) {
+    /// Idempotent per (scope, project, version): safe to call from every row appearance.
+    func ensure(_ project: ClientProject, connection: PadConnection) {
         let currentScope = "\(connection.serverID)|\(connection.address)"
         if currentScope != scope {
             scope = currentScope
@@ -32,27 +32,27 @@ final class PadWorkAvatarStore {
             inflight = [:]; versions = [:]
             if !images.isEmpty { images = [:] }
         }
-        guard work.hasAvatar else {
-            if versions.removeValue(forKey: work.id) != nil || images[work.id] != nil { images[work.id] = nil }
-            inflight.removeValue(forKey: work.id)?.cancel()
+        guard project.hasAvatar else {
+            if versions.removeValue(forKey: project.id) != nil || images[project.id] != nil { images[project.id] = nil }
+            inflight.removeValue(forKey: project.id)?.cancel()
             return
         }
-        guard versions[work.id] != work.updatedAt else { return }
-        versions[work.id] = work.updatedAt
-        inflight[work.id]?.cancel()
-        let workID = work.id, version = work.updatedAt
-        inflight[workID] = Task { [weak self] in
+        guard versions[project.id] != project.updatedAt else { return }
+        versions[project.id] = project.updatedAt
+        inflight[project.id]?.cancel()
+        let projectID = project.id, version = project.updatedAt
+        inflight[projectID] = Task { [weak self] in
             let image: UIImage? = await {
                 do {
                     guard let self else { return nil }
                     let inventory = ClientInventory(transport: try await connection.transport())
-                    guard let payload = try await inventory.workAvatar(id: workID) else { return nil }
+                    guard let payload = try await inventory.projectAvatar(id: projectID) else { return nil }
                     return await Self.decode(payload.data)
                 } catch { return nil }
             }()
-            guard let self, !Task.isCancelled, self.versions[workID] == version else { return }
-            self.inflight[workID] = nil
-            if let image { self.images[workID] = image } else if self.images[workID] != nil { self.images[workID] = nil }
+            guard let self, !Task.isCancelled, self.versions[projectID] == version else { return }
+            self.inflight[projectID] = nil
+            if let image { self.images[projectID] = image } else if self.images[projectID] != nil { self.images[projectID] = nil }
         }
     }
 
@@ -69,13 +69,13 @@ final class PadWorkAvatarStore {
 }
 
 /// Sidebar leaf: identical to macOS `ObjectiveAvatarView` body; only the raster origin differs.
-struct PadWorkAvatar: View {
-    let work: ClientWork
+struct PadProjectAvatar: View {
+    let project: ClientProject
     let size: CGFloat
     let image: UIImage?
 
     var body: some View {
-        ObjectiveAvatarView(objectiveID: work.id, name: work.name, size: size,
+        ObjectiveAvatarView(objectiveID: project.id, name: project.name, size: size,
             picture: image.map { PadAvatarPicture(image: $0, edge: ObjectiveAvatarGeometry.displaySize(for: size)) })
             .accessibilityHidden(true)
     }

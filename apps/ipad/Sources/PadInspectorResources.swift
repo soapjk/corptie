@@ -57,7 +57,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
         var items: [ConversationDetailResourceMenu.Item] = [.init(.addReference, available: !locked && store.connected) {
             editor = referenceEditor(type: "webURL", title: "网页链接")
         }]
-        if store.snapshot?.workId != nil || store.snapshot?.taskId != nil {
+        if store.snapshot?.projectId != nil || store.snapshot?.taskId != nil {
             items.append(.init(.manageMemory, available: store.connected) { resourceManagementPresented = true })
         }
         items.append(.init(.resources, available: store.connected) { resourceManagementPresented = true })
@@ -71,7 +71,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                     if standaloneCard == "provider" { environment }
                     else if standaloneCard == "turnMetrics" { turnAnalysis }
                     else if standaloneCard == "resources" {
-                        if store.snapshot?.workId != nil { artifacts; memories }
+                        if store.snapshot?.projectId != nil { artifacts; memories }
                         references
                     }
                 } else { CorptieBrandProgress("正在同步详情…") }
@@ -142,7 +142,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
         .onChange(of: sessionID) { _, _ in recallsExpanded = false; retireReferenceEditors() }
         .onChange(of: store.connected) { _, connected in if !connected { retireReferenceEditors() } }
         .onChange(of: store.snapshot?.taskId) { _, _ in retireReferenceEditors() }
-        .onChange(of: store.snapshot?.workId) { _, _ in retireReferenceEditors() }
+        .onChange(of: store.snapshot?.projectId) { _, _ in retireReferenceEditors() }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { result in
             switch result {
             case .success(let url): Task { await importDocument(url) }
@@ -162,7 +162,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
             taskControls
             secondary
             if store.snapshot?.taskDefinition?["lifecycleState"].text == "done" { taskWorktree }
-            if store.snapshot?.workId != nil { artifacts; memories }
+            if store.snapshot?.projectId != nil { artifacts; memories }
             references
             if let scheduleError = store.snapshot?.errors["schedules"] { scheduleFailure(scheduleError) }
             else if !section("schedules").items.isEmpty { schedules }
@@ -245,7 +245,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
         return ConversationDetailModuleCard(title: "引用内容", systemImage: "link", headerActions: {
             Menu {
                 Button("导入本机文件…") { importAsArtifact = false; importing = true }
-                ForEach([("localFile", "Mac 本地文件"), ("webURL", "网页链接"), ("work", "项目"),
+                ForEach([("localFile", "Mac 本地文件"), ("webURL", "网页链接"), ("project", "项目"),
                          ("task", "Task"), ("agent", "角色"), ("session", "其他会话")], id: \.0) { type, title in
                     Button(title) { editor = referenceEditor(type: type, title: title) }
                 }
@@ -306,7 +306,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
         let local = ["localFile", "webURL"].contains(type)
         let choices: [(String, String)]
         switch type {
-        case "work": choices = workspace.works.map { ($0.id, $0.name) }
+        case "project", "work": choices = workspace.projects.map { ($0.id, $0.name) }
         case "task": choices = workspace.tasks.map { ($0.id, $0.title) }
         case "session": choices = workspace.sessions.filter { $0.id != sessionID }.map { ($0.id, $0.title) }
         case "agent": choices = workspace.directControlSnapshot?.roles.map { ($0.id, $0.name) } ?? []
@@ -340,7 +340,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                 Button {
                     let parameters = artifactReadParameters(artifact, taskID: store.snapshot?.taskId)
                     NotificationCenter.default.post(name: .corptieOpenResource, object: ClientResourceFocus(id: artifact["artifactId"].text ?? "",
-                        version: parameters["version"]?.number.map(Int.init), hash: parameters["contentHash"]?.text, workId: artifact["workId"].text ?? ""))
+                        version: parameters["version"]?.number.map(Int.init), hash: parameters["contentHash"]?.text, projectId: artifact["projectId"].text ?? ""))
                 } label: {
                     ConversationArtifactRow(title: artifact["title"].text ?? "Artifact",
                         summary: artifact["summary"].text ?? "", visibility: artifact["visibility"].text ?? "",
@@ -576,7 +576,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
         let adapter = PadDetailTurnAdapter(store: store, workspace: workspace, connection: connection, sessionID: sessionID)
         if let summary = adapter.snapshot {
             let session = workspace.sessionsByID[sessionID]
-            let owner = connection.businessDisplayScope(sessionID: sessionID, taskID: session?.taskId, workID: session?.workId)
+            let owner = connection.businessDisplayScope(sessionID: sessionID, taskID: session?.taskId, projectID: session?.projectId)
             let handle = connection.detailBusinessRepository.entry(for: owner)
             ConversationDetailTurnCard(state: handle.turn, executionID: summary.turnExecutionId,
                 expectedSessionIDs: adapter.expectedSessionIDs,

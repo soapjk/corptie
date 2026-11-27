@@ -31,13 +31,13 @@ import AppKit
             selectConfiguration: { _, _ in }, reloadConfiguration: {},
             readTurnSummary: { _ in throw CancellationError() }, readTurnTrace: { _, _ in throw CancellationError() },
             worktreeAPI: { _ in throw CancellationError() }, onWorktreeJob: { _ in }, resident: .init())
-        return ConversationServerDetail(scope: "fixture", sessionID: scope.sessionID, context: .init(sessionKind: "task", taskID: nil, workID: nil), coordinator: coordinator,
+        return ConversationServerDetail(scope: "fixture", sessionID: scope.sessionID, context: .init(sessionKind: "task", taskID: nil, projectID: nil), coordinator: coordinator,
             repository: repository, displayScope: scope, presentationRepository: ConversationDetailPresentationRepository(),
             adapters: adapters, activity: activity, api: api)
     }
     @Test func inactiveTaskDoesNotAcquireAndReactivationUsesOneLease() async {
         let repository = ClientDetailBusinessRepository()
-        let scope = ClientDetailBusinessScope(serverID: "fixture", ownerID: "window", principalID: "user", sessionID: "a", taskID: nil, workID: nil)
+        let scope = ClientDetailBusinessScope(serverID: "fixture", ownerID: "window", principalID: "user", sessionID: "a", taskID: nil, projectID: nil)
         let activity = ConversationDetailPresentationActivity()
         let handle = repository.entry(for: scope)
         let host = NSHostingView(rootView: detail(repository: repository, scope: scope, activity: activity))
@@ -54,7 +54,7 @@ import AppKit
     }
     @Test func defaultActivityPreservesExistingLeaseLifecycle() async {
         let repository = ClientDetailBusinessRepository()
-        let scope = ClientDetailBusinessScope(serverID: "fixture", ownerID: "window", principalID: "user", sessionID: "default", taskID: nil, workID: nil)
+        let scope = ClientDetailBusinessScope(serverID: "fixture", ownerID: "window", principalID: "user", sessionID: "default", taskID: nil, projectID: nil)
         let handle = repository.entry(for: scope)
         let host = NSHostingView(rootView: detail(repository: repository, scope: scope, activity: nil))
         let window = NSWindow(contentRect: NSRect(x: 150, y: 150, width: 280, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
@@ -65,7 +65,7 @@ import AppKit
     }
     @Test func latePolicyAfterDeactivationReleasesLeaseWithoutCreatingCoordinator() async throws {
         let repository = ClientDetailBusinessRepository()
-        let scope = ClientDetailBusinessScope(serverID: "fixture", ownerID: "late", principalID: "user", sessionID: "late", taskID: nil, workID: nil)
+        let scope = ClientDetailBusinessScope(serverID: "fixture", ownerID: "late", principalID: "user", sessionID: "late", taskID: nil, projectID: nil)
         let gate = PolicyGate()
         let activity = ConversationDetailPresentationActivity(isActive: true)
         let handle = repository.entry(for: scope)
@@ -86,7 +86,7 @@ import AppKit
     }
     @Test func lateCoordinatorIsInvalidatedWithoutRecoveringAfterDeactivation() async throws {
         let repository = ClientDetailBusinessRepository()
-        let scope = ClientDetailBusinessScope(serverID: "fixture", ownerID: "late-coordinator", principalID: "user", sessionID: "late-coordinator", taskID: nil, workID: nil)
+        let scope = ClientDetailBusinessScope(serverID: "fixture", ownerID: "late-coordinator", principalID: "user", sessionID: "late-coordinator", taskID: nil, projectID: nil)
         let gate = CoordinatorGate(), journal = EmptyActionJournal()
         let activity = ConversationDetailPresentationActivity(isActive: true)
         let handle = repository.entry(for: scope)

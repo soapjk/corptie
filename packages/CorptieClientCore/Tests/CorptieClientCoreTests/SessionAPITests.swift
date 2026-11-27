@@ -3,6 +3,32 @@ import Testing
 @testable import CorptieClientCore
 
 struct SessionAPITests {
+    @Test func projectBindingsPreserveLegacyIDsAndEncodeOnlyCanonicalFields() throws {
+        let data = Data(#"{"requestId":"r","workId":"work:old","title":"T","mainAgentId":"agent:a","providerId":"p"}"#.utf8)
+        let input = try JSONDecoder().decode(ClientTaskCreation.self, from: data)
+        let encoded = try JSONEncoder().encode(input)
+        let fields = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: String])
+        #expect(fields["projectId"] == "work:old")
+        #expect(fields["workId"] == nil)
+
+        for payload in [
+            #"{"attached":true,"workId":"work:old","projectId":"repo:distinct"}"#,
+            #"{"attached":true,"projectId":"work:old","repositoryId":"repo:distinct"}"#
+        ] {
+            let binding = try JSONDecoder().decode(ClientSessionWorktreeDetail.self, from: Data(payload.utf8))
+            #expect(binding.projectId == "work:old")
+            #expect(binding.repositoryId == "repo:distinct")
+        }
+    }
+
+    @Test func legacyStateSnapshotKeepsProjectChatAndItsIndependentID() throws {
+        let data = Data(#"{"schemaVersion":1,"revision":2,"works":[{"id":"work:old","name":"X","status":"active","updatedAt":"now"}],"tasks":[],"sessions":[{"id":"s","title":"Chat","workId":"work:old","sessionKind":"workChat","executionStatus":"idle","updatedAt":"now"}]}"#.utf8)
+        let snapshot = try JSONDecoder().decode(ClientStateSnapshot.self, from: data)
+        #expect(snapshot.projects.first?.id == "work:old")
+        #expect(snapshot.sessions.first?.projectId == "work:old")
+        #expect(snapshot.sessions.first?.sessionKind == "projectChat")
+    }
+
     @Test func userMessageDirectoryUsesSharedCursorContractAndRejectsUnknownSchema() async throws {
         for version in [1, 2] {
             let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1:1234")!)
@@ -53,7 +79,7 @@ struct SessionAPITests {
     @Test func messagePageDecodesAuthoritativeAndSupplementalWindowIdentity() throws {
         let page = try JSONDecoder().decode(ClientMessagePage.self, from: Data(#"""
         {"schemaVersion":2,"sessionId":"session:test","revision":7,
-         "items":[{"id":"boundary","type":"userMessage","text":"question"},{"id":"base","type":"mcpToolCall","text":"work"}],
+         "items":[{"id":"boundary","type":"userMessage","text":"question"},{"id":"base","type":"mcpToolCall","text":"project"}],
          "authoritativeItemIds":["base"],"supplementalItemIds":["boundary"],
          "hasEarlier":true,"nextBefore":"base"}
         """#.utf8))
@@ -81,17 +107,17 @@ struct SessionAPITests {
             for: nextDay, after: first, now: nextDay, calendar: calendar, locale: locale
         )?.contains("2026") == true)
     }
-    @Test func workCreationUsesPairedDeviceRouteAndTypedReceipt() async throws {
+    @Test func projectCreationUsesPairedDeviceRouteAndTypedReceipt() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [SessionProtocol.self]
         let transport = try BackendTransport(endpoint: BackendEndpoint(URL(string: "https://unit-test.invalid")!),
             bearerToken: "test-only", configuration: config)
         let api = ClientSessionAPI(transport: transport)
-        #expect(try await api.workCreationOptions().roles.map(\.id) == ["agent:test"])
-        let receipt = try await api.createWork(ClientWorkCreation(requestId: "work_create1", name: "NewWork",
+        #expect(try await api.projectCreationOptions().roles.map(\.id) == ["agent:test"])
+        let receipt = try await api.createProject(ClientProjectCreation(requestId: "project_create1", name: "NewProject",
             description: "Scope", contributorRoleIds: ["agent:test"]))
-        #expect(receipt.kind == "work_create")
-        #expect(receipt.entityResult?.workId == "work:new")
+        #expect(receipt.kind == "project_create")
+        #expect(receipt.entityResult?.projectId == "project:new")
     }
     @Test func taskCreationUsesScopedRouteAndKeepsStructuredReceipt() async throws {
         let config = URLSessionConfiguration.ephemeral
@@ -99,7 +125,7 @@ struct SessionAPITests {
         let transport = try BackendTransport(endpoint: BackendEndpoint(URL(string: "https://unit-test.invalid")!),
             bearerToken: "test-only", configuration: config)
         let api = ClientSessionAPI(transport: transport)
-        let input = ClientTaskCreation(requestId: "create_123", workId: "work:test", title: "Task",
+        let input = ClientTaskCreation(requestId: "create_123", projectId: "project:test", title: "Task",
             mainRoleId: "agent:test", providerId: "provider:test")
         let receipt = try await api.createTask(sourceSessionId: "session:test", input: input)
         #expect(receipt.kind == "create_task")
@@ -107,7 +133,7 @@ struct SessionAPITests {
         #expect(receipt.taskResult?.sessionId == "session:new")
         #expect(receipt.commandResult == nil)
         let options = try await api.taskCreationOptions(sourceSessionId: "session:test", providerId: "provider:test")
-        #expect(options.work.id == "work:test")
+        #expect(options.project.id == "project:test")
         #expect(options.providers.first?.available == true)
         #expect(options.models.first?.reasoningLevels == ["high"])
         #expect(try await api.receipt(requestId: "request_123").taskResult == nil)
@@ -130,9 +156,9 @@ struct SessionAPITests {
         #expect(plan.worktree?.branchName == "task/abc")
         #expect(plan.risks.first?.files == ["a.swift"])
         #expect(plan.blockers.isEmpty)
-        let work = try await api.workManagement(workId: "work:one")
-        #expect(work.work.name == "Work")
-        #expect(work.actions.delete == ClientEntityAction(available: false, reason: "WORK_TASK_DELETING"))
+        let project = try await api.projectManagement(projectId: "project:one")
+        #expect(project.project.name == "Project")
+        #expect(project.actions.delete == ClientEntityAction(available: false, reason: "PROJECT_TASK_DELETING"))
         var update = ClientTaskUpdate(requestId: "update_12345")
         update.title = "Renamed"
         update.autoTitleEnabled = false
@@ -144,9 +170,9 @@ struct SessionAPITests {
         deletion.mode = "force"; deletion.acknowledgeDataLoss = true
         let deleted = try await api.taskCommand(taskId: "task:one", command: .delete, body: deletion)
         #expect(deleted.entityResult?.operationId == "op:1")
-        let removed = try await api.workCommand(workId: "work:one", command: .delete, body: ClientEntityRequest(requestId: "delete_work12"))
-        #expect(removed.kind == "work_delete")
-        #expect(removed.entityResult?.workId == "work:one")
+        let removed = try await api.projectCommand(projectId: "project:one", command: .delete, body: ClientEntityRequest(requestId: "delete_project12"))
+        #expect(removed.kind == "project_delete")
+        #expect(removed.entityResult?.projectId == "project:one")
         #expect(try await api.receipt(requestId: "request_123").entityResult == nil)
     }
     @Test func capabilitiesCarryReadinessAndUsageIsAReadOnlyProjection() async throws {
@@ -322,20 +348,20 @@ struct SessionAPITests {
         #expect(try await api.capabilities(sessionId: "session:test").send.available)
     }
 
-    @Test func collaborationPresentationAllowsMissingWorkAndHistoricEndpoints() throws {
+    @Test func collaborationPresentationAllowsMissingProjectAndHistoricEndpoints() throws {
         for direction in ["inbound", "outbound"] {
             let data = Data("""
             {"id":"collaboration","type":"userMessage","text":"Authored text",
              "presentationRole":"collaboration","collaborationDirection":"\(direction)",
-             "collaborationSourceWorkId":null,"collaborationTargetWorkId":null}
+             "collaborationSourceProjectId":null,"collaborationTargetProjectId":null}
             """.utf8)
             let message = try JSONDecoder().decode(ClientMessage.self, from: data)
             let presentation = try #require(message.collaborationPresentation)
             #expect(message.presentationKind == .collaborationMessage)
             #expect(presentation.direction == direction)
             #expect(presentation.body == "Authored text")
-            #expect(presentation.sourceWork == nil)
-            #expect(presentation.targetWork == nil)
+            #expect(presentation.sourceProject == nil)
+            #expect(presentation.targetProject == nil)
             #expect(presentation.sourceSession == nil)
             #expect(presentation.targetSession == nil)
             #expect(!presentation.isPendingConfirmation)
@@ -345,12 +371,12 @@ struct SessionAPITests {
     @Test func collaborationPresentationOverridesUserMessageVisualMeaning() throws {
         let message = try JSONDecoder().decode(ClientMessage.self, from: Data(#"""
         {
-          "id":"work:1","type":"userMessage","text":"trusted capsule",
+          "id":"project:1","type":"userMessage","text":"trusted capsule",
           "presentationRole":"collaboration","presentationText":"Please review",
           "status":"running","collaborationDirection":"inbound",
           "collaborationInitiatorSessionId":"session:source","collaborationInitiatorSessionTitle":"Source",
           "collaborationRecipientSessionId":"session:target","collaborationRecipientSessionTitle":"Target",
-          "collaborationSourceWorkName":"Work A","collaborationTargetWorkName":"Work B",
+          "collaborationSourceProjectName":"Project A","collaborationTargetProjectName":"Project B",
           "collaborationMessageKind":"change_request"
         }
         """#.utf8))
@@ -381,23 +407,23 @@ private final class SessionProtocol: URLProtocol, @unchecked Sendable {
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-only")
         let path = request.url!.path
         let json: String
-        if path.hasPrefix("/client/v1/tasks/") || path.hasPrefix("/client/v1/works/") {
+        if path.hasPrefix("/client/v1/tasks/") || path.hasPrefix("/client/v1/projects/") {
             let route = path.split(separator: "/").last.map(String.init) ?? ""
             let body = (try? JSONSerialization.jsonObject(with: Self.body(of: request))) as? [String: Any]
             switch (path, route, request.httpMethod) {
-            case ("/client/v1/works/create", _, "GET"):
+            case ("/client/v1/projects/create", _, "GET"):
                 json = #"{"schemaVersion":1,"agents":[{"id":"agent:test","name":"Test"}]}"#
-            case ("/client/v1/works/create", _, "POST"):
-                #expect(body?["name"] as? String == "NewWork")
+            case ("/client/v1/projects/create", _, "POST"):
+                #expect(body?["name"] as? String == "NewProject")
                 #expect(body?["contributorAgentIds"] as? [String] == ["agent:test"])
-                #expect(body?["requestId"] as? String == "work_create1")
-                json = #"{"schemaVersion":1,"requestId":"work_create1","sessionId":"","kind":"work_create","status":"completed","updatedAt":"now","entityResult":{"workId":"work:new","name":"NewWork"}}"#
+                #expect(body?["requestId"] as? String == "project_create1")
+                json = #"{"schemaVersion":1,"requestId":"project_create1","sessionId":"","kind":"project_create","status":"completed","updatedAt":"now","entityResult":{"projectId":"project:new","name":"NewProject"}}"#
             case ("/client/v1/tasks/task:one/management", _, "GET"):
-                json = #"{"schemaVersion":1,"task":{"id":"task:one","workId":"work:one","title":"Task","description":"","acceptanceCriteria":"","verificationCriteria":"","priority":"medium","lifecycleState":"todo","archived":false,"mainAgentId":"agent:test","deletionStatus":null},"agents":[{"id":"agent:test","name":"Test"}],"priorities":["low","medium","high","urgent"],"actions":{"rename":{"available":true,"reason":null},"edit":{"available":true,"reason":null},"restart":{"available":false,"reason":"PROVIDER_INITIALIZING"},"archive":{"available":true,"reason":null},"unarchive":{"available":false,"reason":"TASK_NOT_ARCHIVED"},"delete":{"available":true,"reason":null}}}"#
+                json = #"{"schemaVersion":1,"task":{"id":"task:one","projectId":"project:one","title":"Task","description":"","acceptanceCriteria":"","verificationCriteria":"","priority":"medium","lifecycleState":"todo","archived":false,"mainAgentId":"agent:test","deletionStatus":null},"agents":[{"id":"agent:test","name":"Test"}],"priorities":["low","medium","high","urgent"],"actions":{"rename":{"available":true,"reason":null},"edit":{"available":true,"reason":null},"restart":{"available":false,"reason":"PROVIDER_INITIALIZING"},"archive":{"available":true,"reason":null},"unarchive":{"available":false,"reason":"TASK_NOT_ARCHIVED"},"delete":{"available":true,"reason":null}}}"#
             case ("/client/v1/tasks/task:one/deletion", _, "GET"):
                 json = #"{"schemaVersion":1,"taskId":"task:one","status":"risky","associatedSessionCount":1,"artifacts":[{"id":"artifact:a","title":"Plan"}],"worktree":{"branchName":"task/abc","dirty":true,"mergedIntoMain":false,"aheadOfMain":2},"risks":[{"code":"DIRTY_WORKTREE","message":"uncommitted","files":["a.swift"],"commitCount":2}],"blockers":[]}"#
-            case ("/client/v1/works/work:one/management", _, "GET"):
-                json = #"{"schemaVersion":1,"work":{"id":"work:one","name":"Work","description":"","status":"active"},"actions":{"edit":{"available":true,"reason":null},"delete":{"available":false,"reason":"WORK_TASK_DELETING"}}}"#
+            case ("/client/v1/projects/project:one/management", _, "GET"):
+                json = #"{"schemaVersion":1,"project":{"id":"project:one","name":"Project","description":"","status":"active"},"actions":{"edit":{"available":true,"reason":null},"delete":{"available":false,"reason":"PROJECT_TASK_DELETING"}}}"#
             case ("/client/v1/tasks/task:one/update", _, "POST"):
                 #expect(body?["title"] as? String == "Renamed")
                 #expect(body?["autoTitleEnabled"] as? Bool == false)
@@ -413,9 +439,9 @@ private final class SessionProtocol: URLProtocol, @unchecked Sendable {
                 }
                 #expect(body?["deleteWorktree"] as? Bool == true)
                 json = #"{"schemaVersion":1,"requestId":"delete_12345","sessionId":"","kind":"task_delete","status":"completed","errorCode":null,"updatedAt":"now","entityResult":{"taskId":"task:one","operationId":"op:1","state":"queued"}}"#
-            case ("/client/v1/works/work:one/delete", _, "POST"):
+            case ("/client/v1/projects/project:one/delete", _, "POST"):
                 #expect(body?.keys.sorted() == ["requestId"])
-                json = #"{"schemaVersion":1,"requestId":"delete_work12","sessionId":"","kind":"work_delete","status":"completed","errorCode":null,"updatedAt":"now","entityResult":{"workId":"work:one"}}"#
+                json = #"{"schemaVersion":1,"requestId":"delete_project12","sessionId":"","kind":"project_delete","status":"completed","errorCode":null,"updatedAt":"now","entityResult":{"projectId":"project:one"}}"#
             default:
                 Issue.record("unexpected entity route \(request.httpMethod ?? "") \(path)")
                 json = "{}"
@@ -424,10 +450,10 @@ private final class SessionProtocol: URLProtocol, @unchecked Sendable {
             #expect(path == "/client/v1/sessions/session:test/tasks")
             if request.httpMethod == "GET" {
                 #expect(URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first?.value == "provider:test")
-                json = #"{"schemaVersion":1,"sourceSessionId":"session:test","work":{"id":"work:test","name":"Work"},"agents":[],"providers":[{"id":"provider:test","name":"Test","available":true,"supportsModels":true}],"providerId":"provider:test","models":[{"id":"m","name":"Model","reasoningLevels":["high"]}],"priorities":["medium"]}"#
+                json = #"{"schemaVersion":1,"sourceSessionId":"session:test","project":{"id":"project:test","name":"Project"},"agents":[],"providers":[{"id":"provider:test","name":"Test","available":true,"supportsModels":true}],"providerId":"provider:test","models":[{"id":"m","name":"Model","reasoningLevels":["high"]}],"priorities":["medium"]}"#
             } else {
                 #expect(request.httpMethod == "POST")
-                json = #"{"schemaVersion":1,"requestId":"create_123","sessionId":"session:test","kind":"create_task","status":"completed","updatedAt":"now","taskResult":{"taskId":"task:new","sessionId":"session:new","workId":"work:test"}}"#
+                json = #"{"schemaVersion":1,"requestId":"create_123","sessionId":"session:test","kind":"create_task","status":"completed","updatedAt":"now","taskResult":{"taskId":"task:new","sessionId":"session:new","projectId":"project:test"}}"#
             }
         } else if path.hasSuffix("conversation-commands") {
             #expect(path == "/client/v1/sessions/session:test/conversation-commands")

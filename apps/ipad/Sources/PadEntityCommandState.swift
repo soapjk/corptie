@@ -3,7 +3,7 @@ import CryptoKit
 import Observation
 import CorptieClientCore
 
-/// One Work / Task management command at a time (the macOS outline context menus).
+/// One Project / Task management command at a time (the macOS outline context menus).
 /// The request id is persisted before the POST so a lost response is reconciled by
 /// reading the receipt; the POST itself is never replayed (§10.2).
 @MainActor @Observable
@@ -11,7 +11,30 @@ final class PadEntityCommandState {
     enum Target: Codable, Equatable {
         case chats
         case task(String)
-        case work(String)
+        case project(String)
+
+        private enum LegacyKeys: String, CodingKey { case work }
+        private enum PayloadKeys: String, CodingKey { case _0 }
+        private enum CodingKeys: String, CodingKey { case chats, task, project }
+
+        init(from decoder: Decoder) throws {
+            let keys = try decoder.container(keyedBy: CodingKeys.self)
+            let legacy = try decoder.container(keyedBy: LegacyKeys.self)
+            guard keys.allKeys.count + legacy.allKeys.count == 1 else {
+                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Ambiguous command target"))
+            }
+            switch keys.allKeys.first {
+            case .chats:
+                _ = try keys.nestedContainer(keyedBy: PayloadKeys.self, forKey: .chats)
+                self = .chats
+            case .task:
+                self = .task(try keys.nestedContainer(keyedBy: PayloadKeys.self, forKey: .task).decode(String.self, forKey: ._0))
+            case .project:
+                self = .project(try keys.nestedContainer(keyedBy: PayloadKeys.self, forKey: .project).decode(String.self, forKey: ._0))
+            case nil:
+                self = .project(try legacy.nestedContainer(keyedBy: PayloadKeys.self, forKey: .work).decode(String.self, forKey: ._0))
+            }
+        }
     }
     struct Pending: Codable, Equatable {
         let requestID: String
@@ -28,7 +51,8 @@ final class PadEntityCommandState {
     }
     /// Codes the host guarantees are raised before any receipt is journaled.
     static let preDispatchCodes: Set<String> = ["INVALID_CREDENTIAL", "INVALID_TASK_COMMAND",
-        "INVALID_WORK_COMMAND", "INVALID_CHAT_CREATION", "INVALID_TASK_ID", "INVALID_WORK_ID", "TASK_NOT_FOUND", "WORK_NOT_FOUND", "AGENT_OUTSIDE_WORK",
+        "INVALID_WORK_COMMAND", "INVALID_WORK_ID", "WORK_NOT_FOUND", "AGENT_OUTSIDE_WORK",
+        "INVALID_PROJECT_COMMAND", "INVALID_CHAT_CREATION", "INVALID_TASK_ID", "INVALID_PROJECT_ID", "TASK_NOT_FOUND", "PROJECT_NOT_FOUND", "AGENT_OUTSIDE_PROJECT",
         "AGENT_NOT_FOUND", "IDEMPOTENCY_CONFLICT", "CAPABILITY_UNSUPPORTED", "ROUTE_NOT_AVAILABLE", "COMMAND_JOURNAL_FULL"]
 
     private let serverID: String
@@ -138,7 +162,7 @@ final class PadEntityCommandState {
     }
 
     private func accept(_ receipt: ClientCommandReceipt) {
-        guard let pending, receipt.requestId == pending.requestID, receipt.kind == pending.kind else {
+        guard let pending, receipt.requestId == pending.requestID, Self.canonicalKind(receipt.kind) == Self.canonicalKind(pending.kind) else {
             notice = "操作回执不匹配，已保留原请求。"; return
         }
         switch receipt.status {
@@ -163,10 +187,20 @@ final class PadEntityCommandState {
         }
     }
 
+    private static func canonicalKind(_ kind: String) -> String {
+        switch kind {
+        case "work_create": "project_create"
+        case "work_update": "project_update"
+        case "work_delete": "project_delete"
+        case "work_repair-local-state": "project_repair-local-state"
+        default: kind
+        }
+    }
+
     static func explain(_ failure: ClientServiceFailure, label: String) -> String {
         switch failure.code {
         case "TASK_DELETING": return "该 Task 正在删除，无法\(label)。"
-        case "WORK_TASK_DELETING": return "项目内有 Task 正在删除，请稍后再试。"
+        case "PROJECT_TASK_DELETING", "WORK_TASK_DELETING": return "项目内有 Task 正在删除，请稍后再试。"
         case "TASK_ARCHIVED": return "Task 已归档。"
         case "TASK_NOT_ARCHIVED": return "Task 未归档。"
         case "TASK_COMPLETED": return "已完成的 Task 不需要归档。"
@@ -175,7 +209,7 @@ final class PadEntityCommandState {
         case "TASK_SESSION_NOT_FOUND", "SESSION_NOT_AVAILABLE": return "该 Task 没有可重启的会话。"
         case "TASK_DELETE_FORBIDDEN": return "Mac 端拒绝了此设备的删除请求。"
         case "IDEMPOTENCY_CONFLICT": return "请求与已有记录冲突，未执行；请刷新后重试。"
-        case "INVALID_TASK_COMMAND", "INVALID_WORK_COMMAND": return "输入不符合要求，未执行。"
+        case "INVALID_TASK_COMMAND", "INVALID_PROJECT_COMMAND", "INVALID_WORK_COMMAND": return "输入不符合要求，未执行。"
         default: return PadConnection.explain(failure)
         }
     }

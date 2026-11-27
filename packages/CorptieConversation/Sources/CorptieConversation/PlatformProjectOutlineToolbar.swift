@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Shared geometry for the Work outline and its controls on iPad and macOS.
-public enum PlatformWorkOutlineLayout {
+/// Shared geometry for the Project outline and its controls on iPad and macOS.
+public enum PlatformProjectOutlineLayout {
     public static let columnWidth: CGFloat = 312
     public static let controlSize: CGFloat = 44
     public static let controlSurfaceDiameter: CGFloat = 36
@@ -15,41 +15,41 @@ public enum PlatformWorkOutlineLayout {
         + horizontalInset * 2
 }
 
-public enum PlatformWorkOutlineToolbarDensity: Sendable {
+public enum PlatformProjectOutlineToolbarDensity: Sendable {
     case regular
     case compact
     /// Flat macOS window chrome; its 32-point row centers on the traffic lights.
     case titlebar
 
-    public var controlSize: CGFloat { self == .titlebar ? 28 : self == .compact ? 36 : PlatformWorkOutlineLayout.controlSize }
-    public var controlSurfaceDiameter: CGFloat { self == .titlebar ? 28 : self == .compact ? 30 : PlatformWorkOutlineLayout.controlSurfaceDiameter }
-    public var symbolSize: CGFloat { self == .regular ? PlatformWorkOutlineLayout.symbolSize : 14 }
-    public var controlSpacing: CGFloat { self == .titlebar ? 4 : self == .compact ? 5 : PlatformWorkOutlineLayout.controlSpacing }
-    public var horizontalInset: CGFloat { self == .regular ? PlatformWorkOutlineLayout.horizontalInset : 10 }
-    public var verticalInset: CGFloat { self == .titlebar ? 2 : self == .compact ? 4 : PlatformWorkOutlineLayout.verticalInset }
+    public var controlSize: CGFloat { self == .titlebar ? 28 : self == .compact ? 36 : PlatformProjectOutlineLayout.controlSize }
+    public var controlSurfaceDiameter: CGFloat { self == .titlebar ? 28 : self == .compact ? 30 : PlatformProjectOutlineLayout.controlSurfaceDiameter }
+    public var symbolSize: CGFloat { self == .regular ? PlatformProjectOutlineLayout.symbolSize : 14 }
+    public var controlSpacing: CGFloat { self == .titlebar ? 4 : self == .compact ? 5 : PlatformProjectOutlineLayout.controlSpacing }
+    public var horizontalInset: CGFloat { self == .regular ? PlatformProjectOutlineLayout.horizontalInset : 10 }
+    public var verticalInset: CGFloat { self == .titlebar ? 2 : self == .compact ? 4 : PlatformProjectOutlineLayout.verticalInset }
 }
 
-private struct WorkOutlineToolbarDensityKey: EnvironmentKey {
-    static let defaultValue: PlatformWorkOutlineToolbarDensity = .regular
+private struct ProjectOutlineToolbarDensityKey: EnvironmentKey {
+    static let defaultValue: PlatformProjectOutlineToolbarDensity = .regular
 }
 
 private extension EnvironmentValues {
-    var workOutlineToolbarDensity: PlatformWorkOutlineToolbarDensity {
-        get { self[WorkOutlineToolbarDensityKey.self] }
-        set { self[WorkOutlineToolbarDensityKey.self] = newValue }
+    var projectOutlineToolbarDensity: PlatformProjectOutlineToolbarDensity {
+        get { self[ProjectOutlineToolbarDensityKey.self] }
+        set { self[ProjectOutlineToolbarDensityKey.self] = newValue }
     }
 }
 
-/// One toolbar row whose controls align with the shared Work outline column.
-public struct PlatformWorkOutlineToolbar<Leading: View, Trailing: View>: View {
-    private let density: PlatformWorkOutlineToolbarDensity
+/// One toolbar row whose controls align with the shared Project outline column.
+public struct PlatformProjectOutlineToolbar<Leading: View, Trailing: View>: View {
+    private let density: PlatformProjectOutlineToolbarDensity
     private let topInset: CGFloat?
     private let bottomInset: CGFloat?
     private let leading: Leading
     private let trailing: Trailing
 
     public init(
-        density: PlatformWorkOutlineToolbarDensity = .regular,
+        density: PlatformProjectOutlineToolbarDensity = .regular,
         topInset: CGFloat? = nil,
         bottomInset: CGFloat? = nil,
         @ViewBuilder leading: () -> Leading,
@@ -74,12 +74,12 @@ public struct PlatformWorkOutlineToolbar<Leading: View, Trailing: View>: View {
         .padding(.top, topInset ?? density.verticalInset)
         .padding(.bottom, bottomInset ?? density.verticalInset)
         .frame(maxWidth: .infinity)
-        .environment(\.workOutlineToolbarDensity, density)
+        .environment(\.projectOutlineToolbarDensity, density)
     }
 }
 
-public struct PlatformWorkOutlineToolbarGlyph: View {
-    @Environment(\.workOutlineToolbarDensity) private var density
+public struct PlatformProjectOutlineToolbarGlyph: View {
+    @Environment(\.projectOutlineToolbarDensity) private var density
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let symbol: String
     private let color: Color
@@ -106,8 +106,8 @@ public struct PlatformWorkOutlineToolbarGlyph: View {
     }
 }
 
-private struct PlatformWorkOutlineToolbarControlModifier: ViewModifier {
-    @Environment(\.workOutlineToolbarDensity) private var density
+private struct PlatformProjectOutlineToolbarControlModifier: ViewModifier {
+    @Environment(\.projectOutlineToolbarDensity) private var density
 
     @ViewBuilder
     private func styledControl(_ content: Content) -> some View {
@@ -149,11 +149,11 @@ private struct PlatformWorkOutlineToolbarControlModifier: ViewModifier {
 
 public extension View {
     /// Applies native window-chrome sizing to a custom toolbar composition.
-    func platformWorkOutlineToolbarDensity(_ density: PlatformWorkOutlineToolbarDensity) -> some View {
-        environment(\.workOutlineToolbarDensity, density)
+    func platformProjectOutlineToolbarDensity(_ density: PlatformProjectOutlineToolbarDensity) -> some View {
+        environment(\.projectOutlineToolbarDensity, density)
     }
 
-    func platformWorkOutlineToolbarControl() -> some View {
-        modifier(PlatformWorkOutlineToolbarControlModifier())
+    func platformProjectOutlineToolbarControl() -> some View {
+        modifier(PlatformProjectOutlineToolbarControlModifier())
     }
 }

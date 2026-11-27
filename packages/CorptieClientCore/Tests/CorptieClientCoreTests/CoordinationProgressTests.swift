@@ -25,7 +25,7 @@ struct CoordinationProgressNativeTests {
     @Test func sharedDetailPolicyDisplaysProgressForTaskContext() throws {
         let value = try ClientDetailBusinessDocument.decode(document())
         let card = try #require(value.cards.first)
-        #expect(ClientDetailCardPolicy.isVisible(card, context: .init(sessionKind: "worker", taskID: "task:parent", workID: "work:one")))
+        #expect(ClientDetailCardPolicy.isVisible(card, context: .init(sessionKind: "worker", taskID: "task:parent", projectID: "project:one")))
         guard case .coordinationProgress(let progress) = card.payload else { Issue.record("Progress payload missing"); return }
         #expect(progress.items[0].state == "needs_review")
         #expect(progress.items[0].statusTitle == "待审查")

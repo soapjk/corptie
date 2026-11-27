@@ -5,7 +5,7 @@ import Testing
 import AppKit
 @testable import CorptieConversation
 
-@MainActor struct WorkOutlineHeaderLayoutTests {
+@MainActor struct ProjectOutlineHeaderLayoutTests {
     @Test func longTitleReclaimsSpacePreviouslyTakenByBlankButton() throws {
         let name = String(repeating: "较长的项目标题", count: 10)
         let old = geometry(name: name, width: 312, legacy: true)
@@ -56,21 +56,21 @@ import AppKit
         for width in [240.0, 375.0, 768.0] {
             for fontSize in [16.0, 28.0] {
                 let capture = FrameCapture()
-                let host = NSHostingView(rootView: WorkOutlineHeaderRow(minimumHeight: 44, toggleExpanded: {}) {
+                let host = NSHostingView(rootView: ProjectOutlineHeaderRow(minimumHeight: 44, toggleExpanded: {}) {
                     Button {} label: {
                         HStack(spacing: 7) {
                             Color.clear.frame(width: 28, height: 28)
-                            ConsoleWorkTitle(title: String(repeating: "较长标题", count: 20), isWorking: true, isActive: false)
+                            ConsoleProjectTitle(title: String(repeating: "较长标题", count: 20), isWorking: true, isActive: false)
                                 .font(.system(size: fontSize, weight: .semibold)).lineLimit(fontSize > 16 ? 2 : 1)
                         }.frame(minHeight: 44)
                     }.buttonStyle(.plain).background(FrameProbe(id: "title", capture: capture))
                 } discussion: {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 6) {
-                            ForEach(0..<3) { _ in WorkDiscussionButton(isSelected: false, isRunning: false, minimumHitHeight: 44) {} }
+                            ForEach(0..<3) { _ in ProjectDiscussionButton(isSelected: false, isRunning: false, minimumHitHeight: 44) {} }
                         }.fixedSize()
                         Menu {} label: {
-                            WorkDiscussionLabel(isSelected: true, isRunning: true, isActive: false,
+                            ProjectDiscussionLabel(isSelected: true, isRunning: true, isActive: false,
                                 hasUnread: true, title: "讨论 3", minimumHitHeight: 44)
                         }.buttonStyle(.plain).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                             .fixedSize().background(FrameProbe(id: "overflow", capture: capture))
@@ -96,11 +96,11 @@ import AppKit
         _ = NSApplication.shared
         let capture = FrameCapture()
         var toggles = 0, opens = 0, creates = 0
-        let host = NSHostingView(rootView: WorkOutlineHeaderRow(toggleExpanded: { toggles += 1 }) {
+        let host = NSHostingView(rootView: ProjectOutlineHeaderRow(toggleExpanded: { toggles += 1 }) {
             Button { toggles += 1 } label: { Text("Project").padding(4).contentShape(Rectangle()) }
                 .buttonStyle(.plain).background(FrameProbe(id: "title", capture: capture))
         } discussion: {
-            WorkDiscussionButton(isSelected: false, isRunning: false) { opens += 1 }
+            ProjectDiscussionButton(isSelected: false, isRunning: false) { opens += 1 }
                 .background(FrameProbe(id: "discussion", capture: capture)).padding(.leading, 6)
         } actions: {
             Button { creates += 1 } label: { Image(systemName: "plus").frame(width: 24, height: 24).contentShape(Rectangle()) }
@@ -144,7 +144,7 @@ import AppKit
             let capture = FrameCapture()
             let host = NSHostingView(rootView: VStack(spacing: 0) {
                 ForEach(0..<100, id: \.self) { index in
-                    Fixture(name: "Work_\(index)_长标题回归", legacy: legacy, capture: capture)
+                    Fixture(name: "Project_\(index)_长标题回归", legacy: legacy, capture: capture)
                 }
             }.frame(width: 312))
             host.frame = CGRect(x: 0, y: 0, width: 312, height: 2800)
@@ -181,7 +181,7 @@ import AppKit
             Button {} label: {
                 HStack(spacing: 7) {
                     Color.clear.frame(width: 22, height: 22)
-                    ConsoleWorkTitle(title: name, isWorking: false).font(.system(size: 11, weight: .semibold)).lineLimit(1)
+                    ConsoleProjectTitle(title: name, isWorking: false).font(.system(size: 11, weight: .semibold)).lineLimit(1)
                 }.padding(.vertical, 3)
             }.buttonStyle(.plain).background(FrameProbe(id: "title", capture: capture))
         }
@@ -211,7 +211,7 @@ import AppKit
                     actions
                 }
             } else {
-                WorkOutlineHeaderRow(toggleExpanded: {}) { title } discussion: { discussion } actions: { actions }
+                ProjectOutlineHeaderRow(toggleExpanded: {}) { title } discussion: { discussion } actions: { actions }
             }
         }
     }
@@ -228,9 +228,9 @@ private struct FrameProbe: NSViewRepresentable {
     private final class ProbeView: NSView { override func hitTest(_ point: NSPoint) -> NSView? { nil } }
 }
 
-@MainActor struct WorkTitleFlowLayerTests {
+@MainActor struct ProjectTitleFlowLayerTests {
     @Test func runningTitleInstallsACompositorAnimationAndPausesWithoutAWindow() throws {
-        let view = WorkTitleFlowLayerView(frame: NSRect(x: 0, y: 0, width: 240, height: 18))
+        let view = ProjectTitleFlowLayerView(frame: NSRect(x: 0, y: 0, width: 240, height: 18))
         view.configure(title: "Running Project", fontSize: 13, weight: .regular)
         view.layout()
         #expect(view.hasFlowAnimation)

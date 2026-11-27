@@ -3,39 +3,39 @@ import CorptieClientCore
 import CorptieConversation
 
 /// Sidebar outline of the iPad workbench. Structure, metrics and leaf views are the
-/// macOS `workOutlineList` (Chat group card → Work group cards); only the data source
+/// macOS `projectOutlineList` (Chat group card → Project group cards); only the data source
 /// (device inventory) and the touch affordances (larger hit
 /// shapes) differ. Rows read pre-indexed sets from `PadWorkspace` so a render never
 /// scans the inventory.
-struct PadWorkOutline: View {
+struct PadProjectOutline: View {
     let connection: PadConnection
     @Bindable var workspace: PadWorkspace
-    let workAvatars: PadWorkAvatarStore
+    let projectAvatars: PadProjectAvatarStore
     let entityCommands: PadEntityCommandState
     let isActive: Bool
-    @Binding var expandedWorkIDs: Set<String>
+    @Binding var expandedProjectIDs: Set<String>
     @Binding var isChatExpanded: Bool
     let showsPersistentSelection: Bool
     let onOpenSession: (String) -> Void
-    let createTask: (ClientWork) -> Void
+    let createTask: (ClientProject) -> Void
     var createChild: (ClientTask) -> Void = {_ in}
     let onEntityRoute: (PadEntityRoute) -> Void
-    @AppStorage("corptie.mobile.workOutlineSort") private var sortRaw = PadOutlineSort.standard.rawValue
-    @AppStorage("corptie.mobile.workOutlineView") private var viewMode = "groups"
-    @State private var orderedWorks: [ClientWork] = []
+    @AppStorage("corptie.mobile.projectOutlineSort") private var sortRaw = PadOutlineSort.standard.rawValue
+    @AppStorage("corptie.mobile.projectOutlineView") private var viewMode = "groups"
+    @State private var orderedProjects: [ClientProject] = []
     @State private var orderedTasks: [ClientTask] = []
-    @State private var tasksByWork: [String: [ClientTask]] = [:]
+    @State private var tasksByProject: [String: [ClientTask]] = [:]
     @State private var expandedParentIDs: Set<String> = []
     @State private var hierarchyProjection = PadTaskOutlineHierarchy()
     @State private var revealedSelection: String?
-    @State private var workNames: [String: String] = [:]
+    @State private var projectNames: [String: String] = [:]
     @State private var visibleChats: [ClientSession] = []
     @State private var isSearching = false
     @State private var searchText = ""
     @State private var showingArchived = false
     @State private var selectedArchivedTask: ClientTask?
     @State private var startupRecoveryTask: ClientTask?
-    @State private var fullyExpandedWorkIDs = Set<String>()
+    @State private var fullyExpandedProjectIDs = Set<String>()
     @FocusState private var searchFocused: Bool
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .headline) private var phoneHeaderFontSize: CGFloat = 16
@@ -44,12 +44,12 @@ struct PadWorkOutline: View {
     private var hasSearch: Bool { !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var isPhone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
     private var headerFont: Font { .system(size: isPhone ? phoneHeaderFontSize : tabletHeaderFontSize, weight: .semibold) }
-    private var rowFont: Font { isPhone ? .system(size: 15, weight: .semibold) : WorkOutlineMetrics.rowTitleFont }
-    private var rowPadding: CGFloat { isPhone ? 8 : WorkOutlineMetrics.rowPadding }
-    private var headerPadding: CGFloat { isPhone ? 8 : WorkOutlineMetrics.headerPadding }
+    private var rowFont: Font { isPhone ? .system(size: 15, weight: .semibold) : ProjectOutlineMetrics.rowTitleFont }
+    private var rowPadding: CGFloat { isPhone ? 8 : ProjectOutlineMetrics.rowPadding }
+    private var headerPadding: CGFloat { isPhone ? 8 : ProjectOutlineMetrics.headerPadding }
 
-    private var selectedWorkID: String? {
-        workspace.selection.flatMap { workspace.sessionsByID[$0]?.workId }
+    private var selectedProjectID: String? {
+        workspace.selection.flatMap { workspace.sessionsByID[$0]?.projectId }
     }
 
     var body: some View {
@@ -85,19 +85,19 @@ struct PadWorkOutline: View {
                     ForEach(orderedTasks) { task in
                         VStack(alignment: .leading, spacing: 2) {
                             hierarchyTaskRow(task, sessionID: workspace.sessionIDByTaskID[task.id])
-                            Text(workNames[task.workId] ?? "项目")
+                            Text(projectNames[task.projectId] ?? "项目")
                                 .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                         }
                         .padding(8)
-                        .modifier(WorkGroupCardSurface())
-                        .background(WorkOutlineSelectionBackground(isSelected:
+                        .modifier(ProjectGroupCardSurface())
+                        .background(ProjectOutlineSelectionBackground(isSelected:
                             showsPersistentSelection
                                 && (workspace.sessionIDByTaskID[task.id].map { $0 == workspace.selection } ?? false)))
                     }
                 } else {
-                    ForEach(orderedWorks) { work in workGroup(work) }
+                    ForEach(orderedProjects) { project in projectGroup(project) }
                 }
-                if workspace.workCursor != nil || workspace.taskCursor != nil || workspace.sessionCursor != nil {
+                if workspace.projectCursor != nil || workspace.taskCursor != nil || workspace.sessionCursor != nil {
                     Color.clear
                         .frame(height: 16)
                         .task {
@@ -106,7 +106,7 @@ struct PadWorkOutline: View {
                         }
                 }
             }
-            .padding(.horizontal, ConsoleWorkOutlineMetrics.groupHorizontalInset)
+            .padding(.horizontal, ConsoleProjectOutlineMetrics.groupHorizontalInset)
             .padding(.vertical, 4)
             .environment(\.layoutDirection, .leftToRight)
         }
@@ -119,8 +119,8 @@ struct PadWorkOutline: View {
         .background(WorkbenchCanvasSurface.color)
         .sheet(item: $startupRecoveryTask) { task in
             ConversationTaskStartupRecovery(taskId: task.id, api: {
-                guard let source = workspace.sessions.first(where: { $0.workId == task.workId && $0.sessionKind == "workChat" })
-                    ?? workspace.sessions.first(where: { $0.workId == task.workId && $0.taskId == (task.parentTaskId ?? task.id) }) else {
+                guard let source = workspace.sessions.first(where: { $0.projectId == task.projectId && $0.sessionKind == "projectChat" })
+                    ?? workspace.sessions.first(where: { $0.projectId == task.projectId && $0.taskId == (task.parentTaskId ?? task.id) }) else {
                     throw ClientConnectionError.invalidResponse
                 }
                 return ClientTaskStartupAPI(transport: try await connection.transport(), route: .paired, sourceSessionId: source.id)
@@ -128,7 +128,7 @@ struct PadWorkOutline: View {
                 if let sessionId = workspace.sessionIDByTaskID[parentId] { onOpenSession(sessionId) }
             })
         }
-        .onChange(of: workspace.works, initial: true) { _, _ in rebuildOrder() }
+        .onChange(of: workspace.projects, initial: true) { _, _ in rebuildOrder() }
         .onChange(of: workspace.tasks) { _, _ in rebuildOrder(); revealSelectedChild() }
         .onChange(of: workspace.selection, initial: true) { _, _ in
             revealedSelection = nil
@@ -146,7 +146,7 @@ struct PadWorkOutline: View {
         .onChange(of: searchText) { _, _ in rebuildOrder() }
         .onChange(of: showingArchived) { _, _ in rebuildOrder() }
         .onChange(of: workspace.independentSessions) { _, _ in rebuildOrder() }
-        .onChange(of: workspace.latestSessionActivityByWork) { _, activity in
+        .onChange(of: workspace.latestSessionActivityByProject) { _, activity in
             guard sort == .updated else { return }
             rebuildOrder()
         }
@@ -167,20 +167,20 @@ struct PadWorkOutline: View {
 
     private func rebuildOrder() {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        orderedWorks = sort.works(workspace.works, latestSessionActivity: workspace.latestSessionActivityByWork)
-        workNames = Dictionary(workspace.works.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        orderedProjects = sort.projects(workspace.projects, latestSessionActivity: workspace.latestSessionActivityByProject)
+        projectNames = Dictionary(workspace.projects.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         orderedTasks = sort.tasks(workspace.tasks, latestSessionActivity: workspace.latestSessionActivityByTask,
                                  showingArchived: showingArchived).filter {
             query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
-                    || (workNames[$0.workId] ?? "").localizedCaseInsensitiveContains(query)
+                    || (projectNames[$0.projectId] ?? "").localizedCaseInsensitiveContains(query)
         }
         hierarchyProjection = PadTaskOutlineHierarchy(filtered: orderedTasks, inventory: workspace.tasks,
             expanded: expandedParentIDs, searching: !query.isEmpty)
         orderedTasks = hierarchyProjection.tasks
-        tasksByWork = Dictionary(grouping: orderedTasks, by: \.workId)
+        tasksByProject = Dictionary(grouping: orderedTasks, by: \.projectId)
         if !query.isEmpty || showingArchived {
-            orderedWorks = orderedWorks.filter {
-                tasksByWork[$0.id] != nil || (!showingArchived && $0.name.localizedCaseInsensitiveContains(query))
+            orderedProjects = orderedProjects.filter {
+                tasksByProject[$0.id] != nil || (!showingArchived && $0.name.localizedCaseInsensitiveContains(query))
             }
         }
         let chats = showingArchived ? [] : workspace.independentSessions.filter {
@@ -197,8 +197,8 @@ struct PadWorkOutline: View {
               let child = workspace.tasks.first(where: { $0.id == taskID }) else { return }
         revealedSelection = selected
         guard let parent = child.parentTaskId else { return }
-        expandedWorkIDs.insert(child.workId)
-        fullyExpandedWorkIDs.insert(child.workId)
+        expandedProjectIDs.insert(child.projectId)
+        fullyExpandedProjectIDs.insert(child.projectId)
         expandedParentIDs.insert(parent)
         if let parentTask = workspace.tasks.first(where: { $0.id == parent }) {
             Task { await workspace.loadTaskChildren(parentTask, connection: connection) }
@@ -207,8 +207,8 @@ struct PadWorkOutline: View {
 
     private var outlineToolbar: some View {
         VStack(spacing: 4) {
-        PlatformWorkOutlineToolbar(
-            topInset: isPhone ? 0 : PlatformWorkOutlineLayout.verticalInset
+        PlatformProjectOutlineToolbar(
+            topInset: isPhone ? 0 : PlatformProjectOutlineLayout.verticalInset
         ) {
             Menu {
                 Picker("排序方式", selection: $sortRaw) {
@@ -216,57 +216,57 @@ struct PadWorkOutline: View {
                         Text(mode.title).tag(mode.rawValue)
                     }
                 }
-            } label: { PlatformWorkOutlineToolbarGlyph(symbol: "arrow.up.arrow.down") }
-            .platformWorkOutlineToolbarControl()
+            } label: { PlatformProjectOutlineToolbarGlyph(symbol: "arrow.up.arrow.down") }
+            .platformProjectOutlineToolbarControl()
             .accessibilityLabel("排序方式")
             .accessibilityValue(sort.title)
-            .accessibilityIdentifier("work-outline-sort")
+            .accessibilityIdentifier("project-outline-sort")
             Menu {
                 Picker("视图", selection: $viewMode) {
                     Text("项目分组").tag("groups")
                     Text("卡片").tag("tasks")
                 }
             } label: {
-                PlatformWorkOutlineToolbarGlyph(
+                PlatformProjectOutlineToolbarGlyph(
                     symbol: viewMode == "tasks" ? "rectangle.grid.2x2" : "rectangle.3.group"
                 )
             }
-            .platformWorkOutlineToolbarControl()
+            .platformProjectOutlineToolbarControl()
             .accessibilityLabel("切换视图")
             .accessibilityValue(viewMode == "tasks" ? "卡片" : "项目分组")
-            .accessibilityIdentifier("work-outline-view")
+            .accessibilityIdentifier("project-outline-view")
             Button {
                 isSearching = true
                 searchFocused = true
-            } label: { PlatformWorkOutlineToolbarGlyph(symbol: "magnifyingglass") }
-            .platformWorkOutlineToolbarControl()
-            .accessibilityLabel("搜索").accessibilityIdentifier("work-outline-search")
+            } label: { PlatformProjectOutlineToolbarGlyph(symbol: "magnifyingglass") }
+            .platformProjectOutlineToolbarControl()
+            .accessibilityLabel("搜索").accessibilityIdentifier("project-outline-search")
             Button {
                 showingArchived.toggle()
             } label: {
-                PlatformWorkOutlineToolbarGlyph(
+                PlatformProjectOutlineToolbarGlyph(
                     symbol: showingArchived ? "archivebox.fill" : "archivebox",
                     color: showingArchived ? .accentColor : .primary
                 )
             }
-            .platformWorkOutlineToolbarControl()
+            .platformProjectOutlineToolbarControl()
             .accessibilityLabel(showingArchived ? "返回活动 Task" : "查看归档 Task")
-            .accessibilityIdentifier("work-outline-archive")
+            .accessibilityIdentifier("project-outline-archive")
         } trailing: {
             Menu {
-                Button("新增项目", systemImage: "folder.badge.plus") { onEntityRoute(.createWork) }
-                if let work = workspace.works.first(where: { $0.id == selectedWorkID }) {
-                    Button("在当前项目新增 Task", systemImage: "plus") { createTask(work) }
+                Button("新增项目", systemImage: "folder.badge.plus") { onEntityRoute(.createProject) }
+                if let project = workspace.projects.first(where: { $0.id == selectedProjectID }) {
+                    Button("在当前项目新增 Task", systemImage: "plus") { createTask(project) }
                 }
                 Menu("选择项目新增 Task") {
-                    ForEach(orderedWorks) { work in Button(work.name) { createTask(work) } }
+                    ForEach(orderedProjects) { project in Button(project.name) { createTask(project) } }
                 }
-                .disabled(orderedWorks.isEmpty)
-            } label: { PlatformWorkOutlineToolbarGlyph(symbol: "plus") }
-            .platformWorkOutlineToolbarControl()
+                .disabled(orderedProjects.isEmpty)
+            } label: { PlatformProjectOutlineToolbarGlyph(symbol: "plus") }
+            .platformProjectOutlineToolbarControl()
             .disabled(entityCommands.isBusy)
             .accessibilityLabel("新增项目或 Task")
-            .accessibilityIdentifier("work-outline-create")
+            .accessibilityIdentifier("project-outline-create")
         }
         if isSearching {
             HStack {
@@ -283,8 +283,8 @@ struct PadWorkOutline: View {
             }
             .padding(8)
             .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
-            .padding(.horizontal, PlatformWorkOutlineLayout.horizontalInset)
-            .padding(.bottom, PlatformWorkOutlineLayout.verticalInset)
+            .padding(.horizontal, PlatformProjectOutlineLayout.horizontalInset)
+            .padding(.bottom, PlatformProjectOutlineLayout.verticalInset)
         }
         }
         .buttonStyle(.plain)
@@ -297,12 +297,12 @@ struct PadWorkOutline: View {
         VStack(alignment: .leading, spacing: 2) {
             Button(action: toggleChat) {
                 HStack(spacing: 0) {
-                    WorkOutlineDisclosureChevron(isExpanded: isChatExpanded || hasSearch)
+                    ProjectOutlineDisclosureChevron(isExpanded: isChatExpanded || hasSearch)
                     HStack(spacing: 7) {
                         ChatGroupIcon()
                         Text("聊天")
                             .font(headerFont)
-                            .foregroundStyle(selectedWorkID == nil ? Color.primary : Color.secondary)
+                            .foregroundStyle(selectedProjectID == nil ? Color.primary : Color.secondary)
                             .lineLimit(1)
                         Spacer(minLength: 0)
                         if workspace.hasUnreadIndependentSessions {
@@ -332,26 +332,26 @@ struct PadWorkOutline: View {
                 } else {
                     ForEach(visibleChats) { session in
                         sessionRow(session)
-                            .padding(.leading, ConsoleWorkOutlineMetrics.childIndent)
-                            .background(WorkOutlineSelectionBackground(
+                            .padding(.leading, ConsoleProjectOutlineMetrics.childIndent)
+                            .background(ProjectOutlineSelectionBackground(
                                 isSelected: showsPersistentSelection && workspace.selection == session.id))
                     }
                 }
             }
         }
-        .modifier(WorkGroupCardSurface())
+        .modifier(ProjectGroupCardSurface())
     }
 
     private func toggleChat() {
         guard !hasSearch else { return }
-        withAnimation(ConsoleWorkOutlineMetrics.disclosureAnimation) { isChatExpanded.toggle() }
+        withAnimation(ConsoleProjectOutlineMetrics.disclosureAnimation) { isChatExpanded.toggle() }
     }
 
     private func sessionRow(_ session: ClientSession) -> some View {
         Button {
             onOpenSession(session.id)
         } label: {
-            HStack(spacing: WorkOutlineMetrics.rowSpacing) {
+            HStack(spacing: ProjectOutlineMetrics.rowSpacing) {
                 SessionExecutionDot(state: SessionExecutionState(executionStatus: session.executionStatus))
                 Text(session.title)
                     .font(rowFont)
@@ -369,15 +369,15 @@ struct PadWorkOutline: View {
         .accessibilityIdentifier("outline-session-\(session.id)")
     }
 
-    // MARK: Work group
+    // MARK: Project group
 
-    private func workGroup(_ work: ClientWork) -> some View {
-        let isExpanded = expandedWorkIDs.contains(work.id) || hasSearch
-        let tasks = tasksByWork[work.id] ?? []
+    private func projectGroup(_ project: ClientProject) -> some View {
+        let isExpanded = expandedProjectIDs.contains(project.id) || hasSearch
+        let tasks = tasksByProject[project.id] ?? []
         let roots = tasks.filter { $0.parentTaskId == nil }
-        let visibleTaskCount = WorkOutlineTaskDisclosurePolicy.visibleCount(
+        let visibleTaskCount = ProjectOutlineTaskDisclosurePolicy.visibleCount(
             totalCount: roots.count,
-            showsAll: fullyExpandedWorkIDs.contains(work.id),
+            showsAll: fullyExpandedProjectIDs.contains(project.id),
             isSearching: hasSearch,
             isShowingArchive: showingArchived
         )
@@ -385,39 +385,39 @@ struct PadWorkOutline: View {
         let visibleRootIDs = Set(roots.prefix(visibleTaskCount).map(\.id))
         let visibleTasks = tasks.filter { visibleRootIDs.contains(hierarchyProjection.rootByTaskID[$0.id] ?? $0.id) }
         return VStack(alignment: .leading, spacing: 2) {
-            workHeader(work, isExpanded: isExpanded)
+            projectHeader(project, isExpanded: isExpanded)
             if isExpanded {
                 ForEach(visibleTasks) { task in
                     let sessionID = workspace.sessionIDByTaskID[task.id]
                     hierarchyTaskRow(task, sessionID: sessionID)
-                        .padding(.leading, ConsoleWorkOutlineMetrics.childIndent)
-                        .background(WorkOutlineSelectionBackground(
+                        .padding(.leading, ConsoleProjectOutlineMetrics.childIndent)
+                        .background(ProjectOutlineSelectionBackground(
                             isSelected: showsPersistentSelection
                                 && sessionID != nil && workspace.selection == sessionID))
                 }
                 if hiddenTaskCount > 0 {
-                    showAllTasksButton(workID: work.id, hiddenCount: hiddenTaskCount)
+                    showAllTasksButton(projectID: project.id, hiddenCount: hiddenTaskCount)
                 }
             }
         }
-        .modifier(WorkGroupCardSurface())
-        // Lazy per-card fetch; the store dedups by (work, updatedAt) so re-appearance is free.
-        .onChange(of: work.updatedAt, initial: true) { workAvatars.ensure(work, connection: connection) }
+        .modifier(ProjectGroupCardSurface())
+        // Lazy per-card fetch; the store dedups by (project, updatedAt) so re-appearance is free.
+        .onChange(of: project.updatedAt, initial: true) { projectAvatars.ensure(project, connection: connection) }
     }
 
-    private func workHeader(_ work: ClientWork, isExpanded: Bool) -> some View {
-        let toggle = { toggleWork(work.id) }
-        let isSelected = selectedWorkID == work.id
-        let discussions = workspace.discussionsByWork[work.id] ?? []
-        return WorkOutlineHeaderRow(minimumHeight: 44, toggleExpanded: toggle) {
+    private func projectHeader(_ project: ClientProject, isExpanded: Bool) -> some View {
+        let toggle = { toggleProject(project.id) }
+        let isSelected = selectedProjectID == project.id
+        let discussions = workspace.discussionsByProject[project.id] ?? []
+        return ProjectOutlineHeaderRow(minimumHeight: 44, toggleExpanded: toggle) {
             Button(action: toggle) {
                 HStack(spacing: 0) {
-                    WorkOutlineDisclosureChevron(isExpanded: isExpanded)
+                    ProjectOutlineDisclosureChevron(isExpanded: isExpanded)
                     HStack(spacing: 7) {
-                        PadWorkAvatar(work: work, size: isPhone ? 28 : WorkOutlineMetrics.headerIconSize,
-                            image: workAvatars.image(for: work))
-                        ConsoleWorkTitle(title: work.name,
-                            isWorking: workspace.processingWorkIDs.contains(work.id),
+                        PadProjectAvatar(project: project, size: isPhone ? 28 : ProjectOutlineMetrics.headerIconSize,
+                            image: projectAvatars.image(for: project))
+                        ConsoleProjectTitle(title: project.name,
+                            isWorking: workspace.processingProjectIDs.contains(project.id),
                             isActive: isActive)
                             .font(headerFont)
                             .foregroundStyle(isSelected ? Color.primary : Color.secondary)
@@ -429,18 +429,18 @@ struct PadWorkOutline: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(work.name)
+            .accessibilityLabel(project.name)
             .accessibilityValue(isExpanded ? "已展开" : "已折叠")
-            .accessibilityIdentifier("work-header-\(work.id)")
+            .accessibilityIdentifier("project-header-\(project.id)")
 
         } discussion: {
             if discussions.count == 1, let discussion = discussions.first {
-                workDiscussionButton(discussion).padding(.leading, 6)
+                projectDiscussionButton(discussion).padding(.leading, 6)
             } else if !discussions.isEmpty {
               ViewThatFits(in: .horizontal) {
                 HStack(spacing: 6) {
                   ForEach(discussions) { discussion in
-                    workDiscussionButton(discussion)
+                    projectDiscussionButton(discussion)
                   }
                 }
                 .fixedSize(horizontal: true, vertical: false)
@@ -455,7 +455,7 @@ struct PadWorkOutline: View {
                         }
                     }
                 } label: {
-                    WorkDiscussionLabel(isSelected: showsPersistentSelection && discussions.contains { workspace.selection == $0.id },
+                    ProjectDiscussionLabel(isSelected: showsPersistentSelection && discussions.contains { workspace.selection == $0.id },
                         isRunning: discussions.contains { SessionExecutionState(executionStatus: $0.executionStatus) == .running },
                         isActive: isActive, hasUnread: discussions.contains { workspace.unreadSessionIDs.contains($0.id) },
                         title: discussions.count > 1 ? "讨论 \(discussions.count)" : "讨论", minimumHitHeight: 44)
@@ -465,32 +465,32 @@ struct PadWorkOutline: View {
                 .contentShape(Rectangle())
                 .fixedSize()
                 .accessibilityLabel("选择项目讨论")
-                .accessibilityIdentifier("work-discussions-menu-\(work.id)")
+                .accessibilityIdentifier("project-discussions-menu-\(project.id)")
               }
               .padding(.leading, 6)
             }
         } actions: {
-            if !isExpanded, workspace.unreadWorkIDs.contains(work.id) {
+            if !isExpanded, workspace.unreadProjectIDs.contains(project.id) {
                 UnreadSessionDot()
             }
         }
         .contextMenu {
             Button {
-                createTask(work)
+                createTask(project)
             } label: {
                 Label("新建 Task", systemImage: "plus")
             }
             .disabled(entityCommands.isBusy)
             Divider()
             Button {
-                onEntityRoute(.editWork(work))
+                onEntityRoute(.editProject(project))
             } label: {
                 Label("编辑", systemImage: "square.and.pencil")
             }
             .disabled(entityCommands.isBusy)
             Divider()
             Button(role: .destructive) {
-                onEntityRoute(.deleteWork(work))
+                onEntityRoute(.deleteProject(project))
             } label: {
                 Label("删除", systemImage: "trash")
             }
@@ -498,31 +498,31 @@ struct PadWorkOutline: View {
         }
     }
 
-    private func workDiscussionButton(_ discussion: ClientSession) -> some View {
-        WorkDiscussionButton(isSelected: showsPersistentSelection && workspace.selection == discussion.id,
+    private func projectDiscussionButton(_ discussion: ClientSession) -> some View {
+        ProjectDiscussionButton(isSelected: showsPersistentSelection && workspace.selection == discussion.id,
             isRunning: SessionExecutionState(executionStatus: discussion.executionStatus) == .running,
             isActive: isActive, hasUnread: workspace.unreadSessionIDs.contains(discussion.id),
             accessibilityState: showsPersistentSelection && workspace.selection == discussion.id ? "已选中"
                 : workspace.unreadSessionIDs.contains(discussion.id) ? "未读会话" : "",
             minimumHitHeight: 44) { onOpenSession(discussion.id) }
-            .accessibilityIdentifier("work-discussion-\(discussion.id)")
+            .accessibilityIdentifier("project-discussion-\(discussion.id)")
     }
 
-    private func toggleWork(_ id: String) {
+    private func toggleProject(_ id: String) {
         guard !hasSearch else { return }
-        withAnimation(ConsoleWorkOutlineMetrics.disclosureAnimation) {
-            if expandedWorkIDs.contains(id) {
-                fullyExpandedWorkIDs.remove(id)
-                expandedWorkIDs.remove(id)
+        withAnimation(ConsoleProjectOutlineMetrics.disclosureAnimation) {
+            if expandedProjectIDs.contains(id) {
+                fullyExpandedProjectIDs.remove(id)
+                expandedProjectIDs.remove(id)
             } else {
-                expandedWorkIDs.insert(id)
+                expandedProjectIDs.insert(id)
             }
         }
     }
 
-    private func showAllTasksButton(workID: String, hiddenCount: Int) -> some View {
+    private func showAllTasksButton(projectID: String, hiddenCount: Int) -> some View {
         Button {
-            fullyExpandedWorkIDs.insert(workID)
+            fullyExpandedProjectIDs.insert(projectID)
         } label: {
             Label("展开其余 \(hiddenCount) 个 Task", systemImage: "chevron.down")
                 .font(isPhone ? .caption : .system(size: 10, weight: .medium))
@@ -531,7 +531,7 @@ struct PadWorkOutline: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .padding(.leading, ConsoleWorkOutlineMetrics.childIndent + 24)
+        .padding(.leading, ConsoleProjectOutlineMetrics.childIndent + 24)
         .accessibilityLabel("展开全部 Task，还剩 \(hiddenCount) 个")
     }
 
@@ -625,7 +625,7 @@ struct PadWorkOutline: View {
                 onOpenSession(sessionID)
             }
         } label: {
-            HStack(spacing: WorkOutlineMetrics.rowSpacing) {
+            HStack(spacing: ProjectOutlineMetrics.rowSpacing) {
                 if let sessionID, workspace.sessionsByID[sessionID]?.verificationPause != nil { Label("验证预算耗尽", systemImage: "pause.circle").font(.caption2).foregroundStyle(.orange) }
                 TaskActivityIndicator(activity: activity, lifecycleState: task.lifecycleState, isActive: isActive)
                 Text(task.title)
@@ -650,7 +650,7 @@ struct PadWorkOutline: View {
         .buttonStyle(.plain)
         .disabled(isDeleting)
         .accessibilityValue(activity.labelKey)
-        .accessibilityIdentifier("work-task-\(task.id)")
+        .accessibilityIdentifier("project-task-\(task.id)")
         .contextMenu {
             if sessionID == nil && task.deletionStatus == nil {
                 Button("启动状态与恢复", systemImage: "arrow.clockwise") { startupRecoveryTask = task }
@@ -722,7 +722,7 @@ struct PadWorkOutline: View {
         Text(title)
             .font(.system(size: 11))
             .foregroundStyle(.secondary)
-            .padding(.leading, ConsoleWorkOutlineMetrics.childIndent + 24)
-            .padding(.vertical, WorkOutlineMetrics.rowPadding)
+            .padding(.leading, ConsoleProjectOutlineMetrics.childIndent + 24)
+            .padding(.vertical, ProjectOutlineMetrics.rowPadding)
     }
 }

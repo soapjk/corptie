@@ -4,40 +4,40 @@ import CorptieClientCore
 @testable import CorptieMobileState
 
 @MainActor
-struct PadWorkActivityTests {
+struct PadProjectActivityTests {
     @Test func boundSessionWinsAndDiscussionDoesNotMakeTasksLookRunning() throws {
-        let key = "pad-work-activity-\(UUID().uuidString)"
+        let key = "pad-project-activity-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: key)!
         defer { defaults.removePersistentDomain(forName: key) }
         let workspace = PadWorkspace(defaults: defaults)
         let decoder = JSONDecoder()
-        workspace.tasks = try decoder.decode([ClientTask].self, from: Data(#"[{"id":"t","title":"Task","workId":"w","lifecycleState":"active","executionStatus":"running","currentSessionId":"s","updatedAt":"now"},{"id":"unbound","title":"Task","workId":"w2","lifecycleState":"active","executionStatus":"running","updatedAt":"now"}]"#.utf8))
+        workspace.tasks = try decoder.decode([ClientTask].self, from: Data(#"[{"id":"t","title":"Task","projectId":"w","lifecycleState":"active","executionStatus":"running","currentSessionId":"s","updatedAt":"now"},{"id":"unbound","title":"Task","projectId":"w2","lifecycleState":"active","executionStatus":"running","updatedAt":"now"}]"#.utf8))
         func sessions(_ status: String) throws -> [ClientSession] {
             try decoder.decode([ClientSession].self, from: Data("""
             [{"id":"s","title":"Task session","executionStatus":"\(status)","updatedAt":"now"},
-             {"id":"chat","title":"Discussion","workId":"w","sessionKind":"workChat","executionStatus":"running","updatedAt":"now"}]
+             {"id":"chat","title":"Discussion","projectId":"w","sessionKind":"projectChat","executionStatus":"running","updatedAt":"now"}]
             """.utf8))
         }
         workspace.sessions = try sessions("failed")
         workspace.rebuildGroups()
-        #expect(workspace.processingWorkIDs.isEmpty)
+        #expect(workspace.processingProjectIDs.isEmpty)
         #expect(workspace.executionByTaskID["t"] == "failed")
         #expect(workspace.activityByTaskID["t"] == .failed)
         #expect(workspace.activityByTaskID["unbound"] == .noSession)
         #expect(workspace.sessionIDByTaskID["t"] == "s")
-        #expect(workspace.discussionsByWork["w"]?.first?.id == "chat")
+        #expect(workspace.discussionsByProject["w"]?.first?.id == "chat")
         workspace.sessions = try sessions("running")
         workspace.rebuildGroups()
-        #expect(workspace.processingWorkIDs == ["w"])
+        #expect(workspace.processingProjectIDs == ["w"])
         workspace.sessions = try sessions("completed")
         workspace.rebuildGroups()
-        #expect(workspace.processingWorkIDs.isEmpty)
+        #expect(workspace.processingProjectIDs.isEmpty)
         #expect(workspace.executionByTaskID["t"] == "completed")
         workspace.sessions += try decoder.decode([ClientSession].self, from: Data(#"[{"id":"older","title":"Old","taskId":"unbound","executionStatus":"failed","updatedAt":"2026-09-18"},{"id":"latest","title":"Latest","taskId":"unbound","executionStatus":"running","updatedAt":"2026-09-19"}]"#.utf8))
         workspace.rebuildGroups()
         #expect(workspace.activityByTaskID["unbound"] == .processing)
         #expect(workspace.sessionIDByTaskID["unbound"] == "latest")
-        #expect(workspace.processingWorkIDs == ["w2"])
+        #expect(workspace.processingProjectIDs == ["w2"])
         workspace.tasks = []
         workspace.rebuildGroups()
         #expect(workspace.executionByTaskID.isEmpty)
@@ -46,32 +46,32 @@ struct PadWorkActivityTests {
     }
 
     @Test func onlyFormalTimelineMessagesUpdateActivityWithoutServerInventory() throws {
-        let key = "pad-work-activity-delta-\(UUID().uuidString)"
+        let key = "pad-project-activity-delta-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: key)!
         defer { defaults.removePersistentDomain(forName: key) }
         let workspace = PadWorkspace(defaults: defaults)
         let decoder = JSONDecoder()
 
-        workspace.works = try decoder.decode([ClientWork].self, from: Data("""
+        workspace.projects = try decoder.decode([ClientProject].self, from: Data("""
         [{"id":"w1","name":"Project 1","status":"active","updatedAt":"2026-09-01"},
          {"id":"w2","name":"Project 2","status":"active","updatedAt":"2026-09-02"}]
         """.utf8))
 
         workspace.tasks = try decoder.decode([ClientTask].self, from: Data("""
-        [{"id":"t1","title":"Task 1","workId":"w1","lifecycleState":"active","executionStatus":"running","currentSessionId":"s1","updatedAt":"2026-09-01"},
-         {"id":"t2","title":"Task 2","workId":"w2","lifecycleState":"active","executionStatus":"running","currentSessionId":"s2","updatedAt":"2026-09-02"}]
+        [{"id":"t1","title":"Task 1","projectId":"w1","lifecycleState":"active","executionStatus":"running","currentSessionId":"s1","updatedAt":"2026-09-01"},
+         {"id":"t2","title":"Task 2","projectId":"w2","lifecycleState":"active","executionStatus":"running","currentSessionId":"s2","updatedAt":"2026-09-02"}]
         """.utf8))
 
         workspace.sessions = try decoder.decode([ClientSession].self, from: Data("""
-        [{"id":"s1","title":"Task 1 Session","workId":"w1","taskId":"t1","executionStatus":"running","lastMessageAt":"2026-09-01","updatedAt":"2026-09-01"},
-         {"id":"s2","title":"Task 2 Session","workId":"w2","taskId":"t2","executionStatus":"running","lastMessageAt":"2026-09-02","updatedAt":"2026-09-02"},
+        [{"id":"s1","title":"Task 1 Session","projectId":"w1","taskId":"t1","executionStatus":"running","lastMessageAt":"2026-09-01","updatedAt":"2026-09-01"},
+         {"id":"s2","title":"Task 2 Session","projectId":"w2","taskId":"t2","executionStatus":"running","lastMessageAt":"2026-09-02","updatedAt":"2026-09-02"},
          {"id":"chat1","title":"Chat 1","executionStatus":"complete","lastMessageAt":"2026-09-01","updatedAt":"2026-09-01"},
          {"id":"chat2","title":"Chat 2","executionStatus":"complete","lastMessageAt":"2026-09-02","updatedAt":"2026-09-02"}]
         """.utf8))
 
         workspace.rebuildGroups()
         #expect(workspace.independentSessions.map(\.id) == ["chat2", "chat1"])
-        #expect(PadOutlineSort.updated.works(workspace.works, latestSessionActivity: workspace.latestSessionActivityByWork).map(\.id) == ["w2", "w1"])
+        #expect(PadOutlineSort.updated.projects(workspace.projects, latestSessionActivity: workspace.latestSessionActivityByProject).map(\.id) == ["w2", "w1"])
 
         // Receive pushed timeline delta for independent chat1 with newer message
         let deltaChat1JSON = """
@@ -105,7 +105,7 @@ struct PadWorkActivityTests {
         #expect(workspace.effectiveRecordedFormalMessageActivity(for: "chat1") == "2026-10-02T10:00:00Z")
         #expect(workspace.independentSessions.map(\.id) == ["chat1", "chat2"])
 
-        // Commentary is process output, not a formal message, so it cannot reorder Work.
+        // Commentary is process output, not a formal message, so it cannot reorder Project.
         let commentaryS1JSON = """
         {
             "schemaVersion": 2,
@@ -137,8 +137,8 @@ struct PadWorkActivityTests {
 
         #expect(workspace.effectiveRecordedFormalMessageActivity(for: "s1").isEmpty)
         #expect(workspace.latestSessionActivityByTask["t1"] == "2026-09-01")
-        #expect(workspace.latestSessionActivityByWork["w1"] == "2026-09-01")
-        #expect(PadOutlineSort.updated.works(workspace.works, latestSessionActivity: workspace.latestSessionActivityByWork).map(\.id) == ["w2", "w1"])
+        #expect(workspace.latestSessionActivityByProject["w1"] == "2026-09-01")
+        #expect(PadOutlineSort.updated.projects(workspace.projects, latestSessionActivity: workspace.latestSessionActivityByProject).map(\.id) == ["w2", "w1"])
 
         // A final model reply is formal and may advance ordering immediately.
         let finalS1JSON = """
@@ -172,22 +172,22 @@ struct PadWorkActivityTests {
 
         #expect(workspace.effectiveRecordedFormalMessageActivity(for: "s1") == "2026-10-03T12:05:00Z")
         #expect(workspace.latestSessionActivityByTask["t1"] == "2026-10-03T12:05:00Z")
-        #expect(workspace.latestSessionActivityByWork["w1"] == "2026-10-03T12:05:00Z")
-        #expect(PadOutlineSort.updated.works(workspace.works, latestSessionActivity: workspace.latestSessionActivityByWork).map(\.id) == ["w1", "w2"])
+        #expect(workspace.latestSessionActivityByProject["w1"] == "2026-10-03T12:05:00Z")
+        #expect(PadOutlineSort.updated.projects(workspace.projects, latestSessionActivity: workspace.latestSessionActivityByProject).map(\.id) == ["w1", "w2"])
 
         // Rebuilding groups with existing inventory does not regress client-recorded activity
         workspace.rebuildGroups()
         #expect(workspace.latestSessionActivityByTask["t1"] == "2026-10-03T12:05:00Z")
-        #expect(workspace.latestSessionActivityByWork["w1"] == "2026-10-03T12:05:00Z")
+        #expect(workspace.latestSessionActivityByProject["w1"] == "2026-10-03T12:05:00Z")
         #expect(workspace.independentSessions.map(\.id) == ["chat1", "chat2"])
         #expect(PadOutlineSort.updated.tasks(workspace.tasks, latestSessionActivity: workspace.latestSessionActivityByTask).map(\.id) == ["t1", "t2"])
 
         // Task bound via currentSessionId without session.taskId still receives session message activity
         let unboundTask = try decoder.decode(ClientTask.self, from: Data("""
-        {"id":"t3","title":"Task 3","workId":"w1","lifecycleState":"active","executionStatus":"running","currentSessionId":"s3","updatedAt":"2026-09-01"}
+        {"id":"t3","title":"Task 3","projectId":"w1","lifecycleState":"active","executionStatus":"running","currentSessionId":"s3","updatedAt":"2026-09-01"}
         """.utf8))
         let workerSession = try decoder.decode(ClientSession.self, from: Data("""
-        {"id":"s3","title":"Task 3 Session","workId":"w1","executionStatus":"running","lastMessageAt":"2026-10-04T15:00:00Z","updatedAt":"2026-10-04T15:00:00Z"}
+        {"id":"s3","title":"Task 3 Session","projectId":"w1","executionStatus":"running","lastMessageAt":"2026-10-04T15:00:00Z","updatedAt":"2026-10-04T15:00:00Z"}
         """.utf8))
         workspace.tasks.append(unboundTask)
         workspace.sessions.append(workerSession)

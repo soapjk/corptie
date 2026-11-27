@@ -1,20 +1,20 @@
 import Foundation
 
-/// Provider-neutral Work and Task context for user-facing notifications.
+/// Provider-neutral Project and Task context for user-facing notifications.
 public struct NotificationResourceContext: Equatable, Sendable {
-    public let workName: String?
+    public let projectName: String?
     public let taskTitle: String?
 
-    public init(workName: String? = nil, taskTitle: String? = nil) {
-        self.workName = Self.nonEmpty(workName)
+    public init(projectName: String? = nil, taskTitle: String? = nil) {
+        self.projectName = Self.nonEmpty(projectName)
         self.taskTitle = Self.nonEmpty(taskTitle)
     }
 
-    public var isEmpty: Bool { workName == nil && taskTitle == nil }
+    public var isEmpty: Bool { projectName == nil && taskTitle == nil }
 
     public func displayLine(projectLabel: String = "项目", taskLabel: String = "Task") -> String? {
         let parts = [
-            workName.map { "\(projectLabel)：\($0)" },
+            projectName.map { "\(projectLabel)：\($0)" },
             taskTitle.map { "\(taskLabel)：\($0)" }
         ].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
@@ -31,7 +31,7 @@ public struct NotificationResourceContext: Equatable, Sendable {
 /// A compact lookup built from the current inventory. Exact Session IDs win;
 /// provider/logical aliases are only used when their suffix has one match.
 public struct NotificationResourceIndex: Sendable {
-    public struct Work: Sendable {
+    public struct Project: Sendable {
         public let id: String
         public let name: String
         public init(id: String, name: String) { self.id = id; self.name = name }
@@ -40,28 +40,28 @@ public struct NotificationResourceIndex: Sendable {
     public struct Task: Sendable {
         public let id: String
         public let title: String
-        public let workID: String
-        public init(id: String, title: String, workID: String) {
-            self.id = id; self.title = title; self.workID = workID
+        public let projectID: String
+        public init(id: String, title: String, projectID: String) {
+            self.id = id; self.title = title; self.projectID = projectID
         }
     }
 
     public struct Session: Sendable {
         public let id: String
-        public let workID: String?
+        public let projectID: String?
         public let taskID: String?
-        public init(id: String, workID: String?, taskID: String?) {
-            self.id = id; self.workID = workID; self.taskID = taskID
+        public init(id: String, projectID: String?, taskID: String?) {
+            self.id = id; self.projectID = projectID; self.taskID = taskID
         }
     }
 
-    private let worksByID: [String: Work]
+    private let projectsByID: [String: Project]
     private let tasksByID: [String: Task]
     private let sessionsByID: [String: Session]
     private let uniqueSessionsByAlias: [String: Session]
 
-    public init(works: [Work] = [], tasks: [Task] = [], sessions: [Session] = []) {
-        worksByID = Dictionary(uniqueKeysWithValues: works.map { ($0.id, $0) })
+    public init(projects: [Project] = [], tasks: [Task] = [], sessions: [Session] = []) {
+        projectsByID = Dictionary(uniqueKeysWithValues: projects.map { ($0.id, $0) })
         tasksByID = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0) })
         sessionsByID = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0) })
 
@@ -71,11 +71,11 @@ public struct NotificationResourceIndex: Sendable {
         }
     }
 
-    public init(works: [ClientWork], tasks: [ClientTask], sessions: [ClientSession]) {
+    public init(projects: [ClientProject], tasks: [ClientTask], sessions: [ClientSession]) {
         self.init(
-            works: works.map { Work(id: $0.id, name: $0.name) },
-            tasks: tasks.map { Task(id: $0.id, title: $0.title, workID: $0.workId) },
-            sessions: sessions.map { Session(id: $0.id, workID: $0.workId, taskID: $0.taskId) }
+            projects: projects.map { Project(id: $0.id, name: $0.name) },
+            tasks: tasks.map { Task(id: $0.id, title: $0.title, projectID: $0.projectId) },
+            sessions: sessions.map { Session(id: $0.id, projectID: $0.projectId, taskID: $0.taskId) }
         )
     }
 
@@ -84,9 +84,9 @@ public struct NotificationResourceIndex: Sendable {
         let session = sessionsByID[sessionID] ?? uniqueSessionsByAlias[Self.alias(for: sessionID)]
         guard let session else { return NotificationResourceContext() }
         let task = session.taskID.flatMap { tasksByID[$0] }
-        let workID = task?.workID ?? session.workID
+        let projectID = task?.projectID ?? session.projectID
         return NotificationResourceContext(
-            workName: workID.flatMap { worksByID[$0]?.name },
+            projectName: projectID.flatMap { projectsByID[$0]?.name },
             taskTitle: task?.title
         )
     }

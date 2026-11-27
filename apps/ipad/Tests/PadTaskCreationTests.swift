@@ -13,14 +13,14 @@ struct PadTaskCreationTests {
         let requestID = try #require(state.pending?.input.requestId)
         let data = try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "requestId": requestID,
             "sessionId": "session:a", "kind": "create_task", "status": "failed", "updatedAt": "now",
-            "taskResult": ["taskId": "task:saved", "sessionId": "", "workId": "work:a", "startupOperationId": "startup:failed"]])
+            "taskResult": ["taskId": "task:saved", "sessionId": "", "projectId": "project:a", "startupOperationId": "startup:failed"]])
         state.acceptPushed(try JSONDecoder().decode(ClientCommandReceipt.self, from: data))
         #expect(state.failedTaskID == "task:saved")
         #expect(!state.canSubmit && state.result == nil)
         state.acceptRecovered(taskId: "other", sessionId: "new")
         #expect(state.result == nil)
         state.acceptRecovered(taskId: "task:saved", sessionId: "session:recovered")
-        let restored = PadTaskCreationState(workID: "work:a", sourceSessionID: "session:a", connection: connection, defaults: defaults)
+        let restored = PadTaskCreationState(projectID: "project:a", sourceSessionID: "session:a", connection: connection, defaults: defaults)
         #expect(restored.result?.taskId == "task:saved")
         #expect(restored.result?.sessionId == "session:recovered")
         #expect(CreationProtocol.posts == 1)
@@ -50,7 +50,7 @@ struct PadTaskCreationTests {
             bearerToken: "fixture", configuration: config)
         let connection = PadConnection(transportOverride: transport)
         connection.serverID = "server:a"; connection.address = "https://creation.invalid"
-        let state = PadTaskCreationState(workID: "work:a", sourceSessionID: "session:a", connection: connection, defaults: defaults)
+        let state = PadTaskCreationState(projectID: "project:a", sourceSessionID: "session:a", connection: connection, defaults: defaults)
         state.draft.title = "Task"
         await state.loadOptions(connection)
         await state.loadOptions(connection)
@@ -67,7 +67,7 @@ struct PadTaskCreationTests {
         #expect(CreationProtocol.posts == 1)
         #expect(state.result?.sessionId == "session:new")
         #expect(state.draft.title == "Task")
-        let restored = PadTaskCreationState(workID: "work:a", sourceSessionID: "session:other", connection: connection, defaults: defaults)
+        let restored = PadTaskCreationState(projectID: "project:a", sourceSessionID: "session:other", connection: connection, defaults: defaults)
         #expect(restored.result?.taskId == "task:new")
         await restored.submit(connection)
         #expect(CreationProtocol.posts == 1)
@@ -81,7 +81,7 @@ struct PadTaskCreationTests {
         CreationProtocol.mode = "unknown"
         await state.submit(connection)
         let requestID = try #require(state.pending?.input.requestId)
-        let restored = PadTaskCreationState(workID: "work:a", sourceSessionID: "session:other", connection: connection, defaults: defaults)
+        let restored = PadTaskCreationState(projectID: "project:a", sourceSessionID: "session:other", connection: connection, defaults: defaults)
         #expect(restored.pending?.sourceSessionID == "session:a")
         #expect(restored.pending?.input.requestId == requestID)
         await restored.submit(connection)
@@ -121,7 +121,7 @@ struct PadTaskCreationTests {
         state.draft.model = ""
         state.draft.priority = "high"
         state.flush()
-        let restored = PadTaskCreationState(workID: "work:a", sourceSessionID: "session:a", connection: connection, defaults: defaults)
+        let restored = PadTaskCreationState(projectID: "project:a", sourceSessionID: "session:a", connection: connection, defaults: defaults)
         #expect(restored.draft.title == "修复任务")
         #expect(restored.draft.priority == "high")
         #expect(CreationProtocol.posts == 0)
@@ -138,7 +138,7 @@ struct PadTaskCreationTests {
         await state.submit(connection)
         await state.reconcile(connection)
         #expect(CreationProtocol.posts == 1 && CreationProtocol.reads == 0)
-        let other = PadTaskCreationState(workID: "work:a", sourceSessionID: "session:a", connection: connection, defaults: defaults)
+        let other = PadTaskCreationState(projectID: "project:a", sourceSessionID: "session:a", connection: connection, defaults: defaults)
         #expect(other.draft.title.isEmpty)
     }
 
@@ -176,7 +176,7 @@ private final class CreationProtocol: URLProtocol, @unchecked Sendable {
         let path = request.url!.path
         if request.httpMethod == "GET", path.hasSuffix("/tasks") {
             let provider = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first?.value
-            respond(200, ["schemaVersion": 1, "sourceSessionId": "session:a", "work": ["id": "work:a", "name": "Work"],
+            respond(200, ["schemaVersion": 1, "sourceSessionId": "session:a", "project": ["id": "project:a", "name": "Project"],
                 "agents": [["id": "agent:a", "name": "Agent"]], "providers": [["id": "provider:a", "name": "Provider", "available": true, "supportsModels": true]],
                 "defaultProviderId": "provider:a", "providerId": provider as Any? ?? NSNull(), "models": [], "priorities": ["medium"]])
             return
@@ -197,7 +197,7 @@ private final class CreationProtocol: URLProtocol, @unchecked Sendable {
             let id = mode == "mismatch" ? "other-request" : Self.lock.withLock { Self.requestID }
             respond(200, ["schemaVersion": 1, "requestId": id, "sessionId": "session:a", "kind": "create_task",
                 "status": mode == "unknown" ? "unknown" : "completed", "updatedAt": "now",
-                "taskResult": ["taskId": "task:new", "sessionId": "session:new", "workId": "work:a"]])
+                "taskResult": ["taskId": "task:new", "sessionId": "session:new", "projectId": "project:a"]])
         }
         if mode == "delayed" { DispatchQueue.global().asyncAfter(deadline: .now() + 0.15, execute: reply) }
         else { reply() }

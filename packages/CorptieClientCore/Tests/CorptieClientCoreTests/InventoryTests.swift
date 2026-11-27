@@ -5,21 +5,21 @@ import Testing
 struct InventoryTests {
     @Test func inventoryPresentationFieldsDecodeAdditively() throws {
         let decoder = JSONDecoder()
-        let legacyWork = try decoder.decode(ClientWork.self,
-            from: Data(#"{"id":"work:1","name":"W","status":"active","updatedAt":"now"}"#.utf8))
-        #expect(legacyWork.hasAvatar == false)
-        let work = try decoder.decode(ClientWork.self,
-            from: Data(#"{"id":"work:1","name":"W","status":"active","hasAvatar":true,"updatedAt":"now"}"#.utf8))
-        #expect(work.hasAvatar == true)
-        #expect(work != legacyWork)
+        let legacyProject = try decoder.decode(ClientProject.self,
+            from: Data(#"{"id":"project:1","name":"W","status":"active","updatedAt":"now"}"#.utf8))
+        #expect(legacyProject.hasAvatar == false)
+        let project = try decoder.decode(ClientProject.self,
+            from: Data(#"{"id":"project:1","name":"W","status":"active","hasAvatar":true,"updatedAt":"now"}"#.utf8))
+        #expect(project.hasAvatar == true)
+        #expect(project != legacyProject)
 
         let legacyTask = try decoder.decode(ClientTask.self,
-            from: Data(#"{"id":"task:1","title":"T","workId":"work:1","lifecycleState":"active","executionStatus":"idle","currentSessionId":null,"updatedAt":"now"}"#.utf8))
+            from: Data(#"{"id":"task:1","title":"T","projectId":"project:1","lifecycleState":"active","executionStatus":"idle","currentSessionId":null,"updatedAt":"now"}"#.utf8))
         #expect(legacyTask.hasPendingScheduledWake == false)
         #expect(legacyTask.autoTitleEnabled == true)
         #expect(legacyTask.deletionStatus == nil)
         let task = try decoder.decode(ClientTask.self,
-            from: Data(#"{"id":"task:1","title":"T","autoTitleEnabled":false,"workId":"work:1","lifecycleState":"active","executionStatus":"idle","currentSessionId":"session:1","hasPendingScheduledWake":true,"deletionStatus":"deleting","updatedAt":"now"}"#.utf8))
+            from: Data(#"{"id":"task:1","title":"T","autoTitleEnabled":false,"projectId":"project:1","lifecycleState":"active","executionStatus":"idle","currentSessionId":"session:1","hasPendingScheduledWake":true,"deletionStatus":"deleting","updatedAt":"now"}"#.utf8))
         #expect(task.hasPendingScheduledWake == true)
         #expect(task.autoTitleEnabled == false)
         #expect(task.deletionStatus == "deleting")
@@ -31,7 +31,7 @@ struct InventoryTests {
         #expect(legacySession.lastReadMessageSequence == 0)
         #expect(legacySession.needsUserAttention == false)
         let session = try decoder.decode(ClientSession.self,
-            from: Data(#"{"id":"session:1","title":"S","workId":"work:1","taskId":"task:1","sessionKind":"task","executionStatus":"completed","activityStatus":null,"lastAgentMessageSequence":7,"lastReadMessageSequence":3,"updatedAt":"now"}"#.utf8))
+            from: Data(#"{"id":"session:1","title":"S","projectId":"project:1","taskId":"task:1","sessionKind":"task","executionStatus":"completed","activityStatus":null,"lastAgentMessageSequence":7,"lastReadMessageSequence":3,"updatedAt":"now"}"#.utf8))
         #expect(session.needsUserAttention == true)
         #expect(session.lastAgentMessageSequence == 7)
     }
@@ -56,17 +56,17 @@ struct InventoryTests {
         #expect(receipt == ClientReadReceipt(schemaVersion: 1, sessionId: "session:one", lastAgentMessageSequence: 9, lastReadMessageSequence: 9))
     }
 
-    @Test func workAvatarUsesScopedRouteAndTreatsMissingAsNil() async throws {
+    @Test func projectAvatarUsesScopedRouteAndTreatsMissingAsNil() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [AvatarProtocol.self]
         let transport = try BackendTransport(endpoint: BackendEndpoint(URL(string: "https://unit-test.invalid")!),
             bearerToken: "test-only", configuration: config)
         let inventory = ClientInventory(transport: transport)
-        let found = try await inventory.workAvatar(id: "work:one")
+        let found = try await inventory.projectAvatar(id: "project:one")
         #expect(found?.contentType == "image/png")
         #expect(found?.data == Data([0x89, 0x50, 0x4E, 0x47]))
-        #expect(try await inventory.workAvatar(id: "work:two") == nil)
-        await #expect(throws: ClientConnectionError.self) { try await inventory.workAvatar(id: "../secret") }
+        #expect(try await inventory.projectAvatar(id: "project:two") == nil)
+        await #expect(throws: ClientConnectionError.self) { try await inventory.projectAvatar(id: "../secret") }
     }
 }
 
@@ -78,12 +78,12 @@ private final class AvatarProtocol: URLProtocol, @unchecked Sendable {
         #expect(request.httpMethod == "GET")
         #expect(request.url?.query == nil)
         let path = request.url!.path
-        if path == "/client/v1/works/work:one/avatar" {
+        if path == "/client/v1/projects/project:one/avatar" {
             client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil,
                 headerFields: ["Content-Type": "image/png"])!, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: Data([0x89, 0x50, 0x4E, 0x47]))
         } else {
-            #expect(path == "/client/v1/works/work:two/avatar")
+            #expect(path == "/client/v1/projects/project:two/avatar")
             client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil,
                 headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: Data(#"{"code":"AVATAR_NOT_FOUND"}"#.utf8))

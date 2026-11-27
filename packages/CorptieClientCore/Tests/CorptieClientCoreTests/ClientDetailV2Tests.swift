@@ -104,7 +104,7 @@ struct ClientDetailV2Tests {
         try store.apply(.snapshot(next.renderingDocument(previous: fixture.snapshot, document: before)))
         #expect(store.orderedCards.first === card)
         #expect(card.expandedNodes.contains("root"))
-        #expect(card.card.data["workName"] == .string("更新后的 Work"))
+        #expect(card.card.data["projectName"] == .string("更新后的 Project"))
         #expect(before.generation.hasPrefix("v2:"))
     }
     @Test func refreshUsesSameV2VersionNamespaceWithoutSecondSubscription() async throws {
@@ -190,9 +190,9 @@ struct ClientDetailV2Tests {
         try fixture.snapshot.validate()
         let next = try fixture.snapshot.applying(fixture.commit)
         #expect(next.stateHash == fixture.resultStateHash)
-        #expect(next.instances["session-info"]?.fields["workName"] == .string("更新后的 Work"))
+        #expect(next.instances["session-info"]?.fields["projectName"] == .string("更新后的 Project"))
         #expect(try next.applying(fixture.commit) == next)
-        #expect(fixture.snapshot.instances["session-info"]?.fields["workName"] == .string("Sample Work"))
+        #expect(fixture.snapshot.instances["session-info"]?.fields["projectName"] == .string("Sample Project"))
     }
     @Test func badHashesAndMissingTemplatesPreserveBaseline() throws {
         let fixture = try fixture()

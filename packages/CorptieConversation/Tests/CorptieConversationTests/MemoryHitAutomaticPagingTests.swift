@@ -148,7 +148,7 @@ private actor HitPageFixture {
     let window: NSWindow
     init(fixture: HitPageFixture) throws {
         let scope = ClientDetailBusinessScope(serverID: "fixture", ownerID: "window", principalID: "user",
-            sessionID: "hits", taskID: nil, workID: nil)
+            sessionID: "hits", taskID: nil, projectID: nil)
         handle = repository.entry(for: scope)
         try handle.store.receive(.decode(HitPageFixture.document()))
         api = ClientDetailAPI(transport: BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1:49989")!),
@@ -158,7 +158,7 @@ private actor HitPageFixture {
             selectConfiguration: { _, _ in }, reloadConfiguration: {}, readTurnSummary: { _ in throw CancellationError() },
             readTurnTrace: { _, _ in throw CancellationError() }, worktreeAPI: { _ in throw CancellationError() }, onWorktreeJob: { _ in }, resident: .init())
         let view = ConversationNativeBusinessDetail(store: handle.store, api: api, actions: nil,
-            context: .init(sessionKind: "assistantChat", taskID: nil, workID: nil), adapters: adapters, handle: handle,
+            context: .init(sessionKind: "assistantChat", taskID: nil, projectID: nil), adapters: adapters, handle: handle,
             arrangement: .init(defaults: .standard), refresh: {}, activity: activity,
             canCommand: { _, _ in false }, perform: { _, _, _ in })
         host = NSHostingView(rootView: AnyView(ConversationDetailDashboard { view }))

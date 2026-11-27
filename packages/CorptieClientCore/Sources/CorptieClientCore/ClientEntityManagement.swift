@@ -1,7 +1,7 @@
 import Foundation
 
-/// Device-side Work / Task management: the macOS outline context menus over the
-/// `tasks.manage` / `works.manage` grants. Every write is a receipt-backed command.
+/// Device-side Project / Task management: the macOS outline context menus over the
+/// `tasks.manage` / `projects.manage` grants. Every write is a receipt-backed command.
 public struct ClientEntityAction: Decodable, Sendable, Equatable {
     public let available: Bool
     public let reason: String?
@@ -11,7 +11,7 @@ public struct ClientEntityAction: Decodable, Sendable, Equatable {
 public struct ClientTaskManagement: Decodable, Sendable {
     public struct TaskDetail: Decodable, Sendable, Equatable {
         public let id: String
-        public let workId: String
+        public let projectId: String
         public let title: String
         public let priority: String
         public let lifecycleState: String
@@ -21,7 +21,7 @@ public struct ClientTaskManagement: Decodable, Sendable {
         // Legacy transport names remain stable; business code uses Role.
     enum CodingKeys: String, CodingKey {
         case id
-        case workId
+        case projectId
         case title
         case priority
         case lifecycleState
@@ -100,8 +100,8 @@ public enum TaskDeletionConfirmationPolicy {
     }
 }
 
-public struct ClientWorkManagement: Decodable, Sendable {
-    public struct WorkDetail: Decodable, Sendable, Equatable {
+public struct ClientProjectManagement: Decodable, Sendable {
+    public struct ProjectDetail: Decodable, Sendable, Equatable {
         public let id: String
         public let name: String
         public let description: String
@@ -113,11 +113,11 @@ public struct ClientWorkManagement: Decodable, Sendable {
         public let repairLocalState: ClientEntityAction?
     }
     public let schemaVersion: Int
-    public let work: WorkDetail
+    public let project: ProjectDetail
     public let actions: Actions
 }
 
-public struct ClientWorkLocalState: Decodable, Sendable, Equatable {
+public struct ClientProjectLocalState: Decodable, Sendable, Equatable {
     public let schemaVersion: Int?
     public let state: String
     public let scope: String
@@ -181,7 +181,7 @@ public struct ClientTaskDeletion: Codable, Sendable, Equatable {
     /// `safe` or `force`.
     public var mode = "safe"
     public var deleteWorktree = true
-    /// `delete`, `work` or `retain`.
+    /// `delete`, `project` or `retain`.
     public var artifactDisposition = "delete"
     public var acknowledgeDataLoss: Bool?
     public var stopRunning = false
@@ -190,13 +190,13 @@ public struct ClientTaskDeletion: Codable, Sendable, Equatable {
     public var cancelIntegration = false
     public init(requestId: String) { self.requestId = requestId }
 }
-public struct ClientWorkUpdate: Codable, Sendable, Equatable {
+public struct ClientProjectUpdate: Codable, Sendable, Equatable {
     public let requestId: String
     public var name: String?
     public var description: String?
     public init(requestId: String) { self.requestId = requestId }
 }
-public struct ClientWorkCreationOptions: Decodable, Sendable {
+public struct ClientProjectCreationOptions: Decodable, Sendable {
     public let roles: [ClientTaskCreationOptions.Resource]
     // Legacy transport names remain stable; business code uses Role.
     enum CodingKeys: String, CodingKey {
@@ -237,7 +237,7 @@ public struct ClientChatCreation: Encodable, Sendable {
         case providerId
     }
 }
-public struct ClientWorkCreation: Encodable, Sendable {
+public struct ClientProjectCreation: Encodable, Sendable {
     public let requestId: String
     public let name: String
     public let description: String
@@ -263,7 +263,7 @@ public struct ClientEntityRequest: Codable, Sendable, Equatable {
 public struct ClientEntityCommandResult: Codable, Sendable, Equatable {
     public let sessionId: String?
     public let taskId: String?
-    public let workId: String?
+    public let projectId: String?
     public let title: String?
     public let name: String?
     public let archived: Bool?
@@ -276,10 +276,10 @@ public enum ClientTaskCommand: String, Sendable {
     case update, archive, restart, delete
     public var kind: String { "task_\(rawValue)" }
 }
-public enum ClientWorkCommand: String, Sendable {
+public enum ClientProjectCommand: String, Sendable {
     case update, delete
     case repairLocalState = "repair-local-state"
-    public var kind: String { "work_\(rawValue)" }
+    public var kind: String { "project_\(rawValue)" }
 }
 
 /// A point-in-time system observation, not an assertion of the process's purpose.
@@ -298,4 +298,57 @@ public struct ClientDeletionProcess: Codable, Sendable, Equatable, Identifiable 
     public let purpose: String?
     public let detailError: String?
     public let canStop: Bool?
+}
+
+extension ClientTaskManagement.TaskDetail {
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        projectId = try values.contains(.projectId)
+            ? values.decode(String.self, forKey: .projectId)
+            : decoder.container(keyedBy: LegacyProjectKey.self).decode(String.self, forKey: .workId)
+        title = try values.decode(String.self, forKey: .title)
+        priority = try values.decode(String.self, forKey: .priority)
+        lifecycleState = try values.decode(String.self, forKey: .lifecycleState)
+        archived = try values.decode(Bool.self, forKey: .archived)
+        mainRoleId = try values.decodeIfPresent(String.self, forKey: .mainRoleId)
+        deletionStatus = try values.decodeIfPresent(String.self, forKey: .deletionStatus)
+    }
+}
+
+extension ClientProjectManagement {
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, project, actions
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
+        project = try values.contains(.project)
+            ? values.decode(ProjectDetail.self, forKey: .project)
+            : decoder.container(keyedBy: LegacyProjectKey.self).decode(ProjectDetail.self, forKey: .work)
+        actions = try values.decode(Actions.self, forKey: .actions)
+    }
+}
+
+extension ClientEntityCommandResult {
+    private enum CodingKeys: String, CodingKey {
+        case sessionId, taskId, projectId, title, name, archived
+        case status, operationId, state
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        sessionId = try values.decodeIfPresent(String.self, forKey: .sessionId)
+        taskId = try values.decodeIfPresent(String.self, forKey: .taskId)
+        projectId = try values.contains(.projectId)
+            ? values.decodeIfPresent(String.self, forKey: .projectId)
+            : decoder.container(keyedBy: LegacyProjectKey.self).decodeIfPresent(String.self, forKey: .workId)
+        title = try values.decodeIfPresent(String.self, forKey: .title)
+        name = try values.decodeIfPresent(String.self, forKey: .name)
+        archived = try values.decodeIfPresent(Bool.self, forKey: .archived)
+        status = try values.decodeIfPresent(String.self, forKey: .status)
+        operationId = try values.decodeIfPresent(String.self, forKey: .operationId)
+        state = try values.decodeIfPresent(String.self, forKey: .state)
+    }
 }

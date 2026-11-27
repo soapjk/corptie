@@ -1,10 +1,10 @@
 import CorptieClientCore
 import SwiftUI
 
-/// Leaf views of the Work outline shared verbatim by the macOS sidebar and the iPad
+/// Leaf views of the Project outline shared verbatim by the macOS sidebar and the iPad
 /// workbench. Hosts add tooltips, localization and context menus; the geometry,
 /// colors and animation policy live here so both platforms stay pixel-identical.
-public enum WorkOutlineMetrics {
+public enum ProjectOutlineMetrics {
     /// Child rows: `HStack(spacing: rowSpacing)` + vertical `rowPadding`.
     public static let rowSpacing: CGFloat = 9
     public static let rowPadding: CGFloat = 4
@@ -29,47 +29,47 @@ public struct UnreadSessionDot: View {
     public var body: some View {
         Circle()
             .fill(Color.red)
-            .frame(width: WorkOutlineMetrics.unreadDotDiameter, height: WorkOutlineMetrics.unreadDotDiameter)
+            .frame(width: ProjectOutlineMetrics.unreadDotDiameter, height: ProjectOutlineMetrics.unreadDotDiameter)
             .accessibilityLabel(label)
     }
 }
 
 /// Child-row selection backdrop (`RoundedRectangle 5`, accent 9%) inset 8pt horizontally.
-public struct WorkOutlineSelectionBackground: View {
+public struct ProjectOutlineSelectionBackground: View {
     private let isSelected: Bool
     public init(isSelected: Bool) { self.isSelected = isSelected }
     public var body: some View {
-        RoundedRectangle(cornerRadius: WorkOutlineMetrics.selectionCornerRadius, style: .continuous)
-            .fill(isSelected ? Color.accentColor.opacity(WorkOutlineMetrics.selectionOpacity) : Color.clear)
-            .padding(.horizontal, WorkOutlineMetrics.selectionHorizontalInset)
+        RoundedRectangle(cornerRadius: ProjectOutlineMetrics.selectionCornerRadius, style: .continuous)
+            .fill(isSelected ? Color.accentColor.opacity(ProjectOutlineMetrics.selectionOpacity) : Color.clear)
+            .padding(.horizontal, ProjectOutlineMetrics.selectionHorizontalInset)
     }
 }
 
 /// Disclosure chevron of a group header (18×24, secondary, 9pt semibold).
-public struct WorkOutlineDisclosureChevron: View {
+public struct ProjectOutlineDisclosureChevron: View {
     private let isExpanded: Bool
     public init(isExpanded: Bool) { self.isExpanded = isExpanded }
     public var body: some View {
         Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-            .font(WorkOutlineMetrics.disclosureChevronFont)
+            .font(ProjectOutlineMetrics.disclosureChevronFont)
             .foregroundStyle(.secondary)
-            .frame(width: WorkOutlineMetrics.disclosureChevronSize.width,
-                   height: WorkOutlineMetrics.disclosureChevronSize.height)
+            .frame(width: ProjectOutlineMetrics.disclosureChevronSize.width,
+                   height: ProjectOutlineMetrics.disclosureChevronSize.height)
             .contentShape(Rectangle())
     }
 }
 
-/// Tile of the "Chat" group: white bubbles on the app-icon squircle, same footprint as a Work avatar.
+/// Tile of the "Chat" group: white bubbles on the app-icon squircle, same footprint as a Project avatar.
 public struct ChatGroupIcon: View {
     public init() {}
     public var body: some View {
-        let edge = ObjectiveAvatarGeometry.displaySize(for: WorkOutlineMetrics.headerIconSize)
+        let edge = ObjectiveAvatarGeometry.displaySize(for: ProjectOutlineMetrics.headerIconSize)
         Image(systemName: "bubble.left.and.bubble.right.fill")
             .font(.system(size: 10, weight: .regular))
             .foregroundStyle(.white)
             .frame(width: edge, height: edge)
-            .background { MacOSAppIconShape().fill(WorkOutlineMetrics.chatGroupTint) }
-            .frame(width: WorkOutlineMetrics.headerIconSize, height: WorkOutlineMetrics.headerIconSize)
+            .background { MacOSAppIconShape().fill(ProjectOutlineMetrics.chatGroupTint) }
+            .frame(width: ProjectOutlineMetrics.headerIconSize, height: ProjectOutlineMetrics.headerIconSize)
             .accessibilityHidden(true)
     }
 }
@@ -122,10 +122,10 @@ public struct ScheduledWakeIcon: View {
                 coloredIcon(progress: 0)
             } else {
                 TimelineView(.animation(
-                    minimumInterval: ConsoleWorkOutlineMetrics.workingGradientFrameInterval,
+                    minimumInterval: ConsoleProjectOutlineMetrics.workingGradientFrameInterval,
                     paused: !isVisible || !isActive
                 )) { context in
-                    coloredIcon(progress: ConsoleWorkFlowingGradientPolicy.progress(at: context.date))
+                    coloredIcon(progress: ConsoleProjectFlowingGradientPolicy.progress(at: context.date))
                 }
             }
         }

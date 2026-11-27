@@ -14,7 +14,7 @@ struct ConversationNativeArtifactReader: View {
     let sessionID: String
     let api: ClientDetailAPI
     let openInResources: ((ClientResourceFocus) -> Void)?
-    let workID: String?
+    let projectID: String?
     @Environment(\.dismiss) private var dismiss
     @State private var readID = UUID().uuidString
     @State private var document: ResourceDocumentChunk?
@@ -33,7 +33,7 @@ struct ConversationNativeArtifactReader: View {
                     Button("在资源管理器中打开", systemImage: "arrow.up.right.square") {
                         guard let openInResources else { return }
                         visible = false; dismiss()
-                        openInResources(.init(id: artifactID, version: version, hash: hash, workId: workID))
+                        openInResources(.init(id: artifactID, version: version, hash: hash, projectId: projectID))
                     }
                     .disabled(version <= 0 || openInResources == nil)
                     .help(openInResources == nil ? "当前界面尚未提供资源管理入口" : "在资源管理器中打开此固定版本")

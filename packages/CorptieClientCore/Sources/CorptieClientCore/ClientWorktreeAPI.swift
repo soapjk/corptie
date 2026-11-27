@@ -51,11 +51,11 @@ public struct ClientManagedRepository: Identifiable, Decodable, Equatable, Senda
 
 public struct ClientManagedRepositoryDetail: Decodable, Equatable, Sendable {
     public let repository: ClientManagedRepository
-    public let project: ClientManagedGitProject
+    public let inventory: ClientManagedGitRepository
     public let latestJob: ClientWorktreeJob?
 }
 
-public struct ClientManagedGitProject: Decodable, Equatable, Sendable {
+public struct ClientManagedGitRepository: Decodable, Equatable, Sendable {
     public var taskHierarchyCapabilities: TaskHierarchyCapabilities? = nil
     public let repositoryId: String
     public let inventoryVersion: String
@@ -140,12 +140,12 @@ public struct ClientGitHubPushResult: Decodable, Equatable, Sendable {
 }
 
 public struct ClientDevelopmentServiceStatus: Decodable, Equatable, Sendable {
-    public let projectId: String
-    public let toolset: ClientProjectToolsetStatus
-    public let service: ClientProjectServiceStatus
+    public let repositoryId: String
+    public let toolset: ClientRepositoryToolsetStatus
+    public let service: ClientRepositoryServiceStatus
 }
 
-public struct ClientProjectToolsetStatus: Decodable, Equatable, Sendable {
+public struct ClientRepositoryToolsetStatus: Decodable, Equatable, Sendable {
     public let installed: Bool
     public let configured: Bool
     public let manifestConfigured: Bool
@@ -154,17 +154,17 @@ public struct ClientProjectToolsetStatus: Decodable, Equatable, Sendable {
     public let schemaVersion: Int?
     public let mainPath: String
     public let toolsetPath: String
-    public let profiles: [ClientProjectServiceProfile]
+    public let profiles: [ClientRepositoryServiceProfile]
     public let selectedProfile: String
 }
 
-public struct ClientProjectServiceProfile: Identifiable, Decodable, Equatable, Sendable {
+public struct ClientRepositoryServiceProfile: Identifiable, Decodable, Equatable, Sendable {
     public let id: String
     public let label: String
     public let description: String
 }
 
-public struct ClientProjectServiceStatus: Decodable, Equatable, Sendable {
+public struct ClientRepositoryServiceStatus: Decodable, Equatable, Sendable {
     public let state: String
     public let configurationError: String?
     public let freshness: String
@@ -558,7 +558,7 @@ public struct ClientWorktreeAPI: Sendable {
                       query: forceFresh ? [URLQueryItem(name: "forceFresh", value: "true")] : [])
     }
 
-    public func localState(repositoryId: String, worktreeId: String, repair: Bool = false) async throws -> ClientWorkLocalState {
+    public func localState(repositoryId: String, worktreeId: String, repair: Bool = false) async throws -> ClientProjectLocalState {
         let path = ["client", "v1", "worktrees", "repositories", repositoryId, "worktrees", worktreeId, "local-state"]
         if repair { return try await post(path, [String: String]()) }
         return try await get(path)
@@ -747,3 +747,33 @@ private struct JobEnvelope: Decodable { let job: ClientWorktreeJob }
 private struct ResultEnvelope<Result: Decodable>: Decodable { let result: Result }
 private struct CommitMessageResult: Decodable { let commitMessage: String }
 private struct PushStatusEnvelope: Decodable { let gitHubPush: ClientGitHubPushStatus? }
+
+extension ClientManagedRepositoryDetail {
+    private enum CodingKeys: String, CodingKey {
+        case repository, inventory, latestJob
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        repository = try values.decode(ClientManagedRepository.self, forKey: .repository)
+        inventory = try values.contains(.inventory)
+            ? values.decode(ClientManagedGitRepository.self, forKey: .inventory)
+            : decoder.container(keyedBy: LegacyProjectKey.self).decode(ClientManagedGitRepository.self, forKey: .project)
+        latestJob = try values.decodeIfPresent(ClientWorktreeJob.self, forKey: .latestJob)
+    }
+}
+
+extension ClientDevelopmentServiceStatus {
+    private enum CodingKeys: String, CodingKey {
+        case repositoryId, toolset, service
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        repositoryId = try values.contains(.repositoryId)
+            ? values.decode(String.self, forKey: .repositoryId)
+            : decoder.container(keyedBy: LegacyProjectKey.self).decode(String.self, forKey: .projectId)
+        toolset = try values.decode(ClientRepositoryToolsetStatus.self, forKey: .toolset)
+        service = try values.decode(ClientRepositoryServiceStatus.self, forKey: .service)
+    }
+}

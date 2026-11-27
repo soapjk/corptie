@@ -26,7 +26,7 @@ import AppKit
             worktreeAPI: { _ in throw ClientDetailConfigurationFailure.unavailable }, onWorktreeJob: { _ in }, resident: .init())
         func rail(_ revision: Int) throws -> some View {
             let scope = ClientDetailBusinessScope(serverID: "fixture", ownerID: "window", principalID: "owner",
-                sessionID: "session-\(revision % 2)", taskID: "task-\(revision % 2)", workID: "work")
+                sessionID: "session-\(revision % 2)", taskID: "task-\(revision % 2)", projectID: "project")
             let handle = repository.entry(for: scope)
             let document: ClientDetailBusinessDocument
             if let path = ProcessInfo.processInfo.environment["CORPTIE_DETAIL_LAYOUT_FIXTURE"] {
@@ -51,7 +51,7 @@ import AppKit
             let retained = presentation.entry(for: scope)
             return ConversationDetailDashboard {
                 ConversationNativeBusinessDetail(store: handle.store, api: fixtureAPI, actions: nil,
-                    context: .init(sessionKind: "worker", taskID: scope.taskID, workID: scope.workID),
+                    context: .init(sessionKind: "worker", taskID: scope.taskID, projectID: scope.projectID),
                     adapters: adapters, handle: handle, arrangement: retained.arrangement,
                     refresh: {}, canCommand: { _, _ in false }, perform: { _, _, _ in })
                     .environment(\.detailPresentation, retained)
@@ -95,7 +95,7 @@ import AppKit
             try await Task.sleep(for: .milliseconds(150))
             #expect(await reads.total() == before)
             let handle = repository.entry(for: .init(serverID: "fixture", ownerID: "window", principalID: "owner",
-                sessionID: "session-0", taskID: "task-0", workID: "work"))
+                sessionID: "session-0", taskID: "task-0", projectID: "project"))
             await handle.store.loadMore(cardID: "memoryResources", api: try #require(fixtureAPI), retry: true)
             #expect(await reads.total() == before + 1)
         }

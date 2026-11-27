@@ -1,10 +1,10 @@
 import SwiftUI
 
-/// Shared width negotiation for Work headers. The title wins over dispensable
+/// Shared width negotiation for Project headers. The title wins over dispensable
 /// trailing whitespace, while independent actions retain their intrinsic size.
 /// The background handles empty-area clicks without a second flexible Button
 /// participating in HStack measurement or nesting any of the foreground buttons.
-public struct WorkOutlineHeaderRow<Title: View, Discussion: View, Actions: View>: View {
+public struct ProjectOutlineHeaderRow<Title: View, Discussion: View, Actions: View>: View {
     private let minimumHeight: CGFloat
     private let toggleExpanded: () -> Void
     private let title: Title

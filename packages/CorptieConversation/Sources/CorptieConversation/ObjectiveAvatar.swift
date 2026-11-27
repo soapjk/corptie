@@ -1,7 +1,7 @@
 import Foundation
 import SwiftUI
 
-/// Deterministic gradient palette shared by every objective avatar (Work, Agent, Session).
+/// Deterministic gradient palette shared by every objective avatar (Project, Agent, Session).
 /// Pure value maths: no platform image or colour types so both apps derive identical hues.
 public struct DefaultAvatarGradientStyle: Equatable, Hashable, Sendable {
     public let familyHue: Int
@@ -175,7 +175,7 @@ public enum ObjectiveAvatarGeometry {
     }
 }
 
-/// Objective (Work / Agent) avatar: identical gradient, initials, squircle and
+/// Objective (Project / Agent) avatar: identical gradient, initials, squircle and
 /// 0.86 visual inset on every platform. Only the raster image leaf is injected,
 /// because file paths (macOS) and gateway-fetched bytes (iPad) differ in origin.
 public struct ObjectiveAvatarView<Picture: View>: View {

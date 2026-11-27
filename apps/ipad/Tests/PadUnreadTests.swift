@@ -15,19 +15,19 @@ struct PadUnreadTests {
         try JSONDecoder().decode([ClientSession].self, from: Data(json.utf8))
     }
 
-    @Test func rebuildGroupsProjectsUnreadSessionsWorksAndIndependentChats() throws {
+    @Test func rebuildGroupsProjectsUnreadSessionsProjectsAndIndependentChats() throws {
         let (workspace, defaults, name) = Self.workspace()
         defer { defaults.removePersistentDomain(forName: name) }
         workspace.sessions = try Self.sessions("""
-        [{"id":"done","title":"Done","workId":"w1","taskId":"t1","executionStatus":"completed","lastAgentMessageSequence":4,"lastReadMessageSequence":1,"updatedAt":"now"},
-         {"id":"running","title":"Running","workId":"w2","taskId":"t2","executionStatus":"running","lastAgentMessageSequence":9,"lastReadMessageSequence":0,"updatedAt":"now"},
-         {"id":"read","title":"Read","workId":"w2","sessionKind":"workChat","executionStatus":"completed","lastAgentMessageSequence":3,"lastReadMessageSequence":3,"updatedAt":"now"},
+        [{"id":"done","title":"Done","projectId":"w1","taskId":"t1","executionStatus":"completed","lastAgentMessageSequence":4,"lastReadMessageSequence":1,"updatedAt":"now"},
+         {"id":"running","title":"Running","projectId":"w2","taskId":"t2","executionStatus":"running","lastAgentMessageSequence":9,"lastReadMessageSequence":0,"updatedAt":"now"},
+         {"id":"read","title":"Read","projectId":"w2","sessionKind":"projectChat","executionStatus":"completed","lastAgentMessageSequence":3,"lastReadMessageSequence":3,"updatedAt":"now"},
          {"id":"chat","title":"Chat","executionStatus":"idle","lastAgentMessageSequence":2,"lastReadMessageSequence":0,"updatedAt":"now"},
          {"id":"legacy","title":"Legacy","executionStatus":"completed","updatedAt":"now"}]
         """)
         workspace.rebuildGroups()
         #expect(workspace.unreadSessionIDs == ["done", "chat"])
-        #expect(workspace.unreadWorkIDs == ["w1"])
+        #expect(workspace.unreadProjectIDs == ["w1"])
         #expect(workspace.hasUnreadIndependentSessions)
         #expect(workspace.independentSessions.map(\.id) == ["chat", "legacy"])
     }
@@ -41,7 +41,7 @@ struct PadUnreadTests {
             bearerToken: "fixture", configuration: config)
         let connection = PadConnection(transportOverride: transport)
         workspace.sessions = try Self.sessions("""
-        [{"id":"session:ok","title":"OK","workId":"w1","executionStatus":"completed","lastAgentMessageSequence":5,"lastReadMessageSequence":1,"updatedAt":"now"}]
+        [{"id":"session:ok","title":"OK","projectId":"w1","executionStatus":"completed","lastAgentMessageSequence":5,"lastReadMessageSequence":1,"updatedAt":"now"}]
         """)
         workspace.rebuildGroups()
         #expect(workspace.unreadSessionIDs == ["session:ok"])
@@ -52,7 +52,7 @@ struct PadUnreadTests {
 
         workspace.acknowledgeOpenedSession(connection, isActive: true)
         #expect(workspace.unreadSessionIDs.isEmpty, "the dot clears immediately")
-        #expect(workspace.unreadWorkIDs.isEmpty)
+        #expect(workspace.unreadProjectIDs.isEmpty)
         workspace.acknowledgeOpenedSession(connection, isActive: true)
         // The protocol log is process-wide (tests run in parallel); only this session's entries matter.
         let mine = { ReadReceiptProtocol.requests.filter { $0.contains("session:ok") } }
@@ -62,7 +62,7 @@ struct PadUnreadTests {
 
         // Newer agent output re-arms the dot until the next acknowledgement.
         workspace.sessions = try Self.sessions("""
-        [{"id":"session:ok","title":"OK","workId":"w1","executionStatus":"completed","lastAgentMessageSequence":8,"lastReadMessageSequence":5,"updatedAt":"later"}]
+        [{"id":"session:ok","title":"OK","projectId":"w1","executionStatus":"completed","lastAgentMessageSequence":8,"lastReadMessageSequence":5,"updatedAt":"later"}]
         """)
         workspace.rebuildGroups()
         #expect(workspace.unreadSessionIDs == ["session:ok"])

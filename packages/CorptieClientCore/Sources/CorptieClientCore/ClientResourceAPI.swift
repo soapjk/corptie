@@ -7,8 +7,8 @@ public struct ClientResourceSummary: Decodable, Sendable, Identifiable, Equatabl
     public let title: String
     public let summary: String
     public let owner: Owner
-    public let workId: String?
-    public let workName: String
+    public let projectId: String?
+    public let projectName: String
     public let sourceSessionId: String?
     public let sourceTitle: String
     public let updatedAt: String
@@ -35,7 +35,7 @@ public struct ClientResourcePage: Decodable, Sendable {
         let value: ClientResourceSummary?
         init(from decoder: Decoder) throws {
             let candidate = try? ClientResourceSummary(from: decoder)
-            value = candidate.flatMap { $0.type == "artifact" && ["session", "work", "task"].contains($0.owner.type)
+            value = candidate.flatMap { $0.type == "artifact" && ["session", "project", "task"].contains($0.owner.type)
                 && !($0.owner.id?.isEmpty ?? true) && $0.revision > 0 ? $0 : nil }
         }
     }
@@ -94,37 +94,37 @@ public struct ClientResourceFocus: Hashable, Sendable {
     public let id: String
     public let version: Int?
     public let hash: String?
-    public let workId: String?
-    public init(id: String, version: Int? = nil, hash: String? = nil, workId: String? = nil) {
-        self.id = id; self.version = version; self.hash = hash; self.workId = workId
+    public let projectId: String?
+    public init(id: String, version: Int? = nil, hash: String? = nil, projectId: String? = nil) {
+        self.id = id; self.version = version; self.hash = hash; self.projectId = projectId
     }
 }
 
 public struct ClientResourceAPI: Sendable {
-    public struct Work: Decodable, Sendable, Identifiable { public let id: String; public let name: String }
+    public struct Project: Decodable, Sendable, Identifiable { public let id: String; public let name: String }
     public enum Route: Sendable { case desktop, pairedDevice }
     private let transport: BackendTransport
     private let prefix: [String]
     public init(transport: BackendTransport, route: Route) {
         self.transport = transport; prefix = route == .desktop ? ["resources"] : ["client", "v1", "resources"]
     }
-    public func list(query: String = "", workId: String? = nil, status: String = "all", sort: String = "updated", cursor: String? = nil) async throws -> ClientResourcePage {
+    public func list(query: String = "", projectId: String? = nil, status: String = "all", sort: String = "updated", cursor: String? = nil) async throws -> ClientResourcePage {
         var parameters = [URLQueryItem(name: "query", value: query), .init(name: "status", value: status), .init(name: "sort", value: sort), .init(name: "limit", value: "50")]
-        if let workId { parameters.append(.init(name: "workId", value: workId)) }
+        if let projectId { parameters.append(.init(name: "projectId", value: projectId)) }
         if let cursor { parameters.append(.init(name: "cursor", value: cursor)) }
         return try await get([], query: parameters)
     }
     public func detail(_ id: String, version: Int? = nil) async throws -> ClientResourceDetail {
         try await get([id], query: version.map { [.init(name: "version", value: String($0))] } ?? [])
     }
-    public func works(cursor: String? = nil) async throws -> ClientInventoryPage<Work> {
-        let page: ClientInventoryPage<Work> = try await get(["works"], query: cursor.map { [.init(name: "cursor", value: $0)] } ?? [])
+    public func projects(cursor: String? = nil) async throws -> ClientInventoryPage<Project> {
+        let page: ClientInventoryPage<Project> = try await get(["projects"], query: cursor.map { [.init(name: "cursor", value: $0)] } ?? [])
         guard page.schemaVersion == 1, page.items.count <= 100, page.hasMore == (page.nextCursor != nil) else { throw ClientConnectionError.invalidResponse }
         return page
     }
-    public func create(workId: String, title: String, summary: String, content: String, requestId: String,
+    public func create(projectId: String, title: String, summary: String, content: String, requestId: String,
                        importedBytes: Data? = nil, mimeType: String = "text/markdown") async throws -> ClientResourceDetail {
-        var input: [String: ClientInspectorValue] = ["workId": .string(workId), "title": .string(title), "summary": .string(summary), "requestId": .string(requestId), "mimeType": .string(mimeType)]
+        var input: [String: ClientInspectorValue] = ["projectId": .string(projectId), "title": .string(title), "summary": .string(summary), "requestId": .string(requestId), "mimeType": .string(mimeType)]
         if let importedBytes { input["dataBase64"] = .string(importedBytes.base64EncodedString()) }
         else { input["content"] = .string(content) }
         let data = try await post([], input: input)
@@ -155,5 +155,43 @@ public struct ClientResourceAPI: Sendable {
         let (data, _) = try await transport.data(for: request)
         guard data.count <= 524288 else { throw ClientConnectionError.invalidResponse }
         return try JSONDecoder().decode(T.self, from: data)
+    }
+}
+
+extension ClientResourceSummary {
+    private enum CodingKeys: String, CodingKey {
+        case id, type, title, summary, owner, projectId
+        case projectName, sourceSessionId, sourceTitle, updatedAt, createdAt, revision
+        case status, currentVersion, approvedVersion, previewHash, previewState, capabilities
+        case matchedVersion, matchedHash
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        type = try values.decode(String.self, forKey: .type)
+        title = try values.decode(String.self, forKey: .title)
+        summary = try values.decode(String.self, forKey: .summary)
+        let decodedOwner = try values.decode(Owner.self, forKey: .owner)
+        owner = decodedOwner.type == "work" ? Owner(type: "project", id: decodedOwner.id) : decodedOwner
+        projectId = try values.contains(.projectId)
+            ? values.decodeIfPresent(String.self, forKey: .projectId)
+            : decoder.container(keyedBy: LegacyProjectKey.self).decodeIfPresent(String.self, forKey: .workId)
+        projectName = try values.contains(.projectName)
+            ? values.decode(String.self, forKey: .projectName)
+            : decoder.container(keyedBy: LegacyProjectKey.self).decode(String.self, forKey: .workName)
+        sourceSessionId = try values.decodeIfPresent(String.self, forKey: .sourceSessionId)
+        sourceTitle = try values.decode(String.self, forKey: .sourceTitle)
+        updatedAt = try values.decode(String.self, forKey: .updatedAt)
+        createdAt = try values.decode(String.self, forKey: .createdAt)
+        revision = try values.decode(Int.self, forKey: .revision)
+        status = try values.decode(String.self, forKey: .status)
+        currentVersion = try values.decode(Int.self, forKey: .currentVersion)
+        approvedVersion = try values.decodeIfPresent(Int.self, forKey: .approvedVersion)
+        previewHash = try values.decodeIfPresent(String.self, forKey: .previewHash)
+        previewState = try values.decodeIfPresent(String.self, forKey: .previewState)
+        capabilities = try values.decode([String].self, forKey: .capabilities)
+        matchedVersion = try values.decodeIfPresent(Int.self, forKey: .matchedVersion)
+        matchedHash = try values.decodeIfPresent(String.self, forKey: .matchedHash)
     }
 }
