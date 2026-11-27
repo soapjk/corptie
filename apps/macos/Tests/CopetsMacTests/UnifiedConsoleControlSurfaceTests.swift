@@ -84,7 +84,7 @@ struct UnifiedConsoleControlSurfaceTests {
     func taskDisclosureTrailsContentWithoutAddingLeadingIndentOnBothClients() throws {
         let mobileURL = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("../ipad/Sources/PadWorkOutline.swift")
+            .appendingPathComponent("../ipad/Sources/PadProjectOutline.swift")
         let mobile = try String(contentsOf: mobileURL, encoding: .utf8)
         let desktop = try source(named: "Console/UnifiedConsoleWorkTaskList.swift")
         // iPad uses 44pt touch geometry and a separate pagination footer.
@@ -197,14 +197,14 @@ struct UnifiedConsoleControlSurfaceTests {
         let mobileURL = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("ipad/Sources/PadWorkOutline.swift")
+            .appendingPathComponent("ipad/Sources/PadProjectOutline.swift")
         let mobile = try String(contentsOf: mobileURL, encoding: .utf8)
         #expect(mobile.contains("ProjectOutlineHeaderRow(minimumHeight: 44, toggleExpanded: toggle)"))
         #expect(!mobile.contains("project-header-empty-"))
         #expect(mobile.contains("ViewThatFits(in: .horizontal)"))
         #expect(mobile.contains("minimumHitHeight: 44"))
         #expect(mobile.contains(".lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)"))
-        let shared = try sharedSource(named: "WorkOutlineHeaderRow.swift")
+        let shared = try sharedSource(named: "ProjectOutlineHeaderRow.swift")
         #expect(shared.contains("title.layoutPriority(1)"))
         #expect(shared.contains("Spacer(minLength: 4).layoutPriority(-1)"))
         #expect(shared.contains(".background {"))
@@ -278,7 +278,7 @@ struct UnifiedConsoleControlSurfaceTests {
             at: Date(timeIntervalSinceReferenceDate: ConsoleProjectOutlineMetrics.workingGradientDuration / 2)
         ) == 0.5)
 
-        let source = try source(named: "../../../../packages/CorptieConversation/Sources/CorptieConversation/WorkActivity.swift")
+        let source = try source(named: "../../../../packages/CorptieConversation/Sources/CorptieConversation/ProjectActivity.swift")
         #expect(source.contains("TimelineView(.animation("))
         #expect(source.contains("proxy.size.width * (progress - 1)"))
         #expect(source.contains(".mask(Text(title))"))
@@ -355,7 +355,7 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(PlatformProjectOutlineToolbarDensity.compact.controlSurfaceDiameter == 30)
         #expect(PlatformProjectOutlineToolbarDensity.compact.symbolSize == 14)
         #expect(!source.contains("ConsoleSidebarTitlebarControls("))
-        let mobile = try self.source(named: "../../../../apps/ipad/Sources/PadWorkOutline.swift")
+        let mobile = try self.source(named: "../../../../apps/ipad/Sources/PadProjectOutline.swift")
         #expect(mobile.contains("PlatformProjectOutlineToolbar("))
         #expect(mobile.contains(".platformProjectOutlineToolbarControl()"))
         #expect(source.contains(".platformProjectOutlineToolbarControl()"))
@@ -478,7 +478,7 @@ struct UnifiedConsoleControlSurfaceTests {
         // The Mac wrapper keeps localization + tooltip; the animated body is shared with iPad.
         #expect(icon.contains("ScheduledWakeIcon(isActive: isActive, label: L10n(\"存在等待执行的计划任务\"))"))
         #expect(icon.contains(".help(L10n(\"存在等待执行的计划任务\"))"))
-        let shared = try sharedSource(named: "WorkOutlineParts.swift")
+        let shared = try sharedSource(named: "ProjectOutlineParts.swift")
         let sharedStart = try #require(shared.range(of: "public struct ScheduledWakeIcon: View"))
         let sharedIcon = shared[sharedStart.lowerBound...]
         #expect(sharedIcon.contains("Image(systemName: \"alarm\")"))
@@ -868,7 +868,7 @@ struct UnifiedConsoleControlSurfaceTests {
     @Test
     func projectOutlineUsesNativeSidebarDisclosureWithoutCustomAnimationLayout() throws {
         let source = try source(named: "UnifiedConsoleView.swift")
-        let surface = try self.source(named: "../../../../packages/CorptieConversation/Sources/CorptieConversation/WorkDiscussionButton.swift")
+        let surface = try self.source(named: "../../../../packages/CorptieConversation/Sources/CorptieConversation/ProjectDiscussionButton.swift")
         #expect(!surface.contains("Color.primary.opacity(0.065)"))
         #expect(surface.contains(".modifier(ConversationContentSurface(cornerRadius: 8, isPanel: true, role: .project))"))
         #expect(source.contains("outlineGroupEmptyRow"))
@@ -913,7 +913,7 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(desktop.contains("outlineFullyExpandedProjectIDs.remove(projectID)"))
         #expect(desktop.contains("accessibilityLabel(\"展开全部 Task，还剩 \\(hiddenCount) 个\")"))
 
-        let mobile = try source(named: "../../../ipad/Sources/PadWorkOutline.swift")
+        let mobile = try source(named: "../../../ipad/Sources/PadProjectOutline.swift")
         #expect(mobile.contains("ProjectOutlineTaskDisclosurePolicy.visibleCount("))
         #expect(mobile.contains("ForEach(visibleTasks)"))
         #expect(mobile.contains("totalCount: roots.count"))
@@ -929,7 +929,7 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(ConsoleProjectOutlineMetrics.workingGradientDuration == 2.6)
 
         let host = try source(named: "UnifiedConsoleView.swift")
-        let source = try source(named: "../../../../packages/CorptieConversation/Sources/CorptieConversation/WorkActivity.swift")
+        let source = try source(named: "../../../../packages/CorptieConversation/Sources/CorptieConversation/ProjectActivity.swift")
         #expect(source.contains("public struct ConsoleProjectTitle: View"))
         #expect(source.contains("@Environment(\\.accessibilityReduceMotion)"))
         #expect(source.contains("private struct ConsoleFlowingGradientProjectTitle: View"))
@@ -1007,7 +1007,7 @@ struct UnifiedConsoleControlSurfaceTests {
         let header = source[headerStart.lowerBound..<headerEnd.lowerBound]
 
         #expect(header.contains("Button(action: toggleExpanded)"))
-        let button = try self.source(named: "../../../../packages/CorptieConversation/Sources/CorptieConversation/WorkDiscussionButton.swift")
+        let button = try self.source(named: "../../../../packages/CorptieConversation/Sources/CorptieConversation/ProjectDiscussionButton.swift")
         #expect(header.contains("ProjectDiscussionButton(isSelected: isChatSelected, isRunning: isChatRunning"))
         #expect(header.contains("action: openChat"))
         #expect(button.contains("Button(action: action)"))
@@ -1083,7 +1083,7 @@ struct UnifiedConsoleControlSurfaceTests {
 
         #expect(header.contains("if hasUnread && !isExpanded"))
         #expect(header.contains("hasUnread: hasUnreadChat"))
-        let button = try self.source(named: "../../../../packages/CorptieConversation/Sources/CorptieConversation/WorkDiscussionButton.swift")
+        let button = try self.source(named: "../../../../packages/CorptieConversation/Sources/CorptieConversation/ProjectDiscussionButton.swift")
         #expect(button.contains("if hasUnread"))
     }
 

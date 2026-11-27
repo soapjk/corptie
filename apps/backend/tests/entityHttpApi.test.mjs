@@ -26,7 +26,9 @@ import { createGitWorkspaceSnapshot } from "../src/utils/gitWorktreeInventory.mj
 const execFileAsync = promisify(execFile);
 
 function mockResponse() {
+  const { promise: finished, resolve } = Promise.withResolvers();
   return {
+    finished,
     statusCode: 0,
     headers: null,
     body: null,
@@ -38,6 +40,7 @@ function mockResponse() {
     end(data) {
       this.body = data;
       this.headersSent = true;
+      resolve();
     }
   };
 }
@@ -126,7 +129,7 @@ async function createServices() {
     hubService,
     memoryRecallService: new AsyncMemoryRecallService({ store: port, hubService }),
     memoryLifecycleService: new AsyncMemoryLifecycleService({ store: port }),
-    router: new CollaborationRouter({ store: port }),
+    router: new CollaborationRouter({ store }),
     memoryExtractor: new AsyncMemoryExtractor({ store: port }),
     assistantService: new AssistantService({ store: port, projectService, onEntityChanged }),
     skillRegistryService: new SkillRegistryService({ store: projectWorkspaceTestStore(store), skillsDirs: {}, cacheRoot: join(directory, "skill-cache") })
@@ -275,10 +278,7 @@ async function callApi({ method, pathname, search = "", body, headers, ...servic
     auditLog: services.auditLog,
     onEntityChanged: services.onEntityChanged
   });
-  const deadline = Date.now() + 2_000;
-  while (!response.headersSent && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
+  if (handled) await response.finished;
   return {
     handled,
     statusCode: response.statusCode,
