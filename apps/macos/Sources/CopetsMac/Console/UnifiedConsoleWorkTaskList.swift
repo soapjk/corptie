@@ -128,10 +128,10 @@ extension UnifiedConsoleView {
             || (nativeDisclosure && outlineProjection.projectRowsByProjectID[task.projectId]?.nativeChildren[task.id]?.isEmpty == false)
         return HStack(spacing: 4) {
             taskRow(task, showsHoverFeedback: showsHoverFeedback)
-            if let hierarchy = task.hierarchy, hierarchy.childCount > 0 {
-                Text("\(hierarchy.completedChildCount)/\(hierarchy.childCount)")
+            if let hierarchy = task.hierarchy, hierarchy.childCount > 0 || hierarchy.reclamationBatch != nil {
+                Text("\(hierarchy.reclamationBatch?.completed ?? hierarchy.completedChildCount)/\(hierarchy.reclamationBatch?.total ?? hierarchy.childCount)")
                     .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                    .accessibilityLabel(L10n("子任务完成进度"))
+                    .accessibilityLabel(hierarchy.reclamationBatch == nil ? L10n("子任务完成进度") : L10n("子任务回收进度"))
             }
             if hasChildren {
                 Button {

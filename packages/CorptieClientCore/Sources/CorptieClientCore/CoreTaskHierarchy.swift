@@ -115,6 +115,11 @@ public struct TaskHierarchySummary: Codable, Sendable, Hashable {
     public let depth: Int
     public let revision: Int
     public let childCount: Int
+    public struct ReclamationBatch: Codable, Sendable, Hashable {
+        public let completed: Int
+        public let total: Int
+    }
+    public var reclamationBatch: ReclamationBatch? = nil
     public let completedChildCount: Int
     public let activeChildCount: Int
     public let deliveryWorktreeId: String?

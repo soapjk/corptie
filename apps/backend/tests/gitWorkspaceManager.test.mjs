@@ -66,19 +66,35 @@ test("accepted automatic delivery removes the exact child Worktree and branch, w
         assert.equal((await gitOutput(["diff","--cached","--name-only"], childPath)).trim(), "");
         await rm(dependency, { recursive: true });
       }
+      if (!interruptBranchCleanup) {
+        const binding = f.store.getTaskDeliveryBinding(child.id);
+        await git(["mv","feature.js","renamed.js"],childPath);
+        await manager.prepareChildDeliveryCommit({
+          taskId: child.id, parentTaskId: parent.id, repositoryId: f.repositoryId,
+          worktreeId: binding.worktree_id, bindingRevision: binding.binding_revision,
+          path: await realpath(childPath), reclaiming: true, revalidate() {}, prepareProtection() {}
+        });
+        await git(["merge","--ff-only","delivery-child"],parentPath);
+        assert.equal(await readFile(join(parentPath,"renamed.js"),"utf8"),"export const delivered = true;\n");
+      }
       const ops=createTaskWorktreeOperations({store:projectWorkspaceTestStore(f.store),gitWorkspaces:manager,repositoryApplicationService:{requireRepository:async()=>({mainPath:f.repository})},emitEvent(){}});
       let delivery;
       const deletion=new TaskDeletionService({store:projectWorkspaceTestStore(f.store),
         authorize:({actor,task})=>actor?.type==="child_delivery" && delivery.authorizesCleanup(task.id,actor.id),
         inspectWorktree:ops.inspectTaskWorktree,removeWorktree:ops.removeTaskDeletionWorktree,
         deleteSession:async()=>assert.fail("no Sessions"),handleArtifacts:async()=>({disposition:"retain"})});
-      delivery=new ChildTaskDeliveryService({store:projectWorkspaceTestStore(f.store),gitWorkspaces:manager,jobs:{},
+      delivery=new ChildTaskDeliveryService({store:projectWorkspaceTestStore(f.store),gitWorkspaces:manager,jobs:{
+          async retireDeliveredJobs(operation) {
+            const source = operation.snapshot.git;
+            assert.deepEqual(f.store.listWorktreeIntegrationJobsForWorktree(source.repositoryId, source.worktreeId), []);
+          }
+        },
         readChildArtifacts:input=>f.store.getChildArtifactReadPool().readChildArtifacts(input),
         artifactService:{childCleanup:{stage:async operation=>assert.deepEqual(operation.snapshot.artifacts,[]),drain:async()=>{}}},deletionService:deletion});
       const completion=new TaskCompletionService({store:projectWorkspaceTestStore(f.store)});completion.childDelivery=delivery;
       const run=manager.runGit.bind(manager);let interrupted=false;
       manager.runGit=async(path,args,...rest)=>{
-        if(interruptBranchCleanup && args[0]==="branch" && !interrupted) {interrupted=true;throw new Error("temporary branch lock");}
+        if(interruptBranchCleanup && args[0]==="update-ref" && args[1]==="-d" && !interrupted) {interrupted=true;throw new Error("temporary branch lock");}
         return run(path,args,...rest);
       };
       const mainBefore=(await gitOutput(["rev-parse","HEAD"],f.repository)).trim();
@@ -97,7 +113,7 @@ test("accepted automatic delivery removes the exact child Worktree and branch, w
       assert.equal(f.store.getTask(child.id),null);assert.ok(f.store.getTask(parent.id));
       assert.equal(await manager.gitSucceeds(f.repository,["show-ref","--verify","refs/heads/delivery-child"]),false);
       assert.equal((await gitOutput(["rev-parse","HEAD"],f.repository)).trim(),mainBefore);
-      assert.equal(await readFile(join(parentPath,"feature.js"),"utf8"),"export const delivered = true;\n");
+      assert.equal(await readFile(join(parentPath,interruptBranchCleanup ? "feature.js" : "renamed.js"),"utf8"),"export const delivered = true;\n");
     } finally {await f.store.close();await rm(f.directory,{recursive:true,force:true});}
   }
 });

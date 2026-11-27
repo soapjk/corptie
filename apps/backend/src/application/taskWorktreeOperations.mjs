@@ -1,3 +1,4 @@
+import { integrationOccupiesWorktree } from "../domain/worktreeIntegrationOccupancy.mjs";
 import { inspectFailedStartupDeletion } from "./failedStartupDeletionInspection.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 
@@ -33,9 +34,7 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, repositoryA
       if (!worktree || worktree.availability !== "available") return { status: "unavailable", worktree, blocker: "WORKTREE_UNAVAILABLE" };
       if (task.parent_task_id) worktree.deliveryComparison = await gitWorkspaces.taskDeletionDeliveryComparison(taskId, worktree);
       const {foreign, busy, job} = await store.readTaskWorktreeOccupancy(taskId, delivery.repository_id, worktree.worktreeId);
-      const reserved = job?.details?.plan?.reservedWorktreeIds ?? job?.details?.plan?.items?.map(item => item.worktreeId) ?? [];
-      const integrationBusy = job && ["queued", "running", "paused", "cancellation_requested", "replanning"].includes(job.status)
-        && (reserved.includes(worktree.worktreeId) || (job.details?.plan?.targetWorktreeId ?? job.details?.plan?.mainWorktreeId) === worktree.worktreeId);
+      const integrationBusy = integrationOccupiesWorktree(job, worktree.worktreeId);
       const operationState = await gitWorkspaces.integrationOperationState?.(worktree.path);
       const conflicts = String(worktree.statusSummary ?? "").split(/\r?\n/).some(line => /^(DD|AU|UD|UA|DU|AA|UU) /.test(line));
       const blocker = worktree.isMain ? "MAIN_WORKTREE" : foreign ? "SHARED_WITH_ACTIVE_TASK"

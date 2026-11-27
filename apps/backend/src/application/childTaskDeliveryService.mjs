@@ -1,3 +1,4 @@
+import { matchesDeliveryJob, waitingForDeliveryResource } from "../domain/childDeliveryJob.mjs";
 import { lstat } from "node:fs/promises";
 import { DELIVERY_RECEIPT_MISSING, missingDeliveryReceipt } from "../domain/childDeliveryReceipt.mjs";
 import { redactInlineSecrets } from "../utils/providerRawMetadata.mjs";
@@ -8,19 +9,6 @@ import { unresolvedMergeTarget } from "./worktreeExecutionBarrier.mjs";
 
 const COMMIT_WAIT = "REPOSITORY_COMMIT_IN_PROGRESS";
 const deliveryWaits = new Set(["CHILD_DELIVERY_CONFLICT_BLOCKED","CHILD_DELIVERY_CONFLICT_DECISION","CHILD_DELIVERY_RESOLVING_CONFLICT", COMMIT_WAIT, "REPOSITORY_BUSY", "TASK_HIERARCHY_BUSY", MANUAL_CHILD_STOP]);
-
-function matchesDeliveryJob(job, git) {
-  if (!job || !git || job.repositoryId !== git.repositoryId || job.plan?.targetWorktreeId !== git.parentWorktreeId
-    || job.plan.sourceWorktreeIds?.length !== 1 || job.plan.sourceWorktreeIds[0] !== git.worktreeId) return false;
-  const source = job.plan.items?.find(item => item.worktreeId === git.worktreeId);
-  return Boolean(git.headOid) && (source?.commitHead ?? source?.sourceHeadBefore) === git.headOid;
-}
-
-function waitingForDeliveryResource(job, git) {
-  if (job?.status !== "paused" || !matchesDeliveryJob(job, git)) return false;
-  return job.phase === "awaiting_repository_commit"
-    || (job.phase === "awaiting_session_idle" && job.waitingForSession?.code === "TASK_HIERARCHY_BUSY");
-}
 
 export class ChildTaskDeliveryService extends AsyncCoordinationPort {
   constructor({store,gitWorkspaces,jobs,artifactService,deletionService,prepareProtection,onEvent=()=>{},readChildArtifacts}) {
@@ -178,10 +166,13 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
       operation=await this.advance(operation,{progress:{...operation.progress,executionStopped:true}});
     }
     if (scope.reclaim) {
-      if (operation.snapshot.version === 3) return operation;
+      // Finish a claimed Git job against its recorded input. At the next cleanup
+      // boundary capture any child changes that arrived while the job ran.
+      if (operation.snapshot.version === 3 && operation.phase === "code" && operation.progress.gitJobId) return operation;
       const snapshot = await this.prepareVersion(operation.taskId, { operationId: operation.operationId,
         preserveStartup: operation.progress.preserveStartup, policyVersion: 3 });
-      return this.advance(operation, { snapshot });
+      if (operation.snapshot.version !== 3) return this.advance(operation, {snapshot});
+      return this.refreshInputs(operation, snapshot);
     }
     await this.assertDeliveryIdle(operation);
     const current=await this.prepareVersion(operation.taskId,{operationId:operation.operationId,preserveStartup:operation.progress.preserveStartup,revalidate:async()=>(await this.assertAuthority(operation.operationId)),policyVersion:operation.snapshot.version});
@@ -334,10 +325,22 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
   async ensureCleanup(operation) {
     await this.assertAuthority(operation.operationId);
     const existing=operation.progress.deletionOperationId && (await this.deletionService.getOperation(operation.progress.deletionOperationId));
+    if (operation.snapshot.version === 3 && existing?.errorCode === "CHILD_DELIVERY_NEW_CHANGES") {
+      await this.resumeChangedSource(operation, existing.operationId);
+      return null;
+    }
     if(existing?.state==="succeeded") return operation;
     if(existing?.state==="failed" && !existing.retryable) throw failure("CHILD_DELIVERY_CLEANUP_FAILED",existing.errorMessage || "资源清理失败。");
     const git = operation.snapshot.git;
     if (git && !existing?.result?.cleanup?.removalStarted && !existing?.result?.cleanup?.worktreeRemoved) {
+      if (operation.snapshot.version === 3 && !existing) {
+        operation = await this.assertVersion(operation);
+        if (operation.phase === "code") {
+          this.pending.add(operation.operationId);
+          await this.advance(operation, {state: "waiting"});
+          return null;
+        }
+      }
       const parent = await this.store.getGitWorktree(git.parentWorktreeId);
       const path = parent?.canonicalPath || parent?.path;
       if (!path) throw failure("TASK_DELIVERY_BINDING_CHANGED","清理前无法定位交付目标工作树。");
@@ -363,6 +366,11 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
       failure(DELIVERY_RECEIPT_MISSING,`清理作业 ${result.operationId}：${result.errorMessage || '缺少资源清理完成回执'}`),{outcome:'unknown'});
     if (result.errorCode === "ACTIVE_WORKTREE_INTEGRATION_JOB" && git && result.retryable)
       throw waiting({condition:"worktree_free",resource:git.worktreeId},result.errorCode,result.errorMessage);
+    if (operation.snapshot.version === 3 && result.errorCode === "CHILD_DELIVERY_NEW_CHANGES") {
+      operation = await this.repository.getOperation(operation.operationId);
+      await this.resumeChangedSource(operation, result.operationId);
+      return null;
+    }
     if(result.state!=="succeeded") throw failure("CHILD_DELIVERY_CLEANUP_FAILED",result.errorMessage || "资源清理尚未完成。");
     return operation;
   }

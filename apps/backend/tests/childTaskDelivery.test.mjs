@@ -958,6 +958,27 @@ test('native cleanup of an unbound legacy startup retains every worktree and rej
   assert.equal(deletion.input.deleteWorktree,false);
 });
 
+test("a cleanly refused removal returns its original host operation to Git integration", async t => {
+  const f = await fixture(t);
+  const {childDelivery} = await f.accept(await f.issue("late-source"));
+  const original = await f.service.getOperation(childDelivery.operationId);
+  const deletion = f.store.beginTaskDeletionOperation(f.child.id, {actor:{type:"child_delivery",id:original.operationId}}, "late-cleanup");
+  f.store.markTaskDeletion(f.child.id,"delete_failed");
+  f.store.updateTaskDeletionOperation(deletion.operationId,{state:"failed",errorCode:"CHILD_DELIVERY_NEW_CHANGES",retryable:true});
+  const cleanup = await f.service.advance(original,{state:"running",phase:"cleanup",snapshot:{...original.snapshot,version:3},
+    progress:{codeDelivered:true,artifactsDelivered:true,deletionOperationId:deletion.operationId,gitJobId:"old"}});
+  const resumed = await f.service.resumeChangedSource(cleanup,deletion.operationId);
+  assert.equal(resumed.operationId,original.operationId);
+  assert.equal(resumed.phase,"code");
+  assert.equal(resumed.state,"queued");
+  assert.equal(resumed.progress.codeDelivered,false);
+  assert.equal(resumed.progress.gitJobId,undefined);
+  assert.equal(resumed.progress.deletionOperationId,undefined);
+  assert.equal(resumed.progress.cleanupAttempt,1);
+  assert.equal(f.store.getTask(f.child.id).deletion_status,null);
+  assert.equal(f.store.getTaskDeletionOperation(deletion.operationId).retryable,false);
+});
+
 test("a release commits exactly one continuation for the parked delivery across database reload", async t => {
   const f = await fixture(t);
   f.store.createWorkspace({workspaceId:"workspace:held",kind:"linkedLocal",ownership:"userManaged",rootPath:f.directory});

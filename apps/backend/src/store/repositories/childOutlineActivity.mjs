@@ -68,12 +68,14 @@ export function readChildOutlineActivity(selectAll, ids) {
         activity.phase = "conflict_resolution";
         activity.sessionId = row.conflict_session;
         activity.jobId = row.job_id;
-        if (["conflict_waiting_for_user","conflict_resolution_blocked"].includes(row.job_phase)) {
+        if (row.job_status === "completed") {
+          activity.state = "completed";
+          activity.reason = "";
+        } else if (["conflict_waiting_for_user","conflict_resolution_blocked"].includes(row.job_phase)) {
           activity.state = row.job_phase === "conflict_waiting_for_user" ? "waiting_input" : "blocked";
           activity.messageId = row.message_id;
           activity.reason = row.question || activity.reason;
-        } else if (row.job_status === "completed") activity.state = "completed";
-        else if (row.conflict_status === "failed" || row.job_status === "failed") {
+        } else if (row.conflict_status === "failed" || row.job_status === "failed") {
           activity.state = "failed";
           activity.reason = row.conflict_error || row.job_error || activity.reason;
         } else if (row.delivery_state === "blocked" || row.job_status === "canceled") activity.state = "blocked";

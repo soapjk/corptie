@@ -181,6 +181,13 @@ export class TaskCoordinationDatabaseService {
         }
         const pending = this.pendingCreation(scope.parent.id, scope.session.agentId, request, runtime);
         if (pending) { rows.push(pending); reused.set(rows.length - 1, this.reuseNotice(pending, request)); continue; }
+        if (request.action === "send" && !request.closeoutMode && !request.conflictJobId) {
+          const priorPolicy = this.store.selectOne(`SELECT json_extract(request_json,'$.closeoutMode') AS mode
+            FROM task_coordination_dispatches WHERE parent_task_id=? AND target_task_id=?
+              AND json_extract(request_json,'$.closeoutMode') IS NOT NULL AND status NOT IN ('failed','cancelled')
+            ORDER BY rowid DESC LIMIT 1`, [scope.parent.id, request.taskId]);
+          if (priorPolicy?.mode === "host_on_result") runtime.inheritedCloseoutMode = priorPolicy.mode;
+        }
         const id = `dispatch:${randomUUID()}`, now = new Date().toISOString();
         this.store.db.run(`INSERT INTO task_coordination_dispatches
           (dispatch_id,source_session_id,parent_task_id,source_role_id,idempotency_key,request_json,runtime_json,mode_at_admission,target_task_id,created_at,updated_at)
@@ -214,7 +221,9 @@ export class TaskCoordinationDatabaseService {
     if (shadowOwner) this.shadow.requestRecovery(scope.logicalSessionId);
     for (const row of rows) if (row.status === "accepted") this.runDispatch(row.dispatch_id);
     this.changed(scope.parent.id);
-    return { accepted: true, batchId:batch.batch_id, dispatches: rows.map((row, index) => reused.get(index) ?? this.receipt(row)), instruction: "派发已受理，子任务正在准备，尚不代表已开始执行。立即将控制权交还用户，不要轮询等待子任务。" };
+    return { accepted: true, batchId:batch.batch_id, dispatches: rows.map((row, index) => reused.get(index) ?? this.receipt(row)), instruction: rows.every(row => readDispatchRequest(row).action === "request_reclamation")
+      ? "宿主已登记回收。请按每项 reclamation 回执说明当前步骤和阻塞原因，后续由宿主自动推进。"
+      : "派发已受理，子任务正在准备，尚不代表已开始执行。立即将控制权交还用户，不要轮询等待子任务。" };
   }
   deliverChildInstruction(scope, row, request) {
     const id = row.dispatch_id;
@@ -604,7 +613,8 @@ export class TaskCoordinationDatabaseService {
       if (!terminal.has(row.status) && ["SESSION_BUSY", "CHANNEL_BATCH_WAIT", "SESSION_RECOVERING"].includes(row.error_code)) continue;
       if (row.status==="completed" && work?.targetTurnId && row.target_task_id) {
         const contract=JSON.parse(row.request_json);
-        if(contract.closeoutMode==="host_on_result") {
+        const closeoutMode = contract.closeoutMode ?? JSON.parse(row.runtime_json).inheritedCloseoutMode;
+        if(closeoutMode==="host_on_result") {
           const child=this.store.getTask(row.target_task_id);
           const final=child?.current_session_id===work.sessionId && work.status==="completed" && this.store.selectOne(
             "SELECT id FROM session_items WHERE session_id=? AND turn_id=? AND type='agentMessage' AND presentation_role='final_answer' LIMIT 1",
@@ -624,7 +634,7 @@ export class TaskCoordinationDatabaseService {
             }
           }
         }
-        if(!contract.closeoutMode && !contract.conflictJobId) {
+        if(!closeoutMode && !contract.conflictJobId) {
           const reply=this.store.selectOne("SELECT id,substr(text,1,1200) excerpt FROM session_items WHERE session_id=? AND turn_id=? AND type='agentMessage' AND presentation_role='final_answer' ORDER BY created_at DESC,id DESC LIMIT 1",[work.sessionId,work.targetTurnId]);
           if(reply){
             const owner=this.reportOwner(row),target=this.shadow?.resolveRecipient(owner);
@@ -773,13 +783,11 @@ export class TaskCoordinationDatabaseService {
         JOIN tasks t ON t.id=d.target_task_id AND t.parent_task_id=d.parent_task_id
         WHERE d.dispatch_id>? AND json_extract(d.request_json,'$.action')='request_reclamation'
           AND d.status<>'cancelled' AND NOT EXISTS (SELECT 1 FROM child_reclamation_receipts r WHERE r.task_id=t.id)
-          AND NOT EXISTS (SELECT 1 FROM task_coordination_dispatches later WHERE later.target_task_id=t.id
-            AND later.rowid>d.rowid AND json_extract(later.request_json,'$.action') IN ('send','create'))
         ORDER BY d.dispatch_id LIMIT 100`,[after]);
       for(const row of rows){
         try { this.sourceContext(row); }
         catch(error){this.update(row.dispatch_id,{status:'blocked',error_code:error.code,error_message:error.message});continue;}
-        this.handoffReclamation(row);
+        this.store.runInTransaction(() => this.handoffReclamation(row));
       }
       return finish(rows,'dispatch_id','dispatches');
     }

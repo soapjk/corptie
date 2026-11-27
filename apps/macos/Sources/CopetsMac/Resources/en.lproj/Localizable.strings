@@ -1501,6 +1501,7 @@
 "仅将已验收提交快进至本地主分支。" = "Fast-forward local main to the verified commit only.";
 "仅将已提交的子分支修改合并到父分支。" = "Merge committed child changes into the parent branch only.";
 "父任务已变化，请重新选择父任务。" = "The parent task changed. Select it again.";
+"子任务回收进度" = "Subtask reclamation progress";
 "子任务完成进度" = "Subtask completion progress";
 "工作区干净且会话空闲时同步父分支；已发布分支使用 merge，不会自动提交、stash 或 push。" = "Sync from the parent when worktrees are clean and Sessions are idle. Published branches use merge. Never auto-commit, stash, or push.";
 "新建子任务" = "Create subtask";
