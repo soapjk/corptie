@@ -111,6 +111,12 @@ public extension ClientMessage {
         return value
     }
 
+    /// The message's own failure reason, so a reply card with zero steps can
+    /// still explain itself instead of opening to an empty panel.
+    var timelineFailureDetail: String? {
+        nonEmpty(processingError) ?? nonEmpty(executionBlock?.message)
+    }
+
     private func displayName(_ value: String?, fallbackID: String?) -> String? {
         nonEmpty(value) ?? nonEmpty(fallbackID)
     }

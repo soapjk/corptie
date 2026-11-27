@@ -234,8 +234,13 @@ struct ConversationNativeRowBuilder {
                 // Provider metadata is diagnostic data, not conversation content.
                 // Keep the visible and copied process text on the same semantic projection.
                 rawStatusText = ""
-                copyText = processStepsText
-                text = processStepsText
+                // A reply that failed before it produced a single step has no
+                // diagnostics of its own. The reported reason is then the whole
+                // body; without it the card is advertised as expandable and
+                // opens to nothing.
+                let failureDetail = processSteps.isEmpty ? (entry.processFailureDetail ?? "") : processStepsText
+                copyText = failureDetail
+                text = failureDetail
             } else {
                 rawStatusText = ""
                 copyText = ""
@@ -270,7 +275,10 @@ struct ConversationNativeRowBuilder {
                     processCurrentStepTitle = L10n(NativeExecutionTimelineProjection.title(for: last))
                 }
             } else if processState == .failed {
-                processCurrentStepTitle = L10n("展开查看失败原因与诊断")
+                // Only advertise details that exist. An empty reply with no
+                // reported reason would otherwise promise a panel that is blank.
+                let hasBody = !items.isEmpty || !(entry.processFailureDetail ?? "").isEmpty
+                processCurrentStepTitle = hasBody ? L10n("展开查看失败原因与诊断") : nil
             }
             showsHeader = false
             contextTimestamp = ""
@@ -545,6 +553,7 @@ struct ConversationNativeRowBuilder {
             hasher.combine(ConversationExecutionTurn.resolve(entry, current: executionTurn))
             hasher.combine(entry.processReplyCompleted)
             hasher.combine(entry.processReplyState)
+            hasher.combine(entry.processFailureDetail)
             hasher.combine(entry.replyStartedAt)
             hasher.combine(AppLanguageController.shared.languageCode)
             hasher.combine(turnId)

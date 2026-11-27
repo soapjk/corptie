@@ -1719,6 +1719,11 @@ extension CodexThreadItem: CorptieClientCore.ConversationExecutionItem {
     var executionTitle: String { title }
     var timelineTurnID: String { turnId }
     var timelineTurnStatus: String { turnStatus }
+    var timelineFailureDetail: String? {
+        [processingError, executionBlock?.message]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+    }
 }
 
 struct CodexFileChange: Decodable, Equatable, Sendable {

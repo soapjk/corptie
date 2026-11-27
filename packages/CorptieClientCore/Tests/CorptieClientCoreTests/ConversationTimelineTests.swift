@@ -255,6 +255,39 @@ struct ConversationTimelineTests {
         }
     }
 
+    @Test func failedReplyWithNoStepsStillCarriesItsReason() throws {
+        func card(_ payload: [String: Any]) throws -> ConversationEntry<ClientMessage>? {
+            let item = try JSONDecoder().decode(ClientMessage.self, from: JSONSerialization.data(withJSONObject: payload))
+            return ConversationReplyProgressProjection
+                .entries(ConversationTimeline.makeEntries(from: [item]))
+                .last(where: \.isProcessGroup)
+        }
+        let reason = "本地工具目录中缺少 work-chat 域，消息未发送到模型。请重新发送。"
+        let failed = try card(["id": "broken", "type": "userMessage", "text": "go",
+            "turnId": "work:broken", "turnStatus": "failed", "userMessageStatus": "failed",
+            "processingError": reason])
+        #expect(failed?.processReplyState == .failed)
+        #expect(failed?.processFailureDetail == reason,
+                "an empty failed reply must still have something to expand into")
+        // No steps means the reason is the whole body.
+        if case let .process(_, steps)? = failed?.kind { #expect(steps.isEmpty) }
+
+        let silent = try card(["id": "silent", "type": "userMessage", "text": "go",
+            "turnId": "work:silent", "turnStatus": "failed", "userMessageStatus": "failed"])
+        #expect(silent?.processReplyState == .failed)
+        #expect(silent?.processFailureDetail == nil, "nothing is promised when nothing was reported")
+
+        let cancelled = try card(["id": "stopped", "type": "userMessage", "text": "go",
+            "turnId": "work:stopped", "turnStatus": "cancelled", "userMessageStatus": "cancelled",
+            "processingError": "已停止"])
+        #expect(cancelled?.processFailureDetail == "已停止")
+
+        let running = try card(["id": "live", "type": "userMessage", "text": "go",
+            "turnId": "work:live", "turnStatus": "inProgress", "userMessageStatus": "processing",
+            "processingError": "stale text from an earlier attempt"])
+        #expect(running?.processFailureDetail == nil, "live work has no failure body")
+    }
+
     private func imageMessage(type: String = "imageView", role: String? = nil,
                               hasImages: Bool = true) throws -> ClientMessage {
         var value: [String: Any] = ["id": "image", "turnId": "turn", "type": type,

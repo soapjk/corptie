@@ -20,9 +20,13 @@ public protocol ConversationTimelineItem: Sendable {
     var timelineMessageOrigin: String? { get }
     var timelineIsLocalSubmission: Bool { get }
     var timelineIsWithdrawn: Bool { get }
+    /// Why this item failed, when the backend reported a reason. A reply that
+    /// never produced a step still has to show one.
+    var timelineFailureDetail: String? { get }
 }
 
 public extension ConversationTimelineItem {
+    var timelineFailureDetail: String? { nil }
     var executionTurn: ConversationExecutionTurn? { nil }
     var userMessageStatus: String? { nil }
     var timelineLegacyMessageStatus: String? { nil }
@@ -48,17 +52,23 @@ public struct ConversationEntry<Item: ConversationTimelineItem>: Identifiable, S
     public let processReplyCompleted: Bool
     /// Whole-reply lifecycle, independent of already closed process segments.
     public let processReplyState: ConversationProcessState?
+    /// Failure reason for a process segment that produced no steps. The step
+    /// list is the only other body a process card can expand into, so without
+    /// this an empty failed reply opens to nothing.
+    public let processFailureDetail: String?
     public let executionTurn: ConversationExecutionTurn?
     public let replyStartedAt: String?
     public let processRowIdentity: String?
     public var processDisclosureID: String { processRowIdentity ?? { if case .process(let turn, _) = kind { return turn }; return id }() }
     public init(kind: Kind, mediaItems: [Item] = [], processReplyCompleted: Bool = false,
-                processReplyState: ConversationProcessState? = nil, processRowIdentity: String? = nil, replyStartedAt: String? = nil, executionTurn: ConversationExecutionTurn? = nil) {
+                processReplyState: ConversationProcessState? = nil, processFailureDetail: String? = nil,
+                processRowIdentity: String? = nil, replyStartedAt: String? = nil, executionTurn: ConversationExecutionTurn? = nil) {
         self.executionTurn = executionTurn
         self.replyStartedAt = replyStartedAt
         self.processRowIdentity = processRowIdentity
         self.kind = kind; self.mediaItems = mediaItems; self.processReplyCompleted = processReplyCompleted
         self.processReplyState = processReplyState
+        self.processFailureDetail = processFailureDetail
     }
 
     public var id: String {
@@ -456,21 +466,27 @@ public static func entriesForTurn<Item: ConversationTimelineItem>(
             guard case .message(let item) = entry.kind else { return false }
             return item.id == input.id
         }).map { $0 + 1 } ?? 0
+        let replyState: ConversationProcessState = {
+            let state = UserMessageProcessingState(authoritativeValue: input.userMessageStatus,
+                legacyStatus: input.timelineLegacyMessageStatus)
+            if state == .failed || items.contains(where: { ["failed", "error"].contains($0.timelineTurnStatus.lowercased()) }) { return .failed }
+            if state == .cancelled || items.contains(where: { ["cancelled", "canceled", "interrupted"].contains($0.timelineTurnStatus.lowercased()) }) { return .cancelled }
+            if isTerminalTurn || state == .consumed { return .completed }
+            if items.contains(where: { evidence in
+                evidence.type != "userMessage" && !input.timelineTurnID.isEmpty
+                    && evidence.timelineTurnID == input.timelineTurnID
+                    && ["running", "inprogress", "processing"].contains(evidence.timelineTurnStatus.lowercased())
+            }) { return .running }
+            if input.timelineIsLocalSubmission { return .sending }
+            return state == .processing ? .running : .waiting
+        }()
+        // The aggregate card owns the failure body: this segment has no steps,
+        // so the reason reported for the message is the only diagnosis there is.
+        let failureDetail = [.failed, .cancelled].contains(replyState)
+            ? input.timelineFailureDetail?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
         entries.insert(.init(kind: .process(turnId: baseTurnId, items: []),
-                             processReplyState: {
-                                let state = UserMessageProcessingState(authoritativeValue: input.userMessageStatus,
-                                    legacyStatus: input.timelineLegacyMessageStatus)
-                                if state == .failed || items.contains(where: { ["failed", "error"].contains($0.timelineTurnStatus.lowercased()) }) { return .failed }
-                                if state == .cancelled || items.contains(where: { ["cancelled", "canceled", "interrupted"].contains($0.timelineTurnStatus.lowercased()) }) { return .cancelled }
-                                if isTerminalTurn || state == .consumed { return .completed }
-                                if items.contains(where: { evidence in
-                                    evidence.type != "userMessage" && !input.timelineTurnID.isEmpty
-                                        && evidence.timelineTurnID == input.timelineTurnID
-                                        && ["running", "inprogress", "processing"].contains(evidence.timelineTurnStatus.lowercased())
-                                }) { return .running }
-                                if input.timelineIsLocalSubmission { return .sending }
-                                return state == .processing ? .running : .waiting
-                             }(),
+                             processReplyState: replyState,
+                             processFailureDetail: (failureDetail?.isEmpty ?? true) ? nil : failureDetail,
                              processRowIdentity: processIdentity, replyStartedAt: turnStartedAt), at: insertion)
     }
     if !taskChecklists.isEmpty {

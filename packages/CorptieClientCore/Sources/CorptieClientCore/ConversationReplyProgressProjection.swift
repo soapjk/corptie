@@ -99,7 +99,8 @@ public enum ConversationReplyProgressProjection {
                         case nil: return intermediate.compactMap { entries[$0].processReplyState }.last
                             ?? ConversationProcessPresentation.state(for: archived)
                         }
-                    }(), processRowIdentity: processIdentity, replyStartedAt:
+                    }(), processFailureDetail: intermediate.compactMap { entries[$0].processFailureDetail }.last,
+                    processRowIdentity: processIdentity, replyStartedAt:
                         (input?.timelineTurnID == turnID ? input?.processStartedAt : nil)
                         ?? intermediate.lazy.compactMap { entries[$0].replyStartedAt }.first,
                     executionTurn: input?.executionTurn.flatMap { $0.turnId == turnID ? $0 : nil }))
