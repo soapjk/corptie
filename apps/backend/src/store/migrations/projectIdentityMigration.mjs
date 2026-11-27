@@ -76,7 +76,7 @@ const envelopeColumns = {
   runtime_state: ["value_json"]
 };
 
-function migrateEnvelopes(db, table, columns) {
+function migrateEnvelopes(db, table, columns, onProgress = null) {
   for (const field of envelopeColumns[table] ?? []) {
     if (!columns.includes(field)) continue;
     let filter = "";
@@ -84,6 +84,8 @@ function migrateEnvelopes(db, table, columns) {
     if (table === "event_outbox") filter = " AND topic IN ('product-events','coordination-effects:v1','project-workspace-effects','task-deletion-effects','knowledge-effects','sandbox-startup-effects','artifact-file-effects','provider-terminal-effects:v1')";
     const from = ' FROM ' + quote(table) + ' WHERE ' + quote(field) + ' IS NOT NULL' + filter;
     let after = null;
+    let scanned = 0;
+    let reportedAt = Date.now();
     for (;;) {
       const rows = db.all('SELECT rowid AS rid,' + quote(field) + ' AS body' + from
         + (after === null ? '' : ' AND rowid>?') + ' ORDER BY rowid LIMIT 64', after === null ? [] : [after]);
@@ -103,6 +105,14 @@ function migrateEnvelopes(db, table, columns) {
         }
         db.run('UPDATE ' + quote(table) + ' SET ' + assignments + ' WHERE rowid=?', [...values, rid]);
       }
+      scanned += rows.length;
+      // Time-throttled so a 350k-row table reports a heartbeat without a line
+      // per page: the observer needs to know the pass is alive, not each page.
+      const now = Date.now();
+      if (onProgress && now - reportedAt >= 2_000) {
+        reportedAt = now;
+        onProgress({ table, field, scanned });
+      }
     }
   }
 }
@@ -118,8 +128,21 @@ function mappedValue(column) {
 
 // SQLite rewrites identifiers in foreign keys on ALTER RENAME, but leaves
 // CHECK literals, partial-index predicates and trigger bodies' string values alone.
-export function migrateProjectIdentity(db) {
-  if (!db.get("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='works'")) return;
+export function migrateProjectIdentity(db, options = {}) {
+  const onStage = typeof options.onStage === "function" ? options.onStage : null;
+  const startedAt = Date.now();
+  let stageStartedAt = startedAt;
+  // This upgrade runs as one transaction, so no statement-level progress exists
+  // for an observer. Reporting the stages keeps a multi-minute pass legible
+  // instead of looking like a frozen process.
+  const stage = (name, detail) => {
+    const now = Date.now();
+    onStage?.({ stage: name, stageMs: now - stageStartedAt, totalMs: now - startedAt, ...detail });
+    stageStartedAt = now;
+  };
+  if (!db.get("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='works'")) {
+    return { migrated: false, rebuilt: [] };
+  }
   db.run("PRAGMA foreign_keys=OFF");
   try {
     db.run("BEGIN IMMEDIATE");
@@ -129,10 +152,12 @@ export function migrateProjectIdentity(db) {
     const dependents = schema.filter(row => row.type !== "table" &&
       (row.type === "trigger" || row.type === "view" || rebuilt.has(row.tbl_name) || schemaSql(row.sql) !== row.sql));
     for (const row of dependents) db.run('DROP ' + row.type + ' ' + quote(row.name));
+    stage("schema.dependentsDropped", { dependents: dependents.length });
     for (const row of tables) {
       const target = schemaName(row.name);
       if (target !== row.name) db.run('ALTER TABLE ' + quote(row.name) + ' RENAME TO ' + quote(target));
     }
+    stage("schema.tablesRenamed", { tables: tables.length, rebuilt: rebuilt.size });
     for (const row of tables) {
       const target = quote(schemaName(row.name));
       const columns = db.all('PRAGMA table_info(' + target + ')').map(column => column.name);
@@ -142,8 +167,17 @@ export function migrateProjectIdentity(db) {
         if (column !== name) db.run('ALTER TABLE ' + target + ' RENAME COLUMN ' + quote(column) + ' TO ' + quote(name));
       }
     }
-    // Virtual columns cannot be renamed. Keep the original FTS rowids used by
-    // artifact_search_rows and copy indexed bodies through FTS5 itself.
+    stage("schema.columnsRenamed");
+    // Virtual columns cannot be renamed, so the search index is re-tokenized
+    // into a table whose column is named project_id; the original rowids are
+    // preserved because artifact_search_rows points at them.
+    //
+    // This is the one step that cannot report progress: it is a single
+    // statement, and splitting it by rowid ranges makes FTS5 rescan the whole
+    // content table per range (measured: 384s versus 112s for one pass). Its
+    // cost is the corpus (1.1GB of bodies on the reference Store) and it is paid
+    // once per database, so the startup stall threshold is sized above it
+    // rather than the work being contorted to look incremental.
     const fts = schema.find(row => row.name === "artifact_search_fts");
     if (fts) {
       db.run("ALTER TABLE artifact_search_fts RENAME TO legacy_project_fts");
@@ -151,6 +185,8 @@ export function migrateProjectIdentity(db) {
       db.run("INSERT INTO artifact_search_fts(rowid,artifact_id,project_id,title,summary,kind,category_path,tags,aliases,keywords,body) SELECT rowid,* FROM legacy_project_fts");
       db.run("DROP TABLE legacy_project_fts");
     }
+    stage("schema.searchIndexRebuilt", { rebuiltIndex: Boolean(fts) });
+    let tablesDone = 0;
     for (const row of tables) {
       if (/^artifact_search_fts_/.test(row.name)) continue;
       const name = schemaName(row.name), target = quote(name);
@@ -177,11 +213,27 @@ export function migrateProjectIdentity(db) {
         }
       }
       if (name === "session_items" && columns.includes("raw_metadata_json")) {
-        db.run(`UPDATE session_items SET raw_metadata_json=json_set(raw_metadata_json,'$.childDiscard.options.artifactDisposition','project')
-          WHERE id GLOB 'child-discard:*' AND json_valid(raw_metadata_json)
-            AND json_extract(raw_metadata_json,'$.childDiscard.options.artifactDisposition')='work'`);
+        // `id GLOB 'child-discard:*'` cannot become a range constraint (id is
+        // not the leading key of the primary index), and pairing it with
+        // json_valid/json_extract in one statement makes SQLite evaluate the
+        // JSON of every row in a 679k-row table: 36s measured for zero matching
+        // rows. Reading the candidate rowids from the covering index first
+        // keeps the JSON work proportional to the candidates, which is usually
+        // none at all.
+        const candidates = db.all("SELECT rowid AS rid FROM session_items WHERE id GLOB 'child-discard:*'");
+        for (const { rid } of candidates) {
+          db.run(`UPDATE session_items SET raw_metadata_json=json_set(raw_metadata_json,'$.childDiscard.options.artifactDisposition','project')
+            WHERE rowid=? AND json_valid(raw_metadata_json)
+              AND json_extract(raw_metadata_json,'$.childDiscard.options.artifactDisposition')='work'`, [rid]);
+        }
       }
-      migrateEnvelopes(db, name, columns);
+      migrateEnvelopes(db, name, columns, progress => onStage?.({
+        stage: "data.envelopes", table: progress.table, field: progress.field, scanned: progress.scanned
+      }));
+      tablesDone += 1;
+      // Envelope rewrites are where the upgrade spends its time; a periodic
+      // table boundary keeps the heartbeat alive on tables with no envelopes.
+      if (tablesDone % 20 === 0) stage("data.tables", { tablesDone, tablesTotal: tables.length });
     }
     if (schema.some(row => row.name === "state_sync_clock") && schema.some(row => row.name === "state_change_log")) {
       // Force connected clients to replace their cached collection names once.
@@ -191,12 +243,49 @@ export function migrateProjectIdentity(db) {
         FROM state_sync_clock WHERE singleton=1`);
     }
     for (const row of dependents) db.run(schemaSql(row.sql));
-    if (db.get("PRAGMA foreign_key_check")) throw new Error("PROJECT_MIGRATION_FOREIGN_KEY_FAILURE");
+    stage("schema.dependentsRestored", { dependents: dependents.length });
+    // Verifying the rebuilt tables only is deliberate. A whole-database
+    // `PRAGMA foreign_key_check` costs a full referential scan of every table
+    // (measured 88s on a 20GB Store) and this one ran inside the write
+    // transaction, freezing every other writer and pushing the upgrade past the
+    // installer's health window. The rebuilt tables are the only ones whose
+    // rows this transaction rewrote, so they are the only ones that can have
+    // lost a reference; the Store-wide check still runs once after commit, off
+    // the startup path, as a diagnostic.
+    for (const name of rebuilt) {
+      if (db.get('PRAGMA foreign_key_check(' + quote(schemaName(name)) + ')')) {
+        throw new Error("PROJECT_MIGRATION_FOREIGN_KEY_FAILURE");
+      }
+    }
+    stage("schema.referencesVerified", { rebuilt: rebuilt.size });
     db.run("COMMIT");
+    stage("schema.committed");
+    return { migrated: true, rebuilt: [...rebuilt].map(schemaName) };
   } catch (error) {
     db.run("ROLLBACK");
     throw error;
   } finally {
     db.run("PRAGMA foreign_keys=ON");
+  }
+}
+
+// Diagnostic pass for the whole Store. Runs on its own read-only connection
+// after the upgrade has committed: it cannot repair anything, so it must never
+// be allowed to delay or fail the upgrade itself.
+export function verifyProjectIdentityReferences(database) {
+  const startedAt = Date.now();
+  try {
+    database.run("PRAGMA busy_timeout = 5000");
+    const violations = database.all("PRAGMA foreign_key_check");
+    console.info("[project-identity]", JSON.stringify({
+      stage: "references.verified", violations: violations.length, elapsedMs: Date.now() - startedAt
+    }));
+    return violations.length;
+  } catch (error) {
+    console.warn("[project-identity]", JSON.stringify({
+      stage: "references.unverified", message: error?.message ?? String(error),
+      elapsedMs: Date.now() - startedAt
+    }));
+    return null;
   }
 }

@@ -7,6 +7,37 @@ import { isMainThread } from "node:worker_threads";
 
 export const RESTART_INTERRUPTION = "Execution interrupted by application restart; the message was not resent.";
 
+export const LIVE_OPERATIONS_INDEX = "idx_agent_operations_live";
+// Only the live statuses are indexed. Both the candidate probe and the paged
+// settle query spell the predicate exactly like this so SQLite can use the
+// partial index; `status='queued'` alone would fall back to a full table scan.
+const LIVE_OPERATION_PREDICATE = "status IN ('queued','running')";
+const SETTLE_BATCH_SIZE = 200;
+const ABANDONED_TURNS_SQL = `SELECT t.session_id, t.binding_id, t.turn_id, r.key
+      FROM session_turns t JOIN runtime_state r ON r.key='projectchat-readonly:' || t.binding_id || ':' || t.turn_id
+      WHERE t.execution_status IN ('idle','running','blocked') AND t.turn_id GLOB 'projectchat-readonly:*'
+        AND json_extract(r.value_json,'$.phase')='running' AND json_extract(r.value_json,'$.sessionId')=t.session_id`;
+
+// Startup recovery must never hold the single database writer while it scans.
+// SQLite allows exactly one writer per file: a long read inside BEGIN IMMEDIATE
+// freezes every write in the product (all tables, all sessions, every Worker),
+// and on a cold 20 GB database a sweep with nothing to do still cost seconds of
+// random I/O — which surfaced as STORE_QUEUE_TIMEOUT on the first snapshot.
+// Reads therefore run with no transaction at all; only decisions are written.
+export function ensureStartupRecoveryIndexes(store) {
+  if (store.selectOne("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", [LIVE_OPERATIONS_INDEX])) {
+    return false;
+  }
+  store.db.run(`CREATE INDEX IF NOT EXISTS ${LIVE_OPERATIONS_INDEX}
+    ON agent_operations(task_id) WHERE ${LIVE_OPERATION_PREDICATE}`);
+  return true;
+}
+
+export function readLiveOperationIds(store) {
+  return store.selectAll(`SELECT task_id FROM agent_operations WHERE ${LIVE_OPERATION_PREDICATE} ORDER BY task_id`)
+    .map(row => row.task_id);
+}
+
 export function reconcileStartupExecution(store, coordinationTurns) {
   if (isMainThread) throw Object.assign(new Error("Startup execution recovery must run in its database Worker."), {
     code: "DATABASE_WORKER_REQUIRED"
@@ -28,25 +59,38 @@ export function reconcileStartupExecution(store, coordinationTurns) {
       return { code: error.code, kind: "rejected", message: error.message };
     }
   }
-  const counts = store.runInTransaction(() => {
-    coordinationTurns.recover((sessionId, operationId) => queued.set(operationId, sessionId));
-    const result = store.reconcileInterruptedSessionExecutionAtStartup(undefined, [...queued.keys()], retiredReason);
-    // Register only operations whose durable state proves that Provider dispatch
-    // never started. The original IDs preserve reliable-message deduplication.
-    let cursor = "";
-    for (;;) {
-      const page = store.selectAll(`SELECT task_id, session_id FROM agent_operations
-        WHERE kind='user' AND status='queued' AND started_at IS NULL AND target_turn_id IS NULL
-          AND COALESCE(json_extract(execution_evidence_json,'$.restartRecovery.state'),'') NOT IN ('outcome_unknown','awaiting_provider_receipt')
-          AND COALESCE(json_extract(source_json,'$.mailboxDispatchAttempted'),0)=0
-          AND COALESCE(json_extract(source_json,'$.runtimeDispatchAttempted'),0)=0
-          AND (json_extract(source_json,'$.type') IN ('local','desktop','macos','remote','remote-client','imgateway','feishu')
-            OR json_extract(source_json,'$.type') IS NULL AND json_extract(source_json,'$.coordinationContinuation') IS NULL AND json_extract(source_json,'$.mailboxMessageId') IS NULL)
-          AND task_id > ? ORDER BY task_id LIMIT 512`, [cursor]);
-      if (!page.length) break;
-      for (const row of page) { queued.set(row.task_id, row.session_id); cursor = row.task_id; }
-    }
-    return result;
+  const startedAt = Date.now();
+  ensureStartupRecoveryIndexes(store);
+
+  // Candidate probes run with no transaction at all: each one is index-bounded
+  // and an idle database pays no write lock for asking whether anything is live.
+  const liveOperationIds = readLiveOperationIds(store);
+  const abandonedTurns = store.selectAll(ABANDONED_TURNS_SQL);
+  const pendingCollaboration = Boolean(store.selectOne(`SELECT 1 FROM session_collaboration_deliveries
+    WHERE status='delivering' OR status IN ('pending','queued') LIMIT 1`));
+  const pendingSessions = Boolean(store.selectOne(
+    "SELECT 1 FROM sessions WHERE status IN ('running','blocked') LIMIT 1"));
+  const probeElapsedMs = Date.now() - startedAt;
+
+  // Coordination recovery must run even when nothing is live: it also resumes
+  // checkpoints left on already-failed turns (a historical first-round review
+  // failed by an older sweep), which is exactly the case the live set cannot
+  // see. Its own operations probe now uses the live partial index, so an idle
+  // database pays one empty index scan, not a table scan.
+  coordinationTurns.recover((sessionId, operationId) => queued.set(operationId, sessionId));
+
+  // Only bounded decisions are written, in batches, and only for operations
+  // whose durable state proves that Provider dispatch never started. The
+  // original IDs preserve reliable-message deduplication. Coordination recovery
+  // above may have queued or retired continuations, so the settle set is
+  // re-read instead of reusing the read phase's probe.
+  const settleIds = readLiveOperationIds(store);
+  const counts = store.reconcileInterruptedSessionExecutionAtStartup(undefined, [...queued.keys()], retiredReason, {
+    operationIds: settleIds,
+    abandonedTurns,
+    collaboration: pendingCollaboration,
+    sessions: pendingSessions,
+    onQueued: (operationId, sessionId) => queued.set(operationId, sessionId)
   });
   // Mailbox consumers attach recovery operations after the outer write commits.
   for (const [operationId] of queued) {
@@ -55,6 +99,14 @@ export function reconcileStartupExecution(store, coordinationTurns) {
         || operation.source?.runtimeDispatchAttempted || operation.source?.mailboxDispatchAttempted
         || awaitingDispatchReceipt(operation)) queued.delete(operationId);
   }
+  // One line per start and one per finish: a start without a finish is proof
+  // that the process was terminated mid-recovery rather than merely slow.
+  console.info("[startup-execution-recovery]", JSON.stringify({
+    phase: "completed", readyToQueue: queued.size, counts,
+    liveOperations: liveOperationIds.length, settledOperations: settleIds.length,
+    abandonedTurns: abandonedTurns.length,
+    probeMs: probeElapsedMs, totalMs: Date.now() - startedAt
+  }));
   return { counts, queued: [...queued] };
 }
 
@@ -80,17 +132,22 @@ export function isReceiptMissingDelivery(delivery) {
 }
 
 
-export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selectAll, runInTransaction, db, scheduleSave }, timestamp = new Date().toISOString(), retainedQueuedIds = [], retiredReason = null) {
+export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selectAll, runInTransaction, db, scheduleSave }, timestamp = new Date().toISOString(), retainedQueuedIds = [], retiredReason = null, options = {}) {
   const retained = new Set(retainedQueuedIds);
   const counts = { tasks: 0, deliveries: 0, collaborationDeliveries: 0, sessionCollaborationDeliveries: 0, turns: 0 };
-  runInTransaction(() => {
-    // Older hosts ran these turns entirely in the host process. Only an exact
-    // local claim proves that an interrupted turn has no Provider to resume.
-    const abandoned = selectAll(`SELECT t.session_id, t.binding_id, t.turn_id, r.key
-      FROM session_turns t JOIN runtime_state r ON r.key='projectchat-readonly:' || t.binding_id || ':' || t.turn_id
-      WHERE t.execution_status IN ('idle','running','blocked') AND t.turn_id GLOB 'projectchat-readonly:*'
-        AND json_extract(r.value_json,'$.phase')='running' AND json_extract(r.value_json,'$.sessionId')=t.session_id`);
-    for (const turn of abandoned) {
+  // The startup Worker reads candidates outside any transaction and hands them
+  // in, so each bounded batch commits on its own and the single database writer
+  // is never held across a scan. Direct callers keep one transaction.
+  const batched = Array.isArray(options.operationIds);
+  const onQueued = typeof options.onQueued === "function" ? options.onQueued : null;
+  // One dirty notification per committed batch, exactly like the single
+  // transaction this replaces: a no-op sweep publishes nothing.
+  const totalRows = () => counts.tasks + counts.deliveries + counts.collaborationDeliveries
+    + counts.sessionCollaborationDeliveries + counts.turns;
+
+  function settleAbandonedTurns(turns) {
+    if (turns.length === 0) return;
+    for (const turn of turns) {
       db.run(`UPDATE session_turns SET execution_status='failed', ended_at=?, updated_at=?, failure_json=?
         WHERE session_id=? AND binding_id=? AND turn_id=?`, [timestamp,timestamp,
         JSON.stringify({code:"HOST_RESTARTED",message:RESTART_INTERRUPTION}),turn.session_id,turn.binding_id,turn.turn_id]);
@@ -99,157 +156,167 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
         [RESTART_INTERRUPTION,turn.session_id,turn.binding_id,turn.turn_id]);
       db.run("UPDATE runtime_state SET value_json=json_set(value_json,'$.phase','failed'),updated_at=? WHERE key=?", [timestamp,turn.key]);
     }
-    counts.turns = abandoned.length;
-    let cursor = "";
-    for (;;) {
-      const page = selectAll(`SELECT * FROM agent_operations WHERE status IN ('queued','running')
-        AND task_id > ? ORDER BY task_id LIMIT 512`, [cursor]);
-      if (!page.length) break;
-      for (const operation of page) {
-        cursor = operation.task_id;
-        const source = parseJson(operation.source_json, {}) ?? {};
-        const evidence = parseJson(operation.execution_evidence_json, {}) ?? {};
-        const deliveryKey = source.deliveryId ?? operation.delivery_id;
-        const delivery = deliveryKey
-          ? selectOne("SELECT * FROM message_deliveries WHERE session_id=? AND delivery_id=?", [operation.session_id, deliveryKey])
-          : selectOne("SELECT * FROM message_deliveries WHERE session_id=? AND message_id=?", [operation.session_id, source.messageId ?? operation.task_id]);
-        const turnId = operation.target_turn_id ?? delivery?.provider_turn_id;
-        const turns = turnId && !(operation.target_turn_id && delivery?.provider_turn_id && operation.target_turn_id !== delivery.provider_turn_id)
-          ? selectAll(`SELECT * FROM session_turns WHERE session_id=? AND turn_id=?
-              ${delivery ? "AND binding_id=?" : ""} LIMIT 2`, [operation.session_id, turnId, ...(delivery ? [delivery.binding_id] : [])]) : [];
-        const terminal = turns.length === 1 && ["completed", "failed", "cancelled"].includes(turns[0].execution_status) ? turns[0] : null;
-        // A receipt-missing `failed` Delivery is not a definite Provider
-        // outcome; keep the operation running so a late turn can settle it.
-        const deliveryTerminal = delivery && ["completed", "failed", "cancelled"].includes(delivery.status)
-          && !isReceiptMissingDelivery(delivery) ? delivery.status : null;
-        if (terminal || deliveryTerminal) {
-          // An actual persisted outcome can settle work; a host restart cannot.
-          const status = terminal?.execution_status ?? deliveryTerminal;
-          const error = status === "failed" ? parseJson(terminal?.failure_json, {})?.message ?? delivery?.last_error ?? "Provider turn failed." : null;
-          const nextEvidence = evidence.restartRecovery ? { ...evidence,
-            restartRecovery: { ...evidence.restartRecovery, state: "resolved", resolvedAt: timestamp } } : evidence;
-          db.run(`UPDATE agent_operations SET status=?, target_turn_id=COALESCE(target_turn_id, ?),
-            last_error=?, completed_at=COALESCE(completed_at, ?), execution_evidence_json=?, updated_at=? WHERE task_id=?`,
-          [status, turnId ?? null, error, terminal?.ended_at ?? timestamp, JSON.stringify(nextEvidence), timestamp, operation.task_id]);
-          counts.tasks += db.getRowsModified();
-          if (delivery && delivery.status !== status) {
-            db.run("UPDATE message_deliveries SET status=?, last_error=?, updated_at=? WHERE delivery_id=?", [status, error, timestamp, delivery.delivery_id]);
-            counts.deliveries += db.getRowsModified();
-          }
-          projectRecoveryState(operation, source, status, error, null);
-          continue;
-        }
-        // Older queues retained a local database admission timeout as running.
-        // The ordinary Provider path must commit an attempt before sending.
-        // Close the failed dispatch without replaying a legacy command.
-        if (operation.status === "running" && operation.kind === "user" && isDirectUserMessageSource(source.type)
-            && source.runtimeDispatchAttempted && !source.mailboxDispatchAttempted && !source.batchId
-            && evidence.restartRecovery?.reason === "DISPATCH_ACKNOWLEDGMENT_UNAVAILABLE"
-            && evidence.restartRecovery.state === "outcome_unknown" && source.dispatchBlock?.code === "DISPATCH_OUTCOME_UNKNOWN"
-            && operation.last_error === "The operation expired before submission to SQLite."
-            && delivery?.last_error === operation.last_error && delivery.status === "failed"
-            && delivery.message_id === (source.messageId ?? operation.task_id) && delivery.attempt_count === 0
-            && !turnId && !delivery.last_attempt_at && !delivery.provider_acknowledged_at) {
-          const error = operation.last_error;
-          const { dispatchBlock, ...failedSource } = source;
-          const resolved = { ...evidence, restartRecovery: { ...evidence.restartRecovery, state: "resolved", resolvedAt: timestamp } };
-          db.run("UPDATE agent_operations SET status='failed', completed_at=?, updated_at=?, source_json=?, execution_evidence_json=? WHERE task_id=?",
-            [timestamp, timestamp, JSON.stringify(failedSource), JSON.stringify(resolved), operation.task_id]);
-          counts.tasks += db.getRowsModified();
-          db.run("UPDATE message_deliveries SET status='failed', updated_at=? WHERE delivery_id=?", [timestamp, delivery.delivery_id]);
-          counts.deliveries += db.getRowsModified();
-          projectRecoveryState(operation, source, "failed", error, null);
-          continue;
-        }
-        const deliveryAttempted = delivery && (delivery.attempt_count > 0 || delivery.last_attempt_at
-          || delivery.provider_turn_id || delivery.provider_acknowledged_at
-          || ["dispatching", "accepted", "processing"].includes(delivery.status));
-        if (operation.status === "running" && source.checklistContinuation && source.mailboxMessageId
-            && !turnId && !source.runtimeDispatchAttempted && !source.mailboxDispatchAttempted && !source.batchId
-            && !deliveryAttempted && (!delivery || delivery.message_id === operation.task_id)) {
-          const reason = retiredReason?.(operation, source);
-          if (reason) {
-            db.run(`UPDATE agent_operations SET status='failed', completed_at=?, updated_at=?, last_error=?,
-              source_json=?, execution_evidence_json=? WHERE task_id=?`, [timestamp, timestamp, reason.message,
-              JSON.stringify({ ...source, dispatchBlock: reason }), JSON.stringify({ ...evidence, restartRecovery: {
-                state: "not_sent", code: reason.code, observedAt: timestamp } }), operation.task_id]);
-            counts.tasks += db.getRowsModified();
-            if (delivery) {
-              db.run("UPDATE message_deliveries SET status='failed', last_error=?, updated_at=? WHERE delivery_id=?",
-                [reason.message, timestamp, delivery.delivery_id]);
-              counts.deliveries += db.getRowsModified();
-            }
-            projectRecoveryState(operation, source, "failed", reason.message, reason);
-            continue;
-          }
-        }
-        const awaitingReceipt = awaitingDispatchReceipt({executionEvidence: evidence});
-        const externallyAttempted = Boolean(turnId || source.runtimeDispatchAttempted || source.mailboxDispatchAttempted || deliveryAttempted || awaitingReceipt);
-        const ordinaryMessage = isDirectUserMessageSource(source.type)
-          || source.type == null && !source.coordinationContinuation && !source.mailboxMessageId;
-        const provenUnsent = operation.kind === "user" && ordinaryMessage && !externallyAttempted
-          && (operation.status === "queued" && !operation.started_at && (!delivery || delivery.status === "queued")
-            || operation.status === "running" && operation.started_at && delivery?.status === "queued");
-        if (provenUnsent || operation.status === "queued" && retained.has(operation.task_id) && !externallyAttempted) {
-          // Keep the original message and operation identity. A claim which
-          // never reached the durable dispatch boundary can be released safely.
-          if (["WORKTREE_CONFLICT_OR_RECOVERY", "WORKTREE_INTEGRATION_IN_PROGRESS", "WORKTREE_MUTATION_IN_PROGRESS",
-            "WORKTREE_AUTO_FOLLOW_IN_PROGRESS", "PROJECT_CHAT_READ_ONLY_UNSUPPORTED", "COORDINATION_ISOLATION_UNSUPPORTED"].includes(source.dispatchBlock?.code)) {
-            db.run(`UPDATE agent_operations SET source_json=json_remove(source_json,'$.dispatchBlock'),
-              last_error=CASE WHEN last_error=? OR last_error=? THEN NULL ELSE last_error END, updated_at=? WHERE task_id=?`,
-              [source.dispatchBlock.message ?? null, source.dispatchBlock.code, timestamp, operation.task_id]);
-            counts.tasks += db.getRowsModified();
-          }
-          if (operation.status !== "queued" || operation.started_at) {
-            db.run("UPDATE agent_operations SET status='queued', started_at=NULL, updated_at=? WHERE task_id=?", [timestamp, operation.task_id]);
-            counts.tasks += db.getRowsModified();
-          }
-          continue;
-        }
-        if (externallyAttempted || operation.status === "running") {
-          const recovery = awaitingReceipt ? evidence.restartRecovery : {
-            state: "awaiting_provider_receipt", code: "PROVIDER_RECEIPT_PENDING_AFTER_RESTART", observedAt: timestamp,
-            deliveryId: delivery?.delivery_id ?? null, message: RESTART_RECEIPT_MESSAGE
-          };
-          const attachTurn = !operation.target_turn_id && delivery?.provider_turn_id ? delivery.provider_turn_id : null;
-          if (!awaitingReceipt || attachTurn) {
-            db.run(`UPDATE agent_operations SET execution_evidence_json=?,
-              target_turn_id=COALESCE(target_turn_id, ?), updated_at=? WHERE task_id=?`,
-            [JSON.stringify({ ...evidence, restartRecovery: recovery }), attachTurn, timestamp, operation.task_id]);
-            counts.tasks += db.getRowsModified();
-          }
-          // Keep accepted/running Provider facts exactly as recorded. A dispatch
-          // with no Provider proof becomes an explicit failure, never a
-          // third "unknown" state: failed is terminal and cannot be replayed
-          // as if it were proven unsent (B3 binary delivery state).
-          if (delivery && !delivery.provider_turn_id && !delivery.provider_acknowledged_at
-              && ["dispatching", "queued"].includes(delivery.status)) {
-            db.run("UPDATE message_deliveries SET status='failed', last_error=COALESCE(last_error, ?), updated_at=? WHERE delivery_id=?",
-              [RESTART_RECEIPT_MESSAGE, timestamp, delivery.delivery_id]);
-            counts.deliveries += db.getRowsModified();
-          }
-          if (!awaitingReceipt) projectRecoveryState(operation, source,
-            delivery?.provider_turn_id || delivery?.provider_acknowledged_at ? "processing" : "unknown",
-            RESTART_RECEIPT_MESSAGE, { code: "PROVIDER_RECEIPT_PENDING_AFTER_RESTART", kind: "waiting", message: RESTART_RECEIPT_MESSAGE });
-          continue;
-        }
-        // Retired, never-dispatched non-message work retains the pre-existing
-        // interruption policy; it is not an uncertain Provider submission.
-        // Existing recovery consumers recognize this suffix. Preserve the
-        // original diagnostic as well as explicit proof that no send began.
-        const interruption = operation.last_error == null ? RESTART_INTERRUPTION : `${operation.last_error}; ${RESTART_INTERRUPTION}`;
-        db.run(`UPDATE agent_operations SET status='failed', completed_at=COALESCE(completed_at, ?),
-          last_error=?, execution_evidence_json=?, updated_at=? WHERE task_id=?`,
-        [timestamp, interruption, JSON.stringify({ ...evidence, restartRecovery: {
-          state: "not_sent", code: "PROCESS_RESTART_NOT_DISPATCHED", observedAt: timestamp
-        } }), timestamp, operation.task_id]);
+    counts.turns = turns.length;
+  }
+
+  // Decisions are applied per operation id, never by scanning: the caller hands
+  // in candidates read outside every transaction, and each row is re-read here
+  // so a row settled by another writer in the meantime is skipped.
+  const settleOperations = operationIds => {
+    for (const operationId of operationIds) {
+      const operation = selectOne("SELECT * FROM agent_operations WHERE task_id = ?", [operationId]);
+      if (!operation) continue;
+      if (operation.status !== "queued" && operation.status !== "running") continue;
+      const source = parseJson(operation.source_json, {}) ?? {};
+      const evidence = parseJson(operation.execution_evidence_json, {}) ?? {};
+      const deliveryKey = source.deliveryId ?? operation.delivery_id;
+      const delivery = deliveryKey
+        ? selectOne("SELECT * FROM message_deliveries WHERE session_id=? AND delivery_id=?", [operation.session_id, deliveryKey])
+        : selectOne("SELECT * FROM message_deliveries WHERE session_id=? AND message_id=?", [operation.session_id, source.messageId ?? operation.task_id]);
+      const turnId = operation.target_turn_id ?? delivery?.provider_turn_id;
+      const turns = turnId && !(operation.target_turn_id && delivery?.provider_turn_id && operation.target_turn_id !== delivery.provider_turn_id)
+        ? selectAll(`SELECT * FROM session_turns WHERE session_id=? AND turn_id=?
+            ${delivery ? "AND binding_id=?" : ""} LIMIT 2`, [operation.session_id, turnId, ...(delivery ? [delivery.binding_id] : [])]) : [];
+      const terminal = turns.length === 1 && ["completed", "failed", "cancelled"].includes(turns[0].execution_status) ? turns[0] : null;
+      // A receipt-missing `failed` Delivery is not a definite Provider
+      // outcome; keep the operation running so a late turn can settle it.
+      const deliveryTerminal = delivery && ["completed", "failed", "cancelled"].includes(delivery.status)
+        && !isReceiptMissingDelivery(delivery) ? delivery.status : null;
+      if (terminal || deliveryTerminal) {
+        // An actual persisted outcome can settle work; a host restart cannot.
+        const status = terminal?.execution_status ?? deliveryTerminal;
+        const error = status === "failed" ? parseJson(terminal?.failure_json, {})?.message ?? delivery?.last_error ?? "Provider turn failed." : null;
+        const nextEvidence = evidence.restartRecovery ? { ...evidence,
+          restartRecovery: { ...evidence.restartRecovery, state: "resolved", resolvedAt: timestamp } } : evidence;
+        db.run(`UPDATE agent_operations SET status=?, target_turn_id=COALESCE(target_turn_id, ?),
+          last_error=?, completed_at=COALESCE(completed_at, ?), execution_evidence_json=?, updated_at=? WHERE task_id=?`,
+        [status, turnId ?? null, error, terminal?.ended_at ?? timestamp, JSON.stringify(nextEvidence), timestamp, operation.task_id]);
         counts.tasks += db.getRowsModified();
-        projectRecoveryState(operation, source, "failed", interruption, null);
+        if (delivery && delivery.status !== status) {
+          db.run("UPDATE message_deliveries SET status=?, last_error=?, updated_at=? WHERE delivery_id=?", [status, error, timestamp, delivery.delivery_id]);
+          counts.deliveries += db.getRowsModified();
+        }
+        projectRecoveryState(operation, source, status, error, null);
+        continue;
       }
+      // Older queues retained a local database admission timeout as running.
+      // The ordinary Provider path must commit an attempt before sending.
+      // Close the failed dispatch without replaying a legacy command.
+      if (operation.status === "running" && operation.kind === "user" && isDirectUserMessageSource(source.type)
+          && source.runtimeDispatchAttempted && !source.mailboxDispatchAttempted && !source.batchId
+          && evidence.restartRecovery?.reason === "DISPATCH_ACKNOWLEDGMENT_UNAVAILABLE"
+          && evidence.restartRecovery.state === "outcome_unknown" && source.dispatchBlock?.code === "DISPATCH_OUTCOME_UNKNOWN"
+          && operation.last_error === "The operation expired before submission to SQLite."
+          && delivery?.last_error === operation.last_error && delivery.status === "failed"
+          && delivery.message_id === (source.messageId ?? operation.task_id) && delivery.attempt_count === 0
+          && !turnId && !delivery.last_attempt_at && !delivery.provider_acknowledged_at) {
+        const error = operation.last_error;
+        const { dispatchBlock, ...failedSource } = source;
+        const resolved = { ...evidence, restartRecovery: { ...evidence.restartRecovery, state: "resolved", resolvedAt: timestamp } };
+        db.run("UPDATE agent_operations SET status='failed', completed_at=?, updated_at=?, source_json=?, execution_evidence_json=? WHERE task_id=?",
+          [timestamp, timestamp, JSON.stringify(failedSource), JSON.stringify(resolved), operation.task_id]);
+        counts.tasks += db.getRowsModified();
+        db.run("UPDATE message_deliveries SET status='failed', updated_at=? WHERE delivery_id=?", [timestamp, delivery.delivery_id]);
+        counts.deliveries += db.getRowsModified();
+        projectRecoveryState(operation, source, "failed", error, null);
+        continue;
+      }
+      const deliveryAttempted = delivery && (delivery.attempt_count > 0 || delivery.last_attempt_at
+        || delivery.provider_turn_id || delivery.provider_acknowledged_at
+        || ["dispatching", "accepted", "processing"].includes(delivery.status));
+      if (operation.status === "running" && source.checklistContinuation && source.mailboxMessageId
+          && !turnId && !source.runtimeDispatchAttempted && !source.mailboxDispatchAttempted && !source.batchId
+          && !deliveryAttempted && (!delivery || delivery.message_id === operation.task_id)) {
+        const reason = retiredReason?.(operation, source);
+        if (reason) {
+          db.run(`UPDATE agent_operations SET status='failed', completed_at=?, updated_at=?, last_error=?,
+            source_json=?, execution_evidence_json=? WHERE task_id=?`, [timestamp, timestamp, reason.message,
+            JSON.stringify({ ...source, dispatchBlock: reason }), JSON.stringify({ ...evidence, restartRecovery: {
+              state: "not_sent", code: reason.code, observedAt: timestamp } }), operation.task_id]);
+          counts.tasks += db.getRowsModified();
+          if (delivery) {
+            db.run("UPDATE message_deliveries SET status='failed', last_error=?, updated_at=? WHERE delivery_id=?",
+              [reason.message, timestamp, delivery.delivery_id]);
+            counts.deliveries += db.getRowsModified();
+          }
+          projectRecoveryState(operation, source, "failed", reason.message, reason);
+          continue;
+        }
+      }
+      const awaitingReceipt = awaitingDispatchReceipt({executionEvidence: evidence});
+      const externallyAttempted = Boolean(turnId || source.runtimeDispatchAttempted || source.mailboxDispatchAttempted || deliveryAttempted || awaitingReceipt);
+      const ordinaryMessage = isDirectUserMessageSource(source.type)
+        || source.type == null && !source.coordinationContinuation && !source.mailboxMessageId;
+      const provenUnsent = operation.kind === "user" && ordinaryMessage && !externallyAttempted
+        && (operation.status === "queued" && !operation.started_at && (!delivery || delivery.status === "queued")
+          || operation.status === "running" && operation.started_at && delivery?.status === "queued");
+      if (provenUnsent || operation.status === "queued" && retained.has(operation.task_id) && !externallyAttempted) {
+        // Keep the original message and operation identity. A claim which
+        // never reached the durable dispatch boundary can be released safely.
+        if (["WORKTREE_CONFLICT_OR_RECOVERY", "WORKTREE_INTEGRATION_IN_PROGRESS", "WORKTREE_MUTATION_IN_PROGRESS",
+          "WORKTREE_AUTO_FOLLOW_IN_PROGRESS", "PROJECT_CHAT_READ_ONLY_UNSUPPORTED", "COORDINATION_ISOLATION_UNSUPPORTED"].includes(source.dispatchBlock?.code)) {
+          db.run(`UPDATE agent_operations SET source_json=json_remove(source_json,'$.dispatchBlock'),
+            last_error=CASE WHEN last_error=? OR last_error=? THEN NULL ELSE last_error END, updated_at=? WHERE task_id=?`,
+            [source.dispatchBlock.message ?? null, source.dispatchBlock.code, timestamp, operation.task_id]);
+          counts.tasks += db.getRowsModified();
+        }
+        if (operation.status !== "queued" || operation.started_at) {
+          db.run("UPDATE agent_operations SET status='queued', started_at=NULL, updated_at=? WHERE task_id=?", [timestamp, operation.task_id]);
+          counts.tasks += db.getRowsModified();
+        }
+        // Register only operations whose durable state proves that Provider
+        // dispatch never started; the original ids preserve deduplication.
+        if (operation.kind === "user" && ordinaryMessage && !externallyAttempted) {
+          onQueued?.(operation.task_id, operation.session_id);
+        }
+        continue;
+      }
+      if (externallyAttempted || operation.status === "running") {
+        const recovery = awaitingReceipt ? evidence.restartRecovery : {
+          state: "awaiting_provider_receipt", code: "PROVIDER_RECEIPT_PENDING_AFTER_RESTART", observedAt: timestamp,
+          deliveryId: delivery?.delivery_id ?? null, message: RESTART_RECEIPT_MESSAGE
+        };
+        const attachTurn = !operation.target_turn_id && delivery?.provider_turn_id ? delivery.provider_turn_id : null;
+        if (!awaitingReceipt || attachTurn) {
+          db.run(`UPDATE agent_operations SET execution_evidence_json=?,
+            target_turn_id=COALESCE(target_turn_id, ?), updated_at=? WHERE task_id=?`,
+          [JSON.stringify({ ...evidence, restartRecovery: recovery }), attachTurn, timestamp, operation.task_id]);
+          counts.tasks += db.getRowsModified();
+        }
+        // Keep accepted/running Provider facts exactly as recorded. A dispatch
+        // with no Provider proof becomes an explicit failure, never a
+        // third "unknown" state: failed is terminal and cannot be replayed
+        // as if it were proven unsent (B3 binary delivery state).
+        if (delivery && !delivery.provider_turn_id && !delivery.provider_acknowledged_at
+            && ["dispatching", "queued"].includes(delivery.status)) {
+          db.run("UPDATE message_deliveries SET status='failed', last_error=COALESCE(last_error, ?), updated_at=? WHERE delivery_id=?",
+            [RESTART_RECEIPT_MESSAGE, timestamp, delivery.delivery_id]);
+          counts.deliveries += db.getRowsModified();
+        }
+        if (!awaitingReceipt) projectRecoveryState(operation, source,
+          delivery?.provider_turn_id || delivery?.provider_acknowledged_at ? "processing" : "unknown",
+          RESTART_RECEIPT_MESSAGE, { code: "PROVIDER_RECEIPT_PENDING_AFTER_RESTART", kind: "waiting", message: RESTART_RECEIPT_MESSAGE });
+        continue;
+      }
+      // Retired, never-dispatched non-message work retains the pre-existing
+      // interruption policy; it is not an uncertain Provider submission.
+      // Existing recovery consumers recognize this suffix. Preserve the
+      // original diagnostic as well as explicit proof that no send began.
+      const interruption = operation.last_error == null ? RESTART_INTERRUPTION : `${operation.last_error}; ${RESTART_INTERRUPTION}`;
+      db.run(`UPDATE agent_operations SET status='failed', completed_at=COALESCE(completed_at, ?),
+        last_error=?, execution_evidence_json=?, updated_at=? WHERE task_id=?`,
+      [timestamp, interruption, JSON.stringify({ ...evidence, restartRecovery: {
+        state: "not_sent", code: "PROCESS_RESTART_NOT_DISPATCHED", observedAt: timestamp
+      } }), timestamp, operation.task_id]);
+      counts.tasks += db.getRowsModified();
+      projectRecoveryState(operation, source, "failed", interruption, null);
     }
-    // Channel dispatchers have their own receipt journals. Preserve their
-    // uncertain status and exhaust automatic retries instead of inventing a
-    // failed outcome and making the original submission eligible again.
+  };
+
+  // Channel dispatchers have their own receipt journals. Preserve their
+  // uncertain status and exhaust automatic retries instead of inventing a
+  // failed outcome and making the original submission eligible again.
+  function settleChannelDeliveries() {
     db.run(`UPDATE session_collaboration_deliveries SET status='delivering', attempt_count=2147483647, next_attempt_at=NULL,
         last_error=COALESCE(last_error, ?), updated_at=?
       WHERE (status='delivering' OR status IN ('pending','queued') AND attempt_count>0)
@@ -258,16 +325,61 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
     db.run(`UPDATE session_collaboration_deliveries SET status='failed', attempt_count=2147483647, next_attempt_at=NULL,
         last_error=?, updated_at=? WHERE status IN ('pending','queued') AND attempt_count=0`, [RESTART_INTERRUPTION, timestamp]);
     counts.sessionCollaborationDeliveries += db.getRowsModified();
-    // Active Turns remain available to the Provider-neutral liveness probes.
-    // A missing process/connection is not a terminal execution receipt.
+  }
+
+  // Active Turns remain available to the Provider-neutral liveness probes.
+  // A missing process/connection is not a terminal execution receipt.
+  function settleSessions() {
     db.run(`UPDATE sessions SET status='complete', progress=1, active_choice_json=NULL,
       raw_json=json_set(raw_json, '$.activeTurnId', NULL, '$.activityStatus', NULL), updated_at=?
       WHERE status IN ('running','blocked')
         AND NOT EXISTS (SELECT 1 FROM session_turns turn WHERE turn.session_id=sessions.id AND turn.execution_status IN ('idle','running','blocked'))
         AND NOT EXISTS (SELECT 1 FROM agent_operations op WHERE op.session_id=sessions.id
           AND op.status IN ('queued','running') AND json_extract(op.execution_evidence_json,'$.restartRecovery.state') IN ('outcome_unknown','awaiting_provider_receipt'))`, [timestamp]);
-    const sessionChanges = db.getRowsModified();
-    if (sessionChanges || Object.values(counts).some(count => count > 0)) scheduleSave();
+    db.getRowsModified();
+  }
+
+  if (batched) {
+    // Every batch is its own short write transaction. A kill loses at most one
+    // batch, and an idle database opens no write transaction at all.
+    const abandoned = Array.isArray(options.abandonedTurns) ? options.abandonedTurns : [];
+    if (abandoned.length > 0) {
+      const before = totalRows();
+      runInTransaction(() => settleAbandonedTurns(abandoned));
+      if (totalRows() !== before) scheduleSave();
+    }
+    const batchSize = Math.max(1, Number(options.batchSize) || SETTLE_BATCH_SIZE);
+    const operationIds = options.operationIds;
+    for (let offset = 0; offset < operationIds.length; offset += batchSize) {
+      const batch = operationIds.slice(offset, offset + batchSize);
+      const before = totalRows();
+      runInTransaction(() => settleOperations(batch));
+      if (totalRows() !== before) scheduleSave();
+    }
+    if (options.collaboration || options.sessions) {
+      const before = totalRows();
+      runInTransaction(() => {
+        if (options.collaboration) settleChannelDeliveries();
+        if (options.sessions) settleSessions();
+      });
+      if (totalRows() !== before) scheduleSave();
+    }
+    return counts;
+  }
+
+  runInTransaction(() => {
+    settleAbandonedTurns(selectAll(ABANDONED_TURNS_SQL));
+    let cursor = "";
+    for (;;) {
+      const page = selectAll(`SELECT task_id FROM agent_operations WHERE status IN ('queued','running')
+        AND task_id > ? ORDER BY task_id LIMIT 512`, [cursor]);
+      if (!page.length) break;
+      cursor = page[page.length - 1].task_id;
+      settleOperations(page.map(row => row.task_id));
+    }
+    settleChannelDeliveries();
+    settleSessions();
+    if (totalRows() > 0) scheduleSave();
   });
   return counts;
 

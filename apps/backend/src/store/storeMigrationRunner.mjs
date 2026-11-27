@@ -18,6 +18,10 @@ function runStoreWorker(options, operation, onProgress) {
       }
       settled = true;
       if (message?.ok) {
+        // The Worker may keep working after the handshake (reclaiming the WAL,
+        // verifying references). That work is best-effort and must never be the
+        // reason a quitting backend takes minutes to exit.
+        worker.unref();
         resolve();
         return;
       }

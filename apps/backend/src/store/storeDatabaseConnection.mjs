@@ -20,6 +20,13 @@ export function configureStoreDatabase(database, options = {}) {
   } else {
     database.run("PRAGMA journal_mode = WAL");
     database.run("PRAGMA synchronous = FULL");
+    // Cap the WAL's on-disk footprint. SQLite grows the WAL to the high-water
+    // mark of uncheckpointed frames and, by default, never shrinks it again: a
+    // single long transaction (a schema upgrade, a bulk repair) permanently
+    // leaves a multi-gigabyte WAL behind, and every later checkpoint then has
+    // to move that many frames before it can do useful work. 64MB absorbs
+    // normal bursts without ever pinning gigabytes of uncheckpointed history.
+    database.run("PRAGMA journal_size_limit = 67108864");
   }
   database.run("PRAGMA foreign_keys = ON");
 }

@@ -37,6 +37,13 @@ export const executionQueueSchemaSql = `      CREATE TABLE IF NOT EXISTS agent_o
       CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_operations_one_running_per_session
       ON agent_operations(session_id) WHERE status = 'running';
 
+      -- Startup recovery only ever needs the live set. Without this partial
+      -- index a cold multi-gigabyte database forces a full table scan (seconds
+      -- of random I/O) merely to discover that nothing is queued. Queries must
+      -- spell the predicate exactly as written here to use the index.
+      CREATE INDEX IF NOT EXISTS idx_agent_operations_live
+      ON agent_operations(task_id) WHERE status IN ('queued', 'running');
+
       CREATE TABLE IF NOT EXISTS scheduled_session_tasks (
         task_id TEXT PRIMARY KEY,
         logical_session_id TEXT NOT NULL,

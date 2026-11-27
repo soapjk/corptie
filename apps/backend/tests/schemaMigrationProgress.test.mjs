@@ -51,3 +51,30 @@ test("health exposes schema migration progress and the router forwards it", asyn
   assert.match(server, /migrateStoreOffMainThread\(\{[\s\S]*?\}, progress =>/);
   assert.match(server, /schemaMigrationStatus = null;\s*startupStage\("migrated"\)/);
 });
+
+test("a running upgrade reports movement inside a single phase", async () => {
+  // Phase counters alone cannot distinguish a slow upgrade from a hung one: the
+  // project-identity pass can spend minutes inside one phase. The monotonic
+  // sequence is what the installer's health gate waits on.
+  const [server, migrate, project] = await Promise.all([
+    readFile(new URL("../src/server.mjs", import.meta.url), "utf8"),
+    readFile(new URL("../src/store/migrations/migrateStoreDatabase.mjs", import.meta.url), "utf8"),
+    readFile(new URL("../src/store/migrations/projectIdentityMigration.mjs", import.meta.url), "utf8")
+  ]);
+  assert.match(server, /progressSeq: progress\.progressSeq \?\? null/);
+  assert.match(migrate, /progressSeq: \+\+progressSeq/);
+  assert.match(migrate, /migrateProjectIdentity\(db, \{ onStage:/);
+  assert.match(project, /onStage\?\.\(\{ stage: name/);
+});
+
+test("the installer waits on upgrade progress instead of a fixed attempt count", async () => {
+  // The upgrade used to be killed at a wall-clock deadline while it was making
+  // progress, then retried from scratch on the next start. Waiting must be
+  // bounded by progress, with a stall detector and a hard cap.
+  const script = await readFile(new URL("../../../scripts/rebuild-install-restart-production.sh", import.meta.url), "utf8");
+  assert.doesNotMatch(script, /health_attempts/, "a fixed attempt budget kills upgrades that are still progressing");
+  assert.match(script, /MIGRATION_STALL_SECONDS="\$\{CORPTIE_PRODUCTION_MIGRATION_STALL_SECONDS:-/);
+  assert.match(script, /MIGRATION_HARD_CAP_SECONDS="\$\{CORPTIE_PRODUCTION_MIGRATION_TIMEOUT_SECONDS:-/);
+  assert.match(script, /schemaMigration/);
+  assert.match(script, /migration_last_progress/);
+});

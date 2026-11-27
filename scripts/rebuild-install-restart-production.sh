@@ -497,24 +497,46 @@ MOUNT_POINT=""
 
 echo "Starting the newly installed production backend before opening Corptie..."
 install_and_start_production_backend
-health_attempts=$((HEALTH_TIMEOUT_SECONDS * 2))
-for ((attempt = 1; attempt <= health_attempts; attempt += 1)); do
-  if curl --fail --silent --max-time 1 "${BACKEND_URL}/health" \
+
+# A schema upgrade is a legitimate, progress-reporting startup phase and can run
+# for minutes on a large Store (re-tokenizing the artifact search index alone
+# takes ~2 minutes on a 20GB database). It is therefore not bounded by the wall
+# clock: the wait is bounded by *progress*. `#health` reports schemaMigration
+# with a monotonic progressSeq, so a slow upgrade keeps waiting while a wedged
+# one fails after MIGRATION_STALL_SECONDS of no movement. The hard cap only
+# exists so a pathological database cannot hang the installer forever.
+MIGRATION_STALL_SECONDS="${CORPTIE_PRODUCTION_MIGRATION_STALL_SECONDS:-240}"
+MIGRATION_HARD_CAP_SECONDS="${CORPTIE_PRODUCTION_MIGRATION_TIMEOUT_SECONDS:-3600}"
+health_deadline=$(( $(date +%s) + HEALTH_TIMEOUT_SECONDS ))
+migration_key=""
+migration_last_progress=0
+migration_started=0
+last_notice=0
+while :; do
+  health_status=0
+  health_output=""
+  health_output=$(curl --fail --silent --max-time 1 "${BACKEND_URL}/health" \
     | "${NODE_BIN}" -e '
       let input="";
       process.stdin.on("data", chunk => input += chunk);
       process.stdin.on("end", () => {
-        const health = JSON.parse(input);
-        process.exit(
-          health.service === "corptie-backend"
-            && health.ok === true
-            && health.storeReady === true
-            && health.maintenance === false
-            ? 0
-            : 1
-        );
+        let health;
+        try { health = JSON.parse(input); } catch { process.exit(1); }
+        if (health.service === "corptie-backend" && health.ok === true
+            && health.storeReady === true && health.maintenance === false) {
+          process.exit(0);
+        }
+        const migration = health.schemaMigration;
+        if (migration && migration.active === true) {
+          process.stdout.write(String(migration.progressSeq ?? migration.phase ?? "active"));
+          process.exitCode = 2;
+          return;
+        }
+        process.exit(1);
       });
-      ' >/dev/null 2>&1; then
+      ' 2>/dev/null) || health_status=$?
+
+  if (( health_status == 0 )); then
     echo "Opening the newly installed Corptie app..."
     open -na "${APP_PATH}"
     FINISHED=true
@@ -526,13 +548,46 @@ for ((attempt = 1; attempt <= health_attempts; attempt += 1)); do
     echo "Disk image: ${DMG_PATH}"
     exit 0
   fi
-  if (( attempt % 20 == 0 )); then
-    elapsed_seconds=$((attempt / 2))
-    if launchctl print "gui/$(id -u)/${LAUNCH_AGENT_LABEL}" >/dev/null 2>&1; then
-      echo "Waiting for production backend initialization (${elapsed_seconds}s/${HEALTH_TIMEOUT_SECONDS}s)..."
-    else
-      echo "Production backend LaunchAgent is not loaded after ${elapsed_seconds}s." >&2
+
+  now_seconds=$(date +%s)
+  if (( health_status == 2 )); then
+    if (( migration_started == 0 )); then migration_started=${now_seconds}; fi
+    # Post-upgrade initialization (readiness probes, domain workers) gets a full
+    # budget of its own: the ordinary deadline must not expire while the upgrade
+    # it was waiting for is what consumed it.
+    health_deadline=$(( now_seconds + HEALTH_TIMEOUT_SECONDS ))
+    if [[ "${health_output}" != "${migration_key}" ]]; then
+      migration_key="${health_output}"
+      migration_last_progress=${now_seconds}
+    elif (( now_seconds - migration_last_progress >= MIGRATION_STALL_SECONDS )); then
+      echo "Database upgrade made no progress for $((now_seconds - migration_last_progress))s (progress marker ${migration_key})." >&2
       break
+    fi
+    if (( now_seconds - migration_started >= MIGRATION_HARD_CAP_SECONDS )); then
+      echo "Database upgrade exceeded the ${MIGRATION_HARD_CAP_SECONDS}s cap." >&2
+      break
+    fi
+    if (( now_seconds - last_notice >= 15 )); then
+      last_notice=${now_seconds}
+      echo "Upgrading the database before first start ($((now_seconds - migration_started))s, progress ${migration_key})..."
+    fi
+  else
+    if (( now_seconds >= health_deadline )); then
+      if launchctl print "gui/$(id -u)/${LAUNCH_AGENT_LABEL}" >/dev/null 2>&1; then
+        echo "Waiting for production backend initialization (${HEALTH_TIMEOUT_SECONDS}s/${HEALTH_TIMEOUT_SECONDS}s)..." >&2
+      else
+        echo "Production backend LaunchAgent is not loaded after ${HEALTH_TIMEOUT_SECONDS}s." >&2
+      fi
+      break
+    fi
+    if (( now_seconds - last_notice >= 15 )); then
+      last_notice=${now_seconds}
+      if launchctl print "gui/$(id -u)/${LAUNCH_AGENT_LABEL}" >/dev/null 2>&1; then
+        echo "Waiting for production backend initialization ($(( now_seconds - (health_deadline - HEALTH_TIMEOUT_SECONDS) ))s/${HEALTH_TIMEOUT_SECONDS}s)..."
+      else
+        echo "Production backend LaunchAgent is not loaded after $(( now_seconds - (health_deadline - HEALTH_TIMEOUT_SECONDS) ))s." >&2
+        break
+      fi
     fi
   fi
   sleep 0.5

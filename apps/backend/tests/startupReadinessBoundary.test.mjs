@@ -178,7 +178,10 @@ test("startup settles durable nonterminal work before runtime queue draining", a
   assert.ok(readyIndex > reconcileIndex && runtimeStartIndex > readyIndex,
     "recovery must commit before message admission and runtime queue draining");
   assert.ok(providerMaintenanceIndex >= 0 && firstQueueTickIndex > providerMaintenanceIndex);
-  assert.match(source.slice(reconcileIndex - 60, reconcileIndex), /if \(!developmentPreview\)/,
+  // The guarded block gained a startup-stage line, so the window has to cover
+  // it; the invariant is unchanged: the reconcile runs inside
+  // `if (!developmentPreview)` and never in preview.
+  assert.match(source.slice(reconcileIndex - 140, reconcileIndex), /if \(!developmentPreview\)[\s\S]*$/,
     "preview must never run the recovery writer");
   assert.match(source.slice(reconcileIndex, runtimeStartIndex), /catch \(error\)[\s\S]*BackendStartupRecoveryFailed[\s\S]*if \(startupExecutionRecovered\)/,
     "a failed recovery must keep admission closed");

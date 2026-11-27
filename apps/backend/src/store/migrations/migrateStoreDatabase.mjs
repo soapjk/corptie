@@ -41,7 +41,15 @@ export const MIGRATION_PHASES = Object.freeze([
 // Ordered schema/data upgrade composition. Store retains connection and transaction ownership.
 // Steps are explicit migration capabilities, not the Store object.
 export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, runDataMigrationOnce, dropColumnIfExists, steps, onProgress }) {
-    const report = index => onProgress?.({ phase: MIGRATION_PHASES[index], completed: index + 1, total: MIGRATION_PHASES.length });
+    // One monotonic counter for the whole pass. Phase alone cannot prove a slow
+    // upgrade is still working: a single phase can legitimately run for minutes,
+    // and the installer used to kill the process because it had no way to tell
+    // progress from a hang.
+    let progressSeq = 0;
+    const report = index => onProgress?.({
+      phase: MIGRATION_PHASES[index], completed: index + 1, total: MIGRATION_PHASES.length,
+      progressSeq: ++progressSeq
+    });
     db.run("PRAGMA foreign_keys = ON");
     const legacyColumns = selectAll("PRAGMA table_info(works)");
     const existingProjectColumns = legacyColumns.length ? legacyColumns : selectAll("PRAGMA table_info(projects)");
@@ -57,7 +65,10 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
       error.code = "PROJECT_DOMAIN_RESET_REQUIRED";
       throw error;
     }
-    migrateProjectIdentity(db);
+    migrateProjectIdentity(db, { onStage: detail => onProgress?.({
+      phase: MIGRATION_PHASES[0], completed: 0, total: MIGRATION_PHASES.length,
+      progressSeq: ++progressSeq, step: detail.stage, table: detail.table ?? null
+    }) });
     migrateTaskDomainV1(db);
     steps.migrateSceneDomain();
     steps.migrateSessionLogsForeignKey();

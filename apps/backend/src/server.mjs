@@ -387,9 +387,27 @@ let stateReadable = false;
 // Null when no migration is running (the steady-state case).
 let schemaMigrationStatus = null;
 const startupBegin = performance.now();
+// The stage line alone cannot distinguish "slow" from "never returned": when an
+// await stalls the log simply stops. Remembering the open stage lets the
+// watchdog below name the await that is actually holding the launch.
+let openStartupStage = null;
+let openStartupStageAt = Date.now();
+let stallReportedAt = 0;
 function startupStage(stage) {
   console.info("[backend-startup]", JSON.stringify({ stage, elapsedMs: Math.round(performance.now() - startupBegin) }));
+  openStartupStage = stage === "storeReady" ? null : stage;
+  openStartupStageAt = Date.now();
+  stallReportedAt = openStartupStageAt;
 }
+const startupStallWatchdog = setInterval(() => {
+  if (!openStartupStage) return;
+  const now = Date.now();
+  const stalledMs = now - openStartupStageAt;
+  if (stalledMs < 5_000 || now - stallReportedAt < 30_000) return;
+  stallReportedAt = now;
+  console.warn("[backend-startup]", JSON.stringify({ stage: `${openStartupStage}.stalled`, stalledMs }));
+}, 5_000);
+startupStallWatchdog.unref();
 // Readiness means store-backed APIs can answer, not that the first screen has
 // rendered. Defer all Store-hungry post-ready maintenance until the first
 // /state/snapshot is actually delivered; otherwise the App stalls on a 10s
@@ -2881,6 +2899,11 @@ const backendDataRootOwnership = await BackendDataRootOwnership.acquire({
   port
 });
 startupStage("ownership");
+// Name the step that actually happens next: the stored stage is what the stall
+// watchdog reports, and a wait on the migration Worker must not be attributed
+// to the ownership handshake that already finished.
+startupStage("migration");
+let lastMigrationStep = null;
 await migrateStoreOffMainThread({
   dbPath: dataLocation.dbPath,
   configPath: dataLocation.configPath,
@@ -2890,8 +2913,24 @@ await migrateStoreOffMainThread({
     active: true,
     phase: progress.phase,
     completed: progress.completed,
-    total: progress.total
+    total: progress.total,
+    // `step` and `progressSeq` exist so an observer can prove the pass is still
+    // moving inside a single phase. The installer's health gate waits on these
+    // instead of a wall clock; clients that only know the coarse counters
+    // ignore them.
+    step: progress.step ?? null,
+    progressSeq: progress.progressSeq ?? null
   };
+  // Phase transitions are the only visible sign of life while a migration runs
+  // synchronously in its Worker; without them a stalled pass is invisible.
+  const step = progress.step ? `${progress.phase}.${progress.step}` : progress.phase;
+  if (step !== lastMigrationStep) {
+    lastMigrationStep = step;
+    console.info("[backend-startup]", JSON.stringify({
+      stage: `migration.${step}`, completed: progress.completed, total: progress.total,
+      elapsedMs: Math.round(performance.now() - startupBegin)
+    }));
+  }
 });
 // Any state left here means the worker emitted progress; the pass is over now.
 schemaMigrationStatus = null;
@@ -2991,7 +3030,11 @@ await initializeBackendStoreReadiness({
   onResetForecastMonitorReady: (monitor) => { codexResetForecastMonitor = monitor; },
   onStage: stage => startupStage(`readiness.${stage}`)
 });
-if (!developmentPreview) await artifactService.ensureContentRecovery();
+if (!developmentPreview) {
+  startupStage("contentRecovery");
+  await artifactService.ensureContentRecovery();
+}
+startupStage("startupSessions");
 await activateStartupSessions({
   store: domainStore, readSettings: () => storeSettings.settings(), developmentPreview,
   corptieCodexRuntimePaths: { ...corptieCodexRuntimePaths, codexHome: codexEnvironmentRegistry.current.home },
@@ -3100,8 +3143,10 @@ const { runProviderStartupMaintenance } = createProviderStartupMaintenance({
 let startupExecutionRecovered = developmentPreview;
 if (!developmentPreview) {
   try {
+    startupStage("executionRecovery");
     const reconciled = await reconcileStartupQueue(dataLocation, registerRuntimeQueuedWork, scheduleStateSyncPublish);
     startupStage("queueRecovered");
+    startupStage("coordinationRecovery");
     await recoverCoordinationAtStartup();
     startupExecutionRecovered = true;
     if (Object.values(reconciled).some(count => count > 0)) {

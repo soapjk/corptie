@@ -49,11 +49,17 @@ export function createFirstScreenMaintenanceGate({ onRelease = () => {} } = {}) 
 }
 
 export async function reconcileStartupQueue(location, registerQueuedWork, onCommitted = () => {}) {
+  const startedAt = Date.now();
   const { counts, queued } = await recoverStartupExecutionOffMainThread({
     dbPath: location.dbPath, configPath: location.configPath, dataRoot: location.dataRoot
   });
   for (const [operationId, sessionId] of queued) registerQueuedWork(sessionId, operationId);
   onCommitted();
+  // Paired with the Worker's start/finish lines: a start with no matching
+  // finish means the process was terminated mid-recovery, not slow.
+  console.info("[startup-execution-recovery]", JSON.stringify({
+    phase: "applied", queued: queued.length, counts, elapsedMs: Date.now() - startedAt
+  }));
   return counts;
 }
 

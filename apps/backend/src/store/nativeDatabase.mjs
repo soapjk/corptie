@@ -6,6 +6,7 @@ import { quickMessageContribution } from "../application/quickMessageRecommendat
 export class NativeDatabase {
   constructor(path, options = {}) {
     this.path = path;
+    this.readOnly = options.readOnly === true;
     try { this.database = new DatabaseSync(path, { readOnly: options.readOnly === true }); }
     catch (error) { throw withDatabasePath(error, path); }
     this.database.function("corptie_quick_message_eligible_v1", { deterministic: true },
@@ -107,8 +108,19 @@ export class NativeDatabase {
     return this.rowsModified;
   }
 
-  checkpoint() {
-    this.database.exec("PRAGMA wal_checkpoint(PASSIVE)");
+  checkpoint(mode = "PASSIVE") {
+    // A read-only handle cannot checkpoint, and must not be made to fail when
+    // its owner closes it.
+    if (this.readOnly) return null;
+    // The previous `exec` threw the result away, so a checkpoint that kept
+    // giving up on a reader (and let the WAL grow without bound) looked exactly
+    // like a successful one. Return the counters and let callers decide.
+    const row = this.database.prepare(`PRAGMA wal_checkpoint(${mode})`).get() ?? {};
+    return {
+      busy: Number(row.busy ?? 0),
+      log: Number(row.log ?? 0),
+      checkpointed: Number(row.checkpointed ?? 0)
+    };
   }
 
   close() {
