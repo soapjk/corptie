@@ -162,7 +162,7 @@ export const collaborationDynamicTools = Object.freeze([
     session_agent_id: { ...agentIdSchema, description: "Agent resource used only when Corptie must create the target Worker Session." },
     target_project_id: projectIdSchema,
     task_id: taskIdSchema,
-    title: { type: "string", minLength: 1 },
+    title: { type: "string", description: "Optional new Task title. Omit to derive a title from body. Corptie normalizes it before confirmation." },
     body: { type: "string", minLength: 1 },
     message_kind: { type: "string", enum: ["message", "question", "update"] },
     delivery_intent: { type: "string", enum: ["action_required", "response_required", "notification", "acknowledgement"], description: "Default action_required. Use action_required/response_required for requests. Notifications and acknowledgements are saved but do not wake the recipient; no routine receipt reply is needed." },

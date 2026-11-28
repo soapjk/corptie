@@ -503,7 +503,6 @@ test("one authorization can provision the missing Task and Session before activa
       requestingSessionId: "session:a",
       targetProjectId: "work:channel",
       sessionAgentId: "agent:b",
-      title: "Long-lived_peer",
       body: "Please join this Channel.",
       idempotencyKey: "provision:1"
     });
@@ -518,6 +517,9 @@ test("one authorization can provision the missing Task and Session before activa
     assert.equal(origin.creatorSessionId, "session:a");
     assert.equal(origin.creationContextTaskId, "task:a");
     const provisioned = value.store.getTask(target.taskId);
+    assert.equal(provisioned.title, "Please_join_this_Channel_");
+    assert.equal(provisioned.title, pending.request.title);
+    assert.equal(provisioned.auto_title_enabled, 1);
     assert.equal(provisioned.parent_task_id, null);
     assert.equal(provisioned.source_task_id, null);
 
@@ -1203,4 +1205,17 @@ test("channel sender propagates a definite pre-send refusal without retrying the
     assert.equal(f.mailbox.listWakeDeliveries(100, 3).length, 0);
     assert.equal(calls, 1);
   } finally { await f.close(); }
+});
+
+test("new Channel target normalizes model titles and reuses legacy pending requests", async t => {
+  const f = await fixture();
+  t.after(async () => { await f.store.close(); await rm(f.directory, {recursive:true,force:true}); });
+  const input = {requestingSessionId:"session:a",targetProjectId:"work:channel",sessionAgentId:"agent:b",
+    title:"在 U1 用 HA‑ViD 测试",body:"验证现有方案",idempotencyKey:"same-create"};
+  const pending = f.service.requestChannel(input);
+  assert.equal(pending.request.title,"在_U1_用_HA-ViD_测试");
+  f.store.db.run("UPDATE session_collaboration_channel_requests SET request_json=json_set(request_json,'$.title',?) WHERE request_id=?",
+    [input.title,pending.requestId]);
+  assert.deepEqual(f.service.requestChannel(input),pending);
+  assert.equal(f.service.requestChannel({...input,title:"🔥",idempotencyKey:"emoji"}).request.title,input.body);
 });

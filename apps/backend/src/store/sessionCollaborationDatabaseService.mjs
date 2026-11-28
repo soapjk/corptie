@@ -740,7 +740,7 @@ export class SessionCollaborationDatabaseService {
       task = this.projectService.createTask({
         id: taskId,
         projectId: targetProjectId,
-        title: optional(request.title) ?? "Session Channel",
+        title: request.title,
 
         priority: "medium",
         lifecycleState: "todo",
@@ -765,7 +765,7 @@ export class SessionCollaborationDatabaseService {
         assigneeAgentId: agent.agentId,
         expectedTaskVersion: Number(task.resource_version ?? 1),
         providerId: this.store.settings?.().newSessionDefaults?.taskCreation?.providerId ?? this.defaultProviderId,
-        title: optional(request.title),
+        title: task.title,
         idempotencyKey: `channel-request:${channelRequest.requestId}:start`,
         sourceSessionId: channelRequest.requestingSessionId
       }};
