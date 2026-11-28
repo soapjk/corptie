@@ -158,19 +158,21 @@ struct ConsoleTaskRowContent: View {
 }
 
 enum ConsoleSessionItemLayout {
-    case chat, projectDiscussion, groupedTask, listedTask
+    case chat, compact, projectDiscussion, groupedTask, listedTask
 
     static func resolve(kind: SessionKind, showsProject: Bool, discussionBranch: String? = nil) -> Self {
         switch kind {
         case .worker: showsProject ? .listedTask : .groupedTask
         case .projectChat where showsProject: discussionBranch?.isEmpty == false ? .listedTask : .projectDiscussion
-        default: .chat
+        case .assistantChat: .chat
+        default: .compact
         }
     }
 
     var height: CGFloat {
         switch self {
-        case .chat: 34
+        case .chat: 54
+        case .compact: 34
         case .projectDiscussion, .groupedTask: 52
         case .listedTask: 76
         }
@@ -222,12 +224,33 @@ struct ConsoleSessionListItem: View {
             .layoutPriority(1)
     }
 
+    private var identity: SessionTitleIdentity? {
+        session.map {
+            SessionTitleIdentity.resolve(.init(session: $0), roles: AppStateStore.shared.state.roles,
+                                         providers: BackendClient.shared.modelCatalog.agentProviders)
+        }
+    }
+
     @ViewBuilder private var identityIcons: some View {
-        if let session {
-            let identity = SessionTitleIdentity.resolve(.init(session: session),
-                roles: AppStateStore.shared.state.roles,
-                providers: BackendClient.shared.modelCatalog.agentProviders)
-            SessionTitleIdentityIcons(identity: identity, size: 14).fixedSize()
+        if let identity { SessionTitleIdentityIcons(identity: identity, size: 14).fixedSize() }
+    }
+
+    private func chatRow(_ identity: SessionTitleIdentity) -> some View {
+        HStack(spacing: 9) {
+            SessionRoleAvatar(identity: identity, roleID: identity.roleID ?? session?.id ?? title, size: 38)
+            titleLabel
+            Spacer(minLength: 0)
+            VStack(alignment: .trailing, spacing: 2) {
+                HStack(spacing: 4) { statusIndicators }
+                Spacer(minLength: 0)
+                HStack(spacing: 4) {
+                    SessionProviderIcon(identity: identity, size: 15)
+                    Text(identity.providerName).foregroundStyle(.secondary)
+                }
+                .accessibilityElement(children: .combine)
+            }
+            .font(.caption)
+            .frame(height: 38)
         }
     }
 
@@ -286,20 +309,26 @@ struct ConsoleSessionListItem: View {
     var body: some View {
         HStack(spacing: 0) {
             Button(action: onOpen) {
-                VStack(alignment: .leading, spacing: 3) {
-                    if let projectName, layout == .listedTask || layout == .projectDiscussion {
-                        line { Text(projectName).foregroundStyle(.secondary) } trailing: { statusIndicators }
-                    }
-                    line { titleLabel } trailing: {
-                        if layout == .chat || layout == .projectDiscussion { identityIcons }
-                        if layout == .chat || layout == .groupedTask { statusIndicators }
-                    }
-                    if layout == .listedTask || layout == .groupedTask {
-                        line {
-                            SessionBranchLabel(path: session?.external?.workspace?.path ?? session?.external?.cwd,
-                                               snapshot: session?.external?.workspace?.branchName)
-                        } trailing: { identityIcons }
-                        .frame(minHeight: 14)
+                Group {
+                    if layout == .chat, let identity {
+                        chatRow(identity)
+                    } else {
+                        VStack(alignment: .leading, spacing: 3) {
+                            if let projectName, layout == .listedTask || layout == .projectDiscussion {
+                                line { Text(projectName).foregroundStyle(.secondary) } trailing: { statusIndicators }
+                            }
+                            line { titleLabel } trailing: {
+                                if layout == .compact || layout == .projectDiscussion { identityIcons }
+                                if layout == .compact || layout == .groupedTask { statusIndicators }
+                            }
+                            if layout == .listedTask || layout == .groupedTask {
+                                line {
+                                    SessionBranchLabel(path: session?.external?.workspace?.path ?? session?.external?.cwd,
+                                                       snapshot: session?.external?.workspace?.branchName)
+                                } trailing: { identityIcons }
+                                .frame(minHeight: 14)
+                            }
+                        }
                     }
                 }
                 .lineLimit(1)
@@ -317,7 +346,7 @@ struct ConsoleSessionListItem: View {
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 6)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.65), in: RoundedRectangle(cornerRadius: 7))
+        .background(isSelected ? Color.clear : Color(nsColor: .controlBackgroundColor).opacity(0.65), in: RoundedRectangle(cornerRadius: 7))
         .buttonStyle(SessionSelectionPressStyle())
         .consoleHoverFeedback(enabled: showsHoverFeedback)
         .disabled(task?.deletionStatus == "deleting")

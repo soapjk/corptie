@@ -227,7 +227,7 @@ extension UnifiedConsoleView {
                     guard let current = projectChatSession(for: project.id) else { return }
                     openProjectChat(for: project, session: current)
                 }
-                .consoleOutlineRowSurface(isSelected: selectionController.presentationSessionID == session.id, nativeRowHeight: ConsoleSessionItemLayout.chat.height)
+                .consoleOutlineRowSurface(isSelected: selectionController.presentationSessionID == session.id, nativeRowHeight: ConsoleSessionItemLayout.compact.height)
         } else {
             ConsoleSessionListItem(showsHoverFeedback: false, title: L10n("Project Chat"),
                 isUnread: false, isActive: false, onOpen: {})
@@ -395,7 +395,7 @@ enum ConsoleNativeOutlineEntry: Identifiable {
         switch self {
         case .session(let row): ConsoleSessionItemLayout.resolve(kind: row.session.resolvedSessionKind, showsProject: false).height
         case .task: ConsoleSessionItemLayout.groupedTask.height
-        case .projectChat: ConsoleSessionItemLayout.chat.height
+        case .projectChat: ConsoleSessionItemLayout.compact.height
         case .pendingChild, .empty, .more, .moreChats: nil
         }
     }

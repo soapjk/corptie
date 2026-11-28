@@ -84,35 +84,51 @@ struct SessionTitleIdentityIcons: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Group {
-                if let image = ProviderBrandIcon.image(for: identity.providerID, providers: []) {
-                    Image(nsImage: image).resizable().interpolation(.high)
-                } else {
-                    Image(systemName: "cpu").resizable().scaledToFit().foregroundStyle(.secondary)
-                }
-            }
-            .frame(width: size, height: size)
-            .help(identity.providerHelp)
-            .accessibilityLabel(identity.providerHelp)
-            .accessibilityIdentifier("session.title.provider")
-
+            SessionProviderIcon(identity: identity, size: size)
             if let roleID = identity.roleID {
-                Group {
-                    if let path = identity.avatarPath {
-                        AnimatedAvatarImage(path: path, animates: false)
-                    } else {
-                        DefaultInitialAvatarView(familySeed: identity.roleName ?? roleID, variationSeed: roleID,
-                            initials: DefaultAvatarInitials.make(from: identity.roleName ?? L10n("Role")), size: size)
-                    }
-                }
-                .frame(width: size, height: size)
-                .clipShape(Circle())
-                .help(identity.roleHelp)
-                .accessibilityLabel(identity.roleHelp)
-                .accessibilityIdentifier("session.title.agent")
+                SessionRoleAvatar(identity: identity, roleID: roleID, size: size)
             }
         }
         .fixedSize()
         .layoutPriority(1)
+    }
+}
+
+struct SessionProviderIcon: View {
+    let identity: SessionTitleIdentity
+    let size: CGFloat
+    var body: some View {
+        Group {
+            if let image = ProviderBrandIcon.image(for: identity.providerID, providers: []) {
+                Image(nsImage: image).resizable().interpolation(.high)
+            } else {
+                Image(systemName: "cpu").resizable().scaledToFit().foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: size, height: size)
+        .help(identity.providerHelp)
+        .accessibilityLabel(identity.providerHelp)
+        .accessibilityIdentifier("session.title.provider")
+    }
+}
+
+struct SessionRoleAvatar: View {
+    let identity: SessionTitleIdentity
+    let roleID: String
+    let size: CGFloat
+    var body: some View {
+        Group {
+            if let path = identity.avatarPath {
+                AnimatedAvatarImage(path: path, animates: false)
+            } else {
+                DefaultInitialAvatarView(familySeed: identity.roleName ?? roleID, variationSeed: roleID,
+                    initials: DefaultAvatarInitials.make(from: identity.roleName ?? L10n("Role")), size: size)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+        .help(identity.roleHelp)
+        .accessibilityLabel(identity.roleHelp)
+        .accessibilityIdentifier("session.title.agent")
     }
 }
