@@ -1963,6 +1963,7 @@ let coordinationEffects = null;
 let coordinationEffectPoller = null;
 function makeCoordinationEffectDispatcher() {
   return new CoordinationEffectDispatcher({ store: domainStore,
+    onCapacity: () => setImmediate(() => drainCoordinationEffects().catch(error => logError("coordination.effect.drain",error))),
     onError: (error, effect) => logError("coordination.effect", error, { kind: effect.kind, effectId: effect.effectId }),
     handlers: {
       "queue.wake": ({ sessionId, operationId }) => operationId

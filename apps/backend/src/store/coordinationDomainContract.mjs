@@ -122,6 +122,7 @@ export const coordinationDomainContract = Object.freeze({
   readCoordinationEffect: { method: "readCoordinationEffect", kind: "read" },
   claimCoordinationEffect: { method: "claimCoordinationEffect", kind: "write" },
   settleCoordinationEffect: { method: "settleCoordinationEffect", kind: "write" },
+  maintainCleanupClaims: { method:"maintainCleanupClaims",kind:"write" },
   recoverCoordinationEffects: { method: "recoverCoordinationEffects", kind: "write" },
   synchronizeMailboxQueuePage: { method: "synchronizeMailboxQueuePage", kind: "write" },
   admitVerificationExecution: { method: "admitVerificationExecution", kind: "write" },

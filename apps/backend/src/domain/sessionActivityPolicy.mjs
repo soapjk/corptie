@@ -47,6 +47,19 @@ export function sessionHasActiveRun(session) {
   // state. A durable `running` value can survive a restart after its Provider
   // turn stopped. Never let synthetic presentation keep the queue blocked.
   if (["pending", "queued", "running"].includes(continuationState) && !activeTurnId) return false;
-  if (isTerminalSessionStatus(session?.status) && !activeTurnId) return false;
+  if (isTerminalSessionStatus(session?.status)) return false;
   return ["running", "blocked"].includes(session?.status) || Boolean(activeTurnId);
+}
+
+export const cleanupRuntimeOptions = Object.freeze({ includeQueued: true, includeCount: false });
+
+export function sessionCleanupReason(session, runtime) {
+  if (!session) return "SESSION_ROUTE_MISSING";
+  if (runtime) return runtime.reason || "SESSION_RUNTIME_BUSY";
+  return sessionHasActiveRun(session) ? "SESSION_EXECUTION_ACTIVE" : null;
+}
+
+export async function readSessionCleanupReason(store, session) {
+  const runtime = session && await store.getSessionRuntimeBlocker?.(session.id, cleanupRuntimeOptions);
+  return sessionCleanupReason(session, runtime);
 }

@@ -1,9 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { COORDINATION_EFFECT_KINDS } from "../store/coordinationEffectContract.mjs";
 
 // Host-only effect execution. The database owns admission and receipts; a
 // lost command response never grants permission to execute an effect again.
 export class CoordinationEffectDispatcher {
-  constructor({ store, handlers = {}, concurrency = 4, onError = () => {} }) {
+  constructor({ store, handlers = {}, concurrency = 4, onError = () => {}, onCapacity = () => {} }) {
     if (typeof store?.claimCoordinationEffect !== "function") throw new TypeError("An asynchronous coordination Store is required.");
     for (const kind of Object.keys(handlers)) {
       if (!Object.hasOwn(COORDINATION_EFFECT_KINDS, kind) || typeof handlers[kind] !== "function") {
@@ -15,6 +16,10 @@ export class CoordinationEffectDispatcher {
     this.concurrency = Math.max(1, Math.min(8, concurrency));
     this.onError = onError;
     this.closed = false;
+    this.hostId = randomUUID();
+    this.cleanupClaims = new Map();
+    this.nextMaintenance = Date.now()+20_000;
+    this.onCapacity = onCapacity;
     this.flight = null;
     this.active={local:new Set(),external:new Set()};
   }
@@ -28,6 +33,10 @@ export class CoordinationEffectDispatcher {
 
   async #drain(limit) {
     let processed=0,hasMore=false;
+    if (Date.now() >= this.nextMaintenance && this.handlers["child.delivery"]) {
+      this.nextMaintenance=Date.now()+20_000;
+      await this.store.maintainCleanupClaims(this.hostId,[...this.cleanupClaims.values()]);
+    }
     // Long-running model/Provider effects cannot consume queue-wake capacity.
     // Admission is bounded independently, and polling does not await them.
     for(const lane of ['local','external']) {
@@ -40,9 +49,14 @@ export class CoordinationEffectDispatcher {
       for(const offered of effects){
         if(this.closed)break;
         let effect;
-        try{effect=await this.store.claimCoordinationEffect(offered.effectId);}catch(error){this.report(error,offered);continue;}
+        try{effect=await this.store.claimCoordinationEffect(offered.effectId,this.hostId);}catch(error){this.report(error,offered);continue;}
         if(!effect)continue;
-        const flight=this.execute(effect).finally(()=>active.delete(flight));
+        if(effect.kind==="child.delivery") this.cleanupClaims.set(effect.effectId,{effectId:effect.effectId,claimId:effect.claimId});
+        const flight=this.execute(effect).finally(()=>{
+          active.delete(flight);
+          this.cleanupClaims.delete(effect.effectId);
+          if (!this.closed) this.onCapacity();
+        });
         active.add(flight);processed++;
       }
     }

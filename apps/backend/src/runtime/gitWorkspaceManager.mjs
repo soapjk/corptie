@@ -1,3 +1,4 @@
+import { readSessionCleanupReason } from "../domain/sessionActivityPolicy.mjs";
 import { availableShortWorktreePath, createGitWorktree, shortWorktreeName } from "../utils/createGitWorktree.mjs";
 import { integrationOccupiesWorktree } from "../domain/worktreeIntegrationOccupancy.mjs";
 import { matchesRecoveredMergeIndex } from "./integrationMergeRecovery.mjs";
@@ -2595,8 +2596,10 @@ export class GitWorkspaceManager {
       }
       for (const route of (await this.store.listLogicalSessionsByWorkspaceId(target.worktreeId))) {
         const session = (await this.store.getSession(route.legacySessionId));
-        if ((route.taskId ?? session?.taskId) !== target.taskId || (await this.store.getSessionRuntimeBlocker?.(route.legacySessionId, { includeQueued: true }))
-          || ["running", "blocked"].includes(session?.status)) throw deletionSafetyError("WORKTREE_IN_USE", "工作区仍被其他任务或运行中的会话占用。");
+        if ((route.taskId ?? session?.taskId) !== target.taskId)
+          throw deletionSafetyError("WORKTREE_IN_USE", "工作区仍绑定其他任务。");
+        const reason = await readSessionCleanupReason(this.store, session);
+        if (reason) throw deletionSafetyError("SESSION_BUSY", `会话 ${route.legacySessionId || route.logicalSessionId} 阻止清理（${reason}）。`);
       }
     }
     const activeJob = (await this.store.listWorktreeIntegrationJobsForWorktree?.(input.repositoryId,input.sourceWorktreeId))

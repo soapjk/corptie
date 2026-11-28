@@ -420,5 +420,5 @@ function assertMessageAdmission(input) {
 }
 
 function committedNotifications(method) {
-  return { stateDirty: method !== "advanceSessionErasure" || notifications.stateDirty, timelines: [...notifications.timelines.values()], productEvents: notifications.productEvents };
+  return { stateDirty: !["advanceSessionErasure","drainSessionErasurePage"].includes(method) || notifications.stateDirty, timelines: [...notifications.timelines.values()], productEvents: notifications.productEvents };
 }

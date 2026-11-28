@@ -124,7 +124,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       discussion: readWorkspaceDiscussionHandoff(store, session, messageContext.source?.messageId),
       directUserIntentContext: buildDirectUserMessageEvidence(store, reference, messageContext) };
   }
-  function preparePermanentDeletion(reference, logical) {
+  function preparePermanentDeletion(reference, logical, paged = false) {
     const session = store.getSession(reference.sessionId);
     const threads = new Map();
     function add(target) {
@@ -152,8 +152,13 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
         WHERE logical_session_id IN (?,?) AND raw_manifest_json IS NOT NULL`,[job.sessionId,job.logicalSessionId,job.sessionId]);
       job.hasRawObservations = Boolean(store.selectOne("SELECT 1 FROM session_erasure_observations WHERE session_id=? LIMIT 1",[job.sessionId]));
     }
+    if (paged) job.historyPage = 0;
     store.db.run("INSERT INTO session_erasure_jobs VALUES(?,?,?,?)",[job.sessionId,job.logicalSessionId,job.taskId,JSON.stringify(job)]);
-    eraseSessionRows(store,job);
+    if (paged) {
+      for (const id of [job.sessionId,job.logicalSessionId].filter(Boolean))
+        store.db.run("INSERT OR IGNORE INTO erased_session_ids VALUES(?)",[id]);
+      store.deleteSession(job.sessionId,{deferItems:true});
+    } else eraseSessionRows(store,job);
     return job;
   }
 
@@ -279,6 +284,25 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       return taskId ? store.selectAll("SELECT session_id FROM session_erasure_jobs WHERE task_id=?", [taskId])
         : store.selectAll("SELECT session_id FROM session_erasure_jobs ORDER BY session_id");
     },
+    drainSessionErasurePage(sessionId) {
+      const row = store.selectOne("SELECT targets_json FROM session_erasure_jobs WHERE session_id=?", [sessionId]);
+      if (!row) return null;
+      const job = JSON.parse(row.targets_json);
+      if (job.historyPage == null) return job;
+      const tables = ["session_items","session_events","session_item_archive_v1","session_logs"];
+      const table = tables[job.historyPage];
+      if (table) {
+        const ids = [sessionId,job.logicalSessionId ?? sessionId];
+        store.db.run(`DELETE FROM ${table} WHERE rowid IN
+          (SELECT rowid FROM ${table} WHERE session_id IN (?,?) LIMIT 128)`,ids);
+        if (store.db.getRowsModified() < 128) job.historyPage++;
+      } else {
+        eraseSessionRows(store,job);
+        delete job.historyPage;
+      }
+      store.db.run("UPDATE session_erasure_jobs SET targets_json=? WHERE session_id=?",[JSON.stringify(job),sessionId]);
+      return job;
+    },
     advanceSessionErasure(sessionId, target) {
       const row = store.selectOne("SELECT targets_json FROM session_erasure_jobs WHERE session_id=?", [sessionId]);
       if (!row) return;
@@ -304,7 +328,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       preparePermanentDeletion({...reference,providerId:binding?.providerId,providerSessionId:binding?.providerSessionId,
         bindingId:binding?.bindingId},logical);
     },
-    removeSessionApplicationBinding(reference, permanent = false) {
+    removeSessionApplicationBinding(reference, permanent = false, paged = false) {
       if (permanent) {
         const existing = store.selectOne("SELECT targets_json FROM session_erasure_jobs WHERE session_id=?", [reference.sessionId]);
         if (existing) return JSON.parse(existing.targets_json);
@@ -316,7 +340,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       core.detachSession(reference.providerSessionId);
       let job;
       if (permanent) {
-        job = preparePermanentDeletion(reference, logical);
+        job = preparePermanentDeletion(reference, logical, paged);
       } else {
         store.deleteLogicalSessionByLegacySessionId(reference.sessionId);
         store.deleteSession(reference.sessionId);

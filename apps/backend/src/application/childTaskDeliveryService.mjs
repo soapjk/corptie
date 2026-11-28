@@ -14,7 +14,7 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
   constructor({store,gitWorkspaces,jobs,artifactService,deletionService,prepareProtection,onEvent=()=>{},readChildArtifacts}) {
     super({store});Object.assign(this,{gitWorkspaces,jobs,artifactService,deletionService,prepareProtection,onEvent,readChildArtifacts});
     if(typeof readChildArtifacts!=='function')throw new TypeError('Child delivery requires an independent readChildArtifacts Worker port.');
-    this.repository={getOperation:id=>this.getOperation(id),claimOperation:operation=>this.claimOperation(operation)};
+    this.repository={getOperation:id=>this.getOperation(id),claimOperation:(operation,claim)=>this.claimOperation(operation,claim)};
     this.hierarchy=new TaskWorktreeHierarchyService({store});this.inFlight=new Map();this.preparing=new Map();this.pending=new Set();
     this.deletionService.stageChildArtifacts=operation=>this.artifactService.childCleanup.stage(operation);
     this.deletionService.preservesUnboundStartup=async (taskId,id)=>{const op=await this.assertAuthority(id);return op.taskId===taskId && op.phase==="cleanup" && Boolean(op.progress.preserveStartup);};
@@ -371,13 +371,23 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
       await this.resumeChangedSource(operation, result.operationId);
       return null;
     }
+    if (result.state === "failed" && result.retryable && result.errorCode === "SESSION_BUSY")
+      throw waiting({condition:"session_idle"},result.errorCode,result.errorMessage);
+    if (result.state === "failed" && result.retryable && result.stage === "session_cleanup" && result.errorCode === "STORE_WRITE_NOT_COMMITTED") {
+      const retries = operation.progress.storeRetries ?? 0;
+      const readyAt = new Date(Date.now() + Math.min(300000, 1000 * 2 ** Math.min(retries,9))).toISOString();
+      const error = waiting({condition:"retry_after",readyAt},result.errorCode,result.errorMessage);
+      error.retryProgress = {...operation.progress,storeRetries:retries+1,nextRetryAt:readyAt};
+      throw error;
+    }
     if(result.state!=="succeeded") throw failure("CHILD_DELIVERY_CLEANUP_FAILED",result.errorMessage || "资源清理尚未完成。");
     return operation;
   }
   async drive(id,claim = null) {
     let operation=(await this.repository.getOperation(id));
     if(!operation || ["completed","blocked","superseded"].includes(operation.state)) return operation;
-    operation=(await this.repository.claimOperation(operation));
+    operation=await this.repository.claimOperation(operation,claim);
+    if (operation.state === "waiting") return operation;
     try {
       if(operation.phase!=="cleanup" || !operation.progress.deletionOperationId) await this.assertVersion(operation);
       operation=(await this.repository.getOperation(id));
@@ -431,7 +441,9 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
       operation=(await this.repository.getOperation(id));
       if (operation?.state === "superseded") return operation;
       const errorCode = error.waitingForDirectCommit ? COMMIT_WAIT : error.code ?? "CHILD_DELIVERY_FAILED";
-      if (error.wait) return this.park(operation,{errorCode,errorMessage:String(error.message).slice(0,1000)},error.wait,claim);
+      if (errorCode === "SESSION_BUSY" && operation.phase === "cleanup") error.wait ??= {condition:"session_idle"};
+      if (error.wait) return this.park(operation,{errorCode,errorMessage:String(error.message).slice(0,1000),
+        ...(error.retryProgress && {progress:error.retryProgress})},error.wait,claim);
       const failed = (await this.advance(operation,{state:deliveryWaits.has(errorCode) ? "waiting" : "blocked",
         ...(error.commitOwner && {progress:{...operation.progress,lastCommitWait:error.commitOwner}}),
         errorCode,errorMessage:String(error.message).slice(0,1000)}));

@@ -47,8 +47,8 @@ export const coordinationEffectHandlers = {
   readPendingCoordinationEffects(store, { limit = 50, kinds = null } = {}) {
     if(kinds!=null&&(!Array.isArray(kinds)||!kinds.length||kinds.some(kind=>!Object.hasOwn(COORDINATION_EFFECT_KINDS,kind))))fail("COORDINATION_EFFECT_KIND_INVALID");
     return store.selectAll(`SELECT * FROM event_outbox WHERE topic=? AND status='pending'
-      AND json_extract(payload_json,'$.phase')='pending' ${kinds?'AND event_type IN (SELECT value FROM json_each(?))':''} ORDER BY created_at,outbox_id LIMIT ?`,
-    [COORDINATION_EFFECT_TOPIC,...(kinds?[JSON.stringify(kinds)]:[]), Math.max(1, Math.min(100, Number(limit) || 50))]).map(present);
+      AND json_extract(payload_json,'$.phase')='pending' AND coalesce(json_extract(payload_json,'$.readyAt'),'')<=? ${kinds?'AND event_type IN (SELECT value FROM json_each(?))':''} ORDER BY created_at,outbox_id LIMIT ?`,
+    [COORDINATION_EFFECT_TOPIC,new Date().toISOString(),...(kinds?[JSON.stringify(kinds)]:[]), Math.max(1, Math.min(100, Number(limit) || 50))]).map(present);
   },
   readCoordinationEffect(store, effectId) {
     return present(store.selectOne("SELECT * FROM event_outbox WHERE topic=? AND outbox_id=?", [COORDINATION_EFFECT_TOPIC, effectId]));
@@ -64,14 +64,14 @@ export const coordinationEffectHandlers = {
     [COORDINATION_EFFECT_TOPIC, effectId]);
     return this.readCoordinationEffect(store, effectId);
   },
-  claimCoordinationEffect(store, effectId) {
+  claimCoordinationEffect(store, effectId, hostId = null) {
     const effect = this.readCoordinationEffect(store, effectId);
-    if (!effect || effect.status !== "pending" || effect.phase !== "pending") return null;
+    if (!effect || effect.status !== "pending" || effect.phase !== "pending" || effect.readyAt > new Date().toISOString()) return null;
     checkedKind(effect.kind);
     const claimId = randomUUID();
-    store.db.run(`UPDATE event_outbox SET payload_json=json_set(payload_json,'$.phase','executing','$.claimId',?),
+    store.db.run(`UPDATE event_outbox SET payload_json=json_set(payload_json,'$.phase','executing','$.claimId',?,'$.hostId',?,'$.leaseUntil',?),
       attempt_count=attempt_count+1 WHERE topic=? AND outbox_id=? AND status='pending'
-      AND json_extract(payload_json,'$.phase')='pending'`, [claimId, COORDINATION_EFFECT_TOPIC, effectId]);
+      AND json_extract(payload_json,'$.phase')='pending'`, [claimId, hostId, Date.now()+60_000, COORDINATION_EFFECT_TOPIC, effectId]);
     return this.readCoordinationEffect(store, effectId);
   },
   settleCoordinationEffect(store, effectId, { claimId, outcome, errorCode = null } = {}) {
@@ -86,11 +86,28 @@ export const coordinationEffectHandlers = {
       new Date().toISOString(), COORDINATION_EFFECT_TOPIC, effectId, claimId]);
     return this.readCoordinationEffect(store, effectId);
   },
+  maintainCleanupClaims(store, hostId, liveClaims) {
+    const now = Date.now();
+    for (const claim of liveClaims) {
+      store.db.run(`UPDATE event_outbox SET payload_json=json_set(payload_json,'$.leaseUntil',?)
+        WHERE outbox_id=? AND status='pending' AND json_extract(payload_json,'$.claimId')=?
+        AND json_extract(payload_json,'$.hostId')=?`,[now+60_000,claim.effectId,claim.claimId,hostId]);
+    }
+    const orphans=store.selectAll(`SELECT * FROM event_outbox WHERE topic=? AND status='pending'
+      AND event_type='child.delivery' AND json_extract(payload_json,'$.phase')='executing'
+      AND json_extract(payload_json,'$.hostId')=? AND json_extract(payload_json,'$.leaseUntil')<=? LIMIT 100`,
+      [COORDINATION_EFFECT_TOPIC,hostId,now]);
+    for (const row of orphans) reconcileCleanupClaim(store,row);
+  },
   recoverCoordinationEffects(store, { after = "", limit = 100 } = {}) {
-    const rows = store.selectAll(`SELECT * FROM event_outbox WHERE topic=? AND status='pending'
-      AND json_extract(payload_json,'$.phase')='executing' AND outbox_id>? ORDER BY outbox_id LIMIT ?`,
+    const rows = store.selectAll(`SELECT * FROM event_outbox WHERE topic=? AND outbox_id>? AND (
+        (status='pending' AND json_extract(payload_json,'$.phase')='executing') OR
+        (status='failed' AND event_type='child.delivery' AND last_error='COORDINATION_EFFECT_OUTCOME_UNKNOWN'
+          AND json_extract(payload_json,'$.phase')='unknown'))
+      ORDER BY outbox_id LIMIT ?`,
     [COORDINATION_EFFECT_TOPIC, after, Math.max(1, Math.min(100, Number(limit) || 100))]);
     for (const row of rows) {
+      if (reconcileCleanupClaim(store,row) || row.status === "failed") continue;
       const replay = checkedKind(row.event_type).replay;
       store.db.run(`UPDATE event_outbox SET payload_json=json_set(payload_json,'$.phase',?,'$.claimId',NULL),
         status=?,last_error=? WHERE topic=? AND outbox_id=?`,
@@ -100,3 +117,26 @@ export const coordinationEffectHandlers = {
     return { recovered: rows.length, nextCursor: rows.at(-1)?.outbox_id ?? null };
   }
 };
+
+// A terminal receipt for this exact deletion proves that resuming its cleanup
+// cannot duplicate an in-flight external deletion. Other effects retain their
+// normal recovery policy. Only run after proving the executor is gone.
+function reconcileCleanupClaim(store,row) {
+  if (row.event_type !== "child.delivery") return false;
+  const effect=present(row);
+  const op=store.selectOne(`SELECT d.operation_id,d.revision FROM child_task_delivery_operations d
+    JOIN task_deletion_operations o ON o.operation_id=json_extract(d.progress_json,'$.deletionOperationId')
+      AND o.task_id=d.child_task_id AND json_extract(o.input_json,'$.actor.type')='child_delivery'
+      AND json_extract(o.input_json,'$.actor.id')=d.operation_id
+    WHERE d.operation_id=? AND d.phase='cleanup' AND d.state IN ('running','waiting','queued','blocked')
+      AND (o.state='succeeded' OR (o.state='failed' AND o.retryable=1
+        AND o.error_code IN ('SESSION_BUSY','STORE_WRITE_NOT_COMMITTED')))`,[effect.input.operationId]);
+  if (!op) return false;
+  store.db.run(`UPDATE event_outbox SET status='published',published_at=?,last_error=NULL,
+    payload_json=json_set(payload_json,'$.phase','completed') WHERE outbox_id=?`,[new Date().toISOString(),row.outbox_id]);
+  store.db.run(`UPDATE child_task_delivery_operations SET state='waiting',error_code=NULL,error_message=NULL,
+    revision=revision+1,updated_at=? WHERE operation_id=?`,[new Date().toISOString(),op.operation_id]);
+  const continuation={operationId:op.operation_id,expectedRevision:op.revision+1};
+  enqueueCoordinationEffect(store,"child.delivery",continuation,continuation);
+  return true;
+}

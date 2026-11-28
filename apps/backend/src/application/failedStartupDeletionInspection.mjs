@@ -16,7 +16,7 @@ export async function inspectFailedStartupDeletion({ task, session, store, gitWo
     for (const binding of worktree.sessions ?? []) {
       const bound = binding.sessionId ? await store.getSession(binding.sessionId) : null;
       if (!bound || bound.taskId !== task.id) return blocked("SHARED_WITH_ACTIVE_TASK");
-      if (isBusy(bound)) return blocked("SESSION_BUSY");
+      if (await isBusy(bound)) return blocked("SESSION_BUSY");
     }
     return {
       status: "available", sessionId: session.id, repositoryId, worktree,

@@ -839,8 +839,8 @@ export class CorptieStore {
     return this.sessionMutationRepository.clearActiveChoicePrompt(sessionId);
   }
 
-  deleteSession(id) {
-    return this.sessionMutationRepository.deleteSession(id);
+  deleteSession(id, options) {
+    return this.sessionMutationRepository.deleteSession(id, options);
   }
 
   listEmptyActiveProviderBindings(providerId) {
