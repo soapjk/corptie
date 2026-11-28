@@ -2780,3 +2780,5 @@
 "No branches need merging into %@." = "没有需要合入 %@ 的分支。";
 "Uncommitted changes · %d files" = "有未提交修改 · %d 个文件";
 "Selected Worktrees with changes will be committed locally before merging." = "将先在已勾选的来源 Worktree 提交修改，再合入目标分支。";
+
+"等待你确认创建会话" = "等待你确认创建会话";
