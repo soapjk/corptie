@@ -326,16 +326,18 @@ struct PadWorktreeTests {
         let tree = try JSONDecoder().decode(ClientManagedWorktree.self, from: Data(json.utf8))
         let protection = try JSONDecoder().decode(ClientGitCommitProtectionStatus.self, from: Data(protectionJSON.utf8))
         var draft = PadWorktreeOperationDraft(worktree: tree, commitMessage: "Commit", protection: protection)
-        #expect(draft.mergeIntoMain)
-        #expect(draft.synchronizeWithMain)
+        #expect(draft.operation == .commit)
         #expect(!draft.restartService)
         #expect(!draft.canExecute)
         draft.privateFilesDecision = "exclude"
         #expect(!draft.canExecute)
         draft.privateFilesDecision = "ignore"
         #expect(draft.canExecute)
-        draft.mergeIntoMain = false
-        draft.synchronizeWithMain = false
+        draft.privateFilesDecision = nil
+        draft.commitMessage = ""
+        draft.operation = .sync
+        #expect(draft.canExecute)
+        draft.operation = .none
         #expect(!draft.canExecute)
     }
 

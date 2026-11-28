@@ -27,7 +27,7 @@ async function setup(t) {
   const store = { resolveWorkspacePath: () => root, upsertGitWorkspaceSnapshot: () => {} };
   const gitWorkspaces = new GitWorkspaceManager({store,taskWorktreesRoot:join(directory,"trees")});
   const service = new RepositoryBranches({store,gitWorkspaces});
-  return { root, directory, remote, list: () => service.list(repositoryId), perform: input => service.perform(repositoryId, input) };
+  return { root, directory, remote, compare: target => service.compareToTarget(repositoryId, target), list: () => service.list(repositoryId), perform: input => service.perform(repositoryId, input) };
 }
 
 test("branch inventory and remote operations preserve a checkout-free branch through publish, divergence, retirement and upstream selection", async t => {
@@ -91,4 +91,17 @@ test("branch inventory and remote operations preserve a checkout-free branch thr
   await perform({action:"set_upstream", branch:name, upstream:"origin/main"});
   assert.equal((await branch()).upstream, "origin/main");
   assert.equal((await branch()).status, "ahead");
+});
+
+test("source comparison follows the selected local target, including checkout-free branches", async t => {
+  const {root, compare} = await setup(t);
+  await git(root, "branch", "release/old");
+  await git(root, "commit", "--allow-empty", "-m", "advance");
+  assert.deepEqual(await compare("main"), [
+    {name:"main", ahead:0, behind:0}, {name:"release/old", ahead:0, behind:1}
+  ]);
+  assert.deepEqual(await compare("release/old"), [
+    {name:"main", ahead:1, behind:0}, {name:"release/old", ahead:0, behind:0}
+  ]);
+  await assert.rejects(compare("HEAD"), {code:"BRANCH_NOT_FOUND"});
 });

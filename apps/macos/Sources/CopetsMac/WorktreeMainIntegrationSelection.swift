@@ -6,6 +6,11 @@ struct IntegrationBranchChoice: Identifiable {
     let worktree: ManagedWorktree?
     let pendingIntegration: Bool
 
+    func shouldOffer(asSourceFor target: String, comparison: IntegrationBranchComparison?) -> Bool {
+        guard name != target, let comparison, comparison.name == name else { return false }
+        return comparison.ahead > 0 || worktree?.dirty == true
+    }
+
     static func choices(in project: ManagedGitRepository) -> [Self] {
         var names = Set<String>()
         let checkedOut = project.worktrees.compactMap { tree -> Self? in
@@ -22,25 +27,56 @@ struct IntegrationBranchChoice: Identifiable {
     }
 }
 
+struct IntegrationBranchComparison: Decodable {
+    let name: String
+    let ahead: Int
+    let behind: Int
+}
+
 struct WorktreeMainIntegrationSelection: View {
     private let choices: [IntegrationBranchChoice]
-    private let mainBranch: String?
+    let compare: (String) async throws -> [IntegrationBranchComparison]
+    @State private var comparisons: [String: IntegrationBranchComparison] = [:]
+    @State private var comparedTarget: String?
+    @State private var comparisonError: String?
+    @State private var attempt = 0
     let onChoose: (String, [String]) -> Void
     @State private var targetID: String
     @Environment(\.dismiss) private var dismiss
     @State private var selected: Set<String>
 
-    init(project: ManagedGitRepository, onChoose: @escaping (String, [String]) -> Void) {
+    init(project: ManagedGitRepository, compare: @escaping (String) async throws -> [IntegrationBranchComparison], onChoose: @escaping (String, [String]) -> Void) {
         let choices = IntegrationBranchChoice.choices(in: project)
         let mainBranch = project.worktrees.first { $0.worktreeId == project.mainWorktreeId }?.branchName ?? project.mainBranch
         self.choices = choices
-        self.mainBranch = mainBranch
+        self.compare = compare
         self.onChoose = onChoose
         _targetID = State(initialValue: mainBranch ?? "")
-        _selected = State(initialValue: Set(choices.filter { $0.name != mainBranch && $0.pendingIntegration }.map(\.id)))
+        _selected = State(initialValue: [])
     }
 
-    private var sources: [IntegrationBranchChoice] { choices.filter { $0.name != targetID && $0.name != mainBranch } }
+    private var sources: [IntegrationBranchChoice] {
+        guard comparedTarget == targetID else { return [] }
+        return choices.filter { branch in
+            branch.shouldOffer(asSourceFor: targetID, comparison: comparisons[branch.name])
+        }
+    }
+
+    private func refresh(_ target: String) async {
+        comparisonError = nil
+        comparedTarget = nil
+        selected.removeAll()
+        do {
+            let rows = try await compare(target)
+            guard !Task.isCancelled, target == targetID else { return }
+            comparisons = Dictionary(uniqueKeysWithValues: rows.map { ($0.name, $0) })
+            comparedTarget = target
+            selected = Set(sources.map(\.id))
+        } catch {
+            guard !Task.isCancelled, target == targetID else { return }
+            comparisonError = error.localizedDescription
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -51,6 +87,14 @@ struct WorktreeMainIntegrationSelection: View {
             HStack {
                 Button(L10n("Select All")) { selected = Set(sources.map(\.id)) }
                 Button(L10n("Clear Selection")) { selected.removeAll() }
+            }
+            if let comparisonError {
+                Text(comparisonError).foregroundStyle(.secondary)
+                Button(L10n("Retry")) { attempt += 1 }
+            } else if comparedTarget != targetID {
+                ProgressView()
+            } else if sources.isEmpty {
+                Text(L10nFormat("No branches need merging into %@.", targetID))
             }
             List(sources) { branch in
                 VStack(alignment: .leading, spacing: 2) {
@@ -63,6 +107,13 @@ struct WorktreeMainIntegrationSelection: View {
                     .accessibilityIdentifier("worktree.integrate.select.\(branch.worktree?.worktreeId ?? branch.id)")
                     VStack(alignment: .leading, spacing: 3) {
                         WorktreeSessionLinks(associations: branch.worktree?.associations ?? [], beforeOpeningSession: { dismiss() })
+                        if let relation = comparisons[branch.name] {
+                            Text("↑ \(relation.ahead)  ↓ \(relation.behind) · \(targetID)").font(.caption)
+                        }
+                        if let tree = branch.worktree, tree.dirty == true {
+                            Text(L10nFormat("Uncommitted changes · %d files", tree.changedFiles.count))
+                                .font(.caption).foregroundStyle(.orange)
+                        }
                         if let hierarchy = branch.worktree?.hierarchy {
                             Text(hierarchy.role == "child"
                                  ? L10n("Child delivery — includes parent and sibling dependencies")
@@ -72,6 +123,9 @@ struct WorktreeMainIntegrationSelection: View {
                     }
                     .padding(.leading, 18)
                 }
+            }
+            if sources.contains(where: { selected.contains($0.id) && $0.worktree?.dirty == true }) {
+                Text(L10n("Selected Worktrees with changes will be committed locally before merging.")).font(.callout)
             }
             if choices.contains(where: { $0.worktree == nil && ($0.id == targetID || selected.contains($0.id)) }) {
                 Label(L10n("Reviewing creates a Worktree for each selected branch that has none. These Worktrees remain after review."), systemImage: "info.circle")
@@ -85,13 +139,13 @@ struct WorktreeMainIntegrationSelection: View {
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(selected.isEmpty || !choices.contains { $0.id == targetID })
+                .disabled(comparedTarget != targetID || selected.isEmpty || !choices.contains { $0.id == targetID })
                 .keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
         .frame(width: 640, height: 520)
-        .onChange(of: targetID) { _, target in selected.remove(target) }
+        .task(id: [targetID, String(attempt)]) { await refresh(targetID) }
     }
 }
 

@@ -181,7 +181,7 @@ final class PadWorktreeStore {
     func synchronize(_ worktree: ClientManagedWorktree, connection: PadConnection) async {
         await action(worktree, connection: connection) { api, repositoryID in
             try await api.workspaceAction(repositoryId: repositoryID, worktreeId: worktree.worktreeId,
-                                          action: "synchronize")
+                                          action: "synchronize", expectedBranchName: worktree.branchName)
             return "已与主分支同步"
         }
     }
@@ -208,27 +208,27 @@ final class PadWorktreeStore {
         }
         await action(draft.worktree, connection: connection) { api, repositoryID in
             var completed: [String] = []
-            var stage = "提交主 Worktree"
+            var stage = "提交当前分支"
             do {
-            if draft.worktree.isMain {
+            if draft.operation == .commit {
                 try await api.workspaceAction(repositoryId: repositoryID, worktreeId: draft.worktree.worktreeId,
                                               action: "commit", commitMessage: draft.commitMessage,
                                               privateFilesDecision: draft.privateFilesDecision,
                                               neverRemindPrivateFiles: draft.neverRemindPrivateFiles)
-                return "主 Worktree 修改已提交"
+                completed.append("提交当前分支")
             }
-            if draft.mergeIntoMain {
+            if draft.operation == .merge || draft.operation == .mergeAndSync {
                 stage = "合并到主分支"
                 try await api.workspaceAction(repositoryId: repositoryID, worktreeId: draft.worktree.worktreeId,
                                               action: "merge", commitMessage: draft.commitMessage,
                                               privateFilesDecision: draft.privateFilesDecision,
                                               neverRemindPrivateFiles: draft.neverRemindPrivateFiles,
-                                              synchronizeSource: draft.synchronizeWithMain)
+                                              synchronizeSource: draft.operation == .mergeAndSync)
                 completed.append("合并到主分支")
-            } else if draft.synchronizeWithMain {
+            } else if draft.operation == .sync {
                 stage = "与主分支同步"
                 try await api.workspaceAction(repositoryId: repositoryID, worktreeId: draft.worktree.worktreeId,
-                                              action: "synchronize")
+                                              action: "synchronize", expectedBranchName: draft.worktree.branchName)
                 completed.append("与主分支同步")
             }
             if draft.restartService {
@@ -250,10 +250,8 @@ final class PadWorktreeStore {
             let api = ClientWorktreeAPI(transport: try await connection.transport())
             let protection = worktree.dirty == true
                 ? try await api.commitPreparation(repositoryId: repositoryID, worktreeId: worktree.worktreeId) : nil
-            let message = worktree.dirty == true
-                ? try await api.commitMessage(repositoryId: repositoryID, worktreeId: worktree.worktreeId) : nil
             guard scope == operationScope else { return nil }
-            return PadWorktreeOperationDraft(worktree: worktree, commitMessage: message ?? "", protection: protection)
+            return PadWorktreeOperationDraft(worktree: worktree, commitMessage: "", protection: protection)
         } catch { ClientFailureDiagnostics.log(error, operation: "PadWorktreeStore.prepareOperation");
             guard scope == operationScope else { return nil }
             errorMessage = PadWorktreeFailure.describe(error, stage: "准备提交与合并")
@@ -618,6 +616,8 @@ final class PadWorktreeStore {
                     worktreeID: worktree.worktreeId), expectedScope: notificationScope)
             }
             guard token == operationScope else { return }
+            await load(repositoryID, connection: connection, force: true)
+            guard token == operationScope else { return }
             if let failure = error as? PadWorktreeStepFailure {
                 let completed = failure.completed.isEmpty ? "" : "已完成：\(failure.completed.joined(separator: "、"))。\n"
                 errorMessage = completed + PadWorktreeFailure.describe(failure.underlying, stage: failure.stage, mutation: true)
@@ -665,8 +665,8 @@ final class PadWorktreeStore {
 struct PadWorktreeOperationDraft: Identifiable {
     let id = UUID()
     let worktree: ClientManagedWorktree
-    var mergeIntoMain: Bool
-    var synchronizeWithMain: Bool
+    enum Operation { case none, commit, sync, merge, mergeAndSync }
+    var operation: Operation
     var restartService = false
     var commitMessage: String
     let protection: ClientGitCommitProtectionStatus?
@@ -677,13 +677,12 @@ struct PadWorktreeOperationDraft: Identifiable {
         self.worktree = worktree
         self.commitMessage = commitMessage
         self.protection = protection
-        self.mergeIntoMain = worktree.isMain ? false : (worktree.dirty == true || worktree.mergedIntoMain != true)
-        self.synchronizeWithMain = !worktree.isMain && worktree.synchronizedWithMain != true
+        self.operation = worktree.dirty == true ? .commit : .none
     }
 
     var canExecute: Bool {
-        let committing = worktree.isMain || mergeIntoMain
-        guard committing || synchronizeWithMain || restartService else { return false }
+        guard operation != .none || restartService else { return false }
+        let committing = operation == .commit || operation == .merge || operation == .mergeAndSync
         if committing && worktree.dirty == true {
             guard !commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
             if protection?.requiresDecision == true && !["ignore", "include"].contains(privateFilesDecision ?? "") { return false }

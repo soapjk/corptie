@@ -1281,7 +1281,9 @@ test("child Worktree starts from the parent's current files without a Git effect
     assert.equal(store.getGitWorktree(workspace.worktreeId).availability,"available");
     assert.equal(await readFile(join(workspace.path,"pending.txt"),"utf8"),"uncommitted parent change");
     await assert.rejects(manager.mergeWorktreeIntoMainForRepository({repositoryId:f.repositoryId,sourceWorktreeId:workspace.worktreeId,workingDirectory:f.repository}),{code:"TASK_HIERARCHY_SCOPE_REQUIRED"});
-    await assert.rejects(manager.synchronizeWorktreeWithMainForRepository({repositoryId:f.repositoryId,sourceWorktreeId:workspace.worktreeId,workingDirectory:f.repository}),{code:"TASK_HIERARCHY_SCOPE_REQUIRED"});
+    await git(["config","user.name","Corptie Tests"],workspace.path);
+    await git(["config","user.email","tests@corptie.local"],workspace.path);
+    assert.ok((await manager.synchronizeWorktreeWithMainForRepository({repositoryId:f.repositoryId,sourceWorktreeId:workspace.worktreeId,workingDirectory:f.repository})).synchronized);
     await assert.rejects(manager.removeWorktreeForRepository({repositoryId:f.repositoryId,sourceWorktreeId:workspace.worktreeId,workingDirectory:f.repository}),{code:"TASK_HIERARCHY_SCOPE_REQUIRED"});
     assert.equal((await gitOutput(["rev-parse","HEAD"],f.repository)).trim(),mainHead);
   } finally { await f.close(); }
@@ -2718,4 +2720,43 @@ test("two merges targeting main serialize and preserve both source commits", asy
     await manager.mergeIntegrationSource({mainPath:f.repository,expectedMainHead:reviewed,sourceHead:sources[pending]});
     for(const head of sources) await git(["merge-base","--is-ancestor",head,"HEAD"],f.repository);
   } finally { await f.close(); }
+});
+
+test("standalone sync merges divergent main without moving main or stashing edits, and preserves Git conflict evidence", async t => {
+  const f = await createFixture("standalone-diverged", { activeFeatureWorktree: true });
+  t.after(() => f.close());
+  const manager = new GitWorkspaceManager({store:projectWorkspaceTestStore(f.store)});
+  const identity = await inspectGitWorkspace(f.activeWorktree);
+  const input = {repositoryId:f.repositoryId,workingDirectory:f.repository,sourceWorktreeId:identity.worktreeId,expectedBranchName:"feature/session-worktree"};
+  for (const checkout of [f.repository,f.activeWorktree]) {
+    await git(["config","user.name","Test"],checkout);
+    await git(["config","user.email","test@example.test"],checkout);
+  }
+  async function change(path, name, value) {
+    await writeFile(join(path,name),value);
+    await git(["add","--",name],path);
+    await git(["commit","-m","Update " + name],path);
+  }
+  await change(f.activeWorktree,"feature.txt","feature");
+  await change(f.repository,"incoming.txt","main");
+  const head = (await gitOutput(["rev-parse","HEAD"],f.repository)).trim();
+  await writeFile(join(f.repository,"pending.txt"),"main uncommitted");
+  await writeFile(join(f.activeWorktree,"feature.txt"),"keep edit");
+  await writeFile(join(f.activeWorktree,"incoming.txt"),"keep untracked collision");
+  await assert.rejects(manager.synchronizeWorktreeWithMainForRepository({...input,expectedBranchName:"other"}),{code:"BRANCH_CHANGED"});
+  await assert.rejects(manager.synchronizeWorktreeWithMainForRepository(input),{code:"GIT_SYNCHRONIZATION_FAILED"});
+  assert.equal(await readFile(join(f.activeWorktree,"incoming.txt"),"utf8"),"keep untracked collision");
+  await rm(join(f.activeWorktree,"incoming.txt"));
+  assert.equal((await manager.synchronizeWorktreeWithMainForRepository(input)).synchronized,true);
+  assert.equal(await readFile(join(f.activeWorktree,"feature.txt"),"utf8"),"keep edit");
+  assert.equal(await readFile(join(f.repository,"pending.txt"),"utf8"),"main uncommitted");
+  assert.equal((await gitOutput(["rev-parse","HEAD^2"],f.activeWorktree)).trim(),head);
+  assert.equal((await gitOutput(["rev-parse","HEAD"],f.repository)).trim(),head);
+  assert.equal((await manager.synchronizeWorktreeWithMainForRepository(input)).alreadySynchronized,true);
+  await change(f.repository,"incoming.txt","conflicting main edit");
+  await change(f.activeWorktree,"incoming.txt","conflicting feature edit");
+  await assert.rejects(manager.synchronizeWorktreeWithMainForRepository(input),{code:"GIT_MERGE_CONFLICT",conflictFiles:["incoming.txt"]});
+  assert.equal(await manager.integrationOperationState(f.activeWorktree),"merge");
+  assert.equal(await readFile(join(f.activeWorktree,"feature.txt"),"utf8"),"keep edit");
+  assert.equal((await gitOutput(["stash","list"],f.repository)).trim(),"");
 });

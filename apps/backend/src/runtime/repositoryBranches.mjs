@@ -75,6 +75,20 @@ export class RepositoryBranches {
     return this.#inventory(await this.#root(repositoryId));
   }
 
+  async compareToTarget(repositoryId, target) {
+    const root = await this.#root(repositoryId);
+    const refs = await this.#command(root.path, ["for-each-ref", "--format=%(refname)%00%(objectname)", "refs/heads"]);
+    const targetRow = refs.trimEnd().split("\n").map(row => row.split("\0")).find(([ref]) => ref === localPrefix + target);
+    if (!targetRow) throw branchError("BRANCH_NOT_FOUND", "The target branch is no longer available.", 404);
+    const rows = await this.#command(root.path, ["for-each-ref",
+      "--format=%(refname)%00%(ahead-behind:" + targetRow[1] + ")", "refs/heads"]);
+    return rows.trimEnd().split("\n").filter(Boolean).map(row => {
+      const [ref, counts] = row.split("\0");
+      const [ahead, behind] = counts.split(" ").map(Number);
+      return { name: ref.slice(localPrefix.length), ahead, behind };
+    });
+  }
+
   #requireRemote(inventory, name) {
     if (typeof name !== "string" || !inventory.remotes.includes(name) || !name || name.startsWith("-") || /[:\x00-\x20]/u.test(name)) {
       throw branchError("INVALID_REMOTE", "Select a configured repository remote.", 400);

@@ -662,15 +662,17 @@ public struct ClientWorktreeAPI: Sendable {
 
     public func workspaceAction(repositoryId: String, worktreeId: String, action: String,
                                 commitMessage: String? = nil, privateFilesDecision: String? = nil,
-                                neverRemindPrivateFiles: Bool = false, synchronizeSource: Bool? = nil) async throws {
+                                neverRemindPrivateFiles: Bool = false, synchronizeSource: Bool? = nil, expectedBranchName: String? = nil) async throws {
         struct Body: Encodable {
             let commitMessage: String?; let privateFilesDecision: String?
+            let expectedBranchName: String?
             let neverRemindPrivateFiles: Bool; let synchronizeSource: Bool?
         }
         let _: EmptyResponse = try await post(["client", "v1", "worktrees", "repositories", repositoryId,
                                                "workspaces", worktreeId, "actions", action],
                                               Body(commitMessage: commitMessage,
                                                    privateFilesDecision: privateFilesDecision,
+                                                   expectedBranchName: expectedBranchName,
                                                    neverRemindPrivateFiles: neverRemindPrivateFiles,
                                                    synchronizeSource: synchronizeSource))
     }

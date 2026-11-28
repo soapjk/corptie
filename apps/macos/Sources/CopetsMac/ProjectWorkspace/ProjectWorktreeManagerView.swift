@@ -14,7 +14,6 @@ struct RepositoryWorktreeManagerView: View {
     @StateObject private var newSessionPanel = NewSessionPanelController()
     @State private var pendingOperation: RepositoryWorktreeStatus?
     @State private var pendingSynchronization: RepositoryWorktreeStatus?
-    @State private var pendingCommit: RepositoryWorktreeStatus?
     @State private var pendingDeletionWarning: PendingWorktreeDeletion?
     @State private var pendingDeletionConfirmation: PendingWorktreeDeletion?
     @State private var pendingMergedCleanup: [RepositoryWorktreeStatus] = []
@@ -174,6 +173,10 @@ struct RepositoryWorktreeManagerView: View {
                             )
                         }
                     },
+                    onCommit: {
+                        pendingOperation = nil
+                        backendClient.commitRepositoryWorktreeChanges(worktree)
+                    },
                     onCancel: { pendingOperation = nil }
                 )
             }
@@ -328,35 +331,7 @@ struct RepositoryWorktreeManagerView: View {
                 pendingSynchronization = nil
             }
         } message: { worktree in
-            if worktree.dirty == true || worktree.mergedIntoMain != true {
-                Text(L10n("This Worktree has changes not yet merged into main. Corptie will commit them if needed, merge them into main, and then synchronize the Worktree. No remote push is performed."))
-            } else {
-                Text(L10nFormat(
-                    "This fast-forwards the Worktree by %d commits to the current main revision. No remote push is performed.",
-                    worktree.behindMain ?? 0
-                ))
-            }
-        }
-        .confirmationDialog(
-            L10n("Commit changes in this Worktree?"),
-            isPresented: Binding(
-                get: { pendingCommit != nil },
-                set: { if !$0 { pendingCommit = nil } }
-            ),
-            presenting: pendingCommit
-        ) { worktree in
-            Button(L10n("Commit changes")) {
-                backendClient.commitRepositoryWorktreeChanges(worktree)
-                pendingCommit = nil
-            }
-            Button(L10n("Cancel"), role: .cancel) {
-                pendingCommit = nil
-            }
-        } message: { worktree in
-            Text(L10nFormat(
-                "Corptie will generate a commit message using the associated session and commit the uncommitted changes on %@. No remote push is performed.",
-                worktree.branchName ?? L10n("detached HEAD")
-            ))
+            Text(L10nFormat("Merge the local main branch into %@.", worktree.branchName ?? worktree.path))
         }
     }
 
@@ -682,7 +657,7 @@ struct RepositoryWorktreeManagerView: View {
                 }
                 if worktree.dirty == true {
                     Button {
-                        pendingCommit = worktree
+                        backendClient.commitRepositoryWorktreeChanges(worktree)
                     } label: {
                         Label(L10n("Uncommitted changes"), systemImage: "pencil.circle")
                     }
@@ -692,7 +667,7 @@ struct RepositoryWorktreeManagerView: View {
                     .padding(.vertical, 3)
                     .background(CorptiePalette.amber.opacity(0.12), in: Capsule())
                     .disabled(backendClient.repositoryWorktreeActionIds.contains(worktree.worktreeId))
-                    .help(L10n("Generate a commit message with the associated session and commit these changes"))
+                    .help(L10n("Commit uncommitted changes"))
                 }
                 if worktree.isMain,
                    let push = worktree.gitHubPush,
@@ -781,7 +756,7 @@ struct RepositoryWorktreeManagerView: View {
         } else {
             Button {
                 if worktree.isMain {
-                    pendingCommit = worktree
+                    backendClient.commitRepositoryWorktreeChanges(worktree)
                 } else {
                     pendingOperation = worktree
                 }

@@ -342,6 +342,7 @@ struct RepositoryWorktreeOperationView: View {
     let worktree: RepositoryWorktreeStatus
     let status: RepositoryWorktreeStatusResponse
     let onExecute: (Bool, Bool, Bool, Bool, Bool) -> Void
+    let onCommit: () -> Void
     let onCancel: () -> Void
 
     @State private var mergeIntoMain: Bool
@@ -354,14 +355,15 @@ struct RepositoryWorktreeOperationView: View {
         worktree: RepositoryWorktreeStatus,
         status: RepositoryWorktreeStatusResponse,
         onExecute: @escaping (Bool, Bool, Bool, Bool, Bool) -> Void,
+        onCommit: @escaping () -> Void,
         onCancel: @escaping () -> Void
     ) {
         self.worktree = worktree
         self.status = status
         self.onExecute = onExecute
+        self.onCommit = onCommit
         self.onCancel = onCancel
-        let needsMerge = worktree.dirty == true || worktree.mergedIntoMain != true
-        _mergeIntoMain = State(initialValue: needsMerge)
+        _mergeIntoMain = State(initialValue: false)
         _synchronizeWithMain = State(initialValue: worktree.synchronizedWithMain != true)
         _restartService = State(initialValue: false)
     }
@@ -400,6 +402,9 @@ struct RepositoryWorktreeOperationView: View {
 
             Spacer()
             HStack {
+                if worktree.dirty == true {
+                    Button(L10n("Commit Changes"), action: onCommit)
+                }
                 Spacer()
                 Button(L10n("Cancel"), action: onCancel)
                     .keyboardShortcut(.cancelAction)
@@ -430,9 +435,6 @@ struct RepositoryWorktreeOperationView: View {
         .onChange(of: synchronizeWithMain) { _, selected in
             if selected {
                 deleteWorktree = false
-                if worktree.mergedIntoMain != true || worktree.dirty == true {
-                    mergeIntoMain = true
-                }
             }
         }
     }

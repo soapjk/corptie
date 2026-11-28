@@ -289,7 +289,7 @@ struct WorktreeManagementView: View {
     @StateObject private var client: WorktreeManagementClient
     @State private var processingTarget: ConflictProcessingTarget?
     @State private var showingPlan = false
-    @State private var showingSynchronizationConfirmation = false
+    @State private var operationChoice: IndividualWorktreeAction?
     @State private var pendingOperation: ManagedWorktree?
     @State private var localStateWorktree: WorktreeLocalStateTarget?
     @State private var pendingDeletion: WorktreeDeletionReview?
@@ -442,7 +442,9 @@ struct WorktreeManagementView: View {
             Task { await client.prepareBranchIntegration(project: project, sourceBranches: choice.sources, targetBranch: choice.target) }
         }) {
             if let project = scannedIntegrationRepository {
-                WorktreeMainIntegrationSelection(project: project) { target, sources in
+                WorktreeMainIntegrationSelection(project: project, compare: { target in
+                    try await client.compareIntegrationBranches(repositoryID: project.repositoryId, target: target)
+                }) { target, sources in
                     integrationSources = (target, sources)
                 }
             }
@@ -462,6 +464,7 @@ struct WorktreeManagementView: View {
             IndividualWorktreeOperationView(
                 worktree: worktree,
                 client: client,
+                initialAction: operationChoice,
                 onClose: { pendingOperation = nil }
             )
         }
@@ -476,18 +479,6 @@ struct WorktreeManagementView: View {
                 client: client,
                 isPresented: $showingCommitPolicyResidueResolution
             )
-        }
-        .confirmationDialog(
-            L10n("Synchronize this Worktree with main?"),
-            isPresented: $showingSynchronizationConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button(L10n("Synchronize with main")) {
-                Task { await client.synchronizeSelectedWorktree() }
-            }
-            Button(L10n("Cancel"), role: .cancel) {}
-        } message: {
-            Text(L10n("This fast-forwards an already integrated Worktree to the current main revision. Uncommitted or unmerged changes are never overwritten."))
         }
         .confirmationDialog(
             L10n("Update this Git operation?"),
@@ -972,6 +963,12 @@ struct WorktreeManagementView: View {
                         Label(branch.name, systemImage: "arrow.triangle.branch")
                             .font(WorkbenchTypography.font(for: .pageTitle))
                         Text(branch.worktreePath ?? L10n("No Worktree checked out")).foregroundStyle(.secondary)
+                        if branch.worktreePath == nil, branch.name != project.mainBranch {
+                            Button(L10n("Check out and sync from local main")) {
+                                Task { await client.checkoutAndSynchronize(repositoryID: project.repositoryId, branch: branch.name) }
+                            }
+                            .disabled(client.isMutating || !isBackendOnline)
+                        }
                         remoteSection(branch, project: project)
                     }
                     .padding(16).frame(maxWidth: .infinity, alignment: .leading)
@@ -984,7 +981,7 @@ struct WorktreeManagementView: View {
                         Spacer(minLength: 8)
                         worktreeStateControl(worktree)
                     }
-                    Text(client.detail?.repository.name ?? "").font(.subheadline).foregroundStyle(.secondary)
+                    WorktreeSessionLinks(associations: worktree.associations)
                     Text(worktree.path).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                     if projection.isFiltering && !projection.matches.contains(worktree.worktreeId) {
                         Button(L10n("Current Worktree is outside the results. Clear filters")) { worktreeQuery = ""; statusFilter = .all }
@@ -1038,31 +1035,10 @@ struct WorktreeManagementView: View {
 
     @ViewBuilder
     private func overviewSections(_ worktree: ManagedWorktree) -> some View {
-        if let name = worktree.branchName, let branch = branchesByName[name], let project = client.detail?.inventory {
-            remoteSection(branch, project: project)
-        }
-        if let hierarchy = worktree.hierarchy {
-            detailSection(L10n("分支合并")) {
-                branchIntegrationActions(worktree, hierarchy)
-                    .id(worktree.worktreeId)
-            }
-        }
-        detailSection(L10n("Git Status")) {
-            Button(L10n("检查本地目录")) {
-                if let repositoryID = client.detail?.repository.id {
-                    localStateWorktree = WorktreeLocalStateTarget(repositoryID: repositoryID, worktree: worktree)
-                }
-            }
-                .disabled(worktree.availability != "available")
-                .accessibilityIdentifier("worktree.local-state.inspect")
-            detailPair("HEAD", worktree.headOid ?? "—", monospaced: true)
-            detailPair(L10n("Availability"), localizedIntegrationStatus(worktree.availability))
-            detailPair(worktree.hierarchy?.role == "child" ? L10n("与父分支") : L10n("Branch relation"),
-                       "↑ \((worktree.hierarchy?.comparison.ahead ?? worktree.aheadOfMain).map(String.init) ?? "—")  ↓ \((worktree.hierarchy?.comparison.behind ?? worktree.behindMain).map(String.init) ?? "—")")
-            detailPair(L10n("Operation"), worktree.operationState.map(localizedGitOperation) ?? L10n("None"))
-            if let summary = worktree.statusSummary, !summary.isEmpty {
-                Text(summary).font(.caption.monospaced()).textSelection(.enabled)
-            }
+        if worktree.dirty == true {
+            Button(L10nFormat("Uncommitted changes · %d files", worktree.changedFiles.count)) {
+                detailTab = .changes
+            }.buttonStyle(.link)
         }
         detailSection(L10n("Actions")) {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), alignment: .leading)], alignment: .leading, spacing: 10) {
@@ -1119,16 +1095,18 @@ struct WorktreeManagementView: View {
                     .disabled(client.isMutating)
                     .accessibilityIdentifier("worktree.git-operation.abort.\(worktree.worktreeId)")
                 }
-                if worktree.hierarchy == nil, !worktree.isMain, (worktree.behindMain ?? 0) > 0 {
+                if !worktree.isMain, !worktree.isDetached {
                     Button {
-                        showingSynchronizationConfirmation = true
+                        operationChoice = .sync
+                        pendingOperation = worktree
                     } label: {
                         Label(L10n("Synchronize with main"), systemImage: "arrow.down.to.line")
                     }
-                    .disabled(client.isMutating || worktree.availability != "available")
+                    .disabled(client.isMutating || worktree.availability != "available" || worktree.operationState != nil)
                 }
-                if worktree.isMain, worktree.dirty == true {
+                if worktree.dirty == true, !worktree.isDetached {
                     Button {
+                        operationChoice = .commit
                         pendingOperation = worktree
                     } label: {
                         Label(L10n("Commit Changes"), systemImage: "checkmark.circle")
@@ -1138,12 +1116,14 @@ struct WorktreeManagementView: View {
                             || worktree.availability != "available"
                             || worktree.operationState != nil
                     )
-                    .accessibilityIdentifier("worktree.commit-main.\(worktree.worktreeId)")
-                } else if worktree.hierarchy == nil, !worktree.isMain {
+                    .accessibilityIdentifier("worktree.commit.\(worktree.worktreeId)")
+                }
+                if worktree.hierarchy == nil, !worktree.isMain {
                     Button {
+                        operationChoice = .merge
                         pendingOperation = worktree
                     } label: {
-                        Label(L10n("Worktree Operations"), systemImage: "slider.horizontal.3")
+                        Label(L10n("Merge into main"), systemImage: "arrow.triangle.merge")
                     }
                     .disabled(
                         client.isMutating
@@ -1160,9 +1140,35 @@ struct WorktreeManagementView: View {
             }
             .controlSize(.small)
             .disabled(!isBackendOnline)
-            Text(worktreePushExplanation(worktree))
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            if client.detail?.inventory.branches == nil {
+                Text(worktreePushExplanation(worktree)).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        if let hierarchy = worktree.hierarchy {
+            detailSection(L10n("分支合并")) {
+                branchIntegrationActions(worktree, hierarchy)
+                    .id(worktree.worktreeId)
+            }
+        }
+        if let name = worktree.branchName, let branch = branchesByName[name], let project = client.detail?.inventory {
+            remoteSection(branch, project: project)
+        }
+        detailSection(L10n("Git Status")) {
+            Button(L10n("检查本地目录")) {
+                if let repositoryID = client.detail?.repository.id {
+                    localStateWorktree = WorktreeLocalStateTarget(repositoryID: repositoryID, worktree: worktree)
+                }
+            }
+                .disabled(worktree.availability != "available")
+                .accessibilityIdentifier("worktree.local-state.inspect")
+            detailPair("HEAD", worktree.headOid ?? "—", monospaced: true)
+            detailPair(L10n("Availability"), localizedIntegrationStatus(worktree.availability))
+            detailPair(worktree.hierarchy?.role == "child" ? L10n("与父分支") : L10n("Branch relation"),
+                       "↑ \((worktree.hierarchy?.comparison.ahead ?? worktree.aheadOfMain).map(String.init) ?? "—")  ↓ \((worktree.hierarchy?.comparison.behind ?? worktree.behindMain).map(String.init) ?? "—")")
+            detailPair(L10n("Operation"), worktree.operationState.map(localizedGitOperation) ?? L10n("None"))
+            if let summary = worktree.statusSummary, !summary.isEmpty {
+                Text(summary).font(.caption.monospaced()).textSelection(.enabled)
+            }
         }
         detailSection(L10n("CorptieTask and Session")) {
             if worktree.associations.isEmpty {
@@ -1765,37 +1771,49 @@ struct WorktreeManagementView: View {
             if let name = worktree.branchName, let branch = branchesByName[name] {
                 Text(branch.upstreamSummary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
-            Text(worktree.path).font(WorkbenchTypography.font(for: .conversationMetadata)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(worktree.path)
-            HStack(spacing: 7) {
-                Text(String((worktree.headOid ?? "—").prefix(8))).font(WorkbenchTypography.font(for: .technical))
-                if worktree.isMain { statusBadge("main", color: .blue) }
-                worktreeStateControl(worktree)
-                if let h=worktree.hierarchy {
-                    Text("↑\(h.comparison.ahead.map(String.init) ?? "—") ↓\(h.comparison.behind.map(String.init) ?? "—") · \(h.comparison.branchName ?? "—")").font(WorkbenchTypography.font(for: .conversationMetadata))
-                } else if !worktree.isMain {
-                    let synchronized = worktree.synchronizedWithMain == true
-                    if synchronized {
-                        statusBadge(L10n("Synchronized"), color: .green)
-                    } else {
-                        Button { pendingOperation = worktree } label: {
-                            if worktree.mergedIntoMain == true, let behind = worktree.behindMain, behind > 0 {
-                                statusBadge(L10nFormat("Behind main by %d commits", behind), color: .secondary)
-                            } else {
-                                statusBadge(L10n("Not synchronized"), color: .orange)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .help(L10n("Open Worktree operations"))
-                    }
-                }
-                if let item = client.visibleJob?.plan.items.first(where: { $0.worktreeId == worktree.worktreeId }) {
-                    statusBadge(localizedIntegrationStatus(item.mergeStatus), color: item.mergeStatus == "conflict" || item.mergeStatus == "failed" ? .orange : .secondary)
-                }
+            if worktree.isDetached || worktree.availability != "available" {
+                Text(worktree.path).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }
-            .lineLimit(1)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 7) { worktreeStatusLabels(worktree) }.fixedSize()
+                VStack(alignment: .leading, spacing: 3) { worktreeStatusLabels(worktree) }
+            }
         }
         .padding(.vertical, 5)
         .padding(.leading,worktree.hierarchy?.role == "child" ? 14 : 0)
+    }
+
+    @ViewBuilder
+    private func worktreeStatusLabels(_ worktree: ManagedWorktree) -> some View {
+        Text(String((worktree.headOid ?? "—").prefix(8))).font(WorkbenchTypography.font(for: .technical))
+        if worktree.isMain { statusBadge("main", color: .blue) }
+        worktreeStateControl(worktree)
+        if worktree.dirty == true, worktree.mergedIntoMain == true, !worktree.isMain {
+            statusBadge(L10n("Merged"), color: .purple)
+        }
+        if let h=worktree.hierarchy {
+            Text("↑\(h.comparison.ahead.map(String.init) ?? "—") ↓\(h.comparison.behind.map(String.init) ?? "—") · \(h.comparison.branchName ?? "—")").font(WorkbenchTypography.font(for: .conversationMetadata))
+        } else if !worktree.isMain {
+            let synchronized = worktree.synchronizedWithMain == true
+            if synchronized {
+                statusBadge(L10n("Synchronized"), color: .green)
+            } else {
+                Button { operationChoice = nil; pendingOperation = worktree } label: {
+                    if worktree.mergedIntoMain == true, let behind = worktree.behindMain, behind > 0 {
+                        statusBadge(L10nFormat("Behind main by %d commits", behind), color: .secondary)
+                    } else if let ahead = worktree.aheadOfMain, let behind = worktree.behindMain {
+                        Text("↑\(ahead) ↓\(behind) · \(client.detail?.inventory.mainBranch ?? "main")").font(.caption)
+                    } else {
+                        statusBadge(L10n("Not synchronized"), color: .orange)
+                    }
+                }
+                .buttonStyle(.plain)
+                .help(L10n("Open Worktree operations"))
+            }
+        }
+        if let item = client.visibleJob?.plan.items.first(where: { $0.worktreeId == worktree.worktreeId }) {
+            statusBadge(localizedIntegrationStatus(item.mergeStatus), color: item.mergeStatus == "conflict" || item.mergeStatus == "failed" ? .orange : .secondary)
+        }
     }
 
     private func repositoryRow(_ repository: ManagedRepository) -> some View {
@@ -1809,15 +1827,12 @@ struct WorktreeManagementView: View {
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
-            Text(displayPath)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
+            if !available { Text(displayPath).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
             Label(localizedIntegrationStatus(repository.availability), systemImage: available ? "checkmark.circle" : "exclamationmark.triangle")
                 .font(.caption2)
                 .foregroundStyle(available ? Color.secondary : Color.orange)
         }
-        .padding(.vertical, 5)
+        .padding(.vertical, 3).help(displayPath)
     }
 
     private func columnHeader(_ title: String, systemImage: String, showsSelection: Bool = false, refresh: @escaping () -> Void) -> some View {
@@ -1872,10 +1887,10 @@ struct WorktreeManagementView: View {
     @ViewBuilder
     private func worktreeStateControl(_ worktree: ManagedWorktree) -> some View {
         let state = worktreeState(worktree)
-        if worktree.hierarchy != nil || (worktree.isMain && worktree.dirty != true) {
+        if worktree.isDetached || (worktree.isMain && worktree.dirty != true) {
             statusBadge(state.label, color: state.color)
         } else {
-            Button { pendingOperation = worktree } label: {
+            Button { operationChoice = nil; pendingOperation = worktree } label: {
                 statusBadge(state.label, color: state.color)
             }
             .buttonStyle(.plain)
@@ -1898,13 +1913,6 @@ struct WorktreeManagementView: View {
         if worktree.dirty == nil { return (L10n("Unknown"), .secondary) }
         if worktree.dirty == true { return (L10n("Working"), .orange) }
         if worktree.isMain { return (L10n("Clean"), .green) }
-        if client.visibleJob?.status == "completed",
-           client.visibleJob?.plan.operationType == nil,
-           let completedItem = client.visibleJob?.plan.items.first(where: { $0.worktreeId == worktree.worktreeId }),
-           completedItem.mergeStatus == "completed",
-           (completedItem.commitHead ?? completedItem.sourceHeadBefore) == worktree.headOid {
-            return (L10n("Merged"), .purple)
-        }
         if worktree.pendingIntegration { return (L10n("Pending merge"), .blue) }
         if worktree.mergedIntoMain == true { return (L10n("Merged"), .purple) }
         return (L10n("Pending merge"), .secondary)
@@ -2050,9 +2058,7 @@ private struct IndividualWorktreeOperationView: View {
     @ObservedObject var client: WorktreeManagementClient
     let onClose: () -> Void
 
-    @State private var mergeIntoMain: Bool
-    @State private var synchronizeWithMain: Bool
-    @State private var restartService = false
+    @State private var action: IndividualWorktreeAction
     @State private var preparation: IndividualWorktreeOperationPreparation?
     @State private var commitMessage = ""
     @State private var privateFilesDecision: String?
@@ -2067,14 +2073,13 @@ private struct IndividualWorktreeOperationView: View {
     init(
         worktree: ManagedWorktree,
         client: WorktreeManagementClient,
+        initialAction: IndividualWorktreeAction?,
         onClose: @escaping () -> Void
     ) {
         self.worktree = worktree
         self.client = client
         self.onClose = onClose
-        let needsMerge = worktree.dirty == true || worktree.mergedIntoMain != true
-        _mergeIntoMain = State(initialValue: needsMerge)
-        _synchronizeWithMain = State(initialValue: worktree.synchronizedWithMain != true)
+        _action = State(initialValue: initialAction ?? (worktree.dirty == true || worktree.isMain ? .commit : .sync))
     }
 
     var body: some View {
@@ -2088,22 +2093,22 @@ private struct IndividualWorktreeOperationView: View {
                 Text(worktree.path).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
 
-            if worktree.isMain {
-                Text(L10n("This creates a local commit for the uncommitted changes in main. Nothing is pushed."))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                VStack(alignment: .leading, spacing: 12) {
-                    Toggle(L10n("Merge into main"), isOn: $mergeIntoMain)
-                        .disabled(mergeIsUnnecessary)
-                    Toggle(L10n("Synchronize with main"), isOn: $synchronizeWithMain)
-                        .disabled(worktree.synchronizedWithMain == true)
-                    Toggle(L10n("Restart service"), isOn: $restartService)
-                }
-                .toggleStyle(.checkbox)
+            if !worktree.isMain {
+                Picker(L10n("Action"), selection: $action) {
+                    if worktree.dirty == true { Text(L10n("Commit Changes")).tag(IndividualWorktreeAction.commit) }
+                    Text(L10n("Synchronize with main")).tag(IndividualWorktreeAction.sync)
+                    if worktree.hierarchy == nil {
+                        Text(L10n("Merge into main")).tag(IndividualWorktreeAction.merge)
+                            .disabled(mergeIsUnnecessary)
+                    }
+                    Text(L10n("Restart service")).tag(IndividualWorktreeAction.restart)
+                }.disabled(client.isMutating)
             }
-
-            if worktree.dirty == true, worktree.isMain || mergeIntoMain {
+            if action == .sync {
+                Text(L10nFormat("Merge %@ into %@.", client.detail?.inventory.mainBranch ?? "main", worktree.branchName ?? worktree.path))
+                    .foregroundStyle(.secondary)
+            }
+            if needsCommitPreparation {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text(L10n("Commit message")).font(.headline)
@@ -2154,7 +2159,7 @@ private struct IndividualWorktreeOperationView: View {
                 }
             }
 
-            if worktree.isMain, let blocker = preparation?.commitPolicyBlocker, !blocker.files.isEmpty {
+            if action == .commit, let blocker = preparation?.commitPolicyBlocker, !blocker.files.isEmpty {
                 Text(L10n("Document commit needs confirmation")).font(.headline)
                 WorktreeCommitPolicyFileList(files: blocker.files, decisions: $markdownDecisions, isMutating: client.isMutating)
                 if let owners = blocker.artifactOwners, owners.count > 1 {
@@ -2171,12 +2176,12 @@ private struct IndividualWorktreeOperationView: View {
             }
             if let error = submissionError {
                 Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
-                if requiresReview || preparation == nil {
+                if needsCommitPreparation && (requiresReview || preparation == nil) {
                     Button(L10n("Review Latest Changes")) { Task { await reloadPreparation() } }
                         .disabled(client.isMutating || isPreparing)
                 }
             }
-            Text(L10n(worktree.isMain ? "This commits all current changes in this Worktree. No remote push is performed." : "Operations run in the displayed order. No remote push or deletion is performed."))
+            Text(L10n(action == .commit ? "This commits all current changes in this Worktree. No remote push is performed." : "This operation runs locally."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -2184,7 +2189,7 @@ private struct IndividualWorktreeOperationView: View {
             HStack {
                 Button(L10n("Close"), action: onClose).keyboardShortcut(.cancelAction).disabled(client.isMutating)
                 Spacer()
-                Button(L10n(client.isMutating ? "Processing and committing…" : worktree.isMain ? (preparation?.commitPolicyBlocker == nil ? "Commit Changes" : "Handle Files and Commit") : "Execute")) {
+                Button(L10n(client.isMutating ? "Processing…" : action == .commit ? (preparation?.commitPolicyBlocker == nil ? "Commit Changes" : "Handle Files and Commit") : "Execute")) {
                     executeOperation()
                 }
                 .buttonStyle(.borderedProminent)
@@ -2196,19 +2201,14 @@ private struct IndividualWorktreeOperationView: View {
         .padding(20)
         .frame(width: preparation?.commitPolicyBlocker == nil ? 480 : 680, height: preparation?.commitPolicyBlocker == nil ? (worktree.dirty == true ? 520 : 370) : 760)
         .interactiveDismissDisabled(client.isMutating)
-        .task {
-            await reloadPreparation()
+        .task(id: action) {
+            submissionError = nil
+            if needsCommitPreparation { await reloadPreparation() }
         }
-        .onChange(of: synchronizeWithMain) { _, selected in
-            if selected, (worktree.dirty == true || worktree.mergedIntoMain != true) {
-                mergeIntoMain = true
-            }
-        }
-        .onChange(of: mergeIntoMain) { _, selected in
-            if !selected, (worktree.dirty == true || worktree.mergedIntoMain != true) {
-                synchronizeWithMain = false
-            }
-        }
+    }
+
+    private var needsCommitPreparation: Bool {
+        worktree.dirty == true && (action == .commit || action == .merge)
     }
 
     private var mergeIsUnnecessary: Bool {
@@ -2216,8 +2216,9 @@ private struct IndividualWorktreeOperationView: View {
     }
 
     private var canExecute: Bool {
-        guard !isPreparing, !isAutoFilling, !client.isMutating, preparation != nil, !requiresReview else { return false }
-        if worktree.isMain {
+        guard !client.isMutating, !isAutoFilling else { return false }
+        if needsCommitPreparation, isPreparing || preparation == nil || requiresReview { return false }
+        if action == .commit {
             guard worktree.dirty == true,
                   !commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
             if preparation?.protection?.requiresDecision == true, privateFilesDecision == nil { return false }
@@ -2232,11 +2233,11 @@ private struct IndividualWorktreeOperationView: View {
             }
             return true
         }
-        guard mergeIntoMain || synchronizeWithMain || restartService else { return false }
-        if worktree.dirty == true, mergeIntoMain, commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if action == .merge, mergeIsUnnecessary || worktree.hierarchy != nil { return false }
+        if worktree.dirty == true, action == .merge, commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return false
         }
-        if preparation?.protection?.requiresDecision == true, mergeIntoMain, privateFilesDecision == nil {
+        if preparation?.protection?.requiresDecision == true, action == .merge, privateFilesDecision == nil {
             return false
         }
         return true
@@ -2268,18 +2269,16 @@ private struct IndividualWorktreeOperationView: View {
     }
 
     private func executeOperation() {
-        let merge = mergeIntoMain
-        let synchronize = synchronizeWithMain
-        let restart = restartService
+        let selected = action
         let message = commitMessage.isEmpty ? nil : commitMessage
         let protectedFilesDecision = privateFilesDecision
         let neverRemind = neverRemindPrivateFiles
         Task {
-            if worktree.isMain, let message {
+            if selected == .commit, let message {
                 let decisions = Dictionary(uniqueKeysWithValues: (preparation?.commitPolicyBlocker?.files ?? []).compactMap { file in
                     (file.appliedAction.flatMap(WorktreeCommitPolicyAction.init(rawValue:)) ?? markdownDecisions[file.path]).map { (file.path, $0) }
                 })
-                let outcome = await client.commitMainWorktreeChanges(
+                let outcome = await client.commitWorktreeChanges(
                     worktree: worktree,
                     commitMessage: message,
                     privateFilesDecision: protectedFilesDecision,
@@ -2299,13 +2298,11 @@ private struct IndividualWorktreeOperationView: View {
             } else {
                 if await client.executeIndividualOperation(
                     worktree: worktree,
-                    mergeIntoMain: merge,
-                    synchronizeWithMain: synchronize,
-                    restartService: restart,
+                    action: selected,
                     commitMessage: message,
                     privateFilesDecision: protectedFilesDecision,
                     neverRemindPrivateFiles: neverRemind
-                ) { onClose() }
+                ) { onClose() } else { submissionError = client.errorMessage }
             }
         }
     }

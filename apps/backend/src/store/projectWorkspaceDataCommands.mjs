@@ -503,7 +503,7 @@ function readMarkdownCommitOwners(store,repositoryId) {
   }
 
 function assertMarkdownCommitWritable(store,context) {
-    store.assertStandaloneWorktreeMutation?.({worktreeIds:[context.workspace.worktreeId]});
+    // Committing to the current branch does not deliver it to its parent.
     for(const logical of store.listLogicalSessionsByWorkspaceId?.(context.workspace.worktreeId)??[]) {
       if(sessionHasActiveRun(store.getSession(logical.legacySessionId)) || store.hasUnsettledSessionRuntimeWork?.(logical.legacySessionId))
         fail("REPOSITORY_BUSY","A Session is executing in this Worktree. Wait for it to settle before committing.");

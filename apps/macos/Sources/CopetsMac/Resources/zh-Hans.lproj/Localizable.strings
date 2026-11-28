@@ -553,7 +553,7 @@
 "Actions…" = "操作…";
 "Worktree Operations" = "Worktree 操作";
 "Merge into main" = "合并至主分支";
-"Synchronize with main" = "与主分支同步";
+"Synchronize with main" = "从本地主分支同步";
 "Delete this Worktree" = "删除此 Worktree";
 "Delete %d associated sessions" = "删除此 Worktree 关联的 %d 个会话";
 "Restart service" = "重启服务";
@@ -2768,3 +2768,14 @@
 "The selected branches changed. Open branch selection again." = "所选分支已发生变化，请重新选择分支。";
 "更换文件夹" = "更换文件夹";
 "保存后，新会话使用所选文件夹。已有会话继续使用原目录，原文件保留在原处。" = "保存后，新会话使用所选文件夹。已有会话继续使用原目录，原文件保留在原处。";
+
+"Check out and sync from local main" = "检出到 Worktree 并从本地主分支同步";
+"Synchronized the local main branch into %@." = "已将本地主分支同步到 %@。";
+"Merge %@ into %@." = "将 %@ 合并到 %@。";
+"This operation runs locally." = "此操作在本地执行。";
+"Processing…" = "正在处理…";
+"Merge the local main branch into %@." = "将本地主分支的提交同步到 %@。";
+
+"No branches need merging into %@." = "没有需要合入 %@ 的分支。";
+"Uncommitted changes · %d files" = "有未提交修改 · %d 个文件";
+"Selected Worktrees with changes will be committed locally before merging." = "将先在已勾选的来源 Worktree 提交修改，再合入目标分支。";

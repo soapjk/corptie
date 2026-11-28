@@ -122,7 +122,10 @@ struct PadWorktreeManagementView: View {
         .task(id: repository.id) { await manager.load(repository.id, connection: connection) }
         .sheet(item: $processingTarget) { PadConflictProcessingPanel(target: $0, connection: connection) }
         .sheet(item: $operationDraft) { draft in
-            PadWorktreeOperationSheet(draft: draft) { confirmed in
+            PadWorktreeOperationSheet(draft: draft, generateMessage: {
+                let api = ClientWorktreeAPI(transport: try await connection.transport())
+                return try await api.commitMessage(repositoryId: repository.id, worktreeId: draft.worktree.worktreeId)
+            }) { confirmed in
                 Task { await manager.execute(confirmed, connection: connection) }
             }
         }
@@ -471,12 +474,13 @@ struct PadWorktreeManagementView: View {
                     await manager.prepareHierarchy(worktree,action:action,receiptID:receipt,connection:connection)
                     if manager.visibleJob?.status == "awaiting_confirmation" { showingJobReview=true }
                 },openParent:openSession)
-            } else if worktree.isMain {
+            }
+            if worktree.isMain {
                 Button("提交主 Worktree 修改", systemImage: "checkmark.circle") { prepare(worktree) }
                     .disabled(busy || worktree.dirty != true)
             } else {
-                Button("提交、同步、合并…", systemImage: "arrow.triangle.merge") { prepare(worktree) }.disabled(busy)
-                Button("仅与主分支同步", systemImage: "arrow.triangle.2.circlepath") {
+                Button("分支操作…", systemImage: "arrow.triangle.merge") { prepare(worktree) }.disabled(busy)
+                Button("从本地主分支同步", systemImage: "arrow.triangle.2.circlepath") {
                     pendingSync = worktree
                 }.disabled(busy || worktree.availability != "available" || (worktree.behindMain ?? 0) == 0)
             }
@@ -767,6 +771,9 @@ struct PadWorktreeManagementView: View {
 private struct PadWorktreeOperationSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State var draft: PadWorktreeOperationDraft
+    let generateMessage: () async throws -> String
+    @State private var generating = false
+    @State private var messageError: String?
     let confirm: (PadWorktreeOperationDraft) -> Void
     var body: some View {
         NavigationStack {
@@ -775,9 +782,35 @@ private struct PadWorktreeOperationSheet: View {
                     LabeledContent("分支", value: draft.worktree.branchName ?? "游离 HEAD")
                     Text(draft.worktree.path).font(.caption.monospaced()).textSelection(.enabled)
                 }
-                if draft.worktree.dirty == true && (draft.worktree.isMain || draft.mergeIntoMain) {
+                if !draft.worktree.isMain {
+                    Picker("分支操作", selection: $draft.operation) {
+                        Text("请选择").tag(PadWorktreeOperationDraft.Operation.none)
+                        if draft.worktree.dirty == true {
+                            Text("只提交当前分支").tag(PadWorktreeOperationDraft.Operation.commit)
+                        }
+                        Text("从本地主分支同步").tag(PadWorktreeOperationDraft.Operation.sync)
+                        if draft.worktree.hierarchy == nil {
+                            Text("合并到主分支").tag(PadWorktreeOperationDraft.Operation.merge)
+                            Text("合并到主分支后同步回来").tag(PadWorktreeOperationDraft.Operation.mergeAndSync)
+                        }
+                    }
+                }
+                if draft.worktree.dirty == true && [.commit, .merge, .mergeAndSync].contains(draft.operation) {
                     Section("提交修改") {
                         TextField("提交信息", text: $draft.commitMessage, axis: .vertical).lineLimit(3...6)
+                        Button(generating ? "生成中…" : "自动填写") {
+                            generating = true
+                            messageError = nil
+                            let original = draft.commitMessage
+                            Task {
+                                defer { generating = false }
+                                do {
+                                    let result = try await generateMessage()
+                                    if draft.commitMessage == original { draft.commitMessage = result }
+                                } catch { messageError = error.localizedDescription }
+                            }
+                        }.disabled(generating)
+                        if let messageError { Text(messageError).font(.caption).foregroundStyle(.red) }
                         if draft.protection?.requiresDecision == true {
                             Picker("私密文件", selection: Binding(get: { draft.privateFilesDecision ?? "" },
                                                                   set: { draft.privateFilesDecision = $0 })) {
@@ -792,12 +825,6 @@ private struct PadWorktreeOperationSheet: View {
                 }
                 if !draft.worktree.isMain {
                     Section("执行") {
-                        Toggle("与主分支同步", isOn: $draft.synchronizeWithMain)
-                            .disabled(draft.mergeIntoMain)
-                        Toggle("合并到主分支", isOn: $draft.mergeIntoMain)
-                            .onChange(of: draft.mergeIntoMain) { _, merge in
-                                if merge { draft.synchronizeWithMain = true }
-                            }
                         Toggle("完成后重启开发服务", isOn: $draft.restartService)
                     }
                 }

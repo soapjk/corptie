@@ -302,7 +302,7 @@ final class WorktreeManagementNavigationTests: XCTestCase {
             encoding: .utf8
         )
 
-        XCTAssertTrue(view.contains("Button { pendingOperation = worktree }"))
+        XCTAssertTrue(view.contains("pendingOperation = worktree"))
         XCTAssertTrue(view.contains("IndividualWorktreeOperationView("))
         XCTAssertTrue(view.contains("worktree.operation.\\(worktree.worktreeId)"))
         XCTAssertTrue(view.contains("L10n(\"Merge into main\")"))
@@ -311,9 +311,9 @@ final class WorktreeManagementNavigationTests: XCTestCase {
         XCTAssertTrue(view.contains("case .completed: onClose()"))
         XCTAssertTrue(view.contains("WorktreeCommitPolicyFileList("))
         XCTAssertTrue(view.contains("submissionError = message; requiresReview = needsReview"))
-        XCTAssertTrue(view.contains("worktree.commit-main.\\(worktree.worktreeId)"))
-        XCTAssertTrue(view.contains("worktree.isMain, worktree.dirty == true"))
-        XCTAssertTrue(view.contains("client.commitMainWorktreeChanges("))
+        XCTAssertTrue(view.contains("worktree.commit.\\(worktree.worktreeId)"))
+        XCTAssertTrue(view.contains("if worktree.dirty == true, !worktree.isDetached"))
+        XCTAssertTrue(view.contains("client.commitWorktreeChanges("))
         XCTAssertTrue(view.contains("L10n(\"Auto Fill\")"))
         XCTAssertTrue(view.contains("worktree.operation.auto-fill-commit-message"))
         XCTAssertTrue(view.contains("client.generateIndividualCommitMessage(for: worktree)"))
@@ -342,9 +342,9 @@ final class WorktreeManagementNavigationTests: XCTestCase {
         XCTAssertFalse(view.contains("Toggle(L10n(\"Delete this Worktree\")"))
         XCTAssertTrue(client.contains("repositories/\\(repositoryId)/workspaces/\\(worktree.worktreeId)/actions/merge"))
         XCTAssertTrue(client.contains("repositories/\\(repositoryId)/workspaces/\\(worktree.worktreeId)/actions/commit"))
-        XCTAssertTrue(client.contains("func commitMainWorktreeChanges("))
+        XCTAssertTrue(client.contains("func commitWorktreeChanges("))
         XCTAssertTrue(client.contains("commitProtectionDecisions: commitProtectionDecisions"))
-        XCTAssertTrue(client.contains("await loadRepository(repositoryId)\n            errorMessage = operationError"))
+        XCTAssertTrue(client.contains("await loadRepository(repositoryId, force: true, presentsLoadingState: false)\n            errorMessage = operationError"))
         XCTAssertTrue(client.contains("body: body"))
     }
 
@@ -532,8 +532,9 @@ final class WorktreeManagementNavigationTests: XCTestCase {
         XCTAssertTrue(view.contains("worktree.integrate.resolve-with-agent"))
         XCTAssertTrue(view.contains("worktree.integrate.open-conflict-agent"))
         XCTAssertTrue(view.contains("source: .userSelection"))
-        XCTAssertTrue(view.contains("openConflictSession(sessionId: sessionId, taskId: resolution.taskId)"))
-        XCTAssertTrue(view.contains("openConflictSession(sessionId: sessionId, taskId: job.conflictAutomation?.taskId)"))
+        XCTAssertTrue(view.contains("let sessionId = resolution.sessionId"))
+        XCTAssertTrue(view.contains("if let sessionId = job.conflictAutomation?.sessionId"))
+        XCTAssertTrue(view.contains("processingTarget = .init(sessionID: sessionId, messageID: job.currentConflictResolution?.decisionNotice?.messageId"))
         XCTAssertTrue(console.contains("selectedTaskId = taskId ?? session.taskId"))
         XCTAssertTrue(console.contains("router.consumeSessionNavigation(requestedSessionId)"))
         XCTAssertTrue(view.contains("Task { await client.resolveConflictWithAgent() }"))
@@ -751,8 +752,8 @@ final class WorktreeManagementNavigationTests: XCTestCase {
         XCTAssertFalse(view.contains(".task(id: client.jobPollingTaskID)"))
         XCTAssertTrue(client.contains("if becameTerminal, detail != nil"))
         XCTAssertTrue(client.contains("loadRepository(next.repositoryId, force: true, presentsLoadingState: false)"))
-        XCTAssertTrue(view.contains("client.visibleJob?.status == \"completed\""))
-        XCTAssertTrue(view.contains("mergeStatus == \"completed\""))
+        XCTAssertTrue(view.contains("if worktree.mergedIntoMain == true"))
+        XCTAssertFalse(view.contains("completedItem.mergeStatus"))
     }
 
     func testUnsafeStagedTreeFailureShowsStructuredPathRecovery() throws {
