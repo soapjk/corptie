@@ -109,8 +109,22 @@ export class ExecutionChecklistContinuationDatabaseService {
     if(runtime.pauseReason==='budget'&&!budget?.paused)runtime={...runtime,state:'idle',pauseReason:null,lastNoProgress:null,lastCompletedKey:null};
     if(runtime.pauseReason!==this.repository.runtime(planId).pauseReason)this.repository.saveRuntime(planId,runtime);
     const waits=this.repository.waits(planId).map(wait=>({...wait,satisfied:this.resolveWait(wait)}));
-    for(const wait of waits)if(wait.satisfied)this.repository.clearWait(planId,wait.stepId);
-    if(waits.some(w=>w.satisfied)){runtime={...runtime,lastNoProgress:null,lastCompletedKey:null};this.repository.saveRuntime(planId,runtime);}
+    const resolvedWaits = waits.filter(wait => wait.satisfied);
+    if (resolvedWaits.length) this.store.runInTransaction(() => {
+      let unblocked = false;
+      for (const wait of resolvedWaits) {
+        this.repository.clearWait(planId, wait.stepId);
+        const step = plan.steps.find(item => item.stepId === wait.stepId);
+        if (step?.status === 'blocked') {
+          step.status = 'pending';
+          step.reason = null;
+          unblocked = true;
+        }
+      }
+      if (unblocked) { plan.revision++; this.checklists.save(plan); }
+      runtime = {...runtime, lastNoProgress:null, lastCompletedKey:null};
+      this.repository.saveRuntime(planId, runtime);
+    });
     const manualWaits=this.manualChildWaits(plan);
     const heldSteps=new Set(manualWaits.map(wait=>wait.stepId));
     const coverage=this.coverage(plan,runtime).filter(fact=>!fact.stepIds?.some(id=>heldSteps.has(id)));

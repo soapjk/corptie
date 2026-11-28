@@ -10,7 +10,10 @@ test("unfinished authorized items are selected even after a model ends or hides 
   const value=input();value.plan.closed=true;
   assert.deepEqual(selectChecklistWork(value),{kind:"execute",stepIds:["implementation"]});
   value.plan.steps[0].status="blocked";
-  assert.equal(selectChecklistWork(value).kind,"execute");
+  value.plan.steps[0].reason="等待设备端信任";
+  assert.deepEqual(selectChecklistWork(value),{kind:"waiting_user",stepIds:["implementation"],reason:"等待设备端信任"});
+  value.plan.steps.push({stepId:"independent",status:"pending"});
+  assert.deepEqual(selectChecklistWork(value),{kind:"execute",stepIds:["independent"]});
 });
 test("real current work is reused; an old ended dispatch or superseded execution cannot hide a missing continuation",()=>{
   const value=input(),operation={operationId:"operation:1",stepIds:["implementation"],authorized:true,status:"running"};

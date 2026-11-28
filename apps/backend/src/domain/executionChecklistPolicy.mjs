@@ -44,16 +44,18 @@ export function selectChecklistWork({ plan, runtime, operations = [], waits = []
   const eligible = unfinished.filter(step => (step.dependsOnStepIds ?? []).every(id => completed.has(id))
     && (step.phase !== "verification" || allDevelopmentDone)
     && (step.phase !== 'delivery' || steps.filter(s=>s.phase!=='delivery').every(s=>completed.has(s.stepId))));
-  const covered = [], waiting = [];
+  const covered = [], waiting = [], blocked = [];
   for (const step of eligible) {
     const coverage = checklistStepCoverage(step, operations);
     if (coverage) { covered.push({ stepId: step.stepId, operationId: coverage.operationId }); continue; }
     const wait = waits.find(value => value.stepId === step.stepId && value.satisfied !== true);
     if (wait) { waiting.push(wait); continue; }
+    if (step.status === "blocked") { blocked.push(step); continue; }
     return { kind: "execute", stepIds: [step.stepId] };
   }
   if (covered.length) return { kind: "covered", stepIds: covered.map(item => item.stepId), coverage: covered };
   if (waiting.length) return { kind: waiting.every(wait => wait.kind === "decision") ? "waiting_user" : "waiting_dependency",
     stepIds: waiting.map(wait => wait.stepId), waits: waiting };
+  if (blocked.length) return { kind: "waiting_user", stepIds: blocked.map(step => step.stepId), reason: blocked[0].reason };
   return { kind: "needs_attention", stepIds: unfinished.map(step => step.stepId), reason: "No eligible checklist item or recoverable dependency could be resolved." };
 }
