@@ -158,7 +158,7 @@ export class WorktreeIntegrationJobService {
         if (latest?.phase === "conflict" && latest.status === "paused") {
           const targetId = unresolvedMergeTarget(latest);
           const target = inventory.worktrees.find(tree => tree.worktreeId === targetId);
-          if (target && target.dirty === false && !target.operationState) return this.get(latest.id);
+          if (target && !target.conflictFiles?.length && !target.operationState) return this.get(latest.id);
         }
         return latest ? presentJob(await this.#reconcileConflictResolution(latest)) : null;
       })())
@@ -437,9 +437,7 @@ export class WorktreeIntegrationJobService {
     for (const worktree of plannedWorktrees) {
       const ordinal = worktree.isMain ? 0 : ++mergeOrdinal;
       const risks = risksFor(worktree);
-      // The integration task must never preserve main changes on the user's
-      // behalf. A dirty main is a read-only blocker that the user resolves
-      // outside this flow; only task Worktrees may receive a planned commit.
+      // Only source Worktrees receive planned commits.
       const shouldCommit = !worktree.isMain && worktree.dirty === true;
       const commitProtection = shouldCommit
         ? withProtectedPathsDigest(await this.inspectCommitProtection(worktree.path))
@@ -2688,7 +2686,7 @@ export class WorktreeIntegrationJobService {
     if (job.status === "paused" && job.phase === "conflict" && item?.mergeStatus === "conflict"
       && (!plan.operationType || plan.operationType === "merge") && target?.availability === "available" && target.headOid
       && target.path === plan.mainPath && target.branchName === (plan.targetBranchName ?? plan.items.find(entry => entry.isMain)?.branchName)
-      && !target.operationState && !target.isLocked && !target.conflictFiles?.length && !target.dirty
+      && !target.operationState && !target.isLocked && !target.conflictFiles?.length
       && job.details.conflictResolution?.status !== "running" && this.containsMergeHeads) {
       const heads = [expectedMainHeadBefore(plan,item.worktreeId), item.commitHead ?? item.sourceHeadBefore];
       if (heads.every(Boolean)) resolved = await this.containsMergeHeads(target,heads);
@@ -3998,7 +3996,8 @@ function planMatchesInspection(plan, inspection) {
     inspection = { ...inspection, worktrees: inspection.worktrees.filter(tree => ids.has(tree.worktreeId)) };
   }
   if (plan.validationSnapshot) {
-    return JSON.stringify(plan.validationSnapshot) === JSON.stringify(planValidationSnapshot(inspection));
+    const compare = rows => rows.map(row => integrationTargetForComparison(plan, row));
+    return JSON.stringify(compare(plan.validationSnapshot)) === JSON.stringify(compare(planValidationSnapshot(inspection)));
   }
   const currentShape = plan.items.map((item) => {
     const worktree = inspection.worktrees.find((entry) => entry.worktreeId === item.worktreeId);
@@ -4014,7 +4013,7 @@ function planInspectionMismatch(plan, inspection) {
   if (planMatchesInspection(plan, inspection)) return null;
   const expectedMain = (plan.validationSnapshot ?? []).find((entry) => entry.worktreeId === plan.mainWorktreeId);
   const currentMain = inspection.worktrees.find((entry) => entry.worktreeId === plan.mainWorktreeId);
-  if (currentMain?.dirty === true && expectedMain?.dirty !== true) {
+  if (!isMergePlan(plan) && currentMain?.dirty === true && expectedMain?.dirty !== true) {
     return {
       code: "MAIN_DIRTY",
       message: "main gained uncommitted changes after preflight. Nothing was changed; return to Worktree Management, preserve those changes manually, then generate a new plan."
@@ -4103,7 +4102,22 @@ function legacyFingerprint(value) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
+function isMergePlan(plan) {
+  return !plan.operationType || ["merge", "integrate"].includes(plan.operationType);
+}
+
+function integrationTargetForComparison(plan, row) {
+  if (!isMergePlan(plan) || row.worktreeId !== (plan.targetWorktreeId ?? plan.mainWorktreeId)) return row;
+  const { dirty, statusSummary, changedFiles, ...identity } = row;
+  return identity;
+}
+
 function fingerprint(value) {
+  if (value?.items && value.validationSnapshot && isMergePlan(value)) {
+    const { inventoryVersion, ...plan } = value;
+    value = { ...plan, items: plan.items.map(row => integrationTargetForComparison(plan, row)),
+      validationSnapshot: plan.validationSnapshot.map(row => integrationTargetForComparison(plan, row)) };
+  }
   return fingerprintValue({ version: PLAN_FINGERPRINT_VERSION, plan: value });
 }
 

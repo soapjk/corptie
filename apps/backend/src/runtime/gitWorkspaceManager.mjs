@@ -9,10 +9,11 @@ import { worktreeProcesses } from "../utils/worktreeProcesses.mjs";
 import { deletionDirectoryIdentity, inspectTaskDeletionRecovery, resumeTaskDeletionCleanup } from "./taskDeletionRecovery.mjs";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { access, lstat, stat, readFile, readlink, realpath, unlink, writeFile } from "node:fs/promises";
+import { access, lstat, stat, mkdtemp, rmdir, readFile, readlink, realpath, unlink, writeFile } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { inspectArtifactDocumentEntry } from "./artifactMarkdownCommitGate.mjs";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { tmpdir } from "node:os";
 import { promisify } from "node:util";
 import { createGitWorkspaceSnapshot, createScopedGitWorkspaceSnapshot, inspectGitWorkspace, inspectListedGitWorktreeFromMarker } from "../utils/gitWorktreeInventory.mjs";
 import {
@@ -1119,6 +1120,7 @@ export class GitWorkspaceManager {
       const mainHead = (await this.gitOutput(input.mainPath, ["rev-parse", "--verify", "HEAD"])).trim();
       if(input.mergeStrategy==="ff-only" && mainHead!==input.sourceHead) throw integrationGitError("INTEGRATION_ACCEPTANCE_STALE","main is not exactly the accepted parent HEAD.");
       await this.#assertIntegrationPostconditionClean(input.mainPath);
+      await this.#restoreLegacyIntegrationStash(input, input.mainPath, input.expectedMainHead);
       return { merged: false, alreadyMerged: true, recovered: mainHead !== input.expectedMainHead, mainHead };
     }
     const operationState = await this.integrationOperationState(input.mainPath);
@@ -1134,6 +1136,19 @@ export class GitWorkspaceManager {
         error.conflictFiles = conflicts;
         throw error;
       }
+      // A resumed merge may have waited for manual conflict resolution.
+      // Unrelated files staged in that time must stay outside its commit.
+      const base = (await this.gitOutput(input.mainPath, ["merge-base", "HEAD", input.sourceHead])).trim();
+      const sourcePaths = new Set((await this.gitOutput(input.mainPath,
+        ["diff", "--no-renames", "--name-only", "-z", base, input.sourceHead])).split("\0"));
+      const mergeTree = await this.gitOptionalOutput(input.mainPath, ["rev-parse", "--verify", "AUTO_MERGE^{tree}"]);
+      if (mergeTree) {
+        for (const path of (await this.gitOutput(input.mainPath, ["diff", "--no-renames", "--name-only", "-z", "HEAD", mergeTree])).split("\0")) sourcePaths.add(path);
+      }
+      const unrelated = (await this.gitOutput(input.mainPath, ["diff", "--cached", "--no-renames", "--name-only", "-z", "HEAD"]))
+        .split("\0").filter(path => path && !sourcePaths.has(path));
+      if (unrelated.length) throw integrationGitError("INTEGRATION_RECOVERY_BLOCKED",
+        "合并期间有其他文件被暂存。请取消这些文件的暂存，或手动完成合并：" + unrelated.join("、"));
       if (input.verifyRecoveredIndex && !await matchesRecoveredMergeIndex(this, input.mainPath, input.expectedMainHead, input.sourceHead)) {
         throw integrationGitError("INTEGRATION_RECOVERY_BLOCKED", "The target index changed after merge recovery. Review its staged changes before continuing.");
       }
@@ -1165,11 +1180,12 @@ export class GitWorkspaceManager {
       return error;
     };
 
+    await this.#assertIntegrationPostconditionClean(input.mainPath);
+    await this.#restoreLegacyIntegrationStash(input, input.mainPath, mainHead);
     await this.prepareUntrackedMergeFiles(input.mainPath,input.sourceHead,mainHead);
     if (input.mergeStrategy === "ff-only") {
-      // Fast-forward 不产生 merge commit，保留原有 autostash 语义。
       try {
-        await this.runGit(input.mainPath, ["merge", "--autostash", "--ff-only", input.sourceHead]);
+        await this.runGit(input.mainPath, ["merge", "--no-autostash", "--ff-only", input.sourceHead]);
       } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
         const conflicts = await unmergedPaths();
@@ -1182,30 +1198,13 @@ export class GitWorkspaceManager {
       return { merged: true, alreadyMerged: false, recovered: false, mainHead: updatedHead };
     }
 
-    // A merge conflict must never leave a merge commit in main, and main must keep
-    // MERGE_HEAD until the conflict-resolution Session takes over. Git's
-    // --autostash restores local changes *after* the merge commit is written; if
-    // that restore conflicts, the worktree has unmerged files while the commit is
-    // already irreversible and MERGE_HEAD is gone, breaking the Session's core
-    // assumption that main is still inside the task-owned merge.
-    // Instead, stash local changes explicitly and restore them *before* committing.
-    const hasTrackedChanges = !await this.gitSucceeds(input.mainPath, ["diff", "--quiet"])
-      || !await this.gitSucceeds(input.mainPath, ["diff", "--cached", "--quiet"]);
-    let stashOid = null;
-    if (hasTrackedChanges) {
-      try {
-        await this.runGit(input.mainPath, ["stash", "push", "-m", `corptie-integration-${input.jobId ?? "merge"}`]);
-      } catch (error) {
-      if(isWorkspaceOutcomeUnknown(error))throw error;
-        throw integrationGitError("MAIN_CHANGES_NOT_STASHED",
-          safeGitError(error, "Could not preserve main's local changes before merging"), { cause: error });
-      }
-      stashOid = (await this.gitOutput(input.mainPath, ["rev-parse", "-q", "--verify", "refs/stash"])).trim() || null;
-      if (!stashOid) throw integrationGitError("MAIN_CHANGES_NOT_STASHED", "main's local changes were stashed but cannot be located.");
+    // A non-fast-forward merge writes a commit from the index. Build it in a
+    // detached worktree if the user already has staged changes on the target.
+    if (!await this.gitSucceeds(input.mainPath, ["diff", "--cached", "--quiet"])) {
+      return this.#mergeWithoutTargetIndex(input, mainHead);
     }
-
     try {
-      await this.runGit(input.mainPath, ["merge", "--no-commit", "--no-ff", input.sourceHead], input.jobId);
+      await this.runGit(input.mainPath, ["merge", "--no-autostash", "--no-commit", "--no-ff", input.sourceHead], input.jobId);
     } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
       const conflicts = await unmergedPaths();
@@ -1221,30 +1220,6 @@ export class GitWorkspaceManager {
       throw conflictError("Resolve the merge conflicts in main, then retry.", mergeConflicts, null);
     }
 
-    if (stashOid) {
-      const currentStash = (await this.gitOutput(input.mainPath, ["rev-parse", "-q", "--verify", "refs/stash"])).trim();
-      if (currentStash !== stashOid) {
-        throw integrationGitError("MAIN_CHANGES_NOT_RESTORED",
-          "main's stash changed while the merge was in progress; the merge was preserved.");
-      }
-      // A failed pop keeps the stash intact, so local changes are never lost.
-      if (!await this.gitSucceeds(input.mainPath, ["stash", "pop", "stash@{0}"])) {
-        const conflicts = await unmergedPaths();
-        if (conflicts.length > 0) {
-          throw conflictError(
-            "Restoring main's local changes produced conflicts. No merge commit was created; the merge stays in progress.",
-            conflicts, null);
-        }
-        throw integrationGitError("MAIN_CHANGES_NOT_RESTORED",
-          "Could not restore main's local changes; the merge was preserved.");
-      }
-    }
-    const restoredConflicts = await unmergedPaths();
-    if (restoredConflicts.length > 0) {
-      throw conflictError(
-        "Restoring main's local changes produced conflicts. No merge commit was created; the merge stays in progress.",
-        restoredConflicts, null);
-    }
     try {
       await this.runGit(input.mainPath, ["commit", "--no-edit"], input.jobId);
     } catch (error) {
@@ -1254,6 +1229,74 @@ export class GitWorkspaceManager {
     const updatedHead = (await this.gitOutput(input.mainPath, ["rev-parse", "--verify", "HEAD"])).trim();
     await this.#assertIntegrationPostconditionClean(input.mainPath);
     return { merged: true, alreadyMerged: false, recovered: false, mainHead: updatedHead };
+  }
+
+  async #mergeWithoutTargetIndex(input, mainHead) {
+    const targetRef = await this.gitOptionalOutput(input.mainPath, ["symbolic-ref", "--quiet", "HEAD"]);
+    const root = await mkdtemp(resolve(tmpdir(), "corptie-merge-"));
+    const workspace = resolve(root, "worktree");
+    let preserveWorkspace = false;
+    try {
+      await this.runGit(input.mainPath, ["worktree", "add", "--detach", workspace, mainHead]);
+      try {
+        await this.runGit(workspace, ["merge", "--no-autostash", "--no-ff", "--no-edit", input.sourceHead], input.jobId);
+      } catch (error) {
+        if (isWorkspaceOutcomeUnknown(error)) throw error;
+        const conflicts = (await this.gitOutput(workspace, ["diff", "--name-only", "-z", "--diff-filter=U"])).split("\0").filter(Boolean);
+        throw integrationGitError(conflicts.length ? "MERGE_CONFLICT" : "MERGE_FAILED",
+          safeGitError(error, "Could not merge the source commit"), { conflictFiles: conflicts });
+      }
+      const mergedHead = (await this.gitOutput(workspace, ["rev-parse", "HEAD"])).trim();
+      if ((await this.gitOutput(input.mainPath, ["rev-parse", "HEAD"])).trim() !== mainHead
+          || await this.gitOptionalOutput(input.mainPath, ["symbolic-ref", "--quiet", "HEAD"]) !== targetRef
+          || await this.integrationOperationState(input.mainPath)) {
+        throw integrationGitError("MAIN_HEAD_CHANGED", "The target changed while preparing the merge.");
+      }
+      try {
+        await this.runGit(input.mainPath, ["merge", "--no-autostash", "--ff-only", mergedHead], input.jobId);
+      } catch (error) {
+        if (isWorkspaceOutcomeUnknown(error)) throw error;
+        throw integrationGitError("MERGE_FAILED", safeGitError(error, "Git could not update the integration target"), { cause: error });
+      }
+      await this.#assertIntegrationPostconditionClean(input.mainPath);
+      return { merged: true, alreadyMerged: false, recovered: false, mainHead: mergedHead };
+    } catch (error) {
+      preserveWorkspace = isWorkspaceOutcomeUnknown(error);
+      if (preserveWorkspace) error.workspacePath = workspace;
+      throw error;
+    } finally {
+      if (!preserveWorkspace) {
+        if (await pathExists(resolve(workspace, ".git"))) {
+          await this.runGit(input.mainPath, ["worktree", "remove", "--force", workspace]);
+        }
+        await rmdir(root);
+      }
+    }
+  }
+
+  // Older jobs stashed tracked changes before starting the merge. Restore only
+  // the entry belonging to this job, branch and original parent commit.
+  async #restoreLegacyIntegrationStash(input, path, head) {
+    if (!input.jobId) return;
+    return withWorktreeOperationLock(path, async () => {
+      const branch = await this.gitOptionalOutput(path, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+      if (!branch) return;
+      const subject = `On ${branch}: corptie-integration-${input.jobId}`;
+      const entries = (await this.gitOptionalOutput(path, ["log", "-g", "--format=%H%x09%gs", "refs/stash"]) ?? "").split("\n");
+      for (const entry of entries) {
+        const [oid, message] = entry.split("\t");
+        if (message !== subject || (await this.gitOutput(path, ["rev-parse", oid + "^1"])).trim() !== head) continue;
+        const marker = "refs/corptie/restored-integration-stashes/" + oid;
+        if (await this.gitSucceeds(path, ["rev-parse", "--verify", marker])) continue;
+        try {
+          await this.runGit(path, ["stash", "apply", "--index", oid]);
+        } catch (error) {
+          if (isWorkspaceOutcomeUnknown(error)) throw error;
+          throw integrationGitError("MAIN_CHANGES_NOT_RESTORED", safeGitError(error, "Could not restore the original integration stash " + oid));
+        }
+        await this.runGit(path, ["update-ref", marker, oid]);
+      }
+    });
   }
 
   async assertIntegrationTreePolicy(path,head,base) {
@@ -1581,19 +1624,13 @@ export class GitWorkspaceManager {
     const operationState = await this.integrationOperationState(input.mainPath);
     const mainHead = (await this.gitOutput(input.mainPath, ["rev-parse", "--verify", "HEAD"])).trim();
     if (!operationState) {
-      // A stop can retire the job once its merge is gone. The branch may
-      // already have advanced, and its index and files are left in place.
+      // An explicit stop preserves the target as it is once the merge is gone.
       if (input.preserveTargetChanges) return { aborted: false, mainHead };
-      const status = (await this.gitOutput(input.mainPath, ["status", "--porcelain=v1"])).trim();
-      if (status) {
-        throw integrationGitError(
-          "MAIN_NOT_RESTORED",
-          "main no longer contains the task-owned merge and has uncommitted changes."
-        );
-      }
       if (mainHead !== input.expectedMainHead) {
         throw integrationGitError("MAIN_HEAD_CHANGED", "The target HEAD changed while waiting to restore the task-owned merge.");
       }
+      await this.#assertIntegrationPostconditionClean(input.mainPath);
+      await this.#restoreLegacyIntegrationStash(input, input.mainPath, mainHead);
       return { aborted: false, alreadyClean: true, mainHead };
     }
     if (operationState !== "merge") {
@@ -1615,24 +1652,16 @@ export class GitWorkspaceManager {
         "main HEAD changed after the integration conflict was recorded."
       );
     }
-    if (!await this.gitSucceeds(input.mainPath, ["rev-parse", "--verify", "AUTO_MERGE"])
-      || !await this.gitSucceeds(input.mainPath, ["diff", "--quiet", "AUTO_MERGE", "--"])) {
+    if (!await this.#originalConflictFilesIntact(input.mainPath)) {
       throw integrationGitError("INTEGRATION_CONFLICT_EDITS_PRESENT",
         "The conflict Worktree contains resolution edits, or its original conflict state cannot be verified. Those edits were preserved. Complete or preserve them before stopping this merge.");
     }
     if (input.recoveredConflictBaseline) await this.#checkLegacyMergeIndex(input.mainPath, input, mainHead);
     await this.runGit(input.mainPath, ["merge", "--abort"]);
-    const remainingOperation = await this.integrationOperationState(input.mainPath);
-    const requiresCleanTarget = !input.preserveTargetChanges && !input.recoveredConflictBaseline;
-    const dirty = requiresCleanTarget && (await this.gitOutput(input.mainPath, ["status", "--porcelain=v1"])).trim();
     const restoredHead = (await this.gitOutput(input.mainPath, ["rev-parse", "--verify", "HEAD"])).trim();
-    if (remainingOperation || dirty || restoredHead !== input.expectedMainHead
-      || (!requiresCleanTarget && !await this.gitSucceeds(input.mainPath, ["diff","--quiet","--diff-filter=U"]))) {
-      throw integrationGitError(
-        "MAIN_NOT_RESTORED",
-        "Git aborted the task-owned merge, but main did not return to its recorded clean state."
-      );
-    }
+    if (restoredHead !== input.expectedMainHead) throw integrationGitError("MAIN_HEAD_CHANGED", "The target HEAD changed while aborting the merge.");
+    await this.#assertIntegrationPostconditionClean(input.mainPath);
+    await this.#restoreLegacyIntegrationStash(input, input.mainPath, restoredHead);
     return { aborted: true, alreadyClean: false, mainHead: restoredHead };
   }
 
@@ -2138,6 +2167,16 @@ export class GitWorkspaceManager {
     return target.headOid;
   }
 
+  async #originalConflictFilesIntact(path) {
+    if (!await this.gitSucceeds(path, ["rev-parse", "--verify", "AUTO_MERGE"])) return false;
+    const paths = (await this.gitOutput(path, ["diff", "--diff-filter=U", "--name-only", "-z"])).split("\0").filter(Boolean);
+    if (!paths.length) return false;
+    // Git checks whether abort can update the remaining paths. Protect manual
+    // resolutions, including ones already staged, before giving it control.
+    return await this.gitSucceeds(path, ["diff", "--cached", "--quiet", "--diff-filter=ACDMRT", "AUTO_MERGE", "--"])
+      && await this.gitSucceeds(path, ["diff", "--quiet", "AUTO_MERGE", "--", ...paths.map(name => ":(literal)" + name)]);
+  }
+
   async #checkLegacyMergeIndex(path, input, head) {
     const branch = (await this.gitOutput(path, ["symbolic-ref","--short","HEAD"])).trim();
     const mergePath = (await this.gitOutput(path, ["rev-parse","--git-path","MERGE_HEAD"])).trim();
@@ -2150,8 +2189,7 @@ export class GitWorkspaceManager {
     const actual = (await this.gitOutput(path, ["diff","--name-only","--diff-filter=U","-z"])).split("\0").filter(Boolean).sort();
     const expected = [...(input.conflictFiles ?? [])].sort();
     if (!expected.length || actual.length !== expected.length || actual.some((name,i) => name !== expected[i])
-        || !await this.gitSucceeds(path, ["diff","--quiet","AUTO_MERGE","--"])
-        || !await this.gitSucceeds(path, ["diff","--cached","--quiet","--diff-filter=ACDMRT","AUTO_MERGE","--"]))
+        || !await this.#originalConflictFilesIntact(path))
       throw integrationGitError("INTEGRATION_CONFLICT_EDITS_PRESENT",
         "冲突路径、暂存区或文件内容已变化，或缺少 AUTO_MERGE 记录。已保留现场，请在父工作树完成或保存当前处理后重试。");
   }
@@ -2173,22 +2211,18 @@ export class GitWorkspaceManager {
     }
     const mainHead = (await this.gitOutput(main.path, ["rev-parse", "--verify", "HEAD"])).trim();
     if (!operationState) {
-      const status = (await this.gitOutput(main.path, ["status", "--porcelain=v1"])).trim();
-      if (status && !input.recoveredConflictBaseline) {
-        throw integrationGitError(
-          "MAIN_DIRTY",
-          "main no longer contains the task-owned merge and now has uncommitted changes."
-        );
-      }
+      await this.#assertIntegrationPostconditionClean(main.path);
       if (await this.gitSucceeds(main.path, ["merge-base", "--is-ancestor", input.sourceHead, "HEAD"])) {
         const parents = (await this.gitOutput(main.path, ["rev-list", "--parents", "-n", "1", "HEAD"])).trim().split(/\s+/).slice(1);
         if (mainHead === input.expectedMainHead || (parents.length === 2
           && parents[0] === input.expectedMainHead && parents[1] === input.sourceHead)) {
+          await this.#restoreLegacyIntegrationStash(input, main.path, input.expectedMainHead);
           return { alreadyResolved: true, mainHead };
         }
       }
       if (mainHead !== input.expectedMainHead) throw integrationGitError("MAIN_HEAD_CHANGED",
         `Integration target ${main.branchName} changed.\nExpected HEAD: ${input.expectedMainHead}\nActual HEAD: ${mainHead}`);
+      await this.#restoreLegacyIntegrationStash(input, main.path, mainHead);
       const workspace = await this.createIntegrationWorktreeForRepository({
         repositoryId: input.repositoryId,
         workingDirectory: main.path,
@@ -2214,13 +2248,6 @@ export class GitWorkspaceManager {
       return { readyForRetry: true, mainHead };
     }
     await this.abortIntegrationMerge({ ...input, mainPath: main.path });
-    const status = (await this.gitOutput(main.path, ["status", "--porcelain=v1"])).trim();
-    if (status && !input.recoveredConflictBaseline) {
-      throw integrationGitError(
-        "MAIN_NOT_RESTORED",
-        "Git aborted the task-owned merge, but main did not return to a clean state."
-      );
-    }
     return (await this.createIntegrationWorktreeForRepository({
       repositoryId: input.repositoryId,
       workingDirectory: main.path,
@@ -2256,14 +2283,13 @@ export class GitWorkspaceManager {
       throw integrationGitError("RESOLUTION_BRANCH_CHANGED", "The conflict-resolution Worktree is no longer on its recorded Integration branch.");
     }
 
-    const mainOperation = await this.integrationOperationState(main.path);
     const mainHead = (await this.gitOutput(main.path, ["rev-parse", "--verify", "HEAD"])).trim();
-    const mainStatus = (await this.gitOutput(main.path, ["status", "--porcelain=v1"])).trim();
+    await this.#assertIntegrationPostconditionClean(main.path);
     if (input.recoveredConflictBaseline && main.branchName !== input.targetBranchName)
       throw integrationGitError("INTEGRATION_TARGET_CHANGED","父工作树分支已变化，请重新核对目标。");
-    if (mainOperation || (mainStatus && !input.recoveredConflictBaseline) || mainHead !== input.expectedMainHead) {
+    if (mainHead !== input.expectedMainHead) {
       throw integrationGitError(
-        mainStatus ? "MAIN_DIRTY" : (mainHead !== input.expectedMainHead ? "MAIN_HEAD_CHANGED" : "GIT_OPERATION_IN_PROGRESS"),
+        "MAIN_HEAD_CHANGED",
         "The recorded integration target changed while the conflict Session was working. The result was preserved; review a fresh plan before continuing."
       );
     }
