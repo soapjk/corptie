@@ -3002,7 +3002,7 @@ if (!developmentPreview) {
     if (draining) return;
     draining = true;
     try {
-      for (const row of await domainStore.listSessionErasures()) {
+      for (const row of await domainStore.listSessionErasures(null,{independentOnly:true})) {
         await sessionApplicationService.deleteSession(row.session_id,{source:"erasure-retry"})
           .catch(error => logError("session.erasure",error));
       }

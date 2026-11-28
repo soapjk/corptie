@@ -373,7 +373,7 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     }
     if (result.state === "failed" && result.retryable && result.errorCode === "SESSION_BUSY")
       throw waiting({condition:"session_idle"},result.errorCode,result.errorMessage);
-    if (result.state === "failed" && result.retryable && result.stage === "session_cleanup" && result.errorCode === "STORE_WRITE_NOT_COMMITTED") {
+    if (result.state === "failed" && result.retryable && result.stage === "session_cleanup" && ["STORE_QUEUE_TIMEOUT","STORE_WRITE_NOT_COMMITTED"].includes(result.errorCode)) {
       const retries = operation.progress.storeRetries ?? 0;
       const readyAt = new Date(Date.now() + Math.min(300000, 1000 * 2 ** Math.min(retries,9))).toISOString();
       const error = waiting({condition:"retry_after",readyAt},result.errorCode,result.errorMessage);

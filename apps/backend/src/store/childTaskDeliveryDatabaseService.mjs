@@ -368,7 +368,7 @@ export class ChildTaskDeliveryDatabaseService {
             this.park(blocked,{errorCode:"SESSION_BUSY",errorMessage:deletion.errorMessage},{condition:"session_idle"});
             continue;
           }
-          const rolledBack = deletion.stage === "session_cleanup" && deletion.errorCode === "STORE_WRITE_NOT_COMMITTED";
+          const rolledBack = deletion.stage === "session_cleanup" && ["STORE_QUEUE_TIMEOUT","STORE_WRITE_NOT_COMMITTED"].includes(deletion.errorCode);
           if (artifactPhaseChanged || integrationOccupied || sessionReleased || rolledBack) {
             this.retry(blocked.operationId, {recoverArtifactCleanup:artifactPhaseChanged});
             continue;

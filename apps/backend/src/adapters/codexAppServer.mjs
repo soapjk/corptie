@@ -250,7 +250,8 @@ export class CodexAppServerClient {
     try {
       return await this.request("thread/delete", { threadId });
     } catch (error) {
-      if (/^(?:no rollout found for thread id\b|thread not found:)/i.test(String(error?.message))) return true;
+      const message = String(error?.rpcMessage ?? error?.message).trim();
+      if (message === `no rollout found for thread id ${threadId}` || message === `thread not found: ${threadId}`) return true;
       throw error;
     } finally {
       this.releaseThreadRuntimeState(threadId);

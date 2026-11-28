@@ -159,3 +159,23 @@ test('old phase-four jobs drain all inbox ownership paths in bounded commits and
   assert.deepEqual(f.seed.selectAll('SELECT provider_event_id FROM provider_event_inbox'),[{provider_event_id:'keep'}]);
   assert.throws(() => insert('late',null,null,ref.bindingId), /SESSION_PERMANENTLY_DELETED/);
 });
+
+test('legacy page four resumes indexed inbox cleanup through all three ownership paths',async t=>{
+ const f=await fixture(t);
+ const insert=(key,logical,physical,binding)=>f.seed.db.run(`INSERT INTO provider_event_inbox
+   (provider_id,provider_session_id,provider_event_id,binding_id,logical_session_id,session_id,
+    routing_version,event_type,received_at,raw_payload_json,normalized_event_json,status)
+   VALUES('test','test',?,?,?,?,1,'test','now','{}','{}','applied')`,[key,binding,logical,physical]);
+ for(let i=0;i<130;i++)insert('logical:'+i,'logical:delete',null,'other');
+ insert('binding',null,null,'binding:delete');
+ insert('physical',null,f.input.id,'other');
+ insert('unrelated',null,'session:unrelated','other');
+ const job=await f.store.removeSessionApplicationBinding(await f.resolve(f.input.id),true,true);
+ for(let n=0;n<4;n++)await f.store.drainSessionErasurePage(job.sessionId);
+ assert.equal((await f.store.readSessionErasure(job.sessionId)).historyPage,4);
+ await f.store.drainSessionErasurePage(job.sessionId);
+ assert.equal(f.seed.selectOne("SELECT count(*) n FROM provider_event_inbox WHERE logical_session_id='logical:delete'").n,2);
+ await f.restart();
+ await f.application().deleteSessionForTaskDeletion(job.sessionId);
+ assert.deepEqual(f.seed.selectAll('SELECT provider_event_id FROM provider_event_inbox').map(r=>r.provider_event_id),['unrelated']);
+});
