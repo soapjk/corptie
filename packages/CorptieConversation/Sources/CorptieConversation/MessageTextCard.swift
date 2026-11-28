@@ -283,6 +283,11 @@ public struct MessageTextCard<Content: View>: View {
                         MessageStatusGlow(status: status)
                     }
                 }
+                #if os(macOS)
+                .overlay(alignment: .bottomLeading) {
+                    if role == .user, let status { UserMessageStatusIcon(status: status) }
+                }
+                #endif
                 .accessibilityValue(status?.detail(languageCode: Locale.current.language.languageCode?.identifier ?? "en") ?? "")
             #if os(iOS)
             if let status, let detail = status.inlineDeliveryDetail(languageCode: Locale.preferredLanguages.first ?? "en") {
@@ -371,6 +376,33 @@ public struct MessageTextCard<Content: View>: View {
         return MessageTextCardPalette.background(for: paletteRole, dark: colorScheme == .dark)
     }
 }
+
+#if os(macOS)
+/// Fits inside the card's existing bottom inset, outside the text and attachment frames.
+public struct UserMessageStatusIcon: View {
+    let status: UserMessageStatusPresentation
+    public init(status: UserMessageStatusPresentation) { self.status = status }
+    @Environment(\.locale) private var locale
+
+    public var body: some View {
+        let detail = status.detail(languageCode: locale.language.languageCode?.identifier ?? "en")
+        let color: Color = switch status.tone {
+        case .neutral: .secondary
+        case .amber: .orange
+        case .green: .green
+        case .red: .red
+        }
+        Image(systemName: status.symbolName)
+            .font(.system(size: 8, weight: .medium))
+            .foregroundStyle(color)
+            .frame(width: 16, height: MessageCardMetrics.contentInset)
+            .contentShape(Rectangle())
+            .padding(.leading, 3)
+            .help(detail)
+            .accessibilityLabel(detail)
+    }
+}
+#endif
 
 /// An overlay only: receipt changes must never resize a message or its neighbours.
 public struct MessageStatusGlow: View {

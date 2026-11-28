@@ -41,7 +41,7 @@ struct ConsoleSidebarSessionRow<MenuContent: View>: View {
     let select: (TaskSession) -> Void
     @ViewBuilder var menuContent: (TaskSession, Binding<Bool>) -> MenuContent
     var body: some View {
-        ConsoleSessionRow(task: task, projectName: projectName, showsHoverFeedback: false, isActive: isActive,
+        ConsoleSessionRow(isSelected: isSelected, task: task, projectName: projectName, showsHoverFeedback: false, isActive: isActive,
             row: row, selectionRequested: select, menuContent: menuContent)
             .consoleOutlineRowSurface(isSelected: isSelected, leadingInset: ConsoleChatSection.leadingInset,
                 nativeRowHeight: ConsoleNativeOutlineEntry.sessionHeight)

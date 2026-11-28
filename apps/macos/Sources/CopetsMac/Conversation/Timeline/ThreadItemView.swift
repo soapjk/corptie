@@ -537,18 +537,6 @@ struct ThreadItemView: View {
                 }
             }
 
-            if let detail = outgoingStatus?.inlineDeliveryDetail(languageCode: AppLanguageController.shared.languageCode) {
-                Text(detail).font(.caption).foregroundStyle(userMessageStatusColor)
-            } else if let userMessageStatusLabel {
-                Label(userMessageStatusLabel, systemImage: userMessageStatusIcon)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(userMessageStatusColor)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 4)
-                    .background(userMessageStatusColor.opacity(0.11), in: Capsule())
-                    .accessibilityLabel(userMessageStatusAccessibilityLabel)
-            }
-
             if item.type == "choice",
                item.status == "selected",
                let selected = item.options?.first(where: { $0.selected == true }) {
@@ -605,6 +593,9 @@ struct ThreadItemView: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(itemBorder, lineWidth: 1)
         )
+        .overlay(alignment: .bottomLeading) {
+            if let outgoingStatus { UserMessageStatusIcon(status: outgoingStatus) }
+        }
         .overlay(alignment: .bottomTrailing) {
             // A transparent button must not participate in the bubble's ideal
             // size. Keeping it as an overlay lets short messages measure only
@@ -874,22 +865,10 @@ struct ThreadItemView: View {
     }
 
     private var outgoingStatus: UserMessageStatusPresentation? {
-        guard isUserMessage else { return nil }
+        guard isUserMessage, item.withdrawnMessage == nil else { return nil }
         return UserMessageStatusPresentation(authoritativeStatus:item.userMessageStatus, legacyStatus:item.status,
             queuePosition:item.queuePosition, processingError:item.processingError, executionBlock:item.executionBlock)
     }
-    private var userMessageStatusLabel: String? { outgoingStatus?.shortLabel(languageCode:AppLanguageController.shared.languageCode) }
-    private var userMessageStatusAccessibilityLabel: String { outgoingStatus?.detail(languageCode:AppLanguageController.shared.languageCode) ?? "" }
-    private var userMessageStatusIcon: String { outgoingStatus?.symbolName ?? "" }
-    private var userMessageStatusColor: Color {
-        switch outgoingStatus?.tone {
-        case .amber: CorptiePalette.amber
-        case .green: CorptiePalette.running
-        case .red: .red
-        default: CorptiePalette.secondaryText
-        }
-    }
-
     private var preferredMessageBubbleWidth: CGFloat {
         let style: AppKitChatTimelineRow.NativeStyle = isUserMessage ? .user : .agent
         let measurementText: String

@@ -81,15 +81,28 @@ struct ConversationTypographyTests {
         let process = MessageMarkdown.make(text: "Tool", style: .process, typography: .codexReading)
         #expect((process.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize == 10.5)
     }
-    @Test func paragraphSpacingKeepsCharacterOffsetsWithoutFullSizeBlankRows() {
-        let source = "First paragraph\n\nSecond paragraph"
-        let classic = MessageMarkdown.make(text: source, style: .agent)
-        let reading = MessageMarkdown.make(text: source, style: .agent, typography: .codexReading)
-        #expect(reading.string == classic.string)
-        let emptyParagraph = (source as NSString).range(of: "\n\n").location + 1
-        #expect((reading.attribute(.font, at: emptyParagraph, effectiveRange: nil) as? NSFont)?.pointSize == 1)
-        #expect((reading.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?.paragraphSpacing == 10)
-        #expect((classic.attribute(.font, at: emptyParagraph, effectiveRange: nil) as? NSFont)?.pointSize == 11)
+    @Test func proseParagraphsUseTheWrappedLineBaselineDistance() throws {
+        let source = String(repeating: "文", count: 16) + "\n\n文"
+        for typography in [ConversationTypography.classic, .codexReading] {
+            let value = MessageMarkdown.make(text: source, style: .agent, typography: typography)
+            #expect(value.string == source)
+            let storage = NSTextStorage(attributedString: value)
+            let manager = NSLayoutManager()
+            let container = NSTextContainer(size: CGSize(width: 86, height: 500))
+            storage.addLayoutManager(manager)
+            manager.addTextContainer(container)
+            manager.ensureLayout(for: container)
+            var baselines: [CGFloat] = []
+            manager.enumerateLineFragments(forGlyphRange: manager.glyphRange(for: container)) { rect, _, _, range, _ in
+                let start = manager.characterIndexForGlyph(at: range.location)
+                if (value.string as NSString).character(at: start) != 10 {
+                    baselines.append(rect.minY + manager.location(forGlyphAt: range.location).y)
+                }
+            }
+            #expect(baselines.count >= 3)
+            let gaps = zip(baselines.dropFirst(), baselines).map { $0 - $1 }
+            #expect(abs(try #require(gaps.last) - #require(gaps.first)) < 0.1)
+        }
     }
     @Test func tableCacheReplacesProfileWithoutReusingOldFonts() throws {
         let table = try #require(ConversationMarkdownTables.parse("| A | B |\n|---|---|\n| word | value |").compactMap {

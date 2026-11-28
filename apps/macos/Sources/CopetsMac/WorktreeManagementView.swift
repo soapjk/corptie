@@ -633,17 +633,9 @@ struct WorktreeManagementView: View {
         visibleTrees = projection.visible(expanded: expandedHierarchyWorktrees, repositoryID: client.selection.repositoryId ?? "")
     }
 
-    private var navigationControls: some View {
+    private func navigationRow<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         HStack(spacing: 8) {
-            Button(action: openRepositories) { Label(L10n("Repositories"), systemImage: "sidebar.left") }
-                .accessibilityIdentifier("worktree.show-repositories")
-            if (layoutMode == .compact && !compactShowsList) || listHidden {
-                Button {
-                    compactShowsList = true
-                    listHidden = false
-                } label: { Label(L10n("Back to Worktrees"), systemImage: "chevron.left") }
-                .accessibilityIdentifier("worktree.show-list")
-            }
+            content()
             Spacer(minLength: 0)
         }.controlSize(.small).padding(.horizontal, 12).frame(height: 42)
     }
@@ -708,7 +700,12 @@ struct WorktreeManagementView: View {
     @State private var expandedHierarchyWorktrees: Set<String> = []
     private var worktreeColumn: some View {
         VStack(spacing: 0) {
-            if layoutMode != .threeColumns || repositoryHidden { navigationControls }
+            if layoutMode != .threeColumns || repositoryHidden {
+                navigationRow {
+                    Button(action: openRepositories) { Label(L10n("Repositories"), systemImage: "sidebar.left") }
+                        .accessibilityIdentifier("worktree.show-repositories")
+                }
+            }
             columnHeader(L10n("Branches and Worktrees"), systemImage: "arrow.triangle.branch", showsSelection: true) {
                 Task { await client.refreshSelected() }
             }
@@ -954,7 +951,15 @@ struct WorktreeManagementView: View {
 
     private var detailColumn: some View {
         VStack(spacing: 0) {
-            navigationControls
+            if (layoutMode == .compact && !compactShowsList) || listHidden {
+                navigationRow {
+                    Button {
+                        compactShowsList = true
+                        listHidden = false
+                    } label: { Label(L10n("Back to Worktrees"), systemImage: "chevron.left") }
+                    .accessibilityIdentifier("worktree.show-list")
+                }
+            }
             if let name = selectedBranchName, let branch = branchesByName[name], let project = client.detail?.inventory {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
@@ -1855,11 +1860,7 @@ struct WorktreeManagementView: View {
             } else {
                 Spacer()
             }
-            if showsSelection {
-                Button { listHidden = true; compactShowsList = false } label: { Image(systemName: "sidebar.right") }
-                    .buttonStyle(.plain).help(L10n("Hide Worktrees")).accessibilityLabel(L10n("Hide Worktrees"))
-                    .disabled(layoutMode == .compact && client.selectedWorktree == nil)
-            } else if layoutMode == .threeColumns {
+            if !showsSelection && layoutMode == .threeColumns {
                 Button { repositoryHidden = true } label: { Image(systemName: "sidebar.left") }
                     .buttonStyle(.plain).help(L10n("Hide Repositories")).accessibilityLabel(L10n("Hide Repositories"))
             }

@@ -825,9 +825,19 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         cell.setContent(message, availableWidth: 400, onToggleExpansion: { _ in })
         cell.layoutSubtreeIfNeeded()
         let card = try XCTUnwrap(view(in: cell, identifier: "chat.timeline.card"))
-        XCTAssertEqual(card.toolTip, status.detail(
+        let icon = try XCTUnwrap(button(in: cell, identifier: "chat.timeline.message-status"))
+        XCTAssertTrue(icon.superview === card)
+        XCTAssertEqual(icon.toolTip, status.detail(
             languageCode: Locale.current.language.languageCode?.identifier ?? "en"))
-        XCTAssertNil(button(in: cell, identifier: "chat.timeline.message-status"))
+        XCTAssertEqual(icon.title, "")
+        let original = card.frame.size
+        let plain = AppKitChatTimelineRow(id: "without-status", contentRevision: 1, nativeText: "好", copyText: "好",
+            nativeStyle: .user, title: "", metadata: "", expandableTurnId: nil, isExpanded: false, showsHeader: false)
+        cell.setContent(plain, availableWidth: 400, onToggleExpansion: { _ in })
+        cell.layoutSubtreeIfNeeded()
+        XCTAssertTrue(icon.isHidden)
+        XCTAssertNil(icon.toolTip)
+        XCTAssertEqual(original, card.frame.size)
     }
 
     func testImageMessageReservesStableNativeRowGeometry() {

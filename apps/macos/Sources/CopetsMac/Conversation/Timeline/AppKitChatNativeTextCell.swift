@@ -115,7 +115,6 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
     private var timelineActions: [AppKitChatTimelineRow.Action] = []
     private var onAction: ((AppKitChatTimelineRow.Action) -> Void)?
     private var contextTimestamp = ""
-    private var hasVisibleMessageStatus = false
     private var messageStatusDetail = ""
     private var representedRowID: String?
     private var replyHeader: NSHostingView<MacReplyIdentityHeader>?
@@ -216,9 +215,9 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         disclosureButton.action = #selector(toggleDisclosure)
         disclosureButton.isHidden = true
         messageStatusButton.isBordered = false
-        messageStatusButton.imagePosition = .imageLeading
-        messageStatusButton.imageHugsTitle = true
-        messageStatusButton.font = .systemFont(ofSize: 10, weight: .medium)
+        messageStatusButton.title = ""
+        messageStatusButton.translatesAutoresizingMaskIntoConstraints = false
+        messageStatusButton.isHidden = true
         messageStatusButton.target = self
         messageStatusButton.action = #selector(showMessageStatusDetail)
         messageStatusButton.identifier = NSUserInterfaceItemIdentifier("chat.timeline.message-status")
@@ -245,6 +244,13 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
             label,
             disclosureButton
         ].forEach(cardView.addSubview)
+        cardView.addSubview(messageStatusButton)
+        NSLayoutConstraint.activate([
+            messageStatusButton.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 3),
+            messageStatusButton.bottomAnchor.constraint(equalTo: cardView.bottomAnchor),
+            messageStatusButton.widthAnchor.constraint(equalToConstant: 16),
+            messageStatusButton.heightAnchor.constraint(equalToConstant: MessageCardMetrics.contentInset)
+        ])
         withdrawnEditButton.translatesAutoresizingMaskIntoConstraints = false
         withdrawnEditButton.title = L10n("编辑")
         withdrawnEditButton.isBordered = false
@@ -919,21 +925,19 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
     }
 
     private func configureMessageStatus(_ status: UserMessageStatusPresentation?) {
-        hasVisibleMessageStatus = false
-        messageStatusButton.isHidden = true
+        messageStatusButton.isHidden = status == nil
         guard let status else {
-            cardView.toolTip = nil
+            messageStatusButton.toolTip = nil
             messageStatusDetail = ""
             return
         }
         let language = Locale.current.language.languageCode?.identifier ?? "en"
         messageStatusDetail = status.detail(languageCode: language)
-        cardView.toolTip = messageStatusDetail
-        messageStatusButton.title = status.shortLabel(languageCode: language)
         messageStatusButton.image = NSImage(
             systemSymbolName: status.symbolName,
             accessibilityDescription: messageStatusDetail
-        )
+        )?.withSymbolConfiguration(.init(pointSize: 8, weight: .medium))
+        messageStatusButton.imagePosition = .imageOnly
         messageStatusButton.contentTintColor = switch status.tone {
         case .neutral: NativeTimelineCardPalette.secondaryText
         case .amber: NSColor.systemOrange

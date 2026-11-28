@@ -137,10 +137,13 @@ public enum MessageMarkdown {
                 continue
             }
             if hasRenderedLine {
-                if typography.isReading && previousWasBlank {
+                if previousWasBlank {
                     // Preserve character offsets across skins without counting
                     // an empty source paragraph as another full-size text line.
                     let paragraph = NSMutableParagraphStyle()
+                    // Zero means unlimited in TextKit. Keep the source separator
+                    // selectable while giving its empty line no visible height.
+                    paragraph.maximumLineHeight = 0.001
                     paragraph.lineBreakMode = .byCharWrapping
                     attributed.append(NSAttributedString(string: "\n", attributes: [
                         .font: MessageFont.systemFont(ofSize: 1), .paragraphStyle: paragraph]))
@@ -214,8 +217,8 @@ public enum MessageMarkdown {
             } else if isThematicBreak(sourceLine) {
                 attributed.append(blockLine("────────", baseFont: baseFont, color: separatorColor, typography: typography))
             } else {
-                attributed.append(blockLine(displayLine, baseFont: baseFont, color: color, rendersMath: rendersMath, typography: typography,
-                    toleratesModelStrong: style == .agent, centersReadingLineBox: style == .user))
+                attributed.append(blockLine(line.isEmpty ? "" : displayLine, baseFont: baseFont, color: color, rendersMath: rendersMath, typography: typography,
+                    bodyParagraphSpacing: 0, toleratesModelStrong: style == .agent, centersReadingLineBox: style == .user))
             }
         }
         return attributed
