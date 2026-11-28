@@ -32,7 +32,7 @@ struct ConsoleConversationCardLabel<Summary: View>: View {
                         .help("已固定展示").accessibilityLabel("已固定展示")
                 }
                 if hasScheduledWake { ConsoleScheduledWakeIcon(isActive: isActive) }
-                if isUnread { Circle().fill(.red).frame(width: 6, height: 6) }
+                if isUnread { Circle().fill(.green).frame(width: 6, height: 6) }
             }
             summary
         }

@@ -1026,7 +1026,7 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(icon.contains(".overlay(alignment: .leading)"))
         #expect(icon.contains("Capsule()"))
         #expect(icon.contains("isSelected || hasUnread"))
-        #expect(icon.contains("isSelected ? Color.accentColor.opacity(0.78) : Color.red"))
+        #expect(icon.contains("isSelected ? Color.accentColor.opacity(0.78) : Color.green"))
         #expect(icon.contains("width: isSelected ? 4 : 8"))
         #expect(icon.contains("height: isSelected ? 24 : 8"))
         #expect(icon.contains(".padding(.leading, 2)"))
@@ -1063,7 +1063,7 @@ struct UnifiedConsoleControlSurfaceTests {
 
         #expect(header.contains("ConsoleGroupStatusIndicators(isExpanded: isExpanded, isProcessing: isWorking,"))
         #expect(source.contains("if !isExpanded && !isProcessing && hasUnread"))
-        #expect(source.contains("UnreadSessionDot(label: L10n(\"Unread Session\"))"))
+        #expect(source.contains("UnreadSessionDot(label: L10n(\"Unread Session\"), color: .green)"))
     }
 
     @Test
@@ -1102,8 +1102,12 @@ struct UnifiedConsoleControlSurfaceTests {
         let host = try source(named: "Console/UnifiedConsoleWorkTaskList.swift")
 
         #expect(host.contains("ConsoleTaskRowContent("))
-        #expect(row.contains("RoundedRectangle(cornerRadius: 5, style: .continuous)"))
-        #expect(row.contains(".padding(.horizontal, 8)"))
+        #expect(row.contains(".consoleHoverFeedback(enabled: showsHoverFeedback, isSelected: isSelected)"))
+        let surface = try source(named: "Console/ConsoleNavigationPolicies.swift")
+        #expect(surface.contains("RoundedRectangle(cornerRadius: 5, style: .continuous)"))
+        #expect(surface.contains("(isSelected || (isEnabled && isHovering)) ? 0.055 : 0"))
+        #expect(!row.contains(".controlBackgroundColor"))
+        #expect(!row.contains(".listRowBackground("))
         #expect(!row.contains("RoundedRectangle(cornerRadius: 10"))
     }
 
@@ -1130,7 +1134,7 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(row.contains(".frame(width: 8, height: 8)"))
         #expect(row.contains(".font(WorkbenchTypography.font(for: .navigation))"))
         #expect(row.contains(".lineLimit(1)"))
-        #expect(row.contains("RoundedRectangle(cornerRadius: 5, style: .continuous)"))
+        #expect(row.contains(".consoleHoverFeedback(enabled: showsHoverFeedback, isSelected: isSelected)"))
         #expect(row.contains("menuContent(session, $isRenaming)"))
     }
 
@@ -1161,7 +1165,7 @@ struct UnifiedConsoleControlSurfaceTests {
 
         #expect(host.contains("isUnread: session.map(isSessionUnread) ?? false"))
         #expect(row.contains("if isUnread"))
-        #expect(row.contains(".fill(Color.accentColor)"))
+        #expect(row.contains(".fill(Color.green)"))
         #expect(row.contains(".accessibilityLabel(L10n(\"Unread Session\"))"))
     }
 

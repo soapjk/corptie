@@ -314,13 +314,15 @@ struct MainWindowResizeLayoutTests {
 
     @Test
     func windowMinimumSizeIsSumOfVisibleColumnMinimums() {
-        // Navigation rail 64 + Project column 189 + transcript 360 + 12 padding.
+        // Navigation rail 64 + held Project column 284 + divider 1 + transcript 360 + 12 padding.
         // The toolbar folds to its icon-only compact form below this floor, so
         // the `+` and placeholder stay inside the glass shell at 360pt.
         #expect(MainWindowMinimumSizePolicy.contentMinSize(
             projectColumnCollapsed: false, navigationShowsLabels: false
-        ) == NSSize(width: 625, height: 480))
-        // Collapsing the Project column gives its 189pt back to the user.
+        ) == NSSize(width: 721, height: 480))
+        // A wider held sidebar and labelled rail both count while visible.
+        #expect(MainWindowMinimumSizePolicy.contentMinSize(projectColumnCollapsed: false,
+            navigationShowsLabels: true, projectWidth: 540, dividerThickness: 1).width == 1081)
         #expect(MainWindowMinimumSizePolicy.contentMinSize(
             projectColumnCollapsed: true, navigationShowsLabels: false
         ) == NSSize(width: 436, height: 480))
@@ -328,7 +330,7 @@ struct MainWindowResizeLayoutTests {
             projectColumnCollapsed: true, navigationShowsLabels: true
         ) == NSSize(width: 540, height: 480))
         #expect(MainWindowMinimumSizePolicy.defaultContentMinSize
-                == NSSize(width: 625, height: 480))
+                == NSSize(width: 721, height: 480))
         // The startup floor is deliberately larger than the resizable floor.
         #expect(MainWindowInitialLayout.minimumContentSize.width
                 > MainWindowMinimumSizePolicy.defaultContentMinSize.width)

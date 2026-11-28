@@ -134,11 +134,13 @@ struct ConsoleWindowSplitViewTests {
         controller.splitView.setPosition(400, ofDividerAt: 0)
         controller.view.layoutSubtreeIfNeeded()
         NotificationCenter.default.post(name: ConsoleNativeSplitView.didEndDividerTracking, object: window)
+        #expect(window.contentMinSize.width == 436 + children[0].view.frame.width + controller.splitView.dividerThickness)
         let before = children[1].view.frame.width
         let commits = controller.contentUpdateCount
         collapse.performClick(nil)
         controller.view.layoutSubtreeIfNeeded()
         #expect(controller.splitViewItems[0].isCollapsed)
+        #expect(window.contentMinSize.width == 436)
         #expect(!handle.isHidden)
         #expect(children[1].view.frame.width >= before + 399)
         #expect(!handle.showsButton)

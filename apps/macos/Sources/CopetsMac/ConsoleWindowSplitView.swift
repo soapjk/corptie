@@ -636,6 +636,7 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
     /// Counts real `detailController.host.rootView` assignments, independent of
     /// how often SwiftUI asks for an update during a live-resize gesture.
     private(set) var detailRootCommitCount = 0
+    private var heldProjectWidth = MainWindowMinimumSizePolicy.projectColumnDefaultWidth
     private var restoredWidth = false
     private var isRestoring = false
     /// The newest sidebar/detail values offered while the window is being
@@ -729,20 +730,25 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
         updateWindowMinimumSize()
     }
 
-    /// Keep the window floor equal to the sum of the visible column minimums.
-    /// Collapsing the Project outline frees its minimum width; expanding it asks for the
-    /// space back. Comparing before assigning avoids touching AppKit layout on
-    /// the many update passes that happen during a live resize.
+    /// Use the settled divider position. Reading the sidebar during live resize
+    /// would feed transient layout widths back into the native window constraint.
     private func updateWindowMinimumSize() {
         guard let window = view.window else { return }
         let showsLabels = widthDefaults.bool(forKey: "ui.navigation.showLabels")
         let collapsed = splitViewItems.first?.isCollapsed ?? false
         let minimum = MainWindowMinimumSizePolicy.contentMinSize(
             projectColumnCollapsed: collapsed,
-            navigationShowsLabels: showsLabels
+            navigationShowsLabels: showsLabels, projectWidth: heldProjectWidth,
+            dividerThickness: splitView.dividerThickness
         )
         guard window.contentMinSize != minimum else { return }
         window.contentMinSize = minimum
+        var frame = window.frame
+        let minimumFrameWidth = window.frameRect(forContentRect: NSRect(origin: .zero, size: minimum)).width
+        if frame.width < minimumFrameWidth {
+            frame.size.width = minimumFrameWidth
+            window.setFrame(frame, display: true)
+        }
     }
 
     override func viewDidLayout() {
@@ -873,11 +879,14 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
         let minimum = MainWindowMinimumSizePolicy.projectColumnMinimumWidth
         let preferred = stored > 0 ? stored : (mode == .taskCards ? 540 : MainWindowMinimumSizePolicy.projectColumnDefaultWidth)
         let maximum = max(minimum,
-                          splitView.bounds.width - MainWindowMinimumSizePolicy.transcriptMinimumWidth)
+                          splitView.bounds.width - splitView.dividerThickness - MainWindowMinimumSizePolicy.transcriptMinimumWidth
+                              - 2 * MainWindowPageLayoutMetrics.outerPadding)
         splitViewItems[0].holdingPriority = .defaultLow
-        splitView.setPosition(min(max(minimum, preferred), maximum), ofDividerAt: 0)
+        heldProjectWidth = min(max(minimum, preferred), min(maximum, splitViewItems[0].maximumThickness))
+        splitView.setPosition(heldProjectWidth, ofDividerAt: 0)
         splitViewItems[0].holdingPriority = .defaultHigh
         isRestoring = false
+        if isActive { updateWindowMinimumSize() }
     }
 
     private func saveWidth() {
@@ -891,6 +900,10 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
               !splitView.isHiddenOrHasHiddenAncestor,
               let window = notification.object as? NSWindow, window === view.window else { return }
         saveWidth()
+        if !splitViewItems[0].isCollapsed {
+            heldProjectWidth = sidebarController.view.frame.width
+        }
+        updateWindowMinimumSize()
         splitViewItems[0].holdingPriority = .defaultHigh
     }
 

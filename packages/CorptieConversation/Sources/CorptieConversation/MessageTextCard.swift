@@ -382,7 +382,9 @@ public struct MessageTextCard<Content: View>: View {
 public struct UserMessageStatusIcon: View {
     public static let symbolSize: CGFloat = 11
     public static let targetSize: CGFloat = 16
-    public static let overhang: CGFloat = 5
+    // At x = 3 pt the 14 pt continuous corner crosses about 6 pt above the bottom.
+    public static let leadingOverhang: CGFloat = 5
+    public static let bottomOverhang: CGFloat = 2
 
     let status: UserMessageStatusPresentation
     public init(status: UserMessageStatusPresentation) { self.status = status }
@@ -403,7 +405,7 @@ public struct UserMessageStatusIcon: View {
             .contentShape(Rectangle())
             .help(detail)
             .accessibilityLabel(detail)
-            .offset(x: -Self.overhang, y: Self.overhang)
+            .offset(x: -Self.leadingOverhang, y: Self.bottomOverhang)
     }
 }
 #endif

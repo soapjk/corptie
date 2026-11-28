@@ -108,8 +108,16 @@ struct SessionConversationSurface: View {
            event.revision >= (cached?.revision ?? 0) { return event }
         return cached
     }
+    private var deliveries: [ChecklistDelivery] {
+        cachedSessionId == sessionId ? cachedChecklistDock.deliveries : []
+    }
+    private var deliveryControl: AnyView? {
+        guard !deliveries.isEmpty else { return nil }
+        return AnyView(ChecklistDeliveryButton(records: deliveries, plans: cachedChecklistDock.deliveryPlans,
+            sessionID: sessionId).id(sessionId))
+    }
     private var hasPinnedChecklist: Bool {
-        !showsWelcome && currentChecklist != nil && currentChecklist?.closed != true
+        !showsWelcome && ((currentChecklist != nil && currentChecklist?.closed != true) || !deliveries.isEmpty)
     }
     /// Eligibility is independent of visibility and quick-message availability.
     private var usesJumpControlSlot: Bool {
@@ -701,13 +709,28 @@ struct SessionConversationSurface: View {
                         .allowsHitTesting(false).accessibilityHidden(true)
                 } else { jumpControlSlot }
             }
-            if hasPinnedChecklist, let plan = currentChecklist {
-                PinnedExecutionChecklistCard(plan: plan,
+            if hasPinnedChecklist, let plan = currentChecklist, plan.closed != true {
+                PinnedExecutionChecklistCard(plan: plan, deliveryControl: deliveryControl,
                     jumpControl: showsFloatingJumpControl ? AnyView(jumpControlSlot) : nil,
                     active: acceptsPresentationUpdates)
                     .id(sessionId + ":" + plan.planId)
                     .modifier(WorkbenchReadingLane(compact: compactComposer))
                     .padding(.bottom, Self.checklistBottomSpacing)
+            }
+            if hasPinnedChecklist, currentChecklist == nil || currentChecklist?.closed == true {
+                HStack {
+                    Label("交付记录", systemImage: "tray.full")
+                    Spacer()
+                    deliveryControl
+                }
+                .font(.caption)
+                .padding(.horizontal, 10).frame(height: 36)
+                .platformGlassSurface(in: RoundedRectangle(cornerRadius: 14, style: .continuous), variant: .regular)
+                .overlay(alignment: .top) {
+                    if showsFloatingJumpControl { jumpControlSlot.offset(y: -(ComposerQuickMessagesBar.jumpControlSize + 8)) }
+                }
+                .modifier(WorkbenchReadingLane(compact: compactComposer))
+                .padding(.bottom, Self.checklistBottomSpacing)
             }
             if showsDockQuickMessages {
                 dockQuickMessages
