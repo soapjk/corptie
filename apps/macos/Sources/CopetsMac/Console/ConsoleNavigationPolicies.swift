@@ -18,7 +18,7 @@ private struct ConsoleHoverFeedback: ViewModifier {
             .background {
                 if enabled {
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(Color.primary.opacity(isSelected ? 0.055 : isEnabled && isHovering ? 0.065 : 0))
+                        .fill(Color.primary.opacity((isSelected || (isEnabled && isHovering)) ? 0.055 : 0))
                         .padding(.leading, leadingInset)
                         .allowsHitTesting(false)
                 }
@@ -254,7 +254,7 @@ struct ConsoleGroupStatusIndicators: View {
 
     var body: some View {
         if !isExpanded && !isProcessing && hasUnread {
-            UnreadSessionDot(label: L10n("Unread Session"))
+            UnreadSessionDot(label: L10n("Unread Session"), color: .green)
         }
     }
 }

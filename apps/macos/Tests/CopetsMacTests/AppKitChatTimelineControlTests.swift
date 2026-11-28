@@ -829,7 +829,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         XCTAssertTrue(icon.superview === cell)
         let badge = icon.convert(icon.bounds, to: card)
         XCTAssertEqual(badge.minX, -5, accuracy: 0.5)
-        XCTAssertEqual(card.isFlipped ? badge.maxY - card.bounds.maxY : -badge.minY, 5, accuracy: 0.5)
+        XCTAssertEqual(card.isFlipped ? card.bounds.maxY - badge.midY : badge.midY, 6, accuracy: 0.5)
         XCTAssertLessThan(badge.midX, MessageCardMetrics.contentInset)
         XCTAssertEqual(icon.toolTip, status.detail(
             languageCode: Locale.current.language.languageCode?.identifier ?? "en"))

@@ -7,6 +7,7 @@ public struct TaskExecutionChecklist: View {
     public let plan: ConversationExecutionPlan
     public let width: CGFloat
     public var canEdit: Bool
+    public var headerAccessory: AnyView?
     public var isExpanded: Bool?
     public var onToggleExpansion: (() -> Void)?
     public var compactSummary: String?
@@ -25,9 +26,10 @@ public struct TaskExecutionChecklist: View {
         var text: String
         var condition: String
     }
-    public init(plan: ConversationExecutionPlan, width: CGFloat, canEdit: Bool = true,
+    public init(plan: ConversationExecutionPlan, width: CGFloat, canEdit: Bool = true, headerAccessory: AnyView? = nil,
                 isExpanded: Bool? = nil, onToggleExpansion: (() -> Void)? = nil, compactSummary: String? = nil, openAssignment: ((ConversationExecutionPlan.Assignment) -> Void)? = nil, submit: @escaping (ExecutionChecklistCommand) async throws -> Void) {
         self.plan = plan; self.width = width; self.canEdit = canEdit; self.submit = submit
+        self.headerAccessory = headerAccessory
         self.isExpanded = isExpanded; self.onToggleExpansion = onToggleExpansion; self.openAssignment = openAssignment; self.compactSummary = compactSummary
     }
     public static func columns(for width: CGFloat) -> Int { max(1, min(3, Int((width + 12) / 252))) }
@@ -71,6 +73,7 @@ public struct TaskExecutionChecklist: View {
                     .help(heading)
                     .frame(maxWidth: isCompact ? .infinity : nil, alignment: .leading)
                 Spacer(minLength: 0)
+                headerAccessory
                 Text(isCompact ? "\(completed)/\(plan.steps.count)" : "已完成 \(completed)/\(plan.steps.count)")
                     .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize()
                 if !isClosed && canEdit && (!isCompact || expanded) {
@@ -98,7 +101,19 @@ public struct TaskExecutionChecklist: View {
                     if let state = plan.continuation, state.canPause || state.canResume {
                         Button {
                             send(.init(action: state.canResume ? "resume" : "pause", revision: plan.revision))
-                        } label: { Text(state.canResume ? "继续" : "暂停", bundle: .module) }.font(.caption).disabled(busy)
+                        } label: {
+                            Label {
+                                Text(state.canResume ? "继续" : "暂停", bundle: .module)
+                            } icon: {
+                                Image(systemName: state.canResume ? "play.fill" : "pause.fill")
+                            }
+                            .labelStyle(.titleAndIcon)
+                            .fixedSize()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .font(.caption)
+                        .disabled(busy)
                     }
                     Button { send(.init(action: "close", revision: plan.revision)) } label: {
                         Image(systemName: "xmark").frame(width: 18, height: 20).contentShape(Rectangle())
@@ -108,7 +123,7 @@ public struct TaskExecutionChecklist: View {
                 }
             }
             .frame(height: 20)
-            if let state = plan.continuation {
+            if (!isCompact || expanded), let state = plan.continuation {
                 Group {
                     if let reason = state.reason { Text(reason) }
                     else { Text(LocalizedStringKey(state.statusTitle), bundle: .module) }

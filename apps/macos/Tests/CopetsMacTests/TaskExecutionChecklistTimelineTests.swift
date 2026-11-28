@@ -19,6 +19,19 @@ final class TaskExecutionChecklistTimelineTests: XCTestCase {
                 "updatedAt": "2026-11-04T00:00:00Z", "steps": steps]]
         return try JSONDecoder().decode(CodexThreadItem.self, from: JSONSerialization.data(withJSONObject: fields))
     }
+    func testCollapsedHeaderWithPauseOrResumeFitsOneLine() throws {
+        var plan = try XCTUnwrap(item(count: 2).executionPlan)
+        for paused in [false, true] {
+            plan.continuation = try JSONDecoder().decode(ClientChecklistContinuation.self, from: Data("""
+            {"enabled":true,"state":"idle","generation":1,"nextStepIds":[],"canPause":\(!paused),"canResume":\(paused)}
+            """.utf8))
+            let header = TaskExecutionChecklist(plan: plan, width: 380, isExpanded: false,
+                                               compactSummary: "待执行：验证修改") { _ in }
+            let host = NSHostingView(rootView: header.frame(width: 380).fixedSize(horizontal: false, vertical: true))
+            XCTAssertEqual(host.fittingSize.height, 20, accuracy: 1)
+        }
+    }
+
     private struct JumpProbe: NSViewRepresentable {
         func makeNSView(context: Context) -> NSView {
             let view = NSView(); view.identifier = .init("jump-probe"); return view
@@ -233,6 +246,28 @@ final class TaskExecutionChecklistTimelineTests: XCTestCase {
         XCTAssertNil(ConversationChecklistDockProjection(rows: [normal]).checklist)
         XCTAssertTrue(ConversationChecklistDockProjection(rows: []).timelineRows.isEmpty)
     }
+    func testDeliveriesShareOneDockAndLeaveFinalAnswersAndDecisionsInHistory() {
+        func row(_ id: String, _ kind: String?) -> AppKitChatTimelineRow {
+            var row = AppKitChatTimelineRow(id: id, contentRevision: 1, nativeText: id,
+                copyText: id, nativeStyle: .agent, title: "", metadata: "", expandableTurnId: nil, isExpanded: false)
+            if let kind {
+                row.coordinationEvent = ConversationCoordinationEvent(rawMetadataJSON:
+                    #"{"coordinationEvent":{"kind":"\#(kind)","batchId":"plan-A"}}"#)
+            }
+            return row
+        }
+        let first = row("first", "delivery")
+        let second = row("second", "delivery")
+        let rows = [first, first, second, row("answer", nil), row("needs-input", "decision")]
+        var dock = ConversationChecklistDockProjection(rows: rows)
+        XCTAssertEqual(dock.deliveries.map(\.id), ["first", "second"])
+        XCTAssertEqual(dock.timelineRows.map(\.id), ["answer", "needs-input"])
+        var updated = rows
+        updated[2].nativeText = "updated link"
+        XCTAssertFalse(dock.update(rows: updated, previousRows: rows))
+        XCTAssertEqual(dock.deliveries.last?.text, "updated link")
+    }
+
     func testTextUpdatesReuseStructureButRefreshRowsAndChecklistChangesRebuild() throws {
         let planRow = builder.nativeAppKitRow(ChatDisplayEntry(kind: .message(try item(count: 8))), expandedTurnIds: [])
         let message = AppKitChatTimelineRow(id: "stream", contentRevision: 1, nativeText: "Before",

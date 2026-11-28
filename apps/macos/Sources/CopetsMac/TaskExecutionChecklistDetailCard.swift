@@ -15,6 +15,9 @@ func desktopExecutionChecklistAPI() throws -> ClientExecutionChecklistAPI {
 /// Prepared when message data changes, never while scrolling or expanding.
 struct ConversationChecklistDockProjection {
     var timelineRows: [AppKitChatTimelineRow] = []
+    var deliveries: [ChecklistDelivery] = []
+    var deliveryPlans: [String: ConversationExecutionPlan] = [:]
+    private var deliverySourceIndices: [Int] = []
     var checklist: ConversationExecutionPlan?
     var latestChecklist: ConversationExecutionPlan?
     var timelineIndexByRowID: [String: Int] = [:]
@@ -26,7 +29,7 @@ struct ConversationChecklistDockProjection {
     @discardableResult
     mutating func update(rows: [AppKitChatTimelineRow], previousRows: [AppKitChatTimelineRow]) -> Bool {
         let sameStructure = rows.count == previousRows.count && zip(previousRows, rows).allSatisfy { old, next in
-            old.id == next.id && old.expandableTurnId == next.expandableTurnId
+            old.id == next.id && old.coordinationEvent == next.coordinationEvent && old.expandableTurnId == next.expandableTurnId
                 && old.executionPlan?.planId == next.executionPlan?.planId
                 && old.executionPlan?.revision == next.executionPlan?.revision
                 && old.executionPlan?.taskId == next.executionPlan?.taskId
@@ -37,12 +40,25 @@ struct ConversationChecklistDockProjection {
             return true
         }
         timelineRows = timelineSourceIndices.map { rows[$0] }
+        deliveries = deliverySourceIndices.map { ChecklistDelivery(row: rows[$0]) }
         return false
     }
 
     init(rows: [AppKitChatTimelineRow]) {
         timelineRows.reserveCapacity(rows.count)
+        var deliveryIDs = Set<String>()
         for (index, row) in rows.enumerated() {
+            if row.coordinationEvent?.kind == "delivery" {
+                if deliveryIDs.insert(row.id).inserted {
+                    deliveries.append(ChecklistDelivery(row: row))
+                    deliverySourceIndices.append(index)
+                }
+                continue
+            }
+            if let plan = row.executionPlan, plan.taskId != nil,
+               plan.revision >= (deliveryPlans[plan.planId]?.revision ?? 0) {
+                deliveryPlans[plan.planId] = plan
+            }
             if let turnID = row.expandableTurnId, disclosureRowIndices[turnID] == nil {
                 disclosureRowIndices[turnID] = index
             }
@@ -99,6 +115,7 @@ struct ChecklistDisclosureVisibility {
 /// A sibling of the message scroller, so reading history cannot hide it.
 struct PinnedExecutionChecklistCard: View {
     let plan: ConversationExecutionPlan
+    var deliveryControl: AnyView? = nil
     var jumpControl: AnyView? = nil
     var active = true
     @State private var width: CGFloat = 300
@@ -121,7 +138,7 @@ struct PinnedExecutionChecklistCard: View {
         ScrollView(.vertical) {
             if let taskID = plan.taskId {
                 DesktopExecutionChecklistContent(plan: plan, taskID: taskID, width: width - 20,
-                    isExpanded: expanded, onToggleExpansion: toggleExpansion, compact: true)
+                    isExpanded: expanded, onToggleExpansion: toggleExpansion, compact: true, deliveryControl: deliveryControl)
                     .padding(.horizontal, 10).padding(.vertical, 8)
                     // Probe the floating card's own scroll content, never the
                     // transcript or Detail rail. Use the exact Project navigation
@@ -131,6 +148,7 @@ struct PinnedExecutionChecklistCard: View {
         }
         // SwiftUI and the native configuration receive the same gate, including
         // first layout; neither can reopen it during disclosure animation.
+        .scrollDisabled(!expanded)
         .scrollIndicators(allowsIndicator ? .automatic : .hidden)
         .frame(height: Self.height(plan: plan, width: width, expanded: expanded))
         .frame(maxWidth: 780)
@@ -243,11 +261,12 @@ struct DesktopExecutionChecklistContent: View {
     var isExpanded: Bool? = nil
     var onToggleExpansion: (() -> Void)? = nil
     var compact = false
+    var deliveryControl: AnyView? = nil
     var observesAssignments = true
     @State private var assignmentRefresh: Task<Void, Never>?
     @State private var savedPlan: ConversationExecutionPlan?
     var body: some View {
-        TaskExecutionChecklist(plan: currentPlan, width: width, canEdit: canEdit,
+        TaskExecutionChecklist(plan: currentPlan, width: width, canEdit: canEdit, headerAccessory: deliveryControl,
                                isExpanded: isExpanded, onToggleExpansion: onToggleExpansion,
                                compactSummary: compact ? NativePlanChecklistHeightCache.shared.summary(of: currentPlan, width: width) : nil, openAssignment: { assignment in
                                    guard let childID = assignment.taskId, let childSessionID = assignment.sessionId else { return }

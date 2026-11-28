@@ -252,8 +252,8 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         ].forEach(cardView.addSubview)
         addSubview(messageStatusButton)
         NSLayoutConstraint.activate([
-            messageStatusButton.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: -UserMessageStatusIcon.overhang),
-            messageStatusButton.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: UserMessageStatusIcon.overhang),
+            messageStatusButton.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: -UserMessageStatusIcon.leadingOverhang),
+            messageStatusButton.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: UserMessageStatusIcon.bottomOverhang),
             messageStatusButton.widthAnchor.constraint(equalToConstant: UserMessageStatusIcon.targetSize),
             messageStatusButton.heightAnchor.constraint(equalToConstant: UserMessageStatusIcon.targetSize)
         ])

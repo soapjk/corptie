@@ -138,7 +138,7 @@ struct ConsoleProjectRail: View {
         .overlay(alignment: .leading) {
             if isSelected || hasUnread {
                 Capsule()
-                    .fill(isSelected ? Color.accentColor.opacity(0.78) : Color.red)
+                    .fill(isSelected ? Color.accentColor.opacity(0.78) : Color.green)
                     .frame(
                         width: isSelected ? 4 : 8,
                         height: isSelected ? 24 : 8

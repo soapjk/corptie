@@ -93,11 +93,14 @@ enum MainWindowMinimumSizePolicy {
     /// Keep in sync with `MainWindowContentView`'s labelled rail width.
     static let labelledNavigationRailWidth: CGFloat = 168
 
-    static func contentMinSize(projectColumnCollapsed: Bool, navigationShowsLabels: Bool) -> NSSize {
+    static func contentMinSize(projectColumnCollapsed: Bool, navigationShowsLabels: Bool,
+                               projectWidth: CGFloat = projectColumnDefaultWidth,
+                               dividerThickness: CGFloat = 1) -> NSSize {
         let navigationWidth = navigationShowsLabels
             ? labelledNavigationRailWidth
             : MainNavigationRailLayout.width
-        let columns = (projectColumnCollapsed ? 0 : projectColumnMinimumWidth) + transcriptMinimumWidth
+        let project = projectColumnCollapsed ? 0 : max(projectColumnMinimumWidth, projectWidth) + dividerThickness
+        let columns = project + transcriptMinimumWidth
         return NSSize(
             width: navigationWidth + columns + MainWindowPageLayoutMetrics.outerPadding * 2,
             height: minimumContentHeight

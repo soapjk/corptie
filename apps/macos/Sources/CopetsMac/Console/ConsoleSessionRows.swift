@@ -171,10 +171,10 @@ enum ConsoleSessionItemLayout {
 
     var height: CGFloat {
         switch self {
-        case .chat: 54
+        case .chat: 34
         case .compact: 34
         case .projectDiscussion, .groupedTask: 52
-        case .listedTask: 76
+        case .listedTask: 56
         }
     }
 }
@@ -231,26 +231,26 @@ struct ConsoleSessionListItem: View {
         }
     }
 
-    @ViewBuilder private var identityIcons: some View {
-        if let identity { SessionTitleIdentityIcons(identity: identity, size: 14).fixedSize() }
+    @ViewBuilder private var roleAvatar: some View {
+        if let identity, let roleID = identity.roleID {
+            SessionRoleAvatar(identity: identity, roleID: roleID, size: 14)
+        }
     }
 
     private func chatRow(_ identity: SessionTitleIdentity) -> some View {
         HStack(spacing: 9) {
-            SessionRoleAvatar(identity: identity, roleID: identity.roleID ?? session?.id ?? title, size: 38)
+            SessionRoleAvatar(identity: identity, roleID: identity.roleID ?? session?.id ?? title, size: 13)
             titleLabel
             Spacer(minLength: 0)
-            VStack(alignment: .trailing, spacing: 2) {
+            VStack(alignment: .trailing, spacing: 0) {
                 HStack(spacing: 4) { statusIndicators }
                 Spacer(minLength: 0)
-                HStack(spacing: 4) {
-                    SessionProviderIcon(identity: identity, size: 15)
-                    Text(identity.providerName).foregroundStyle(.secondary)
-                }
-                .accessibilityElement(children: .combine)
+                Text(identity.providerName)
+                    .foregroundStyle(.secondary)
+                    .help(identity.providerHelp)
             }
             .font(.caption)
-            .frame(height: 38)
+            .frame(height: 30)
         }
     }
 
@@ -288,7 +288,7 @@ struct ConsoleSessionListItem: View {
         }
         if isUnread {
             Circle()
-                .fill(Color.accentColor)
+                .fill(Color.green)
                 .frame(width: 8, height: 8)
                 .accessibilityLabel(L10n("Unread Session"))
                 .help(L10n("Unread Session"))
@@ -313,19 +313,19 @@ struct ConsoleSessionListItem: View {
                     if layout == .chat, let identity {
                         chatRow(identity)
                     } else {
-                        VStack(alignment: .leading, spacing: 3) {
+                        VStack(alignment: .leading, spacing: layout == .listedTask ? 2 : 3) {
                             if let projectName, layout == .listedTask || layout == .projectDiscussion {
                                 line { Text(projectName).foregroundStyle(.secondary) } trailing: { statusIndicators }
                             }
                             line { titleLabel } trailing: {
-                                if layout == .compact || layout == .projectDiscussion { identityIcons }
+                                if layout == .compact || layout == .projectDiscussion { roleAvatar }
                                 if layout == .compact || layout == .groupedTask { statusIndicators }
                             }
                             if layout == .listedTask || layout == .groupedTask {
                                 line {
                                     SessionBranchLabel(path: session?.external?.workspace?.path ?? session?.external?.cwd,
                                                        snapshot: session?.external?.workspace?.branchName)
-                                } trailing: { identityIcons }
+                                } trailing: { roleAvatar }
                                 .frame(minHeight: 14)
                             }
                         }
@@ -345,17 +345,12 @@ struct ConsoleSessionListItem: View {
             }
         }
         .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-        .background(isSelected ? Color.clear : Color(nsColor: .controlBackgroundColor).opacity(0.65), in: RoundedRectangle(cornerRadius: 7))
+        .padding(.vertical, layout == .chat || layout == .listedTask ? 2 : 6)
         .buttonStyle(SessionSelectionPressStyle())
-        .consoleHoverFeedback(enabled: showsHoverFeedback)
+        .consoleHoverFeedback(enabled: showsHoverFeedback, isSelected: isSelected)
         .disabled(task?.deletionStatus == "deleting")
         .help([title, outlineActivity.map { L10n($0.title) } ?? sessionActivity.label, outlineActivity.flatMap { $0.reason.isEmpty ? nil : $0.reason }, session?.external?.provider].compactMap { $0 }.joined(separator: " · "))
-        .listRowBackground(
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(isSelected ? Color.primary.opacity(0.055) : Color.clear)
-                .padding(.horizontal, 8)
-        )
+
     }
 }
 

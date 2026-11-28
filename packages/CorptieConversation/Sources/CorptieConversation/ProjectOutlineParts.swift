@@ -25,10 +25,14 @@ public enum ProjectOutlineMetrics {
 /// Red 8pt dot placed at the trailing edge of headers and rows with unread agent output.
 public struct UnreadSessionDot: View {
     private let label: String
-    public init(label: String = "未读会话") { self.label = label }
+    private let color: Color
+    public init(label: String = "未读会话", color: Color = .red) {
+        self.label = label
+        self.color = color
+    }
     public var body: some View {
         Circle()
-            .fill(Color.red)
+            .fill(color)
             .frame(width: ProjectOutlineMetrics.unreadDotDiameter, height: ProjectOutlineMetrics.unreadDotDiameter)
             .accessibilityLabel(label)
     }
