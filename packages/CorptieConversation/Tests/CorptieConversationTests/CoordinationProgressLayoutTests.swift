@@ -35,7 +35,7 @@ struct CoordinationProgressLayoutTests {
         let item = try #require(progress(count: 1, summary: "旧进度", state: "blocked", reason: "需要提供工作区").items.first)
         #expect(item.previewSummary == "需要提供工作区")
         #expect(item.statusTitle == "受阻")
-        #expect(try progress(count: 1, state: "needs_review").items.first?.statusTitle == "待审查")
+        #expect(try progress(count: 1, state: "needs_review").items.first?.statusTitle == "空闲")
         #expect(try progress(count: 1, state: "future").items.first?.statusTitle == "状态待确认")
     }
 }

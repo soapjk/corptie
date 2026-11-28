@@ -1,3 +1,4 @@
+import { availableShortWorktreePath } from "../utils/createGitWorktree.mjs";
 import {isWorkspaceOutcomeUnknown} from "./projectWorkspaceOutcome.mjs";
 import { createScopedGitWorkspaceSnapshot as readScopedWorkspace } from "../utils/gitWorktreeInventory.mjs";
 import { createHash } from "node:crypto";
@@ -52,7 +53,8 @@ async function prepareConversationForkWorkspace(source, targetId) {
     throw Object.assign(new Error("源会话没有有效的 Git Worktree 绑定。"), { code: "FORK_WORKSPACE_UNAVAILABLE" });
   }
   const suffix = createHash("sha256").update(targetId).digest("hex").slice(0, 24);
-  const targetPath = resolve((typeof layout==="function"?layout():layout).worktreesDirectory, logical.repositoryId.split(":").at(-1), `fork-${suffix}`);
+  const directory = resolve((typeof layout === "function" ? layout() : layout).worktreesDirectory, logical.repositoryId.split(":").at(-1));
+  const targetPath = await availableShortWorktreePath(directory, "fk", targetId);
   const created = await createForkWorktree({ sourcePath, targetPath, branchName: `fork/${suffix}` });
   try {
     const snapshot = await createScopedGitWorkspaceSnapshot(targetPath);

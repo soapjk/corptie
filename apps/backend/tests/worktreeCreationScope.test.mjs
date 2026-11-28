@@ -38,3 +38,13 @@ test('released stale integration plan does not reserve the parent while live/unv
  assert.equal(integrationBlocksWorkspaceCapture({...job,details:{...details,dispatchSafety:{...details.dispatchSafety,blockedWorktreeIds:['parent']}}},'parent'),true);
  assert.equal(integrationBlocksWorkspaceCapture({...job,details:{...details,dispatchSafety:{...details.dispatchSafety,safeWorktrees:[]}}},'parent'),true);
 });
+
+test("occupied managed names get a short alternative and creation never adopts an existing directory", async t => {
+  const { availableShortWorktreePath, createGitWorktree } = await import("../src/utils/createGitWorktree.mjs");
+  const directory = await mkdtemp(join(tmpdir(), "corptie-name-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const first = await availableShortWorktreePath(directory, "br", "feature/one");
+  await mkdir(first);
+  assert.equal(await availableShortWorktreePath(directory, "br", "feature/one"), first + "-2");
+  await assert.rejects(createGitWorktree(assert.fail, directory, { targetPath: first, branch: "feature/one" }), /already exists/);
+});

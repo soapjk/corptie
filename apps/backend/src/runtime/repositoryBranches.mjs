@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import { mkdir, lstat, stat } from "node:fs/promises";
+import { availableShortWorktreePath, createGitWorktree } from "../utils/createGitWorktree.mjs";
+import { stat } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { inspectGitWorkspace, listGitWorktrees } from "../utils/gitWorktreeInventory.mjs";
 import { redactInlineSecrets } from "../utils/providerRawMetadata.mjs";
@@ -88,11 +88,8 @@ export class RepositoryBranches {
       const configured = this.git.taskWorktreesRoot;
       const base = typeof configured === "function" ? configured({ repositoryId: root.repositoryId, mainPath: root.path }) : configured;
       const directory = resolve(base ?? resolve(dirname(root.path), ".corptie-worktrees-" + root.repositoryId.split(":").at(-1)));
-      path = resolve(directory, "branch-" + createHash("sha256").update(branch.name).digest("hex").slice(0, 24));
-      await mkdir(directory, { recursive: true });
-      const exists = await lstat(path).catch(error => { if (error.code !== "ENOENT") throw error; });
-      if (exists) throw branchError("WORKTREE_PATH_OCCUPIED", "The managed branch checkout path is already occupied.");
-      await this.#command(root.path, ["worktree", "add", "--", path, branch.name]);
+      path = await availableShortWorktreePath(directory, "br", branch.name);
+      await createGitWorktree(this.#command.bind(this), root.path, { targetPath: path, branch: branch.name });
     }
     const snapshot = await this.git.operationSnapshot(path);
     const tree = snapshot.worktrees.find(tree => tree.branchName === branch.name && tree.path === path);

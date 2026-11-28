@@ -1,3 +1,4 @@
+import { createGitWorktree } from "../src/utils/createGitWorktree.mjs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
@@ -35,7 +36,7 @@ try {
     const sources = [];
     for (let index = 0; index < count; index++) {
       const path = join(directory, `source-${index}`);
-      await git(main, "worktree", "add", "-b", `source-${index}`, path, base);
+      await createGitWorktree((cwd, argv) => git(cwd, ...argv), main, { newBranch: `source-${index}`, targetPath: path, baseRef: base });
       await writeFile(join(path, `source-${index}.txt`), "source\n");
       await git(path, "add", ".");
       await git(path, "commit", "-m", "source");

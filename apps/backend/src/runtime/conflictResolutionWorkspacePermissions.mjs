@@ -49,7 +49,7 @@ export async function upgradeConflictResolutionWritableRoots(workspace, currentR
   const knownBranch = typeof workspace?.branchName === "string" ? workspace.branchName.trim() : "";
   if (!path || !workspace?.worktreeId || (
     !knownBranch.startsWith("integration/")
-    && !basename(path).startsWith("corptie-integration-worktree-")
+    && !isIntegrationPath(path)
   )) return currentRoots;
   try {
     return await conflictResolutionWritableRoots(workspace, inspect, readBranch);
@@ -61,7 +61,7 @@ export async function upgradeConflictResolutionWritableRoots(workspace, currentR
 
 export async function isConflictResolutionWorkspace(workspace, inspect, readBranch) {
   const path = typeof workspace?.path === "string" ? workspace.path.trim() : "";
-  if (!path || !workspace?.worktreeId || !basename(path).startsWith("corptie-integration-worktree-")) {
+  if (!path || !workspace?.worktreeId || !isIntegrationPath(path)) {
     return false;
   }
   try {
@@ -86,4 +86,8 @@ function permissionError(code, message) {
   error.code = code;
   error.statusCode = 409;
   return error;
+}
+
+function isIntegrationPath(path) {
+  return basename(path).startsWith("corptie-integration-worktree-") || /^int-[0-9a-f]{12}$/.test(basename(path));
 }

@@ -449,8 +449,8 @@ export class SessionCollaborationDatabaseService {
       }
     }
     if (item.closeoutMode!=null || item.reviewCriteria!=null) {
-      if(request.action==="request_reclamation" || !["host_on_result","model_review","user_signoff"].includes(item.closeoutMode))
-        throw coded("INVALID_CLOSEOUT_MODE","收尾策略必须随开发指令登记。",400);
+      if((request.action==="send" && !replay) || request.action==="request_reclamation" || !["host_on_result","model_review","user_signoff"].includes(item.closeoutMode))
+        throw coded("INVALID_CLOSEOUT_MODE","收尾策略只能在创建子任务时指定。要修改自动回收，请使用专门的设置操作。",400);
       if(item.closeoutMode==="model_review") {
         if(typeof item.reviewCriteria!=="string" || !item.reviewCriteria.trim() || item.reviewCriteria.length>2000)
           throw coded("REVIEW_CRITERIA_REQUIRED","请说明需要模型评审的具体标准。",400);

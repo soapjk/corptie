@@ -13,7 +13,8 @@ test('delivery contention waits without displaying a failed task or a user decis
   assert.equal(projectCoordinationAssignment(row('a','completed',{reclamationError:'GIT_ARTIFACT_POLICY_REJECTED · nested/README.md'})).state, 'blocked');
 });
 test('finished model executions and unknown data never imply delivery or acceptance',()=>{
- for(const state of ['completed','future-status'])assert.equal(projectCoordinationAssignment(row('a',state)).state,'needs_review');
+ assert.equal(projectCoordinationAssignment(row('a','completed')).state,'idle');
+ assert.equal(projectCoordinationAssignment(row('a','future-status')).state,'needs_attention');
  assert.equal(projectCoordinationAssignment(row('a','completed',{deliveryVerified:true})).state,'delivered');
  assert.equal(projectCoordinationAssignment(row('a','completed',{acceptanceVerified:true})).state,'accepted');
  assert.equal(projectCoordinationAssignment(row('a','running',{inconsistent:true})).state,'needs_attention');
@@ -41,7 +42,7 @@ test('projection bounds a large batch preview and does not rewrite input authori
 
 test('delivery and cleanup phases preserve truthful progress rather than stale dispatch failure',()=>{
  const delivery=projectCoordinationAssignment(row('delivery','completed',{phase:'delivery',deliveryState:'running'}));
- assert.equal(delivery.state,'needs_review');assert.equal(delivery.phase,'delivery');
+ assert.equal(delivery.state,'running');assert.equal(delivery.phase,'delivery');
  const blocked=projectCoordinationAssignment(row('cleanup','completed',{phase:'reclamation',deliveryState:'blocked'}));
  assert.equal(blocked.state,'blocked');assert.equal(blocked.phase,'reclamation');
  const shadow=projectCoordinationAssignment(row('followup','blocked',{phase:'shadow',previousExecutionStatus:'completed'}));
@@ -62,4 +63,11 @@ test('a reclamation request keeps pauses and exposes a cancelled review',()=>{
   assert.match(cancelled.reason,/已取消/);
   const failedCleanup=projectCoordinationAssignment(row('c','completed',{...base,deliveryVerified:true,reclamationError:'PURGE_FAILED'}));
   assert.equal(failedCleanup.state,'blocked');
+});
+
+test('admitted reclamation with no queued or running work exposes the missing operation',()=>{
+  const item=projectCoordinationAssignment(row('a','completed',{reclamationRequested:true}));
+  assert.equal(item.state,'blocked');
+  assert.match(item.reason,/缺少.*交付作业/);
+  assert.equal(projectCoordinationAssignment(row('a','completed',{reviewStatus:'reviewing'})).state,'reviewing');
 });

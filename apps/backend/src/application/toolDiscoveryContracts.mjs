@@ -75,6 +75,8 @@ const COMPATIBILITY = Object.freeze({
 });
 
 const EXAMPLE_OVERRIDES = Object.freeze({
+  corptie_child_auto_reclaim_set: Object.freeze({ task_id:"task:example",enabled:true,request_key:"setting:example" }),
+  corptie_children_reclaim_all: Object.freeze({ request_key:"reclaim:example" }),
   corptie_task_dispatch: Object.freeze({ items: [{ action: "create", text: "Implement the scoped change and report the result.", idempotency_key: "dispatch:example", creation: { title: "Child_task", role_id: "agent:example" } }] }),
   corptie_collaboration_tasks_create: Object.freeze({
     title:"Child_task",agent_id:"agent:example",parent_task_id:"task:example",

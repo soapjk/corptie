@@ -60,8 +60,8 @@ export class ChildTaskDeliveryDatabaseService {
         if(effect?.phase==='rejected')coordinationEffectHandlers.retryRejectedCoordinationEffect(this.store,effect.effectId);
       }
       if (!existing.completed_at && (actor.type==='user' || dispatchId) && existing.dispatch_id) {
-        const original=this.store.selectOne("SELECT request_json,runtime_json FROM task_coordination_dispatches WHERE dispatch_id=?",[existing.dispatch_id]);
-        if((JSON.parse(original?.request_json??'{}').closeoutMode ?? JSON.parse(original?.runtime_json??'{}').inheritedCloseoutMode)==='host_on_result' && existing.dispatch_id!==dispatchId){
+        const original=this.store.selectOne("SELECT request_json FROM task_coordination_dispatches WHERE dispatch_id=?",[existing.dispatch_id]);
+        if(original && JSON.parse(original.request_json).action!=='request_reclamation' && existing.dispatch_id!==dispatchId){
           this.store.db.run('UPDATE child_reclamation_receipts SET dispatch_id=?,session_id=?,native_user_id=? WHERE task_id=?',
             [dispatchId,dispatchId?actor.id:null,dispatchId?null:actor.id,child.id]);
           const op=this.getOperation(existing.operation_id);
@@ -346,7 +346,8 @@ export class ChildTaskDeliveryDatabaseService {
           const integrationOccupied = deletion.stage === "cleanup" &&
             deletion.errorCode === "ACTIVE_WORKTREE_INTEGRATION_JOB" &&
             blocked.progress.codeDelivered && blocked.progress.artifactsDelivered;
-          if (artifactPhaseChanged || integrationOccupied) {
+          const sessionReleased = this.sessionCleanupReleased(blocked,deletion);
+          if (artifactPhaseChanged || integrationOccupied || sessionReleased) {
             this.retry(blocked.operationId, {recoverArtifactCleanup:artifactPhaseChanged});
             continue;
           }
@@ -392,6 +393,12 @@ export class ChildTaskDeliveryDatabaseService {
     for(const row of rows)this.requestShadowDelivery(row.task_id);
     return finish(rows,'task_id',null);
   }
+  sessionCleanupReleased(op,deletion) {
+    return deletion?.state==="failed" && deletion.retryable && deletion.errorCode==="SESSION_BUSY" &&
+      deletion.taskId===op.taskId && deletion.input?.actor?.type==="child_delivery" &&
+      deletion.input.actor.id===op.operationId &&
+      !this.store.listSessionsByTask(op.taskId).some(session=>this.store.getSessionRuntimeBlocker(session.id));
+  }
   onRuntimeEvent(type,payload) {
     if(type==="TaskChanged" && payload?.action==="child-delivery-state") return;
     // Never scan durable deliveries for token deltas or timeline updates.
@@ -399,9 +406,19 @@ export class ChildTaskDeliveryDatabaseService {
       "SessionTurnCompleted","TurnCompleted","AgentTurnCompleted","CodexThreadCompleted","AgentTurnFailed",
       "AgentWorkCompleted","AgentWorkFailed","MessageDeliveryChanged","ArtifactChanged","GitWorktreeChanged","WorkspaceChanged"].includes(type)) return;
     const id=payload?.job?.id ?? payload?.entity?.id ?? payload?.jobId ?? payload?.id;
-    const sessionId=payload?.sessionId ?? payload?.session?.id ?? id;
+    const sessionId=payload?.sessionId ?? payload?.task?.sessionId ?? payload?.delivery?.sessionId ?? payload?.session?.id ?? id;
     const session=typeof sessionId === "string" ? this.store.getSession(sessionId) ??
       (sessionId.startsWith("logical:") ? this.store.getSession(this.store.getLogicalSession(sessionId)?.legacySessionId ?? sessionId) : null) : null;
+    if (session?.taskId) {
+      const blocked=this.store.selectOne(`SELECT operation_id FROM child_task_delivery_operations
+        WHERE child_task_id=? AND state='blocked' AND phase='cleanup' AND error_code='CHILD_DELIVERY_CLEANUP_FAILED'
+        ORDER BY created_at DESC LIMIT 1`,[session.taskId]);
+      if (blocked) {
+        const op=this.repository.getOperation(blocked.operation_id);
+        const deletion=op.progress.deletionOperationId && this.deletionService.getOperation(op.progress.deletionOperationId);
+        if (this.sessionCleanupReleased(op,deletion) && !this.unknownDelivery(op.operationId)) this.retry(op.operationId);
+      }
+    }
     const resource=payload?.artifact ?? payload?.entity;
     const artifactTaskId=resource?.boundTaskId ?? (resource?.boundSessionId ? this.store.getSession(resource.boundSessionId)?.taskId : null);
     const affected = new Set([session?.taskId, artifactTaskId].filter(Boolean));

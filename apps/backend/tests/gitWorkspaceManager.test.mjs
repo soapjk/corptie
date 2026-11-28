@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { lstat, mkdtemp, mkdir, readFile, readlink, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 import { reconcileIntegrationMergeEffect } from "../src/runtime/integrationMergeRecovery.mjs";
@@ -1105,6 +1105,7 @@ test("creates a dedicated Integration Worktree from the current main revision", 
       runId: "integration:run-one"
     });
     assert.equal(created.branchName, "integration/run-one");
+    assert.match(basename(created.path), /^int-[0-9a-f]{12}$/);
     assert.equal(created.headOid, mainHead);
     assert.equal((await gitOutput(["rev-parse", "HEAD"], created.path)).trim(), mainHead);
     const status = await manager.repositoryStatusForPath(fixture.repository, fixture.repositoryId);
@@ -1161,17 +1162,22 @@ test("retry reuses an intact Integration Worktree while concurrent distinct task
       manager.createIntegrationWorktreeForRepository({
         repositoryId: fixture.repositoryId,
         workingDirectory: fixture.repository,
-        runId: "integration:parallel-left"
+        runId: "integration:parallel-with-the-same-long-prefix-left"
       }),
       manager.createIntegrationWorktreeForRepository({
         repositoryId: fixture.repositoryId,
         workingDirectory: fixture.repository,
-        runId: "integration:parallel-right"
+        runId: "integration:parallel-with-the-same-long-prefix-right"
       })
     ]);
     assert.notEqual(left.worktreeId, right.worktreeId);
     assert.notEqual(left.branchName, right.branchName);
     assert.notEqual(left.path, right.path);
+    const again = await manager.createIntegrationWorktreeForRepository({
+      repositoryId: fixture.repositoryId, workingDirectory: fixture.repository,
+      runId: "integration:parallel-with-the-same-long-prefix-right"
+    });
+    assert.equal(again.path, right.path);
   } finally {
     await fixture.close();
   }
@@ -1291,6 +1297,7 @@ test("child Worktree starts from the parent's current files without a Git effect
       assert.equal(store.getGitWorktree(next.worktreeId).availability,"available");
     }
     assert.notEqual(second.path,third.path);
+    for (const child of [second, third]) assert.match(basename(child.path), /^ch-[0-9a-f]{12}$/);
     assert.equal((await gitOutput(["rev-parse","HEAD^"],workspace.path)).trim(),currentParentHead);
     assert.equal((await gitOutput(["status","--porcelain"],workspace.path)).trim(),"");
     assert.equal((await gitOutput(["show",":parent.txt"],workspace.path)).trim(),"working copy");

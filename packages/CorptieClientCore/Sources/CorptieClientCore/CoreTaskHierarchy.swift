@@ -38,7 +38,8 @@ public struct ChildOutlineActivity: Codable, Sendable, Hashable {
         case ("preparation", "waiting_dependency"): return "等待工作区"
         case ("preparation", _): return needsAttention ? "创建受阻" : "创建中"
         case ("reclamation_request", "queued"), ("reclamation_request", "preparing"): return "回收已排队"
-        case ("reclamation_request", _): return needsAttention ? "回收审核受阻" : "回收审核中"
+        case ("reclamation_request", _): return needsAttention ? "回收受阻" : "回收中"
+        case ("reclamation", "queued"): return "回收已排队"
         case ("reclamation", _): return needsAttention ? "回收受阻" : "回收中"
         case ("conflict_resolution", "waiting_input"): return "等待你决定"
         case ("conflict_resolution", "failed"): return "冲突处理出错"
@@ -59,7 +60,8 @@ public struct ChildOutlineActivity: Codable, Sendable, Hashable {
         case "waiting_input": return "等待输入"
         case "paused": return "已暂停"
         case "waiting_dependency": return "等待依赖"
-        case "needs_review": return "待审核"
+        case "reviewing": return "审核中"
+        case "idle", "needs_review": return "空闲"
         case "delivered": return "已交付"
         case "accepted": return "已验收"
         case "cancelled": return "已取消"
@@ -86,7 +88,7 @@ public struct ChildOutlineActivity: Codable, Sendable, Hashable {
         switch state {
         case "running": return "play.circle"
         case "paused": return "pause.circle"
-        case "needs_review": return "doc.text.magnifyingglass"
+        case "idle", "needs_review": return "circle"
         case "cancelled": return "xmark.circle"
         default: return "clock"
         }

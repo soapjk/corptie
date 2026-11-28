@@ -2,7 +2,7 @@ import { childReclamationActive } from "./childReclamationActive.mjs";
 import { readDispatchRequest } from "./storedDispatchRequest.mjs";
 import { isMainThread } from "node:worker_threads";
 import { coordinationProgressFor } from '../application/coordinationProgressService.mjs';
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { CHILD_TASK_RESULT_NOTICE_PREFIX } from "../utils/sessionEventPresentation.mjs";
 import { createStartupTiming } from "../utils/startupTiming.mjs";
 import { parseJson } from "../store/storedJson.mjs";
@@ -62,7 +62,9 @@ export class TaskCoordinationDatabaseService {
     const reclaim = (JSON.parse(row.request_json).action === 'request_reclamation' || row.error_code === 'CHILD_RECLAMATION_IN_PROGRESS') && this.store.selectOne(
       'SELECT * FROM child_reclamation_receipts WHERE task_id=? AND parent_task_id=?',[row.target_task_id,row.parent_task_id]);
     const op = reclaim?.operation_id && this.childDelivery.getOperation(reclaim.operation_id);
-    return { ...(reclaim ? {reclamation:{operationId:reclaim.operation_id,phase:reclaim.phase==='delivery'?op?.phase:reclaim.phase,
+    return { ...(JSON.parse(row.request_json).action === "create" ? {autoReclaimOnCompletion: row.target_task_id
+      ? Boolean(this.store.selectOne("SELECT auto_reclaim_on_completion AS enabled FROM tasks WHERE id=?",[row.target_task_id])?.enabled)
+      : JSON.parse(row.request_json).closeoutMode==="host_on_result"} : {}), ...(reclaim ? {reclamation:{operationId:reclaim.operation_id,phase:reclaim.phase==='delivery'?op?.phase:reclaim.phase,
       state:reclaim.completed_at?'completed':reclaim.error_message?'blocked':reclaim.phase==='purge'?'running':op?.state,
       revision:op?.revision,errorCode:op?.errorCode,errorMessage:reclaim.error_message??op?.errorMessage}} : {}), dispatchId: row.dispatch_id, targetTaskId: row.target_task_id, mailboxMessageId: row.mailbox_message_id,
       deliveryId: row.operation_id, status: row.status === "running" && session?.status === "blocked" ? "blocked" : row.status,
@@ -103,7 +105,7 @@ export class TaskCoordinationDatabaseService {
       error_message: `${notice.reuseMessage}原请求：${canonical.dispatch_id}` });
     this.scheduleReports();
   }
-  acceptDispatch(metadata, input, progressContext = {}) {
+  dispatchScope(metadata) {
     let scope = this.collaboration.coordinationScope(metadata);
     const requestOwner = this.requests?.forShadow(scope.logicalSessionId);
     const executorSessionId = scope.logicalSessionId;
@@ -119,6 +121,53 @@ export class TaskCoordinationDatabaseService {
       scope = this.collaboration.coordinationScope({ sessionId: main.logicalSessionId, providerBindingId: main.activeBinding.bindingId });
     }
     if (scope.parent.current_session_id !== scope.session.id) fail("TASK_PARENT_OUTSIDE_SCOPE");
+    return {scope,requestOwner,delegation,executorSessionId};
+  }
+  setAutoReclaim(metadata, {taskId, enabled, requestKey}) {
+    const {scope,executorSessionId}=this.dispatchScope(metadata);
+    if (typeof enabled !== "boolean" || typeof requestKey !== "string" || !requestKey.trim() || requestKey.length>200) fail("INVALID_INPUT");
+    this.collaboration.assertDirectChild(scope,this.store.getTask(taskId));
+    this.store.runInTransaction(() => {
+      const previous = this.store.selectOne("SELECT enabled FROM child_reclaim_setting_changes WHERE task_id=? AND request_key=?", [taskId,requestKey]);
+      if (previous) {
+        if (Boolean(previous.enabled)!==enabled) fail("IDEMPOTENCY_CONFLICT");
+        return;
+      }
+      this.store.db.run("INSERT INTO child_reclaim_setting_changes VALUES(?,?,?,?,?)",[taskId,requestKey,executorSessionId,Number(enabled),new Date().toISOString()]);
+      this.store.db.run("UPDATE tasks SET auto_reclaim_on_completion=? WHERE id=?",[Number(enabled),taskId]);
+    });
+    this.scheduleReports();
+    this.changed(scope.parent.id);
+    return {taskId,autoReclaimOnCompletion:Boolean(this.store.selectOne("SELECT auto_reclaim_on_completion AS enabled FROM tasks WHERE id=?",[taskId]).enabled)};
+  }
+  reclaimAll(metadata,{requestKey}) {
+    const {scope}=this.dispatchScope(metadata);
+    if (typeof requestKey!=="string" || !requestKey.trim() || requestKey.length>100) fail("INVALID_INPUT");
+    return this.store.runInTransaction(() => {
+      const saved=this.store.selectOne("SELECT receipt_json FROM child_reclaim_batches WHERE parent_id=? AND request_key=?",[scope.parent.id,requestKey]);
+      if (saved) return JSON.parse(saved.receipt_json);
+      const targets=this.store.selectAll("SELECT id FROM tasks WHERE parent_task_id=? AND archived=0 AND deletion_status IS NOT 'deleted' ORDER BY id",[scope.parent.id]);
+      const completed=this.store.selectAll("SELECT task_id FROM child_reclamation_receipts WHERE parent_task_id=? AND completed_at IS NOT NULL ORDER BY task_id",[scope.parent.id]).map(row=>row.task_id);
+      const items=targets.map(({id})=>({action:"request_reclamation",taskId:id,text:"回收直属子任务",idempotencyKey:"reclaim-all:"+createHash("sha256").update(JSON.stringify([requestKey,id])).digest("hex")}));
+      const batch=this.progress.ensure(scope,"reclaim-all:"+requestKey);
+      const batchId=batch.batch_id;
+      for (const taskId of completed) {
+        this.store.db.run(`INSERT OR IGNORE INTO coordination_progress_assignments(batch_id,assignment_id,task_id,created_at,state_json)
+          VALUES(?,?,?,?,?)`,[batchId,taskId,taskId,batch.created_at,JSON.stringify({reclamationRequested:true})]);
+      }
+      const dispatches=[];
+      for (let offset=0;offset<items.length;offset+=10) {
+        const receipt=this.acceptDispatch(metadata,{items:items.slice(offset,offset+10)},{sourceTurnId:"reclaim-all:"+requestKey,batchId});
+        dispatches.push(...receipt.dispatches);
+      }
+      this.progress.schedule(batchId);
+      const receipt={accepted:true,batchId,targets:[...new Set([...targets.map(row=>row.id),...completed])],completed,dispatches};
+      this.store.db.run("INSERT INTO child_reclaim_batches VALUES(?,?,?)",[scope.parent.id,requestKey,JSON.stringify(receipt)]);
+      return receipt;
+    });
+  }
+  acceptDispatch(metadata, input, progressContext = {}) {
+    const {scope,requestOwner,delegation,executorSessionId}=this.dispatchScope(metadata);
     const progressScope = scope;
     if (!input || Object.keys(input).some(key => key !== "items")) fail("INVALID_DISPATCH", "Only items may be supplied.", 400);
     if (!Array.isArray(input?.items) || input.items.length < 1 || input.items.length > 100) fail("INVALID_TASK_BATCH_SIZE", "Dispatch accepts 1-100 items, internally admitted in groups of ten.", 400);
@@ -181,13 +230,6 @@ export class TaskCoordinationDatabaseService {
         }
         const pending = this.pendingCreation(scope.parent.id, scope.session.agentId, request, runtime);
         if (pending) { rows.push(pending); reused.set(rows.length - 1, this.reuseNotice(pending, request)); continue; }
-        if (request.action === "send" && !request.closeoutMode && !request.conflictJobId) {
-          const priorPolicy = this.store.selectOne(`SELECT json_extract(request_json,'$.closeoutMode') AS mode
-            FROM task_coordination_dispatches WHERE parent_task_id=? AND target_task_id=?
-              AND json_extract(request_json,'$.closeoutMode') IS NOT NULL AND status NOT IN ('failed','cancelled')
-            ORDER BY rowid DESC LIMIT 1`, [scope.parent.id, request.taskId]);
-          if (priorPolicy?.mode === "host_on_result") runtime.inheritedCloseoutMode = priorPolicy.mode;
-        }
         const id = `dispatch:${randomUUID()}`, now = new Date().toISOString();
         this.store.db.run(`INSERT INTO task_coordination_dispatches
           (dispatch_id,source_session_id,parent_task_id,source_role_id,idempotency_key,request_json,runtime_json,mode_at_admission,target_task_id,created_at,updated_at)
@@ -594,7 +636,11 @@ export class TaskCoordinationDatabaseService {
     const cursor = this.reportCursor;
     const rows = this.store.selectAll(`SELECT d.* FROM task_coordination_dispatches d
       JOIN tasks parent ON parent.id=d.parent_task_id JOIN sessions s ON s.id=parent.current_session_id
-      WHERE d.status IN ('completed','failed','cancelled','unknown','blocked','waiting_input') AND d.report_message_id IS NULL
+      LEFT JOIN tasks child ON child.id=d.target_task_id
+      WHERE d.status IN ('completed','failed','cancelled','unknown','blocked','waiting_input') AND (d.report_message_id IS NULL OR
+        (child.auto_reclaim_on_completion=1 AND child.archived=0 AND child.deletion_status IS NULL AND d.status='completed'
+         AND d.rowid=(SELECT MAX(x.rowid) FROM task_coordination_dispatches x WHERE x.target_task_id=child.id
+          AND json_extract(x.request_json,'$.action') IN ('send','create') AND COALESCE(x.error_code,'')<>'CHILD_RECLAMATION_IN_PROGRESS')))
       AND s.archived=0 AND s.deleted_at IS NULL
       AND NOT EXISTS (SELECT 1 FROM child_reclamation_receipts r WHERE r.task_id=d.target_task_id)
       ${cursor ? "AND (d.created_at>? OR (d.created_at=? AND d.dispatch_id>?))" : ""}
@@ -613,7 +659,10 @@ export class TaskCoordinationDatabaseService {
       if (!terminal.has(row.status) && ["SESSION_BUSY", "CHANNEL_BATCH_WAIT", "SESSION_RECOVERING"].includes(row.error_code)) continue;
       if (row.status==="completed" && work?.targetTurnId && row.target_task_id) {
         const contract=JSON.parse(row.request_json);
-        const closeoutMode = contract.closeoutMode ?? JSON.parse(row.runtime_json).inheritedCloseoutMode;
+        const autoReclaim = this.store.selectOne("SELECT auto_reclaim_on_completion AS enabled FROM tasks WHERE id=?", [row.target_task_id])?.enabled;
+        const legacyReview = contract.action === "send" && ["model_review","user_signoff"].includes(contract.closeoutMode);
+        const closeoutMode = autoReclaim && !legacyReview ? "host_on_result"
+          : contract.closeoutMode === "host_on_result" ? null : contract.closeoutMode;
         if(closeoutMode==="host_on_result") {
           const child=this.store.getTask(row.target_task_id);
           const final=child?.current_session_id===work.sessionId && work.status==="completed" && this.store.selectOne(
@@ -623,17 +672,19 @@ export class TaskCoordinationDatabaseService {
             const parentSession=this.store.getLogicalSession(row.source_session_id);
             if(parentSession && !parentSession.archived && this.store.getSession(parentSession.legacySessionId)?.taskId===row.parent_task_id) {
               const receipt=this.store.runInTransaction(()=>{
-                const newer=this.store.selectOne(`SELECT 1 FROM task_coordination_dispatches
-                  WHERE target_task_id=? AND rowid>(SELECT rowid FROM task_coordination_dispatches WHERE dispatch_id=?)
+                const pendingWork=this.store.selectOne(`SELECT 1 FROM task_coordination_dispatches
+                  WHERE target_task_id=? AND (rowid>(SELECT rowid FROM task_coordination_dispatches WHERE dispatch_id=?)
+                    OR status NOT IN ('completed','failed','cancelled'))
                   AND json_extract(request_json,'$.action') IN ('send','create')
                   AND COALESCE(error_code,'')<>'CHILD_RECLAMATION_IN_PROGRESS' LIMIT 1`,[child.id,row.dispatch_id]);
-                return newer ? null : this.childDelivery.admitReclamation({taskId:child.id,parentId:row.parent_task_id,
+                return pendingWork ? null : this.childDelivery.admitReclamation({taskId:child.id,parentId:row.parent_task_id,
                   actor:{type:'parent_session',id:row.source_session_id},dispatchId:row.dispatch_id});
               });
               if (receipt) { this.progress.scheduleDispatch(row.dispatch_id); continue; }
             }
           }
         }
+        if (row.report_message_id) continue;
         if(!closeoutMode && !contract.conflictJobId) {
           const reply=this.store.selectOne("SELECT id,substr(text,1,1200) excerpt FROM session_items WHERE session_id=? AND turn_id=? AND type='agentMessage' AND presentation_role='final_answer' ORDER BY created_at DESC,id DESC LIMIT 1",[work.sessionId,work.targetTurnId]);
           if(reply){

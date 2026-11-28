@@ -1511,7 +1511,7 @@ test('separate batches keep their own execution receipt and scope amendments to 
  const two=(await f.coordinator.acceptDispatch(f.source,{items:[{action:'send',taskId:child,text:'全新工作',idempotencyKey:'new-batch'}]},{sourceTurnId:'two'}));
  await f.coordinator.runDispatch(two.dispatches[0].dispatchId);
  assert.notEqual(one.batchId,two.batchId);
- assert.equal((await f.coordinator.progress.refresh(one.batchId)).counts.needs_review,1);
+ assert.equal((await f.coordinator.progress.refresh(one.batchId)).counts.idle,1);
  assert.equal((await f.coordinator.progress.refresh(two.batchId)).counts.queued,1);
  const before=(await f.coordinator.progress.refresh(two.batchId));
  (await f.coordinator.progress.annotate(two.batchId,{updates:[{taskId:'task:foreign',summary:'不可写入'}]}));
@@ -3914,9 +3914,70 @@ test("follow-up work retains automatic host closeout until explicitly changed", 
       text:"Amend implementation",idempotencyKey:key,...policy}]});
     return f.coordinator.get(result.dispatches[0].dispatchId);
   };
-  assert.equal(JSON.parse((await send("amend")).runtime_json).inheritedCloseoutMode,"host_on_result");
-  await send("manual",{closeoutMode:"user_signoff"});
-  assert.equal(JSON.parse((await send("manual-amend")).runtime_json).inheritedCloseoutMode,undefined);
+  await send("amend");
+  const enabled=()=>f.store.selectOne("SELECT auto_reclaim_on_completion AS enabled FROM tasks WHERE id=?",[child]).enabled;
+  assert.equal(enabled(),1);
+  await assert.rejects(send("invalid",{closeoutMode:"host_on_result"}));
+  await f.coordinator.setAutoReclaim(f.source,{taskId:child,enabled:false,requestKey:"turn-off"});
+  await send("manual-amend");
+  assert.equal(enabled(),0);
+  const batch=await f.coordinator.reclaimAll(f.source,{requestKey:"all-once"});
+  assert.ok(batch.targets.includes(child));
+  assert.deepEqual(await f.coordinator.reclaimAll(f.source,{requestKey:"all-once"}),batch);
+});
+
+test("host resumes a reported final amendment using the child setting",async t=>{
+  const f=await fixture(t);
+  const batch=await f.coordinator.acceptDispatch(f.source,{items:[{...f.item("reported"),closeoutMode:"host_on_result"}]});
+  const first=batch.dispatches[0].dispatchId;
+  await f.coordinator.runDispatch(first);
+  const child=(await f.coordinator.get(first)).target_task_id;
+  const next=await f.coordinator.acceptDispatch(f.source,{items:[{action:"send",taskId:child,text:"Continue",idempotencyKey:"amend-before-finish"}]});
+  const id=next.dispatches[0].dispatchId;
+  await f.coordinator.runDispatch(id);
+  const row=await f.coordinator.get(id);
+  const work=f.store.updateAgentTask(row.operation_id,{status:"completed",targetTurnId:"turn:reported"});
+  historyItem(f,work.sessionId,"reported","Completed amendment");
+  await f.coordinator.update(id,{status:"completed",report_message_id:"mailbox:already-reported"});
+  await f.coordinator.update(first,{status:"running"});
+  await f.coordinator.flushReports();
+  assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM child_reclamation_receipts WHERE task_id=?",[child]).n,0);
+  await f.coordinator.update(first,{status:"completed"});
+  await f.coordinator.flushReports();
+  await f.coordinator.flushReports();
+  assert.equal(f.store.selectOne("SELECT dispatch_id FROM child_reclamation_receipts WHERE task_id=?",[child])?.dispatch_id,id);
+});
+
+test("coordination plan sets the child policy and reclaims the complete host-enumerated batch",async t=>{
+  const f=await restrictedFixture(t);
+  const first=f.child("First"),second=f.child("Second");
+  f.output({kind:"set_auto_reclaim",reply:"",items:[{action:"enable_auto_reclaim",taskId:first.id,title:"",text:"",agentId:"",evidence:null}]});
+  await f.application.sendMessage(f.source.sessionId,"开启第一个子任务的自动回收",{idempotencyKey:"enable-first"});
+  assert.equal(f.store.selectOne("SELECT auto_reclaim_on_completion AS enabled FROM tasks WHERE id=?",[first.id]).enabled,1);
+  f.output({kind:"reclaim_all",reply:"",items:[]});
+  await f.application.sendMessage(f.source.sessionId,"回收全部子任务",{idempotencyKey:"reclaim-all"});
+  const receipts=f.store.selectAll("SELECT task_id FROM child_reclamation_receipts WHERE parent_task_id=?",[f.parent.id]);
+  assert.deepEqual(receipts.map(row=>row.task_id).sort(),[first.id,second.id].sort());
+});
+
+test("an unattempted delivery rejected by reclamation settles live and after migration",async t=>{
+  const f=await fixture(t);
+  const batch=await f.coordinator.acceptDispatch(f.source,{items:[f.item("rejected-mail")]});
+  const id=batch.dispatches[0].dispatchId;
+  await f.coordinator.runDispatch(id);
+  const row=await f.coordinator.get(id);
+  const work=f.store.getAgentTask(row.operation_id);
+  const messageId=work.source.messageId ?? work.taskId;
+  const delivery=f.store.getMessageDeliveryForMessage(messageId);
+  assert.ok(delivery);
+  f.store.updateAgentTask(work.taskId,{status:"failed",lastError:"Reclamation took ownership",
+    source:{...work.source,dispatchBlock:{kind:"rejected",code:"CHILD_RECLAMATION_IN_PROGRESS"}}});
+  assert.equal(f.store.getMessageDeliveryForMessage(messageId).status,"failed");
+  f.store.db.run("UPDATE message_deliveries SET status='queued' WHERE message_id=?",[messageId]);
+  f.store.db.run("DELETE FROM data_migrations WHERE migration_id='task-auto-reclaim-and-rejected-mail-v1'");
+  f.store.db.run("PRAGMA user_version=6");
+  assert.equal(f.store.migrate(),true);
+  assert.equal(f.store.getMessageDeliveryForMessage(messageId).status,"failed");
 });
 
 test("history preview is read-only and reconciles only a still-authorized original request",async t=>{

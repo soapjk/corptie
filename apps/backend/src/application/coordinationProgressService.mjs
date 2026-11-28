@@ -44,7 +44,9 @@ export class CoordinationProgressService {
   schedule(batchId){if(this.pending.has(batchId))return;this.pending.add(batchId);setImmediate(()=>{this.pending.delete(batchId);if(!this.store.db)return;try{this.refresh(batchId);}catch(error){console.warn('[coordination-progress]',error.code??error.message);}});}
   facts(batch,offset=null){
     return this.store.selectAll(`SELECT a.*,json_extract(d.request_json,'$.action') AS request_action,cr.dispatch_id AS reclaimed_dispatch,op.status AS mailbox_project_status,
-      op.updated_at AS mailbox_updated_at,op.last_error AS mailbox_error,d.status AS dispatch_state,d.target_task_id,d.error_message,d.error_code,d.operation_id,d.updated_at,d.runtime_json,
+      json_extract(d.request_json,'$.closeoutMode') AS review_mode,
+      json_extract(report.authorization_json,'$.purpose') AS report_purpose,report.disposition AS report_disposition,
+      review_turn.execution_status AS review_status,op.updated_at AS mailbox_updated_at,op.last_error AS mailbox_error,d.status AS dispatch_state,d.target_task_id,d.error_message,d.error_code,d.operation_id,d.updated_at,d.runtime_json,
       t.title,t.current_session_id,t.lifecycle_state,t.deletion_status,s.status AS session_status,
       CASE WHEN t.deletion_status='deleted' OR delivery.state='completed' THEN (
         SELECT json_group_array(json_object('artifactId',p.artifact_id,'title',file.title,'version',p.version,'contentHash',p.content_hash))
@@ -62,6 +64,9 @@ export class CoordinationProgressService {
       LEFT JOIN tasks t ON t.id=COALESCE(d.target_task_id,a.task_id) LEFT JOIN sessions s ON s.id=t.current_session_id LEFT JOIN coordination_shadow_reclamation r ON r.task_id=t.id
       LEFT JOIN child_reclamation_receipts cr ON cr.task_id=t.id
       LEFT JOIN session_mailbox_messages mm ON mm.message_id=d.mailbox_message_id AND cr.task_id IS NULL
+      LEFT JOIN session_mailbox_messages report ON report.message_id=d.report_message_id
+      LEFT JOIN session_turns review_turn ON review_turn.session_id=report.adopted_provider_session_id
+        AND review_turn.binding_id=report.adopted_binding_id AND review_turn.turn_id=report.adopted_turn_id
       LEFT JOIN agent_operations op ON op.task_id=mm.operation_id
       LEFT JOIN child_task_delivery_operations delivery ON delivery.rowid=(SELECT recent.rowid FROM child_task_delivery_operations recent
         WHERE recent.child_task_id=COALESCE(d.target_task_id,a.task_id) AND (recent.created_at>=COALESCE(d.created_at,a.created_at) OR json_extract(d.request_json,'$.action')='request_reclamation'
@@ -69,6 +74,8 @@ export class CoordinationProgressService {
         ORDER BY recent.created_at DESC,recent.rowid DESC LIMIT 1)
       WHERE a.batch_id=? AND (json_extract(d.request_json,'$.action')='request_reclamation' OR json_extract(a.state_json,'$.reclamationRequested')=1 OR COALESCE(d.target_task_id,a.task_id) IS NULL OR (t.id IS NOT NULL AND t.lifecycle_state<>'done' AND COALESCE(t.archived,0)=0) OR ((t.deletion_status='deleted' OR delivery.state='completed') AND EXISTS (SELECT 1 FROM artifact_consumer_pins p WHERE p.kind='delivery' AND p.source_part=t.id AND p.source_id=t.parent_task_id))) ORDER BY a.assignment_id LIMIT ? OFFSET ?`,[batch.batch_id,offset===null?10001:21,offset??0]).map(row=>({
       reclamationRequested:Boolean(row.reclaimed_dispatch && row.reclaimed_dispatch===row.dispatch_id)||row.request_action==='request_reclamation'||JSON.parse(row.state_json||'{}')?.reclamationRequested===true,
+      reviewStatus:row.review_mode==='model_review' && row.report_purpose==='shadow_report'
+        ? row.report_disposition==='pending' ? 'queued' : row.review_status==='running' ? 'reviewing' : null : null,
       reclaimed:row.deletion_status==='deleted' && !row.reclamation_phase,
       mailboxFailed:row.mailbox_project_status==='failed',
       mailboxWorkStatus:row.mailbox_project_status,

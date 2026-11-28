@@ -3,7 +3,7 @@ import {COORDINATION_READ_QUERY_SCHEMA} from "./coordinationReadContract.mjs";
 const text = { type: "string", maxLength: 16000 };
 export const COORDINATION_PLAN_SCHEMA = {
   type: "object", additionalProperties: false, required: ["kind", "reply", "items", "queries", "progressUpdates", "focus", "requestRelation", "decisionRequest", "continuationPlans", "verificationRequired"], properties: {
-    kind: { enum: ["discussion", "clarification", "read", "dispatch", "deliver"] }, reply: text,
+    kind: { enum: ["discussion", "clarification", "read", "dispatch", "deliver", "reclaim_all", "set_auto_reclaim"] }, reply: text,
     requestRelation: { type: ["object", "null"], additionalProperties: false, required: ["kind", "requestId"],
       properties: { kind: { enum: ["supplement", "depends_on", "cancel"] }, requestId: { type: "string", maxLength: 512 } } },
     focus:{type:"string",maxLength:500},
@@ -19,7 +19,7 @@ export const COORDINATION_PLAN_SCHEMA = {
     queries: { type:"array",maxItems:3,items:COORDINATION_READ_QUERY_SCHEMA },
     items: { type: "array", maxItems: 10, items: {
       type: "object", additionalProperties: false, required: ["action", "taskId", "title", "text", "agentId", "evidence", "closeoutMode","reviewCriteria"], properties: {
-        action: { enum: ["create", "send", "request_reclamation", "deliver"] }, taskId: { type: ["string", "null"], maxLength: 512 },
+        action: { enum: ["create", "send", "request_reclamation", "deliver", "enable_auto_reclaim", "disable_auto_reclaim"] }, taskId: { type: ["string", "null"], maxLength: 512 },
         title: { type: "string", maxLength: 120 }, text, agentId: { type: "string", maxLength: 512 },
         closeoutMode:{enum:[null,"host_on_result","model_review","user_signoff"]},
         reviewCriteria:{type:["string","null"],maxLength:2000},

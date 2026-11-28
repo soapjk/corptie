@@ -203,7 +203,7 @@ def operate(request, repo, common, bindings):
         base = data.get("baseOid")
         if not isinstance(base, str) or not re.fullmatch(r"[a-f0-9]{40,64}", base):
             fail("REMOTE_BASE_INVALID", "Creation requires a reviewed full base object id.")
-        git(repo, "worktree", "add", "-b", branch, "--", target, base)
+        git(repo, *(arg.format(branch=branch, target=target, base=base) for arg in CREATE_WORKTREE_ARGV))
         return {"worktree": worktree(repo, target), "bound": False}
 
     tree = worktree(repo, request.get("worktreePath"))

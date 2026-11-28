@@ -71,7 +71,7 @@ export const collaborationDynamicTools = Object.freeze([
     items: { type: "array", minItems: 1, maxItems: 100, items: { type: "object", additionalProperties: false,
       properties: { action: { type: "string", enum: ["create", "send", "request_reclamation"] }, task_id: taskIdSchema,
         conflict_job_id: { type:"string", minLength:1, description:"Delegate the related paused merge to this child. The child receives the target worktree while this conflict is active." },
-        closeout_mode: { type:"string",enum:["host_on_result","model_review","user_signoff"],description:"Only set host_on_result when return of the final result authorizes automatic integration and cleanup. Use model_review only for an explicitly requested review with criteria. user_signoff waits for a user decision." },
+        closeout_mode: { type:"string",enum:["host_on_result","model_review","user_signoff"],description:"Only on create, set host_on_result when return of the final result authorizes automatic integration and cleanup. Use model_review only for an explicitly requested review with criteria. user_signoff waits for a user decision." },
         review_criteria: {type:"string",maxLength:2000,description:"Explicit user-requested model review criteria."},
         text: { type: "string", minLength: 1, maxLength: 49152 }, idempotency_key: { type: "string", minLength: 1, maxLength: 200 },
         creation: { type: "object", additionalProperties: false, properties: { title: { type: "string", minLength: 1 },
@@ -82,6 +82,12 @@ export const collaborationDynamicTools = Object.freeze([
       required: ["action", "text", "idempotency_key"],
       allOf: [{ if: { properties: { action: { const: "create" } } }, then: { required: ["creation"] }, else: { required: ["task_id"] } }] } }
   }, ["items"]),
+  tool("corptie_child_auto_reclaim_set","Explicitly change a direct child's persistent automatic reclamation setting.",{
+    task_id:taskIdSchema, enabled:{type:"boolean"}, request_key:{type:"string",minLength:1,maxLength:200}
+  },["task_id","enabled","request_key"]),
+  tool("corptie_children_reclaim_all","Request reclamation of all current direct children in one fixed host-enumerated batch.",{
+    request_key:{type:"string",minLength:1,maxLength:100}
+  },["request_key"]),
   tool("corptie_task_dispatch_retry", "Retry failed child preparation with the original dispatch identity and frozen runtime settings. Existing mailbox/Provider receipts are reconciled first; an accepted or uncertain instruction is never blindly resent.", {
     dispatch_id: { type: "string", minLength: 1 }
   }, ["dispatch_id"]),
@@ -206,6 +212,8 @@ export async function callCollaborationDynamicTool(client, name, input = {}) {
       action: item.action, taskId: item.task_id, text: item.text, closeoutMode: item.closeout_mode, reviewCriteria: item.review_criteria, conflictJobId: item.conflict_job_id, idempotencyKey: item.idempotency_key,
       creation: item.creation ? { ...taskCreationBody(item.creation), roleId: item.creation.role_id } : undefined
     })) }),
+    corptie_child_auto_reclaim_set: () => client.post("/internal/collaboration/tasks/auto-reclaim",{taskId:input.task_id,enabled:input.enabled,requestKey:input.request_key}),
+    corptie_children_reclaim_all: () => client.post("/internal/collaboration/tasks/reclaim-all",{requestKey:input.request_key}),
     corptie_task_dispatch_retry: () => client.post("/internal/collaboration/tasks/dispatch/retry", { dispatchId: input.dispatch_id }),
     corptie_collaboration_tasks_create: () => client.post("/internal/collaboration/tasks", taskCreationBody(input)),
     corptie_collaboration_tasks_create_batch: () => client.post("/internal/collaboration/tasks/batch", compact({

@@ -1,3 +1,4 @@
+import { availableShortWorktreePath, createGitWorktree, shortWorktreeName } from "../utils/createGitWorktree.mjs";
 import { integrationOccupiesWorktree } from "../domain/worktreeIntegrationOccupancy.mjs";
 import { matchesRecoveredMergeIndex } from "./integrationMergeRecovery.mjs";
 import { inspectCollision, applyCollision, gitWithLiteralPaths } from "./untrackedMergeDecision.mjs";
@@ -7,7 +8,7 @@ import { worktreeProcesses } from "../utils/worktreeProcesses.mjs";
 import { deletionDirectoryIdentity, inspectTaskDeletionRecovery, resumeTaskDeletionCleanup } from "./taskDeletionRecovery.mjs";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { access, lstat, stat, mkdir, readFile, readlink, realpath, unlink, writeFile } from "node:fs/promises";
+import { access, lstat, stat, readFile, readlink, realpath, unlink, writeFile } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { inspectArtifactDocumentEntry } from "./artifactMarkdownCommitGate.mjs";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
@@ -143,15 +144,10 @@ export class GitWorkspaceManager {
     if (snapshotBefore.worktrees.some((worktree) => resolve(worktree.path) === targetPath)) {
       throw new Error(`A Git worktree already exists at ${targetPath}.`);
     }
-    const args = await this.worktreeAddArguments(input, snapshotBefore, targetPath);
-    await mkdir(dirname(targetPath), { recursive: true });
+    const args = await this.resolveWorktreeCheckout(input, snapshotBefore, targetPath);
     this.invalidateInspectionCache(logical.repositoryId, "create_worktree");
     try {
-      await this.execFile(
-        "git",
-        ["-C", logical.activeBinding.boundCwd, "worktree", "add", ...args],
-        { encoding: "utf8", maxBuffer: 4 * 1024 * 1024 }
-      );
+      await createGitWorktree(this.runGit.bind(this), logical.activeBinding.boundCwd, args);
     } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
       throw new Error(safeGitError(error, "git worktree add failed"));
@@ -1647,13 +1643,13 @@ export class GitWorkspaceManager {
     for (let attempt = 0; attempt < 8; attempt += 1) {
       const attemptSuffix = attempt === 0 ? suffix : `${suffix}-${attempt + 1}`;
       const branchName = `integration/converge-${attemptSuffix}`;
-      const targetPath = resolve(dirname(root), `${basename(root)}-converge-${attemptSuffix}`);
+      const targetPath = resolve(dirname(root), shortWorktreeName("cv", input.repositoryId, attemptSuffix));
       const occupied = snapshot.worktrees.some((worktree) => resolve(worktree.path) === targetPath || worktree.branchName === branchName)
         || await pathExists(targetPath)
         || await this.gitSucceeds(root, ["show-ref", "--verify", `refs/heads/${branchName}`]);
       if (occupied) continue;
       try {
-        await this.runGit(root, ["worktree", "add", "-b", branchName, targetPath, baseHead]);
+        await createGitWorktree(this.runGit.bind(this), root, { targetPath, newBranch: branchName, baseRef: baseHead });
       } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
         throw integrationGitError("CONVERGENCE_WORKSPACE_CREATE_FAILED", safeGitError(error, "Could not create the convergence Worktree"));
@@ -1818,7 +1814,9 @@ export class GitWorkspaceManager {
       }
       const suffix = attempt === 0 ? baseSuffix : `${baseSuffix}-${attempt + 1}`;
       const branchName = `integration/${suffix}`;
-      const targetPath = resolve(dirname(main.path), `${basename(main.path)}-integration-${suffix}`);
+      const legacyPath = resolve(dirname(main.path), `${basename(main.path)}-integration-${suffix}`);
+      const targetPath = await pathExists(legacyPath) || snapshot.worktrees.some(tree => tree.path === legacyPath)
+        ? legacyPath : resolve(dirname(main.path), shortWorktreeName("int", input.repositoryId, input.runId, branchName));
       if (await pathExists(targetPath)) snapshot = await this.operationSnapshot(targetPath, input);
       const byPath = snapshot.worktrees.find((worktree) => resolve(worktree.path) === targetPath);
       if (byPath?.availability === "available" && byPath.branchName === branchName) {
@@ -1870,11 +1868,7 @@ export class GitWorkspaceManager {
       }
       try {
         this.invalidateInspectionCache(input.repositoryId, "create_integration_worktree");
-        await this.execFile(
-          "git",
-          ["-C", main.path, "worktree", "add", "-b", branchName, targetPath, main.headOid],
-          { encoding: "utf8", maxBuffer: 4 * 1024 * 1024 }
-        );
+        await createGitWorktree(this.runGit.bind(this), main.path, { targetPath, newBranch: branchName, baseRef: main.headOid });
         const updated = await this.operationSnapshot(targetPath, input);
         (await this.store.upsertGitWorkspaceSnapshot(updated));
         const created = updated.worktrees.find((worktree) => resolve(worktree.path) === targetPath);
@@ -1971,13 +1965,12 @@ export class GitWorkspaceManager {
       ? this.taskWorktreesRoot({ repositoryId: binding.repository_id, taskId: task.id, mainPath: parentPath })
       : this.taskWorktreesRoot;
     const root = configured ? resolve(configured) : resolve(dirname(parentPath), ".corptie-children");
-    const suffix = randomUUID(), branchName = `task/${suffix}`, targetPath = resolve(root, suffix);
-    await mkdir(root, { recursive: true });
+    const suffix = randomUUID(), branchName = `task/${suffix}`, targetPath = await availableShortWorktreePath(root, "ch", suffix);
     if(input.startupOperationId) await this.store.recordChildStartupWorktreeIntent({
       startupId:input.startupOperationId,taskId:task.id,repositoryId:binding.repository_id,targetPath,branchName,parentPath
     });
     const base = await this.withCommittedParent(parentPath, binding, input.startupOperationId ?? task.id,
-      head => this.runGit(parentPath, ["worktree", "add", "-b", branchName, targetPath, head]));
+      head => createGitWorktree(this.runGit.bind(this), parentPath, { targetPath, newBranch: branchName, baseRef: head }));
     // Git has already created the worktree. Read its .git marker for registration only.
     const identity = await inspectListedGitWorktreeFromMarker({ path: targetPath }, {
       repositoryId: binding.repository_id, commonGitDirCanonicalPath: repository.commonGitDirCanonicalPath
@@ -2056,21 +2049,14 @@ export class GitWorkspaceManager {
 
     if (existing) await this.removeMissingWorktreeRegistration(main.path, existing);
 
-    await mkdir(worktreesRoot, { recursive: true });
     await assertPathMissing(targetPath);
     const branchExists = await measureStartup(timing, "git.branch-exists", async () => (await this.gitSucceeds(main.path, [
       "show-ref", "--verify", `refs/heads/${branchName}`
     ])));
-    const args = branchExists
-      ? [targetPath, branchName]
-      : ["-b", branchName, targetPath, main.headOid];
+    const checkout = branchExists ? { targetPath, branch: branchName } : { targetPath, newBranch: branchName, baseRef: main.headOid };
     try {
       this.invalidateInspectionCache(input.repositoryId, "create_task_worktree");
-      await measureStartup(timing, "git.worktree-add", () => this.execFile(
-        "git",
-        ["-C", main.path, "worktree", "add", ...args],
-        { encoding: "utf8", maxBuffer: 4 * 1024 * 1024 }
-      ));
+      await measureStartup(timing, "git.worktree-add", () => createGitWorktree(this.runGit.bind(this), main.path, checkout));
     } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
       throw new Error(safeGitError(error, "Could not create the Task Worktree"));
@@ -2099,6 +2085,10 @@ export class GitWorkspaceManager {
     }
 
     const compactCandidates = compactTaskWorkspaceSuffixes(taskId);
+    if (compactCandidates.length === 0 && legacySuffix.length > 16) {
+      const digest = createHash("sha256").update(taskId).digest("hex");
+      for (let offset = 0; offset <= 48; offset += 8) compactCandidates.push(digest.slice(offset, offset + 8));
+    }
     if (compactCandidates.length === 0) {
       return { suffix: legacySuffix, branchName: legacyBranch, targetPath: legacyPath, compact: false };
     }
@@ -2778,9 +2768,8 @@ export class GitWorkspaceManager {
       throw new Error(`The original branch ${source.branchName} no longer exists.`);
     }
     await this.removeMissingWorktreeRegistration(knownMain.path, source);
-    await mkdir(dirname(source.path), { recursive: true });
     try {
-      await this.runGit(knownMain.path, ["worktree", "add", source.path, source.branchName]);
+      await createGitWorktree(this.runGit.bind(this), knownMain.path, { targetPath: source.path, branch: source.branchName });
     } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
       throw new Error(safeGitError(error, "Could not rebuild the missing worktree"));
@@ -2912,13 +2901,13 @@ export class GitWorkspaceManager {
     throw error;
   }
 
-  async worktreeAddArguments(input, snapshot, targetPath) {
+  async resolveWorktreeCheckout(input, snapshot, targetPath) {
     if (input.detach === true) {
       const baseRef = await this.validatedCommitish(
         input.baseRef || "HEAD",
         snapshot.worktrees[0]?.path
       );
-      return ["--detach", targetPath, baseRef];
+      return { targetPath, baseRef };
     }
     const branch = requiredBranch(input.branch);
     await this.execFile("git", ["check-ref-format", "--branch", branch], {
@@ -2934,13 +2923,13 @@ export class GitWorkspaceManager {
     }
     if (input.createBranch === false) {
       await this.validatedCommitish(branch, snapshot.worktrees[0]?.path);
-      return [targetPath, branch];
+      return { targetPath, branch };
     }
     const baseRef = await this.validatedCommitish(
       input.baseRef || "HEAD",
       snapshot.worktrees[0]?.path
     );
-    return ["-b", branch, targetPath, baseRef];
+    return { targetPath, newBranch: branch, baseRef };
   }
 
   async validatedCommitish(value, cwd) {

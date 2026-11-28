@@ -470,6 +470,22 @@ export class CoordinationTurnDatabaseService {
       let answer = plan.reply;
       let dispatchAdmission;
       let executionPlan=this.executionContext(task,ownerId,originalSource,request)?.plan??null;
+      if (["set_auto_reclaim","reclaim_all"].includes(plan.kind)) {
+        if (shadow || management || isProgressReport) throw failure("RECLAMATION_SCOPE_INVALID","需要父会话的明确管理请求。");
+        this.assertCurrent(reference, task);
+        const metadata={sessionId:reference.logicalSessionId ?? reference.sessionId,providerBindingId:reference.bindingId};
+        if (plan.kind==="reclaim_all") {
+          const batch=this.dispatch.reclaimAll(metadata,{requestKey:rootTurnId});
+          progressBatchId=batch.batchId;
+          admissionReceipt=batch.batchId;
+          answer=`本次回收范围共 ${batch.targets.length} 项，其中已回收 ${batch.completed.length} 项。`;
+        } else {
+          const item=plan.items[0];
+          const setting=this.dispatch.setAutoReclaim(metadata,{taskId:item.taskId,enabled:item.action==="enable_auto_reclaim",requestKey:rootTurnId});
+          answer=setting.autoReclaimOnCompletion ? "已开启该子任务的完工自动回收。" : "已关闭该子任务的完工自动回收。";
+        }
+        admissionStarted=true;
+      }
       if (plan.kind === "deliver") {
         const report = this.dispatch.shadow.publish({ shadowId: reference.logicalSessionId, turnId,
           revision: shadow.requirement_revision, body: plan.reply, batchId: progressBatchId,planId:executionPlan?.planId??null });

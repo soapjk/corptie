@@ -428,6 +428,34 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
           AND NOT EXISTS (SELECT 1 FROM agent_operations live WHERE live.session_id=d.session_id AND live.status IN ('queued','running')
             AND COALESCE(json_extract(live.source_json,'$.messageId'),live.task_id)=d.message_id)`);
     });
+    ensureColumn("tasks", "auto_reclaim_on_completion", "INTEGER NOT NULL DEFAULT 0");
+    db.run(`CREATE TABLE IF NOT EXISTS child_reclaim_setting_changes(
+      task_id TEXT NOT NULL REFERENCES tasks(id), request_key TEXT NOT NULL, session_id TEXT NOT NULL,
+      enabled INTEGER NOT NULL, changed_at TEXT NOT NULL, PRIMARY KEY(task_id, request_key))`);
+    db.run(`CREATE TABLE IF NOT EXISTS child_reclaim_batches(
+      parent_id TEXT NOT NULL REFERENCES tasks(id), request_key TEXT NOT NULL, receipt_json TEXT NOT NULL,
+      PRIMARY KEY(parent_id,request_key))`);
+    runDataMigrationOnce("task-auto-reclaim-and-rejected-mail-v1", () => {
+      db.run(`UPDATE tasks SET auto_reclaim_on_completion=1 WHERE id IN
+        (SELECT target_task_id FROM task_coordination_dispatches WHERE json_extract(request_json,'$.action')='create'
+         AND json_extract(request_json,'$.closeoutMode')='host_on_result')`);
+      db.run(`UPDATE message_deliveries AS d SET status='failed',last_error='CHILD_RECLAMATION_IN_PROGRESS'
+        WHERE status='queued' AND attempt_count=0 AND provider_turn_id IS NULL AND provider_acknowledged_at IS NULL
+        AND EXISTS (SELECT 1 FROM agent_operations op WHERE op.session_id=d.session_id AND op.status='failed'
+          AND op.target_turn_id IS NULL AND COALESCE(json_extract(op.source_json,'$.messageId'),op.task_id)=d.message_id
+          AND json_extract(op.source_json,'$.dispatchBlock.code')='CHILD_RECLAMATION_IN_PROGRESS')
+        AND NOT EXISTS (SELECT 1 FROM agent_operations live WHERE live.session_id=d.session_id AND live.status IN ('queued','running')
+          AND COALESCE(json_extract(live.source_json,'$.messageId'),live.task_id)=d.message_id)`);
+    });
+    // Operation and delivery settle in the same SQLite statement, including worker-side rejections.
+    db.run(`CREATE TRIGGER IF NOT EXISTS settle_child_reclamation_rejection AFTER UPDATE OF status ON agent_operations
+      WHEN NEW.status='failed' AND NEW.target_turn_id IS NULL AND json_extract(NEW.source_json,'$.dispatchBlock.code')='CHILD_RECLAMATION_IN_PROGRESS'
+      BEGIN UPDATE message_deliveries SET status='failed',last_error=NEW.last_error,updated_at=NEW.updated_at
+        WHERE session_id=NEW.session_id AND message_id=COALESCE(json_extract(NEW.source_json,'$.messageId'),NEW.task_id)
+        AND status='queued' AND attempt_count=0 AND provider_turn_id IS NULL AND provider_acknowledged_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM agent_operations live WHERE live.session_id=NEW.session_id AND live.status IN ('queued','running')
+          AND COALESCE(json_extract(live.source_json,'$.messageId'),live.task_id)=message_deliveries.message_id);
+      END`);
     report(7); // finalize
 
 }

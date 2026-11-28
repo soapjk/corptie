@@ -40,6 +40,12 @@ export function handleCollaborationHttpRequest({
         if (!sessionCollaborationService?.taskCoordinationService) throw apiError("CAPABILITY_UNAVAILABLE", "Coordination is unavailable.", 503);
         return sendJson(response, 202, (await sessionCollaborationService.taskCoordinationService.acceptDispatch(dispatchMetadata(request, sessionMetadata), await readJson(request))));
       }
+      if (request.method === "POST" && ["/internal/collaboration/tasks/auto-reclaim","/internal/collaboration/tasks/reclaim-all"].includes(url.pathname)) {
+        const coordinator=sessionCollaborationService?.taskCoordinationService;
+        if (!coordinator) throw apiError("CAPABILITY_UNAVAILABLE","Coordination unavailable.",503);
+        const method=url.pathname.endsWith("/auto-reclaim") ? "setAutoReclaim" : "reclaimAll";
+        return sendJson(response,200,await coordinator[method](dispatchMetadata(request,sessionMetadata),await readJson(request)));
+      }
       if (request.method === "POST" && url.pathname === "/internal/collaboration/tasks/dispatch/retry") {
         const input = await readJson(request);
         if (!sessionCollaborationService?.taskCoordinationService) throw apiError("CAPABILITY_UNAVAILABLE", "Coordination unavailable.", 503);

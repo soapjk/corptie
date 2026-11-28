@@ -1,3 +1,4 @@
+import { worktreeCreateArguments } from "../utils/createGitWorktree.mjs";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { RemoteWorkspaceError, remoteAbsolutePath, sshWorkspaceIdentity } from "../runtime/sshWorkspaceTransport.mjs";
@@ -74,7 +75,14 @@ export class RemoteWorkspaceService {
       worktreePath: path, action, input: operationInput,
       ...(operationId ? { operationId } : {})
     };
-    protocolSource ??= readFile(PROTOCOL, "utf8");
+    // Only fixed placeholders enter the Python program. The remote endpoint
+    // substitutes validated request values as argv elements after authorization.
+    protocolSource ??= readFile(PROTOCOL, "utf8").then(source => {
+      const template = worktreeCreateArguments({
+        newBranch: "{branch}", targetPath: "{target}", baseRef: "{base}"
+      });
+      return `CREATE_WORKTREE_ARGV = ${JSON.stringify(template)}\n${source}`;
+    });
     let result;
     try {
       result = await this.transport.execute({

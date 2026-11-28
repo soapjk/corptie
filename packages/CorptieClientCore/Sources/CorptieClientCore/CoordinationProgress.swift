@@ -81,7 +81,7 @@ extension ClientCoordinationProgressItem {
             default: break
             }
         }
-        if phase == "shadow", state == "queued" { return "影子处理中" }
+        if phase == "shadow", state == "queued" { return "排队中" }
         if state == "needs_review", phase == "delivery" { return "交付中" }
         if state == "needs_review", phase == "reclamation" { return "回收中" }
         return switch state {
@@ -94,7 +94,8 @@ extension ClientCoordinationProgressItem {
         case "paused": "已暂停"
         case "needs_attention": "需要处理"
         case "blocked": "受阻"
-        case "needs_review": "待审查"
+        case "reviewing": "审核中"
+        case "idle", "needs_review": "空闲"
         case "delivered": "已交付"
         case "accepted": "已验收"
         case "cancelled": "已取消"
@@ -106,7 +107,7 @@ extension ClientCoordinationProgressItem {
         case "running": "play.circle"
         case "paused": "pause.circle"
         case "blocked", "waiting_input", "needs_attention": "exclamationmark.circle"
-        case "needs_review": "doc.text.magnifyingglass"
+        case "idle", "needs_review": "circle"
         case "delivered", "accepted": "checkmark.circle"
         case "cancelled": "xmark.circle"
         default: "clock"

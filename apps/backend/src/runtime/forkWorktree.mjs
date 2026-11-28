@@ -1,3 +1,4 @@
+import { createGitWorktree } from "../utils/createGitWorktree.mjs";
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmod, lstat, mkdir, mkdtemp, readFile, readlink, realpath, rm, symlink, writeFile } from "node:fs/promises";
@@ -59,8 +60,7 @@ export async function createForkWorktree({ sourcePath, targetPath, branchName })
   const temp = await mkdtemp(join(tmpdir(), "corptie-fork-"));
   let created = false;
   try {
-    await mkdir(dirname(target), { recursive: true });
-    await git(source, ["worktree", "add", "-b", branchName, target, before.head]);
+    await createGitWorktree(git, source, { targetPath: target, newBranch: branchName, baseRef: before.head });
     created = true;
     const canonicalTarget = await realpath(target);
     for (const [name, patch, index] of [["staged", before.staged, true], ["unstaged", before.unstaged, false]]) {

@@ -1,11 +1,11 @@
 // Pure presentation projection. Session/dispatch/acceptance authorities supply
 // facts; this module never changes execution or infers acceptance from a reply.
 export const COORDINATION_PROGRESS_STATES = Object.freeze([
-  'preparing', 'queued', 'running', 'waiting_input', 'blocked', 'needs_review', 'delivered', 'accepted', 'cancelled', 'waiting_dependency', 'continuation_queued', 'paused', 'needs_attention'
+  'preparing', 'queued', 'running', 'waiting_input', 'blocked', 'idle', 'reviewing', 'delivered', 'accepted', 'cancelled', 'waiting_dependency', 'continuation_queued', 'paused', 'needs_attention'
 ]);
 const rank = Object.freeze({
   needs_attention:0, waiting_input:1, blocked:2, paused:3, waiting_dependency:4,
-  running:5, preparing:6, queued:7, continuation_queued:7, needs_review:8,
+  running:5, preparing:6, queued:7, continuation_queued:7, idle:8, reviewing:5,
   delivered:9, accepted:10, cancelled:11
 });
 export function projectCoordinationAssignment(input) {
@@ -25,19 +25,20 @@ export function projectCoordinationAssignment(input) {
   else if ((input.deliveryState === 'waiting' && input.deliveryErrorCode) ||
     ['REPOSITORY_COMMIT_IN_PROGRESS','REPOSITORY_BUSY','TASK_HIERARCHY_BUSY'].includes(input.reclamationError)) state = 'waiting_dependency';
   else if (input.deliveryState === 'blocked' || input.reclamationError) state = 'blocked';
-  else if (['delivery','reclamation'].includes(input.phase)) state = 'needs_review';
+  else if (['delivery','reclamation'].includes(input.phase)) state = input.deliveryState === 'queued' ? 'queued' : 'running';
   else if (input.dispatchState === 'cancelled') state = 'cancelled';
   else if (input.inconsistent || input.dispatchState === 'unknown') {
     state = 'needs_attention';
     reason ||= input.inconsistent ? '子会话已经停止，派发记录仍显示运行中。' : '派发记录缺少执行回执，请核对原派发记录和子会话的执行记录。';
   }
-  else if (input.dispatchState === 'completed') state = 'needs_review';
   else if (input.waitingInput === true) state = 'waiting_input';
+  else if (input.reviewStatus) state = input.reviewStatus;
+  else if (input.dispatchState === 'completed') state = 'idle';
   else if (input.dispatchState === 'blocked' || input.dispatchState === 'failed') state = 'blocked';
   else if (['accepted','preparing','waiting_workspace'].includes(input.dispatchState)) state = 'preparing';
   else if (['queued','waiting_dispatch'].includes(input.dispatchState)) state = 'queued';
   else if (input.executionState === 'running' || input.dispatchState === 'running') state = 'running';
-  else state = 'needs_review';
+  else { state = 'needs_attention'; reason ||= '缺少可识别的派发执行状态。'; }
   if (input.reclamationRequested && !input.reclaimed && !input.mailboxFailed && !input.deliveryState && !input.reclamationError
       && !['paused','needs_attention','waiting_dependency','waiting_input','blocked','cancelled'].includes(state)
       && !['blocked','failed','unknown','cancelled'].includes(input.dispatchState)) {
@@ -47,8 +48,13 @@ export function projectCoordinationAssignment(input) {
     } else if (input.mailboxWorkStatus === 'completed' && input.phase === 'shadow') {
       state = 'blocked';
       reason = '影子审核已结束，宿主仍未登记交付作业。';
+    } else if (['running','queued'].includes(input.mailboxWorkStatus)) {
+      state = input.mailboxWorkStatus;
+    } else if (input.dispatchState==='accepted' || input.dispatchState==='preparing') {
+      state = 'queued';
     } else {
-      state = input.mailboxWorkStatus === 'running' ? 'running' : 'queued';
+      state = 'blocked';
+      reason ||= '回收请求已受理，宿主缺少可继续执行的交付作业。';
     }
   }
   return { ...(input.reclamationRequested ? {reclamationRequested:true} : {}), assignmentId:input.assignmentId, taskId:input.taskId ?? null, sessionId:input.sessionId ?? null,
@@ -75,7 +81,7 @@ export const coordinationProgressSchema={type:'object',additionalProperties:fals
  required:['version','batchId','parentSessionId','revision','updatedAt','counts','total','items','hasMore','focus','decision'],properties:{
  reclamationRequested:{type:'boolean'},groupId:nullableId,planId:nullableId,overallState:{type:'string',maxLength:64},nextAction:{type:'string',maxLength:2000},finalized:{type:'boolean'},pendingDecisionIds:{type:'array',maxItems:200,items:nullableId},reportMessageId:nullableId,summary:{type:'string',maxLength:240},
  version:{const:1},batchId:{type:'string',maxLength:512},parentSessionId:{type:'string',maxLength:512},revision:{type:'integer',minimum:0},updatedAt:string,
- counts:{type:'object',additionalProperties:{type:'integer',minimum:0},maxProperties:13},total:{type:'integer',minimum:0,maximum:10000},
+ counts:{type:'object',additionalProperties:{type:'integer',minimum:0},maxProperties:14},total:{type:'integer',minimum:0,maximum:10000},
  items:{type:'array',maxItems:3,items:{type:'object',additionalProperties:false,
  required:['assignmentId','taskId','sessionId','title','state','summary','reason','reportMessageId','updatedAt'],properties:{
  reclamationRequested:{type:'boolean'}, deliverables:{type:'array',items:{type:'object',additionalProperties:false,required:['artifactId','title','version','contentHash'],

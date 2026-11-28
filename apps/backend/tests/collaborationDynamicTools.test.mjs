@@ -14,7 +14,9 @@ const directUserEvidence = {
 
 test("dynamic collaboration tools are top-level, eagerly loaded, unique, and provider-safe", () => {
   const names = collaborationDynamicTools.map((entry) => entry.name);
-  assert.equal(names.length, 20);
+  assert.equal(names.length, 22);
+  assert.ok(names.includes("corptie_children_reclaim_all"));
+  assert.ok(names.includes("corptie_child_auto_reclaim_set"));
   assert.equal(new Set(names).size, names.length);
   assert.ok(names.includes("corptie_agents_discover"));
   assert.ok(names.includes("corptie_collaboration_channel_open"));
