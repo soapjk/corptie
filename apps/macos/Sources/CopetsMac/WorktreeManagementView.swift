@@ -287,7 +287,6 @@ struct WorktreeManagementView: View {
     @State private var isBackendOnline = BackendClient.shared.isOnline
     @State private var pendingNavigationID = AppTabRouter.shared.pendingWorktreeNavigation?.id
     @StateObject private var client: WorktreeManagementClient
-    @State private var processingTarget: ConflictProcessingTarget?
     @State private var showingPlan = false
     @State private var operationChoice: IndividualWorktreeAction?
     @State private var pendingOperation: ManagedWorktree?
@@ -349,7 +348,6 @@ struct WorktreeManagementView: View {
         .onReceive(backendClient.$isOnline.removeDuplicates()) { isBackendOnline = $0 }
         .onReceive(router.$pendingWorktreeNavigation.map { $0?.id }.removeDuplicates()) { pendingNavigationID = $0 }
         .toolbar(removing: .sidebarToggle)
-        .sheet(item: $processingTarget) { MacConflictProcessingPanel(target: $0) }
         .sheet(isPresented: $showingRepositoryPicker) {
             VStack(spacing: 0) {
                 HStack {
@@ -1686,12 +1684,7 @@ struct WorktreeManagementView: View {
                                        identifier: String) -> some View {
         let decision = job.pendingConflictDecision(for: sessionId)
         return Button(L10n("View Resolution Session")) {
-            if let decision {
-                processingTarget = .init(sessionID: sessionId, messageID: decision.messageId,
-                    title: L10n("Worktree 合并处理"), reason: decision.body, jobID: job.id)
-            } else {
-                openConflictSession(sessionId: sessionId, taskId: taskId)
-            }
+            openConflictSession(sessionId: sessionId, taskId: taskId)
         }
         .controlSize(.small)
         .overlay(alignment: .topTrailing) {
