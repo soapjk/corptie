@@ -119,6 +119,22 @@ test("replacement binding, target branch changes and archived Sessions do not in
   await assert.rejects(f.service.set("session", { enabled: "true", expectedWorktreeId: "tree" }), { code: "INVALID_AUTO_FOLLOW" });
 });
 
+test("a retired automatic job checks Git and does not restart a stopped sync", async () => {
+  for (const [behind, status] of [[0, "aligned"], [2, "paused"]]) {
+    const f = fixture();
+    await f.enable();
+    await f.service.tick();
+    f.source.behindMain = behind;
+    f.jobService.get = async () => { throw Object.assign(new Error("Retired"), { code: "INTEGRATION_JOB_NOT_FOUND" }); };
+    f.jobs.clear();
+    await f.service.tick();
+    await f.service.tick();
+    assert.equal((await f.service.state("tree")).jobId, null);
+    assert.equal((await f.service.state("tree")).status, status);
+    assert.equal(f.calls.length, 2);
+  }
+});
+
 test("a conflict pauses indefinitely, never generates automatic recovery or duplicate jobs", async () => {
   const f = fixture(); await f.enable(); await f.service.tick();
   const id = (await f.service.state("tree")).jobId; f.jobs.get(id).status = "paused";

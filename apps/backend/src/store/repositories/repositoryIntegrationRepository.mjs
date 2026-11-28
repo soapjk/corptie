@@ -1,3 +1,4 @@
+import { currentIntegrationJob } from "../../domain/worktreeIntegrationOccupancy.mjs";
 import { randomUUID } from "node:crypto";
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 import { parseJson } from "../storedJson.mjs";
@@ -13,7 +14,7 @@ const overlapsIntegrationScope = `EXISTS (
 
 // A deletion operation has its own durable recovery. Never queue Git execution
 // for a completed job, even across the completion -> cleanup admission crash window.
-const outstandingConflictCleanup = `status='completed'
+export const outstandingConflictCleanup = `status='completed'
   AND COALESCE(json_extract(details_json,'$.conflictAutomation.cleanup.state'),'')<>'completed'
   AND EXISTS (SELECT 1 FROM tasks t WHERE t.id=json_extract(details_json,'$.conflictAutomation.taskId')
     AND t.processing_job_id=worktree_integration_jobs.id)`;
@@ -166,6 +167,11 @@ export class RepositoryIntegrationRepository {
   }
 
   insertIntegrationJob(input) {
+    const current = this.getLatestWorktreeIntegrationJob(input.repositoryId);
+    if (current) {
+      if (current.id !== input.replacesReplanningJobId || current.status !== "replanning") throw integrationJobActiveError();
+      this.db.run("UPDATE worktree_integration_jobs SET status='canceled' WHERE id=?", [current.id]);
+    }
     this.assertIntegrationResources(input.repositoryId,input.status,input.details);
     const id = input.id ?? `worktree_integration:${randomUUID()}`;
     const timestamp = createdAtFromOrNow();
@@ -287,7 +293,7 @@ export class RepositoryIntegrationRepository {
   listIntegrationRecoveryIds(afterId) {
     return this.selectAll(`SELECT id FROM worktree_integration_jobs WHERE id>?
       AND (status IN ('queued','running','cancellation_requested','replanning','paused')
-        OR (${outstandingConflictCleanup}) OR (status='canceled' AND phase='canceled_conflict_preserved'))
+        OR NOT (${currentIntegrationJob}))
       ORDER BY id LIMIT 128`,[afterId]).map(row=>row.id);
   }
 
@@ -303,11 +309,17 @@ export class RepositoryIntegrationRepository {
   }
 
   getLatestWorktreeIntegrationJob(repositoryId) {
-    const row = this.selectOne(
-      `SELECT * FROM worktree_integration_jobs WHERE repository_id = ? ORDER BY created_at DESC LIMIT 1`,
-      [repositoryId]
-    );
-    return worktreeIntegrationJobFromRow(row);
+    return worktreeIntegrationJobFromRow(this.selectOne(
+      `SELECT * FROM worktree_integration_jobs WHERE repository_id = ? AND ${currentIntegrationJob}
+        ORDER BY created_at DESC LIMIT 1`, [repositoryId]));
+  }
+
+  retireWorktreeIntegrationJob(id) {
+    return this.runInTransaction(() => {
+      this.db.run(`DELETE FROM worktree_integration_jobs WHERE id=?
+        AND NOT (${currentIntegrationJob}) AND NOT (${outstandingConflictCleanup})`, [id]);
+      this.scheduleSave();
+    });
   }
 
   getActiveWorktreeIntegrationJobForConflictTask(taskId) {
@@ -410,6 +422,7 @@ function assertMatchingStartRequest(job, startRequestFingerprint) {
 function integrationJobActiveError() {
   const error = new Error("Resolve or complete the existing Worktree integration task first.");
   error.code = "INTEGRATION_JOB_ACTIVE";
+  error.statusCode = 409;
   return error;
 }
 

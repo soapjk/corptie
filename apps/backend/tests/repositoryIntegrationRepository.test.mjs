@@ -99,15 +99,14 @@ test("durable Worktree execution creation is idempotent and repository-exclusive
       "repository:jobs", "confirm:two"
     ).id, next.id);
 
-    const legacyReview = store.createWorktreeIntegrationJob({
+    assert.throws(() => store.createWorktreeIntegrationJob({
       repositoryId: "repository:jobs", planFingerprint: "legacy:review",
       status: "awaiting_confirmation", details: { plan: { items: [] }, audit: [] }
-    });
-    assert.equal(legacyReview.status, "awaiting_confirmation");
+    }), { code: "INTEGRATION_JOB_ACTIVE" });
     assert.throws(() => store.createWorktreeIntegrationJob({
       repositoryId: "repository:jobs", planFingerprint: "direct:active",
       status: "paused", details: { plan: { items: [] }, audit: [] }
-    }), /UNIQUE constraint failed: worktree_integration_jobs\.repository_id/);
+    }), { code: "INTEGRATION_JOB_ACTIVE" });
   } finally {
     await store.close();
   }
@@ -121,12 +120,13 @@ test("active Worktree execution index migrates once and remains stable on restar
     await store.initialize({ resolveDataPath: false });
     store.db.run(
       "DELETE FROM data_migrations WHERE migration_id = ?",
-      ["worktree-integration-active-index-v1"]
+      ["worktree-integration-current-slot-v1"]
     );
     store.db.run("DROP INDEX idx_worktree_integration_jobs_active");
     store.db.run(`CREATE UNIQUE INDEX idx_worktree_integration_jobs_active
       ON worktree_integration_jobs(repository_id)
       WHERE status = 'queued'`);
+    store.db.run("PRAGMA user_version=13");
     await store.close();
 
     store = new CorptieStore({ dbPath, manageProcessEnvironment: false });
@@ -135,10 +135,10 @@ test("active Worktree execution index migrates once and remains stable on restar
       "SELECT sql, rootpage FROM sqlite_master WHERE type = 'index' AND name = ?",
       ["idx_worktree_integration_jobs_active"]
     );
-    assert.match(migrated.sql, /'queued', 'running', 'paused', 'cancellation_requested', 'replanning'/);
+    assert.match(migrated.sql, /status NOT IN \('completed','canceled'\)/);
     assert.ok(store.selectOne(
       "SELECT migration_id FROM data_migrations WHERE migration_id = ?",
-      ["worktree-integration-active-index-v1"]
+      ["worktree-integration-current-slot-v1"]
     ));
     const rootpage = migrated.rootpage;
     await store.close();
@@ -155,7 +155,7 @@ test("active Worktree execution index migrates once and remains stable on restar
   }
 });
 
-test("migration rejects pre-existing duplicate active Worktree executions with actionable details", async () => {
+test("migration removes duplicate and hidden historical Worktree jobs", async () => {
   const directory = await mkdtemp(join(os.tmpdir(), "corptie-integration-migration-"));
   const dbPath = join(directory, "corptie.sqlite");
   let store = new CorptieStore({ dbPath, manageProcessEnvironment: false });
@@ -171,22 +171,37 @@ test("migration rejects pre-existing duplicate active Worktree executions with a
       worktrees: []
     });
     store.db.run("DROP INDEX idx_worktree_integration_jobs_active");
-    for (const [id, status] of [["job:queued", "queued"], ["job:paused", "paused"]]) {
-      store.createWorktreeIntegrationJob({
-        id, repositoryId: "repository:duplicates", planFingerprint: `plan:${id}`,
-        status, details: { plan: { items: [] }, audit: [] }
-      });
+    store.db.run("DELETE FROM data_migrations WHERE migration_id='worktree-integration-current-slot-v1'");
+    for (const [id, status, date] of [
+      ["job:old", "paused", "2026-10-01"], ["job:latest", "completed", "2026-10-03"],
+      ["job:old-running", "running", "2026-09-30"]
+    ]) {
+      store.db.run(`INSERT INTO worktree_integration_jobs
+        (id,repository_id,status,phase,plan_fingerprint,details_json,created_at,updated_at)
+        VALUES (?,'repository:duplicates',?,?, 'test','{}',?,?)`, [id, status, status, date, date]);
     }
+    store.db.run("PRAGMA user_version=13");
     await store.close();
 
     store = new CorptieStore({ dbPath, manageProcessEnvironment: false });
-    await assert.rejects(
-      () => store.initialize({ resolveDataPath: false }),
-      (error) => error.code === "WORKTREE_INTEGRATION_ACTIVE_ROWS_CONFLICT"
-        && error.message.includes("repository:duplicates")
-        && error.message.includes("job:queued")
-        && error.message.includes("job:paused")
-    );
+    await store.initialize({ resolveDataPath: false });
+    assert.deepEqual(store.listWorktreeIntegrationJobs("repository:duplicates").map(job => job.id), ["job:old-running"]);
+
+    // A stopped repository must not resurrect a hidden paused job on upgrade.
+    store.db.run("DELETE FROM worktree_integration_jobs WHERE id='job:old-running'");
+    store.db.run("DROP INDEX idx_worktree_integration_jobs_active");
+    store.db.run("DELETE FROM data_migrations WHERE migration_id='worktree-integration-current-slot-v1'");
+    for (const [id, status, date] of [["job:old", "paused", "2026-10-01"], ["job:latest", "completed", "2026-10-03"]]) {
+      store.db.run(`INSERT INTO worktree_integration_jobs
+        (id,repository_id,status,phase,plan_fingerprint,details_json,created_at,updated_at)
+        VALUES (?,'repository:duplicates',?,?, 'test','{}',?,?)`, [id, status, status, date, date]);
+    }
+    store.db.run("PRAGMA user_version=13");
+    await store.close();
+
+    store = new CorptieStore({ dbPath, manageProcessEnvironment: false });
+    await store.initialize({ resolveDataPath: false });
+    assert.deepEqual(store.listWorktreeIntegrationJobs("repository:duplicates"), []);
   } finally {
     await store.close().catch(() => {});
     await rm(directory, { recursive: true, force: true });

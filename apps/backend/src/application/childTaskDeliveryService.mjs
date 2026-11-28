@@ -182,6 +182,14 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     return this.gitWorkspaces.gitSucceeds(path, ["merge-base", "--is-ancestor", git.headOid, "HEAD"]);
   }
 
+  async readDeliveryJob(id) {
+    try { return await this.jobs.get(id); }
+    catch (error) {
+      if (error.code === "INTEGRATION_JOB_NOT_FOUND") return null;
+      throw error;
+    }
+  }
+
   async ensureCodeDelivered(operation) {
     if(!operation.snapshot.git) return true;
     const git=operation.snapshot.git;
@@ -189,7 +197,7 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     if(!path) throw failure("TASK_DELIVERY_BINDING_CHANGED","父工作区不可用。");
     if (await this.sourceDelivered(git, path)) return true;
 
-    let job=operation.progress.gitJobId && (await this.jobs.get(operation.progress.gitJobId));
+    let job=operation.progress.gitJobId && await this.readDeliveryJob(operation.progress.gitJobId);
     if(job && ["running","cancellation_requested","replanning"].includes(job.status)) throw waitForJob(job);
     if(job?.status==="completed") {
       const source=job.plan?.items?.find(item=>item.worktreeId===git.worktreeId);
@@ -204,9 +212,20 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     if(!job) {
       (await this.assertAuthority(operation.operationId));
       if (operation.snapshot.version !== 3) await this.hierarchy.assertIdle([git.worktreeId],true);
-      job=await this.jobs.createAcceptedChildDelivery(operation);
+      if (operation.progress.gitJobId) {
+        throw failure("CHILD_DELIVERY_GIT_STOPPED", "原 Git 作业已停止。确认后可手动重试交付。");
+      }
+      try {
+        job = await this.jobs.createAcceptedChildDelivery(operation);
+      } catch (error) {
+        if (error.code === "INTEGRATION_JOB_ACTIVE") {
+          const current = await this.store.getLatestWorktreeIntegrationJob(git.repositoryId);
+          if (current) throw waitForJob(current, "REPOSITORY_BUSY", "等待仓库当前作业结束后继续交付。");
+        }
+        throw error;
+      }
       operation=(await this.advance(operation,{progress:{...operation.progress,gitJobId:job.id}}));
-      job=(await this.jobs.get(job.id));
+      if (job.status !== "completed") job = await this.readDeliveryJob(job.id) ?? job;
     }
     if (job?.status==="paused" && matchesDeliveryJob(job,git) && operation.progress.collisionRetryGeneration !== (operation.progress.retryGeneration ?? 0)
         && job.failureDiagnostic?.code==="CONFLICT_FALLBACK_RETRY_EXHAUSTED"

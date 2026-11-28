@@ -1037,6 +1037,8 @@ test("an answered merge question queues its original job once, including an answ
     answer();
     const effects = f.store.selectAll("SELECT payload_json FROM event_outbox WHERE event_type='integration.answer' AND json_extract(payload_json,'$.input.jobId')=?",[job.id]);
     assert.deepEqual(effects.map(row=>JSON.parse(row.payload_json).input),[{sessionId,jobId:job.id,noticeId}]);
+    f.store.updateWorktreeIntegrationJob(job.id, { status: "canceled" });
+    f.store.retireWorktreeIntegrationJob(job.id);
   }
 });
 

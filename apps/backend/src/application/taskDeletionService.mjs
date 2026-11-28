@@ -55,6 +55,16 @@ export class TaskDeletionService {
     }
   }
 
+  async stopIntegrationConflictSession(job) {
+    const owner = job.details.conflictResolution ?? job.details.conflictAutomation;
+    if (!owner?.taskId || !owner.sessionId) return;
+    const task = await this.store.getTask(owner.taskId);
+    if (task?.processing_job_id !== job.id) return;
+    const session = await this.store.getSession(owner.sessionId);
+    if (!session || (session.taskId ?? session.task_id) !== task.id) return;
+    await this.stopSession(session.id);
+  }
+
   async requestConflictCleanup(job) {
     const owner = job.details.conflictAutomation;
     const task = await this.store.getTask(owner.taskId);

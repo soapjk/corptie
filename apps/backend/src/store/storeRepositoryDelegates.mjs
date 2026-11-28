@@ -181,7 +181,7 @@ const domainDelegates = Object.freeze({
   repositoryIntegrationRepository: [
     "createRepositoryIntegrationRun", "getRepositoryIntegrationRun", "listRepositoryIntegrationRuns",
     "getLatestRepositoryIntegrationRun", "updateRepositoryIntegrationRun", "updateRepositoryIntegrationItem",
-    "createWorktreeIntegrationJob", "createWorktreeIntegrationJobIdempotently",
+    "createWorktreeIntegrationJob", "createWorktreeIntegrationJobIdempotently", "retireWorktreeIntegrationJob",
     "getWorktreeIntegrationJob", "getWorktreeIntegrationJobByIdempotencyKey", "listWorktreeIntegrationJobs",
     "getLatestWorktreeIntegrationJob", "readIntegrationBlockerId","listOverlappingQueuedJobIds","listConflictResolutionJobIds","findReplacementIntegrationJobId","listIntegrationRecoveryIds",
     "listWorktreeIntegrationJobsForWorktree", "getActiveWorktreeIntegrationJobForConflictTask",

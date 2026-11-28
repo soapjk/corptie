@@ -1,3 +1,5 @@
+import { currentIntegrationJob } from "../../domain/worktreeIntegrationOccupancy.mjs";
+import { outstandingConflictCleanup } from "../repositories/repositoryIntegrationRepository.mjs";
 import { installSessionErasure } from "../sessionErasure.mjs";
 import { migrateProjectIdentity } from "./projectIdentityMigration.mjs";
 import { repairStartupReceiptHashes } from "./startupReceiptRepair.mjs";
@@ -95,10 +97,6 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     db.run(`CREATE UNIQUE INDEX IF NOT EXISTS idx_worktree_integration_jobs_idempotency
       ON worktree_integration_jobs(repository_id, idempotency_key)
       WHERE idempotency_key IS NOT NULL`);
-    // Multiple jobs may be queued or operate on disjoint Worktrees. The
-    // application schedules overlapping write scopes; repository identity is
-    // not an exclusive execution lease.
-    db.run("DROP INDEX IF EXISTS idx_worktree_integration_jobs_active");
     report(1); // work
 
     ensureMemoryFoundationTables({ db, selectOne });
@@ -398,6 +396,22 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
           FROM worktree_integration_jobs j WHERE json_valid(j.details_json)
           AND tasks.id=json_extract(j.details_json,'$.${binding}.taskId')`);
       }
+    });
+    runDataMigrationOnce("worktree-integration-current-slot-v1", () => {
+      // Preserve the slot last shown in the UI, prioritizing execution that may need recovery.
+      db.run(`DROP INDEX IF EXISTS idx_worktree_integration_jobs_active;
+        DELETE FROM worktree_integration_jobs
+        WHERE (${currentIntegrationJob} AND id IN (
+          SELECT id FROM (
+            SELECT id, row_number() OVER (PARTITION BY repository_id
+              ORDER BY CASE WHEN status IN ('running','cancellation_requested','replanning')
+                OR status='paused' AND json_extract(details_json,'$.conflictAutomation.status')='running'
+                THEN 0 ELSE 1 END, created_at DESC, id DESC) AS slot
+            FROM worktree_integration_jobs
+          ) WHERE slot > 1
+        )) OR (NOT (${currentIntegrationJob}) AND NOT (${outstandingConflictCleanup}));
+        CREATE UNIQUE INDEX idx_worktree_integration_jobs_active
+          ON worktree_integration_jobs(repository_id) WHERE ${currentIntegrationJob};`);
     });
     runDataMigrationOnce("pending-conflict-question-cards-v1", () => {
       const notices = selectAll(`SELECT json_extract(details_json,'$.conflictResolution.decisionNotice') AS notice

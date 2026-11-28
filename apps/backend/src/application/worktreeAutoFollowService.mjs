@@ -102,18 +102,28 @@ export class WorktreeAutoFollowService {
     const now = (await this.entries())[id];
     return !this.stopping && now?.enabled === true && now.revision === entry.revision;
   }
+  async readJob(id) {
+    try { return await this.jobs.get(id); }
+    catch (error) {
+      if (error.code !== "INTEGRATION_JOB_NOT_FOUND") throw error;
+      return null;
+    }
+  }
   async check(id, entry) {
     if (!await this.current(id, entry)) return;
+    if (entry.status === "paused" && entry.reason === "AUTO_FOLLOW_NEEDS_ATTENTION" && !entry.jobId) return;
+    let jobRetired = false;
     if (entry.jobId) {
-      const job = await this.jobs.get(entry.jobId);
-      if (job.status === "awaiting_confirmation") {
+      const job = await this.readJob(entry.jobId);
+      jobRetired = !job;
+      if (job?.status === "awaiting_confirmation") {
         // A restart interrupted our own draft. Discard that unexecuted plan
         // and regenerate from fresh Git state; never auto-confirm a stale one.
         if (job.automaticFollow?.worktreeId !== id || job.automaticFollow?.revision !== entry.revision) {
           await this.save(id, { status: "paused", reason: "AUTO_FOLLOW_NEEDS_ATTENTION" }, entry.revision); return;
         }
         await this.jobs.cancel(job.id);
-      } else {
+      } else if (job) {
         if (["paused", "failed", "canceled", "cancelled"].includes(job.status)) {
           await this.save(id, { status: "paused", reason: "AUTO_FOLLOW_NEEDS_ATTENTION" }, entry.revision);
           return; // Explicit manual recovery, never retry a conflict automatically.
@@ -123,7 +133,7 @@ export class WorktreeAutoFollowService {
           return;
         }
       }
-      await this.save(id, { jobId: null }, entry.revision);
+      if (!jobRetired) await this.save(id, { jobId: null }, entry.revision);
       this.signatures.delete(id);
     }
     // Check the persisted route BEFORE using cached branch tips, and never
@@ -170,10 +180,14 @@ export class WorktreeAutoFollowService {
     }
     if (detail.worktree.behindMain === 0) {
       this.signatures.set(id, signature);
-      await this.save(id, { status: "aligned", reason: null }, entry.revision); return;
+      await this.save(id, { status: "aligned", reason: null, jobId: null }, entry.revision); return;
     }
     if (!(detail.worktree.behindMain > 0)) {
       await this.save(id, { status: "waiting", reason: "WORKTREE_UNAVAILABLE" }, entry.revision); return;
+    }
+    if (jobRetired) {
+      await this.save(id, { status: "paused", reason: "AUTO_FOLLOW_NEEDS_ATTENTION", jobId: null }, entry.revision);
+      return;
     }
     let draft;
     try {
@@ -207,7 +221,7 @@ export class WorktreeAutoFollowService {
       }
       await this.save(id, { status: "running", reason: null, jobId: job.id }, entry.revision);
     } catch (error) {
-      if (draft && (await this.jobs.get(draft.id)).status === "awaiting_confirmation") {
+      if (draft && (await this.readJob(draft.id))?.status === "awaiting_confirmation") {
         await this.jobs.cancel(draft.id);
         await this.save(id, { jobId: null }, entry.revision);
       }

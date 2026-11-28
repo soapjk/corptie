@@ -10,7 +10,10 @@ final class WorktreeManagementClient: ObservableObject {
     @Published private(set) var detail: ManagedRepositoryDetail?
     @Published private(set) var repositoryStatus: RepositoryDevelopmentServiceStatus?
     @Published private(set) var job: WorktreeIntegrationJob?
-    var visibleJob: WorktreeIntegrationJob? { job?.status == "canceled" ? nil : job }
+    var visibleJob: WorktreeIntegrationJob? {
+        guard let job, !["completed", "canceled"].contains(job.status) else { return nil }
+        return job
+    }
     @Published private(set) var jobPollingGeneration: UInt = 0
     // Candidate review changes only at direct prepare/confirm boundaries; it is never polled.
     @Published private(set) var candidateReview = WorktreeIntegrationCandidateReviewState.empty
@@ -1197,6 +1200,15 @@ final class WorktreeManagementClient: ObservableObject {
                 showStopResult(job)
             }
             return changed
+        } catch let failure as WorktreeManagementClientError where failure.code == "INTEGRATION_JOB_NOT_FOUND" {
+            guard job?.id == current.id else { return false }
+            job = nil
+            if current.status == "cancellation_requested" {
+                operationNoticeTitle = "Worktree operation completed"
+                operationNotice = L10n("Merge task stopped. Completed merges were kept.")
+            }
+            await refreshSelected()
+            return true
         } catch {
             ClientFailureDiagnostics.log(error, operation: "WorktreeManagementClient.pollJob")
             errorMessage = error.localizedDescription

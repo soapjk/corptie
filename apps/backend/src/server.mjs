@@ -1914,6 +1914,7 @@ const { repositoryWorktreeIntegrationService, worktreeIntegrationJobService } = 
   projectService, artifactService, agentProviderRegistry, startPreparedProjectSession,
   admitReliableSessionMessage: (...args) => sessionMessageOperation.admitReliableMessage(...args),
   reclaimConflictTask: job => taskDeletionService.requestConflictCleanup(job),
+  stopConflictTask: job => taskDeletionService.stopIntegrationConflictSession(job),
   prepareConflictSession: async sessionId => {
     try {
       return await sessionApplicationService.prepareExecution(sessionId);

@@ -96,6 +96,7 @@ const writes=[
   "recordConflictSessionCleanup",
   "createWorktreeIntegrationJob",
   "createWorktreeIntegrationJobIdempotently",
+  "retireWorktreeIntegrationJob",
   "createRepositoryIntegrationRun",
   "updateRepositoryIntegrationItem",
   "updateRepositoryIntegrationRun",

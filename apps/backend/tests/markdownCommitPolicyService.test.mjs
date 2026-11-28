@@ -36,6 +36,28 @@ async function fixture(t,{owner=true}={}) {
   return {directory,root,git,store,manager,service,artifactService,context,prepare,commit};
 }
 
+test("a repository has exactly one current integration and releases the slot when it stops", async t => {
+  const f = await fixture(t);
+  const input = { repositoryId: f.context.repository.id, planFingerprint: "fixture",
+    details: { plan: { items: [] } } };
+  const job = f.store.createWorktreeIntegrationJob({ ...input, status: "paused", phase: "failed" });
+  assert.throws(() => f.store.createWorktreeIntegrationJob({ ...input, status: "queued" }), { code: "INTEGRATION_JOB_ACTIVE" });
+  assert.throws(() => f.store.createWorktreeIntegrationJob(input), { code: "INTEGRATION_JOB_ACTIVE" });
+  assert.equal(f.store.getLatestWorktreeIntegrationJob(input.repositoryId).id, job.id);
+
+  f.store.updateWorktreeIntegrationJob(job.id, { status: "canceled", phase: "canceled" });
+  f.store.retireWorktreeIntegrationJob(job.id);
+  assert.equal(f.store.getWorktreeIntegrationJob(job.id), null);
+  assert.equal(f.store.getLatestWorktreeIntegrationJob(input.repositoryId), null);
+  const next = f.store.createWorktreeIntegrationJob({ ...input, status: "queued" });
+  assert.notEqual(next.id, job.id);
+  assert.deepEqual(f.store.listWorktreeIntegrationJobs(input.repositoryId).map(job => job.id), [next.id]);
+  f.store.updateWorktreeIntegrationJob(next.id, { status: "replanning", phase: "replanning" });
+  const replacement = f.store.createWorktreeIntegrationJob({ ...input, replacesReplanningJobId: next.id });
+  assert.equal(f.store.getLatestWorktreeIntegrationJob(input.repositoryId).id, replacement.id);
+  assert.equal(f.store.getWorktreeIntegrationJob(next.id).status, "canceled");
+});
+
 test("rollback review allows a main commit while a rollback writer or Git merge still blocks it",async t=>{
   const f=await fixture(t);
   const job=f.store.createWorktreeIntegrationJob({repositoryId:f.context.repository.id,status:"cancellation_requested",

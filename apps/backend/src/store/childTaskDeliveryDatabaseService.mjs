@@ -303,6 +303,7 @@ export class ChildTaskDeliveryDatabaseService {
     if(operation.errorCode===DELIVERY_RECEIPT_MISSING || this.unknownDelivery(id))throw failure(DELIVERY_RECEIPT_MISSING,operation.errorMessage || missingDeliveryReceipt(operation));
     if(!['blocked','waiting'].includes(operation.state))throw failure('CHILD_DELIVERY_ALREADY_ACTIVE',`交付作业 ${id} 当前状态为 ${operation.state}，请查看原作业进度。`);
     const progress={...operation.progress,retryGeneration:(operation.progress.retryGeneration??0)+1};
+    if (operation.errorCode === "CHILD_DELIVERY_GIT_STOPPED") delete progress.gitJobId;
     if (recoverArtifactCleanup) progress.artifactCleanupRecoveryAttempted = true;
     operation=this.advance(operation,{state:"queued",progress,errorCode:null,errorMessage:null});
     void this.wake(id); return this.present(operation);

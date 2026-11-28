@@ -1,3 +1,5 @@
+export const currentIntegrationJob = "status NOT IN ('completed','canceled')";
+
 const occupyingStates = new Set(["queued", "running", "paused", "cancellation_requested", "replanning"]);
 
 export function integrationOccupiesWorktree(job, worktreeId) {

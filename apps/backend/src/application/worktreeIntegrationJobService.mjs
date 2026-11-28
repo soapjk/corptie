@@ -39,6 +39,7 @@ export class WorktreeIntegrationJobService {
   constructor(options = {}) {
     this.store = options.store;
     this.reclaimConflictTask = options.reclaimConflictTask;
+    this.stopConflictTask = options.stopConflictTask;
     this.repositoryBranches = options.repositoryBranches;
     this.conflictCleanupRuns = new Map();
     this.assertRepositoryWritable=options.assertRepositoryWritable ?? (()=>{});
@@ -159,7 +160,13 @@ export class WorktreeIntegrationJobService {
         if (latest?.phase === "conflict" && latest.status === "paused") {
           const targetId = unresolvedMergeTarget(latest);
           const target = inventory.worktrees.find(tree => tree.worktreeId === targetId);
-          if (target && !target.conflictFiles?.length && !target.operationState) return this.get(latest.id);
+          if (target && !target.conflictFiles?.length && !target.operationState) {
+            try { return await this.get(latest.id); }
+            catch (error) {
+              if (error.code === "INTEGRATION_JOB_NOT_FOUND") return null;
+              throw error;
+            }
+          }
         }
         return latest ? presentJob(await this.#reconcileConflictResolution(latest)) : null;
       })())
@@ -378,7 +385,7 @@ export class WorktreeIntegrationJobService {
     };
   }
 
-  async preflight(repositoryId, options = {}) {
+  async preflight(repositoryId, options = {}, replacesReplanningJobId = null) {
     const repository = (await this.#requireRepository(repositoryId));
     const built = await this.#buildPlan(repository, options);
     await this.assertRepositoryWritable(repository.id, this.#writeScope({details:built}));
@@ -388,6 +395,7 @@ export class WorktreeIntegrationJobService {
     }
     let job = (await this.store.createWorktreeIntegrationJob({
       repositoryId: repository.id,
+      replacesReplanningJobId,
       planFingerprint: built.planFingerprint,
       fingerprintVersion: PLAN_FINGERPRINT_VERSION,
       status: built.noWorkRequired ? "completed" : "awaiting_confirmation",
@@ -407,6 +415,7 @@ export class WorktreeIntegrationJobService {
     }));
     if (built.noWorkRequired) {
       job = (await this.store.transitionWorktreeIntegrationJob(job, { completedAt: new Date().toISOString() }));
+      await this.store.retireWorktreeIntegrationJob?.(job.id);
     }
     return presentJob(job);
   }
@@ -683,6 +692,7 @@ export class WorktreeIntegrationJobService {
       await this.#update(job, {status:"canceled", phase:"superseded", completedAt:new Date().toISOString(),
         details:{...job.details, supersededByDeliveryId:operation.operationId},
         auditEvent:"superseded_by_delivered_source", auditData:{deliveryOperationId:operation.operationId, sourceHead:match[2]}});
+      await this.store.retireWorktreeIntegrationJob?.(job.id);
     }
   }
 
@@ -817,6 +827,7 @@ export class WorktreeIntegrationJobService {
     }
     this.integrationCandidates.delete(candidateId);
     if (!noWorkRequired) this.#schedule(job.id);
+    else await this.store.retireWorktreeIntegrationJob?.(job.id);
     return presentJob(job);
   }
 
@@ -1040,6 +1051,9 @@ export class WorktreeIntegrationJobService {
   }
 
   async cancel(jobId, input = {}) {
+    // Do not retire the job while its conflict Session is being created.
+    const preparation = this.activeConflictResolutions.get(jobId);
+    if (preparation) await preparation.catch(() => {});
     let job = (await this.#requireJob(jobId));
     const replan = (input.replan ?? job.details.replanAfterCancel) === true;
     // A confirmation can outlive completion. Return the authoritative result
@@ -1057,10 +1071,10 @@ export class WorktreeIntegrationJobService {
       }
       return presentJob(job);
     }
-    if (!["awaiting_confirmation", "queued", "running", "paused"].includes(job.status)) {
+    if (!["awaiting_confirmation", "queued", "running", "paused", "failed"].includes(job.status)) {
       throw new WorktreeIntegrationJobError(
         "JOB_NOT_CANCELABLE",
-        "Only a review, queued, running, or paused integration task can be stopped.",
+        "Only a review, queued, running, paused, or failed integration task can be stopped.",
         409
       );
     }
@@ -1073,7 +1087,9 @@ export class WorktreeIntegrationJobService {
         auditEvent: "cancellation_requested"
       })));
     }
-    return presentJob(await this.#finishCancellation(job, { replan }));
+    const result = await this.#finishCancellation(job, { replan });
+    await this.store.retireWorktreeIntegrationJob?.(jobId);
+    return presentJob(result);
   }
 
   async prepareRollback(jobId) {
@@ -1185,6 +1201,7 @@ export class WorktreeIntegrationJobService {
       await this.#releaseExecution(admitted);
       this.rollbackReviews.delete(review.id);
       await this.reconcileDispatchSafety(jobId);
+      await this.store.retireWorktreeIntegrationJob?.(jobId);
     }
   }
 
@@ -1219,9 +1236,11 @@ export class WorktreeIntegrationJobService {
     if (isSync) conflictPreserved = job.details.plan.items.some(item => item.mergeStatus === "conflict");
     const shouldRestoreTaskOwnedConflict = !isSync && (conflictItem?.mergeStatus === "conflict"
       || job.details.plan.items.some(item => item.mergeStatus === "conflict"));
-    if (!isSync && (replan || shouldRestoreTaskOwnedConflict)) {
+    if (!isSync) {
       try {
-        const cleanup = await this.#cleanupConflictMerge(job, { preserveTargetChanges: !replan });
+        await this.stopConflictTask?.(job);
+        const cleanup = replan || shouldRestoreTaskOwnedConflict
+          ? await this.#cleanupConflictMerge(job, { preserveTargetChanges: !replan }) : null;
         if (cleanup) {
           job = (await this.#update(job, {
             details: { ...job.details, cleanupResult: { schemaVersion: 1, status: "completed",
@@ -1353,7 +1372,7 @@ export class WorktreeIntegrationJobService {
           targetWorktreeId: priorPlan.targetWorktreeId
           ,...(priorPlan.taskScope ? {taskScope:priorPlan.taskScope,syncStrategy:priorPlan.syncStrategy} : {})
         } : {})
-      });
+      }, canceled.id);
     } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
       if (error.code !== "INTEGRATION_JOB_ACTIVE") throw error;
@@ -1361,8 +1380,9 @@ export class WorktreeIntegrationJobService {
       replacement=replacementId && await this.#requireJob(replacementId);
       if (!replacement) throw error;
     }
-    (await this.#update(canceled, {
-      details: { ...canceled.details, replacementJobId: replacement.id },
+    const previous = await this.#requireJob(canceled.id);
+    (await this.#update(previous, {
+      details: { ...previous.details, replacementJobId: replacement.id },
       auditEvent: "replacement_preflight_created",
       auditData: { replacementJobId: replacement.id }
     }));
@@ -2072,13 +2092,20 @@ export class WorktreeIntegrationJobService {
     } while(page.length===128);
     let count=0;
     for(const id of ids){
-      let job=await this.#requireJob(id);
+      let job = await this.store.getWorktreeIntegrationJob(id);
+      if (!job) continue;
       if (job.status === "completed") {
         await this.#cleanupConflictSession(job);
+        await this.store.retireWorktreeIntegrationJob?.(id);
+        continue;
+      }
+      if (job.status === "canceled" && job.phase !== "canceled_conflict_preserved") {
+        await this.store.retireWorktreeIntegrationJob?.(id);
         continue;
       }
       if (job.status === "cancellation_requested" && ["rollback_stopping", "rollback_running"].includes(job.phase)) {
         await this.#finishCancellation(job);
+        await this.store.retireWorktreeIntegrationJob?.(id);
         continue;
       }
       if (job.status === "paused" && ["rollback_review", "cancellation_cleanup_failed"].includes(job.phase)) continue;
@@ -2100,6 +2127,7 @@ export class WorktreeIntegrationJobService {
           if (error.code !== "TASK_PARENT_UNAVAILABLE") throw error;
           console.warn(`[git-recovery] job=${id} code=${error.code} error=${redactInlineSecrets(error.message)}`);
         }
+        if (job.status === "canceled") await this.store.retireWorktreeIntegrationJob?.(id);
         continue;
       }
       if(!["paused","queued","running","cancellation_requested","replanning"].includes(job.status)) continue;
@@ -2116,6 +2144,7 @@ export class WorktreeIntegrationJobService {
       }
       if (["cancellation_requested", "replanning"].includes(job.status)) {
         await this.#finishCancellation(job, { replan: job.details.replanAfterCancel === true });
+        await this.store.retireWorktreeIntegrationJob?.(id);
         continue;
       }
       if (job.status === "paused" && job.details.conflictAutomation?.status === "running") {
@@ -2181,6 +2210,7 @@ export class WorktreeIntegrationJobService {
     if (details.progress.completed !== details.progress.total) return;
     await this.#update(job,{status:"completed",phase:"completed",details,currentWorktreeId:null,error:null,
       completedAt:new Date().toISOString(),auditEvent:"sync_result_verified"});
+    await this.store.retireWorktreeIntegrationJob?.(job.id);
   }
 
   #schedule(jobId) {
@@ -2192,6 +2222,7 @@ export class WorktreeIntegrationJobService {
         const current = await this.#requireJob(jobId);
         if (current.status === "cancellation_requested" && current.phase === "rollback_stopping") {
           await this.#finishCancellation(current);
+          await this.store.retireWorktreeIntegrationJob?.(jobId);
           return;
         }
         const paused=await this.store.holdWorktreeIntegrationOutcome(jobId,diagnostic);
@@ -2654,6 +2685,7 @@ export class WorktreeIntegrationJobService {
     } finally {
       await this.#releaseExecution(admitted);
       await this.reconcileDispatchSafety(jobId);
+      await this.store.retireWorktreeIntegrationJob?.(jobId);
     }
   }
 
@@ -2885,6 +2917,7 @@ export class WorktreeIntegrationJobService {
       const updated = await this.store.recordConflictSessionCleanup?.(job.id,{state:"completed",operationId:receipt?.operationId ?? null});
       if (updated) {
         this.onEvent("WorktreeIntegrationJobChanged",{job:presentJob(updated)});
+        if (!this.activeJobs.has(job.id)) await this.store.retireWorktreeIntegrationJob?.(job.id);
         return updated;
       }
     } catch (error) {
@@ -4326,7 +4359,8 @@ function presentCollisionPage(job, collisionOffset) {
 function integrationJobAvailableActions(job) {
   if (job.status === "completed") return [];
   if (job.phase === "superseded") return [];
-  if (job.status === "canceled") return ["repreflight"];
+  if (job.status === "canceled") return [];
+  if (job.status === "failed") return ["cancel"];
   if (job.status === "awaiting_confirmation") return ["confirm", "cancel"];
   if (["queued", "running", "cancellation_requested", "replanning"].includes(job.status)) {
     return ["cancel"];

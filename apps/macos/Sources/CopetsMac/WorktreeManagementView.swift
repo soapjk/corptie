@@ -881,7 +881,7 @@ struct WorktreeManagementView: View {
                 .help(L10n("Select Worktrees"))
                 .accessibilityLabel(L10n("Select Worktrees"))
                 .controlSize(.small)
-                .disabled(!isBackendOnline || client.isMutating || client.visibleJob?.isActive == true || client.visibleJob?.status == "paused")
+                .disabled(!isBackendOnline || client.isMutating || client.visibleJob != nil)
                 .accessibilityIdentifier("worktree.batch.select")
             }
         }
@@ -1287,7 +1287,7 @@ struct WorktreeManagementView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(scanningIntegrationSources || client.isMutating || client.isPreparingPlan || client.visibleJob?.isActive == true || client.visibleJob?.status == "paused")
+                .disabled(scanningIntegrationSources || client.isMutating || client.isPreparingPlan || client.visibleJob != nil)
                 .accessibilityIdentifier("worktree.integrate.preflight")
 
                 Menu {
@@ -1310,7 +1310,7 @@ struct WorktreeManagementView: View {
                 .accessibilityLabel(L10n("Clean Up Orphaned Worktrees"))
                 .accessibilityIdentifier("worktree.cleanup")
             }
-            if client.visibleJob?.isActive == true || client.visibleJob?.status == "paused" {
+            if client.visibleJob != nil {
                 Text(L10n("An integration is already in progress. Use its progress panel to continue or cancel before starting another."))
                     .font(.caption).foregroundStyle(.secondary)
             }

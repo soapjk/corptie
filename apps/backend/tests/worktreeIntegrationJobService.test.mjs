@@ -2875,13 +2875,15 @@ test("selected integration scopes stay below the Store RPC limit with over 8 MiB
   for(let i=0;i<9;i++)create("completed",{history:"x".repeat(1024*1024)});
   const requested=["tree:a","tree:main"];
   const plan={items:[{worktreeId:"tree:b",mergeStatus:"conflict"}],targetWorktreeId:"tree:main",reservedWorktreeIds:["tree:b","tree:main"]};
-  const queued=create("queued",{plan});
-  const owner=create("paused",{plan,currentWorktreeId:"tree:b"},{phase:"conflict"});
   const store=projectWorkspaceTestStore(seed);
+  const queued=create("queued",{plan});
   await assert.rejects(store.listWorktreeIntegrationJobs(repositoryId),{code:"STORE_RESULT_TOO_LARGE"});
+  assert.deepEqual(await store.listOverlappingQueuedJobIds(repositoryId,"job:new",requested,false),[queued.id]);
+  seed.updateWorktreeIntegrationJob(queued.id, { status: "canceled" });
+  seed.retireWorktreeIntegrationJob(queued.id);
+  const owner=create("paused",{plan,currentWorktreeId:"tree:b"},{phase:"conflict"});
   assert.equal(await store.readIntegrationBlockerId(repositoryId,"job:new",requested,true),owner.id);
   assert.equal(await store.readIntegrationBlockerId(repositoryId,"job:new",["tree:c"],true),null);
-  assert.deepEqual(await store.listOverlappingQueuedJobIds(repositoryId,"job:new",requested,false),[queued.id]);
   seed.updateWorktreeIntegrationJob(owner.id,{details:{plan:{items:[{worktreeId:"tree:b"}]},conflictResolution:{status:"running"}}});
   assert.equal(await store.readIntegrationBlockerId(repositoryId,"job:new",requested,false),null);
   assert.equal(await store.readIntegrationBlockerId(repositoryId,"job:new",["tree:b"],false),owner.id);
