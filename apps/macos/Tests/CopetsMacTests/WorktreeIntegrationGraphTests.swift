@@ -66,7 +66,7 @@ struct WorktreeIntegrationGraphTests {
         {
           "repositoryId":"repo","inventoryVersion":"1","mainWorktreeId":"wt:main","mainPath":"/repo","mainBranch":"main","pendingWorktreeCount":0,
           "worktrees":[
-            {"worktreeId":"wt:main","path":"/repo","isMain":true,"availability":"available","branchName":"main","isDetached":false,"isLocked":false,"state":"clean","changedFiles":[],"conflictFiles":[],"pendingIntegration":false,"associations":[]},
+            {"worktreeId":"wt:main","path":"/repo","isMain":true,"availability":"available","branchName":"main","isDetached":false,"isLocked":false,"state":"clean","dirty":false,"changedFiles":[],"conflictFiles":[],"pendingIntegration":false,"associations":[]},
             {"worktreeId":"wt:lost","path":"/lost","isMain":false,"availability":"missing","branchName":"lost","isDetached":false,"isLocked":false,"state":"unavailable","changedFiles":[],"conflictFiles":[],"pendingIntegration":true,"associations":[]}
           ],
           "branches":[
@@ -84,6 +84,15 @@ struct WorktreeIntegrationGraphTests {
         #expect(choices.filter(\.pendingIntegration).map(\.name) == ["release"])
         #expect(choices.first?.worktree?.worktreeId == "wt:main")
         #expect(choices.last?.worktree == nil)
+        let dirtyJSON = json.replacingOccurrences(of: #""dirty":false"#, with: #""dirty":true"#)
+        let dirtyProject = try JSONDecoder().decode(ManagedGitRepository.self, from: Data(dirtyJSON.utf8))
+        let main = try #require(IntegrationBranchChoice.choices(in: dirtyProject).first)
+        let behind = IntegrationBranchComparison(name: "main", ahead: 0, behind: 3)
+        #expect(main.shouldOffer(asSourceFor: "release", comparison: behind))
+        #expect(!main.shouldOffer(asSourceFor: "main", comparison: behind))
+        #expect(!choices[0].shouldOffer(asSourceFor: "release", comparison: behind))
+        #expect(choices[1].shouldOffer(asSourceFor: "main", comparison: .init(name: "release", ahead: 2, behind: 1)))
+        #expect(!choices[1].shouldOffer(asSourceFor: "main", comparison: nil))
     }
 
     @Test func mainMergeEntryDoesNotDisableTheWholeRepositoryForHierarchicalMembers() throws {

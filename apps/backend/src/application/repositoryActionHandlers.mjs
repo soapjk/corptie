@@ -83,7 +83,8 @@ export function createRepositoryActionHandlers({
       return gitWorkspaces.synchronizeWorktreeWithMainForRepository({
         repositoryId: repository.id,
         workingDirectory: repository.mainPath,
-        sourceWorktreeId: workspaceId
+        sourceWorktreeId: workspaceId,
+        expectedBranchName: input.expectedBranchName
       });
     }
     if (action === "delete") {

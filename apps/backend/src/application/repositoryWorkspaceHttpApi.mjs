@@ -12,7 +12,10 @@ export function handleRepositoryWorkspaceHttpRequest({
     Promise.resolve().then(async () => {
       const repositoryId = decodeRouteId(branchesMatch[1], "INVALID_REPOSITORY_ID");
       const service = worktreeIntegrationJobService.repositoryBranches;
-      if (request.method === "GET") return service.list(repositoryId);
+      if (request.method === "GET") {
+        const target = url.searchParams.get("comparisonTarget");
+        return target === null ? service.list(repositoryId) : service.compareToTarget(repositoryId, target);
+      }
       const input = await readJson(request);
       const result = await service.perform(repositoryId, input);
       emitEvent("WorktreeGitOperationChanged", { repositoryId, branch: input.branch, action: input.action });

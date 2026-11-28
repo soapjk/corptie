@@ -2407,11 +2407,16 @@ export class GitWorkspaceManager {
   }
 
   async synchronizeWorktreeWithMainForRepository(input) {
-    (await this.store.assertStandaloneWorktreeMutation?.({worktreeIds:[input.sourceWorktreeId]}));
     const sourceWorktreeId = input.sourceWorktreeId;
-    if (!input.repositoryId || !input.workingDirectory || !sourceWorktreeId) {
-      throw new Error("The Session is not attached to a synchronizable Git worktree.");
+    const registered = sourceWorktreeId && await this.store.getGitWorktree(sourceWorktreeId);
+    if (!registered?.path || !input.repositoryId || !input.workingDirectory) {
+      throw integrationGitError("WORKTREE_UNAVAILABLE", "Choose an available branch Worktree.");
     }
+    return withWorktreeOperationLock(registered.path, () => this.#synchronizeFromMainLocked(input));
+  }
+
+  async #synchronizeFromMainLocked(input) {
+    const { sourceWorktreeId } = input;
     const snapshot = await this.operationSnapshot(input.workingDirectory, input);
     if (snapshot.repository.id !== input.repositoryId) {
       throw new Error("The active workspace no longer belongs to the registered repository.");
@@ -2424,25 +2429,21 @@ export class GitWorkspaceManager {
     if (!main || main.availability !== "available") {
       throw new Error("The repository's main worktree is unavailable.");
     }
-    const [sourceStatus, mainStatus] = await Promise.all([
-      (await this.gitOutput(source.path, ["status", "--porcelain=v1"])),
-      (await this.gitOutput(main.path, ["status", "--porcelain=v1"]))
-    ]);
-    if (sourceStatus.trim()) throw new Error("Commit or merge the worktree changes before synchronizing it with main.");
-    if (mainStatus.trim()) throw new Error("The main worktree has uncommitted changes.");
-    const sourceMerged = await this.gitSucceeds(main.path, [
-      "merge-base", "--is-ancestor", source.headOid, main.headOid
-    ]);
-    if (!sourceMerged) {
-      throw new Error("Merge this worktree into main before synchronizing it.");
+    if (input.expectedBranchName != null && input.expectedBranchName !== source.branchName) {
+      throw integrationGitError("BRANCH_CHANGED", "The selected Worktree now checks out another branch.");
     }
-    const alreadySynchronized = source.headOid === main.headOid;
+    if (!main.headOid || !source.headOid) throw integrationGitError("NO_COMMITS", "Both branches need a commit before synchronization.");
+    const operation = await operationStateForGitDir(source.gitDirCanonicalPath);
+    if (operation) throw integrationGitError("GIT_OPERATION_IN_PROGRESS", `Finish the current ${operation} in ${source.branchName} before synchronizing.`);
+    const alreadySynchronized = await this.revisionContains(source.path, main.headOid, source.headOid);
     if (!alreadySynchronized) {
       try {
-        await this.runGit(source.path, ["merge", "--ff-only", main.headOid]);
+        await this.runGit(source.path, ["merge", "--ff", "--no-squash", "--no-edit", "--commit", "--no-autostash", "--no-overwrite-ignore", main.headOid]);
       } catch (error) {
-      if(isWorkspaceOutcomeUnknown(error))throw error;
-        throw new Error(safeGitError(error, "Could not synchronize the worktree with main"));
+        if (isWorkspaceOutcomeUnknown(error)) throw error;
+        const conflicts = (await this.gitOutput(source.path, ["diff", "--name-only", "--diff-filter=U", "-z"])).split("\0").filter(Boolean);
+        throw integrationGitError(conflicts.length ? "GIT_MERGE_CONFLICT" : "GIT_SYNCHRONIZATION_FAILED",
+          safeGitError(error, "Could not synchronize the worktree with main"), { conflictFiles: conflicts });
       }
     }
     const updated = await this.operationSnapshot(main.path, input);

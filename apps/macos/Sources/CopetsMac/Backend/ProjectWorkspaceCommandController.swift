@@ -512,10 +512,9 @@ final class RepositoryWorkspaceCommandController: ObservableObject {
     }
 
     func synchronizeRepositoryWorktree(_ worktree: RepositoryWorktreeStatus) {
-        let needsMerge = worktree.dirty == true || worktree.mergedIntoMain != true
         operateRepositoryWorktree(
             worktree,
-            mergeIntoMain: needsMerge,
+            mergeIntoMain: false,
             synchronizeWithMain: true,
             deleteWorktree: false,
             deleteSessions: false,

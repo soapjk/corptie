@@ -266,18 +266,6 @@ final class WorktreeManagementClient: ObservableObject {
         }
     }
 
-    func synchronizeSelectedWorktree() async {
-        guard let repositoryId = selection.repositoryId,
-              let worktreeId = selection.worktreeId else { return }
-        await mutate(category: .worktree, name: "Worktree synchronization", repositoryID: repositoryId) {
-            let _: WorktreeActionAcknowledgement = try await self.post(
-                "repositories/\(repositoryId)/workspaces/\(worktreeId)/actions/synchronize",
-                body: [:]
-            )
-            await self.loadRepository(repositoryId, force: true)
-        }
-    }
-
     @discardableResult
     func handleGitOperation(_ action: String, for worktree: ManagedWorktree) async -> Bool {
         guard let repositoryId = selection.repositoryId,
@@ -502,9 +490,7 @@ final class WorktreeManagementClient: ObservableObject {
 
     func executeIndividualOperation(
         worktree: ManagedWorktree,
-        mergeIntoMain: Bool,
-        synchronizeWithMain: Bool,
-        restartService: Bool,
+        action: IndividualWorktreeAction,
         commitMessage: String?,
         privateFilesDecision: String?,
         neverRemindPrivateFiles: Bool
@@ -512,11 +498,11 @@ final class WorktreeManagementClient: ObservableObject {
         guard let repositoryId = selection.repositoryId else { return false }
         isMutating = true
         defer { isMutating = false }
-        var completedSteps = 0
-        var stage = mergeIntoMain ? "Worktree merge" : "Worktree synchronization"
+        let stage = action.rawValue
         do {
-            if mergeIntoMain {
-                var body: [String: Any] = ["synchronizeSource": synchronizeWithMain]
+            switch action {
+            case .merge:
+                var body: [String: Any] = ["synchronizeSource": false]
                 if let commitMessage { body["commitMessage"] = commitMessage }
                 if let privateFilesDecision { body["privateFilesDecision"] = privateFilesDecision }
                 body["neverRemindPrivateFiles"] = neverRemindPrivateFiles
@@ -524,15 +510,14 @@ final class WorktreeManagementClient: ObservableObject {
                     "repositories/\(repositoryId)/workspaces/\(worktree.worktreeId)/actions/merge",
                     body: body
                 )
-            } else if synchronizeWithMain {
+            case .sync:
                 let _: WorktreeActionAcknowledgement = try await post(
                     "repositories/\(repositoryId)/workspaces/\(worktree.worktreeId)/actions/synchronize",
-                    body: [:]
+                    body: ["expectedBranchName": worktree.branchName ?? ""]
                 )
-            }
-            if mergeIntoMain || synchronizeWithMain { completedSteps += 1 }
-            if restartService {
-                stage = "Development service operation"
+            case .commit:
+                return false
+            case .restart:
                 let _: WorktreeActionAcknowledgement = try await post(
                     "repositories/\(repositoryId)/workspaces/\(worktree.worktreeId)/actions/restart",
                     body: [:]
@@ -547,16 +532,16 @@ final class WorktreeManagementClient: ObservableObject {
             let operationError = error.localizedDescription
             if !Self.isCancellation(error) {
                 OperationNotificationManager.shared.complete(.init(category: .worktree,
-                    outcome: completedSteps > 0 ? .partial : OperationNotificationOutcome.errorOutcome(error), name: stage, summary: worktree.branchName ?? "",
+                    outcome: OperationNotificationOutcome.errorOutcome(error), name: stage, summary: worktree.branchName ?? "",
                     repositoryID: repositoryId, worktreeID: worktree.worktreeId))
             }
-            await loadRepository(repositoryId)
+            await loadRepository(repositoryId, force: true, presentsLoadingState: false)
             errorMessage = operationError
             return false
         }
     }
 
-    func commitMainWorktreeChanges(
+    func commitWorktreeChanges(
         worktree: ManagedWorktree,
         commitMessage: String,
         privateFilesDecision: String?,
@@ -566,7 +551,7 @@ final class WorktreeManagementClient: ObservableObject {
         artifactProjectId: String? = nil
     ) async -> IndividualWorktreeCommitOutcome {
         guard let repositoryId = selection.repositoryId,
-              worktree.isMain,
+              !worktree.isDetached,
               worktree.dirty == true else { return .failed(L10n("No uncommitted files"), requiresReview: true) }
         operationNotice = nil
         isMutating = true
@@ -596,7 +581,7 @@ final class WorktreeManagementClient: ObservableObject {
             await loadRepository(repositoryId, force: true)
             return .completed
         } catch {
-            ClientFailureDiagnostics.log(error, operation: "WorktreeManagementClient.commitMainWorktreeChanges")
+            ClientFailureDiagnostics.log(error, operation: "WorktreeManagementClient.commitWorktreeChanges")
             errorMessage = nil
             let clientError = error as? WorktreeManagementClientError
             let requiresReview = ["COMMIT_REVIEW_CHANGED", "COMMIT_REVIEW_EXPIRED", "COMMIT_REQUEST_CHANGED", "COMMIT_REVIEW_SCOPE_MISMATCH", "COMMIT_OUTCOME_UNKNOWN", "COMMIT_POLICY_STAGED_CONTENT_CHANGED"].contains(clientError?.code ?? "")
@@ -634,6 +619,11 @@ final class WorktreeManagementClient: ObservableObject {
         return result.inventory
     }
 
+    func compareIntegrationBranches(repositoryID: String, target: String) async throws -> [IntegrationBranchComparison] {
+        try await get("worktree-management/repositories/\(repositoryID)/branches",
+                      queryItems: [URLQueryItem(name: "comparisonTarget", value: target)])
+    }
+
     private struct BranchActionResult: Decodable { let worktreeId: String? }
 
     func performBranchAction(repositoryID: String, branch: String, action: String,
@@ -652,6 +642,38 @@ final class WorktreeManagementClient: ObservableObject {
             throw error
         }
         await loadRepository(repositoryID, force: true, presentsLoadingState: false)
+    }
+
+    func checkoutAndSynchronize(repositoryID: String, branch: String) async {
+        guard selection.repositoryId == repositoryID, !isMutating else { return }
+        isMutating = true
+        defer { isMutating = false }
+        var checkedOutID: String?
+        do {
+            let checkout: BranchActionResult = try await post(
+                "worktree-management/repositories/\(repositoryID)/branches",
+                body: ["action": "checkout", "branch": branch]
+            )
+            guard let id = checkout.worktreeId else { throw URLError(.cannotParseResponse) }
+            checkedOutID = id
+            let _: WorktreeActionAcknowledgement = try await post(
+                "repositories/\(repositoryID)/workspaces/\(id)/actions/synchronize",
+                body: ["expectedBranchName": branch]
+            )
+            await loadRepository(repositoryID, force: true, presentsLoadingState: false)
+            selectWorktree(id)
+            operationNoticeTitle = "Worktree synchronization"
+            operationNotice = L10nFormat("Synchronized the local main branch into %@.", branch)
+            OperationNotificationManager.shared.complete(.init(category: .worktree, outcome: .succeeded,
+                name: "Worktree synchronization", summary: branch, repositoryID: repositoryID, worktreeID: id))
+        } catch {
+            await loadRepository(repositoryID, force: true, presentsLoadingState: false)
+            if let checkedOutID { selectWorktree(checkedOutID) }
+            errorMessage = error.localizedDescription
+            OperationNotificationManager.shared.complete(.init(category: .worktree,
+                outcome: checkedOutID == nil ? OperationNotificationOutcome.errorOutcome(error) : .partial,
+                name: "Worktree synchronization", summary: branch, repositoryID: repositoryID, worktreeID: checkedOutID))
+        }
     }
 
     func prepareBranchIntegration(project: ManagedGitRepository, sourceBranches: [String], targetBranch: String) async {
@@ -1458,4 +1480,11 @@ private struct WorktreeManagementClientError: LocalizedError {
     var commitPolicyBlocker: WorktreeCommitPolicyBlocker? = nil
     var commitReviewId: String? = nil
     var errorDescription: String? { code.map { "\(message) (\($0))" } ?? message }
+}
+
+enum IndividualWorktreeAction: String, Hashable {
+    case commit = "Commit Changes"
+    case sync = "Synchronize with main"
+    case merge = "Merge into main"
+    case restart = "Restart service"
 }
