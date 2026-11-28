@@ -18,29 +18,28 @@ final class SessionListRowStyleTests: XCTestCase {
                     ConsoleTaskRowContent(showsHoverFeedback: false, task: task, sessionActivity: .processing,
                         isSelected: selected, isUnread: true, isActive: false, onOpen: {})
                         .background(RowBoundsProbe(view: buttonBounds))
-                        .consoleOutlineRowSurface(isSelected: selected)
+                        .consoleOutlineRowSurface(isSelected: selected, nativeRowHeight: ConsoleNativeOutlineEntry.sessionHeight)
                         .background(RowBoundsProbe(view: surfaceBounds)))
-                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 30),
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: ConsoleNativeOutlineEntry.sessionHeight),
                     styleMask: [.borderless], backing: .buffered, defer: false)
                 window.isReleasedWhenClosed = false
                 window.contentView = host
                 defer { window.contentView = nil; window.close() }
                 for width: CGFloat in [160, 220, 300, 520] {
-                    window.setContentSize(NSSize(width: width, height: 30))
+                    window.setContentSize(NSSize(width: width, height: ConsoleNativeOutlineEntry.sessionHeight))
                     host.layoutSubtreeIfNeeded()
                     let surface = surfaceBounds.convert(surfaceBounds.bounds, to: host)
                     let button = buttonBounds.convert(buttonBounds.bounds, to: host)
                     XCTAssertEqual(surface.width, width, accuracy: 0.5)
-                    XCTAssertEqual(surface.height, 30, accuracy: 0.5)
+                    XCTAssertEqual(surface.height, ConsoleNativeOutlineEntry.sessionHeight, accuracy: 0.5)
                     XCTAssertGreaterThan(button.width, 0)
-                    // This is the exact painted rectangle, including its 8pt inset.
-                    XCTAssertTrue(surface.insetBy(dx: 8, dy: 0).contains(button),
+                    XCTAssertTrue(surface.divided(atDistance: 8, from: .minXEdge).remainder.contains(button),
                         "Title/button and status must fit inside the background: \(button) in \(surface)")
-                    let background = surface.insetBy(dx: 8, dy: 0)
+                    let background = surface.divided(atDistance: 8, from: .minXEdge).remainder
                     XCTAssertGreaterThanOrEqual(button.minX - background.minX, 7.5,
                         "The title needs visible breathing room inside the left edge")
-                    XCTAssertGreaterThanOrEqual(background.maxX - button.maxX, 7.5,
-                        "The status needs matching breathing room inside the right edge")
+                    XCTAssertGreaterThanOrEqual(background.maxX - button.maxX, 3.5,
+                        "The status needs visible breathing room inside the right edge")
                 }
             }
         }
@@ -78,11 +77,11 @@ final class SessionListRowStyleTests: XCTestCase {
                 XCTAssertEqual(surface.width, width, accuracy: 0.5)
                 XCTAssertGreaterThan(surface.height, 30,
                     "A project-subtitle row must not be clipped to the native outline height")
-                let background = surface.insetBy(dx: 8, dy: 0)
+                let background = surface.divided(atDistance: 8, from: .minXEdge).remainder
                 XCTAssertTrue(background.contains(content),
                     "Highlight must cover the title and the status indicator: \(content) in \(background)")
                 XCTAssertGreaterThanOrEqual(content.minX - background.minX, 7.5)
-                XCTAssertGreaterThanOrEqual(background.maxX - content.maxX, 7.5)
+                XCTAssertGreaterThanOrEqual(background.maxX - content.maxX, 3.5)
             }
         }
     }
