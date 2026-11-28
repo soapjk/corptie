@@ -398,12 +398,16 @@ test("a paused session verification does not block message admission", async t =
   await f.service.execute(f.metadata, f.input("last-pass"));
   await assert.rejects(f.service.execute(f.metadata, f.input("over-budget")), { code: "VERIFICATION_BUDGET_EXHAUSTED" });
   f.store.updateAgentTask("instruction:1", { status: "completed" });
-  f.store.enqueueAgentTask({ taskId: "continue:queued", sessionId: f.sessionId, agentId: f.agent.agentId,
-    kind: "user", priority: 0, text: "继续", source: { type: "desktop" } });
   const { SessionMailboxService } = await import("../src/application/sessionMailboxService.mjs");
   const mailbox = new SessionMailboxService({ store: f.store });
-  assert.equal(mailbox.dispatchDecision(f.store.getAgentTask("continue:queued")).allowed, true);
-  assert.equal((await f.service.stateForOperation("continue:queued")).admission.canStart, false);
+  for (const [taskId, text] of [["new:queued", "Implement an unrelated feature"], ["continue:queued", "继续"]]) {
+    f.store.enqueueAgentTask({ taskId, sessionId: f.sessionId, agentId: f.agent.agentId,
+      kind: "user", priority: 0, text, source: { type: "desktop" } });
+    assert.equal(mailbox.dispatchDecision(f.store.getAgentTask(taskId)).allowed, true);
+    const state = await f.service.stateForOperation(taskId);
+    assert.equal(state.instructionId, f.logical.logicalSessionId);
+    assert.equal(state.admission.canStart, false);
+  }
 });
 
 
