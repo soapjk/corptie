@@ -57,7 +57,7 @@ extension UnifiedConsoleView {
                 outlineProjectChatRow(project)
             case .task(let task):
                 hierarchyTaskRow(task, showsHoverFeedback: false, nativeDisclosure: !isShowingWorkerArchive)
-                    .consoleOutlineRowSurface(isSelected: selectedTaskId == task.id, nativeRowHeight: ConsoleNativeOutlineEntry.sessionHeight)
+                    .consoleOutlineRowSurface(isSelected: selectedTaskId == task.id, nativeRowHeight: ConsoleSessionItemLayout.groupedTask.height)
             case .pendingChild(let child, let parent):
                 pendingChildRow(child, parent: parent)
                     .consoleOutlineRowSurface(isSelected: false)
@@ -227,7 +227,7 @@ extension UnifiedConsoleView {
                     guard let current = projectChatSession(for: project.id) else { return }
                     openProjectChat(for: project, session: current)
                 }
-                .consoleOutlineRowSurface(isSelected: selectionController.presentationSessionID == session.id, nativeRowHeight: ConsoleNativeOutlineEntry.sessionHeight)
+                .consoleOutlineRowSurface(isSelected: selectionController.presentationSessionID == session.id, nativeRowHeight: ConsoleSessionItemLayout.chat.height)
         } else {
             ConsoleSessionListItem(showsHoverFeedback: false, title: L10n("Project Chat"),
                 isUnread: false, isActive: false, onOpen: {})
@@ -391,11 +391,11 @@ enum ConsoleNativeOutlineEntry: Identifiable {
     case more(String, Int)
     case moreChats
 
-    static let sessionHeight: CGFloat = 76
-
-    var sessionRowHeight: CGFloat? {
+    @MainActor var sessionRowHeight: CGFloat? {
         switch self {
-        case .session, .task, .projectChat: Self.sessionHeight
+        case .session(let row): ConsoleSessionItemLayout.resolve(kind: row.session.resolvedSessionKind, showsProject: false).height
+        case .task: ConsoleSessionItemLayout.groupedTask.height
+        case .projectChat: ConsoleSessionItemLayout.chat.height
         case .pendingChild, .empty, .more, .moreChats: nil
         }
     }

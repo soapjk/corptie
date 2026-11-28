@@ -45,23 +45,29 @@ struct ConsoleFlatSessionList<MenuContent: View>: View {
         let projectNames = Dictionary(projects.map { ($0.id, $0.name) }, uniquingKeysWith: { _, last in last })
         let tasksByID = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         let sections = ConsoleFlatSessionList<EmptyView>.partitionedRows(store.rows, sort: sort)
+        func projectName(_ row: SessionRowModel) -> String? {
+            guard row.session.resolvedSessionKind != .assistantChat else { return nil }
+            return ConsoleFlatSessionList<EmptyView>.projectName(for: row.session, projectNames: projectNames,
+                taskProjectID: row.session.taskId.flatMap { tasksByID[$0]?.projectId })
+        }
         let groups = [
             ConsoleChatSection.group(header: chatHeader, rows: sections.chats, showsAll: showsAllChats),
             ConsoleNativeOutlineGroup(id: "projects-heading",
                 header: AnyView(ConsolePrimarySectionHeading(title: L10n("Projects"))),
                 rows: sections.projects.map { ConsoleNativeOutlineEntry.session($0) },
                 isExpanded: true, usesSectionStyle: true, allowsCollapse: false,
-                showsDisclosureIndicator: false, rowHeight: { _ in ConsoleNativeOutlineEntry.sessionHeight })
+                showsDisclosureIndicator: false, rowHeight: { entry in
+                    guard case .session(let row) = entry else { return ConsoleChatSection.rowHeight }
+                    return ConsoleSessionItemLayout.resolve(kind: row.session.resolvedSessionKind, showsProject: projectName(row) != nil, discussionBranch: row.session.external?.workspace?.branchName).height
+                })
         ]
-        ConsoleNativeOutline(groups: { groups }) { entry in
+        return ConsoleNativeOutline(groups: { groups }) { entry in
             switch entry {
             case .session(let row):
-                let isChat = row.session.resolvedSessionKind == .assistantChat
                 let task = row.session.taskId.flatMap { tasksByID[$0] }
                 ConsoleSidebarSessionRow(row: row,
                     task: task.flatMap { store.taskSessionLookup.session(for: $0)?.id == row.id ? $0 : nil },
-                    projectName: isChat ? nil : ConsoleFlatSessionList<EmptyView>.projectName(
-                        for: row.session, projectNames: projectNames, taskProjectID: task?.projectId),
+                    projectName: projectName(row),
                     isActive: isActive, isSelected: selectedSessionID == row.id,
                     select: select, menuContent: menuContent)
             case .moreChats:
