@@ -1114,3 +1114,23 @@ for (const legacy of [false,true]) test(`startup reconciles a cleanup claim with
   assert.equal(next.progress.deletionOperationId,deletion.operationId);
   assert.equal((await f.service.store.readCoordinationEffect(effect.outbox_id)).phase,"completed");
 });
+
+test('startup resumes the nested deletion pass from a durable local erasure checkpoint',async t=>{
+  const f=await fixture(t);
+  const {childDelivery}=await f.accept(await f.issue('local-checkpoint'));
+  const id=childDelivery.operationId, current=await f.service.getOperation(id);
+  const deletion=f.store.beginTaskDeletionOperation(f.child.id,{actor:{type:'child_delivery',id}},'checkpoint');
+  const pass=await f.service.store.claimTaskDeletionPass(deletion.operationId);
+  f.store.updateTaskDeletionOperation(deletion.operationId,{state:'running',stage:'session_cleanup'});
+  f.store.markTaskWorktreeRemoved(f.child.id);
+  f.store.db.run('INSERT INTO session_erasure_jobs VALUES(?,?,?,?)',['session:child','logical:checkpoint',f.child.id,JSON.stringify({historyPage:4})]);
+  await f.service.advance(current,{state:'running',phase:'cleanup',progress:{deletionOperationId:deletion.operationId}});
+  assert.deepEqual(await f.service.store.listSessionErasures(null,{independentOnly:true}),[]);
+  assert.equal((await f.service.store.listSessionErasures(f.child.id)).length,1);
+  const effect=f.store.selectOne("SELECT outbox_id FROM event_outbox WHERE event_type='child.delivery' AND json_extract(payload_json,'$.input.operationId')=?",[id]);
+  await f.service.store.claimCoordinationEffect(effect.outbox_id);
+  await f.service.store.recoverCoordinationEffects({});
+  assert.equal((await f.service.getOperation(id)).state,'waiting');
+  assert.equal(f.store.selectOne("SELECT json_extract(payload_json,'$.outcome') outcome FROM event_outbox WHERE outbox_id=?",[pass.effectId]).outcome,'interrupted');
+  assert.ok((await f.service.store.claimTaskDeletionPass(deletion.operationId)).claimId);
+});

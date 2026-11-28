@@ -33,6 +33,23 @@ export function installSessionErasure({db, selectOne, runDataMigrationOnce}) {
   });
 }
 
+// Split these ownership paths so SQLite can seek each index independently.
+const inboxPredicates = [
+  "logical_session_id IN (?,?)",
+  "binding_id IN (SELECT binding_id FROM provider_thread_bindings WHERE logical_session_id IN (?,?))",
+  "session_id IN (?,?)"
+];
+
+export function drainErasureInboxPage(db, job) {
+  const ids = [job.sessionId, job.logicalSessionId ?? job.sessionId];
+  const predicate = inboxPredicates[job.historyPage - 4];
+  if (!predicate) return false;
+  db.run(`DELETE FROM provider_event_inbox WHERE rowid IN
+    (SELECT rowid FROM provider_event_inbox WHERE ${predicate} LIMIT 128)`, ids);
+  if (db.getRowsModified() < 128) job.historyPage++;
+  return true;
+}
+
 export function eraseSessionRows(store, reference) {
   const {db} = store;
   const ids = [...new Set([reference.sessionId,reference.logicalSessionId].filter(Boolean))];
@@ -74,14 +91,14 @@ export function eraseSessionRows(store, reference) {
     "session_ability_preferences","session_ability_activations","session_ability_preference_receipts","mcp_runtime_events"]) {
     db.run(`DELETE FROM ${table} WHERE logical_session_id ${matches}`,arg);
   }
-  db.run(`DELETE FROM provider_event_inbox WHERE logical_session_id ${matches} OR binding_id IN
-    (SELECT binding_id FROM provider_thread_bindings WHERE logical_session_id ${matches})`,[...arg,...arg]);
+  for (const predicate of inboxPredicates)
+    db.run(`DELETE FROM provider_event_inbox WHERE ${predicate}`, [reference.sessionId,reference.logicalSessionId ?? reference.sessionId]);
   db.run(`UPDATE session_collaboration_channel_requests SET request_json='{}',failure_json=NULL
     WHERE requesting_session_id ${matches} OR requested_recipient_session_id ${matches}`,[...arg,...arg]);
   db.run(`DELETE FROM provider_thread_lineage WHERE parent_thread_id IN
     (SELECT provider_thread_id FROM provider_thread_bindings WHERE logical_session_id ${matches})`,arg);
   for (const table of ["agent_sessions","agent_operations","session_events","session_items","session_logs","session_item_archive_v1",
-    "provider_event_inbox","memory_recall_audit","session_association_repair_audit","hub_intent_cache",
+    "memory_recall_audit","session_association_repair_audit","hub_intent_cache",
     "deleted_user_messages","quick_message_stats_v1","quick_message_revisions_v1",
     "session_active_tools","skill_runtime_events","feishu_session_assignments"]) {
     db.run(`DELETE FROM ${table} WHERE session_id ${matches}`,arg);

@@ -107,7 +107,7 @@ export const coordinationEffectHandlers = {
       ORDER BY outbox_id LIMIT ?`,
     [COORDINATION_EFFECT_TOPIC, after, Math.max(1, Math.min(100, Number(limit) || 100))]);
     for (const row of rows) {
-      if (reconcileCleanupClaim(store,row) || row.status === "failed") continue;
+      if (reconcileCleanupClaim(store,row, true) || row.status === "failed") continue;
       const replay = checkedKind(row.event_type).replay;
       store.db.run(`UPDATE event_outbox SET payload_json=json_set(payload_json,'$.phase',?,'$.claimId',NULL),
         status=?,last_error=? WHERE topic=? AND outbox_id=?`,
@@ -121,17 +121,31 @@ export const coordinationEffectHandlers = {
 // A terminal receipt for this exact deletion proves that resuming its cleanup
 // cannot duplicate an in-flight external deletion. Other effects retain their
 // normal recovery policy. Only run after proving the executor is gone.
-function reconcileCleanupClaim(store,row) {
+function reconcileCleanupClaim(store,row, startup = false) {
   if (row.event_type !== "child.delivery") return false;
   const effect=present(row);
-  const op=store.selectOne(`SELECT d.operation_id,d.revision FROM child_task_delivery_operations d
+  const op=store.selectOne(`SELECT d.operation_id,d.revision,o.operation_id deletion_id,o.state deletion_state FROM child_task_delivery_operations d
     JOIN task_deletion_operations o ON o.operation_id=json_extract(d.progress_json,'$.deletionOperationId')
       AND o.task_id=d.child_task_id AND json_extract(o.input_json,'$.actor.type')='child_delivery'
       AND json_extract(o.input_json,'$.actor.id')=d.operation_id
     WHERE d.operation_id=? AND d.phase='cleanup' AND d.state IN ('running','waiting','queued','blocked')
       AND (o.state='succeeded' OR (o.state='failed' AND o.retryable=1
-        AND o.error_code IN ('SESSION_BUSY','STORE_WRITE_NOT_COMMITTED')))`,[effect.input.operationId]);
+        AND o.error_code IN ('SESSION_BUSY','STORE_QUEUE_TIMEOUT','STORE_WRITE_NOT_COMMITTED'))
+        OR (? AND o.state='running' AND o.stage='session_cleanup'
+          AND EXISTS(SELECT 1 FROM tasks t WHERE t.id=o.task_id AND t.deletion_worktree_removed_at IS NOT NULL)
+          AND EXISTS(SELECT 1 FROM session_erasure_jobs j WHERE j.task_id=o.task_id
+            AND json_type(j.targets_json,'$.historyPage')='integer')))`,[effect.input.operationId,Number(startup)]);
   if (!op) return false;
+  if (op.deletion_state === "running") {
+    // The previous process stopped during local, checkpointed erasure. Hand
+    // its nested deletion pass back before enqueuing the same delivery.
+    const passes = store.selectAll(`SELECT outbox_id FROM event_outbox WHERE topic='task-deletion-effects'
+      AND status='pending' AND json_extract(payload_json,'$.owner')=? AND json_extract(payload_json,'$.outcome')='executing'`,[op.deletion_id]);
+    if (passes.length !== 1) return false;
+    store.db.run(`UPDATE event_outbox SET status='published',published_at=?,
+      payload_json=json_set(payload_json,'$.outcome','interrupted','$.reason','SESSION_ERASURE_CHECKPOINT')
+      WHERE outbox_id=?`,[new Date().toISOString(),passes[0].outbox_id]);
+  }
   store.db.run(`UPDATE event_outbox SET status='published',published_at=?,last_error=NULL,
     payload_json=json_set(payload_json,'$.phase','completed') WHERE outbox_id=?`,[new Date().toISOString(),row.outbox_id]);
   store.db.run(`UPDATE child_task_delivery_operations SET state='waiting',error_code=NULL,error_message=NULL,

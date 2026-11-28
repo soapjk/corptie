@@ -11,6 +11,7 @@ export function migrateDispatchReadIndexes(db) {
     CREATE INDEX IF NOT EXISTS idx_session_events_memory_messages
       ON session_events(session_id,sequence)
       WHERE ${memoryMessageEventPredicate};
+    CREATE INDEX IF NOT EXISTS idx_provider_event_inbox_logical_session ON provider_event_inbox(logical_session_id);
     CREATE INDEX IF NOT EXISTS idx_provider_event_inbox_cleanup_session ON provider_event_inbox(session_id);
     CREATE INDEX IF NOT EXISTS idx_event_outbox_cleanup_session ON event_outbox(session_id);`);
 }

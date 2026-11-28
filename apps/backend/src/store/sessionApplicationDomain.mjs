@@ -1,4 +1,4 @@
-import { eraseSessionRows } from "./sessionErasure.mjs";
+import { drainErasureInboxPage, eraseSessionRows } from "./sessionErasure.mjs";
 import { childCreationSource } from "./childCreationSource.mjs";
 import { assignedConflictTargets } from "../application/worktreeExecutionBarrier.mjs";
 import { isMainThread } from "node:worker_threads";
@@ -280,7 +280,19 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       if (job) return JSON.parse(job.targets_json);
       return store.selectOne("SELECT id FROM erased_session_ids WHERE id=?", [id]) ? {completed:true} : null;
     },
-    listSessionErasures(taskId = null) {
+    listSessionErasures(taskId = null, {independentOnly = false} = {}) {
+      if (independentOnly) {
+        // The delivery runner resumes its own saved checkpoint. Running the
+        // generic sweeper first could erase the evidence needed on startup.
+        return store.selectAll(`SELECT j.session_id FROM session_erasure_jobs j
+          WHERE NOT EXISTS (SELECT 1 FROM child_task_delivery_operations d
+            JOIN task_deletion_operations o ON o.operation_id=json_extract(d.progress_json,'$.deletionOperationId')
+            WHERE d.child_task_id=j.task_id AND o.task_id=j.task_id AND d.phase='cleanup'
+              AND d.state IN ('running','waiting','queued') AND o.state IN ('running','queued','failed')
+              AND json_extract(o.input_json,'$.actor.type')='child_delivery'
+              AND json_extract(o.input_json,'$.actor.id')=d.operation_id)
+          ORDER BY j.session_id`);
+      }
       return taskId ? store.selectAll("SELECT session_id FROM session_erasure_jobs WHERE task_id=?", [taskId])
         : store.selectAll("SELECT session_id FROM session_erasure_jobs ORDER BY session_id");
     },
@@ -296,7 +308,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
         store.db.run(`DELETE FROM ${table} WHERE rowid IN
           (SELECT rowid FROM ${table} WHERE session_id IN (?,?) LIMIT 128)`,ids);
         if (store.db.getRowsModified() < 128) job.historyPage++;
-      } else {
+      } else if (!drainErasureInboxPage(store.db, job)) {
         eraseSessionRows(store,job);
         delete job.historyPage;
       }
