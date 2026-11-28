@@ -19,14 +19,14 @@ final class SessionTimelineHistoryController: ObservableObject {
     private let selection: SessionSelectionController
     private let sessionForID: (String) -> TaskSession?
     private let detailForSession: (String) -> SessionTimelineSnapshot?
-    private let publishSessionDetail: (SessionTimelineSnapshot, String) -> Void
+    private let publishSessionDetail: (SessionTimelineSnapshot, String, Int) -> Void
     private let requestTimelineWindow: (URL) async throws -> SessionTimelineWindowResponse
     private let requestEarlierHistoryPage: (URL) async throws -> SessionHistoryResponse
 
     init(baseURL: URL, selection: SessionSelectionController,
          sessionForID: @escaping (String) -> TaskSession?,
          detailForSession: @escaping (String) -> SessionTimelineSnapshot?,
-         publishSessionDetail: @escaping (SessionTimelineSnapshot, String) -> Void,
+         publishSessionDetail: @escaping (SessionTimelineSnapshot, String, Int) -> Void,
          requestTimelineWindow: @escaping (URL) async throws -> SessionTimelineWindowResponse = { url in
              let (data, response) = try await URLSession.shared.data(from: url)
              guard let httpResponse = response as? HTTPURLResponse,
@@ -118,6 +118,7 @@ final class SessionTimelineHistoryController: ObservableObject {
             }
             guard acceptsResult() else { return .stale }
             guard window.anchor.status == "found" else { return .missing }
+            let baseRevision = SessionTimelineRepository.shared.timelineRevision(for: session.id)
             let mergedItems = SessionHistoryPageMerger.mergeAnchorWindow(
                 window.items,
                 with: latest.items, retainedTailLimit: retainedTailLimit
@@ -137,7 +138,7 @@ final class SessionTimelineHistoryController: ObservableObject {
                 }),
                 historyItemsCount: latest.historyItemsCount
             )
-            publishSessionDetail(merged, session.id)
+            publishSessionDetail(merged, session.id, baseRevision)
             return .found
         } catch is CancellationError {
             return .stale
@@ -223,6 +224,7 @@ final class SessionTimelineHistoryController: ObservableObject {
                 setEarlierHistoryLoadState(.idle, for: session.id)
                 return .idle
             }
+            let baseRevision = SessionTimelineRepository.shared.timelineRevision(for: session.id)
             guard let mergedItems = SessionHistoryPageMerger.prepend(
                 pageItems: page.items,
                 to: current.items,
@@ -248,7 +250,7 @@ final class SessionTimelineHistoryController: ObservableObject {
                 hasMoreHistory: page.hasMoreHistory,
                 historyItemsCount: page.historyItemsCount
             )
-            publishSessionDetail(merged, session.id)
+            publishSessionDetail(merged, session.id, baseRevision)
             let nextState: EarlierHistoryLoadState = page.hasMoreHistory == true ? .idle : .exhausted
             setEarlierHistoryLoadState(nextState, for: session.id)
             return nextState

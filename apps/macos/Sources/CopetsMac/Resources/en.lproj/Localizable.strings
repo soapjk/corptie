@@ -2446,3 +2446,5 @@
 "Merge %@ into %@." = "Merge %@ into %@.";
 "This operation runs locally." = "This operation runs locally.";
 "Processing…" = "Processing…";
+
+"等待你确认创建会话" = "Waiting for you to confirm session creation";

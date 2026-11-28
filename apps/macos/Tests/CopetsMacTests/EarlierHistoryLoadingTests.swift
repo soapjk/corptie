@@ -117,8 +117,8 @@ struct EarlierHistoryLoadingTests {
         #expect(!pageMethod.contains("guard backendClient.selectedSession?.id == sessionId"))
         #expect(history.contains("let current = detailForSession(session.id)"))
         #expect(history.contains("SessionTimelineBindingReconciler.sameRoute(liveSession, session)"))
-        #expect(history.contains("publishSessionDetail(merged, session.id)"))
-        #expect(client.contains("self.storeCachedDetail(detail, for: id)"))
+        #expect(history.contains("publishSessionDetail(merged, session.id, baseRevision)"))
+        #expect(client.contains("self?.storeCachedDetail(detail, for: id, timelineRevision: revision)"))
     }
 
     private func makeSession() -> URLSession {
@@ -160,6 +160,35 @@ private final class EarlierHistoryURLProtocol: URLProtocol, @unchecked Sendable 
 @Suite(.serialized)
 @MainActor
 struct DetachedHistoryControllerTests {
+    @Test func delayedPagePreservesConfirmationAndServerRevision() async throws {
+        let value = session("delayed-page-" + UUID().uuidString)
+        let repo = SessionTimelineRepository.shared
+        defer { repo.remove(value.id) }
+        let initial = detail(value.id, items: [item("cursor")], hasMore: true)
+        repo.publish(initial, for: value.id, timelineRevision: 1922)
+        let card = try JSONDecoder().decode(CodexThreadItem.self, from: Data(
+            #"{"id":"card","turnId":"authorization","type":"collaborationConfirmation","turnStatus":"waiting_approval","title":"确认","text":"测试","status":"pending","collaborationConfirmationStatus":"pending","collaborationConfirmationId":"request"}"#.utf8))
+        let controller = SessionTimelineHistoryController(
+            baseURL: URL(string: "http://127.0.0.1:9999")!, selection: SessionSelectionController(),
+            sessionForID: { _ in value }, detailForSession: { repo.detail(for: $0) },
+            publishSessionDetail: { merged, id, revision in
+                repo.publish(merged, for: id, timelineRevision: revision)
+            }, requestEarlierHistoryPage: { _ in
+                var live = initial
+                live.items.append(card)
+                repo.publish(live, for: value.id, timelineRevision: 1923)
+                repo.publish(live, for: value.id, timelineRevision: 1936)
+                return SessionHistoryResponse(sessionId: value.id, logicalSessionId: nil,
+                    items: [item("older")], hasMoreHistory: false, historyItemsCount: nil, cursorStatus: nil)
+            })
+        #expect(await controller.loadEarlierMessages(for: value) == .exhausted)
+        repo.publish(initial, for: value.id, timelineRevision: 1922)
+        let result = try #require(repo.detail(for: value.id))
+        #expect(result.items.map(\.id) == ["older", "cursor", "card"])
+        #expect(result.items.last == card)
+        #expect(repo.timelineRevision(for: value.id) == 1936)
+    }
+
     @Test func automaticHistoryBootstrapDoesNotPinTheResidentWindow() async {
         let selection = SessionSelectionController()
         let value = session("automatic-history-" + UUID().uuidString)
@@ -169,7 +198,7 @@ struct DetachedHistoryControllerTests {
         let controller = SessionTimelineHistoryController(baseURL: URL(string: "http://127.0.0.1:9999")!,
             selection: selection, sessionForID: { $0 == value.id ? value : nil },
             detailForSession: { $0 == value.id ? current : nil },
-            publishSessionDetail: { updated, _ in current = updated },
+            publishSessionDetail: { updated, _, _ in current = updated },
             requestEarlierHistoryPage: { _ in
                 SessionHistoryResponse(sessionId: value.id, logicalSessionId: nil,
                     items: [item("older")], hasMoreHistory: true, historyItemsCount: nil, cursorStatus: nil)
@@ -193,7 +222,7 @@ struct DetachedHistoryControllerTests {
                 id == windowSession.id && sessionExists ? windowSession : nil
             },
             detailForSession: { $0 == windowSession.id ? windowDetail : nil },
-            publishSessionDetail: { updated, _ in windowDetail = updated },
+            publishSessionDetail: { updated, _, _ in windowDetail = updated },
             requestEarlierHistoryPage: { _ in
                 sessionExists = false
                 return SessionHistoryResponse(
@@ -220,7 +249,7 @@ struct DetachedHistoryControllerTests {
             selection: selection,
             sessionForID: { $0 == windowSession.id ? windowSession : nil },
             detailForSession: { $0 == windowSession.id ? windowDetail : nil },
-            publishSessionDetail: { updated, id in
+            publishSessionDetail: { updated, id, _ in
                 #expect(id == windowSession.id)
                 windowDetail = updated
             },
@@ -264,7 +293,7 @@ struct DetachedHistoryControllerTests {
             selection: selection,
             sessionForID: { $0 == windowSession.id ? windowSession : nil },
             detailForSession: { $0 == windowSession.id ? windowDetail : nil },
-            publishSessionDetail: { updated, id in
+            publishSessionDetail: { updated, id, _ in
                 #expect(id == windowSession.id)
                 windowDetail = updated
             },

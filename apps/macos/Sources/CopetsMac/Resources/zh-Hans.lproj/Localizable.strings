@@ -2793,3 +2793,4 @@
 "The previous merge recorded these local changes. Retry to verify the current Git operation and merge result." = "上次合并记录了以下本地改动。重试时会重新核对当前 Git 操作和合并结果。";
 
 "This conflict session needs your input." = "这个冲突解决会话需要你的输入。";
+"等待你确认创建会话" = "等待你确认创建会话";
