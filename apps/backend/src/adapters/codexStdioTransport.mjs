@@ -310,6 +310,7 @@ export class CodexStdioTransport {
 export function codexResponseError(payload) {
   const error = new Error(JSON.stringify(payload));
   error.rpcCode = payload?.code;
+  error.rpcMessage = payload?.message;
   const message = typeof payload?.message === "string" ? payload.message.trim() : "";
   if (/^(?:no rollout found for thread id\b|thread not found:|failed to resolve rollout path\b.*\bfile does not exist$)/i.test(message)) {
     error.code = "PROVIDER_SESSION_UNAVAILABLE";
