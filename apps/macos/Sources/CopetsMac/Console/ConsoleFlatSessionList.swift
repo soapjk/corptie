@@ -94,8 +94,8 @@ extension ConsoleFlatSessionList where MenuContent == EmptyView {
     }
 
     static func projectName(for session: TaskSession, projectNames: [String: String],
-                            taskProjectID: String?) -> String {
+                            taskProjectID: String?) -> String? {
         let projectID = session.projectId ?? taskProjectID
-        return projectID.flatMap { projectNames[$0] } ?? L10n("未关联项目")
+        return projectID.flatMap { projectNames[$0] }
     }
 }

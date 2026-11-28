@@ -3,7 +3,13 @@ import SwiftUI
 import CorptieConversation
 import CorptieClientCore
 
-/// TextKit owns this bounded diagnostic leaf's height, not the timeline cache.
+// Position the full hover target, including the space AppKit normally
+// excludes when aligning a button's bezel with adjacent controls.
+private final class CornerStatusButton: NSButton {
+    override var alignmentRectInsets: NSEdgeInsets { .init() }
+}
+
+/** TextKit owns this bounded diagnostic leaf's height. */
 private final class IntrinsicTimelineRawStatusView: NSScrollView {
     var usesIntrinsicHeight = false
     override var intrinsicContentSize: NSSize {
@@ -54,7 +60,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
     private let timeSeparatorLabel = NSTextField(labelWithString: "")
     private let titleLabel = NSTextField(labelWithString: "")
     private let metadataLabel = NSTextField(labelWithString: "")
-    private let messageStatusButton = NSButton()
+    private let messageStatusButton = CornerStatusButton()
     private let withdrawnEditButton = NSButton()
     private let label = NativeTimelineTextView()
     private let imageStack = NSStackView()
@@ -244,12 +250,12 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
             label,
             disclosureButton
         ].forEach(cardView.addSubview)
-        cardView.addSubview(messageStatusButton)
+        addSubview(messageStatusButton)
         NSLayoutConstraint.activate([
-            messageStatusButton.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 3),
-            messageStatusButton.bottomAnchor.constraint(equalTo: cardView.bottomAnchor),
-            messageStatusButton.widthAnchor.constraint(equalToConstant: 16),
-            messageStatusButton.heightAnchor.constraint(equalToConstant: MessageCardMetrics.contentInset)
+            messageStatusButton.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: -UserMessageStatusIcon.overhang),
+            messageStatusButton.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: UserMessageStatusIcon.overhang),
+            messageStatusButton.widthAnchor.constraint(equalToConstant: UserMessageStatusIcon.targetSize),
+            messageStatusButton.heightAnchor.constraint(equalToConstant: UserMessageStatusIcon.targetSize)
         ])
         withdrawnEditButton.translatesAutoresizingMaskIntoConstraints = false
         withdrawnEditButton.title = L10n("编辑")
@@ -936,7 +942,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         messageStatusButton.image = NSImage(
             systemSymbolName: status.symbolName,
             accessibilityDescription: messageStatusDetail
-        )?.withSymbolConfiguration(.init(pointSize: 8, weight: .medium))
+        )?.withSymbolConfiguration(.init(pointSize: UserMessageStatusIcon.symbolSize, weight: .medium))
         messageStatusButton.imagePosition = .imageOnly
         messageStatusButton.contentTintColor = switch status.tone {
         case .neutral: NativeTimelineCardPalette.secondaryText

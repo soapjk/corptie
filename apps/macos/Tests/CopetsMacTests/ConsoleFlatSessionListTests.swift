@@ -123,8 +123,8 @@ final class ConsoleFlatSessionListTests: XCTestCase {
             projectNames: names, taskProjectID: "project-b"), "Project A")
         XCTAssertEqual(ConsoleFlatSessionList<EmptyView>.projectName(for: try session("child", taskID: "child-task"),
             projectNames: names, taskProjectID: "project-b"), "Project B")
-        XCTAssertEqual(ConsoleFlatSessionList<EmptyView>.projectName(for: try session("chat"),
-            projectNames: names, taskProjectID: nil), L10n("未关联项目"))
+        XCTAssertNil(ConsoleFlatSessionList<EmptyView>.projectName(for: try session("chat"),
+            projectNames: names, taskProjectID: nil))
     }
 
     func testListReusesNameAndRecentActivityOrderingAndRestoresAsIndependentMode() throws {
