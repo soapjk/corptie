@@ -1581,6 +1581,9 @@ export class GitWorkspaceManager {
     const operationState = await this.integrationOperationState(input.mainPath);
     const mainHead = (await this.gitOutput(input.mainPath, ["rev-parse", "--verify", "HEAD"])).trim();
     if (!operationState) {
+      // A stop can retire the job once its merge is gone. The branch may
+      // already have advanced, and its index and files are left in place.
+      if (input.preserveTargetChanges) return { aborted: false, mainHead };
       const status = (await this.gitOutput(input.mainPath, ["status", "--porcelain=v1"])).trim();
       if (status) {
         throw integrationGitError(
@@ -1620,10 +1623,11 @@ export class GitWorkspaceManager {
     if (input.recoveredConflictBaseline) await this.#checkLegacyMergeIndex(input.mainPath, input, mainHead);
     await this.runGit(input.mainPath, ["merge", "--abort"]);
     const remainingOperation = await this.integrationOperationState(input.mainPath);
-    const status = (await this.gitOutput(input.mainPath, ["status", "--porcelain=v1"])).trim();
+    const requiresCleanTarget = !input.preserveTargetChanges && !input.recoveredConflictBaseline;
+    const dirty = requiresCleanTarget && (await this.gitOutput(input.mainPath, ["status", "--porcelain=v1"])).trim();
     const restoredHead = (await this.gitOutput(input.mainPath, ["rev-parse", "--verify", "HEAD"])).trim();
-    if (remainingOperation || (status && !input.recoveredConflictBaseline) || restoredHead !== input.expectedMainHead
-      || (input.recoveredConflictBaseline && !await this.gitSucceeds(input.mainPath, ["diff","--quiet","--diff-filter=U"]))) {
+    if (remainingOperation || dirty || restoredHead !== input.expectedMainHead
+      || (!requiresCleanTarget && !await this.gitSucceeds(input.mainPath, ["diff","--quiet","--diff-filter=U"]))) {
       throw integrationGitError(
         "MAIN_NOT_RESTORED",
         "Git aborted the task-owned merge, but main did not return to its recorded clean state."

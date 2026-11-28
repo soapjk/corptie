@@ -2780,3 +2780,8 @@
 "No branches need merging into %@." = "没有需要合入 %@ 的分支。";
 "Uncommitted changes · %d files" = "有未提交修改 · %d 个文件";
 "Selected Worktrees with changes will be committed locally before merging." = "将先在已勾选的来源 Worktree 提交修改，再合入目标分支。";
+
+"Merge task stopped. Completed merges were kept." = "任务已停止，已合并的结果已保留。";
+"Stopping after the current step reaches a safe point." = "正在停止，等待当前步骤到达可安全停止的位置。";
+"The merge task could not be stopped. Refresh to see its current state." = "无法停止合并任务，请刷新查看当前状态。";
+"Corptie will stop at a safe boundary and preserve completed commits and unresolved repository state. You can refresh and start a new merge plan afterward." = "Corptie 会在当前步骤可以安全停止时停下，保留已完成的提交和未解决的仓库状态。随后可以刷新并发起新的合并计划。";

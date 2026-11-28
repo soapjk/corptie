@@ -1668,6 +1668,26 @@ test("cancel aborts the task-owned main merge without creating a replacement pla
   assert.ok(canceled.audit.some((entry) => entry.event === "conflict_merge_aborted"));
 });
 
+test("a plain stop retires a stale conflict even after a failed replan", async () => {
+  const { service, store } = memoryFixture({ conflictOnce: true });
+  const plan = await service.preflight("repository:1");
+  await service.confirm(plan.id, { confirmed: true, planFingerprint: plan.planFingerprint });
+  await waitForJob(service, plan.id, "paused");
+  const job = store.getWorktreeIntegrationJob(plan.id);
+  store.updateWorktreeIntegrationJob(plan.id, { phase: "replanning_cleanup_failed",
+    details: { ...job.details, replanAfterCancel: true } });
+  service.abortMerge = async input => {
+    assert.equal(input.preserveTargetChanges, true);
+    return { aborted: false, mainHead: "main:advanced" };
+  };
+
+  const stopped = await service.cancel(plan.id, { replan: false });
+  assert.equal(stopped.status, "canceled");
+  assert.equal(stopped.cleanupResult.restoredHead, "main:advanced");
+  assert.equal(stopped.cleanupResult.aborted, false);
+  assert.equal(store.listWorktreeIntegrationJobs("repository:1").length, 1);
+});
+
 test("cancel stays paused when the task-owned main merge cannot be restored", async () => {
   const restoreError = new Error("main did not return to its recorded clean state");
   restoreError.code = "MAIN_NOT_RESTORED";

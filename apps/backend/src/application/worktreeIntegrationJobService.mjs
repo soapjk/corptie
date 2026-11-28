@@ -1038,7 +1038,7 @@ export class WorktreeIntegrationJobService {
 
   async cancel(jobId, input = {}) {
     let job = (await this.#requireJob(jobId));
-    const replan = input.replan === true || job.details.replanAfterCancel === true;
+    const replan = (input.replan ?? job.details.replanAfterCancel) === true;
     // A confirmation can outlive completion. Return the authoritative result
     // without rewriting a completed Job as canceled or touching Git.
     if (job.status === "completed" && input.replan !== true) return presentJob(job);
@@ -1218,7 +1218,7 @@ export class WorktreeIntegrationJobService {
       || job.details.plan.items.some(item => item.mergeStatus === "conflict"));
     if (!isSync && (replan || shouldRestoreTaskOwnedConflict)) {
       try {
-        const cleanup = await this.#abortConflictMergeForReplan(job);
+        const cleanup = await this.#cleanupConflictMerge(job, { preserveTargetChanges: !replan });
         if (cleanup) {
           job = (await this.#update(job, {
             details: { ...job.details, cleanupResult: { schemaVersion: 1, status: "completed",
@@ -1285,7 +1285,7 @@ export class WorktreeIntegrationJobService {
     return replacement ?? canceled;
   }
 
-  async #abortConflictMergeForReplan(job) {
+  async #cleanupConflictMerge(job, { preserveTargetChanges = false } = {}) {
     const conflicts = job.details.plan.items.filter(candidate => candidate.mergeStatus === "conflict");
     const item = job.details.plan.items.find(candidate => candidate.worktreeId === job.details.currentWorktreeId)
       ?? (conflicts.length === 1 ? conflicts[0] : null);
@@ -1297,6 +1297,7 @@ export class WorktreeIntegrationJobService {
       mainPath: job.details.plan.executionPath ?? job.details.plan.mainPath,
       sourceHead,
       expectedMainHead: expectedHead,
+      preserveTargetChanges,
       jobId: job.id
     });
     return { ...cleanup, sourceHead, expectedHead };
@@ -1309,7 +1310,7 @@ export class WorktreeIntegrationJobService {
     }
     if (canceled.details.plan.operationType !== "sync") {
       try {
-        const cleanup = await this.#abortConflictMergeForReplan(canceled);
+        const cleanup = await this.#cleanupConflictMerge(canceled);
         if (cleanup) canceled = (await this.#update(canceled, {
           details: { ...canceled.details, cleanupResult: { schemaVersion: 1, status: "completed",
             at: new Date().toISOString(), targetWorktreeId: canceled.details.plan.mainWorktreeId,

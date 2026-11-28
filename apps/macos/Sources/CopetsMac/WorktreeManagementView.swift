@@ -1535,7 +1535,7 @@ struct WorktreeManagementView: View {
                 Text(L10n("Corptie is starting the conflict Session in the preserved Integration Worktree. The merge will be marked as running only after its first instruction is durably accepted."))
                     .font(.caption)
                     .foregroundStyle(.orange)
-            } else if job.conflictAutomation?.status == "blocked" {
+            } else if job.status != "canceled", job.conflictAutomation?.status == "blocked" {
                 blockedConflictAutomation(job)
             } else if let resolution = job.currentConflictResolution {
                 conflictAgentProgress(job: job, resolution: resolution)

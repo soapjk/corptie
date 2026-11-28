@@ -978,9 +978,7 @@ final class WorktreeManagementClient: ObservableObject {
         }
         if ["completed", "canceled"].contains(current.status) {
             detailCache.removeValue(forKey: current.repositoryId)
-            errorMessage = nil
-            operationNoticeTitle = "Worktree operation completed"
-            operationNotice = current.status == "completed" ? L10n("合并已完成，无需取消。") : nil
+            showStopResult(current)
             return
         }
         guard current.canCancel else {
@@ -990,6 +988,8 @@ final class WorktreeManagementClient: ObservableObject {
         let repositoryID = selection.repositoryId
         isMutating = true
         errorMessage = nil
+        operationNoticeTitle = "Stopping"
+        operationNotice = L10n("Stopping after the current step reaches a safe point.")
         defer { isMutating = false }
         do {
             let envelope: WorktreeIntegrationJobEnvelope
@@ -1011,14 +1011,29 @@ final class WorktreeManagementClient: ObservableObject {
             detailCache.removeValue(forKey: current.repositoryId)
             applyJob(envelope.job)
             if let rejection { throw rejection }
-            if ["completed", "canceled"].contains(envelope.job.status) {
-                operationNoticeTitle = "Worktree operation completed"
-                operationNotice = envelope.job.status == "completed" ? L10n("合并已完成，无需取消。") : nil
-            }
+            if let job { showStopResult(job) }
         } catch {
             ClientFailureDiagnostics.log(error, operation: "WorktreeManagementClient.cancelIntegration")
             guard selection.repositoryId == repositoryID, job?.id == current.id else { return }
+            operationNotice = nil
             errorMessage = error.localizedDescription
+        }
+    }
+
+    private func showStopResult(_ job: WorktreeIntegrationJob) {
+        errorMessage = nil
+        operationNoticeTitle = "Worktree operation completed"
+        switch job.status {
+        case "completed":
+            operationNotice = L10n("合并已完成，无需取消。")
+        case "canceled":
+            operationNotice = L10n("Merge task stopped. Completed merges were kept.")
+        case "cancellation_requested":
+            operationNoticeTitle = "Stopping"
+            operationNotice = L10n("Stopping after the current step reaches a safe point.")
+        default:
+            operationNotice = nil
+            errorMessage = job.error ?? job.diagnosticText ?? L10n("The merge task could not be stopped. Refresh to see its current state.")
         }
     }
 
@@ -1177,7 +1192,10 @@ final class WorktreeManagementClient: ObservableObject {
             if let notification = envelope.job.notification { OperationNotificationManager.shared.observe(notification) }
             let changed = envelope.job != current
             if changed { applyJob(envelope.job) }
-            if current.shouldPoll && !envelope.job.shouldPoll { await refreshSelected() }
+            if !envelope.job.shouldPoll { await refreshSelected() }
+            if current.status == "cancellation_requested", let job, job.id == current.id, !job.shouldPoll {
+                showStopResult(job)
+            }
             return changed
         } catch {
             ClientFailureDiagnostics.log(error, operation: "WorktreeManagementClient.pollJob")

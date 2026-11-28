@@ -356,6 +356,23 @@ struct WorktreeIntegrationCandidateTests {
     }
 
     @MainActor
+    @Test func cancellationDisplaysARecordedCleanupFailure() async throws {
+        let failure = Self.jobEnvelope
+            .replacingOccurrences(of: #""status":"queued""#, with: #""status":"paused""#)
+            .replacingOccurrences(of: #""phase":"queued""#, with: #""phase":"cancellation_cleanup_failed""#)
+            .replacingOccurrences(of: #""error":null"#, with: #""error":"The conflict edits were preserved.""#)
+        let recorder = CandidateRequestRecorder(startResponses: [(202, Self.cancelableJobEnvelope)],
+            jobResponses: [(202, failure)])
+        let client = makeClient(recorder)
+        client.selection.repositoryId = "repository:one"
+        await client.prepareFreshPlan()
+        #expect(await client.confirmPlan())
+        await client.cancelIntegration(expectedJobID: "job:one")
+        #expect(client.errorMessage == "The conflict edits were preserved.")
+        #expect(client.job?.phase == "cancellation_cleanup_failed")
+    }
+
+    @MainActor
     @Test func staleCancellationReconcilesCompletionWithoutRepositoryScanning() async throws {
         let completed = Self.jobEnvelope.replacingOccurrences(of: "\"status\":\"queued\"", with: "\"status\":\"completed\"")
         for legacy in [false, true] {

@@ -2113,6 +2113,33 @@ test("replanning aborts only the recorded task-owned integration merge and resto
   }
 });
 
+test("stopping a job with no active merge preserves newer commits, the index and local files", async () => {
+  const fixture = await createFixture("stop-retired-merge", { activeFeatureWorktree: true });
+  const manager = new GitWorkspaceManager({ store: projectWorkspaceTestStore(fixture.store) });
+  const path = fixture.repository;
+  try {
+    const expectedMainHead = (await gitOutput(["rev-parse", "HEAD"], path)).trim();
+    const sourceHead = (await gitOutput(["rev-parse", "HEAD"], fixture.activeWorktree)).trim();
+    await git(["commit", "--allow-empty", "-m", "New main commit"], path);
+    await writeFile(join(path, "staged.txt"), "staged content\n");
+    await git(["add", "staged.txt"], path);
+    await writeFile(join(path, "staged.txt"), "unstaged content\n");
+    await writeFile(join(path, "untracked.txt"), "untracked content\n");
+    const input = { mainPath: path, sourceHead, expectedMainHead, jobId: "job:stop" };
+    const status = await gitOutput(["status", "--porcelain=v1"], path);
+    const head = (await gitOutput(["rev-parse", "HEAD"], path)).trim();
+    await assert.rejects(manager.abortIntegrationMerge(input), { code: "MAIN_NOT_RESTORED" });
+    const result = await manager.abortIntegrationMerge({ ...input, preserveTargetChanges: true });
+    assert.deepEqual(result, { aborted: false, mainHead: head });
+    assert.equal(await gitOutput(["status", "--porcelain=v1"], path), status);
+    assert.equal(await gitOutput(["show", ":staged.txt"], path), "staged content\n");
+    assert.equal(await readFile(join(path, "staged.txt"), "utf8"), "unstaged content\n");
+    assert.equal(await readFile(join(path, "untracked.txt"), "utf8"), "untracked content\n");
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("owned merge abort handles native index contention without removing locks or losing concurrent edits", async () => {
   for (const mode of ["released", "persistent", "edited", "head_changed", "other_lock"]) {
     const f = await createFixture(`abort-index-${mode}`, { activeFeatureWorktree: true });
