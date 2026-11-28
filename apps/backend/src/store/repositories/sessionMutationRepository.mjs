@@ -309,7 +309,7 @@ export class SessionMutationRepository {
     return this.getSession(rawId);
   }
 
-  deleteSession(id) {
+  deleteSession(id, { deferItems = false } = {}) {
     const timestamp = new Date().toISOString();
     const existing = this.selectOne("SELECT deleted_at FROM sessions WHERE id = ?", [id]);
     if (!existing || existing.deleted_at) return false;
@@ -332,7 +332,7 @@ export class SessionMutationRepository {
         [timestamp, id]
       );
       retireArtifactReferenceTarget(this.db, "session", id);
-      this.db.run("DELETE FROM session_items WHERE session_id = ?", [id]);
+      if (!deferItems) this.db.run("DELETE FROM session_items WHERE session_id = ?", [id]);
       this.db.run(
         `UPDATE sessions
          SET deleted_at = ?, status = 'deleted', progress = 1,

@@ -1,5 +1,11 @@
 import { integrationOccupiesWorktree } from "../domain/worktreeIntegrationOccupancy.mjs";
-import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
+import { sessionCleanupReason, cleanupRuntimeOptions } from "../domain/sessionActivityPolicy.mjs";
+
+export function cleanupSessionBlocker(store, session) {
+  const runtime = session && store.getSessionRuntimeBlocker?.(session.id, cleanupRuntimeOptions);
+  return sessionCleanupReason(session, runtime);
+}
+
 export function readTaskWorktreeOccupancy(store, taskId, repositoryId, worktreeId) {
   const routes = store.listLogicalSessionsByWorkspaceId(worktreeId);
   let foreign = false;
@@ -8,8 +14,7 @@ export function readTaskWorktreeOccupancy(store, taskId, repositoryId, worktreeI
     const session = route.legacySessionId ? store.getSession(route.legacySessionId) : null;
     foreign ||= route.taskId !== taskId && session?.taskId !== taskId;
     // A route without a materialized Session cannot prove idle for cleanup.
-    busy ||= !session || sessionHasActiveRun(session) || ["running", "waiting_approval"].includes(route.executionStatus)
-      || Boolean(store.getSessionRuntimeBlocker?.(session.id, { includeQueued: true }));
+    busy ||= Boolean(cleanupSessionBlocker(store, session));
   }
   const job = store.listWorktreeIntegrationJobsForWorktree?.(repositoryId, worktreeId)
     .find(job => integrationOccupiesWorktree(job, worktreeId));
@@ -62,6 +67,6 @@ export function readFailedStartupAllocation(store, task, session) {
     [target.worktreeId, task.id]
   );
   if (otherOwner) return blocked("SHARED_WITH_ACTIVE_TASK");
-  if (store.listSessionsByTask(task.id).some(sessionHasActiveRun)) return blocked("SESSION_BUSY");
+  if (store.listSessionsByTask(task.id).some(candidate => cleanupSessionBlocker(store, candidate))) return blocked("SESSION_BUSY");
   return {repositoryId, target, owner, allocation};
 }

@@ -1066,3 +1066,51 @@ test("dispatcher resumes a waiting delivery to completion without a restart, a m
   assert.equal(final.approvalOperationId,parked.approvalOperationId);
   assert.equal(attempts,2);
 });
+
+test("session release commits the original cleanup continuation, including release before registration",async t=>{
+  const f=await fixture(t);
+  const {childDelivery}=await f.accept(await f.issue("session-wait"));
+  const id=childDelivery.operationId;
+  let current=await f.service.getOperation(id);
+  const work=f.store.enqueueAgentTask({taskId:"op:hold-cleanup",agentId:f.agent.agentId,sessionId:"session:child",
+    kind:"user",priority:10,text:"pending",source:{type:"desktop"}});
+  const wait={condition:"session_idle"};
+  current=await f.service.park(current,{phase:"cleanup",errorCode:"SESSION_BUSY",errorMessage:"waiting"},wait);
+  const subscription=()=>f.store.selectOne("SELECT * FROM coordination_waits WHERE owner=?",[id]);
+  assert.equal(subscription().subject,"session:child");
+  assert.equal(subscription().resource,"BACKGROUND_OPERATION");
+  assert.throws(()=>f.store.runInTransaction(()=>{
+    f.store.updateAgentTask(work.taskId,{status:"cancelled"});throw Error("rollback");
+  }),/rollback/);
+  assert.ok(subscription());
+  f.store.updateAgentTask(work.taskId,{status:"cancelled"});
+  assert.equal(subscription(),null);
+  current=await f.service.park(current,{errorCode:"SESSION_BUSY"},wait);
+  assert.equal(subscription(),null);
+  const row=f.store.selectOne("SELECT payload_json FROM event_outbox WHERE event_type='child.delivery' AND json_extract(payload_json,'$.input.expectedRevision')=? AND json_extract(payload_json,'$.input.operationId')=?",[current.revision,id]);
+  assert.equal(JSON.parse(row.payload_json).phase,"pending");
+  const final = await settled(f,id);
+  assert.equal(final.state,"completed",final.errorMessage);
+  assert.equal(final.approvalOperationId,current.approvalOperationId);
+});
+
+for (const legacy of [false,true]) test(`startup reconciles a cleanup claim with its original failed deletion receipt (previous recovery: ${legacy})`,async t=>{
+  const f=await fixture(t);
+  const {childDelivery}=await f.accept(await f.issue("orphan-session-cleanup"));
+  const id=childDelivery.operationId;
+  const original=await f.service.getOperation(id);
+  const deletion=f.store.beginTaskDeletionOperation(f.child.id,{actor:{type:"child_delivery",id}},"orphan");
+  f.store.updateTaskDeletionOperation(deletion.operationId,{state:"failed",retryable:true,errorCode:"SESSION_BUSY"});
+  const op=await f.service.advance(original,{state:"running",phase:"cleanup",progress:{codeDelivered:true,artifactsDelivered:true,deletionOperationId:deletion.operationId}});
+  const effect=f.store.selectOne("SELECT outbox_id FROM event_outbox WHERE event_type='child.delivery' AND json_extract(payload_json,'$.input.operationId')=?",[id]);
+  const claim = await f.service.store.claimCoordinationEffect(effect.outbox_id);
+  if (legacy) await f.service.store.settleCoordinationEffect(effect.outbox_id,{
+    claimId:claim.claimId,outcome:"unknown",errorCode:"COORDINATION_EFFECT_OUTCOME_UNKNOWN"
+  });
+  await f.service.store.recoverCoordinationEffects({});
+  const next=await f.service.getOperation(id);
+  assert.equal(next.state,"waiting");
+  assert.equal(next.revision,op.revision+1);
+  assert.equal(next.progress.deletionOperationId,deletion.operationId);
+  assert.equal((await f.service.store.readCoordinationEffect(effect.outbox_id)).phase,"completed");
+});

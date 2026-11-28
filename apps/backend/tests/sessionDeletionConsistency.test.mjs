@@ -121,3 +121,17 @@ test('restoring a pre-deletion database applies the receipt before serving histo
  assert.deepEqual(f.calls,['native:delete']);
  assert.deepEqual(f.seed.selectAll('PRAGMA foreign_key_check'),[]);
 });
+
+test('task erasure resumes durable bounded history pages after restart',async t=>{
+ const f=await fixture(t);
+ for(let i=0;i<260;i++)f.seed.upsertTimelineItemProjection(f.input.id,{id:"large:"+i,type:"agentMessage",text:"history"});
+ const ref=await f.resolve(f.input.id);
+ const job=await f.store.removeSessionApplicationBinding(ref,true,true);
+ assert.equal(job.historyPage,0);
+ await f.store.drainSessionErasurePage(job.sessionId);
+ assert.equal(f.seed.selectOne("SELECT count(*) n FROM session_items WHERE session_id=?",[job.sessionId]).n,133);
+ await f.restart();
+ assert.equal((await f.application().deleteSessionForTaskDeletion(job.sessionId)).deleted,true);
+ assert.equal(f.seed.selectOne("SELECT count(*) n FROM session_items WHERE session_id=?",[job.sessionId]).n,0);
+ assert.deepEqual(f.calls,["native:delete"]);
+});

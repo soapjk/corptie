@@ -21,6 +21,8 @@ export function createSessionErasure({store, registry, resources, observations, 
     try {await dir.sync();} finally {await dir.close();}
   }
   async function finish(job,context) {
+    while (job?.historyPage != null) job = await store.drainSessionErasurePage(job.sessionId);
+    if (!job) return {ok:true,deleted:true};
     await remember(job);
     for (const thread of job.threads) {
       const reference = { sessionId:job.sessionId,logicalSessionId:job.logicalSessionId,...thread,
@@ -45,7 +47,7 @@ export function createSessionErasure({store, registry, resources, observations, 
       const ref = await service.referenceFor(id);
       await service.coordinationRequests?.cancelForMain(ref.logicalSessionId);
       job = await store.removeSessionApplicationBinding(Object.fromEntries(
-        ["sessionId","logicalSessionId","bindingId","routingVersion","providerId","providerSessionId"].map(k=>[k,ref[k]??null])),true);
+        ["sessionId","logicalSessionId","bindingId","routingVersion","providerId","providerSessionId"].map(k=>[k,ref[k]??null])),true,context?.source === "task-deletion");
     }
     if (job.completed) return {ok:true,deleted:true,sessionId:id,providerDeleted:true};
     if (!flights.has(job.sessionId)) flights.set(job.sessionId, finish(job,context).finally(()=>flights.delete(job.sessionId)));

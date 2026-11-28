@@ -2,7 +2,7 @@ import {redactInlineSecrets} from "../utils/providerRawMetadata.mjs";
 import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./projectWorkspaceOutcome.mjs";
 import {asyncSome,asyncFilter} from "../utils/asyncCollections.mjs";
 import { randomUUID } from "node:crypto";
-import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
+import { readSessionCleanupReason } from "../domain/sessionActivityPolicy.mjs";
 
 const FORCEABLE_RISKS = new Set(["UNCOMMITTED_CHANGES", "UNTRACKED_FILES", "NOT_MERGED_INTO_MAIN", "NOT_DELIVERED_TO_PARENT"]);
 const WORKTREE_ONLY_BLOCKERS = new Set(["MAIN_WORKTREE", "SHARED_WITH_ACTIVE_TASK", "GIT_OPERATION_IN_PROGRESS", "UNRESOLVED_CONFLICTS", "WORKTREE_LOCKED"]);
@@ -271,8 +271,7 @@ export class TaskDeletionService {
     const artifacts = Array.isArray(associations?.artifacts) ? associations.artifacts : [];
     const associatedSessionCount = sessions.length;
     const blockers = [];
-    if (actor?.type !== "child_delivery" && (await asyncSome(sessions, async session => sessionHasActiveRun(session)
-      || (await this.store.getSessionRuntimeBlocker?.(session.id, { includeQueued: true }))))) {
+    if (actor?.type !== "child_delivery" && (await asyncSome(sessions, session => readSessionCleanupReason(this.store, session)))) {
       blockers.push({ code: "SESSION_BUSY", message: "会话正在执行，可选择停止后删除。", action: "stopRunning" });
     }
     if (owningIntegrationJob) {
@@ -390,7 +389,7 @@ export class TaskDeletionService {
     if (input.cancelStartup && this.cancelStartup) await this.cancelStartup(taskId);
     if (actor?.type !== "child_delivery" && input.stopRunning && this.stopSession) {
       for (const session of (await this.store.listSessionsByTask(taskId))) {
-        if (sessionHasActiveRun(session) || (await this.store.getSessionRuntimeBlocker?.(session.id, { includeQueued: true }))) await this.stopSession(session.id);
+        if (await readSessionCleanupReason(this.store, session)) await this.stopSession(session.id);
       }
     }
     const related = [...new Set([...(await this.#children(taskId)), ...(input.deleteAssociatedTasks ? (await this.#associatedTasks(plan.worktree?.worktreeId, taskId)) : [])])];

@@ -1,6 +1,7 @@
+import { asyncSome } from "../utils/asyncCollections.mjs";
 import { integrationOccupiesWorktree } from "../domain/worktreeIntegrationOccupancy.mjs";
 import { inspectFailedStartupDeletion } from "./failedStartupDeletionInspection.mjs";
-import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
+import { readSessionCleanupReason } from "../domain/sessionActivityPolicy.mjs";
 
 // Owns task worktree inspection and reclamation, independent of the HTTP runtime.
 export function createTaskWorktreeOperations({ store, gitWorkspaces, repositoryApplicationService, emitEvent }) {
@@ -77,7 +78,7 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, repositoryA
     }
     const logical = await store.getLogicalSessionByLegacySessionId(session.id);
     if (!logical?.activeBinding) {
-      return inspectFailedStartupDeletion({ task, session, store, gitWorkspaces, isBusy: sessionHasActiveRun });
+      return inspectFailedStartupDeletion({ task, session, store, gitWorkspaces, isBusy: candidate => readSessionCleanupReason(store, candidate) });
     }
     if (!logical.activeWorkspaceId) {
       return {
@@ -107,7 +108,7 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, repositoryA
       return { status: "unavailable", sessionId: session.id, worktree, canReclaim: false, blocker: "WORKTREE_UNAVAILABLE" };
     }
     const boundSessions = (await Promise.all(worktree.sessions.map(binding => binding.sessionId ? store.getSession(binding.sessionId) : null))).filter(Boolean);
-    const hasBusySession = boundSessions.some((candidate) => sessionHasActiveRun(candidate));
+    const hasBusySession = await asyncSome(boundSessions, candidate => readSessionCleanupReason(store, candidate));
     let blocker = null;
     if (worktree.isMain) blocker = "MAIN_WORKTREE";
     else if (hasBusySession) blocker = "SESSION_BUSY";

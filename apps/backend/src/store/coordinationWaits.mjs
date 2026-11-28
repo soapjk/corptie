@@ -2,9 +2,11 @@ import { enqueueCoordinationEffect } from "./coordinationEffects.mjs";
 
 // The caller checks the condition and records the continuation in one writer
 // transaction. Producers release subscriptions in their own state transaction.
-export function parkCoordinationEffect(store, {kind, input, identity, owner, condition, subject, resource = ""}) {
+export function parkCoordinationEffect(store, {kind, input, identity, owner, condition, subject, resource = "", readyAt}) {
   const effect = enqueueCoordinationEffect(store, kind, input, identity);
-  if (effect.phase !== "pending" || !condition) return effect;
+  if (effect.phase !== "pending") return effect;
+  if (readyAt) store.db.run("UPDATE event_outbox SET payload_json=json_set(payload_json,'$.readyAt',?) WHERE outbox_id=?", [readyAt,effect.effectId]);
+  if (!condition) return effect;
   store.db.run("UPDATE event_outbox SET payload_json=json_set(payload_json,'$.phase','waiting') WHERE outbox_id=?", [effect.effectId]);
   store.db.run("INSERT INTO coordination_waits(effect_id,owner,condition,subject,resource) VALUES(?,?,?,?,?)",
     [effect.effectId, owner, condition, subject, resource]);
@@ -47,10 +49,32 @@ export function initializeCoordinationWaits(db) {
             AND NOT EXISTS(SELECT 1 FROM json_each(NEW.details_json,'$.plan.reservedWorktreeIds') WHERE value=resource)
             AND NOT EXISTS(SELECT 1 FROM json_each(NEW.details_json,'$.dispatchSafety.blockedWorktreeIds') WHERE value=resource)))));
     END;
-    CREATE TRIGGER IF NOT EXISTS coordination_wait_delivery_revision AFTER UPDATE OF revision ON child_task_delivery_operations
+    CREATE INDEX IF NOT EXISTS coordination_cleanup_lease ON event_outbox(
+      json_extract(payload_json,'$.hostId'),json_extract(payload_json,'$.leaseUntil'))
+      WHERE status='pending' AND event_type='child.delivery' AND json_extract(payload_json,'$.phase')='executing';
+    DROP TRIGGER IF EXISTS coordination_wait_delivery_revision;
+    CREATE TRIGGER coordination_wait_delivery_revision AFTER UPDATE OF revision ON child_task_delivery_operations
     WHEN NEW.revision<>OLD.revision BEGIN
+      UPDATE event_outbox SET status='published',published_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+        payload_json=json_set(payload_json,'$.phase','completed')
+        WHERE outbox_id IN(SELECT effect_id FROM coordination_waits WHERE owner=OLD.operation_id);
       DELETE FROM coordination_waits WHERE owner=OLD.operation_id;
     END;`);
+  // These are invalidations. The owner rechecks current facts before deleting.
+  // Releasing one indexed subscription also makes the continuation durable.
+  for (const [table,key,columns] of [
+    ["sessions","id","status,raw_json,deleted_at"], ["session_turns","session_id","execution_status"],
+    ["message_deliveries","session_id","status,session_id"], ["agent_operations","session_id","status,session_id"],
+    ["logical_sessions","logical_session_id","legacy_session_id,active_workspace_id"]
+  ]) {
+    for (const [event,records] of [["INSERT",["NEW"]],["DELETE",["OLD"]],[`UPDATE OF ${columns}`,["OLD","NEW"]]]) {
+      const keys = records.flatMap(row => table === "logical_sessions"
+        ? [row+".logical_session_id",row+".legacy_session_id"] : [row+"."+key]);
+      db.run(`CREATE TRIGGER IF NOT EXISTS resource_idle_${table}_${event.split(" ")[0]}
+        AFTER ${event} ON ${table} BEGIN DELETE FROM coordination_waits
+        WHERE condition='session_idle' AND subject IN (${keys.join(",")}); END`);
+    }
+  }
 }
 
 export function initializeConflictAnswerQueue(db, runDataMigrationOnce) {

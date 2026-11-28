@@ -1,3 +1,4 @@
+import { cleanupSessionBlocker } from "./taskWorktreeInspectionDomain.mjs";
 import { integrationOccupiesWorktree } from "../domain/worktreeIntegrationOccupancy.mjs";
 import { matchesDeliveryJob, waitingForDeliveryResource } from "../domain/childDeliveryJob.mjs";
 import { parkCoordinationEffect } from "./coordinationWaits.mjs";
@@ -27,7 +28,11 @@ export class ChildTaskDeliveryDatabaseService {
   integrationOwners(repositoryId,worktreeId){return this.store.listWorktreeIntegrationJobsForWorktree(repositoryId,worktreeId);}
   getOperation(id){return this.repository.getOperation(id);}
   unknownDelivery(operationId){return this.store.selectOne("SELECT last_error FROM event_outbox WHERE topic='coordination-effects:v1' AND event_type='child.delivery' AND json_extract(payload_json,'$.input.operationId')=? AND json_extract(payload_json,'$.phase')='unknown' LIMIT 1",[operationId]);}
-  claimOperation(operation){const current=this.repository.getOperation(operation.operationId);if(current && this.unknownDelivery(operation.operationId))throw Object.assign(failure(DELIVERY_RECEIPT_MISSING,current.errorMessage || missingDeliveryReceipt(current)),{outcome:'unknown'});if(!current||current.revision!==operation.revision)throw failure('CHILD_DELIVERY_CHANGED','收尾状态已变化。');return this.repository.claimOperation(current);}
+  claimOperation(operation, claim = null){const current=this.repository.getOperation(operation.operationId);if(current && this.unknownDelivery(operation.operationId))throw Object.assign(failure(DELIVERY_RECEIPT_MISSING,current.errorMessage || missingDeliveryReceipt(current)),{outcome:'unknown'});if(!current||current.revision!==operation.revision)throw failure('CHILD_DELIVERY_CHANGED','收尾状态已变化。');if (claim && current.state === "waiting" && current.errorCode === "SESSION_BUSY" && this.cleanupBlocker(current)) {
+      return this.park(current, {}, {condition:"session_idle"}, claim);
+    }
+    return this.repository.claimOperation(current);
+  }
   wake(operationId){
     let op=this.repository.getOperation(operationId);if(!op||['completed','blocked','superseded'].includes(op.state))return null;
     if (op.state === "waiting" && this.store.selectOne("SELECT 1 FROM event_outbox WHERE outbox_id=? AND status='pending'",
@@ -240,7 +245,13 @@ export class ChildTaskDeliveryDatabaseService {
     if (next.state !== "waiting") return next;
     const git = next.snapshot.git;
     let subject;
-    if (wait.condition === "job_change") {
+    if (wait.condition === "session_idle") {
+      const blocked = this.cleanupBlocker(next);
+      subject = blocked?.id;
+      if (blocked) wait = {...wait, resource: blocked.reason};
+    } else if (wait.condition === "retry_after") {
+      // The ready query uses an absolute UTC deadline, including after restart.
+    } else if (wait.condition === "job_change") {
       const job = this.store.getWorktreeIntegrationJob(wait.jobId);
       if (job && job.status === wait.status && job.phase === wait.phase && job.updatedAt === wait.updatedAt)
         subject = job.id;
@@ -253,7 +264,7 @@ export class ChildTaskDeliveryDatabaseService {
     } else throw failure("CHILD_DELIVERY_WAIT_INVALID","无效的交付等待条件。");
     const input = {operationId:next.operationId, expectedRevision:next.revision};
     parkCoordinationEffect(this.store, {kind:"child.delivery",input,identity:input,owner:next.operationId,
-      condition:subject && wait.condition, subject, resource:wait.resource});
+      condition:subject && wait.condition, subject, resource:wait.resource, readyAt:wait.readyAt});
     if (claim) {
       const predecessor = coordinationEffectHandlers.readCoordinationEffect(this.store,claim.effectId);
       if (predecessor?.kind !== "child.delivery" || predecessor.input.operationId !== next.operationId)
@@ -315,7 +326,13 @@ export class ChildTaskDeliveryDatabaseService {
     const finish=(rows,key,next)=>({processed:rows.length,nextCursor:rows.length===100?{stage,after:rows.at(-1)[key]}:next?{stage:next,after:''}:null});
     if(stage==='operations'){
       const rows=this.store.selectAll("SELECT operation_id FROM child_task_delivery_operations WHERE operation_id>? AND state IN ('queued','running','waiting') ORDER BY operation_id LIMIT 100",[after]);
-      for(const row of rows)this.wake(row.operation_id);
+      for (const row of rows) {
+        const wait = this.store.selectOne("SELECT effect_id FROM coordination_waits WHERE owner=? AND condition='session_idle'",[row.operation_id]);
+        if (wait && !this.cleanupBlocker(this.getOperation(row.operation_id))) {
+          this.store.db.run("DELETE FROM coordination_waits WHERE effect_id=?",[wait.effect_id]);
+        }
+        this.wake(row.operation_id);
+      }
       return finish(rows,'operation_id','blocked');
     }
     if(stage==='blocked'){
@@ -347,7 +364,12 @@ export class ChildTaskDeliveryDatabaseService {
             deletion.errorCode === "ACTIVE_WORKTREE_INTEGRATION_JOB" &&
             blocked.progress.codeDelivered && blocked.progress.artifactsDelivered;
           const sessionReleased = this.sessionCleanupReleased(blocked,deletion);
-          if (artifactPhaseChanged || integrationOccupied || sessionReleased) {
+          if (deletion.errorCode === "SESSION_BUSY" && !sessionReleased) {
+            this.park(blocked,{errorCode:"SESSION_BUSY",errorMessage:deletion.errorMessage},{condition:"session_idle"});
+            continue;
+          }
+          const rolledBack = deletion.stage === "session_cleanup" && deletion.errorCode === "STORE_WRITE_NOT_COMMITTED";
+          if (artifactPhaseChanged || integrationOccupied || sessionReleased || rolledBack) {
             this.retry(blocked.operationId, {recoverArtifactCleanup:artifactPhaseChanged});
             continue;
           }
@@ -393,11 +415,24 @@ export class ChildTaskDeliveryDatabaseService {
     for(const row of rows)this.requestShadowDelivery(row.task_id);
     return finish(rows,'task_id',null);
   }
+  cleanupBlocker(op) {
+    const sessions = this.store.listSessionsByTask(op.taskId);
+    for (const session of sessions) {
+      const reason = cleanupSessionBlocker(this.store,session);
+      if (reason) return {id:session.id,reason};
+    }
+    const routes = op.snapshot.git && this.store.listLogicalSessionsByWorkspaceId(op.snapshot.git.worktreeId);
+    for (const route of routes || []) {
+      const reason = cleanupSessionBlocker(this.store,route.legacySessionId && this.store.getSession(route.legacySessionId));
+      if (reason) return {id:route.legacySessionId || route.logicalSessionId,reason};
+    }
+    return null;
+  }
   sessionCleanupReleased(op,deletion) {
     return deletion?.state==="failed" && deletion.retryable && deletion.errorCode==="SESSION_BUSY" &&
       deletion.taskId===op.taskId && deletion.input?.actor?.type==="child_delivery" &&
       deletion.input.actor.id===op.operationId &&
-      !this.store.listSessionsByTask(op.taskId).some(session=>this.store.getSessionRuntimeBlocker(session.id));
+      !this.cleanupBlocker(op);
   }
   onRuntimeEvent(type,payload) {
     if(type==="TaskChanged" && payload?.action==="child-delivery-state") return;
