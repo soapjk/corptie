@@ -70,6 +70,13 @@ export function resolveMemoryMessageRows(db, rows) {
   });
 }
 
+export function readMemoryEvidence(db, sessionId, sequences) {
+  if (!sequences.length) return new Map();
+  const rows = db.all(`SELECT * FROM session_events WHERE session_id = ? AND sequence IN (SELECT value FROM json_each(?))`,
+    [sessionId, JSON.stringify(sequences)]);
+  return new Map(resolveMemoryMessageRows(db, rows).map(event => [event.sequence, event.memorySource]));
+}
+
 export function readProvenMemorySources(db, memory) {
   if (!memory.source_session_id || memory.source_type !== 'extracted') return [];
   let evidence;

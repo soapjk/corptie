@@ -25,14 +25,15 @@ async function fixture() {
   } };
 }
 
-function userEvent(store, eventId, text) {
-  store.upsertTimelineItemProjection("session:a", { id: eventId, type: "userMessage", text });
-  return store.appendSessionEvent({ eventId, sessionId: "session:a", type: "SessionUserMessageCreated",
+function userEvent(store, eventId, text, sessionId = "session:a") {
+  store.upsertTimelineItemProjection(sessionId, { id: eventId, type: "userMessage", text });
+  return store.appendSessionEvent({ eventId, sessionId, type: "SessionUserMessageCreated",
     producer: "user", source: { type: "desktop" }, payload: { message: { id: eventId, text } } });
 }
 
 function proposal(event, overrides = {}) {
-  return { eventSequence: event.sequence, evidence: event.text, content: event.text,
+  return { action: "create", eventSequence: event.sequence, evidenceRanges: [exactRange(event)],
+    scopeEvidence: [exactRange(event)], retention: { basis: "personal_preference", evidenceIndex: 0 }, content: event.text,
     kind: "preference", scope: "global", scopeRationale: "Across all projects",
     rationale: "Durable user preference", confidence: 0.99, conflict: false,
     primaryTopic: "communication", ...overrides };
@@ -87,7 +88,7 @@ test("unsupported model evidence leaves cursor unchanged for a retry", async () 
   try {
     userEvent(f.store, "user", "Keep the response concise.");
     const bad = new MemoryExtractor({ store: f.store, classifyMany: async (events) => [
-      proposal(events[0], { evidence: "text absent from source" })
+      proposal(events[0], { evidenceRanges: [{ ...exactRange(events[0]), quote: "text absent from source" }] })
     ] });
     await assert.rejects(bad.extractFromSession("session:a"), { code: "MEMORY_MODEL_INVALID_OUTPUT" });
     assert.equal(f.store.getMemoryExtractionProgress("session:a"), 0);
@@ -98,7 +99,7 @@ test("unsupported model evidence leaves cursor unchanged for a retry", async () 
 test("one user message can yield separate atomic memories with the same evidence event", async () => {
   const f = await fixture();
   try {
-    userEvent(f.store, "user", "Keep answers short and use Chinese.");
+    userEvent(f.store, "user", "I prefer short answers and Chinese replies.");
     const extractor = new MemoryExtractor({ store: f.store, classifyMany: async (events) => [
       proposal(events[0], { content: "Prefer concise answers.", confidence: 0.8 }),
       proposal(events[0], { content: "Prefer Chinese replies.", confidence: 0.8 })
@@ -142,28 +143,33 @@ test("legacy batch classifies personal facts without making them always-on", asy
 });
 
 test("model extraction uses the selected background Provider instead of the source Session Provider", async () => {
-  let request;
-  const classify = createMemoryModelClassifier({ backgroundAgent: {
-    capabilityProviderId: () => "claude-sdk",
-    async run(input) {
-      request = input;
-      return { validatedOutput: [] };
-    }
-  }, cwd: "/tmp" });
-  assert.deepEqual(await classify([{ sequence: 1, role: "user", text: "Preference" }], {
-    scope: { providerId: "test-provider", taskId: "task:a" },
-    existing: [
-      { id: "memory:active", owner_type: "task", kind: "fact", content: "Stable fact", promotion_status: "active" },
-      { id: "memory:revoked", owner_type: "task", kind: "fact", content: "Old fact", revoked_at: "now" }
-    ]
-  }), []);
-  assert.equal(request.executionPolicy, "no-tools");
-  assert.equal(request.preferredProviderId, "claude-sdk");
-  assert.equal(request.allowProviderFallback, false);
-  assert.deepEqual(request.allowedRoots, []);
-  const prompt = JSON.parse(request.prompt);
-  assert.deepEqual(prompt.existing.map((memory) => memory.id), ["memory:active"]);
-  assert.deepEqual(prompt.suppressed.map((memory) => memory.id), ["memory:revoked"]);
+  for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) {
+    const requests = [];
+    const classify = createMemoryModelClassifier({ backgroundAgent: {
+      capabilityProviderId: () => providerId,
+      async run(input) {
+        requests.push(input);
+        return { validatedOutput: input.validateOutput('{"memories":[]}') };
+      }
+    }, cwd: "/tmp" });
+    assert.deepEqual(await classify([{ sequence: 1, role: "user", text: "Preference" }], {
+      scope: { providerId: "test-provider", taskId: "task:a" },
+      existing: [
+        { id: "memory:active", owner_type: "task", kind: "preference", content: "List view", promotion_status: "active",
+          independentChoice: "I choose the list view." },
+        { id: "memory:revoked", owner_type: "task", kind: "fact", content: "Old fact", revoked_at: "now" }
+      ]
+    }), []);
+    assert.equal(requests.length, 1);
+    const [request] = requests;
+    assert.equal(request.executionPolicy, "no-tools");
+    assert.equal(request.preferredProviderId, providerId);
+    assert.equal(request.allowProviderFallback, false);
+    assert.deepEqual(request.allowedRoots, []);
+    const prompt = JSON.parse(request.prompt);
+    assert.deepEqual(prompt.existing.map(m => [m.id, m.independentChoice]), [["memory:active", "I choose the list view."]]);
+    assert.deepEqual(prompt.suppressed.map(m => m.id), ["memory:revoked"]);
+  }
 });
 
 test("a rejected no-tools runtime propagates its failure on each attempted classification", async () => {
@@ -187,6 +193,120 @@ function exactRange(segment, quote = segment.text) {
   const start = segment.start + segment.text.indexOf(quote);
   return { eventSequence: segment.sequence, start, end: start + quote.length, quote };
 }
+
+const cardRequest = "我靠，我们的执行过程卡片，为什么里面没有内容也能展开呢？不管是移动端还是客户端都是这样。\n我觉得如果里面没有内容，展开了也看不出什么，那就不要有展开按钮不就行了吗？这种时候它也只是起一个状态展示的作用，显示“处理中”就行了；如果出现错误也是一样，显示“出现错误”就行了。";
+const emptyCardRequest = "这种已处理卡片里面是0步就没东西的卡片就干脆别展示了好吗？";
+
+test("real card requests cannot create, deduplicate, promote, link, or overwrite a memory", async () => {
+  const f = await fixture(), s = f.store;
+  try {
+    const content = "已处理且没有内容的卡片应隐藏。";
+    const existing = s.createMemory({ kind: "preference", ownerType: "project", ownerId: "work:a", content,
+      sourceType: "extracted", promotionStatus: "candidate" });
+    userEvent(s, "empty-toggle", cardRequest);
+    userEvent(s, "zero-steps", emptyCardRequest);
+    const last = userEvent(s, "export", "两个入口都必须支持导出。");
+    const extractor = new MemoryExtractor({ store: s, classifyMany: async (messages) => messages.flatMap(message => {
+      const request = proposal(message, { scope: "project", confidence: 0.99, primaryTopic: "product",
+        deliveryMode: "applicable_preference", appliesTo: ["development", "project"],
+        scopeRationale: "Both desktop and mobile", content });
+      return [
+        { ...request, retention: undefined }, // recorded pre-fix proposal
+        { ...request, action: "link", memoryId: existing.id },
+        { ...request, action: "correct", memoryId: existing.id, content: "改变所有卡片的规则。" },
+        { ...request, action: "revoke", memoryId: existing.id, retention: undefined },
+        request, // implicit link by content
+        { ...request, content: "为多个客户端设置一条规则。" },
+        { ...request, retention: { basis: "standing_rule", evidenceIndex: 0 } },
+        { ...request, kind: "fact", retention: { basis: "stable_knowledge", evidenceIndex: 0 } }
+      ];
+    }) });
+    assert.deepEqual(await extractor.extractFromSession("session:a"), []);
+    assert.deepEqual(s.getMemory(existing.id), existing);
+    assert.equal(s.listMemoriesByOwner("project", "work:a").length, 1);
+    assert.equal(s.selectOne("SELECT COUNT(*) AS n FROM memory_message_sources").n, 0);
+    assert.deepEqual(s.listActiveMemoryMarkers("session:a", ["empty-toggle", "zero-steps", "export"]).markers, []);
+    assert.equal(s.getMemoryExtractionProgress("session:a"), last.sequence);
+  } finally { await f.close(); }
+});
+
+test("one stated habit, a standing project convention and an established fact survive extraction", async () => {
+  const f = await fixture(), s = f.store;
+  try {
+    const habit = "我习惯先看结论。";
+    userEvent(s, "mixed", "把这个卡片改一下。" + habit);
+    userEvent(s, "rule", "本项目所有模块共用一套无障碍规范。");
+    userEvent(s, "fact", "我家有一只猫。");
+    const extractor = new MemoryExtractor({ store: s, classifyMany: async ([mixed, rule, fact]) => {
+      const onlyHabit = exactRange(mixed, habit);
+      return [
+        proposal(mixed, { evidenceRanges: [onlyHabit], scopeEvidence: [onlyHabit], content: mixed.text,
+          deliveryMode: "applicable_preference", appliesTo: ["all"] }),
+        proposal(mixed, { evidenceRanges: [exactRange(mixed, "把这个卡片改一下。"), onlyHabit],
+          retention: { basis: "personal_preference", evidenceIndex: 1 } }),
+        proposal(rule, { scope: "project", retention: { basis: "standing_rule", evidenceIndex: 0 },
+          deliveryMode: "applicable_preference", appliesTo: ["development"] }),
+        proposal(fact, { kind: "fact", primaryTopic: "personal", retention: { basis: "stable_knowledge", evidenceIndex: 0 } })
+      ];
+    } });
+    const [preference, convention, fact] = await extractor.extractFromSession("session:a");
+    assert.deepEqual([preference.content, preference.delivery_mode], [habit, "applicable_preference"]);
+    assert.deepEqual(JSON.parse(preference.structured_json).extraction.evidenceRanges.map(r => r.quote), [habit]);
+    assert.deepEqual([convention.owner_type, convention.kind, convention.delivery_mode], ["project", "procedure", "on_demand"]);
+    assert.equal(fact.delivery_mode, "on_demand");
+    assert.deepEqual(s.listActiveMemoryMarkers("session:a", ["mixed", "rule", "fact"]).markers.map(m => m.count), [1, 1, 1]);
+  } finally { await f.close(); }
+});
+
+test("legacy topic classification cannot make a quoted feature request an always-on preference", async () => {
+  const f = await fixture(), s = f.store;
+  try {
+    const texts = [emptyCardRequest, "我习惯先看结论。"];
+    const memories = texts.map(content => s.createMemory({ ownerType: "project", ownerId: "work:a", kind: "preference",
+      content, sourceType: "extracted", structuredJson: { extraction: { role: "user", evidence: content } } }));
+    const extractor = new MemoryExtractor({ store: s });
+    extractor.classifyLegacyMany = async rows => rows.map(row => ({ id: row.id, primaryTopic: "product",
+      deliveryMode: "applicable_preference", appliesTo: ["project"], confidence: 0.99, preferenceEvidence: row.content }));
+    assert.equal(await extractor.classifyLegacyPage(), true);
+    assert.deepEqual(memories.map(m => s.getMemory(m.id).delivery_mode), ["on_demand", "applicable_preference"]);
+    assert.deepEqual(memories.map(m => s.getMemory(m.id).content), texts);
+  } finally { await f.close(); }
+});
+
+test("a repeated choice needs a still-visible user source in a different Task even across Sessions", async () => {
+  const f = await fixture(), s = f.store;
+  try {
+    const choice = "我选列表视图。";
+    const first = userEvent(s, "choice-a", choice);
+    const memory = s.createMemory({ ownerType: "project", ownerId: "work:a", kind: "preference",
+      content: "同类浏览任务偏好列表视图。", sourceType: "extracted", sourceSessionId: "session:a",
+      promotionStatus: "candidate", structuredJson: { extraction: { sessionId: "session:a",
+        eventSequence: first.sequence, role: "user", evidenceRanges: [
+          { eventSequence: first.sequence, start: 0, end: choice.length, quote: choice }
+        ] } } });
+    s.createTask({ id: "task:b", projectId: "work:a", title: "B" });
+    const run = async (sessionId, taskId, { offered, withdraw = false }) => {
+      s.createSession({ id: sessionId, title: sessionId, provider: "test-provider", sessionKind: "worker",
+        projectId: "work:a", taskId, agentId: "agent:a" });
+      userEvent(s, "source-" + sessionId, "我也选列表视图。", sessionId);
+      return new MemoryExtractor({ store: s, classifyMany: async ([event], { existing }) => {
+        assert.equal(existing.find(m => m.id === memory.id)?.independentChoice, offered ? choice : undefined);
+        if (withdraw) s.upsertTimelineItemProjection("session:a", { id: "choice-a", type: "userMessage", text: "更正原文" });
+        return [proposal(event, { action: "link", scope: "project", memoryId: memory.id,
+          retention: { basis: "repeated_choice", evidenceIndex: 0 } })];
+      } }).extractFromSession(sessionId);
+    };
+    assert.deepEqual(await run("session:same-task", "task:a", { offered: false }), []);
+    assert.deepEqual(await run("session:edited", "task:b", { offered: true, withdraw: true }), []);
+    assert.equal(s.getMemory(memory.id).promotion_status, "candidate");
+    assert.equal(s.listSourceItemsForMemories([memory.id]).length, 0);
+    s.upsertTimelineItemProjection("session:a", { id: "choice-a", type: "userMessage", text: choice });
+    const [promoted] = await run("session:other-task", "task:b", { offered: true });
+    assert.equal(promoted.id, memory.id);
+    assert.equal(promoted.promotion_status, "active");
+    assert.equal(s.listSourceItemsForMemories([memory.id]).length, 1);
+  } finally { await f.close(); }
+});
 
 test("history keeps absolute evidence near the tail of a long message and respects its high water mark", async () => {
   const f = await fixture();
@@ -239,7 +359,8 @@ test("scope evidence can refer to a neighboring message and invalid ranges leave
       assert.equal(message.sequence, current.sequence);
       const scope = exactRange(previous);
       if (!valid) scope.start += 1;
-      return [proposal(message, { action: "create", evidenceRanges: [exactRange(message)], scopeEvidence: [scope] })];
+      return [proposal(message, { evidenceRanges: [exactRange(message), scope], scopeEvidence: [scope],
+        retention: { basis: "personal_preference", evidenceIndex: 1 } })];
     } });
     await assert.rejects(extractor.extractFromSession("session:a"), { code: "MEMORY_MODEL_INVALID_OUTPUT" });
     assert.equal(f.store.getMemoryExtractionProgress("session:a"), initial.sequence);
@@ -260,8 +381,8 @@ test("context retry preserves neighboring message order without advancing past t
       calls.push(events.map(event => [event.sequence, Boolean(event.contextOnly)]));
       if (calls.length === 1) return [{ action: "needs_context" }];
       const [, message, following] = events;
-      return [proposal(message, { action: "create", evidenceRanges: [exactRange(message)],
-        scopeEvidence: [exactRange(following)] })];
+      return [proposal(message, { evidenceRanges: [exactRange(message), exactRange(following)],
+        scopeEvidence: [exactRange(following)], retention: { basis: "personal_preference", evidenceIndex: 1 } })];
     } });
     const result = await extractor.backfillSession("session:a", {}, { afterSequence: before.sequence, maxEvents: 1 });
     assert.deepEqual(calls, [
@@ -289,7 +410,7 @@ test("repeated and equivalent evidence links to the same memory without changing
     const [memory] = await extractor.extractFromSession("session:a");
     append("second", "I prefer concise replies.");
     assert.deepEqual(await extractor.extractFromSession("session:a"), []);
-    append("third", "Keep your responses brief.");
+    append("third", "I like your responses brief.");
     assert.deepEqual(await extractor.extractFromSession("session:a"), []);
     assert.deepEqual(links, ["first", "second", "third"].map((itemId, index) => ({
       sessionId: "session:a", itemId, memoryId: memory.id, eventSequence: index + 1
@@ -469,6 +590,7 @@ test("migration quarantines old extracted candidates and keeps a rollback audit"
       sourceSessionId: "session:a", promotionStatus: "candidate", trustLevel: "untrusted" });
     f.store.db.run("DELETE FROM data_migrations WHERE migration_id = ?",
       ["memory-model-extraction-quarantine-v2"]);
+    f.store.db.run("PRAGMA user_version = 0");
     await f.store.close();
     f.store = new CorptieStore({ dbPath: join(f.directory, "store.sqlite"),
       configPath: join(f.directory, "config.json") });

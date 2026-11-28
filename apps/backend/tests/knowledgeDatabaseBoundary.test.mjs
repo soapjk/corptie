@@ -17,7 +17,7 @@ import { AsyncMemoryTopicService } from "../src/application/asyncMemoryTopicServ
 import { KnowledgeEffectDispatcher } from "../src/application/knowledgeEffectDispatcher.mjs";
 import { knowledgeCommand } from "../src/application/knowledgeCommandPort.mjs";
 
-async function fixture({ memories = [], bindWorker = false } = {}) {
+async function fixture({ memories = [], bindWorker = false, extraMessages = [] } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "corptie-knowledge-boundary-"));
   const paths = { dbPath: join(directory, "corptie.sqlite"), configPath: join(directory, "config.json"), dataRoot: directory };
   const seed = new CorptieStore(paths);
@@ -36,6 +36,11 @@ async function fixture({ memories = [], bindWorker = false } = {}) {
     seed.upsertTimelineItemProjection("session:knowledge", { id: "message:memory", type: "userMessage", text: "I prefer concise answers across all projects." });
     seed.appendSessionEvent({ eventId: "event:memory", sessionId: "session:knowledge", type: "SessionUserMessageCreated", producer: "user",
       source: { type: "desktop" }, payload: { message: { id: "message:memory", text: "I prefer concise answers across all projects." } } });
+    for (const { id, text } of extraMessages) {
+      seed.upsertTimelineItemProjection("session:knowledge", { id, type: "userMessage", text });
+      seed.appendSessionEvent({ eventId: id, sessionId: "session:knowledge", type: "SessionUserMessageCreated", producer: "user",
+        source: { type: "desktop" }, payload: { message: { id, text } } });
+    }
     const contentRoot = seed.layout.artifactsDirectory;
     await seed.close();
     store = new AsyncCorptieStore({ ...paths, readConcurrency: 1, startupTimeoutMs: 15000, writeTimeoutMs: 10000 });
@@ -175,11 +180,38 @@ test("Memory model output is rejected when session scope changes while the host 
     const extractor = new AsyncMemoryExtractor({ store: f.store, classifyMany: async events => {
       await f.replaceWorker();
       return [{ eventSequence: events[0].sequence, evidence: events[0].text, content: events[0].text,
+        retention: { basis: "personal_preference", evidenceIndex: 0 },
         kind: "preference", scope: "global", scopeRationale: "Across all projects", rationale: "Durable preference",
         confidence: 0.99, conflict: false, primaryTopic: "communication" }];
     } });
     await assert.rejects(extractor.extractFromSession("session:knowledge"), error => ["MEMORY_SCOPE_MISMATCH", "INVALID_TASK_SESSION"].includes(error.code));
     assert.deepEqual((await f.store.readMemoryRecallSnapshot({})).memories, []);
+  } finally { await f.close(); }
+});
+
+test("the database Worker admits a genuine habit and skips local requirements and stale proposals in the same batch", async () => {
+  const f = await fixture({ extraMessages: [
+    { id: "local", text: "For this release, show totals in the toolbar." },
+    { id: "stale", text: "I'd like blue." }
+  ] });
+  try {
+    const proxy = intercept(f.store, async (method, args, options) => {
+      if (method === "commitMemoryExtraction") {
+        const stale = args[0].args[0].validated.find(item => item.event.itemId === "stale");
+        delete stale.retention; // An already-classified payload from before the policy change.
+      }
+      return f.store.command(method, args, options);
+    });
+    const extractor = new AsyncMemoryExtractor({ store: proxy, classifyMany: async events => events.map(event => {
+      const range = { eventSequence: event.sequence, start: 0, end: event.text.length, quote: event.text };
+      return { action: "create", eventSequence: event.sequence, evidenceRanges: [range], scopeEvidence: [range],
+        retention: { basis: "personal_preference", evidenceIndex: 0 }, content: event.text, kind: "preference",
+        scope: "global", rationale: "User preference", scopeRationale: "Across projects", confidence: 0.99,
+        conflict: false, primaryTopic: "communication", deliveryMode: "applicable_preference", appliesTo: ["all"] };
+    }) });
+    const page = await extractor.extractPageFromSession(f.worker.sessionId);
+    assert.deepEqual(page.memories.map(m => m.content), ["I prefer concise answers across all projects."]);
+    assert.equal(await f.store.readMemoryExtractionProgress(f.worker.sessionId, false), page.nextSequence);
   } finally { await f.close(); }
 });
 

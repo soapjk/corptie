@@ -18,6 +18,7 @@ async function fixture(options = {}) {
     configPath: join(directory, "config.json")
   });
   await store.initialize();
+  store.readMemoryTopicSnapshot = sessionId => ({ profile: store.getSessionMemoryTopics(sessionId)?.profile ?? null });
   const core = new CollaborationCore(store);
   const agent = store.createAgent({ name: "Memory Agent", provider: "codex-app-server" });
   const other = store.createAgent({ name: "Other Agent", provider: "claude-sdk" });
@@ -423,6 +424,7 @@ test("automatic extraction and manual memory use distinct source_type with exact
       source: { type: "desktop" }, producer: "user", payload: { message: { id: "event:extract-source", text: "Stable extracted fact" } }
     });
     const extracted = await new MemoryExtractor({ store: f.store, classifyMany: async (events) => [{
+      retention: { basis: "stable_knowledge", evidenceIndex: 0 },
       eventSequence: events[0].sequence, evidence: events[0].text, content: events[0].text,
       kind: "fact", scope: "task", scopeRationale: "Task context", rationale: "Stable fact",
       confidence: 0.8, conflict: false, primaryTopic: "work_project"

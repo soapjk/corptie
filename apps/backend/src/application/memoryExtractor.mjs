@@ -1,6 +1,7 @@
 // A model decides which conversational statements deserve durable memory.
 import { normalizeMemoryLexicalText } from "./memoryLexicalNormalization.mjs";
 import { validateMemoryClassification } from "./memoryTaxonomy.mjs";
+import { admittedClaim, readIndependentChoice, retentionBasis, supportsLegacyPreference } from "./memoryRetention.mjs";
 // The application validates provenance, scope and lifecycle before writing.
 const MEMORY_KINDS = new Set([
   "skill", "procedure", "dev_experience", "fact", "lesson", "preference", "feedback", "episodic"
@@ -64,7 +65,8 @@ export class MemoryExtractor {
         ownerType: row.owner_type,
         userEvidence: row.source_type === "user" || (extracted && metadata?.role === "user") },
       { extracted: true });
-      if (classification.deliveryMode === "applicable_preference" && confidence < 0.95) {
+      if (classification.deliveryMode === "applicable_preference"
+        && (confidence < 0.95 || (extracted && !supportsLegacyPreference(metadata, proposal.preferenceEvidence)))) {
         classification.deliveryMode = "on_demand";
       }
       return { row, classification };
@@ -208,12 +210,15 @@ export class MemoryExtractor {
         if (!known.has(key) || isSuppressed(memory)) known.set(key, memory.id);
       }
       const decisions = new Set();
-      for (const candidate of validated) {
-        const { action, owner, content, target } = candidate;
-        if ([...candidate.evidenceRanges, ...candidate.scopeEvidence].some(range => {
+      for (const proposal of validated) {
+        const { action, owner, target } = proposal;
+        if ([...proposal.evidenceRanges, ...proposal.scopeEvidence].some(range => {
           const source = proofs.get(range.eventSequence);
           return !source || source.text.slice(range.start, range.end) !== range.quote;
         })) continue;
+        const content = admittedClaim(proposal, proofs);
+        if (content == null || content.length > 600) continue;
+        const candidate = { ...proposal, content };
         const key = memoryKey(owner.ownerType, owner.ownerId, content);
         const decisionKey = JSON.stringify([action, target?.id, key, candidate.event.sequence,
           candidate.sources.map((source) => source.sequence)]);
@@ -225,8 +230,13 @@ export class MemoryExtractor {
           ? cached : null) ?? (content && this.store.findMemoryByContent(owner.ownerType, owner.ownerId, content));
         const current = target ? this.store.getMemory(target.id) : matching;
         if (current && isSuppressed(current)) continue;
+        if (candidate.retention?.basis === "repeated_choice") {
+          const previous = current && readIndependentChoice(current, { ...scope, sessionId },
+            id => this.store.getSession(id), (id, seqs) => this.store.readMemoryEvidence(id, seqs));
+          if (!previous || previous !== target?.independentChoice) continue;
+        }
         if (action === "link" || (action === "create" && current)) {
-          if (current && (!target || (current.version === target.version && current.content === target.content))) {
+          if (current?.kind === candidate.kind && (!target || (current.version === target.version && current.content === target.content))) {
             if (current.promotion_status === "candidate" && current.source_type === "extracted" && candidate.userEvidence) {
               const applied = this.store.updateMemory(current.id, { promotionStatus: "active", trustLevel: "trusted",
                 autoApplied: true, appliedAt: this.clock(), version: current.version + 1,
@@ -412,6 +422,8 @@ function validateDecision(item, batch, scope, byId) {
   if (!["create", "link", "correct", "revoke"].includes(action)) {
     throw invalidProposal("Invalid Memory action.");
   }
+  const basis = action === "revoke" ? null : retentionBasis(item.retention);
+  if (action !== "revoke" && !basis) return null;
   const target = action === "create" ? null : byId.get(item.memoryId);
   if (action !== "create" && !target) throw invalidProposal("Unknown Memory target.");
   const eventSequence = Number(item.eventSequence);
@@ -420,8 +432,10 @@ function validateDecision(item, batch, scope, byId) {
     item.scopeEvidence, null, eventSequence, batch);
   const anchor = evidenceRanges.find(({ segment }) => segment.sequence === eventSequence && !segment.contextOnly);
   if (!anchor) throw invalidProposal("Memory decision requires evidence from a primary message.");
+  if (action !== "revoke" && evidenceRanges[item.retention.evidenceIndex]?.segment.role !== "user") return null;
   const event = anchor.segment;
-  const kind = item.kind ?? target?.kind;
+  if (basis === "standing_rule" && target && target.kind !== "procedure") return null;
+  const kind = basis === "standing_rule" ? "procedure" : item.kind ?? target?.kind;
   const requestedScope = item.scope ?? target?.owner_type;
   const owner = ownerForKind(kind, scope, requestedScope);
   const content = typeof item.content === "string" ? item.content.trim() : "";
@@ -446,8 +460,10 @@ function validateDecision(item, batch, scope, byId) {
     }
     try {
       if (!item.primaryTopic) throw new Error("Missing Memory topic.");
-      classification = validateMemoryClassification({ ...item, ownerType: owner.ownerType,
-        kind, userEvidence }, { extracted: true });
+      const onDemand = basis === "standing_rule" || basis === "stable_knowledge";
+      const delivery = onDemand ? { deliveryMode: "on_demand", appliesTo: [] } : {};
+      classification = validateMemoryClassification({ ...item, ...delivery,
+        ownerType: owner.ownerType, kind, userEvidence }, { extracted: true });
     } catch {
       throw invalidProposal("Memory proposal has invalid classification.");
     }
@@ -457,7 +473,8 @@ function validateDecision(item, batch, scope, byId) {
   return { action, target, event, owner, content, evidence: anchor.range.quote, rationale, scopeRationale,
     evidenceRanges: evidenceRanges.map(({ range }) => range),
     scopeEvidence: scopeRanges.map(({ range }) => range), sources: [...sources.values()],
-    kind, confidence, conflict: item.conflict, userEvidence, classification };
+    kind, confidence, conflict: item.conflict, userEvidence, classification,
+    retention: basis ? { basis, evidenceIndex: item.retention.evidenceIndex } : null };
 }
 
 function resolveEvidence(ranges, legacyQuote, eventSequence, batch) {
