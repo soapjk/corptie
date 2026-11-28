@@ -34,10 +34,14 @@ export class GitCommitProtection {
       protectedPaths.push(...matches);
       if (rulePathIsSymlink) localSymlinkPaths.push(rule.path);
     }
+    const uniquePaths = [...new Set(protectedPaths)].sort();
+    const directory = matchedRules.length === 1 && matchedRules[0].kind === "directory"
+      ? commonProtectedDirectory(uniquePaths, matchedRules[0].path, statusRaw) : null;
     const warningEnabled = await this.warningEnabled(root);
     return {
       repositoryRoot: root,
-      protectedPaths: [...new Set(protectedPaths)].sort(),
+      protectedPaths: uniquePaths,
+      ...(directory ? { ignoreDirectory: directory } : {}),
       localSymlinkPaths: [...new Set(localSymlinkPaths)].sort(),
       suggestedIgnorePatterns: matchedRules.map(ignorePatternForRule),
       warningEnabled,
@@ -48,7 +52,13 @@ export class GitCommitProtection {
   async resolve(workingDirectory, input = {}) {
     const inspection = await this.inspect(workingDirectory);
     const decision = String(input.decision ?? "");
-    if (inspection.localSymlinkPaths.length > 0 && decision !== "ignore") {
+    const scoped = decision === "ignore_listed" || decision.startsWith("ignore_directory:");
+    const directory = inspection.ignoreDirectory;
+    if (scoped && (!directory || (decision !== "ignore_listed" && decision !== "ignore_directory:" + directory))) {
+      throw Object.assign(new Error("The protected paths changed. Review them again."), {code:"GIT_COMMIT_PROTECTION_REQUIRED", protection:inspection});
+    }
+    const ignoring = decision === "ignore" || scoped;
+    if (inspection.localSymlinkPaths.length > 0 && !ignoring) {
       const error = new Error(
         `Local Agent configuration links cannot be committed: ${inspection.localSymlinkPaths.join(", ")}. Replace the links with real project files before committing them.`
       );
@@ -56,14 +66,21 @@ export class GitCommitProtection {
       error.protection = inspection;
       throw error;
     }
-    if (inspection.requiresDecision && decision !== "ignore" && decision !== "include") {
+    if (inspection.requiresDecision && !ignoring && decision !== "include") {
       const error = new Error("Choose whether to add local Agent files to .gitignore or include them in this commit.");
       error.code = "GIT_COMMIT_PROTECTION_REQUIRED";
       error.protection = inspection;
       throw error;
     }
-    if (decision === "ignore" && inspection.protectedPaths.length > 0) {
-      await appendGitignore(inspection.repositoryRoot, inspection.suggestedIgnorePatterns);
+    if (ignoring && inspection.protectedPaths.length > 0) {
+      let patterns = inspection.suggestedIgnorePatterns;
+      if (scoped) {
+        patterns = decision === "ignore_listed" ? inspection.protectedPaths.map(literalPattern) : [literalPattern(directory) + "/"];
+      }
+      await appendGitignore(inspection.repositoryRoot, patterns);
+      if (scoped && (await this.inspect(workingDirectory)).protectedPaths.length) {
+        throw Object.assign(new Error("Protected files are still visible to Git. Review the current changes before committing."), {code:"GIT_COMMIT_PROTECTION_REQUIRED"});
+      }
     }
     if (input.neverRemind === true) {
       const root = await repositoryPrivateRoot(inspection.repositoryRoot, (cwd, args) => this.gitOutput(cwd, args));
@@ -72,7 +89,7 @@ export class GitCommitProtection {
     return {
       ...inspection,
       decision: decision || null,
-      gitignoreUpdated: decision === "ignore" && inspection.protectedPaths.length > 0
+      gitignoreUpdated: ignoring && inspection.protectedPaths.length > 0
     };
   }
 
@@ -134,6 +151,26 @@ export function parseStatusPaths(statusRaw) {
   return [...new Set(paths)].sort();
 }
 
+function commonProtectedDirectory(paths, root, statusRaw) {
+  if (!paths.length || paths.some(path => !path.startsWith(root + "/") || /[\r\n]/u.test(path))) return null;
+  // Only untracked paths can actually be excluded by adding ignore rules.
+  const untracked = new Set();
+  const fields = statusRaw.split("\0");
+  for (let index = 0; index < fields.length; index++) {
+    const entry = fields[index];
+    if (entry.startsWith("?? ")) untracked.add(entry.slice(3));
+    if (/[RC]/u.test(entry.slice(0, 2))) index++;
+  }
+  if (paths.some(path => !untracked.has(path))) return null;
+  const parts = paths[0].split("/").slice(0, -1);
+  while (!paths.every(path => path.startsWith(parts.join("/") + "/"))) parts.pop();
+  return parts.join("/");
+}
+
+function literalPattern(path) {
+  return "/" + path.replace(/[\\*?\[\] ]/gu, char => "\\" + char);
+}
+
 function validRule(rule) {
   return rule && typeof rule.path === "string" && rule.path.trim()
     && (rule.kind === "file" || rule.kind === "directory");
@@ -153,6 +190,7 @@ function ignorePatternForRule(rule) {
 async function appendGitignore(root, patterns) {
   if (patterns.length === 0) return;
   const path = join(root, ".gitignore");
+  if (await isSymbolicLink(path)) throw new Error("Cannot update a symbolic link at .gitignore.");
   let current = "";
   try {
     current = await readFile(path, "utf8");

@@ -158,7 +158,7 @@ export class MarkdownCommitPolicyService {
       await this.assertWritable(context);await this.assertReviewFresh(review,context);
       const beforeProtection=review.inspection,protection=await prepareProtection();
       const afterProtection=await this.inspect(context);
-      this.assertExpectedChange(beforeProtection,afterProtection,protection?.decision==="ignore"?[".gitignore",...(protection.protectedPaths??[])]:[]);
+      this.assertExpectedChange(beforeProtection,afterProtection,protection?.gitignoreUpdated || protection?.decision==="ignore" ?[".gitignore",...(protection.protectedPaths??[])]:[]);
       review.inspection=afterProtection;
       if(review.inspection.files.length || review.inspection.violations.length) throw fail("GIT_ARTIFACT_POLICY_REJECTED","The current commit still contains unauthorized documents. Review again.");
       review.requestKey=review.inFlightKey;
