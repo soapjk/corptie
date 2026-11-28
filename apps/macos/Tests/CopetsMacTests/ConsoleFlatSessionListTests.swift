@@ -7,7 +7,7 @@ import XCTest
 final class ConsoleFlatSessionListTests: XCTestCase {
     func testSessionRowsChooseLayoutFromKindAndVisibleProject() {
         XCTAssertEqual(ConsoleSessionItemLayout.resolve(kind: .assistantChat, showsProject: false), .chat)
-        XCTAssertEqual(ConsoleSessionItemLayout.resolve(kind: .projectChat, showsProject: false), .chat)
+        XCTAssertEqual(ConsoleSessionItemLayout.resolve(kind: .projectChat, showsProject: false), .compact)
         XCTAssertEqual(ConsoleSessionItemLayout.resolve(kind: .projectChat, showsProject: true), .projectDiscussion)
         XCTAssertEqual(ConsoleSessionItemLayout.resolve(kind: .projectChat, showsProject: true, discussionBranch: "main"), .listedTask)
         XCTAssertEqual(ConsoleSessionItemLayout.resolve(kind: .worker, showsProject: false), .groupedTask)
