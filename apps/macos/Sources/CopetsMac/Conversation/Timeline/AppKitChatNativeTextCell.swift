@@ -114,7 +114,6 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
     private var onToggleExpansion: ((String) -> Void)?
     private var timelineActions: [AppKitChatTimelineRow.Action] = []
     private var onAction: ((AppKitChatTimelineRow.Action) -> Void)?
-    private var copiedText = ""
     private var contextTimestamp = ""
     private var hasVisibleMessageStatus = false
     private var messageStatusDetail = ""
@@ -367,7 +366,6 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         representedContentRevision = nil
         representedReplyIdentity = nil
         expandableTurnId = nil
-        copiedText = ""
         contextTimestamp = ""
     }
 
@@ -506,7 +504,6 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         if processButton.superview != nil { configureCollaborationSentStatus(row.showsCollaborationSentStatus) }
         configureImages(row.images, rowID: row.id, galleryLayout: layout.imageLayout)
         labelTopToImagesConstraint.constant = row.nativeText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0 : 7
-        copiedText = row.copyText
         contextTimestamp = row.contextTimestamp
         forkItemID = row.forkItemID
         queuedMessageTaskID = row.queuedMessageTaskID
@@ -623,7 +620,9 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
                 accessibilityDescription: row.processSummary
             )
             processButton.contentTintColor = row.processState.color
-            processButton.toolTip = row.isExpanded ? "Collapse execution details" : "Expand execution details"
+            processButton.isEnabled = row.expandableTurnId != nil
+            processButton.setAccessibilityRole(processButton.isEnabled ? .button : .staticText)
+            processButton.toolTip = processButton.isEnabled ? (row.isExpanded ? "Collapse execution details" : "Expand execution details") : nil
             setProcessSummary(row.processSummary, expanded: row.isExpanded)
         }
         if row.isPendingInteraction {
@@ -665,7 +664,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = expanded ? .byWordWrapping : .byClipping
         processButton.attributedTitle = NSAttributedString(
-            string: "  \(summary)    \(expanded ? "⌄" : "›")",
+            string: "  " + summary + (expandableTurnId == nil ? "" : (expanded ? "    ⌄" : "    ›")),
             attributes: [
                 .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium),
                 .foregroundColor: NativeTimelineCardPalette.secondaryText,
@@ -1022,7 +1021,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
             timestamp.identifier = NSUserInterfaceItemIdentifier("chat.timeline.context.timestamp")
             menu.addItem(timestamp)
         }
-        let hasCopy = !copiedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasCopy = renderedRow?.canCopyMessage == true
         if !menu.items.isEmpty { menu.addItem(.separator()) }
         if hasCopy {
             let copy = NSMenuItem(title: L10n("Copy Message"), action: #selector(copyText), keyEquivalent: "")
@@ -1082,8 +1081,8 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
     }
 
     @objc private func copyText() {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(copiedText, forType: .string)
+        guard let renderedRow else { return }
+        MessageClipboard.copy(renderedRow)
     }
 
     @objc private func performTimelineAction(_ sender: NSButton) {

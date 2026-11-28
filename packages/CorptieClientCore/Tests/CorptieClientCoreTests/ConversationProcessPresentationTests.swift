@@ -7,9 +7,12 @@ struct ConversationProcessPresentationTests {
         for duration: String? in [nil, "", "0s", "30s"] {
             let empty = ConversationProcessPresentation(state: .running, count: 0,
                 duration: duration, currentStepTitle: "Reasoning")
-            #expect(empty.summary(languageCode: "zh-Hans") == "处理中…")
-            #expect(empty.summary(languageCode: "en") == "Working…")
+            #expect(empty.summary(languageCode: "zh-Hans") == "处理中")
+            #expect(empty.summary(languageCode: "en") == "Working")
         }
+        let failed = ConversationProcessPresentation(state: .failed, count: 0, duration: "30s")
+        #expect(failed.summary(languageCode: "zh-Hans") == "出现错误")
+        #expect(failed.summary(languageCode: "en") == "An error occurred")
         let active = ConversationProcessPresentation(state: .running, count: 1)
         #expect(active.summary(languageCode: "zh-Hans") == "处理中… · 1 步")
         #expect(active.summary(languageCode: "en") == "Working… · 1 step")

@@ -7,7 +7,7 @@ import SwiftUI
     static let leadingInset: CGFloat = 16
 
     static func group(header: AnyView, rows: [SessionRowModel], showsAll: Bool,
-                      searching: Bool = false) -> ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry> {
+                      searching: Bool = false, grouped: Bool = false) -> ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry> {
         let count = ConsoleChatPreviewPolicy.visibleCount(total: rows.count, showsAll: showsAll || searching)
         var entries = rows.prefix(count).map { ConsoleNativeOutlineEntry.session($0) }
         if entries.isEmpty { entries = [.empty("assistant-empty", L10n("No Assistant Sessions"))] }
@@ -15,7 +15,7 @@ import SwiftUI
         return .init(id: "assistant", header: header, rows: entries, isExpanded: true,
             usesSectionStyle: true, allowsCollapse: false, showsDisclosureIndicator: false,
             structureRevision: entries.count, chatPreviewExpanded: showsAll,
-            rowHeight: { _ in Self.rowHeight }, headerHeight: Self.headerHeight)
+            rowHeight: { grouped ? $0.groupedSessionHeight ?? Self.rowHeight : Self.rowHeight }, headerHeight: Self.headerHeight)
     }
 }
 
@@ -34,6 +34,7 @@ struct ConsoleChatPreviewButton: View {
 /// Shared row wrapper so neither navigation mode adds a separate List inset.
 struct ConsoleChatSessionRow<MenuContent: View>: View {
     let row: SessionRowModel
+    var nativeRowHeight = ConsoleChatSection.rowHeight
     let isActive: Bool
     let isSelected: Bool
     let select: (TaskSession) -> Void
@@ -42,6 +43,6 @@ struct ConsoleChatSessionRow<MenuContent: View>: View {
         ConsoleSessionRow(showsHoverFeedback: false, isActive: isActive,
             row: row, selectionRequested: select, menuContent: menuContent)
             .consoleOutlineRowSurface(isSelected: isSelected, leadingInset: ConsoleChatSection.leadingInset,
-                nativeRowHeight: ConsoleChatSection.rowHeight)
+                nativeRowHeight: nativeRowHeight)
     }
 }

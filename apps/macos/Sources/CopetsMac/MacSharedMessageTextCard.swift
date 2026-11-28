@@ -184,7 +184,7 @@ final class ReplyActionBar: NSStackView {
         branch = fork
         timestamp = row.contextTimestamp
         timeButton.title = timestamp
-        copyButton.isEnabled = !row.copyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        copyButton.isEnabled = row.canCopyMessage
         copyButton.toolTip = L10n("Copy Message")
         timeButton.isHidden = timestamp.isEmpty
         timeButton.toolTip = L10nFormat("Time: %@", timestamp) + " · " + L10n("Copy")
@@ -282,7 +282,7 @@ struct MacSharedMessageTextCard: View {
     }
 
     static func supportsProcess(_ row: AppKitChatTimelineRow) -> Bool {
-        row.nativeStyle == .process && row.processCount != nil && row.expandableTurnId != nil
+        row.nativeStyle == .process && row.processCount != nil
             && !row.isCollaboration && row.collaborationRoute == nil
             && row.actions.isEmpty && row.images.isEmpty && !row.showsCollaborationSentStatus
     }
@@ -346,7 +346,7 @@ struct MacSharedMessageTextCard: View {
                         blocks: layout.processBlocks, text: layout.attributedText,
                         rawStatusText: layout.rawStatusText,
                         cardWidth: layout.cardWidth,
-                        baseDirectory: baseDirectory, toggle: toggle, hasVirtualChildren: row.hasVirtualProcessChildren)
+                        baseDirectory: baseDirectory, toggle: row.expandableTurnId == nil ? nil : toggle, hasVirtualChildren: row.hasVirtualProcessChildren)
                 }
                 else {
                     MacOrdinaryMessageCardRegion(messageID: row.id, style: row.nativeStyle,
@@ -356,7 +356,7 @@ struct MacSharedMessageTextCard: View {
                         imageLayout: layout.imageLayout, images: row.images, actions: row.actions,
                         memoryMarkers: row.showsReplyActions && row.nativeStyle == .agent ? [] : row.memoryMarkers,
                         source: row.scheduledMessageSource,
-                        canCopy: row.copyText.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) },
+                        canCopy: row.canCopyMessage,
                         forkItemID: row.forkItemID, scrollsUserContent: layout.scrollsUserContent,
                         presentedMessageStatus: presentedMessageStatus, baseDirectory: baseDirectory,
                         copy: copy, performAction: performAction, selectText: selectText,
@@ -658,7 +658,7 @@ private struct MacProcessCardRegion: View {
     let rawStatusText: NSAttributedString?
     let cardWidth: CGFloat
     let baseDirectory: String?
-    let toggle: () -> Void
+    let toggle: (() -> Void)?
     var hasVirtualChildren = false
 
     var body: some View {
@@ -1056,9 +1056,8 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
     }
 
     @objc func copyRepresentedMessage() {
-        guard let text = row?.copyText else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        guard let row else { return }
+        MessageClipboard.copy(row)
     }
 
     @objc private func forkRepresentedMessage() {
@@ -1107,7 +1106,7 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
     private var menuIdentity: MenuIdentity?
 
     private func configureContextMenu(for row: AppKitChatTimelineRow) {
-        let hasCopy = row.copyText.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
+        let hasCopy = row.canCopyMessage
         let identity = MenuIdentity(isProcess: row.nativeStyle == .process,
             withdrawal: row.withdrawableMessageID, deletion: row.deletableMessageID, queuedTask: row.queuedMessageTaskID,
             fork: row.forkItemID, forkReason: row.forkUnavailableReason,

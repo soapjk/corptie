@@ -45,32 +45,35 @@ extension UnifiedConsoleView {
             fullyExpandedProjectIDs: outlineFullyExpandedProjectIDs, expandedTaskIDs: expandedParentTaskIDs,
             showingArchive: isShowingWorkerArchive, sidebarActive: sidebarState.isSelected,
             showsAllChats: showsAllChatSessions)) { entry in
-            switch entry {
-            case .session(let row) where row.session.resolvedSessionKind == .assistantChat:
-                ConsoleChatSessionRow(row: row, isActive: sidebarState.isSelected,
-                    isSelected: selectionController.presentationSessionID == row.id,
-                    select: { openSessionFromUserSelection($0) },
-                    menuContent: { session, isRenaming in
-                        sessionContextMenuContent(for: session, isRenaming: isRenaming)
-                    })
-            case .session(let row):
-                sessionRow(row, showsHoverFeedback: false)
-                    .consoleOutlineRowSurface(isSelected: selectionController.presentationSessionID == row.session.id)
-            case .projectChat(let project):
-                outlineProjectChatRow(project)
-            case .task(let task):
-                hierarchyTaskRow(task, showsHoverFeedback: false, nativeDisclosure: !isShowingWorkerArchive)
-                    .consoleOutlineRowSurface(isSelected: selectedTaskId == task.id)
-            case .pendingChild(let child, let parent):
-                pendingChildRow(child, parent: parent)
-                    .consoleOutlineRowSurface(isSelected: false)
-            case .empty(_, let title):
-                outlineGroupEmptyRow(title)
-            case .more(let projectID, let count):
-                outlineShowAllTasksButton(projectID: projectID, hiddenCount: count)
-            case .moreChats:
-                chatPreviewToggleButton
+            Group {
+                switch entry {
+                case .session(let row) where row.session.resolvedSessionKind == .assistantChat:
+                    ConsoleChatSessionRow(row: row, nativeRowHeight: ConsoleNativeOutlineEntry.sessionHeight, isActive: sidebarState.isSelected,
+                        isSelected: selectionController.presentationSessionID == row.id,
+                        select: { openSessionFromUserSelection($0) },
+                        menuContent: { session, isRenaming in
+                            sessionContextMenuContent(for: session, isRenaming: isRenaming)
+                        })
+                case .session(let row):
+                    sessionRow(row, showsHoverFeedback: false)
+                        .consoleOutlineRowSurface(isSelected: selectionController.presentationSessionID == row.session.id, nativeRowHeight: ConsoleNativeOutlineEntry.sessionHeight)
+                case .projectChat(let project):
+                    outlineProjectChatRow(project)
+                case .task(let task):
+                    hierarchyTaskRow(task, showsHoverFeedback: false, nativeDisclosure: !isShowingWorkerArchive)
+                        .consoleOutlineRowSurface(isSelected: selectedTaskId == task.id, nativeRowHeight: ConsoleNativeOutlineEntry.sessionHeight)
+                case .pendingChild(let child, let parent):
+                    pendingChildRow(child, parent: parent)
+                        .consoleOutlineRowSurface(isSelected: false)
+                case .empty(_, let title):
+                    outlineGroupEmptyRow(title)
+                case .more(let projectID, let count):
+                    outlineShowAllTasksButton(projectID: projectID, hiddenCount: count)
+                case .moreChats:
+                    chatPreviewToggleButton
+                }
             }
+            .environment(\.groupedSessionRow, true)
         }
     }
 
@@ -82,7 +85,7 @@ extension UnifiedConsoleView {
         var groups = [ConsoleChatSection.group(
             header: AnyView(outlineChatHeader(hasUnread: unreadSummary.hasUnreadAssistantSessions,
                 isProcessing: sessionIndexStore.hasProcessingAssistantSessions)),
-            rows: assistantRows, showsAll: showsAllChatSessions, searching: queryIsActive)]
+            rows: assistantRows, showsAll: showsAllChatSessions, searching: queryIsActive, grouped: true)]
         groups.append(.init(id: "projects-heading",
             header: AnyView(ConsolePrimarySectionHeading(title: L10n("Projects"))),
             isSection: true, showsDisclosureIndicator: false))
@@ -114,6 +117,7 @@ extension UnifiedConsoleView {
                 showsDisclosureIndicator: false, showsRowDisclosureIndicator: false,
                 expansionChanged: { outlineProjectExpandedBinding(project.id).wrappedValue = $0 },
                 structureRevision: projectRows.structureRevision, dataRevision: outlineProjectionStore.computationCount,
+                rowHeight: { $0.groupedSessionHeight ?? 30 },
                 childRows: { entry in
                     guard !isShowingWorkerArchive, case .task(let task) = entry else { return [] }
                     let children = projectRows.nativeChildren[task.id] ?? []
@@ -229,7 +233,7 @@ extension UnifiedConsoleView {
                     guard let current = projectChatSession(for: project.id) else { return }
                     openProjectChat(for: project, session: current)
                 }
-                .consoleOutlineRowSurface(isSelected: selectionController.presentationSessionID == session.id)
+                .consoleOutlineRowSurface(isSelected: selectionController.presentationSessionID == session.id, nativeRowHeight: ConsoleNativeOutlineEntry.sessionHeight)
         } else {
             Label(L10n("Project Chat"), systemImage: "bubble.left.and.bubble.right")
                 .font(WorkbenchTypography.font(for: .navigation))
@@ -391,6 +395,15 @@ enum ConsoleNativeOutlineEntry: Identifiable {
     case empty(String, String)
     case more(String, Int)
     case moreChats
+
+    static let sessionHeight: CGFloat = 46
+
+    var groupedSessionHeight: CGFloat? {
+        switch self {
+        case .session, .task, .projectChat: Self.sessionHeight
+        case .pendingChild, .empty, .more, .moreChats: nil
+        }
+    }
 
     var id: String {
         switch self {

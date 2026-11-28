@@ -41,7 +41,8 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         let chatRow = try XCTUnwrap(outline.view(atColumn: 0, row: 1, makeIfNecessary: true))
         let groupedProjects = ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>(id: "projects-heading",
             header: AnyView(Text("项目")), isSection: true, showsDisclosureIndicator: false)
-        let groupedHost = NSHostingView(rootView: ConsoleNativeOutline(groups: { [collapsed, groupedProjects] }) { Text($0.id) })
+        let groupedChats = ConsoleChatSection.group(header: AnyView(Text("聊天")), rows: chats, showsAll: false, grouped: true)
+        let groupedHost = NSHostingView(rootView: ConsoleNativeOutline(groups: { [groupedChats, groupedProjects] }) { Text($0.id) })
         let groupedWindow = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 300, height: 500),
             styleMask: [.borderless], backing: .buffered, defer: false)
         groupedWindow.isReleasedWhenClosed = false; groupedWindow.contentView = groupedHost
@@ -53,8 +54,19 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         let groupedRow = try XCTUnwrap(groupedOutline.view(atColumn: 0, row: 1, makeIfNecessary: true))
         XCTAssertEqual(chatRow.frame.minX - chatHeader.frame.minX,
             groupedRow.frame.minX - groupedHeader.frame.minX, accuracy: 0.5)
-        XCTAssertEqual(outline.rect(ofRow: 1).height, groupedOutline.rect(ofRow: 1).height)
+        XCTAssertEqual(groupedOutline.rect(ofRow: 1).height, ConsoleNativeOutlineEntry.sessionHeight + groupedOutline.intercellSpacing.height)
+        XCTAssertEqual(groupedOutline.rect(ofRow: 6).height, ConsoleChatSection.rowHeight + groupedOutline.intercellSpacing.height)
         XCTAssertEqual(outline.rect(ofRow: 0).height, 24 + outline.intercellSpacing.height)
+        for width: CGFloat in [220, 420, 300] {
+            groupedWindow.setContentSize(NSSize(width: width, height: 500))
+            groupedHost.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03))
+            let clip = try XCTUnwrap(groupedOutline.enclosingScrollView?.contentView)
+            let cell = groupedOutline.frameOfCell(atColumn: 0, row: 1)
+            XCTAssertEqual(clip.bounds.width, width, accuracy: 1)
+            XCTAssertLessThanOrEqual(clip.documentVisibleRect.maxX - cell.maxX, 20,
+                "The session column must follow the viewport at width \(width)")
+        }
     }
 
     private func session(_ id: String, projectID: String? = nil, taskID: String? = nil) throws -> TaskSession {

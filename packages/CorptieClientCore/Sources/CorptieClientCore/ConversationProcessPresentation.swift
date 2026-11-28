@@ -48,7 +48,7 @@ public struct ConversationProcessPresentation: Sendable {
         case .sending: return chinese ? "正在发送" : "Sending"
         case .waiting: return chinese ? "等待执行" : "Waiting to run"
         case .running:
-            if count <= 0 { return chinese ? "处理中…" : "Working…" }
+            if count <= 0 { return chinese ? "处理中" : "Working" }
             let currentStep = currentStepTitle.map { " · \($0)" } ?? ""
             if let displayedDuration, !displayedDuration.isEmpty {
                 return chinese ? "处理中 \(displayedDuration)\(currentStep) · \(steps)"
@@ -61,12 +61,14 @@ public struct ConversationProcessPresentation: Sendable {
             }
             return chinese ? "已完成 · \(steps)" : "Completed · \(steps)"
         case .failed:
+            if count == 0 { return chinese ? "出现错误" : "An error occurred" }
             if let displayedDuration, !displayedDuration.isEmpty {
                 return chinese ? "处理失败，耗时 \(displayedDuration) · \(steps)"
                     : "Execution failed after \(displayedDuration) · \(steps)"
             }
             return chinese ? "处理失败 · \(steps)" : "Execution failed · \(steps)"
         case .cancelled:
+            if count == 0 { return chinese ? "已停止处理" : "Execution stopped" }
             if let displayedDuration, !displayedDuration.isEmpty {
                 return chinese ? "已停止处理，耗时 \(displayedDuration) · \(steps)"
                     : "Execution stopped after \(displayedDuration) · \(steps)"

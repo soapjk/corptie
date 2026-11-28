@@ -102,7 +102,7 @@ public struct ProcessCard<Details: View>: View {
     private let expanded: Bool
     private let progress: Double?
     private let progressLabel: String?
-    private let toggle: () -> Void
+    private let toggle: (() -> Void)?
     private let details: () -> Details
 
     private var surfaceColor: Color {
@@ -117,49 +117,59 @@ public struct ProcessCard<Details: View>: View {
                 liveSummary: ((Date) -> String)? = nil, secondary: String? = nil,
                 symbol: String, tint: Color, expanded: Bool,
                 progress: Double? = nil, progressLabel: String? = nil,
-                toggle: @escaping () -> Void, @ViewBuilder details: @escaping () -> Details) {
+                toggle: (() -> Void)?, @ViewBuilder details: @escaping () -> Details) {
         self.summary = summary; self.secondary = secondary
         self.summaryOverride = summaryOverride; self.liveSummary = liveSummary
         self.symbol = symbol; self.tint = tint
-        self.expanded = expanded; self.progress = progress; self.progressLabel = progressLabel
+        self.expanded = expanded && toggle != nil; self.progress = progress; self.progressLabel = progressLabel
         self.toggle = toggle; self.details = details
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                Image(systemName: symbol).foregroundStyle(tint)
+                ProcessCardSummaryLabel(summary: summary, override: summaryOverride, liveSummary: liveSummary)
+                    .font(.system(size: summarySize, weight: .medium)).monospacedDigit()
+                    .foregroundStyle(.primary)
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
+                if let progressLabel {
+                    Text(progressLabel).font(.system(size: progressSize, weight: .semibold))
+                        .foregroundStyle(tint)
+                        .lineLimit(1)
+                }
+                if toggle != nil {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: progressSize, weight: .medium)).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: headerHeight, alignment: .leading)
+            if let secondary, !secondary.isEmpty {
+                Text(secondary).font(.system(size: secondarySize))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    .padding(.leading, 20)
+            }
+        }
+        .contentShape(Rectangle())
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Button(action: toggle) {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 8) {
-                        Image(systemName: symbol).foregroundStyle(tint)
-                        ProcessCardSummaryLabel(summary: summary, override: summaryOverride, liveSummary: liveSummary)
-                            .font(.system(size: summarySize, weight: .medium)).monospacedDigit()
-                            .foregroundStyle(.primary)
-                            .lineLimit(nil)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .layoutPriority(1)
-                        if let progressLabel {
-                            Text(progressLabel).font(.system(size: progressSize, weight: .semibold))
-                                .foregroundStyle(tint)
-                                .lineLimit(1)
-                        }
-                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: progressSize, weight: .medium)).foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: headerHeight, alignment: .leading)
-                    if let secondary, !secondary.isEmpty {
-                        Text(secondary).font(.system(size: secondarySize))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                            .padding(.leading, 20)
-                    }
+            if let toggle {
+                Button(action: toggle) {
+                    header
                 }
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityLabel([summary, progressLabel, secondary].compactMap { $0 }.joined(separator: "，"))
+                .accessibilityValue(expanded ? "已展开" : "已收起")
+                .accessibilityHint(expanded ? "收起执行详情" : "展开执行详情")
+                .accessibilityIdentifier("chat.timeline.process-disclosure")
+            } else {
+                header.accessibilityElement(children: .combine)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel([summary, progressLabel, secondary].compactMap { $0 }.joined(separator: "，"))
-            .accessibilityValue(expanded ? "已展开" : "已收起")
-            .accessibilityHint(expanded ? "收起执行详情" : "展开执行详情")
-            .accessibilityIdentifier("chat.timeline.process-disclosure")
             if expanded { details() }
         }
         .padding(.horizontal, 10)

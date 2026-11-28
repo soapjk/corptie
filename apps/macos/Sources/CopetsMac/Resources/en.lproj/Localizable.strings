@@ -2440,3 +2440,5 @@
 "Could not load branches: %@" = "Could not load branches: %@";
 "更换文件夹" = "Change Folder";
 "保存后，新会话使用所选文件夹。已有会话继续使用原目录，原文件保留在原处。" = "After saving, new sessions use the selected folder. Existing sessions and files stay in their original locations.";
+
+"Show in Worktree Management" = "Show in Worktree Management";

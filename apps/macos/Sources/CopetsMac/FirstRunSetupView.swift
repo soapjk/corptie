@@ -40,7 +40,7 @@ private struct BackendHealthSnapshot: Decodable {
     let schemaMigration: SchemaMigrationProgress?
 }
 
-private enum FirstRunBrandAssets {
+enum CorptieBrandAssets {
     // Copied SwiftPM resources are loaded by URL, rather than asset-catalog
     // lookup. Decode once, including when the page redraws during a check.
     static let appIcon: NSImage? = AppResourceBundle.bundle.url(forResource: "AppIcon", withExtension: "png")
@@ -273,7 +273,7 @@ struct FirstRunSetupRoot<Content: View>: View {
     private var setupPage: some View {
         VStack(spacing: 0) {
             VStack(spacing: 10) {
-                if let icon = FirstRunBrandAssets.appIcon {
+                if let icon = CorptieBrandAssets.appIcon {
                     Image(nsImage: icon).resizable().frame(width: 64, height: 64).accessibilityHidden(true)
                 }
                 Text(L10n("连接执行引擎")).font(.system(size: 28, weight: .semibold))

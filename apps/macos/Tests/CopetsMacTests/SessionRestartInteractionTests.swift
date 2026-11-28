@@ -79,8 +79,6 @@ struct SessionRestartInteractionTests {
         #expect(!source.contains("Commit and Push to GitHub"))
         #expect(!source.contains("case manageWorktrees"))
         #expect(source.contains("case reconnect"))
-        // The metadata row lost its worktree chip, but the ellipsis menu keeps
-        // the only entry point to worktree management.
         #expect(source.contains("openWorktreeManagement()"))
     }
 
@@ -111,13 +109,12 @@ struct SessionRestartInteractionTests {
         #expect(!row.contains("GitBranchStamp(headState: gitHeadState)"))
         #expect(!row.contains("Label(L10n(\"Context handoff\")"))
         #expect(row.contains("RepositoryServiceStatusDot(status: status.service)"))
-        // The amber worktree count is gone from the metadata line. Worktree
-        // management stays in the ellipsis menu, gated by hasWorktreeTarget.
         #expect(!row.contains("headerActionButton(.manageWorktrees)"))
         #expect(!row.contains("RepositoryWorktreeStatusChip"))
         #expect(!source.contains("shouldSuggestWorktreeManagement"))
         #expect(source.contains("session?.external?.workspace?.repositoryId != nil || displayedRepositoryStatus != nil"))
-        #expect(!source.contains("session.detail.worktree"))
+        #expect(row.contains("Button(action: openWorktreeManagement)"))
+        #expect(row.contains(".accessibilityIdentifier(\"session.detail.worktree\")"))
         #expect(!row.contains(".padding(.top, 8)"))
         #expect(row.contains(".accessibilityIdentifier(\"session.detail.detach\")"))
         #expect(row.contains(".accessibilityIdentifier(\"session.detail.actions\")"))

@@ -302,6 +302,19 @@ struct SessionConversationHeaderSurface: View {
                     RepositoryServiceStatusDot(status: status.service)
                         .help(repositoryServiceStatusHelp(status))
                 }
+                if hasWorktreeTarget, workspacePath != nil || session?.external?.workspace?.id != nil {
+                    Button(action: openWorktreeManagement) {
+                        Image(systemName: "arrow.up.forward.square")
+                            .font(WorkbenchTypography.font(for: .conversationMetadata))
+                            .frame(width: 20)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help(L10n("Show in Worktree Management"))
+                    .accessibilityLabel(L10n("Show in Worktree Management"))
+                    .accessibilityIdentifier("session.detail.worktree")
+                }
             }
 
         }
@@ -358,7 +371,7 @@ struct SessionConversationHeaderSurface: View {
     }
 
     private var hasWorktreeTarget: Bool {
-        session?.external?.workspace?.repositoryId != nil || displayedRepositoryStatus != nil
+        session?.external?.workspace?.id != nil || session?.external?.workspace?.repositoryId != nil || displayedRepositoryStatus != nil
     }
 
     @ViewBuilder
@@ -440,8 +453,8 @@ struct SessionConversationHeaderSurface: View {
                 sessionRepositoryId: session?.external?.workspace?.repositoryId,
                 loadedRepositoryId: displayedRepositoryStatus?.repository.repositoryId
             ),
-            worktreeId: selectedSessionWorktree?.worktreeId
-                ?? session?.external?.workspace?.id,
+            worktreeId: showsHistoricalThread && historicalWorkspacePath?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                ? nil : (session?.external?.workspace?.id ?? selectedSessionWorktree?.worktreeId),
             worktreePath: workspacePath
         )
     }

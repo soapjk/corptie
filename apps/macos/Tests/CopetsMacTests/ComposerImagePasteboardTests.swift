@@ -241,6 +241,39 @@ struct ComposerImagePasteboardTests {
         print("clipboard 6MP TIFF: capture=\(start.duration(to: captured)), prepare=\(captured.duration(to: completed))")
     }
 
+    @Test func wholeMessagePastesCaptionAndBothOriginalAttachmentsInOrder() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let originals = try [image(.png), image(.jpeg)]
+        let caption = "这是两张图"
+        let payload = try MessageClipboard.encode(text: caption, images: originals)
+        try MessageClipboard.publish(payload, text: caption, to: board)
+        #expect(board.string(forType: .string) == caption)
+        #expect(board.pasteboardItems?.count == 1)
+        let view = TestPasteTextView(board: board)
+        view.isRichText = false
+        var captured: [Data] = []
+        view.onPasteImages = { supplied in
+            captured = ComposerImagePasteboard.capture(supplied)?.items.compactMap {
+                if case .data(let data) = $0.first { return data }
+                return nil
+            } ?? []
+            return !captured.isEmpty
+        }
+        view.paste(nil)
+        #expect(view.string == caption)
+        #expect(captured == originals)
+    }
+
+    @Test func singleImageOnlyMessageOffersOriginalBitmap() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let png = try image(.png)
+        try MessageClipboard.publish(MessageClipboard.encode(text: "", images: [png]), text: "", to: board)
+        #expect(board.data(forType: .png) == png)
+        #expect(board.string(forType: .string) == nil)
+    }
+
     @Test func realPasteActionImportsExactlyOnceWithoutInsertingCaption() throws {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
