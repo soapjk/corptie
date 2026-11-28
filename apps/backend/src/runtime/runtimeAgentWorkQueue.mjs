@@ -143,8 +143,8 @@ export function createRuntimeAgentWorkQueue({
     if (pending) { await settleFailure(sessionId, pending); return; }
     let state = await snapshot(sessionId);
     if (state.running) {
-      if (awaitingDispatchReceipt(state.running) && !state.terminal) {
-        await wait(state, dispatchBlocked('PROVIDER_RECEIPT_PENDING', 'waiting', '正在等待上一条消息的执行回执。'));
+      if (awaitingDispatchReceipt(state.running) && !state.terminal && !state.receiptTurnId) {
+        await wait(state, dispatchBlocked('PREVIOUS_MESSAGE_RECEIPT_PENDING', 'waiting', '上一条消息的投递结果未知，可在原消息上结束等待。'));
         return;
       }
       // An acknowledged external intent without a Turn is not an idle claim.
@@ -153,7 +153,7 @@ export function createRuntimeAgentWorkQueue({
       const unconfirmedIntent = !state.running.targetTurnId && Boolean(
         state.running.source?.runtimeDispatchAttempted || state.running.source?.mailboxDispatchAttempted
         || state.running.source?.batchId);
-      const live = state.terminal || unconfirmedIntent ? 'idle' : await inspect(sessionId, state);
+      const live = state.terminal || state.receiptTurnId || unconfirmedIntent ? 'idle' : await inspect(sessionId, state);
       if (!['idle', 'stopped'].includes(live)) { await wait(state, dispatchBlocked(live === 'running' ? 'SESSION_BUSY' : 'SESSION_STATE_UNAVAILABLE')); return; }
       const recovered = await store.recoverRuntimeQueueOperation(state.running, state.runIdentity);
       if (recovered?.status === 'queued') registerRuntimeQueuedWork(sessionId, recovered.taskId);

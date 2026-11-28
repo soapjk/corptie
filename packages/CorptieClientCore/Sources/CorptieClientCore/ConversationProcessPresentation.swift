@@ -46,7 +46,7 @@ public struct ConversationProcessPresentation: Sendable {
         }
         switch state {
         case .sending: return chinese ? "正在发送" : "Sending"
-        case .confirmingDelivery: return chinese ? "正在确认投递结果" : "Confirming delivery"
+        case .confirmingDelivery: return chinese ? "投递结果未知" : "Delivery unconfirmed"
         case .waiting: return chinese ? "等待执行" : "Waiting to run"
         case .running:
             if count <= 0 { return chinese ? "处理中" : "Working" }

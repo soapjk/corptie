@@ -1170,6 +1170,12 @@ struct SessionConversationSurface: View {
                 catch { backendClient.presentChatImageError(error) }
                 await backendClient.reloadSelectedSessionMessages()
             }
+        case .endReceiptWait(let taskID):
+            Task {
+                do { try await backendClient.endReceiptWait(sessionID: sessionId, taskID: taskID) }
+                catch { backendClient.presentChatImageError(error) }
+                await backendClient.reloadSelectedSessionMessages()
+            }
         case .cancelQueuedMessage(let taskID):
             Task {
                 do {

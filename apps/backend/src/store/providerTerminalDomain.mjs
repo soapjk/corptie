@@ -60,7 +60,7 @@ export function createProviderTerminalDomain(store, { productEvents, mailbox }) 
     // old terminal event after it has moved to a different route.
     const task = matchingTurns.length === 1 ? store.getAgentTaskForTurn(sessionId, event.turnId) : null;
     let updatedWork = null;
-    if (task?.status === "running") {
+    if (task?.status === "running" || task?.status === "failed" && task.source?.dispatchBlock?.code === "RECEIPT_WAIT_ENDED") {
       updatedWork = store.updateAgentTask(task.taskId, { status,
         ...(status === "cancelled" && task.executionEvidence?.manualChildStop?.actor === "user"
           ? { cancellation: { actor: "user", reason: "CHILD_PAUSED_BY_USER" } } : {}),

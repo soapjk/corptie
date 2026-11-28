@@ -114,10 +114,12 @@ public struct MessageTextCardMenuConfiguration {
     public let selectTextTitle: String
     public let canCopy: Bool
     public let delete: (() -> Void)?
+    public let cancelTitle: String
     public let cancelQueued: (() -> Void)?
 
     public init(timestampTitle: String?, copyTitle: String, selectTextTitle: String, canCopy: Bool = true,
-                delete: (() -> Void)? = nil, cancelQueued: (() -> Void)? = nil) {
+                delete: (() -> Void)? = nil, cancelQueued: (() -> Void)? = nil, cancelTitle: String = "取消排队") {
+        self.cancelTitle = cancelTitle
         self.timestampTitle = timestampTitle
         self.copyTitle = copyTitle
         self.selectTextTitle = selectTextTitle
@@ -316,7 +318,7 @@ public struct MessageTextCard<Content: View>: View {
         }
         if let cancel = configuration.cancelQueued {
             Button(role: .destructive, action: cancel) {
-                Label("取消排队", systemImage: "xmark.circle")
+                Label(configuration.cancelTitle, systemImage: "xmark.circle")
             }
             .accessibilityIdentifier("chat.timeline.context.cancel-queued")
         }

@@ -698,29 +698,29 @@ export class SessionApplicationService {
     } catch (error) {
       throw withDispatchStateNotSent(error);
     }
-    const executionPolicy = await this.resolveExecutionPolicy({ reference, context });
-    // This check precedes native tool preparation and ordinary Provider send.
-    // The host owns the route: a failed restricted turn never falls back.
+    let executionPolicy, coordinated, releaseNativeAdmission;
     const agentTask = context.options?.agentTask;
-    if (agentTask?.source?.coordinationContinuation) {
-      await this.coordinationTurns?.continuationFor?.(reference, { options: { agentTask: {
-        taskId: agentTask.taskId, source: { coordinationContinuation: agentTask.source.coordinationContinuation }
-      } } });
-    }
-    if (await this.coordinationTurns?.enabled(reference, context.options?.agentTask?.source ?? context.source)) {
-      return this.coordinationTurns.send(reference, message, context);
-    }
-    const releaseNativeAdmission = await this.coordinationTurns?.beginNative(reference, context.options?.agentTask?.source ?? context.source);
+    const source = agentTask?.source ?? context.source;
     try {
-    // Tool readiness is advisory for ordinary conversation admission. Never
-    // hold a user message behind catalog refresh, receipt repair or resume.
-    // Actual Tool calls retain the authoritative applied-domain/ACL gates.
-    const prepared = executionPolicy === "delegated-session"
-      ? (await this.ensureActiveBindingToolsReady(sessionId, {expectedProviderBindingId:reference.bindingId})).reference
-      : reference;
+      executionPolicy = await this.resolveExecutionPolicy({ reference, context });
+      if (agentTask?.source?.coordinationContinuation) {
+        await this.coordinationTurns?.continuationFor?.(reference, { options: { agentTask: {
+          taskId: agentTask.taskId, source: { coordinationContinuation: agentTask.source.coordinationContinuation }
+        } } });
+      }
+      coordinated = await this.coordinationTurns?.enabled(reference, source);
+      if (!coordinated) releaseNativeAdmission = await this.coordinationTurns?.beginNative(reference, source);
+    } catch (error) {
+      throw withDispatchStateNotSent(error);
+    }
+    if (coordinated) return this.coordinationTurns.send(reference, message, context);
+    try {
     let sessionContext;
     let dispatchReference;
     try {
+      const prepared = executionPolicy === "delegated-session"
+        ? (await this.ensureActiveBindingToolsReady(sessionId, { expectedProviderBindingId: reference.bindingId })).reference
+        : reference;
       if (prepared !== reference) await this.assertMessageDispatchAllowed?.(prepared, context);
       const assemblyStartedAt = Date.now();
       logSessionMessageLatency(context.latencyTrace, "context_assembly_started");

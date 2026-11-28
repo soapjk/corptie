@@ -53,7 +53,12 @@ public struct UserMessageStatusPresentation: Equatable, Sendable {
         ) {
             switch state {
             case .queued: kind = .queued
-            case .preparing: kind = showsPendingAsProcessing ? .processing : .preparing
+            case .preparing:
+                if ["PROVIDER_RECEIPT_PENDING", "PROVIDER_RECEIPT_PENDING_AFTER_RESTART"].contains(reasonCode) {
+                    kind = .deliveryUnknown
+                } else {
+                    kind = showsPendingAsProcessing ? .processing : .preparing
+                }
             case .processing: kind = .processing
             case .paused: kind = .processingPaused
             case .failed: kind = .processingFailed

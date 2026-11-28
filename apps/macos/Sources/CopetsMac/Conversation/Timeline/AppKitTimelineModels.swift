@@ -72,6 +72,7 @@ struct AppKitChatTimelineRow: Identifiable {
         enum Kind {
             case toggleMessageExpansion(id: String)
             case dismissDeliveryNotice(rowID: String)
+            case endReceiptWait(taskID: String)
             case cancelQueuedMessage(taskID: String)
             case deleteUnreceivedMessage(messageID: String)
             case withdrawMessage(messageID: String)

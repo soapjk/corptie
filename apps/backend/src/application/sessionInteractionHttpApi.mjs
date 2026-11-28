@@ -93,11 +93,11 @@ export function handleSessionInteractionHttpRequest({
     return true;
   }
 
-  const queuedMessageCancelMatch = url.pathname.match(/^\/sessions\/([^/]+)\/queued-messages\/([^/]+)\/cancel$/);
+  const queuedMessageCancelMatch = url.pathname.match(/^\/sessions\/([^/]+)\/queued-messages\/([^/]+)\/(cancel|end-receipt-wait)$/);
   if (request.method === "POST" && queuedMessageCancelMatch) {
     Promise.resolve()
       .then(() => cancelQueuedUserMessage(
-        decodeURIComponent(queuedMessageCancelMatch[1]), decodeURIComponent(queuedMessageCancelMatch[2])
+        decodeURIComponent(queuedMessageCancelMatch[1]), decodeURIComponent(queuedMessageCancelMatch[2]), queuedMessageCancelMatch[3] === "end-receipt-wait"
       ))
       .then((task) => sendJson(response, 200, { task }))
       .catch((error) => sendJson(response, unifiedErrorStatus(error), { error: error.message, code: error.code }));

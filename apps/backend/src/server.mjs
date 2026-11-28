@@ -2093,19 +2093,20 @@ const {
   scheduleAgentWorkDrain, dispatchSessionChannelDelivery, sendUnifiedSessionMessage,
   syncSessionChannelDeliveriesIntoAgentWorkQueue
 });
-async function cancelQueuedUserMessage(sessionId, taskId) {
+async function cancelQueuedUserMessage(sessionId, taskId, endReceiptWait = false) {
   const reference = await requireAsyncSessionReference(sessionId);
-  const request = await domainStore.getCoordinationRequestForUserOperation(taskId);
+  const request = !endReceiptWait && await domainStore.getCoordinationRequestForUserOperation(taskId);
   if (request) return coordinationRequestService.cancel(reference.logicalSessionId, request.request_id);
   const routedSessionId = reference.sessionId;
-  const task = await domainStore.cancelQueuedUserMessage({ sessionId: routedSessionId, taskId });
+  const command = { sessionId: routedSessionId, taskId };
+  const task = endReceiptWait ? await domainStore.endMessageReceiptWait(command) : await domainStore.cancelQueuedUserMessage(command);
   if (!task) {
-    const error = new Error("This message is no longer queued.");
+    const error = new Error(endReceiptWait ? "消息状态已变化，或会话中仍有执行，请刷新后查看。" : "This message is no longer queued.");
     error.code = "SESSION_BUSY";
     throw error;
   }
   forgetRuntimeQueuedWork(routedSessionId, taskId);
-  emitEvent("AgentWorkCompleted", { sessionId: routedSessionId, task }, {
+  if (!endReceiptWait) emitEvent("AgentWorkCompleted", { sessionId: routedSessionId, task }, {
     sessionId: routedSessionId, source: task.source
   });
   scheduleAgentWorkDrain(routedSessionId);

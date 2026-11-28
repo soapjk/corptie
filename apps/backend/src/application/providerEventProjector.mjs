@@ -50,18 +50,23 @@ export class ProviderEventProjector {
     const session = this.store.getSession(sessionId);
     if (!session) throw projectionError("SESSION_NOT_FOUND", `Session ${sessionId} is not registered.`);
 
+    // Once an unacknowledged command is released, an unbound event could belong
+    // to it or to later work. Only use exact Turn associations in that case.
+    const exactDelivery = event.turnId && this.store.getMessageDeliveryForProviderTurn?.(sessionId, event.bindingId, event.turnId);
+    const exactTask = event.turnId && this.store.getAgentTaskForTurn?.(sessionId, event.turnId);
+    const ambiguous = event.turnId && (!exactDelivery || !exactTask) && this.store.selectOne?.(
+      `SELECT 1 FROM agent_operations WHERE session_id=? AND status='failed' AND target_turn_id IS NULL
+       AND json_extract(source_json,'$.dispatchBlock.code')='RECEIPT_WAIT_ENDED' LIMIT 1`, [sessionId]);
     const correlatedDelivery = event.turnId
-      ? this.store.getMessageDeliveryForProviderTurn?.(sessionId, event.bindingId, event.turnId)
-        ?? this.store.claimDispatchingMessageDeliveryForProviderTurn?.(
+      ? exactDelivery ?? (!ambiguous && this.store.claimDispatchingMessageDeliveryForProviderTurn?.(
           sessionId,
           event.bindingId,
           event.turnId,
           event.receivedAt
-        )
+        ))
       : null;
     const correlatedProject = event.turnId
-      ? this.store.getAgentTaskForTurn?.(sessionId, event.turnId)
-        ?? this.store.claimRunningAgentTaskForProviderTurn?.(sessionId, event.turnId)
+      ? exactTask ?? (!ambiguous && this.store.claimRunningAgentTaskForProviderTurn?.(sessionId, event.turnId))
       : null;
     let timelineChanged = false;
     let usage = null;

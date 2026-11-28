@@ -13,6 +13,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
     public let queuePosition: Int?
     public let deletionAvailable: Bool?
     public var withdrawn: Bool? = nil
+    public var receiptWaitTaskId: String? = nil
     public let queuedMessageTaskId: String?
     public var cancellableQueuedMessageTaskID: String? {
         guard type == "userMessage", ["queued","paused"].contains(userMessageStatus ?? ""),
@@ -90,7 +91,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case withdrawn, executionBlock
-        case id, turnId, type, text, status, createdAt, userMessageStatus, queuePosition, queuedMessageTaskId, deletionAvailable
+        case id, turnId, type, text, status, createdAt, userMessageStatus, queuePosition, receiptWaitTaskId, queuedMessageTaskId, deletionAvailable
         case turnStatus, title, presentationRole, presentationText, sourceType, localVisibility, processingError
         case collaborationDirection, collaborationSenderAgentId, collaborationSenderName
         case collaborationRecipientAgentId, collaborationRecipientName
@@ -125,6 +126,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         queuePosition = try container.decodeIfPresent(Int.self, forKey: .queuePosition)
         deletionAvailable = try container.decodeIfPresent(Bool.self, forKey: .deletionAvailable)
         withdrawn = try container.decodeIfPresent(Bool.self, forKey: .withdrawn)
+        receiptWaitTaskId = try container.decodeIfPresent(String.self, forKey: .receiptWaitTaskId)
         queuedMessageTaskId = try container.decodeIfPresent(String.self, forKey: .queuedMessageTaskId)
         turnStatus = try container.decodeIfPresent(String.self, forKey: .turnStatus)
         title = try container.decodeIfPresent(String.self, forKey: .title)
@@ -540,14 +542,14 @@ public struct ClientSessionAPI: Sendable {
     public func capabilities(sessionId: String) async throws -> ClientSessionCapabilities {
         try await read(transport.endpoint.request(path: ["client", "v1", "sessions", sessionId, "capabilities"]))
     }
-    public func cancelQueuedMessage(sessionId: String, taskId: String) async throws {
+    public func cancelQueuedMessage(sessionId: String, taskId: String, endReceiptWait: Bool = false) async throws {
         struct Result: Decodable { let schemaVersion: Int; let status: String }
         var request = try transport.endpoint.request(path: ["client", "v1", "sessions", sessionId, "cancel-queued-message"])
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(["taskId": taskId])
+        request.httpBody = try JSONEncoder().encode(endReceiptWait ? ["taskId": taskId, "action": "end-receipt-wait"] : ["taskId": taskId])
         let result: Result = try await read(request)
-        guard result.status == "cancelled" else { throw ClientConnectionError.invalidResponse }
+        guard result.status == (endReceiptWait ? "wait-ended" : "cancelled") else { throw ClientConnectionError.invalidResponse }
     }
     public func deleteUnreceivedMessage(sessionId: String, messageId: String) async throws {
         struct Result: Decodable { let schemaVersion: Int; let messageId: String; let status: String }

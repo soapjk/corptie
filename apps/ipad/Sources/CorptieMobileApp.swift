@@ -989,7 +989,7 @@ struct ConversationView: View {
                                         Task { await workspace.deleteUnreceivedMessage(connection,
                                             sessionID: sessionID, messageID: message.id) }
                                     } : nil, cancelQueued: workspace.capabilities?.cancelQueuedMessage == true
-                                        && message.cancellableQueuedMessageTaskID != nil ? {
+                                        && (message.cancellableQueuedMessageTaskID != nil || message.receiptWaitTaskId != nil) ? {
                                         Task { await workspace.cancelQueuedMessage(connection,
                                             sessionID: sessionID, messageID: message.id) }
                                     } : nil)
@@ -2529,7 +2529,8 @@ private struct MobileMessageBubble: View {
                         timestampTitle: timestamp.isEmpty ? nil : "时间：\(timestamp)",
                         copyTitle: "复制消息", selectTextTitle: "选择文本",
                         canCopy: !copyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                        delete: fromUser ? delete : nil, cancelQueued: fromUser ? cancelQueued : nil),
+                        delete: fromUser ? delete : nil, cancelQueued: fromUser ? cancelQueued : nil,
+                        cancelTitle: message.receiptWaitTaskId == nil ? "取消排队" : "结束等待"),
                     copy: { UIPasteboard.general.string = copyText }) { isTextSelectionEnabled in
                         VStack(alignment: .leading, spacing: MessageImageStripMetrics.bottomSpacing) {
                             if message.presentationKind == .agentMessage, let reply = message.replyAssociation {

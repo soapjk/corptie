@@ -24,6 +24,8 @@ export const messageDomainHandlers = Object.freeze({
       payload_hash TEXT NOT NULL, accepted_at TEXT NOT NULL, expires_at TEXT NOT NULL,
       PRIMARY KEY(device_id, request_id))`);
     store.db.run("CREATE INDEX IF NOT EXISTS client_message_receipts_expiry ON client_message_receipts(expires_at)");
+    store.db.run(`CREATE INDEX IF NOT EXISTS idx_ended_receipt_wait ON agent_operations(session_id)
+      WHERE status='failed' AND target_turn_id IS NULL AND json_extract(source_json,'$.dispatchBlock.code')='RECEIPT_WAIT_ENDED'`);
     store.db.run("CREATE INDEX IF NOT EXISTS idx_agent_operations_session_admission ON agent_operations(session_id, created_at)");
     store.db.run(`CREATE TABLE IF NOT EXISTS client_command_receipts (
       device_id TEXT NOT NULL, request_id TEXT NOT NULL, session_id TEXT NOT NULL,
@@ -173,16 +175,27 @@ export const messageDomainHandlers = Object.freeze({
         turnId: result.turnId, executionStatus: "running", startedAt: timestamp, updatedAt: timestamp });
       turn = store.getSessionTurn(sessionId, bindingId, result.turnId);
     }
+    const taskId = operation?.taskId ?? current?.messageId;
+    const task = taskId ? store.getAgentTask(taskId) : null;
+    const endedWait = task?.sessionId === sessionId && task.source?.deliveryId === deliveryId
+      && task.status === "failed" && task.source.dispatchBlock?.code === "RECEIPT_WAIT_ENDED";
     let delivery = current;
     if (current) {
       const status = ({ completed: "completed", failed: "failed", cancelled: "cancelled", running: "processing", blocked: "processing" }[turn?.execution_status])
         ?? (accepted ? "accepted" : "failed");
+      if (endedWait && (accepted || turn) && current.status === "failed" && !current.providerTurnId) {
+        store.updateMessageDelivery(deliveryId, { status: "processing", providerTurnId: result.turnId,
+          providerAcknowledgedAt: timestamp, lastError: null }, { receiptReconciliation: true });
+      }
       store.updateMessageDelivery(deliveryId, { status, providerTurnId: result.turnId,
         providerAcknowledgedAt: accepted || turn ? timestamp : null, lastError: null });
       delivery = store.settleMessageDeliveryFromTurn(deliveryId);
     }
-    const taskId = operation?.taskId ?? current?.messageId;
-    const task = taskId ? store.getAgentTask(taskId) : null;
+    if (endedWait && (accepted || turn)) {
+      const terminal = ["completed", "failed", "cancelled"].includes(turn?.execution_status);
+      store.updateAgentTask(taskId, { targetTurnId: result.turnId,
+        ...(terminal ? { status: turn.execution_status, lastError: turn.failure?.message ?? null } : {}) });
+    }
     let operationBound = false;
     // Bind the still-owned claim in this same COMMIT. If the acknowledgement
     // disappears, the runtime can reconcile its operation through the Turn.

@@ -776,7 +776,7 @@ final class PadWorkspace {
     func cancelQueuedMessage(_ connection: PadConnection, sessionID: String, messageID: String) async {
         guard selection == sessionID, capabilities?.cancelQueuedMessage == true,
               let message = messages.first(where: { $0.id == messageID }),
-              let taskID = message.cancellableQueuedMessageTaskID else { return }
+              let taskID = message.receiptWaitTaskId ?? message.cancellableQueuedMessageTaskID else { return }
         let key = connection.serverID + "|" + sessionID + "|" + taskID
         guard cancellingQueuedMessages.insert(key).inserted else { return }
         defer { cancellingQueuedMessages.remove(key) }
@@ -785,9 +785,9 @@ final class PadWorkspace {
         let revision = lastTimelineRevision
         do {
             let api = ClientSessionAPI(transport: try await connection.transport())
-            try await api.cancelQueuedMessage(sessionId: routedID, taskId: taskID)
+            try await api.cancelQueuedMessage(sessionId: routedID, taskId: taskID, endReceiptWait: message.receiptWaitTaskId != nil)
             guard selection == sessionID, connection.serverID == server else { return }
-            status = "已取消排队。"
+            status = message.receiptWaitTaskId != nil ? "已结束等待。" : "已取消排队。"
             await waitForRealtimeTimelineOrFallback(connection, after: revision)
         } catch {
             guard selection == sessionID, connection.serverID == server else { return }

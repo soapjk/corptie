@@ -136,6 +136,9 @@ function publicClientMessage(item) {
     deletionAvailable: item.deletionAvailable === true,
     withdrawalAvailable: item.withdrawalAvailable === true,
     withdrawn: Boolean(item.withdrawnMessage),
+    receiptWaitTaskId: item.type === "userMessage" && ["preparing", "unknown"].includes(item.userMessageStatus)
+      && ["PROVIDER_RECEIPT_PENDING", "PROVIDER_RECEIPT_PENDING_AFTER_RESTART"].includes(item.executionBlock?.code)
+      ? item.taskId ?? item.id : null,
     queuedMessageTaskId: item.type === "userMessage" && ["queued","paused"].includes(item.userMessageStatus)
       && typeof item.taskId === "string" ? item.taskId : null,
     ...Object.fromEntries(PUBLIC_PRESENTATION_STRING_FIELDS.map(key => [key,
@@ -239,12 +242,12 @@ export class ClientSessionAPI {
       throw deviceError("INVALID_TASK_ID", 400);
     }
     try {
-      await this.cancelQueuedMessageHandler(sessionId, input.taskId);
+      await this.cancelQueuedMessageHandler(sessionId, input.taskId, input.action === "end-receipt-wait");
     } catch (error) {
       if (error?.code === "SESSION_BUSY") throw deviceError("MESSAGE_NOT_QUEUED", 409);
       throw error;
     }
-    return { schemaVersion: 1, status: "cancelled" };
+    return { schemaVersion: 1, status: input.action === "end-receipt-wait" ? "wait-ended" : "cancelled" };
   }
 
   async deleteMessage(identity, id, messageId) {

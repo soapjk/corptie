@@ -13,6 +13,14 @@ extension BackendClient {
             throw BackendError.message(Self.errorMessage(from: data) ?? L10n("Could not cancel queued message."))
         }
     }
+    func endReceiptWait(sessionID: String, taskID: String) async throws {
+        var request = URLRequest(url: baseURL.appending(path: "sessions/\(sessionID)/queued-messages/\(taskID)/end-receipt-wait"))
+        request.httpMethod = "POST"
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            throw BackendError.message(Self.errorMessage(from: data) ?? "结束等待失败。")
+        }
+    }
     func withdrawMessage(sessionID: String, messageID: String) async throws {
         var request = URLRequest(url: baseURL.appendingPathComponent("sessions")
             .appendingPathComponent(sessionID).appendingPathComponent("messages")

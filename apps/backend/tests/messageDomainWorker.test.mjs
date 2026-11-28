@@ -6,6 +6,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
+import { ProviderEventProjector } from "../src/application/providerEventProjector.mjs";
 import { AsyncCorptieStore } from "../src/store/asyncCorptieStore.mjs";
 import { createSessionMessageOperation } from "../src/application/sessionMessageOperation.mjs";
 
@@ -27,6 +28,11 @@ async function fixture(options = {}) {
       seed.createUserMessageDelivery({ deliveryId: `delivery:${id}`, messageId: `message:${id}`, sessionId: "session", binding: route.activeBinding,
         agentId: "agent", text: id, content: { text: id, images: [] }, source: { type: "desktop", messageContent: { text: id, images: [] } } });
       seed.claimAgentTask(`message:${id}`);
+    }
+    if (options.missingReceipt) {
+      seed.db.run("UPDATE agent_operations SET execution_evidence_json=? WHERE task_id=?",
+        [JSON.stringify({ restartRecovery: { state: "awaiting_provider_receipt" } }), "message:old"]);
+      seed.updateMessageDelivery("delivery:old", { status: "failed", attemptCount: 1, lastError: "PROVIDER_RECEIPT_MISSING" });
     }
     if (options.recovery) seed.db.run("UPDATE logical_sessions SET transition_state='sessionRecovery' WHERE logical_session_id='logical'");
     if (options.legacyCommandSchema) seed.db.run(`CREATE TABLE client_command_receipts (
@@ -51,6 +57,60 @@ async function fixture(options = {}) {
     await rm(directory, { recursive: true, force: true }); throw error;
   }
 }
+
+test("ending an unconfirmed wait frees the running slot and never assigns an unidentified late turn to the next message", async () => {
+  const f = await fixture({ claimedMessage: "old", missingReceipt: true });
+  try {
+    const command = { sessionId: "session", taskId: "message:old" };
+    assert.equal(await f.store.endMessageReceiptWait({ ...command, sessionId: "other" }), null);
+    const ended = await f.store.endMessageReceiptWait(command);
+    assert.equal(ended.source.dispatchBlock.code, "RECEIPT_WAIT_ENDED");
+    assert.equal((await f.store.endMessageReceiptWait(command)).status, "failed");
+    assert.equal(await f.store.getRunningAgentTaskForSession("session"), null);
+    assert.equal((await f.store.getSessionItem("session", "message:old")).userMessageStatus, "failed");
+    assert.equal((await f.store.getMessageDelivery("delivery:old")).attemptCount, 1);
+
+    const local = new CorptieStore(f.paths);
+    try {
+      await local.initialize({ resolveDataPath: false, initializeRuntimeIndexes: false });
+      const next = f.input("next");
+      local.createUserMessageDelivery(next);
+      local.claimAgentTask(next.messageId);
+      local.updateMessageDelivery(next.deliveryId, { status: "dispatching", attemptCount: 1 });
+      const binding = { ...f.reference, sessionId: "session" };
+      const projector = new ProviderEventProjector({ store: local });
+      local.runInTransaction(() => projector.project({ binding, event: { ...binding, type: "turn.completed",
+        turnId: "late", receivedAt: new Date().toISOString(), payload: {} } }));
+      assert.equal(local.getAgentTask(next.messageId).targetTurnId, null);
+      assert.equal(local.getMessageDelivery(next.deliveryId).providerTurnId, null);
+      await f.store.recordMessageDispatchReceipt({ sessionId: "session", deliveryId: "delivery:old",
+        reference: binding, result: { delivery: "accepted", turnId: "late" }, timestamp: new Date().toISOString() });
+      assert.equal(local.getMessageDelivery("delivery:old").status, "completed");
+      assert.equal(local.getAgentTask("message:old").status, "completed");
+      assert.equal(local.getAgentTask(next.messageId).status, "running");
+    } finally { await local.close(); }
+  } finally { await f.close(); }
+});
+
+test("a waiting operation recovers a persisted exact receipt and terminal turn without another send", async () => {
+  const f = await fixture({ claimedMessage: "old", missingReceipt: true });
+  try {
+    const local = new CorptieStore(f.paths);
+    try {
+      await local.initialize({ resolveDataPath: false, initializeRuntimeIndexes: false });
+      local.updateMessageDelivery("delivery:old", { status: "processing", providerTurnId: "exact",
+        providerAcknowledgedAt: new Date().toISOString() }, { receiptReconciliation: true });
+      local.upsertSessionTurn({ sessionId: "session", bindingId: "binding", routingVersion: 1,
+        turnId: "exact", executionStatus: "completed" });
+      const snapshot = await f.store.readRuntimeQueueSnapshot("session");
+      assert.equal(snapshot.receiptTurnId, "exact");
+      const recovered = await f.store.recoverRuntimeQueueOperation(snapshot.running, snapshot.runIdentity);
+      assert.equal(recovered.targetTurnId, "exact");
+      assert.equal(recovered.status, "completed");
+      assert.equal(local.getMessageDelivery("delivery:old").attemptCount, 1);
+    } finally { await local.close(); }
+  } finally { await f.close(); }
+});
 
 function reliableInput(f, requestId = "request-one", images = []) {
   const messageId = `client:${createHash("sha256").update(`device:${requestId}`).digest("hex")}`;
