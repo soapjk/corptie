@@ -4,6 +4,45 @@ import Testing
 
 @Suite(.serialized)
 struct WorktreeIntegrationCandidateTests {
+    @Test func conflictDecisionRequiresAnUnansweredInputForTheCurrentSession() throws {
+        let data = Data(Self.jobEnvelope.utf8)
+        var envelope = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var job = try #require(envelope["job"] as? [String: Any])
+        job["status"] = "paused"
+        job["phase"] = "conflict_waiting_for_user"
+        job["currentWorktreeId"] = "source"
+        var resolution: [String: Any] = [
+            "status": "running", "worktreeId": "source", "sessionId": "session:resolution",
+            "workspace": ["worktreeId": "resolution", "path": "/integration"]
+        ]
+        var notice: [String: Any] = [
+            "id": "decision:one", "sessionId": "session:resolution", "messageId": "question:one",
+            "title": "Question", "body": "Which result should we keep?", "occurredAt": "2026-10-01T00:00:00Z"
+        ]
+        func decode() throws -> WorktreeIntegrationJob {
+            resolution["decisionNotice"] = notice
+            job["conflictResolution"] = resolution
+            envelope["job"] = job
+            return try JSONDecoder().decode(WorktreeIntegrationJobEnvelope.self,
+                from: JSONSerialization.data(withJSONObject: envelope)).job
+        }
+
+        let waiting = try decode()
+        #expect(waiting.pendingConflictDecision(for: "session:resolution")?.messageId == "question:one")
+        #expect(waiting.pendingConflictDecision(for: "session:elsewhere") == nil)
+        notice["resolved"] = true
+        let answered = try decode()
+        #expect(answered.pendingConflictDecision(for: "session:resolution") == nil)
+        notice.removeValue(forKey: "resolved")
+        notice["messageId"] = "decision:one"
+        let checklistOnly = try decode()
+        #expect(checklistOnly.pendingConflictDecision(for: "session:resolution") == nil)
+        notice["messageId"] = "question:one"
+        job["phase"] = "conflict_resolution_running"
+        let running = try decode()
+        #expect(running.pendingConflictDecision(for: "session:resolution") == nil)
+    }
+
     @MainActor
     @Test func busyPreparationExplainsTheBlockingSessionWithoutRetrying() async throws {
         for rich in [false, true] {

@@ -550,6 +550,16 @@ struct WorktreeIntegrationJob: Identifiable, Decodable, Equatable, Sendable {
         return conflictResolution
     }
 
+    func pendingConflictDecision(for sessionId: String) -> ClientUserDecisionNotice? {
+        guard status == "paused", phase == "conflict_waiting_for_user",
+              let resolution = currentConflictResolution,
+              resolution.sessionId == sessionId,
+              let notice = resolution.decisionNotice, notice.sessionId == sessionId,
+              notice.resolved != true, let messageId = notice.messageId, !messageId.isEmpty,
+              messageId != notice.id else { return nil }
+        return notice
+    }
+
     var isActive: Bool { ["queued", "running", "cancellation_requested", "replanning"].contains(status) }
     var isStartingConflictAgent: Bool {
         status == "paused"

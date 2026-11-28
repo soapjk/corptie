@@ -1398,12 +1398,8 @@ struct WorktreeManagementView: View {
                 } else if job.hasMergeConflict,
                           let resolution = job.currentConflictResolution,
                           let sessionId = resolution.sessionId {
-                    Button(L10n("View Resolution Session")) {
-                        processingTarget = .init(sessionID: sessionId, messageID: job.currentConflictResolution?.decisionNotice?.messageId,
-                            title: "Worktree 合并处理", reason: job.currentConflictResolution?.decisionNotice?.body ?? job.error ?? job.phase, jobID: job.id)
-                    }
-                        .controlSize(.small)
-                        .accessibilityIdentifier("worktree.integrate.open-conflict-agent")
+                    conflictSessionButton(job, sessionId: sessionId, taskId: resolution.taskId,
+                        identifier: "worktree.integrate.open-conflict-agent")
                     if job.supports("retry"), resolution.status == "ready" {
                         Button(L10n("Revalidate and Continue")) { Task { await client.retryJob() } }
                             .controlSize(.small)
@@ -1433,12 +1429,8 @@ struct WorktreeManagementView: View {
                     .accessibilityIdentifier("worktree.integrate.handle-markdown-policy")
                 } else if job.hasMergeConflict, job.supports("resolve_conflict_with_agent") {
                     if let sessionId = job.conflictAutomation?.sessionId {
-                        Button(L10n("View Resolution Session")) {
-                            processingTarget = .init(sessionID: sessionId, messageID: job.currentConflictResolution?.decisionNotice?.messageId,
-                            title: "Worktree 合并处理", reason: job.currentConflictResolution?.decisionNotice?.body ?? job.error ?? job.phase, jobID: job.id)
-                        }
-                            .controlSize(.small)
-                            .accessibilityIdentifier("worktree.integrate.open-plan-conflict-agent")
+                        conflictSessionButton(job, sessionId: sessionId, taskId: job.conflictAutomation?.taskId,
+                            identifier: "worktree.integrate.open-plan-conflict-agent")
                     }
                     Button(L10n(job.conflictAutomation?.status == "blocked"
                         ? "Restart Resolution Session"
@@ -1460,10 +1452,8 @@ struct WorktreeManagementView: View {
                 }
                 if job.supports("repreflight"), let resolution = job.currentConflictResolution,
                    let sessionId = resolution.sessionId {
-                    Button(L10n("View Resolution Session")) {
-                        processingTarget = .init(sessionID: sessionId, messageID: job.currentConflictResolution?.decisionNotice?.messageId,
-                            title: "Worktree 合并处理", reason: job.currentConflictResolution?.decisionNotice?.body ?? job.error ?? job.phase, jobID: job.id)
-                    }.controlSize(.small)
+                    conflictSessionButton(job, sessionId: sessionId, taskId: resolution.taskId,
+                        identifier: "worktree.integrate.open-previous-conflict-agent")
                 }
                 if job.supports("resume") {
                     Button(L10n("继续合并")) {
@@ -1690,6 +1680,32 @@ struct WorktreeManagementView: View {
 
     private func currentConflictItem(_ job: WorktreeIntegrationJob) -> WorktreeIntegrationItem? {
         job.plan.items.first { $0.worktreeId == job.currentWorktreeId && $0.mergeStatus == "conflict" }
+    }
+
+    private func conflictSessionButton(_ job: WorktreeIntegrationJob, sessionId: String, taskId: String?,
+                                       identifier: String) -> some View {
+        let decision = job.pendingConflictDecision(for: sessionId)
+        return Button(L10n("View Resolution Session")) {
+            if let decision {
+                processingTarget = .init(sessionID: sessionId, messageID: decision.messageId,
+                    title: L10n("Worktree 合并处理"), reason: decision.body, jobID: job.id)
+            } else {
+                openConflictSession(sessionId: sessionId, taskId: taskId)
+            }
+        }
+        .controlSize(.small)
+        .overlay(alignment: .topTrailing) {
+            if decision != nil {
+                Circle()
+                    .fill(Color.red)
+                    .frame(width: 7, height: 7)
+                    .offset(x: 2, y: -2)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .accessibilityHint(decision == nil ? "" : L10n("This conflict session needs your input."))
+        .accessibilityIdentifier(identifier)
     }
 
     private func openConflictSession(sessionId: String, taskId: String?) {
