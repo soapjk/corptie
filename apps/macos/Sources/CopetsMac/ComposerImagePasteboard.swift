@@ -81,7 +81,8 @@ enum ComposerImagePasteboard {
             }
             // RTFD is an archive of actual attachments, not HTML fetched from
             // a URL. Only inspect this bounded fallback when no bitmap exists.
-            if representations.isEmpty, let data = item.data(forType: .rtfd), data.count <= richTextLimit,
+            let archiveLimit = item.types.contains(MessageClipboard.mixedMessage) ? maximumTotalBytes : richTextLimit
+            if representations.isEmpty, let data = item.data(forType: .rtfd), data.count <= archiveLimit,
                let document = try? NSAttributedString(data: data,
                    options: [.documentType: NSAttributedString.DocumentType.rtfd], documentAttributes: nil) {
                 document.enumerateAttribute(.attachment, in: NSRange(location: 0, length: document.length)) { value, _, _ in

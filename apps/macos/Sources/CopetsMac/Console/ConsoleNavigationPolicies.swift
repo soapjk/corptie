@@ -9,7 +9,7 @@ import SwiftUI
 private struct ConsoleHoverFeedback: ViewModifier {
     var enabled = true
     var isSelected = false
-    var horizontalInset: CGFloat = 0
+    var leadingInset: CGFloat = 0
     @Environment(\.isEnabled) private var isEnabled
     @State private var isHovering = false
 
@@ -19,7 +19,7 @@ private struct ConsoleHoverFeedback: ViewModifier {
                 if enabled {
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(Color.primary.opacity(isSelected ? 0.055 : isEnabled && isHovering ? 0.065 : 0))
-                        .padding(.horizontal, horizontalInset)
+                        .padding(.leading, leadingInset)
                         .allowsHitTesting(false)
                 }
             }
@@ -30,8 +30,8 @@ private struct ConsoleHoverFeedback: ViewModifier {
 
 extension View {
     func consoleHoverFeedback(enabled: Bool = true, isSelected: Bool = false,
-                              horizontalInset: CGFloat = 0) -> some View {
-        modifier(ConsoleHoverFeedback(enabled: enabled, isSelected: isSelected, horizontalInset: horizontalInset))
+                              leadingInset: CGFloat = 0) -> some View {
+        modifier(ConsoleHoverFeedback(enabled: enabled, isSelected: isSelected, leadingInset: leadingInset))
     }
 }
 
@@ -53,13 +53,12 @@ struct ConsoleOutlineRowSurface: ViewModifier {
     func body(content: Content) -> some View {
         let height: CGFloat? = fixesHeightToNativeRow ? nativeRowHeight : nil
         return content
-            // Native List supplies hierarchy indentation. The default leaves
-            // 8pt of content padding inside the surface's 8pt outer inset.
+            // AppKit supplies the outer row margin; only the content needs a small trailing inset.
             .padding(.leading, leadingInset)
-            .padding(.trailing, 16)
+            .padding(.trailing, 4)
             .frame(maxWidth: .infinity, minHeight: height,
                    maxHeight: height, alignment: .leading)
-            .consoleHoverFeedback(isSelected: isSelected, horizontalInset: 8)
+            .consoleHoverFeedback(isSelected: isSelected, leadingInset: 8)
     }
 }
 

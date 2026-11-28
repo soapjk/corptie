@@ -328,6 +328,8 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
             return node.group?.showsDisclosureIndicator ?? node.owner?.group?.showsRowDisclosureIndicator ?? true
         }
         let column = NSTableColumn(identifier: .init("content"))
+        column.resizingMask = .autoresizingMask
+        outline.autoresizingMask = [.width]
         outline.addTableColumn(column)
         outline.outlineTableColumn = column
         outline.headerView = nil

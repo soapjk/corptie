@@ -1707,7 +1707,7 @@ private struct PadProcessCard: View {
     }
     var body: some View {
         Group {
-            if canAdvance, state == .running, let startedAt {
+            if !steps.isEmpty, canAdvance, state == .running, let startedAt {
                 processCard(summary: summary(at: Date(), startedAt: startedAt),
                     liveSummary: { summary(at: $0, startedAt: startedAt) })
             } else {
@@ -1746,13 +1746,13 @@ private struct PadProcessCard: View {
     }
 
     private func processCard(summary: String, liveSummary: ((Date) -> String)? = nil) -> some View {
-        ProcessCardLayout(expanded: expanded, laneWidth: laneWidth) {
+        ProcessCardLayout(expanded: expanded && !steps.isEmpty, laneWidth: laneWidth) {
             ProcessCard(summary: summary, liveSummary: liveSummary,
                         secondary: presentation.currentStepTitle,
                         symbol: state.symbolName, tint: tint, expanded: expanded,
                         progress: latestPlan?.completionFraction,
                         progressLabel: progressLabel,
-                        toggle: toggle) {
+                        toggle: steps.isEmpty ? nil : toggle) {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     let phases = ExecutionPhase.project(steps)
                     let state = phaseState ?? ExecutionPhaseDisclosure(phases: phases)

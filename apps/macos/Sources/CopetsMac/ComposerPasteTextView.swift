@@ -19,8 +19,17 @@ class ComposerPasteTextView: NSTextView {
         ComposerImagePasteboard.diagnoseCommand(imagePasteboard)
         routingPaste = true
         defer { routingPaste = false }
-        if onPasteImages?(imagePasteboard) == true { return }
+        if pasteMessageImages(from: imagePasteboard) { return }
         super.paste(sender)
+    }
+
+    private func pasteMessageImages(from board: NSPasteboard) -> Bool {
+        guard onPasteImages?(board) == true else { return false }
+        if board.types?.contains(MessageClipboard.mixedMessage) == true,
+           let text = board.string(forType: .string), !text.isEmpty {
+            insertText(text, replacementRange: selectedRange())
+        }
+        return true
     }
 
     override func pasteAsPlainText(_ sender: Any?) {
@@ -59,7 +68,7 @@ class ComposerPasteTextView: NSTextView {
     override func readSelection(from pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
         if !routingPaste, !suppressImagePaste, isEditable,
            Self.imagePasteTypes.contains(type) || ComposerImagePasteboard.isImageType(type) || type == .rtfd || type == .html,
-           onPasteImages?(pasteboard) == true { return true }
+           pasteMessageImages(from: pasteboard) { return true }
         return super.readSelection(from: pasteboard, type: type)
     }
 }

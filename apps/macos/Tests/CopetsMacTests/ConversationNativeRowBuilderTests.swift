@@ -868,6 +868,17 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
         XCTAssertNotEqual(collapsed.contentRevision, expanded.contentRevision)
     }
 
+    func testEmptyProcessHasNoDisclosureEvenWithRestoredExpansion() {
+        for state in [ConversationProcessState.running, .failed] {
+            let entry = ChatDisplayEntry(kind: .process(turnId: "turn:one", items: []), processReplyState: state)
+            let row = builder().nativeAppKitRow(entry, expandedTurnIds: [entry.processDisclosureID])
+            XCTAssertNil(row.expandableTurnId)
+            XCTAssertFalse(row.isExpanded)
+            XCTAssertNil(row.processCurrentStepTitle)
+            XCTAssertTrue(MacSharedMessageTextCard.supportsProcess(row))
+        }
+    }
+
     func testStableProcessDisclosureInvalidatesExpansionAndChangedEarlierStep() throws {
         func entry(_ text: String) throws -> ChatDisplayEntry {
             .init(kind: .process(turnId: "provider-turn", items: [

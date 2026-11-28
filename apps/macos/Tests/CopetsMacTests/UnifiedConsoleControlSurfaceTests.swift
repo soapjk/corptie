@@ -877,8 +877,8 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(surface.contains(".modifier(ConversationContentSurface(cornerRadius: 8, isPanel: true, role: .project))"))
         #expect(source.contains("outlineGroupEmptyRow"))
         #expect(source.contains(".consoleOutlineRowSurface(isSelected:"))
-        #expect(source.contains("horizontalInset: 8"))
-        #expect(source.contains(".padding(.trailing, 16)"))
+        #expect(source.contains("leadingInset: 8"))
+        #expect(source.contains(".padding(.trailing, 4)"))
         #expect(source.contains("hierarchyTaskRow(task, showsHoverFeedback: false, nativeDisclosure: !isShowingWorkerArchive)"))
         #expect(!source.contains("outlineChildSelectionBackground"))
         #expect(source.contains("ConsoleNativeOutline(groups: { nativeOutlineGroups }, presentation:"))
@@ -903,7 +903,7 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(!flat.contains("horizontalInset: 0"))
 
         let policies = try source(named: "Console/ConsoleNavigationPolicies.swift")
-        #expect(policies.contains("horizontalInset: 8"))
+        #expect(policies.contains("leadingInset: 8"))
         #expect(policies.contains("var fixesHeightToNativeRow = true"))
     }
 

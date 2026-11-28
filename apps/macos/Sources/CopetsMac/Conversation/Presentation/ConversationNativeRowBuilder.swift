@@ -227,7 +227,7 @@ struct ConversationNativeRowBuilder {
                     } : []
                 return managed + local
             }
-            let expanded = expandedTurnIds.contains(entry.processDisclosureID)
+            let expanded = !items.isEmpty && expandedTurnIds.contains(entry.processDisclosureID)
             if expanded {
                 processSteps = NativeExecutionTimelineProjection.steps(for: items)
                 let processStepsText = NativeExecutionTimelineProjection.plainText(for: processSteps)
@@ -249,7 +249,7 @@ struct ConversationNativeRowBuilder {
             style = .process
             title = ""
             metadata = ""
-            expandableTurnId = entry.processDisclosureID
+            expandableTurnId = items.isEmpty ? nil : entry.processDisclosureID
             isExpanded = expanded
             processSubagentCount = ConversationExecutionProjection.subagentCount(for: items)
             processCount = ConversationExecutionProjection.displayedCount(for: items)
@@ -259,7 +259,7 @@ struct ConversationNativeRowBuilder {
                 ?? (entry.processReplyCompleted ? .completed : projectedProcessState(for: items))
             let replyStart = (turn?.startedAt ?? entry.replyStartedAt).flatMap(ISO8601DateFormatter.corptieThreadItemDate(from:))
                 ?? ConversationProcessPresentation.startedAt(for: items)
-            processStartedAt = processState == .running ? replyStart : nil
+            processStartedAt = !items.isEmpty && processState == .running ? replyStart : nil
             if turn != nil || entry.processReplyState != nil, let start = replyStart {
                 // Segment end times do not stop the aggregate reply clock.
                 let end = processState == .running ? Date() : turn?.endedAt.flatMap(ISO8601DateFormatter.corptieThreadItemDate(from:)) ?? items.flatMap { [$0.processEndedAt, $0.createdAt] }
@@ -549,7 +549,7 @@ struct ConversationNativeRowBuilder {
             hasher.combine(expandedTurnIds.contains(ScheduledTriggerPresentation.expansionID(for: item.id)))
             hasher.combine(expandedTurnIds.contains(CollaborationBodyPreview.expansionID(for: item.id)))
         case .process(let turnId, let items):
-            let expanded = expandedTurnIds.contains(entry.processDisclosureID)
+            let expanded = !items.isEmpty && expandedTurnIds.contains(entry.processDisclosureID)
             hasher.combine(ConversationExecutionTurn.resolve(entry, current: executionTurn))
             hasher.combine(entry.processReplyCompleted)
             hasher.combine(entry.processReplyState)
