@@ -630,6 +630,8 @@ func detailItemSignature(_ item: CodexThreadItem) -> String {
     signatureParts.append(item.withdrawnMessage != nil ? "withdrawn" : "")
     signatureParts.append(item.queuePosition.map(String.init) ?? "")
     signatureParts.append(item.processingError ?? "")
+    signatureParts.append(item.executionBlock?.code ?? "")
+    signatureParts.append(item.executionBlock?.message ?? "")
     signatureParts.append(item.turnStatus)
     signatureParts.append(item.processStartedAt ?? "")
     signatureParts.append(item.processEndedAt ?? "")

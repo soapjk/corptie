@@ -88,4 +88,17 @@ struct UserMessageStatusPresentationTests {
         #expect(cancelled.kind == .cancelled)
     }
 
+    @Test func blockedMessagesExposeTheirReasonInline() throws {
+        let block = try JSONDecoder().decode(ClientExecutionBlock.self,
+            from: Data(#"{"code":"SESSION_BUSY","kind":"waiting","message":"上一条消息仍在执行"}"#.utf8))
+        let queued = try #require(UserMessageStatusPresentation(authoritativeStatus: "queued",
+            legacyStatus: nil, executionBlock: block))
+        #expect(queued.inlineDeliveryDetail(languageCode: "zh")?.contains(block.message) == true)
+        let unknown = try #require(UserMessageStatusPresentation(authoritativeStatus: "unknown",
+            legacyStatus: nil, processingError: "Provider receipt timed out"))
+        #expect(unknown.inlineDeliveryDetail(languageCode: "en")?.contains("Provider receipt timed out") == true)
+        let running = try #require(UserMessageStatusPresentation(authoritativeStatus: "processing", legacyStatus: nil))
+        #expect(running.inlineDeliveryDetail(languageCode: "zh") == nil)
+    }
+
 }

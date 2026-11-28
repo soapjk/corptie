@@ -308,9 +308,6 @@ export class SessionMailboxService {
   }
 
   reportDispatchBlock(operation) {
-    if(operation?.source?.dispatchBlock?.code==='VERIFICATION_BUDGET_EXHAUSTED') {
-      this.verificationBudget?.notifyOperationPaused(operation);
-    }
     if (operation?.status === "failed") this.onDispatchFailure?.(operation);
     // Dispatch telemetry already lives on the original operation. It is not
     // a question or a result and must never create a parent mailbox operation.
@@ -321,10 +318,6 @@ export class SessionMailboxService {
     if (userHold && (!isDirectUserOperation(operation) || operation.createdAt < userHold.stoppedAt)) {
       return dispatchBlocked(MANUAL_CHILD_STOP, "paused");
     }
-    if(this.verificationBudget?.operationBlock) {
-      const block=this.verificationBudget.operationBlock(operation.taskId);
-      if(block)return {...dispatchBlocked(block.code,'paused'),instructionId:block.instructionId,sessionId:block.sessionId};
-    } else if(this.verificationBudget?.operationPaused(operation.taskId))return dispatchBlocked('VERIFICATION_BUDGET_EXHAUSTED','paused');
     if (operation.source?.type === "scheduled_session_task" && this.resolveAutomationRecipient) {
       try {
         const target = this.resolveAutomationRecipient(operation);

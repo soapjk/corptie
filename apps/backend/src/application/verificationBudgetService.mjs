@@ -88,7 +88,7 @@ export class VerificationBudgetService extends AsyncCoordinationPort {
       const finalBudget = await this.read(scope.instructionId);
       return { executionId, results, budget: finalBudget, admission: finalBudget.admission,
         instruction: finalBudget.admission.reason === "paused_budget"
-          ? "验证预算已用完，停止本条指令的后续执行，等待用户追加次数；不要使用其他通道绕过。" : null };
+          ? "验证预算已用完，暂停本会话的后续验证，等待用户追加次数；不要使用其他通道绕过。" : null };
     } finally { this.active.delete(scope.instructionId); }
   }
   async executeInterruptEffect(input) {

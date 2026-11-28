@@ -7,7 +7,7 @@ import { artifactRetentionTriggers } from "./artifactSchemaSql.mjs";
 import { migrateAgentClaimReceipts } from "../agentClaimOperation.mjs";
 import { migrateDispatchReadIndexes } from "./dispatchReadIndexes.mjs";
 import { migrateExecutionChecklist } from "./executionChecklistMigrations.mjs";
-import { migrateVerificationBudget } from "./verificationBudgetMigrations.mjs";
+import { migrateVerificationBudget, migrateSessionVerificationBudgets } from "./verificationBudgetMigrations.mjs";
 import { migrateSessionMailbox } from "./sessionMailboxMigrations.mjs";
 import { unifyDecisionItemTypes, archiveLegacyProviderNoise } from "./sessionHistoryMigrations.mjs";
 import { migrateChannelMailbox } from "./channelMailboxMigrations.mjs";
@@ -87,6 +87,7 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     db.run(projectDomainSchemaSql);
     migrateExecutionChecklist(db);
     migrateVerificationBudget(db);
+    migrateSessionVerificationBudgets(db);
     ensureColumn("worktree_integration_jobs", "fingerprint_version", "INTEGER");
     ensureColumn("worktree_integration_jobs", "idempotency_key", "TEXT");
     ensureColumn("worktree_integration_jobs", "start_request_fingerprint", "TEXT");

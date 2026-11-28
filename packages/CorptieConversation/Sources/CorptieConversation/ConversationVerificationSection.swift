@@ -10,12 +10,11 @@ struct ConversationVerificationSection: View {
     @State private var nextCursor: String?
     @State private var loadingRecords = false
     @State private var recordsError: String?
-    @State private var selection: String?
     @State private var recordsExpanded = false
     @State private var customAmount = 3
     @State private var showingAmount = false
     private var budget: ClientVerificationPerformance.Budget? {
-        value.budgets.first { $0.id == selection } ?? value.budgets.first { $0.paused } ?? value.budgets.first
+        value.budgets.first
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -24,17 +23,11 @@ struct ConversationVerificationSection: View {
                 if budget == nil, value.policyEditable {
                     defaultPolicyToggle
                 }
-                if value.budgets.count > 1 {
-                    Picker(selection: Binding(get: { budget?.id ?? "" }, set: { selection = $0; recordsExpanded = false; extraRuns = []; nextCursor = nil; recordsError = nil })) {
-                        ForEach(value.budgets) { item in Text(item.instruction).tag(item.id) }
-                    } label: { Text("指令", bundle: .module) }.font(.caption)
-                }
                 if let budget {
-                    Text(budget.instruction).font(.caption).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     Toggle(isOn: Binding(get: { budget.enabled }, set: { enabled in
                         perform(["action": .string("configure"), "instructionId": .string(budget.id), "enabled": .bool(enabled),
                                  "limit": .number(Double(enabled ? max(budget.limit, budget.used + 3) : budget.limit))])
-                    })) { Text("限制本条验证次数", bundle: .module).font(.subheadline) }
+                    })) { Text("限制会话验证次数", bundle: .module).font(.subheadline) }
                         .toggleStyle(.switch)
                         .accessibilityIdentifier("verification.current-limit")
                         .disabled(!canControl)
@@ -46,7 +39,6 @@ struct ConversationVerificationSection: View {
                     }
                     Text(LocalizedStringKey(budget.statusTitle), bundle: .module).font(.caption)
                         .foregroundStyle(budget.paused ? Color.orange : Color.secondary)
-                    if budget.sessionId != value.sessionId { Text("与父会话共享预算", bundle: .module).font(.caption).foregroundStyle(.secondary) }
                     if budget.enabled, budget.admissionStatus != "stopped_user", budget.admissionStatus != "recovery_unknown" {
                         HStack(spacing: 12) {
                             Button("+1") { extend(1, budget) }
@@ -67,7 +59,6 @@ struct ConversationVerificationSection: View {
                         ForEach(Array(budget.runs.reversed()) + extraRuns.filter { run in !budget.runs.contains(where: { $0.id == run.id }) }) { run in
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack { Text(LocalizedStringKey(runTitle(run.status)), bundle: .module); Spacer(minLength: 4); Text(run.createdAt).lineLimit(1) }
-                                Text(run.executorSessionId == value.sessionId ? "当前会话" : run.executorSessionId == budget.sessionId ? "父会话" : "子会话或影子会话", bundle: .module).foregroundStyle(.secondary)
                             }.font(.caption)
                         }
                         if (extraRuns.isEmpty ? budget.runsHasMore : nextCursor != nil), readRecords != nil {
@@ -78,13 +69,7 @@ struct ConversationVerificationSection: View {
                         if let recordsError { Text(recordsError).font(.caption).foregroundStyle(.secondary) }
                     } label: { Text("验证记录", bundle: .module).font(.caption) }
                 } else { Text("尚未验证", bundle: .module).font(.caption).foregroundStyle(.secondary) }
-                if budget != nil, value.policyEditable {
-                    DisclosureGroup {
-                        defaultPolicyToggle
-                    } label: { Text("新指令默认设置", bundle: .module).font(.caption) }
-                }
                 if !canControl { Text("当前页面为只读，无法修改预算", bundle: .module).font(.caption2).foregroundStyle(.secondary) }
-                if budget == nil, !value.policyEditable { Text("子任务共享原始指令预算", bundle: .module).font(.caption).foregroundStyle(.secondary) }
                 Text("仅统计统一验证入口的批次，不包含原生 Shell 中的全部测试", bundle: .module)
                     .font(.caption2).foregroundStyle(.secondary)
             } else { Text("当前会话没有可绑定的任务指令", bundle: .module).font(.caption).foregroundStyle(.secondary) }
@@ -94,15 +79,14 @@ struct ConversationVerificationSection: View {
         VStack(alignment: .leading, spacing: 6) {
             Toggle(isOn: Binding(get: { value.policy.enabled }, set: { enabled in
                 perform(["action": .string("policy"), "enabled": .bool(enabled), "limit": .number(Double(value.policy.limit))])
-            })) { Text("新指令默认限制验证次数", bundle: .module).font(.subheadline) }
+            })) { Text("限制会话验证次数", bundle: .module).font(.subheadline) }
                 .toggleStyle(.switch)
                 .accessibilityIdentifier("verification.default-limit")
                 .disabled(!canControl)
-            Text("对后续新指令生效，当前指令可单独调整", bundle: .module).font(.caption).foregroundStyle(.secondary)
             if value.policy.enabled {
                 Stepper(value: Binding(get: { value.policy.limit }, set: { limit in
                     perform(["action": .string("policy"), "enabled": .bool(true), "limit": .number(Double(limit))])
-                }), in: 1...100) { Text("每条指令 \(value.policy.limit) 次", bundle: .module).font(.caption) }.disabled(!canControl)
+                }), in: 1...100) { Text("会话共 \(value.policy.limit) 次", bundle: .module).font(.caption) }.disabled(!canControl)
             }
         }
     }

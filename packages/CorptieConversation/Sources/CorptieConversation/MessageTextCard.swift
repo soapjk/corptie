@@ -284,6 +284,15 @@ public struct MessageTextCard<Content: View>: View {
                     }
                 }
                 .accessibilityValue(status?.detail(languageCode: Locale.current.language.languageCode?.identifier ?? "en") ?? "")
+            #if os(iOS)
+            if let status, let detail = status.inlineDeliveryDetail(languageCode: Locale.preferredLanguages.first ?? "en") {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(status.tone == .red ? Color.red : Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: cardWidth, alignment: .trailing)
+            }
+            #endif
             if showsActions {
                 HStack(spacing: 6) {
                     if showsActions {

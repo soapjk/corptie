@@ -122,7 +122,7 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
   };
   Object.assign(progress, { checklists, decisions });
   Object.assign(collaboration, { taskCoordinationService: dispatch });
-  Object.assign(dispatch, { verificationBudget: budget });
+  dispatch.verificationBudget = budget;
   dispatch.childDelivery = childDelivery;
   childReclamation.onPurged = taskId => progress.scheduleTask(taskId);
   mailbox.onDispatchFailure = operation => {
@@ -133,8 +133,26 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
     dispatch.update(id,{status:"failed",error_code:operation.source.dispatchBlock?.code ?? "DISPATCH_FAILED",
       error_message:operation.lastError ?? "消息投递失败，任务未启动。"});
   };
-  mailbox.verificationBudget = budget;
-  checklists.instructionRoot = id => budget.operationRoot(store.selectOne("SELECT * FROM agent_operations WHERE task_id=?", [id]));
+  checklists.instructionRoot = (id, seen = new Set()) => {
+    if (seen.has(id)) return null;
+    seen.add(id);
+    const operation = store.getAgentTask(id);
+    if (!operation) return null;
+    const source = operation.source;
+    const originalId = source?.checklistContinuation?.sourceOperationId ?? source?.verificationContinuation?.sourceOperationId;
+    if (originalId) {
+      const root = checklists.instructionRoot(originalId, seen);
+      if (root) return root;
+    }
+    const request = store.selectOne("SELECT relation,related_request_id FROM coordination_requests WHERE operation_id=?", [id]);
+    if (request?.relation === "supplement" && request.related_request_id) {
+      const related = store.selectOne("SELECT operation_id FROM coordination_requests WHERE request_id=?", [request.related_request_id]);
+      const root = related?.operation_id && checklists.instructionRoot(related.operation_id, seen);
+      if (root) return root;
+    }
+    const logical = store.getLogicalSessionByLegacySessionId(operation.sessionId);
+    return logical ? { instructionId: source?.checklistContinuation?.instructionId ?? id, sessionId: logical.logicalSessionId } : null;
+  };
 
   // Scheduling inside a database command is a durable intent, not a timer or
   // Promise that can escape its transaction and mutate this connection later.
@@ -147,24 +165,6 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
   shadow.scheduleRequests = (mainId, cursor = null) => effect("shadow.requests", { mainId, cursor });
   shadow.deliverChild = taskId => effect("shadow.deliver_child", { taskId }, {taskId,reportId:store.selectOne("SELECT report_id FROM coordination_shadow_reclamation WHERE task_id=?",[taskId])?.report_id??null});
   budget.cancelProcess = instructionId => effect("verification.cancel_process", { instructionId });
-  budget.recover = ({after=""}={}) => {
-    const rows=store.selectAll(`SELECT b.instruction_id FROM verification_budgets b WHERE b.instruction_id>?
-      AND (b.resume_requested=1 OR EXISTS(SELECT 1 FROM verification_budget_charges c WHERE c.instruction_id=b.instruction_id AND c.status IN ('running','reserved')))
-      ORDER BY b.instruction_id LIMIT 100`,[after]);
-    for(const row of rows){
-      if(store.selectOne("SELECT 1 FROM verification_budget_charges WHERE instruction_id=? AND status IN ('running','reserved') LIMIT 1",[row.instruction_id])){
-        store.db.run("UPDATE verification_budgets SET stopped=1,pause_reason='recovery_unknown',revision=revision+1 WHERE instruction_id=?",[row.instruction_id]);
-        store.db.run("UPDATE verification_budget_charges SET status='unknown' WHERE instruction_id=? AND status IN ('running','reserved')",[row.instruction_id]);
-      }
-      if(store.selectOne('SELECT resume_requested FROM verification_budgets WHERE instruction_id=?',[row.instruction_id])?.resume_requested)budget.resumeBudget(row.instruction_id);
-    }
-    store.scheduleSave();return {processed:rows.length,nextCursor:rows.length===100?rows.at(-1).instruction_id:null};
-  };
-  mailbox.reportDispatchBlock = operation => {
-    if (operation?.source?.dispatchBlock?.code === "VERIFICATION_BUDGET_EXHAUSTED") {
-      budget.notifyOperationPaused(operation);
-    }
-  };
   channels.resolveDelegatedRecipient = envelope => shadow.channelRecipient(envelope);
   mailbox.resolveAutomationRecipient = operation => {
     const task = store.getScheduledSessionTask(operation.source?.scheduledTaskId);

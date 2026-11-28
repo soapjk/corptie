@@ -358,7 +358,7 @@ final class NativeTimelineLayoutCache {
         let hasRich = reusable.map { !$0.richBlocks.isEmpty } ?? candidates.contains { block in
             if case .markdown = block.content { return false }; return true
         }
-        let rich: [Layout.RichBlock] = reusable.map { old in
+        var rich: [Layout.RichBlock] = reusable.map { old in
             old.richBlocks.map { block in
                 if case let .table(id, table, _) = block {
                     return .table(id: id, table, .measured(table, width: textWidth,
@@ -380,7 +380,7 @@ final class NativeTimelineLayoutCache {
                 .measured(table, width: textWidth, style: row.nativeStyle == .user ? .user : .agent, typography: typography))
             }
         } : [])
-        let text = reusable?.attributedText ?? (row.withdrawnMessageID != nil
+        var text = reusable?.attributedText ?? (row.withdrawnMessageID != nil
             ? NSAttributedString(string: row.nativeText, attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.secondaryLabelColor])
             : row.isCollaboration && row.expandableTurnId != nil && !row.isExpanded
             ? NSAttributedString(string: row.nativeText, attributes: [
@@ -389,6 +389,22 @@ final class NativeTimelineLayoutCache {
             || !processBlocks.isEmpty || hasRich || (row.nativeStyle == .process && !row.isExpanded)
             ? NSAttributedString(string: "")
             : NativeMarkdownTextCache.shared.value(text: row.nativeText, style: row.nativeStyle, typography: typography))
+        if reusable == nil, let status = row.messageStatus,
+           let detail = status.inlineDeliveryDetail(languageCode: AppLanguageController.shared.languageCode) {
+            let color: NSColor = status.tone == .red ? .systemRed : .secondaryLabelColor
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 11), .foregroundColor: color
+            ]
+            if hasRich {
+                rich.append(.markdown(id: row.id + ":delivery-status",
+                    NSAttributedString(string: detail, attributes: attributes), 0))
+            } else {
+                let body = NSMutableAttributedString(attributedString: text)
+                let separator = body.length == 0 ? "" : "\n\n"
+                body.append(NSAttributedString(string: separator + detail, attributes: attributes))
+                text = body
+            }
+        }
         var content = Layout(typography: typography,
             imageLayout: MessageImageGalleryLayout.layout(geometries: row.imageGeometries, width: textWidth),
             attributedText: text, richBlocks: rich, processBlocks: processBlocks,

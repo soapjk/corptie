@@ -234,9 +234,7 @@ export class TaskCoordinationDatabaseService {
         this.store.db.run(`INSERT INTO task_coordination_dispatches
           (dispatch_id,source_session_id,parent_task_id,source_role_id,idempotency_key,request_json,runtime_json,mode_at_admission,target_task_id,created_at,updated_at)
           VALUES(?,?,?,?,?,?,?,?,?,?,?)`, [id, scope.logicalSessionId, scope.session.taskId, scope.session.agentId, request.idempotencyKey,
-          JSON.stringify(request), JSON.stringify({ ...runtime,
-            ...(this.verificationBudget?.operationForSession(executorSessionId)
-              ? { verificationOperationId: this.verificationBudget.operationForSession(executorSessionId) } : {}) }),
+          JSON.stringify(request), JSON.stringify(runtime),
           scope.parent.coordination_enabled === 1 ? 1 : 0, request.taskId ?? null, now, now]);
         if (requestOwner || delegation) this.store.db.run("UPDATE task_coordination_dispatches SET executor_session_id=? WHERE dispatch_id=?", [executorSessionId, id]);
         if (request.action === "send" && childReclamationActive(this.store, request.taskId)) {

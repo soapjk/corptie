@@ -537,7 +537,9 @@ struct ThreadItemView: View {
                 }
             }
 
-            if let userMessageStatusLabel {
+            if let detail = outgoingStatus?.inlineDeliveryDetail(languageCode: AppLanguageController.shared.languageCode) {
+                Text(detail).font(.caption).foregroundStyle(userMessageStatusColor)
+            } else if let userMessageStatusLabel {
                 Label(userMessageStatusLabel, systemImage: userMessageStatusIcon)
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(userMessageStatusColor)

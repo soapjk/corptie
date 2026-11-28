@@ -66,7 +66,12 @@ public struct UserMessageStatusPresentation: Equatable, Sendable {
             case .consumed: return nil
             }
             self.queuePosition = kind == .queued && (queuePosition ?? 0) > 0 ? queuePosition : nil
-            failureReason = [.processingFailed, .processingPaused].contains(kind) ? Self.nonempty(processingError ?? executionBlock?.message) : nil
+            switch kind {
+            case .processingFailed, .processingPaused, .queued, .preparing, .deliveryUnknown:
+                failureReason = Self.nonempty(processingError) ?? Self.nonempty(executionBlock?.message)
+            default:
+                failureReason = nil
+            }
             return
         }
         // An unknown authoritative value must not fall back to a stale local
@@ -74,7 +79,7 @@ public struct UserMessageStatusPresentation: Equatable, Sendable {
         if authoritativeStatus != nil {
             kind = .deliveryUnknown
             self.queuePosition = nil
-            failureReason = nil
+            failureReason = Self.nonempty(processingError) ?? Self.nonempty(executionBlock?.message)
             return
         }
         guard let localDeliveryState = Self.nonempty(localDeliveryState) else { return nil }
@@ -101,6 +106,16 @@ public struct UserMessageStatusPresentation: Equatable, Sendable {
             failureReason = nil
         }
         self.queuePosition = nil
+    }
+
+    public func inlineDeliveryDetail(languageCode: String) -> String? {
+        switch kind {
+        case .deliveryFailed, .processingFailed, .processingPaused, .deliveryUnknown,
+             .deliveryBlocked, .queued, .preparing, .waitingToSend, .retrying, .retryStopped:
+            return detail(languageCode: languageCode)
+        default:
+            return nil
+        }
     }
 
     public var symbolName: String {

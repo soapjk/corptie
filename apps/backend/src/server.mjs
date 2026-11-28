@@ -1824,8 +1824,7 @@ const shadowSessionService = new ShadowSessionService({ store: domainStore,
   }
 });
 scheduledSessionTaskService.executionOwner = async (id, actor) => ({
-  ...await shadowSessionService.captureAutomationOwner(id, actor),
-  ...await verificationBudgetService.captureAutomationOwner(id, actor)
+  ...await shadowSessionService.captureAutomationOwner(id, actor)
 });
 scheduledSessionTaskService.resolveRoute = async (id, task) => {
   const ownerId = await shadowSessionService.automationOwner(task);
@@ -1837,7 +1836,6 @@ taskCoordinationService = new TaskCoordinationService({ store: domainStore,
   collaboration: sessionCollaborationService, shadow: shadowSessionService,
   mailbox: sessionMailbox, deletion: taskDeletionService });
 sessionCollaborationService.taskCoordinationService = taskCoordinationService;
-taskCoordinationService.verificationBudget = verificationBudgetService;
 shadowSessionService.onRecovered = () => drainCoordinationEffects();
 checklistContinuationService = new ExecutionChecklistContinuationService({ store: domainStore,
   checklists: executionChecklistService, mailbox: sessionMailbox,

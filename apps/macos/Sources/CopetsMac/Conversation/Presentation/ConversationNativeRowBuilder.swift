@@ -101,7 +101,7 @@ struct ConversationNativeRowBuilder {
                 legacyStatus: item.status,
                 queuePosition: item.queuePosition,
                 processingError: item.processingError,
-                showsPendingAsProcessing: true, executionBlock: item.executionBlock
+                executionBlock: item.executionBlock
             ) : nil
             images = (item.images ?? []).map { image in
                 ChatTimelineImage(
@@ -608,6 +608,9 @@ struct ConversationNativeRowBuilder {
         signatureParts.append(item.type)
         signatureParts.append(item.status ?? "")
         signatureParts.append(item.userMessageStatus ?? "")
+        signatureParts.append(item.processingError ?? "")
+        signatureParts.append(item.executionBlock?.code ?? "")
+        signatureParts.append(item.executionBlock?.message ?? "")
         signatureParts.append(item.withdrawalAvailable == true ? "withdrawable" : "")
         signatureParts.append(item.withdrawnMessage != nil ? "withdrawn" : "")
         signatureParts.append(item.messageOrigin ?? "")

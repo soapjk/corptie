@@ -230,3 +230,6 @@
 "复制阻塞详情" = "Copy blocker details";
 "尚未登记交付作业" = "No delivery operation has been recorded";
 "复制文件差异清单并打开父会话" = "Copy files to compare and open parent session";
+
+"限制会话验证次数" = "Limit verification for this session";
+"会话共 %lld 次" = "%lld batches per session";
