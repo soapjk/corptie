@@ -135,3 +135,27 @@ test('task erasure resumes durable bounded history pages after restart',async t=
  assert.equal(f.seed.selectOne("SELECT count(*) n FROM session_items WHERE session_id=?",[job.sessionId]).n,0);
  assert.deepEqual(f.calls,["native:delete"]);
 });
+
+test('old phase-four jobs drain all inbox ownership paths in bounded commits and fence late events', async t => {
+  const f = await fixture(t);
+  const ref = await f.resolve(f.input.id);
+  const insert = (id, session, logical, binding) => f.seed.db.run(
+    `INSERT INTO provider_event_inbox(provider_id,provider_session_id,provider_event_id,binding_id,
+      logical_session_id,session_id,routing_version,event_type,received_at,raw_payload_json,normalized_event_json,status)
+      VALUES('test','thread',?,?,?,?,1,'event','now','{}','{}','received')`, [id,binding,logical,session]);
+  for (let i = 0; i < 260; i++) insert('logical'+i,null,ref.logicalSessionId,'other');
+  insert('binding',null,null,ref.bindingId);
+  insert('session',f.input.id,null,'other');
+  insert('keep','session:unrelated',null,'other');
+  await f.store.removeSessionApplicationBinding(ref,true,true);
+  f.seed.db.run("UPDATE session_erasure_jobs SET targets_json=json_set(targets_json,'$.historyPage',4)");
+  const count = () => f.seed.selectOne('SELECT count(*) n FROM provider_event_inbox').n;
+  const before = count();
+  const job = await f.store.drainSessionErasurePage(f.input.id);
+  assert.equal(job.historyPage,4);
+  assert.equal(count(),before-128);
+  await f.restart();
+  await f.application().deleteSessionForTaskDeletion(f.input.id);
+  assert.deepEqual(f.seed.selectAll('SELECT provider_event_id FROM provider_event_inbox'),[{provider_event_id:'keep'}]);
+  assert.throws(() => insert('late',null,null,ref.bindingId), /SESSION_PERMANENTLY_DELETED/);
+});

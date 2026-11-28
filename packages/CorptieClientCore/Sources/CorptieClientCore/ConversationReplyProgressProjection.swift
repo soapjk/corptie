@@ -26,6 +26,7 @@ public enum ConversationReplyProgressProjection {
             case .process(_, let items):
                 switch entries[index].processReplyState {
                 case .sending: return "sending"
+                case .confirmingDelivery: return "confirmingDelivery"
                 case .waiting: return "waiting"
                 case .running: return "running"
                 case .completed: return "completed"
@@ -92,6 +93,7 @@ public enum ConversationReplyProgressProjection {
                         if completed { return .completed }
                         switch lastStatus?.lowercased() {
                         case "sending": return .sending
+                        case "confirmingdelivery": return .confirmingDelivery
                         case "waiting": return .waiting
                         case "failed", "error": return .failed
                         case "cancelled", "canceled", "interrupted": return .cancelled

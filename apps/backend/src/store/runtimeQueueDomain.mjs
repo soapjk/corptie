@@ -208,6 +208,13 @@ export function createRuntimeQueueDomain(store, { core, mailbox, productEvents }
       if (!['not_dispatched', 'failed'].includes(outcome.state)) throw new Error('Unsupported runtime queue outcome.');
       const { runtimeDispatchAttempted, mailboxDispatchAttempted, ...source } = task.source ?? {};
       const retry = outcome.state === 'not_dispatched';
+      if (outcome.unsentDeliveryId) {
+        const delivery = store.getMessageDeliveryForMessage(task.source?.messageId ?? task.taskId);
+        if (delivery?.deliveryId !== outcome.unsentDeliveryId || delivery.sessionId !== task.sessionId ||
+            delivery.status !== 'dispatching' || delivery.providerTurnId || delivery.providerAcknowledgedAt)
+          return holdForProviderReceipt(task, '正在确认消息投递结果。');
+        store.updateMessageDelivery(delivery.deliveryId, {status: retry ? 'queued' : 'failed', lastError: outcome.message});
+      }
       task = store.updateAgentTask(task.taskId, { status: retry ? 'queued' : 'running',
         startedAt: retry ? null : task.startedAt, source });
       return block(task, dispatchBlocked(outcome.code ?? 'DISPATCH_FAILED', retry ? (outcome.kind ?? 'waiting') : 'rejected', outcome.message));

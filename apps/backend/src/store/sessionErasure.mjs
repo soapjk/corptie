@@ -31,6 +31,33 @@ export function installSessionErasure({db, selectOne, runDataMigrationOnce}) {
         BEGIN SELECT RAISE(ABORT,'SESSION_PERMANENTLY_DELETED'); END;`);
     }
   });
+  runDataMigrationOnce("session-erasure-event-pages-v2", () => {
+    db.run(`CREATE INDEX IF NOT EXISTS idx_provider_event_inbox_logical_session
+              ON provider_event_inbox(logical_session_id);
+            CREATE INDEX IF NOT EXISTS idx_provider_bindings_erasure_owner
+              ON provider_thread_bindings(logical_session_id, binding_id);
+            CREATE TABLE erased_provider_event_bindings(binding_id TEXT PRIMARY KEY) WITHOUT ROWID;
+            CREATE TRIGGER prevent_erased_inbox_routing BEFORE INSERT ON provider_event_inbox
+            WHEN EXISTS(SELECT 1 FROM erased_session_ids WHERE id=NEW.session_id)
+              OR EXISTS(SELECT 1 FROM erased_provider_event_bindings WHERE binding_id=NEW.binding_id)
+              OR EXISTS(SELECT 1 FROM provider_thread_bindings b JOIN erased_session_ids e
+                ON e.id=b.logical_session_id WHERE b.binding_id=NEW.binding_id)
+            BEGIN SELECT RAISE(ABORT,'SESSION_PERMANENTLY_DELETED'); END;`);
+  });
+
+}
+
+// Keep the ownership paths separate so each page, including an empty last page,
+// can use its own index. Job historyPage 4 from previous releases starts here.
+const ownerBindings = "SELECT binding_id FROM provider_thread_bindings WHERE logical_session_id IN (?,?)";
+export const eventErasurePredicates = [
+  "logical_session_id IN (?,?)",
+  `binding_id IN (${ownerBindings})`,
+  "session_id IN (?,?)"
+];
+
+export function fenceErasedBindings(store, ids) {
+  store.db.run(`INSERT OR IGNORE INTO erased_provider_event_bindings ${ownerBindings}`, ids);
 }
 
 export function eraseSessionRows(store, reference) {
@@ -74,14 +101,12 @@ export function eraseSessionRows(store, reference) {
     "session_ability_preferences","session_ability_activations","session_ability_preference_receipts","mcp_runtime_events"]) {
     db.run(`DELETE FROM ${table} WHERE logical_session_id ${matches}`,arg);
   }
-  db.run(`DELETE FROM provider_event_inbox WHERE logical_session_id ${matches} OR binding_id IN
-    (SELECT binding_id FROM provider_thread_bindings WHERE logical_session_id ${matches})`,[...arg,...arg]);
   db.run(`UPDATE session_collaboration_channel_requests SET request_json='{}',failure_json=NULL
     WHERE requesting_session_id ${matches} OR requested_recipient_session_id ${matches}`,[...arg,...arg]);
   db.run(`DELETE FROM provider_thread_lineage WHERE parent_thread_id IN
     (SELECT provider_thread_id FROM provider_thread_bindings WHERE logical_session_id ${matches})`,arg);
   for (const table of ["agent_sessions","agent_operations","session_events","session_items","session_logs","session_item_archive_v1",
-    "provider_event_inbox","memory_recall_audit","session_association_repair_audit","hub_intent_cache",
+    "memory_recall_audit","session_association_repair_audit","hub_intent_cache",
     "deleted_user_messages","quick_message_stats_v1","quick_message_revisions_v1",
     "session_active_tools","skill_runtime_events","feishu_session_assignments"]) {
     db.run(`DELETE FROM ${table} WHERE session_id ${matches}`,arg);

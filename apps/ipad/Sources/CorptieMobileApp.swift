@@ -1698,7 +1698,7 @@ private struct PadProcessCard: View {
     }
     private var tint: Color {
         switch state {
-        case .sending, .waiting: .secondary
+        case .sending, .waiting, .confirmingDelivery: .secondary
         case .running: .accentColor
         case .completed: .green
         case .failed: .red

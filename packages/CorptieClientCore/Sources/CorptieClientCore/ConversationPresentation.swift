@@ -113,6 +113,7 @@ public extension ClientMessage {
 
     /// The message's own failure reason, so a reply card with zero steps can
     /// still explain itself instead of opening to an empty panel.
+    var timelineDispatchBlockCode: String? { executionBlock?.code }
     var timelineFailureDetail: String? {
         nonEmpty(processingError) ?? nonEmpty(executionBlock?.message)
     }

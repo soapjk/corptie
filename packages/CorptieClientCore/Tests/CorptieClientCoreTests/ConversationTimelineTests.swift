@@ -3,6 +3,13 @@ import Testing
 @testable import CorptieClientCore
 
 struct ConversationTimelineTests {
+    @Test func pendingReceiptShowsConfirmationInsteadOfQueuePosition() {
+        let item = ClientMessage(id: "unknown", text: "pending", submissionState: .confirmingDelivery)
+        let entries = ConversationTimeline.makeEntries(from: [item], showsPendingInputAsProcessing: true)
+        let projected = ConversationReplyProgressProjection.entries(entries)
+        #expect(projected.last?.processReplyState == .confirmingDelivery)
+    }
+
     @Test func terminalTurnControlsOnlyItsOwnCardAndSurvivesAnOlderRunningRecord() throws {
         func turn(_ id: String, _ state: String, ended: Bool = false) throws -> ConversationExecutionTurn {
             let payload: [String: String] = ["turnId": id, "bindingId": "b", "status": state,

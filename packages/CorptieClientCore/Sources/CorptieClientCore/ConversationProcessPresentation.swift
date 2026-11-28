@@ -1,7 +1,7 @@
 import Foundation
 
 public enum ConversationProcessState: Hashable, Sendable {
-        case sending, waiting
+        case sending, waiting, confirmingDelivery
         case running
         case completed
         case failed
@@ -9,7 +9,7 @@ public enum ConversationProcessState: Hashable, Sendable {
 
     public var symbolName: String {
             switch self {
-            case .sending, .waiting: "clock"
+            case .sending, .waiting, .confirmingDelivery: "clock"
             case .running: "ellipsis.circle"
             case .completed: "checkmark.circle.fill"
             case .failed: "exclamationmark.circle.fill"
@@ -46,6 +46,7 @@ public struct ConversationProcessPresentation: Sendable {
         }
         switch state {
         case .sending: return chinese ? "正在发送" : "Sending"
+        case .confirmingDelivery: return chinese ? "正在确认投递结果" : "Confirming delivery"
         case .waiting: return chinese ? "等待执行" : "Waiting to run"
         case .running:
             if count <= 0 { return chinese ? "处理中" : "Working" }

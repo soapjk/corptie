@@ -227,7 +227,7 @@ struct ConversationNativeRowBuilder {
                     } : []
                 return managed + local
             }
-            let expanded = !items.isEmpty && expandedTurnIds.contains(entry.processDisclosureID)
+            let expanded = (!items.isEmpty || !(entry.processFailureDetail ?? "").isEmpty) && expandedTurnIds.contains(entry.processDisclosureID)
             if expanded {
                 processSteps = NativeExecutionTimelineProjection.steps(for: items)
                 let processStepsText = NativeExecutionTimelineProjection.plainText(for: processSteps)
@@ -549,7 +549,7 @@ struct ConversationNativeRowBuilder {
             hasher.combine(expandedTurnIds.contains(ScheduledTriggerPresentation.expansionID(for: item.id)))
             hasher.combine(expandedTurnIds.contains(CollaborationBodyPreview.expansionID(for: item.id)))
         case .process(let turnId, let items):
-            let expanded = !items.isEmpty && expandedTurnIds.contains(entry.processDisclosureID)
+            let expanded = (!items.isEmpty || !(entry.processFailureDetail ?? "").isEmpty) && expandedTurnIds.contains(entry.processDisclosureID)
             hasher.combine(ConversationExecutionTurn.resolve(entry, current: executionTurn))
             hasher.combine(entry.processReplyCompleted)
             hasher.combine(entry.processReplyState)

@@ -196,6 +196,10 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         status = nil; createdAt = nil; queuePosition = nil
         switch submissionState {
         case .sending, .waiting: userMessageStatus = "queued"
+        case .confirmingDelivery:
+            userMessageStatus = "preparing"
+            executionBlock = ClientExecutionBlock(code: "PROVIDER_RECEIPT_PENDING", kind: "waiting",
+                message: "正在确认投递结果", instructionId: nil, sessionId: nil)
         case .running: userMessageStatus = "processing"
         case .completed: userMessageStatus = "consumed"
         case .failed: userMessageStatus = "failed"

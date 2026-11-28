@@ -1719,6 +1719,7 @@ extension CodexThreadItem: CorptieClientCore.ConversationExecutionItem {
     var executionTitle: String { title }
     var timelineTurnID: String { turnId }
     var timelineTurnStatus: String { turnStatus }
+    var timelineDispatchBlockCode: String? { executionBlock?.code }
     var timelineFailureDetail: String? {
         [processingError, executionBlock?.message]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }

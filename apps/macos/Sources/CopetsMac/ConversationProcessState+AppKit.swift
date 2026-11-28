@@ -4,7 +4,7 @@ import CorptieClientCore
 extension ConversationProcessState {
         var color: NSColor {
             switch self {
-            case .sending, .waiting: .secondaryLabelColor
+            case .sending, .waiting, .confirmingDelivery: .secondaryLabelColor
             case .running: .controlAccentColor
             case .completed: .systemGreen
             case .failed: .systemRed

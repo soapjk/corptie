@@ -1,4 +1,4 @@
-import { eraseSessionRows } from "./sessionErasure.mjs";
+import { eraseSessionRows, eventErasurePredicates, fenceErasedBindings } from "./sessionErasure.mjs";
 import { childCreationSource } from "./childCreationSource.mjs";
 import { assignedConflictTargets } from "../application/worktreeExecutionBarrier.mjs";
 import { isMainThread } from "node:worker_threads";
@@ -152,6 +152,15 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
         WHERE logical_session_id IN (?,?) AND raw_manifest_json IS NOT NULL`,[job.sessionId,job.logicalSessionId,job.sessionId]);
       job.hasRawObservations = Boolean(store.selectOne("SELECT 1 FROM session_erasure_observations WHERE session_id=? LIMIT 1",[job.sessionId]));
     }
+    const ids = [job.sessionId, job.logicalSessionId ?? job.sessionId];
+    fenceErasedBindings(store, ids);
+    // Preserve atomic direct deletion for small sessions with no inbox or large history.
+    if (!paged) {
+      paged = eventErasurePredicates.some(predicate =>
+        store.selectOne(`SELECT 1 FROM provider_event_inbox WHERE ${predicate} LIMIT 1`, ids))
+        || ["session_items","session_events","session_item_archive_v1","session_logs"].some(table =>
+          store.selectOne(`SELECT 1 FROM ${table} WHERE session_id IN (?,?) LIMIT 1 OFFSET 128`, ids));
+    }
     if (paged) job.historyPage = 0;
     store.db.run("INSERT INTO session_erasure_jobs VALUES(?,?,?,?)",[job.sessionId,job.logicalSessionId,job.taskId,JSON.stringify(job)]);
     if (paged) {
@@ -296,6 +305,19 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
         store.db.run(`DELETE FROM ${table} WHERE rowid IN
           (SELECT rowid FROM ${table} WHERE session_id IN (?,?) LIMIT 128)`,ids);
         if (store.db.getRowsModified() < 128) job.historyPage++;
+      } else if (job.historyPage < tables.length + eventErasurePredicates.length) {
+        const stage = job.historyPage - tables.length;
+        const ids = [job.sessionId, job.logicalSessionId ?? job.sessionId];
+        if (stage === 0) fenceErasedBindings(store, ids); // Includes jobs from before the migration.
+        const startedAt = performance.now();
+        store.db.run(`DELETE FROM provider_event_inbox WHERE rowid IN (
+          SELECT rowid FROM provider_event_inbox WHERE ${eventErasurePredicates[stage]} LIMIT 128)`, ids);
+        const rows = store.db.getRowsModified();
+        const executionMs = Math.round(performance.now() - startedAt);
+        if (executionMs >= 100) console.warn("[session-erasure.page]", JSON.stringify({
+          sessionId, stage: ["logical_session", "binding", "session"][stage], rows, executionMs
+        }));
+        if (rows < 128) job.historyPage++;
       } else {
         eraseSessionRows(store,job);
         delete job.historyPage;

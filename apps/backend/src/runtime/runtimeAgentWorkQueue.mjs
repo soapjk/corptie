@@ -19,6 +19,7 @@ export function createRuntimeAgentWorkQueue({
   // A claimed operation is no longer queued, but its Session must remain
   // observable until a durable outcome releases it. This is recovery interest,
   // never permission to dispatch the operation again.
+  const pendingSettlements = new Map();
   const watchedSessions = new Set();
   function registerRuntimeQueuedWork(sessionId, taskId) {
     if (!sessionId || !taskId) return;
@@ -122,7 +123,24 @@ export function createRuntimeAgentWorkQueue({
       } while (result === 'retired');
     } finally { draining.delete(sessionId); }
   }
+  async function settleFailure(sessionId, pending) {
+    const { claimed, outcome, retryCount } = pending;
+    let result;
+    try { result = await store.settleRuntimeQueueDispatch(claimed, outcome); }
+    catch (writeError) {
+      if (writeError.outcome !== 'not_submitted') pendingSettlements.delete(sessionId);
+      throw writeError;
+    }
+    pendingSettlements.delete(sessionId);
+    if (result?.status === 'queued') {
+      retries.set(claimed.taskId, retryCount);
+      registerRuntimeQueuedWork(sessionId, claimed.taskId);
+    } else retries.delete(claimed.taskId);
+    return result;
+  }
   async function drain(sessionId) {
+    const pending = pendingSettlements.get(sessionId);
+    if (pending) { await settleFailure(sessionId, pending); return; }
     let state = await snapshot(sessionId);
     if (state.running) {
       if (awaitingDispatchReceipt(state.running) && !state.terminal) {
@@ -229,8 +247,8 @@ export function createRuntimeAgentWorkQueue({
       await store.settleRuntimeQueueDispatch(claimed, { state: 'started', turnId });
       retries.delete(claimed.taskId);
     } catch (error) {
-      logError('agent-work.dispatch', error, { sessionId, taskId: claimed.taskId, stage: 'dispatch' });
-      if (error.committed === true || error.outcome === 'unknown') {
+      logError('agent-work.dispatch', error, { sessionId, taskId: claimed.taskId, stage: error.stage ?? 'dispatch', messageId: claimed.source?.messageId ?? claimed.taskId });
+      if (error.dispatchState !== 'not_sent' && (error.committed === true || error.outcome === 'unknown')) {
         // The intent is already durable. Never issue a compensating failure or
         // replay after a lost write acknowledgment.
         retries.delete(claimed.taskId); throw error;
@@ -241,11 +259,18 @@ export function createRuntimeAgentWorkQueue({
         || ['SESSION_BUSY', 'WORKSPACE_INSPECTION_TRANSIENT'].includes(error.code);
       const pause = error.code === 'PROVIDER_DISABLED' && knownUnsent;
       const shouldRetry = knownUnsent && (pause || retry.shouldRetry);
-      const result = await store.settleRuntimeQueueDispatch(claimed, { state: shouldRetry ? 'not_dispatched' : knownUnsent ? 'failed' : 'unknown',
-        code: error.code, message: error.message, kind: pause ? 'paused' : 'waiting' });
-      if (shouldRetry && result?.status === 'queued') {
-        retries.set(claimed.taskId, retry.retryCount); registerRuntimeQueuedWork(sessionId, claimed.taskId);
-      } else { retries.delete(claimed.taskId); throw error; }
+      const message = error.stage === 'context_assembly' ? '准备消息上下文失败：' + error.message : error.message;
+      const outcome = { state: shouldRetry ? 'not_dispatched' : knownUnsent ? 'failed' : 'unknown',
+        code: error.code, message, kind: pause ? 'paused' : 'waiting', unsentDeliveryId: error.unsentDeliveryId };
+      const pending = { claimed, outcome, retryCount: retry.retryCount };
+      pendingSettlements.set(sessionId, pending);
+      try {
+        await settleFailure(sessionId, pending);
+      } catch (writeError) {
+        logError('agent-work.dispatch.settlement', writeError, { sessionId, taskId: claimed.taskId, stage: 'settlement' });
+        throw error;
+      }
+      if (!shouldRetry) throw error;
     }
   }
   let discoveryFlight = null, lastDiscoveryAt = 0;

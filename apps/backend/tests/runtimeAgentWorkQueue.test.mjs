@@ -552,3 +552,39 @@ for (const attempted of [false, true]) {
     }
   });
 }
+
+test('a timed-out settlement preserves the original failure and retries bookkeeping before another dispatch', async () => {
+  const primary = Object.assign(new Error('context unavailable'), { code:'STORE_QUEUE_TIMEOUT', stage:'context_assembly', dispatchState:'not_sent' });
+  let attempts = 0;
+  const f = fixture({sendUnifiedSessionMessage:async () => { attempts++; throw primary; }});
+  const settle = f.deps.store.settleRuntimeQueueDispatch;
+  f.deps.store.settleRuntimeQueueDispatch = async () => { throw Object.assign(new Error('writer busy'),{outcome:'not_submitted'}); };
+  f.add('message');
+  await assert.rejects(f.queue.drainAgentWork('session'), e => e === primary);
+  f.deps.store.settleRuntimeQueueDispatch = settle;
+  await f.queue.drainAgentWork('session');
+  assert.equal(attempts,1);
+  assert.equal(f.tasks.get('message').status,'queued');
+  assert.match(f.tasks.get('message').lastError,/准备消息上下文失败/);
+});
+
+test('proven pre-send failure reopens the same delivery together with its queue operation', async t => {
+  const {store,task} = await workerQueueFixture(t);
+  let attempts = 0;
+  const deliveryId = 'delivery:queue';
+  const f = fixture({store, sendUnifiedSessionMessage: async sessionId => {
+    const claim = await store.beginMessageDispatch({sessionId, deliveryId, reference:{bindingId:'binding:one'},
+      startedAt:new Date().toISOString()});
+    assert.equal(claim.allowed,true);
+    if (++attempts === 1) throw Object.assign(new Error('writer busy'),{code:'STORE_QUEUE_TIMEOUT',
+      stage:'context_assembly', dispatchState:'not_sent', unsentDeliveryId:deliveryId});
+    return {result:{turnId:'new-turn'}};
+  }});
+  f.queue.registerRuntimeQueuedWork(task.sessionId,task.taskId);
+  await f.queue.drainAgentWork(task.sessionId);
+  assert.equal((await store.getAgentTask(task.taskId)).status,'queued');
+  assert.equal((await store.getMessageDelivery(deliveryId)).status,'queued');
+  await f.queue.drainAgentWork(task.sessionId);
+  assert.equal((await store.getAgentTask(task.taskId)).targetTurnId,'new-turn');
+  assert.equal((await store.getMessageDelivery(deliveryId)).attemptCount,2);
+});

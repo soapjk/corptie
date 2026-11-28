@@ -1,3 +1,4 @@
+import { logError } from "../utils/errorDiagnostics.mjs";
 import { isMissingProviderSession } from "./automaticSessionRecovery.mjs";
 import { randomUUID } from "node:crypto";
 import { isUserConversation, normalizeConversationMessage } from "./conversationMessage.mjs";
@@ -23,6 +24,17 @@ export function createSessionMessageOperation({
   runtimeQueuePosition, publishProviderEventOutbox, scheduleAgentWorkDrain,
   scheduleMemoryExtraction = null, memoryTopicService = null, stopChildren = null
 }) {
+async function recordDispatchError(error, sessionId, deliveryId, status, taskId) {
+  const context = { sessionId, taskId, messageId: deliveryId, stage: error.stage ?? "provider_dispatch" };
+  logError("message.dispatch", error, context);
+  try {
+    const failed = await store.recordMessageDispatchFailure({sessionId, deliveryId, status, message: error.message});
+    if (failed.delivery) error.deliveryStatus = failed.delivery.status;
+  } catch (writeError) {
+    logError("message.dispatch.failure-write", writeError, context);
+  }
+}
+
 async function beforeMessageDispatch(action) {
   try {
     return await action();
@@ -128,9 +140,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     error.dispatchState = "not_sent";
     const deliveryId = source.deliveryId ?? options.agentTask?.source?.deliveryId;
     if (deliveryId) {
-      const failed = await store.recordMessageDispatchFailure({ sessionId: routedSessionId, deliveryId,
-        status: "failed", message: error.message });
-      if (failed.delivery) error.deliveryStatus = failed.delivery.status;
+      await recordDispatchError(error, routedSessionId, deliveryId, "failed", options.agentTask?.taskId);
     }
     throw error;
   }
@@ -258,7 +268,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   } catch (error) {
     // A database acknowledgement can be lost after commit. Neither a retry nor
     // a compensating failure write is justified without a new durable proof.
-    if (error.outcome === "unknown" || error.committed === true) {
+    if ((result && error.outcome === "not_submitted") || (error.dispatchState !== "not_sent" && (error.outcome === "unknown" || error.committed === true))) {
       Object.assign(error, { stage: "message_dispatch_receipt", dispatchState: "unknown", deliveryId,
         providerTurnId: result?.turnId ?? null });
       throw error;
@@ -274,10 +284,12 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
       const unsent = await store.requeueProvenUnsentMessage({ sessionId: routedSessionId, deliveryId });
       if (unsent.requeued) return sendUnifiedSessionMessage(sessionId, input, source, { ...options, missingThreadRetry: true });
     }
-    if (claim.delivery) {
-      const failed = await store.recordMessageDispatchFailure({ sessionId: routedSessionId, deliveryId,
-        status: providerDeliveryFailureStatus(error), message: error.message });
-      if (failed.delivery) error.deliveryStatus = failed.delivery.status;
+    if (claim.delivery && options.agentTask && error.dispatchState === "not_sent") {
+      // Settle both intent and delivery in the queue transaction. Only this
+      // exact claim provides proof that its delivery can be opened for retry.
+      error.unsentDeliveryId = deliveryId;
+    } else if (claim.delivery) {
+      await recordDispatchError(error, routedSessionId, deliveryId, providerDeliveryFailureStatus(error), options.agentTask?.taskId);
     }
     throw error;
   }

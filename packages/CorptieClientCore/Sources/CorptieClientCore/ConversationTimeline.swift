@@ -22,10 +22,12 @@ public protocol ConversationTimelineItem: Sendable {
     var timelineIsWithdrawn: Bool { get }
     /// Why this item failed, when the backend reported a reason. A reply that
     /// never produced a step still has to show one.
+    var timelineDispatchBlockCode: String? { get }
     var timelineFailureDetail: String? { get }
 }
 
 public extension ConversationTimelineItem {
+    var timelineDispatchBlockCode: String? { nil }
     var timelineFailureDetail: String? { nil }
     var executionTurn: ConversationExecutionTurn? { nil }
     var userMessageStatus: String? { nil }
@@ -477,6 +479,7 @@ public static func entriesForTurn<Item: ConversationTimelineItem>(
                     && evidence.timelineTurnID == input.timelineTurnID
                     && ["running", "inprogress", "processing"].contains(evidence.timelineTurnStatus.lowercased())
             }) { return .running }
+            if ["PROVIDER_RECEIPT_PENDING", "PROVIDER_RECEIPT_PENDING_AFTER_RESTART"].contains(input.timelineDispatchBlockCode) { return .confirmingDelivery }
             if input.timelineIsLocalSubmission { return .sending }
             return state == .processing ? .running : .waiting
         }()
