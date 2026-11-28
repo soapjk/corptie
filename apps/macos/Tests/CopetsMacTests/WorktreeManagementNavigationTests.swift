@@ -536,7 +536,7 @@ final class WorktreeManagementNavigationTests: XCTestCase {
         XCTAssertTrue(view.contains("if let sessionId = job.conflictAutomation?.sessionId"))
         XCTAssertEqual(view.components(separatedBy: "conflictSessionButton(job, sessionId: sessionId").count - 1, 3)
         XCTAssertTrue(view.contains("let decision = job.pendingConflictDecision(for: sessionId)"))
-        XCTAssertTrue(view.contains("processingTarget = .init(sessionID: sessionId, messageID: decision.messageId"))
+        XCTAssertFalse(view.contains("MacConflictProcessingPanel"))
         XCTAssertTrue(view.contains("openConflictSession(sessionId: sessionId, taskId: taskId)"))
         XCTAssertTrue(view.contains(".accessibilityHint(decision == nil ?"))
         XCTAssertTrue(console.contains("selectedTaskId = taskId ?? session.taskId"))
