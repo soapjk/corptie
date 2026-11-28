@@ -5,11 +5,13 @@ public struct DevicePairingFailure: Error, Sendable {
     public let code: String
 }
 
-public struct ClientServiceFailure: Error, Equatable, Sendable {
+public struct ClientServiceFailure: LocalizedError, Equatable, Sendable {
     public let statusCode: Int
     public let code: String
     public let message: String?
     public let busyContext: ClientWorktreeBusyContext?
+
+    public var errorDescription: String? { message.map { "\($0)（\(code)）" } ?? code }
 
     public init(statusCode: Int, code: String, message: String? = nil, busyContext: ClientWorktreeBusyContext? = nil) {
         self.statusCode = statusCode

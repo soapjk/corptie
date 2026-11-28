@@ -926,7 +926,7 @@ test('native reclamation skips file delivery and purges without a shadow or a co
   assert.equal(await f.service.repository.getOperation(operationId),null);
 });
 
-for (const mode of ['manual','startup','new']) test(`unbound failed startup retains every worktree (${mode})`, async t => {
+for (const mode of ['manual','startup','new','compensatedSession']) test(`unbound failed startup retains every worktree (${mode})`, async t => {
   const f=await fixture(t);
   const task=f.store.createTask({projectId:f.project.id,title:'NeverStarted',parentTaskId:f.parent.id,mainAgentId:f.agent.agentId},{},
     {expectedParentResourceVersion:f.store.getTask(f.parent.id).resource_version});
@@ -944,8 +944,18 @@ for (const mode of ['manual','startup','new']) test(`unbound failed startup reta
   const command=(...args)=>f.service.store.command('requestNativeChildReclamation',[task.id,actor,...args]);
   const resolveClaim=()=>audit('resolved','startup.effect_resolved',{...claim,evidence:{reason:'verified_no_bound_resource',resourcesRetained:false,decision:'rejected'}});
   if (mode==='new') resolveClaim();
+  if (mode==='compensatedSession') {
+    f.store.markTaskDeletion(f.parent.id,"delete_failed","WORKTREE_UNAVAILABLE");
+    await assert.rejects(command(),{code:"CHILD_DELIVERY_SCOPE_INVALID"});
+    f.store.db.run(`INSERT INTO git_worktrees(worktree_id,repository_id,path,availability,inventory_version,observed_at,
+      dedicated,created_by_startup_operation_id) VALUES('tree:compensated','repo:legacy','/tmp/test-legacy/child',
+      'missing','1',CURRENT_TIMESTAMP,1,'startup:legacy')`);
+    f.store.db.run(`UPDATE project_session_startup_operations SET error_stage='session_creation',worktree_id='tree:compensated',
+      compensation_result_json=? WHERE startup_operation_id='startup:legacy'`,
+      [JSON.stringify({status:"completed",completedSteps:["worktree_removed","task_claim_released"]})]);
+  }
   const {operationId}=await command();
-  if (mode!=='new') {
+  if (mode==='manual' || mode==='startup') {
     const blocked=await settled(f,operationId);
     assert.equal(blocked.errorCode,'STARTUP_ALLOCATION_PATH_MISSING',blocked.errorMessage);
     const choice={operationId,startupId:'startup:legacy'};
