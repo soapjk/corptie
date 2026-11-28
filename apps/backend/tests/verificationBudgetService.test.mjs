@@ -235,6 +235,14 @@ test("simple continue reuses the budget, independent user instruction does not",
   const later = { ...original, task_id: "next", created_at: "2099-01-01", text: "继续" };
   assert.equal((await f.service.operationRoot(later)).instructionId, "instruction:1");
   assert.equal((await f.service.operationRoot({ ...later, text: "Implement an unrelated feature" })).instructionId, "next");
+  f.store.db.run("UPDATE verification_budgets SET pause_reason='recovery_unknown' WHERE instruction_id='instruction:1'");
+  f.store.enqueueAgentTask({ taskId: "follow-up", sessionId: f.sessionId, agentId: f.agent.agentId,
+    kind: "user", priority: 0, text: "查看回收进度", source: { type: "desktop" } });
+  f.store.enqueueAgentTask({ taskId: "continue-after-follow-up", sessionId: f.sessionId, agentId: f.agent.agentId,
+    kind: "user", priority: 0, text: "继续", source: { type: "desktop" } });
+  assert.equal((await f.service.operationRoot(later)).instructionId, "follow-up");
+  assert.equal(await f.service.operationBlock("continue-after-follow-up"), null);
+  assert.equal((await f.service.operationBlock("instruction:1")).code, "VERIFICATION_OUTCOME_UNKNOWN");
 });
 
 test("paired budget API authenticates, scopes the task, and deduplicates user extensions", async t => {

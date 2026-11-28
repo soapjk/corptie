@@ -93,8 +93,12 @@ export class VerificationBudgetDatabaseService {
     }
     const session = this.store.getSession(operation.session_id);
     if (session?.taskId && operation.kind === "user" && /^(继续|继续开发|continue)[。.!！\s]*$/iu.test(operation.text.trim())) {
-      const previous = this.store.selectOne("SELECT instruction_id,task_id,session_id FROM verification_budgets WHERE task_id=? AND created_at<=? ORDER BY created_at DESC LIMIT 1", [session.taskId, operation.created_at]);
-      if (previous) return { instructionId: previous.instruction_id, taskId: previous.task_id, sessionId: previous.session_id };
+      const previous = this.store.selectOne(`SELECT * FROM agent_operations
+        WHERE session_id=? AND kind='user' AND (created_at < ? OR
+          (created_at = ? AND rowid < COALESCE((SELECT rowid FROM agent_operations WHERE task_id=?), 9223372036854775807)))
+        ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+        [operation.session_id, operation.created_at, operation.created_at, operation.task_id]);
+      if (previous) return this.operationRoot(previous, seen);
     }
     return session?.taskId ? { instructionId: operation.task_id, taskId: session.taskId,
       sessionId: this.store.getLogicalSessionByLegacySessionId(operation.session_id)?.logicalSessionId ?? operation.session_id } : null;
