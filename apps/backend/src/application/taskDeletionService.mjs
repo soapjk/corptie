@@ -14,6 +14,7 @@ export class TaskDeletionService {
     this.inspectWorktree = options.inspectWorktree;
     this.removeWorktree = options.removeWorktree;
     this.deleteSession = options.deleteSession;
+    this.pendingSessionErasures = options.pendingSessionErasures;
     this.handleArtifacts = options.handleArtifacts;
     this.authorize = options.authorize;
     this.onChanged = options.onChanged ?? (() => {});
@@ -56,6 +57,11 @@ export class TaskDeletionService {
 
   async requestConflictCleanup(job) {
     const owner = job.details.conflictAutomation;
+    const task = await this.store.getTask(owner.taskId);
+    const dedicatedId = "task:integration_conflicts:" + job.id.replace(/^worktree_integration:/, "");
+    const suffix = task?.id?.slice(dedicatedId.length);
+    if (task?.processing_job_id !== job.id || !task.id.startsWith(dedicatedId)
+      || (suffix && !/^:replacement-[1-9]\d*$/.test(suffix))) return { preserved: true };
     const actor = {type:"conflict_cleanup",id:job.id};
     const accepted = await this.request(owner.taskId,{idempotencyKey:"conflict-cleanup:"+job.id,
       deleteWorktree:true,artifactDisposition:"delete",stopRunning:true},actor);
@@ -441,12 +447,14 @@ export class TaskDeletionService {
         (await this.store.markTaskWorktreeRemoved(taskId));
       }
       if (operationId) (await this.store.updateTaskDeletionOperation(operationId, { stage: "session_cleanup" }));
-      for (const session of (await this.store.listSessionsByTask(taskId))) {
-        await this.deleteSession(session.id, {
+      const ids = new Set((await this.store.listSessionsByTask(taskId)).map(session => session.id));
+      for (const row of await this.pendingSessionErasures?.(taskId) ?? []) ids.add(row.session_id);
+      for (const id of ids) {
+        await this.deleteSession(id, {
           source: "task-deletion",
           taskId
         });
-        deletedSessionIds.push(session.id);
+        deletedSessionIds.push(id);
       }
       await this.cleanupExecutionSpaces?.(taskId);
       if (operationId) (await this.store.updateTaskDeletionOperation(operationId, { stage: "artifact_cleanup" }));

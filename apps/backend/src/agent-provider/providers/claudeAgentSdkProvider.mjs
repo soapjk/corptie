@@ -136,7 +136,7 @@ export function createClaudeAgentSdkProvider(manager, options = {}) {
       const result = await manager.probeBinding(reference.providerSessionId);
       return { ...result, runtimeEpoch: readinessEpoch(reference) };
     },
-    deleteSession: (reference) => manager.delete(reference.providerSessionId),
+    deleteSession: (reference) => manager.delete(reference.providerSessionId, reference),
     disconnectSession: (reference) => manager.disconnect(reference.providerSessionId),
     renameSession: (reference, title) => manager.rename(reference.providerSessionId, title),
     send: (reference, message, context = {}) => manager.send(reference.providerSessionId, message, {

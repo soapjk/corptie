@@ -372,3 +372,15 @@ test("temporary conflict session cleanup deletes only the recorded merged checko
     }
   }
 });
+
+test("conflict cleanup preserves borrowed tasks and only deletes the job's dedicated task", async () => {
+  const job = {id:"worktree_integration:one",details:{conflictAutomation:{taskId:"borrowed"}}};
+  for (const id of ["borrowed","task:integration_conflicts:one:replacement-2"]) {
+    const f = fixture({task:{id,processing_job_id:job.id}});
+    const requested = [];
+    f.service.request = async taskId => { requested.push(taskId); return {operation:{state:"succeeded"}}; };
+    job.details.conflictAutomation.taskId = id;
+    await f.service.requestConflictCleanup(job);
+    assert.deepEqual(requested,id === "borrowed" ? [] : [id]);
+  }
+});

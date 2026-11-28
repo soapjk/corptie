@@ -56,6 +56,7 @@ final class SessionOrganizationController {
                 guard let httpResponse = response as? HTTPURLResponse, (200..<300).contains(httpResponse.statusCode) else {
                     throw URLError(.badServerResponse)
                 }
+                SessionTimelineRepository.shared.remove(session.id)
                 if selectedSession?.id == session.id {
                     closeDetail()
                 }
@@ -185,6 +186,7 @@ final class SessionOrganizationController {
                 guard let httpResponse = response as? HTTPURLResponse, (200..<300).contains(httpResponse.statusCode) else {
                     throw BackendError.message(errorMessage(data) ?? L10n("Could not delete the session."))
                 }
+                SessionTimelineRepository.shared.remove(session.id)
                 if selectedSession?.id == session.id {
                     closeDetail()
                 }

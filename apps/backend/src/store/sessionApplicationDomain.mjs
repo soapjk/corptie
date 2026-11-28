@@ -1,3 +1,4 @@
+import { eraseSessionRows } from "./sessionErasure.mjs";
 import { childCreationSource } from "./childCreationSource.mjs";
 import { assignedConflictTargets } from "../application/worktreeExecutionBarrier.mjs";
 import { isMainThread } from "node:worker_threads";
@@ -123,6 +124,39 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       discussion: readWorkspaceDiscussionHandoff(store, session, messageContext.source?.messageId),
       directUserIntentContext: buildDirectUserMessageEvidence(store, reference, messageContext) };
   }
+  function preparePermanentDeletion(reference, logical) {
+    const session = store.getSession(reference.sessionId);
+    const threads = new Map();
+    function add(target) {
+      if (!target.providerId || !target.providerSessionId) return;
+      if (store.selectOne(`SELECT 1 FROM provider_thread_bindings WHERE provider_id=?
+          AND provider_session_id=? AND logical_session_id IS NOT ? LIMIT 1`,
+        [target.providerId,target.providerSessionId,logical?.logicalSessionId ?? null])) return;
+      const key = JSON.stringify([target.providerId,target.providerSessionId]);
+      const previous = threads.get(key);
+      threads.set(key,{...target,cwd:target.cwd ?? previous?.cwd ?? null,
+        agentSessionId:target.agentSessionId ?? previous?.agentSessionId ?? null});
+    }
+    for (const binding of logical ? store.listProviderThreadBindings(logical.logicalSessionId) : []) {
+      add({ providerId:binding.providerId, providerSessionId:binding.providerSessionId, bindingId:binding.bindingId,
+        hadConversation:store.hasSessionTurnForBinding(reference.sessionId,binding.bindingId),
+        cwd:binding.boundCwd, agentSessionId:binding.providerMetadata?.agentSessionId ?? null });
+    }
+    add({providerId:reference.providerId,providerSessionId:reference.providerSessionId,bindingId:reference.bindingId,
+      hadConversation:reference.bindingId ? store.hasSessionTurnForBinding(reference.sessionId,reference.bindingId) : Boolean(store.selectOne("SELECT 1 FROM session_items WHERE session_id=? LIMIT 1",[reference.sessionId])),
+      cwd:session?.external?.cwd ?? null, agentSessionId:session?.external?.agentSessionId ?? null});
+    const job = {sessionId:reference.sessionId,logicalSessionId:logical?.logicalSessionId ?? null,
+      taskId:session?.taskId ?? null,projectId:session?.projectId ?? null,threads:[...threads.values()]};
+    if (store.selectOne("SELECT 1 FROM sqlite_master WHERE name='observation_turn_executions'")) {
+      store.db.run(`INSERT OR IGNORE INTO session_erasure_observations SELECT ?,turn_execution_id FROM observation_turn_executions
+        WHERE logical_session_id IN (?,?) AND raw_manifest_json IS NOT NULL`,[job.sessionId,job.logicalSessionId,job.sessionId]);
+      job.hasRawObservations = Boolean(store.selectOne("SELECT 1 FROM session_erasure_observations WHERE session_id=? LIMIT 1",[job.sessionId]));
+    }
+    store.db.run("INSERT INTO session_erasure_jobs VALUES(?,?,?,?)",[job.sessionId,job.logicalSessionId,job.taskId,JSON.stringify(job)]);
+    eraseSessionRows(store,job);
+    return job;
+  }
+
   return {
     bindExistingManagedSessionAgent,
     upsertManagedProviderSession,
@@ -236,17 +270,61 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       }
       return retired;
     },
-    removeSessionApplicationBinding(reference) {
+    readSessionErasure(id) {
+      const job = store.selectOne("SELECT targets_json FROM session_erasure_jobs WHERE session_id=? OR logical_id=?", [id,id]);
+      if (job) return JSON.parse(job.targets_json);
+      return store.selectOne("SELECT id FROM erased_session_ids WHERE id=?", [id]) ? {completed:true} : null;
+    },
+    listSessionErasures(taskId = null) {
+      return taskId ? store.selectAll("SELECT session_id FROM session_erasure_jobs WHERE task_id=?", [taskId])
+        : store.selectAll("SELECT session_id FROM session_erasure_jobs ORDER BY session_id");
+    },
+    advanceSessionErasure(sessionId, target) {
+      const row = store.selectOne("SELECT targets_json FROM session_erasure_jobs WHERE session_id=?", [sessionId]);
+      if (!row) return;
+      const job = JSON.parse(row.targets_json);
+      if (target === "complete") {
+        if (job.threads.length) fail("SESSION_PROVIDER_CLEANUP_PENDING");
+        store.db.run("DELETE FROM session_erasure_jobs WHERE session_id=?", [sessionId]);
+      } else {
+        job.threads = job.threads.filter(t => t.providerId !== target.providerId || t.providerSessionId !== target.providerSessionId);
+        store.db.run("UPDATE session_erasure_jobs SET targets_json=? WHERE session_id=?", [JSON.stringify(job),sessionId]);
+      }
+    },
+    replaySessionErasure(reference) {
+      if (!store.selectOne("SELECT id FROM sessions WHERE id=?", [reference.sessionId])) {
+        for (const id of [reference.sessionId,reference.logicalSessionId].filter(Boolean)) {
+          store.db.run("INSERT OR IGNORE INTO erased_session_ids VALUES(?)",[id]);
+        }
+        return;
+      }
+      core.detachSession(reference.sessionId);
+      const logical = store.getLogicalSessionByLegacySessionId(reference.sessionId);
+      const binding = logical?.activeBinding;
+      preparePermanentDeletion({...reference,providerId:binding?.providerId,providerSessionId:binding?.providerSessionId,
+        bindingId:binding?.bindingId},logical);
+    },
+    removeSessionApplicationBinding(reference, permanent = false) {
+      if (permanent) {
+        const existing = store.selectOne("SELECT targets_json FROM session_erasure_jobs WHERE session_id=?", [reference.sessionId]);
+        if (existing) return JSON.parse(existing.targets_json);
+        if (store.selectOne("SELECT 1 FROM erased_session_ids WHERE id=?", [reference.sessionId])) return {completed:true};
+      }
       const logical = currentRoute(reference, { allowMissing: true });
       if (!reference.bindingId && store.hasUnsettledSessionRuntimeWork(reference.sessionId)) fail("SESSION_BINDING_CHANGED");
       core.detachSession(reference.sessionId);
       core.detachSession(reference.providerSessionId);
-      store.deleteLogicalSessionByLegacySessionId(reference.sessionId);
-      store.deleteSession(reference.sessionId);
+      let job;
+      if (permanent) {
+        job = preparePermanentDeletion(reference, logical);
+      } else {
+        store.deleteLogicalSessionByLegacySessionId(reference.sessionId);
+        store.deleteSession(reference.sessionId);
+      }
       productEvents.recordProductEvent({ type: "SessionDeleted", eventId: `session-deleted:${reference.sessionId}:${logical?.logicalSessionId ?? "unbound"}`,
         createdAt: new Date().toISOString(), payload: { sessionId: reference.sessionId,
           logicalSessionId: logical?.logicalSessionId ?? null, provider: reference.providerId }, options: { detachedSession: true } });
-      return true;
+      return job ?? true;
     }
   };
 }

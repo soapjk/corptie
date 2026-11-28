@@ -74,6 +74,18 @@ export class CodeTaskObservabilityService {
       retention: { rawTtlDays: this.rawTtlDays, summaryTtlDays: this.summaryTtlDays, quotaBytes: this.quotaBytes } };
   }
 
+  eraseSessionFiles(sessionId) {
+    if (!this.rawStore) throw storageError("OBSERVATION_DATA_ROOT_UNAVAILABLE");
+    while (true) {
+      const rows = this.store.selectAll("SELECT turn_execution_id FROM session_erasure_observations WHERE session_id=? LIMIT 100",[sessionId]);
+      if (!rows.length) return;
+      for (const row of rows) this.rawStore.remove(row.turn_execution_id);
+      this.store.runInTransaction(() => {
+        for (const row of rows) this.store.db.run("DELETE FROM session_erasure_observations WHERE session_id=? AND turn_execution_id=?",[sessionId,row.turn_execution_id]);
+      });
+    }
+  }
+
   ingestProviderEvent(context = {}) {
     const envelope = providerObservationEnvelope(context);
     if (!envelope) return { state: "skipped", reason: "event_without_turn" };
@@ -359,6 +371,9 @@ export class CodeTaskObservabilityService {
         created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
         UNIQUE(logical_session_id,provider_binding_id,binding_generation,turn_id,turn_execution_id)
       );
+      CREATE TRIGGER IF NOT EXISTS prevent_erased_observation_execution BEFORE INSERT ON observation_turn_executions
+        WHEN EXISTS(SELECT 1 FROM erased_session_ids WHERE id=NEW.logical_session_id)
+        BEGIN SELECT RAISE(ABORT,'SESSION_PERMANENTLY_DELETED'); END;
       CREATE INDEX IF NOT EXISTS idx_observation_execution_session_turn
         ON observation_turn_executions(logical_session_id,turn_id,created_at);
       CREATE TABLE IF NOT EXISTS observation_correlation_index (
@@ -592,6 +607,12 @@ class ExternalObservationStore {
       }
     }
     return { status: "completed", deleted, usageBytes: this.usageBytes, quotaBytes: this.quotaBytes };
+  }
+  remove(turnExecutionId) {
+    const path = this.#path(turnExecutionId);
+    try { unlinkSync(path); } catch (error) { if (error.code !== "ENOENT") throw error; }
+    this.usageBytes = Math.max(0,this.usageBytes - (this.objectSizes.get(path) ?? 0));
+    this.objectSizes.delete(path);
   }
   #path(turnExecutionId) { return join(this.root, `${sha256(turnExecutionId)}.ndjson`); }
   #scanUsage() {

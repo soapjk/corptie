@@ -1196,7 +1196,7 @@ test("unusable replacement cleanup removes the local Session even when the Provi
   ]]);
 });
 
-test("Task deletion retires its local Session when Provider deletion times out", async () => {
+test("Task deletion propagates an unconfirmed Provider deletion", async () => {
   const calls = [];
   const provider = new CallbackAgentProvider({
     id: "provider-neutral-timeout",
@@ -1229,27 +1229,11 @@ test("Task deletion retires its local Session when Provider deletion times out",
     }
   });
 
-  const deleted = await service.deleteSessionForTaskDeletion("logical:task-owned", {
-    source: "task-deletion",
-    taskId: "task:owned"
-  });
+  await assert.rejects(service.deleteSessionForTaskDeletion("logical:task-owned", {
+    source: "task-deletion", taskId: "task:owned"
+  }), {code:"PROVIDER_REQUEST_TIMEOUT"});
+  assert.deepEqual(calls,[]);
 
-  assert.deepEqual(deleted, {
-    ok: true,
-    deleted: true,
-    sessionId: "session:task-owned",
-    logicalSessionId: "logical:task-owned",
-    providerId: "provider-neutral-timeout",
-    providerDeleted: false,
-    providerErrorCode: "PROVIDER_REQUEST_TIMEOUT"
-  });
-  assert.deepEqual(calls, [[
-    "removeSessionBinding",
-    "session:task-owned",
-    "PROVIDER_REQUEST_TIMEOUT",
-    "task-deletion",
-    "task:owned"
-  ]]);
 });
 
 test("Provider deletion and product binding removal remain separate lifecycle steps", async () => {
@@ -1294,11 +1278,8 @@ test("explicit Provider refusal preserves ordinary Sessions while Task deletion 
   await assert.rejects(service.deleteSession("logical:refusal"), error => error === outcome);
   assert.equal(removed.length, 0);
   outcome = false;
-  const forced = await service.deleteSessionForTaskDeletion("logical:refusal");
-  assert.equal(forced.deleted, true);
-  assert.equal(forced.providerDeleted, false);
-  assert.equal(forced.providerErrorCode, "PROVIDER_SESSION_DELETE_REJECTED");
-  assert.equal(removed.length, 1);
+  await assert.rejects(service.deleteSessionForTaskDeletion("logical:refusal"), {code:"PROVIDER_SESSION_DELETE_REJECTED"});
+  assert.equal(removed.length,0);
 });
 
 test("Session recovery rebuilds and passes the Provider-neutral Tool Host attachment", async () => {

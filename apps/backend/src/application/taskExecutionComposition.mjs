@@ -26,15 +26,8 @@ export function createTaskExecutionComposition({
     },
     inspectWorktree: inspectTaskWorktree,
     removeWorktree: (input) => removeTaskDeletionWorktree(input),
-    deleteSession: async (sessionId, context) => {
-      const result = await sessionApplicationService.deleteSessionForTaskDeletion(sessionId, context);
-      if (result.providerDeleted === false) {
-        console.warn(
-          `[task-deletion] retired local Session after Provider cleanup failed session=${sessionId} provider=${result.providerId} code=${result.providerErrorCode ?? "unknown"}`
-        );
-      }
-      return result;
-    },
+    deleteSession: (id, context) => sessionApplicationService.deleteSessionForTaskDeletion(id, context),
+    pendingSessionErasures: taskId => store.listSessionErasures(taskId),
     handleArtifacts: async ({ task, artifacts, disposition, actor, operationId }) => {
       if (actor?.type === "parent_session" && (disposition === "retain" || !artifacts.length)) return { disposition, preserved: true };
       if (actor?.type === "parent_session") return artifactService.disposeBoundArtifactsForTaskDeletion(

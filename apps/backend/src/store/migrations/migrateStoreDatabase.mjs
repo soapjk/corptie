@@ -1,3 +1,4 @@
+import { installSessionErasure } from "../sessionErasure.mjs";
 import { migrateProjectIdentity } from "./projectIdentityMigration.mjs";
 import { repairStartupReceiptHashes } from "./startupReceiptRepair.mjs";
 import { migrateAutomationSources } from "./automationMigrations.mjs";
@@ -417,6 +418,7 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     db.run(artifactRetentionTriggers);
     migrateDispatchResponses({ db, selectAll, selectOne, runDataMigrationOnce });
     repairCompletedDispatchTurns({ db, selectAll, runDataMigrationOnce });
+    installSessionErasure({ db, selectOne, runDataMigrationOnce });
     report(7); // finalize
 
 }

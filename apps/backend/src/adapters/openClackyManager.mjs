@@ -261,7 +261,8 @@ export class OpenClackyManager {
   }
 
   async delete(sessionId) {
-    await this.request(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
+    try { await this.request(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" }); }
+    catch (error) { if (error.statusCode !== 404) throw error; }
     this.sockets.get(sessionId)?.close?.();
     this.sockets.delete(sessionId);
     this.ownedSessionIds.delete(sessionId);

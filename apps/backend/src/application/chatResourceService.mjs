@@ -229,6 +229,21 @@ export class ChatResourceService {
     return { removed: true };
   }
 
+  async reclaimSession(job) {
+    await this.initialize();
+    const id = job.logicalSessionId ?? job.sessionId;
+    for (const value of [id, job.taskId, job.projectId].filter(Boolean)) {
+      if ([".", ".."].includes(safeSegment(value))) throw resourceError("CHAT_RESOURCE_RECLAMATION_SCOPE_INVALID","Invalid resource scope",409);
+    }
+    const relative = this.#relativeDirectory({logicalSessionId:id,metadata:{session:job}});
+    const directory = this.#safePath(join(relative,".."));
+    const expectedParent = resolve(this.canonicalEnvironmentRoot,relative,"../..");
+    const parent = await realpath(join(directory,"..")).catch(error=>{if(error.code==="ENOENT")return null;throw error;});
+    if (!parent) return;
+    if (parent !== expectedParent) throw resourceError("CHAT_RESOURCE_RECLAMATION_SCOPE_INVALID","Managed resource root changed",409);
+    await rm(join(parent,basename(directory)),{recursive:true,force:true});
+  }
+
   async reclaimDeletedTask(taskId) {
     if(typeof this.store?.readDeletedChildChatResourceScope!=="function")throw new TypeError("Chat resource cleanup requires the asynchronous database port.");
     const scope=await this.store.readDeletedChildChatResourceScope(taskId);
@@ -327,7 +342,7 @@ export class ChatResourceService {
 // Once admission is paused, already accepted operations may finish; no new
 // import or cleanup can escape the migration/shutdown drain.
 for(const name of ['readMessageResource','importImage','readImage','importImageData','removeUnsentImage',
-  'reclaimDeletedTask','copyForkMetadata','exists']) {
+  'reclaimSession','reclaimDeletedTask','copyForkMetadata','exists']) {
   const execute=ChatResourceService.prototype[name];
   Object.defineProperty(ChatResourceService.prototype,name,{value:function(...args){
     if(this.lifecycleContext.getStore()===this)return execute.apply(this,args);

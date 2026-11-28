@@ -1,3 +1,4 @@
+import { createSessionErasure } from "./sessionErasureService.mjs";
 import { renderProviderSwitchHistory } from "./sessionRecovery.mjs";
 import { DEVELOPMENT_WORKFLOW_INSTRUCTIONS } from "./executionChecklistInstructions.mjs";
 import { SessionApplicationService } from "../agent-provider/sessionApplicationService.mjs";
@@ -12,7 +13,7 @@ import { resolveTaskCreationDefaults } from "../utils/newSessionDefaults.mjs";
 // Product policy wired into the common Session service. Later-created services
 // enter through narrow deferred operations to preserve startup dependency order.
 export function createSessionApplicationComposition({
-  store, readSettings = () => ({}), agentProviderRegistry, sessionBindingRepository, toolHostService, toolMaterializationPort,
+  store, chatResourceService, turnObservability, erasureDirectory, readSettings = () => ({}), agentProviderRegistry, sessionBindingRepository, toolHostService, toolMaterializationPort,
   requiredToolDomainsForSession, assertForkDispatchAllowed, assertSessionRecoveryMessageBoundary,
   recoverSession, requireSessionReference, projectChatContextService, resolveContextReferences,
   artifactService, memoryRecallService, memoryTopicService, mcpAssignmentRevisionForAgent,
@@ -20,8 +21,10 @@ export function createSessionApplicationComposition({
   ensureCollaborationAgentForSession, ensureLogicalRouteForProviderSession,
   sessionWithLogicalWorkspace, collaborationCore, emitEvent
 }) {
+  const erasure = createSessionErasure({store, registry:agentProviderRegistry, resources:chatResourceService, observations:turnObservability, directory:erasureDirectory});
   const sessionApplicationService = new SessionApplicationService({
     registry: agentProviderRegistry,
+    eraseSession: erasure.erase,
     resolveExecutionPolicy: ({ reference, context }) => store.readSessionExecutionPolicy(reference
       ? { reference: referenceIdentity(reference) } : { context: creationScope(context) }),
     prepareProviderHistory: async (reference, range) => {
@@ -249,6 +252,7 @@ export function createSessionApplicationComposition({
     persistModelSelection: input => store.persistSessionModelConfiguration({ ...input, reference: referenceIdentity(input.reference) }),
     removeSessionBinding: ({ reference }) => store.removeSessionApplicationBinding(referenceIdentity(reference))
   });
+  sessionApplicationService.replaySessionErasures = erasure.replay;
   return sessionApplicationService;
 }
 

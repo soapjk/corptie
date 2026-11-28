@@ -20,6 +20,7 @@ export class SessionNotFoundError extends Error {
 export class SessionApplicationService {
   constructor(options = {}) {
     this.registry = options.registry;
+    this.eraseSession = options.eraseSession;
     this.prepareProviderHistory = options.prepareProviderHistory;
     this.updateHistoryDelivery = options.updateHistoryDelivery;
     this.resolveExecutionPolicy = options.resolveExecutionPolicy ?? (() => null);
@@ -445,17 +446,12 @@ export class SessionApplicationService {
 
   async deleteSession(sessionId, context = {}) {
     this.invalidateSessionContext(sessionId);
+    if (this.eraseSession) return this.eraseSession(sessionId, context, this);
     return this.#deleteSession(sessionId, context, false);
   }
 
-  // A Task owns its associated Session resources. Deleting that Task must not
-  // leave the local ownership graph permanently blocked because an external
-  // Provider is unavailable or its delete operation times out. Provider
-  // cleanup is still attempted first and its result is returned for audit,
-  // while the product binding is retired regardless of Provider availability.
   async deleteSessionForTaskDeletion(sessionId, context = {}) {
-    this.invalidateSessionContext(sessionId);
-    return this.#deleteSession(sessionId, context, true);
+    return this.deleteSession(sessionId, context);
   }
 
   async #ensureRequiredDomains(context) {
