@@ -288,7 +288,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
           WHERE NOT EXISTS (SELECT 1 FROM child_task_delivery_operations d
             JOIN task_deletion_operations o ON o.operation_id=json_extract(d.progress_json,'$.deletionOperationId')
             WHERE d.child_task_id=j.task_id AND o.task_id=j.task_id AND d.phase='cleanup'
-              AND d.state IN ('running','waiting','queued') AND o.state IN ('running','queued','failed')
+              AND (d.state IN ('running','waiting','queued') OR (d.state='blocked' AND d.error_code='CHILD_DELIVERY_RECEIPT_MISSING')) AND o.state IN ('running','queued','failed')
               AND json_extract(o.input_json,'$.actor.type')='child_delivery'
               AND json_extract(o.input_json,'$.actor.id')=d.operation_id)
           ORDER BY j.session_id`);

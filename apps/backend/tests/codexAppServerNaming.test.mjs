@@ -1032,3 +1032,11 @@ test("Codex resolves the configured executable when starting its process", async
   assert.equal(launched, configured);
   client.close();
 });
+
+test("deleteThread accepts the RPC missing-rollout receipt only for its target", async () => {
+  const client = new CodexAppServerClient();
+  client.initialize = async () => {};
+  client.request = async () => { throw codexResponseError({code:-32600,message:"no rollout found for thread id thread-a"}); };
+  assert.equal(await client.deleteThread("thread-a"), true);
+  await assert.rejects(client.deleteThread("thread-b"), /no rollout found/);
+});

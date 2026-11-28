@@ -134,7 +134,11 @@ function reconcileCleanupClaim(store,row, startup = false) {
         OR (? AND o.state='running' AND o.stage='session_cleanup'
           AND EXISTS(SELECT 1 FROM tasks t WHERE t.id=o.task_id AND t.deletion_worktree_removed_at IS NOT NULL)
           AND EXISTS(SELECT 1 FROM session_erasure_jobs j WHERE j.task_id=o.task_id
-            AND json_type(j.targets_json,'$.historyPage')='integer')))`,[effect.input.operationId,Number(startup)]);
+            AND (json_type(j.targets_json,'$.historyPage')='integer' OR
+              (json_extract(j.targets_json,'$.sessionId')=j.session_id
+                AND json_type(j.targets_json,'$.threads')='array'
+                AND EXISTS(SELECT 1 FROM erased_session_ids e WHERE e.id=j.session_id)
+                AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.id=j.session_id))))))`,[effect.input.operationId,Number(startup)]);
   if (!op) return false;
   if (op.deletion_state === "running") {
     // The previous process stopped during local, checkpointed erasure. Hand
