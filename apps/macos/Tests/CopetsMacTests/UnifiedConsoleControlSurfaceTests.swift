@@ -974,7 +974,8 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(taskRows.contains("taskRow(task, showsHoverFeedback: showsHoverFeedback)"))
         #expect(!outline.contains("projectChatRow(row)"))
         #expect(!outline.contains("Start Project Chat"))
-        #expect(outline.contains("sessionRow(row, showsHoverFeedback: false)"))
+        #expect(outline.contains("ConsoleSidebarSessionRow(row: row"))
+        #expect(outline.contains("sessionContextMenuContent(for: session, isRenaming: isRenaming)"))
         #expect(outline.contains("projectContextMenuContent(for: project)"))
         #expect(!source.contains("projectOutlineContextMenu(for project: Project)"))
         #expect(!source.contains("ConsoleProjectOutlineContextTarget"))
@@ -1125,7 +1126,7 @@ struct UnifiedConsoleControlSurfaceTests {
 
         #expect(host.contains("ConsoleProjectChatRowContent("))
         #expect(!host.contains("sessionRow(row, subtitle: L10n(\"Project discussion\"))"))
-        #expect(row.contains("HStack(spacing: 9)"))
+        #expect(row.contains("Text(resolvedProjectName)"))
         #expect(row.contains(".frame(width: 8, height: 8)"))
         #expect(row.contains(".font(WorkbenchTypography.font(for: .navigation))"))
         #expect(row.contains(".lineLimit(1)"))
@@ -1146,10 +1147,10 @@ struct UnifiedConsoleControlSurfaceTests {
 
         #expect(host.contains("return ConsoleSessionRow("))
         #expect(row.components(separatedBy: "ConsoleSessionListItem(showsHoverFeedback:").count == 4)
-        #expect(row.contains("HStack(spacing: 9)"))
+        #expect(row.contains("Text(resolvedProjectName)"))
         #expect(row.contains(".frame(width: 8, height: 8)"))
         #expect(row.contains(".font(WorkbenchTypography.font(for: .navigation))"))
-        #expect(row.contains(".padding(.vertical, 4)"))
+        #expect(row.contains("Text(branch)"))
         #expect(!row.contains("CompactSessionRow("))
     }
 

@@ -14,11 +14,17 @@ final class UserMessageStatusSurfaceTests: XCTestCase {
             for value in ["queued", "processing", "confirmed", "failed"] {
                 let status = try XCTUnwrap(UserMessageStatusPresentation(authoritativeStatus: value, legacyStatus: nil))
                 let message = row(status)
+                let layout = NativeTimelineLayoutCache.shared.intrinsicContent(for: message, columnWidth: 1000, skin: skin)
+                XCTAssertEqual(layout.attributedText.string, message.nativeText)
                 cell.frame = NSRect(x: 0, y: 0, width: 1000, height: 100)
                 cell.setContent(message, availableWidth: 1000, onToggleExpansion: { _ in })
                 cell.layoutSubtreeIfNeeded()
                 let card = try XCTUnwrap(descendants(cell).first { $0.identifier?.rawValue == "chat.timeline.card" })
-                XCTAssertEqual(card.toolTip, status.detail(languageCode: Locale.current.language.languageCode?.identifier ?? "en"))
+                let icon = try XCTUnwrap(descendants(card).first { $0.identifier?.rawValue == "chat.timeline.message-status" } as? NSButton)
+                XCTAssertFalse(icon.isHidden)
+                XCTAssertEqual(icon.imagePosition, .imageOnly)
+                XCTAssertEqual(icon.toolTip, status.detail(languageCode: Locale.current.language.languageCode?.identifier ?? "en"))
+                XCTAssertEqual(icon.accessibilityLabel(), icon.toolTip)
                 XCTAssertFalse(descendants(cell).contains { $0.identifier?.rawValue == "chat.timeline.message-glow" })
             }
         }

@@ -75,41 +75,11 @@ struct SessionSidebarFunctionBarGlassModifier: ViewModifier {
     }
 }
 
-/// The title and existing status controls occupy the first line. Branding has
-/// its own space, including at narrow sidebar widths.
-private struct ConsoleSessionRowLabel<Content: View>: View {
-    let session: TaskSession?
-    var projectName: String? = nil
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            content()
-            HStack(spacing: 5) {
-                Image(nsImage: CorptieBrandAssets.appIcon ?? NSApplication.shared.applicationIconImage)
-                    .resizable().scaledToFit().frame(width: 16, height: 16)
-                    .accessibilityLabel("Corptie")
-                if let session {
-                    let identity = SessionTitleIdentity.resolve(.init(session: session),
-                        roles: AppStateStore.shared.state.roles,
-                        providers: BackendClient.shared.modelCatalog.agentProviders)
-                    SessionTitleIdentityIcons(identity: identity, size: 16)
-                }
-                if let projectName {
-                    Text(projectName).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
-                }
-            }
-        }
-        .padding(.vertical, 4)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-    }
-}
-
 /// Chat Session rows intentionally share the same visual metrics as Task rows
 /// so switching between the two groups does not change navigation density. It
 /// observes the stable row model directly so content-only patches stay local.
 struct ConsoleSessionRow<MenuContent: View>: View {
+    var isSelected = false
     var task: CorptieTask? = nil
     var projectName: String? = nil
     var showsHoverFeedback = true
@@ -124,7 +94,7 @@ struct ConsoleSessionRow<MenuContent: View>: View {
         let session = row.session
         ConsoleSessionListItem(showsHoverFeedback: showsHoverFeedback,
             title: session.resolvedSessionKind == .projectChat ? L10n("Project Chat") : task?.title ?? row.listTitle,
-            task: task, session: session, projectName: projectName,
+            task: task, session: session, projectName: projectName, isSelected: isSelected,
             isUnread: isSessionUnread(session), isActive: isActive) {
                 selectionRequested(session)
             }
@@ -215,18 +185,28 @@ struct ConsoleSessionListItem: View {
         return activity
     }
 
+    private var resolvedProjectName: String {
+        if let projectName { return projectName }
+        let projectID = task?.projectId ?? session?.projectId
+        return projectID.flatMap { AppStateStore.shared.project($0)?.name } ?? L10n("未关联项目")
+    }
+
+    private var activityIndicator: some View {
+        TaskActivityIndicator(activity: sessionActivity, lifecycleState: task?.lifecycleState ?? "",
+            label: L10nFormat("Session: %@", sessionActivity.label), isActive: isActive)
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             Button(action: onOpen) {
-                ConsoleSessionRowLabel(session: session, projectName: projectName) {
-                    HStack(spacing: 9) {
-                        Text(title)
-                            .font(WorkbenchTypography.font(for: .navigation))
-                            .lineLimit(1)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 4) {
+                        Text(resolvedProjectName)
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
                         if task?.hasPendingScheduledWake == true {
                             ConsoleScheduledWakeIcon()
                         }
-                        Spacer(minLength: 0)
                         if (session?.mailboxPendingCount ?? 0) > 0 {
                             Image(systemName: "envelope.badge").font(.caption2).foregroundStyle(.secondary)
                                 .accessibilityLabel("信箱有待处理消息")
@@ -234,9 +214,15 @@ struct ConsoleSessionListItem: View {
                         if session?.verificationPause != nil { Label("验证预算耗尽", systemImage: "pause.circle").font(.caption2).foregroundStyle(.orange) }
                         if let outlineActivity {
                             if outlineActivity.sessionId == nil { OutlineActivityLabel(activity: outlineActivity) }
-                        } else if task?.parentTaskId != nil || [.processing, .waitingForInput, .paused, .failed].contains(sessionActivity) {
-                            TaskActivityIndicator(activity: sessionActivity, lifecycleState: task?.lifecycleState ?? "",
-                                label: L10nFormat("Session: %@", sessionActivity.label), isActive: isActive)
+                        } else if sessionActivity == .processing {
+                            activityIndicator
+                            Text(sessionActivity.label).foregroundStyle(Color.accentColor)
+                            if let turn = session?.executionTurn, turn.processState == .running, turn.endedAt == nil,
+                               let start = turn.startedAt.flatMap(ISO8601DateFormatter.corptieThreadItemDate(from:)), start <= Date.now {
+                                Text(start, style: .timer).monospacedDigit().fixedSize().foregroundStyle(Color.accentColor)
+                            }
+                        } else if task?.parentTaskId != nil || [.waitingForInput, .paused, .failed].contains(sessionActivity) {
+                            activityIndicator
                         }
                         if task?.deletionStatus == "deleting", outlineActivity == nil {
                             ProgressView()
@@ -251,7 +237,27 @@ struct ConsoleSessionListItem: View {
                                 .help(L10n("Unread Session"))
                         }
                     }
+                    .font(.caption)
+                    Text(title)
+                        .font(WorkbenchTypography.font(for: .navigation))
+                        .fontWeight(.semibold)
+                    HStack(spacing: 5) {
+                        if let branch = session?.external?.workspace?.branchName {
+                            Text(branch).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
+                        if let session {
+                            let identity = SessionTitleIdentity.resolve(.init(session: session),
+                                roles: AppStateStore.shared.state.roles,
+                                providers: BackendClient.shared.modelCatalog.agentProviders)
+                            SessionTitleIdentityIcons(identity: identity, size: 14)
+                        }
+                    }
+                    .frame(minHeight: 14)
                 }
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
             if let task, let activity = outlineActivity, let sessionId = activity.sessionId {
                 Button {
@@ -261,6 +267,14 @@ struct ConsoleSessionListItem: View {
                 }
                 .accessibilityIdentifier("task.conflictStatus." + task.id)
             }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.65), in: RoundedRectangle(cornerRadius: 7))
+        .overlay {
+            RoundedRectangle(cornerRadius: 7)
+                .strokeBorder(isSelected ? Color.accentColor.opacity(0.5) : Color.secondary.opacity(0.2))
+                .allowsHitTesting(false)
         }
         .buttonStyle(SessionSelectionPressStyle())
         .consoleHoverFeedback(enabled: showsHoverFeedback)

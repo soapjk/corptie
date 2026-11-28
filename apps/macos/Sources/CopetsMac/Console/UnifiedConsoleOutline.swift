@@ -391,7 +391,7 @@ enum ConsoleNativeOutlineEntry: Identifiable {
     case more(String, Int)
     case moreChats
 
-    static let sessionHeight: CGFloat = 46
+    static let sessionHeight: CGFloat = 76
 
     var sessionRowHeight: CGFloat? {
         switch self {
