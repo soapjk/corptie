@@ -119,3 +119,12 @@ test("budget dispatch pause is structured and terminal failure takes precedence"
   const failed=api.agentWorkTimelineItem({...task,status:'failed',lastError:'restart interrupted'},'recipient',2);
   assert.equal(failed.userMessageStatus,'failed');assert.equal(failed.executionBlock.kind,'settled');
 });
+
+test("failed new Session confirmation shows the target title and reason before the description", () => {
+  const {api} = fixture();
+  const card = api.sessionChannelAuthorizationTimelineItem({requestId:"r",requestingSessionId:"sender",
+    request:{title:"HA-ViD",body:"运行测试"},status:"failed",failure:{code:"START_FAILED",message:"启动失败 password=test-secret"}},"sender");
+  assert.equal(card.turnStatus,"failed");
+  assert.equal(card.collaborationTaskTitle,"HA-ViD");
+  assert.equal(card.presentationText,"启动失败 password=[REDACTED] · START_FAILED\n\n运行测试");
+});

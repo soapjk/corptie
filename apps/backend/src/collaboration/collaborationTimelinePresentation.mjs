@@ -1,3 +1,4 @@
+import { redactInlineSecrets } from "../utils/providerRawMetadata.mjs";
 import { childManagementRelation } from "../application/childManagementRoute.mjs";
 import { collaborationProjectPresentation } from "./collaborationProjectPresentation.mjs";
 import { userMessageStatusForAgentWork, agentWorkExecutionBlock } from "../utils/agentWorkQueue.mjs";
@@ -67,10 +68,15 @@ export function createCollaborationTimelinePresentation({ store, sessionChannelS
     const targetProjectId = recipientSession?.projectId ?? request.targetProjectId ?? null;
     const projectPresentation = collaborationProjectPresentation(store, { sourceProjectId, targetProjectId });
     const status = channelRequest.status ?? "pending";
+    const body = request.summary ?? request.body ?? "";
+    const failure = channelRequest.failure;
+    const failureText = status === "failed" && failure
+      ? redactInlineSecrets([failure.message, failure.code].filter(Boolean).join(" · ")).slice(0, 512)
+      : null;
     return {
       id: `session-channel-authorization:${channelRequest.requestId}`,
       turnId: `session-channel-authorization:${channelRequest.requestId}`,
-      turnStatus: status === "pending" ? "waiting_approval" : "completed",
+      turnStatus: status === "pending" ? "waiting_approval" : status === "failed" ? "failed" : "completed",
       type: "collaborationConfirmation",
       title: "Authorize Session Channel",
       text: "",
@@ -78,7 +84,8 @@ export function createCollaborationTimelinePresentation({ store, sessionChannelS
       createdAt: channelRequest.createdAt,
       sourceType: "session_channel_authorization",
       presentationRole: "collaboration_confirmation",
-      presentationText: request.summary ?? request.body ?? "",
+      presentationText: failureText ? [failureText, body].filter(Boolean).join("\n\n") : body,
+      collaborationTaskTitle: recipientSession ? null : request.title ?? null,
       collaborationConfirmationId: channelRequest.requestId,
       collaborationAuthorizationKind: "session_channel",
       collaborationInitiatorSessionId: channelRequest.requestingSessionId,

@@ -1,3 +1,4 @@
+import { generatedEntityTitle } from "../domain/entityTitlePolicy.mjs";
 import { randomUUID } from "node:crypto";
 
 const CHANNEL_STATUSES = new Set(["pending_authorization", "active", "revoked", "legacy_unresolved"]);
@@ -80,7 +81,7 @@ export class SessionChannelService {
       targetProjectId: optionalText(input.targetProjectId),
       sessionAgentId: optionalText(input.sessionAgentId),
       taskId: optionalText(input.taskId),
-      title: optionalText(input.title),
+      title: channelTitle(input, recipient?.logicalSessionId),
       summary: optionalText(input.summary) ?? body,
       sourceContext: this.#resourceContext(source.logicalSessionId)
     };
@@ -759,12 +760,14 @@ export class SessionChannelService {
   }
 
   #presentRequest(row) {
+    const request = parseJson(row.request_json, {});
+    if (!row.requested_recipient_session_id && row.status === "pending") request.title = channelTitle(request);
     return {
       requestId: row.request_id,
       channelId: row.channel_id ?? null,
       requestingSessionId: row.requesting_session_id,
       requestedRecipientSessionId: row.requested_recipient_session_id ?? null,
-      request: parseJson(row.request_json, {}),
+      request,
       status: row.status,
       idempotencyKey: row.idempotency_key,
       firstMessageId: row.first_message_id ?? null,
@@ -794,6 +797,14 @@ function normalizeMessageKind(value) {
   return kind;
 }
 
+function channelTitle(input, recipientSessionId) {
+  const title = optionalText(input.title);
+  if (recipientSessionId) return title;
+  const description = optionalText(input.summary) ?? optionalText(input.body) ?? "";
+  const fromDescription = generatedEntityTitle(Array.from(description).slice(0, 32).join(""), "新任务");
+  return title ? generatedEntityTitle(title.replace(/\p{Dash_Punctuation}/gu, "-"), fromDescription) : fromDescription;
+}
+
 function sameChannelRequest(existing, input, recipientSessionId) {
   const stored = existing.request ?? {};
   return existing.requestedRecipientSessionId === recipientSessionId
@@ -804,7 +815,7 @@ function sameChannelRequest(existing, input, recipientSessionId) {
     && (stored.targetProjectId ?? null) === optionalText(input.targetProjectId)
     && (stored.sessionAgentId ?? null) === optionalText(input.sessionAgentId)
     && (stored.taskId ?? null) === optionalText(input.taskId)
-    && (stored.title ?? null) === optionalText(input.title)
+    && channelTitle(stored, recipientSessionId) === channelTitle(input, recipientSessionId)
     && (stored.summary ?? stored.body) === (optionalText(input.summary) ?? requiredText(input.body, "body"));
 }
 
