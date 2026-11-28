@@ -1066,6 +1066,11 @@ test("sync runs at most three sources concurrently, persists independent results
   };
   const plan = await fixture.start();
   await waitForJobWhere(fixture.service, plan.id, job => job.syncExecution.runningWorktreeIds.length === 3);
+  const active = await fixture.service.get(plan.id);
+  assert.equal(fixture.service.executionOwner(active.plan.targetWorktreeId), null);
+  for (const id of active.syncExecution.runningWorktreeIds) {
+    assert.equal(fixture.service.executionOwner(id), plan.id);
+  }
   assert.equal(maximum, 3);
   const scansBeforeRebases = scans;
   for (let attempt = 0; attempt < 100 && (await fixture.service.get(plan.id)).status !== "completed"; attempt++) {

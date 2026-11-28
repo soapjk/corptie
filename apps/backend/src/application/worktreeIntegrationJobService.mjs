@@ -1,3 +1,4 @@
+import { integrationWriteWorktreeIds } from "../domain/worktreeCreationScope.mjs";
 import { isSessionDelivery } from "../domain/childDeliveryActor.mjs";
 import {asyncMap,asyncSome} from "../utils/asyncCollections.mjs";
 import {withWorktreeOperationLock} from "../runtime/worktreeOperationLock.mjs";
@@ -901,6 +902,10 @@ export class WorktreeIntegrationJobService {
 
   #writeScope(job) {
     const plan = job.details.plan;
+    if (plan.operationType === "sync") {
+      const writes = integrationWriteWorktreeIds(plan);
+      if (Array.isArray(writes) && writes.length && writes.every(Boolean)) return new Set(writes);
+    }
     return new Set([...(plan.reservedWorktreeIds ?? plan.items.map(item => item.worktreeId)),
       plan.targetWorktreeId ?? plan.mainWorktreeId].filter(Boolean));
   }

@@ -55,6 +55,31 @@ test("rollback review allows a main commit while a rollback writer or Git merge 
   assert.equal(f.store.getWorktreeIntegrationJob(job.id).phase,"rollback_review");
 });
 
+test("a failed sync job reserves its sources without blocking a commit on the reference branch", async t => {
+  const f = await fixture(t);
+  const main = f.context.workspace.worktreeId;
+  const source = "worktree:sync-source";
+  const plan = {
+    operationType: "sync", targetWorktreeId: main, sourceWorktreeIds: [source],
+    reservedWorktreeIds: [main, source], items: [{ worktreeId: main }, { worktreeId: source }]
+  };
+  const job = f.store.createWorktreeIntegrationJob({
+    repositoryId: f.context.repository.id, status: "paused", phase: "failed",
+    planFingerprint: "failed-sync", details: { plan }, error: "Source rebase failed"
+  });
+  await writeFile(join(f.root, "local.js"), "user changes");
+  const review = await f.prepare();
+  assert.equal((await f.commit(review.reviewId, [])).committed, true);
+  assert.equal(f.store.getWorktreeIntegrationJob(job.id).phase, "failed");
+
+  f.store.updateWorktreeIntegrationJob(job.id, {
+    details: { plan: { ...plan, targetWorktreeId: source, sourceWorktreeIds: [main] } }
+  });
+  await writeFile(join(f.root, "local.js"), "more user changes");
+  const sourceReview = await f.prepare();
+  await assert.rejects(f.commit(sourceReview.reviewId, []), { code: "REPOSITORY_BUSY" });
+});
+
 test("one main commit applies four different Markdown decisions, with the managed Git gate and exact receipts",async t=>{
   const f=await fixture(t);
   for(const name of ["track.md","ignore.md","delete.md","artifact.md"]) await writeFile(join(f.root,name),`${name}\n`);

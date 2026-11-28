@@ -1,3 +1,4 @@
+import { integrationWriteWorktreeIds } from "../domain/worktreeCreationScope.mjs";
 import { conflictStepAnswered } from "./conflictDecisionState.mjs";
 import { unboundStartupId } from "./unboundStartupCleanup.mjs";
 import {isDeepStrictEqual} from 'node:util';
@@ -513,8 +514,11 @@ function assertMarkdownCommitWritable(store,context) {
       AND NOT (status='paused' AND phase='rollback_review')`,[context.repository.id]);
     const busy=jobs.find(row=>{
       let details;try {details=JSON.parse(row.details_json);} catch {return true;}
-      const ids=details?.plan?.reservedWorktreeIds ?? details?.plan?.items?.map(item=>item.worktreeId);
-      return !ids || ids.includes(context.workspace.worktreeId);
+      const plan = details?.plan;
+      const ids = plan?.operationType === "sync" ? integrationWriteWorktreeIds(plan)
+        : plan?.reservedWorktreeIds ?? plan?.items?.map(item => item.worktreeId);
+      return !Array.isArray(ids) || (plan?.operationType === "sync" && ids.length === 0)
+        || ids.some(id => !id) || ids.includes(context.workspace.worktreeId);
     });
     if(busy) fail("REPOSITORY_BUSY",`此工作树由集成任务 ${busy.id} 占用（${busy.phase}）。请在执行记录中查看该任务。`);
   }

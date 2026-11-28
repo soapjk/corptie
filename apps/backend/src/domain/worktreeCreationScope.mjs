@@ -13,10 +13,16 @@ export function integrationBlocksWorkspaceCapture(job, worktreeId, worktrees = [
     && !safety.blockedWorktreeIds?.includes(worktreeId)) return false;
   if(job.phase==="awaiting_integration_acceptance"
     && !plan.items?.some(item=>item.mergeStatus==="conflict")) return false;
-  const writes=plan.writeWorktreeIds ?? (plan.operationType==="sync" ? plan.sourceWorktreeIds
-    : [plan.targetWorktreeId ?? plan.mainWorktreeId,
-      ...(plan.items ?? []).filter(item=>["pending","running"].includes(item.commitStatus)).map(item=>item.worktreeId)]);
+  const writes = integrationWriteWorktreeIds(plan);
   if(!Array.isArray(writes) || writes.some(id=>!id)) return true;
   const parent=worktrees.find(tree=>tree.worktreeId===worktreeId);
   return writes.some(id=>id===worktreeId || parent?.branchName && worktrees.some(tree=>tree.worktreeId===id && tree.branchName===parent.branchName));
+}
+
+
+// Synchronization rebases only the sources against a recorded target commit.
+export function integrationWriteWorktreeIds(plan) {
+  return plan.writeWorktreeIds ?? (plan.operationType === "sync" ? plan.sourceWorktreeIds
+    : [plan.targetWorktreeId ?? plan.mainWorktreeId,
+      ...(plan.items ?? []).filter(item => ["pending", "running"].includes(item.commitStatus)).map(item => item.worktreeId)]);
 }
