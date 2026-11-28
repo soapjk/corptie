@@ -2157,12 +2157,26 @@ private struct IndividualWorktreeOperationView: View {
                               protection.requiresDecision {
                         Label(L10n("Protected local files were detected."), systemImage: "exclamationmark.shield.fill")
                             .foregroundStyle(.orange)
-                        ForEach(protection.protectedPaths, id: \.self) { path in
-                            Text(path).font(.caption.monospaced()).textSelection(.enabled)
+                        if let directory = protection.ignoreDirectory {
+                            DisclosureGroup(L10nFormat("/%@/ · %d matching paths", directory, protection.protectedPaths.count)) {
+                                ForEach(protection.protectedPaths, id: \.self) { path in
+                                    Text(path).font(.caption.monospaced()).textSelection(.enabled)
+                                }
+                            }
+                        } else {
+                            ForEach(protection.protectedPaths, id: \.self) { path in
+                                Text(path).font(.caption.monospaced()).textSelection(.enabled)
+                            }
                         }
                         Picker(L10n("Handle protected files"), selection: $privateFilesDecision) {
                             Text(L10n("Choose…")).tag(String?.none)
-                            Text(L10n("Add matching paths to .gitignore")).tag(String?.some("ignore"))
+                            if let directory = protection.ignoreDirectory {
+                                Text(L10nFormat("Ignore /%@/ including future files", directory))
+                                    .tag(String?.some("ignore_directory:" + directory))
+                                Text(L10n("Ignore only the listed paths")).tag(String?.some("ignore_listed"))
+                            } else {
+                                Text(L10n("Add matching paths to .gitignore")).tag(String?.some("ignore"))
+                            }
                             Text(L10n("Include files in this commit")).tag(String?.some("include"))
                         }
                         Toggle(L10n("Do not remind me again for this repository"), isOn: $neverRemindPrivateFiles)
@@ -2267,6 +2281,7 @@ private struct IndividualWorktreeOperationView: View {
 
     private func reloadPreparation() async {
         isPreparing = true
+        privateFilesDecision = nil
         let previous = preparation?.commitPolicyBlocker
         preparation = await client.prepareIndividualOperation(for: worktree)
         submissionError = client.individualPreparationError

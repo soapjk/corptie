@@ -157,3 +157,24 @@ async function git(cwd, arguments_) {
     }
   });
 }
+
+test("commit review can ignore a protected directory or just the listed literal paths", async t => {
+  for (const wholeDirectory of [true, false]) {
+    const fixture = await createRepository();
+    t.after(fixture.close);
+    const dir = ".claude/skills";
+    const existing = [dir + "/one", dir + "/two[1]"];
+    const protection = new GitCommitProtection({rules:[{path:".claude", kind:"directory"}]});
+    await mkdir(join(fixture.path, dir), {recursive:true});
+    for (const path of existing) await symlink("../local", join(fixture.path, path));
+    assert.equal((await protection.inspect(fixture.path)).ignoreDirectory, dir);
+    await assert.rejects(protection.resolve(fixture.path, {decision:"ignore_directory:.claude"}));
+    await protection.resolve(fixture.path, {decision:wholeDirectory ? "ignore_directory:" + dir : "ignore_listed"});
+    await writeFile(join(fixture.path, dir, "two1"), "new");
+    await writeFile(join(fixture.path, ".claude", "settings.json"), "{}");
+    assert.deepEqual((await protection.inspect(fixture.path)).protectedPaths,
+      wholeDirectory ? [".claude/settings.json"] : [".claude/settings.json", dir + "/two1"]);
+    await git(fixture.path, ["add", "-f", dir + "/two1"]);
+    assert.equal((await protection.inspect(fixture.path)).ignoreDirectory, undefined);
+  }
+});

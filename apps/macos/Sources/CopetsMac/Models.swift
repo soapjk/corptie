@@ -777,6 +777,7 @@ struct RepositoryIntegrationConflictCorptieTaskResponse: Decodable, Sendable {
 }
 
 struct GitCommitProtectionStatus: Decodable, Equatable, Sendable {
+    var ignoreDirectory: String? = nil
     let repositoryRoot: String
     let protectedPaths: [String]
     let localSymlinkPaths: [String]?
