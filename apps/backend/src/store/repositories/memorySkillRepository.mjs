@@ -1,5 +1,5 @@
 import { readMemoryMessageWindow, readExtractionCandidates } from "../dispatchReadQueries.mjs";
-import { activeMemoryIdsForSourceSql, memoryMessageEventPredicate, resolveMemoryMessageRows, readMessageMemoryMarkers, readProvenMemorySources } from "../memoryMessageSources.mjs";
+import { activeMemoryIdsForSourceSql, memoryMessageEventPredicate, readMemoryEvidence, readMessageMemoryMarkers, readProvenMemorySources } from "../memoryMessageSources.mjs";
 import { randomUUID } from "node:crypto";
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 
@@ -297,10 +297,7 @@ export class MemorySkillRepository {
   }
 
   readMemoryEvidence(sessionId, sequences) {
-    if (!sequences.length) return new Map();
-    const rows = this.selectAll(`SELECT * FROM session_events WHERE session_id = ? AND sequence IN (SELECT value FROM json_each(?))`,
-      [sessionId, JSON.stringify(sequences)]);
-    return new Map(resolveMemoryMessageRows(this.db, rows).map(event => [event.sequence, event.memorySource]));
+    return readMemoryEvidence(this.db, sessionId, sequences);
   }
 
   readExtractionCandidates(input) { return readExtractionCandidates(this.db, input); }

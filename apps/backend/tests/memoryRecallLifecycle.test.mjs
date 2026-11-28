@@ -273,6 +273,7 @@ test("grounded preferences activate while injected recall stays excluded", async
       source: { type: "desktop" }, producer: "user", payload: { message: { id: "event:user-preference", text: "以后先运行本地测试" } }
     });
     const extracted = await new MemoryExtractor({ store: f.store, classifyMany: async (events) => [{
+      retention: { basis: "personal_preference", evidenceIndex: 0 },
       eventSequence: events[0].sequence, evidence: events[0].text, content: events[0].text,
       kind: "preference", scope: "task", scopeRationale: "Task-specific",
       rationale: "User preference", confidence: 0.8, conflict: false, primaryTopic: "programming"
@@ -331,6 +332,7 @@ test("automatically applied Memory reaches a Provider turn and its Session Detai
       type: "SessionUserMessageCreated", payload: { message: { id: "item:preference",
         text: "以后提交代码前先运行本地测试" } } });
     const [candidate] = await new MemoryExtractor({ store: f.store, classifyMany: async (events) => [{
+      retention: { basis: "personal_preference", evidenceIndex: 0 },
       eventSequence: events[0].sequence, evidence: events[0].text, content: events[0].text,
       kind: "preference", scope: "global", scopeRationale: "Across sessions",
       rationale: "User preference", confidence: 0.8, conflict: false, primaryTopic: "programming"

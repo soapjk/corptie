@@ -1,4 +1,5 @@
-import { memoryMessageEventPredicate, resolveMemoryMessageRows } from "./memoryMessageSources.mjs";
+import { memoryMessageEventPredicate, resolveMemoryMessageRows, readMemoryEvidence } from "./memoryMessageSources.mjs";
+import { readIndependentChoice } from "../application/memoryRetention.mjs";
 
 // Global queue discovery only reads the small, live partial index. Ineligible
 // candidates still advance the cursor, so a batch has bounded work even when
@@ -32,10 +33,20 @@ export function readMemoryMessageWindow(database, { sessionId, afterSequence = 0
 }
 
 export function readExtractionCandidates(db, { projectId, taskId, sessionId, itemIds, terms }) {
-  return db.all(`SELECT m.* FROM memories m WHERE (m.owner_type = 'global' AND m.owner_id = 'user:local')
+  const rows = db.all(`SELECT m.* FROM memories m WHERE (m.owner_type = 'global' AND m.owner_id = 'user:local')
     OR (m.owner_type = 'project' AND m.owner_id = ?) OR (m.owner_type = 'task' AND m.owner_id = ?)
     ORDER BY EXISTS (SELECT 1 FROM memory_message_sources l WHERE l.memory_id = m.id AND l.session_id = ?
       AND l.item_id IN (SELECT value FROM json_each(?))) DESC,
       (SELECT COUNT(*) FROM json_each(?) t WHERE instr(LOWER(m.content || ' ' || m.keywords_json), t.value) > 0) DESC,
       m.updated_at DESC, m.id LIMIT 80`, [projectId ?? null, taskId ?? null, sessionId, JSON.stringify(itemIds), JSON.stringify(terms)]);
+  // Only read an indexed source for the first few eligible preferences. Never search unrelated Task transcripts.
+  if (!taskId) return rows;
+  const scope = { projectId, taskId, sessionId };
+  const getSession = id => db.get(`SELECT task_id AS taskId, project_id AS projectId, session_kind AS sessionKind
+    FROM sessions WHERE id = ? AND deleted_at IS NULL`, [id]);
+  for (const row of rows.filter(m => m.source_type === "extracted" && m.kind === "preference").slice(0, 6)) {
+    const quote = readIndependentChoice(row, scope, getSession, (id, seqs) => readMemoryEvidence(db, id, seqs));
+    if (quote) row.independentChoice = quote;
+  }
+  return rows;
 }

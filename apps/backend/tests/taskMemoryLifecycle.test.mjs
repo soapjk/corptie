@@ -68,6 +68,7 @@ test("Task memory lifecycle starts empty, upserts from execution context, reload
     const extractor = new MemoryExtractor({
       store: f.store,
       classifyMany: async (events) => [{ eventSequence: events[0].sequence,
+        retention: { basis: "explicit_memory", evidenceIndex: 0 },
         evidence: events[0].text, content: "Initial implementation context", kind: "fact",
         scope: "task", scopeRationale: "Task context", rationale: "Durable context",
         confidence: 0.8, conflict: false, primaryTopic: "programming" }]

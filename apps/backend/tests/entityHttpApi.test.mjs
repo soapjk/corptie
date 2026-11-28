@@ -2198,6 +2198,7 @@ test("POST /memories/extract 从 Session 提炼记忆（主路径）", async () 
     services.store.appendSessionEvent({ eventId: "e2", sessionId: "s1", type: "SessionUserMessageCreated",
       source: { type: "desktop" }, producer: "user", payload: { message: { id: "input", text: "以后提交前先运行测试" } } });
     services.memoryExtractor.classifyMany = async (events) => events.map((event) => ({
+      retention: { basis: "personal_preference", evidenceIndex: 0 },
       eventSequence: event.sequence, evidence: event.text, content: event.text,
       kind: "preference", scope: "task", scopeRationale: "Task preference",
       rationale: "User preference", confidence: 0.8, conflict: false, primaryTopic: "programming"
