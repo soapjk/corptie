@@ -64,11 +64,18 @@ export class ChildTaskDeliveryDatabaseService {
     }
     return intent;
   }
+  parentAllowsChildCleanup(parent,child) {
+    if (!parent || parent.archived) return false;
+    return !parent.deletion_status || (parent.deletion_status === "delete_failed" &&
+      Boolean(unboundStartupId(this.store,child)));
+  }
   admitReclamation({taskId,parentId,actor,dispatchId=null}) {
     const child = this.store.selectOne('SELECT * FROM tasks WHERE id=?',[taskId]);
     const parent = this.store.getTask(parentId);
-    if (!parent || parent.archived || parent.deletion_status || child?.parent_task_id !== parent.id || child.project_id !== parent.project_id)
+    if (!parent || !child || child.parent_task_id !== parent.id || child.project_id !== parent.project_id)
       throw failure('TASK_PARENT_OUTSIDE_SCOPE','回收目标已离开父任务。');
+    if (!this.parentAllowsChildCleanup(parent,child))
+      throw failure('CHILD_DELIVERY_SCOPE_INVALID',parent.archived ? '父任务已归档。' : '父任务处于删除流程，当前子任务仍需核对资源。');
     const existing = this.store.selectOne('SELECT * FROM child_reclamation_receipts WHERE task_id=?',[child.id]);
     if (existing) {
       if(child.deletion_status==='deleted' && !existing.completed_at){
@@ -123,7 +130,7 @@ export class ChildTaskDeliveryDatabaseService {
   onShadowBlocked(operation){return this.effect('child.shadow_blocked',{operationId:operation.operationId,revision:operation.revision},{operationId:operation.operationId,revision:operation.revision});}
   prepareCapture(taskId){
     const task=this.store.getTask(taskId),parent=task?.parent_task_id&&this.store.getTask(task.parent_task_id);
-    if(!task||!parent||parent.project_id!==task.project_id||parent.archived||parent.deletion_status||task.archived||task.deletion_status)throw failure('CHILD_DELIVERY_SCOPE_INVALID','子任务或父任务已不可用。');
+    if(!task||!parent||parent.project_id!==task.project_id||!this.parentAllowsChildCleanup(parent,task)||task.archived||task.deletion_status)throw failure('CHILD_DELIVERY_SCOPE_INVALID','子任务或父任务已不可用。');
     const sessions=this.store.listSessionsByTask(taskId),sessionIds=sessions.flatMap(session=>[session.id,this.store.getLogicalSessionByLegacySessionId(session.id)?.logicalSessionId]).filter(Boolean);
     const binding=this.store.getTaskDeliveryBinding(taskId),parentBinding=this.store.getTaskDeliveryBinding(parent.id);
     let failedStartup=null;

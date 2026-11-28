@@ -6,11 +6,22 @@ export function unboundStartupId(store, task) {
   const rows = store.selectAll("SELECT * FROM project_session_startup_operations WHERE task_id=? LIMIT 2", [task.id]);
   const start = rows[0];
   if (rows.length !== 1 || start.state !== "failed_compensated" || start.compensation_state !== "completed"
-    || start.error_stage !== "worktree_preparation" || start.initial_turn_state !== "pending"
-    || store.selectOne("SELECT 1 FROM git_worktrees WHERE created_by_startup_operation_id=? LIMIT 1",[start.startup_operation_id])
-    || start.allocation_json || start.worktree_id || start.logical_session_id || start.legacy_session_id || start.provider_binding_id
+    || start.initial_turn_state !== "pending"
+    || start.logical_session_id || start.legacy_session_id || start.provider_binding_id
     || store.selectOne("SELECT 1 FROM execution_spaces WHERE task_id=? LIMIT 1",[task.id])
     || store.selectOne("SELECT 1 FROM tasks WHERE parent_task_id=? AND COALESCE(deletion_status,'')<>'deleted' LIMIT 1",[task.id])) return null;
+  if (start.error_stage === "session_creation" && start.worktree_id) {
+    const compensation = JSON.parse(start.compensation_result_json || "null");
+    const steps = compensation?.completedSteps;
+    if (compensation?.status !== "completed" || compensation.failedStep || !Array.isArray(steps)
+        || !steps.includes("worktree_removed") || !steps.includes("task_claim_released")) return null;
+    const remaining = store.selectOne(`SELECT 1 FROM git_worktrees WHERE
+      (created_by_startup_operation_id=? OR worktree_id=?) AND availability IS NOT 'missing' LIMIT 1`,
+      [start.startup_operation_id,start.worktree_id]);
+    return remaining ? null : start.startup_operation_id;
+  }
+  if (start.error_stage !== "worktree_preparation" || start.allocation_json || start.worktree_id ||
+      store.selectOne("SELECT 1 FROM git_worktrees WHERE created_by_startup_operation_id=? LIMIT 1",[start.startup_operation_id])) return null;
   const claims = store.selectAll(`SELECT json_extract(c.details_json,'$.allocationIntentVersion') format,
     EXISTS (SELECT 1 FROM project_session_startup_audit r WHERE r.startup_operation_id=c.startup_operation_id
       AND r.event='startup.effect_resolved' AND json_extract(r.details_json,'$.claimId')=json_extract(c.details_json,'$.claimId')
