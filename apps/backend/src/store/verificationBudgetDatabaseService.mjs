@@ -50,8 +50,7 @@ export class VerificationBudgetDatabaseService {
     this.store.scheduleSave();
     return { limit, enabled, limitation: VERIFICATION_LIMITATION };
   }
-  // Walk authoritative existing dispatch/operation links, never a root ID
-  // supplied by the model. Missing ancestry stays scoped to the dispatch.
+  // Each operation uses the balance of its owning session, including continuations.
   operationRoot(operation) {
     const session = operation && this.store.getSession(operation.session_id);
     if (!session?.taskId) return null;
