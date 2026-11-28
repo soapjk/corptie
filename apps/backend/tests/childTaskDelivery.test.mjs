@@ -926,7 +926,7 @@ test('native reclamation skips file delivery and purges without a shadow or a co
   assert.equal(await f.service.repository.getOperation(operationId),null);
 });
 
-test('native cleanup of an unbound legacy startup retains every worktree and rejects stale evidence', async t => {
+for (const mode of ['manual','startup','new']) test(`unbound failed startup retains every worktree (${mode})`, async t => {
   const f=await fixture(t);
   const task=f.store.createTask({projectId:f.project.id,title:'NeverStarted',parentTaskId:f.parent.id,mainAgentId:f.agent.agentId},{},
     {expectedParentResourceVersion:f.store.getTask(f.parent.id).resource_version});
@@ -942,18 +942,27 @@ test('native cleanup of an unbound legacy startup retains every worktree and rej
   const claim={claimId:'claim:legacy',phase:'prepare_worktree'};
   audit('claim','startup.effect_claimed',claim);
   const command=(...args)=>f.service.store.command('requestNativeChildReclamation',[task.id,actor,...args]);
+  const resolveClaim=()=>audit('resolved','startup.effect_resolved',{...claim,evidence:{reason:'verified_no_bound_resource',resourcesRetained:false,decision:'rejected'}});
+  if (mode==='new') resolveClaim();
   const {operationId}=await command();
-  const blocked=await settled(f,operationId);
-  assert.equal(blocked.errorCode,'STARTUP_ALLOCATION_PATH_MISSING',blocked.errorMessage);
-  const choice={operationId,startupId:'startup:legacy'};
-  await assert.rejects(command(choice),{code:'STARTUP_CLEANUP_SCOPE_CHANGED'});
-  audit('resolved','startup.effect_resolved',{...claim,evidence:{reason:'verified_no_bound_resource',resourcesRetained:false,decision:'rejected'}});
-  assert.equal((await f.service.read(operationId)).preservableStartupId,choice.startupId);
-  await assert.rejects(command({...choice,startupId:'startup:stale'}),{code:'STARTUP_CLEANUP_SCOPE_CHANGED'});
-  assert.equal((await command(choice)).operationId,operationId);
+  if (mode!=='new') {
+    const blocked=await settled(f,operationId);
+    assert.equal(blocked.errorCode,'STARTUP_ALLOCATION_PATH_MISSING',blocked.errorMessage);
+    const choice={operationId,startupId:'startup:legacy'};
+    await assert.rejects(command(choice),{code:'STARTUP_CLEANUP_SCOPE_CHANGED'});
+    resolveClaim();
+    if (mode==='manual') {
+      await assert.rejects(command({...choice,startupId:'startup:stale'}),{code:'STARTUP_CLEANUP_SCOPE_CHANGED'});
+      assert.equal((await command(choice)).operationId,operationId);
+    } else {
+      await f.service.recover();
+      await f.service.recover();
+    }
+  }
   const done=await settled(f,operationId);
   assert.equal(done.state,'completed',done.errorMessage);
-  assert.equal(done.progress.preserveStartup.userId,actor.id);
+  assert.equal(done.progress.preserveStartup.startupId,"startup:legacy");
+  if(mode==="manual") assert.equal(done.progress.preserveStartup.userId,actor.id);
   const deletion=f.store.getTaskDeletionOperation(done.progress.deletionOperationId);
   assert.equal(deletion.input.deleteWorktree,false);
 });

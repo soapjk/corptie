@@ -16,7 +16,7 @@ export function readChildOutlineActivity(selectAll, ids) {
       json_extract(j.details_json,'$.conflictResolution.failureReason') conflict_error,
       json_extract(j.details_json,'$.conflictResolution.decisionNotice.messageId') message_id,
       json_extract(j.details_json,'$.conflictResolution.decisionNotice.body') question,
-      op.phase AS delivery_phase,op.state AS delivery_state,op.error_code AS delivery_error_code,COALESCE(op.error_message,op.error_code) AS delivery_error,
+      json_extract(op.progress_json,'$.preserveStartup.startupId') retained_startup,op.phase AS delivery_phase,op.state AS delivery_state,op.error_code AS delivery_error_code,COALESCE(op.error_message,op.error_code) AS delivery_error,
       json_extract(a.state_json,'$.phase') AS assignment_phase,json_extract(a.state_json,'$.state') AS assignment_state,
       json_extract(a.state_json,'$.reclamationRequested') AS reclaim_requested,substr(json_extract(a.state_json,'$.reason'),1,512) AS assignment_reason
     FROM tasks t LEFT JOIN child_reclamation_receipts cr ON cr.task_id=t.id LEFT JOIN coordination_shadow_reclamation r ON r.task_id=t.id
@@ -39,6 +39,7 @@ export function readChildOutlineActivity(selectAll, ids) {
       phase = row.recovery_phase === "purge" || row.deletion_status || row.delivery_phase === "cleanup" ? "reclamation" : "delivery";
       if (phase === "delivery" && row.delivery_phase === "code") phase = "code_delivery";
       if (phase === "delivery" && row.delivery_phase === "artifacts") phase = "artifact_delivery";
+      if (row.retained_startup || ["STARTUP_ALLOCATION_PATH_MISSING","STARTUP_CLEANUP_SCOPE_CHANGED","START_IN_PROGRESS"].includes(row.delivery_error_code)) phase = "startup_cleanup";
       reason = row.deletion_error || row.delivery_error || (row.delivery_state ? null : row.last_error);
       if (phase === "code_delivery" && row.delivery_state === "waiting" && row.delivery_error_code === "CHILD_DELIVERY_CONFLICT_DECISION") {
         phase = "conflict_resolution";

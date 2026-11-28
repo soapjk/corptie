@@ -3,6 +3,7 @@ import { integrationOccupiesWorktree } from "../domain/worktreeIntegrationOccupa
 import { matchesDeliveryJob, waitingForDeliveryResource } from "../domain/childDeliveryJob.mjs";
 import { parkCoordinationEffect } from "./coordinationWaits.mjs";
 import { unresolvedMergeTarget } from "../application/worktreeExecutionBarrier.mjs";
+import { readTaskActiveStartup } from "./projectWorkspaceDataQueries.mjs";
 import { unboundStartupId } from "./unboundStartupCleanup.mjs";
 import { isSessionDelivery } from "../domain/childDeliveryActor.mjs";
 import {isMainThread} from 'node:worker_threads';
@@ -32,6 +33,16 @@ export class ChildTaskDeliveryDatabaseService {
       return this.park(current, {}, {condition:"session_idle"}, claim);
     }
     return this.repository.claimOperation(current);
+  }
+  prepareStartupCleanup(id) {
+    const {operation,reclaim,skip}=this.refreshScope(id);
+    if (!reclaim || skip || operation.progress.gitJobId || operation.snapshot.git) return operation;
+    if (operation.progress.preserveStartup && this.store.getTaskDeliveryBinding(operation.taskId)) {
+      const progress={...operation.progress};
+      delete progress.preserveStartup;
+      return this.advance(operation,{phase:"code",progress});
+    }
+    return this.retainUnboundStartup(operation);
   }
   wake(operationId){
     let op=this.repository.getOperation(operationId);if(!op||['completed','blocked','superseded'].includes(op.state))return null;
@@ -178,6 +189,16 @@ export class ChildTaskDeliveryDatabaseService {
     if(JSON.stringify(current)===JSON.stringify(operation.snapshot)&&JSON.stringify(progress)===JSON.stringify(operation.progress))return operation;
     return this.advance(operation,{snapshot:current,progress,phase:gitChanged?'code':artifactsChanged?'artifacts':operation.phase});
   }
+  retainUnboundStartup(operation, expectedStartupId = null, userId = null) {
+    const task = this.store.getTask(operation.taskId);
+    const startupId = unboundStartupId(this.store,task);
+    if (expectedStartupId && startupId !== expectedStartupId)
+      throw failure("STARTUP_CLEANUP_SCOPE_CHANGED","启动记录或任务绑定已改变，请重新核对。");
+    if (!startupId || operation.progress.preserveStartup) return operation;
+    return this.advance(operation,{progress:{...operation.progress,preserveStartup:{
+      startupId,...(userId ? {userId} : {reason:"verified_no_bound_resource"})
+    }}});
+  }
   refreshScope(id){
     const operation=this.assertAuthority(id),task=this.store.getTask(operation.taskId),parent=this.store.getTask(operation.parentTaskId);
     const deletion=operation.progress.previousDeletionOperationId&&this.deletionService.getOperation(operation.progress.previousDeletionOperationId);
@@ -249,6 +270,8 @@ export class ChildTaskDeliveryDatabaseService {
       const blocked = this.cleanupBlocker(next);
       subject = blocked?.id;
       if (blocked) wait = {...wait, resource: blocked.reason};
+    } else if (wait.condition === "startup_change") {
+      subject = readTaskActiveStartup(this.store,next.taskId)?.startup_operation_id;
     } else if (wait.condition === "retry_after") {
       // The ready query uses an absolute UTC deadline, including after restart.
     } else if (wait.condition === "job_change") {
@@ -341,11 +364,16 @@ export class ChildTaskDeliveryDatabaseService {
         WHERE operation_id>? AND state='blocked' AND (json_extract(actor_json,'$.type')='shadow_session'
           OR (phase='cleanup' AND error_code='CHILD_DELIVERY_CLEANUP_FAILED' AND json_extract(progress_json,'$.deletionOperationId') IS NOT NULL)
           OR (error_code IN ('CHILD_ARTIFACT_DELIVERABLE_MISSING','CHILD_DELIVERY_APPROVAL_INVALID','COMMIT_REVIEW_CHANGED') AND EXISTS (SELECT 1 FROM child_reclamation_receipts r WHERE r.operation_id=child_task_delivery_operations.operation_id AND r.completed_at IS NULL))
+          OR (phase='code' AND error_code='STARTUP_ALLOCATION_PATH_MISSING' AND EXISTS(SELECT 1 FROM child_reclamation_receipts r WHERE r.operation_id=child_task_delivery_operations.operation_id AND r.completed_at IS NULL))
           OR (phase='code' AND error_code IN ('REPOSITORY_BUSY','CHILD_DELIVERY_GIT_PAUSED','UNTRACKED_MERGE_DECISION_REQUIRED')))
         ORDER BY operation_id LIMIT 100`,[after]);
       for(const row of rows){
       const blocked = this.repository.getOperation(row.operation_id);
       if (this.unknownDelivery(blocked.operationId)) continue;
+      if (blocked.errorCode === "STARTUP_ALLOCATION_PATH_MISSING") {
+        if (unboundStartupId(this.store,this.store.getTask(blocked.taskId))) this.retry(blocked.operationId);
+        continue;
+      }
       if (blocked.errorCode === "CHILD_ARTIFACT_DELIVERABLE_MISSING" || (blocked.errorCode === "CHILD_DELIVERY_APPROVAL_INVALID" && this.store.selectOne("SELECT 1 FROM child_reclamation_receipts WHERE operation_id=? AND completed_at IS NULL",[blocked.operationId]))) {this.retry(blocked.operationId);continue;}
       if (blocked.errorCode === "COMMIT_REVIEW_CHANGED") {
         this.retry(blocked.operationId);

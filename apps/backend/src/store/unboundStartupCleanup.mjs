@@ -6,7 +6,8 @@ export function unboundStartupId(store, task) {
   const rows = store.selectAll("SELECT * FROM project_session_startup_operations WHERE task_id=? LIMIT 2", [task.id]);
   const start = rows[0];
   if (rows.length !== 1 || start.state !== "failed_compensated" || start.compensation_state !== "completed"
-    || start.error_stage !== "worktree_preparation" || start.initial_turn_state === "accepted"
+    || start.error_stage !== "worktree_preparation" || start.initial_turn_state !== "pending"
+    || store.selectOne("SELECT 1 FROM git_worktrees WHERE created_by_startup_operation_id=? LIMIT 1",[start.startup_operation_id])
     || start.allocation_json || start.worktree_id || start.logical_session_id || start.legacy_session_id || start.provider_binding_id
     || store.selectOne("SELECT 1 FROM execution_spaces WHERE task_id=? LIMIT 1",[task.id])
     || store.selectOne("SELECT 1 FROM tasks WHERE parent_task_id=? AND COALESCE(deletion_status,'')<>'deleted' LIMIT 1",[task.id])) return null;
