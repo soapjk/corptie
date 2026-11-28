@@ -249,6 +249,9 @@ export class CodexAppServerClient {
     await this.initialize();
     try {
       return await this.request("thread/delete", { threadId });
+    } catch (error) {
+      if (/^(?:no rollout found for thread id\b|thread not found:)/i.test(String(error?.message))) return true;
+      throw error;
     } finally {
       this.releaseThreadRuntimeState(threadId);
     }

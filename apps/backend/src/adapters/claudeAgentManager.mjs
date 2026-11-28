@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { publicUserInput, validateInteractionAnswers } from "../application/interactionInput.mjs";
 import { question, elicitationInput, elicitationResponse, interactionError } from "../application/structuredInteraction.mjs";
 import { makeClaudeUserMessage } from "./claudeMessageInput.mjs";
-import { forkSession, query } from "@anthropic-ai/claude-agent-sdk";
+import { deleteSession as deleteTranscript, forkSession, query } from "@anthropic-ai/claude-agent-sdk";
 import { createdAtFromOrNow } from "../utils/timestamps.mjs";
 import { defaultWorkspacePath } from "../utils/workspacePaths.mjs";
 import { providerMessageWithSessionContext } from "../utils/sessionContextMessage.mjs";
@@ -43,6 +43,7 @@ export class ClaudeAgentManager {
     const createQuery = options.query ?? query;
     this.queryFactory = request => createQuery({ ...request,
       options: { ...request.options, ...options.connectionOptions?.() } });
+    this.deleteTranscript = options.deleteTranscript ?? deleteTranscript;
     this.forkSessionFactory = options.forkSession ?? forkSession;
     this.environment = options.environment ?? (() => process.env);
     this.secretValues = () => [...claudeSecretValues(this.environment()),
@@ -632,15 +633,29 @@ export class ClaudeAgentManager {
     return this.toSessionSummary(session);
   }
 
-  delete(id) {
+  async delete(id, reference = {}) {
     const session = this.get(id);
     if (session) {
       session.queryClosed = true;
       this.resolveAllPendingChoices(session, "Session deleted in Corptie.");
       session.query?.close();
       session.query = null;
-      this.sessions.delete(id);
     }
+    const cwd = session?.cwd ?? reference.metadata?.session?.external?.cwd;
+    const configDirectory = this.environment()?.CLAUDE_CONFIG_DIR;
+    const transcript = session?.agentSessionId ?? reference.metadata?.session?.external?.agentSessionId
+      ?? await recoverClaudeSessionIdentity({configDirectory,cwd,logicalSessionId:reference.logicalSessionId});
+    if (transcript) {
+      if (!configDirectory || configDirectory !== process.env.CLAUDE_CONFIG_DIR) {
+        throw Object.assign(new Error("Isolated Claude transcript directory is unavailable"),{code:"CLAUDE_TRANSCRIPT_DIRECTORY_UNAVAILABLE"});
+      }
+      try { await this.deleteTranscript(transcript,{dir:cwd}); }
+      catch (error) { if (error.code !== "ENOENT" && !/^Session not found:/i.test(error.message)) throw error; }
+    } else if (reference.hadConversation || session?.agentSessionId) {
+      throw Object.assign(new Error("Claude transcript identity could not be recovered"),{code:"CLAUDE_TRANSCRIPT_ID_MISSING"});
+    }
+    this.sessions.delete(id);
+    return true;
   }
 
   async disconnect(id) {

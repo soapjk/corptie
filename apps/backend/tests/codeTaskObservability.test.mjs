@@ -621,3 +621,17 @@ function spanAttributes(spanKey, intervalClass) { return { spanKey, intervalClas
 function operation(id) { return { kind: "operation", id }; }
 function localUser() { return { kind: "local_user" }; }
 function mockResponse() { return { status: 0, body: "", writeHead(status) { this.status = status; }, end(body) { this.body = body; } }; }
+
+test("Session erasure unlinks raw observation files, including on repeated cleanup", async () => {
+  const f = await fixture();
+  try {
+    const item = observation(f,"purge",0,"turn.execution.accepted",{}, {producerSequence:0});
+    f.service.recordObservation({observation:item,authority:f.authority});
+    f.service.flush();
+    const manifest = JSON.parse(f.store.selectOne("SELECT raw_manifest_json FROM observation_turn_executions").raw_manifest_json);
+    f.store.db.run("INSERT INTO session_erasure_observations VALUES(?,?)",[f.identity.logicalSessionId,f.turnExecutionId]);
+    f.service.eraseSessionFiles(f.identity.logicalSessionId);
+    f.service.eraseSessionFiles(f.identity.logicalSessionId);
+    await assert.rejects(readFile(join(f.dataRoot,"observability","test","raw",manifest.objectId)),{code:"ENOENT"});
+  } finally { await f.close(); }
+});

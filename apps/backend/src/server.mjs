@@ -1481,6 +1481,7 @@ const legacySessionHistoryRepairService = new LegacySessionHistoryRepairService(
   ])
 });
 const sessionApplicationService = createSessionApplicationComposition({
+  chatResourceService, turnObservability, erasureDirectory: () => join(dataLocation.layout.stateDirectory, "session-erasures"),
   readVerificationContext:id=>verificationBudgetService.contextForSession(id),
   store: domainStore, readSettings: () => storeSettings.settings(), agentProviderRegistry,
   sessionBindingRepository: { resolve: requireAsyncSessionReference, resolveBinding: requireAsyncSessionBinding }, toolHostService, toolMaterializationPort,
@@ -2941,6 +2942,7 @@ startupStage("domainWorkersReady");
 await domainStore.initializeReliableMessageSchema();
 startupStage("reliableMessageSchema");
 if (!developmentPreview) await dataRootMigrationCoordinator.initialize();
+if (!developmentPreview) await sessionApplicationService.replaySessionErasures();
 historyReadable = true;
 startupStage("historyReadable");
 // Reconcile exact, durably queued package/Keychain cleanup after a prior crash.
@@ -2993,6 +2995,21 @@ if (firstRunSetup.state.defaultProviderId) {
   backgroundAgentService.defaultProviderId = firstRunSetup.state.defaultProviderId;
   projectChatOperationService.defaultProviderId = firstRunSetup.state.defaultProviderId;
   sessionCollaborationService.defaultProviderId = firstRunSetup.state.defaultProviderId;
+}
+if (!developmentPreview) {
+  let draining = false;
+  const drainSessionErasures = async () => {
+    if (draining) return;
+    draining = true;
+    try {
+      for (const row of await domainStore.listSessionErasures()) {
+        await sessionApplicationService.deleteSession(row.session_id,{source:"erasure-retry"})
+          .catch(error => logError("session.erasure",error));
+      }
+    } finally { draining = false; }
+  };
+  void drainSessionErasures().catch(error=>logError("session.erasure",error));
+  setInterval(()=>void drainSessionErasures().catch(error=>logError("session.erasure",error)),30000).unref();
 }
 await seedDevelopmentFixtures({
   store: domainStore,

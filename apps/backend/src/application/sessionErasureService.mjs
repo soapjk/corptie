@@ -1,0 +1,65 @@
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, open, readdir, readFile, rename } from "node:fs/promises";
+import { join } from "node:path";
+import { AGENT_PROVIDER_CAPABILITIES } from "../agent-provider/contracts.mjs";
+
+export function createSessionErasure({store, registry, resources, observations, directory}) {
+  const flights = new Map();
+  async function remember(job) {
+    if (!directory) return;
+    const root = directory();
+    await mkdir(root,{recursive:true,mode:0o700});
+    const filename = createHash("sha256").update(job.sessionId).digest("hex") + ".json";
+    const temporary = join(root,randomUUID()+".tmp");
+    const handle = await open(temporary,"wx",0o600);
+    try {
+      await handle.writeFile(JSON.stringify({sessionId:job.sessionId,logicalSessionId:job.logicalSessionId}));
+      await handle.sync();
+    } finally {await handle.close();}
+    await rename(temporary,join(root,filename));
+    const dir = await open(root,"r");
+    try {await dir.sync();} finally {await dir.close();}
+  }
+  async function finish(job,context) {
+    await remember(job);
+    for (const thread of job.threads) {
+      const reference = { sessionId:job.sessionId,logicalSessionId:job.logicalSessionId,...thread,
+        metadata:{session:{external:{cwd:thread.cwd,agentSessionId:thread.agentSessionId}}} };
+      try {
+        const result = await registry.invoke(thread.providerId,AGENT_PROVIDER_CAPABILITIES.SESSION_DELETE,reference,context);
+        if (result === false) throw Object.assign(new Error("Provider refused Session deletion"),{code:"PROVIDER_SESSION_DELETE_REJECTED"});
+      } catch (error) {
+        if (!["SESSION_NOT_FOUND","THREAD_NOT_FOUND"].includes(error.code)) throw error;
+      }
+      await store.advanceSessionErasure(job.sessionId,thread);
+    }
+    if (job.hasRawObservations) await observations.eraseSessionFiles(job.sessionId);
+    await resources?.reclaimSession(job);
+    await store.advanceSessionErasure(job.sessionId,"complete");
+    return {ok:true,deleted:true,sessionId:job.sessionId,logicalSessionId:job.logicalSessionId,providerDeleted:true};
+  }
+  async function erase(id,context,service) {
+    let job = await store.readSessionErasure(id);
+    if (job?.completed) return {ok:true,deleted:true,sessionId:id,providerDeleted:true};
+    if (!job) {
+      const ref = await service.referenceFor(id);
+      await service.coordinationRequests?.cancelForMain(ref.logicalSessionId);
+      job = await store.removeSessionApplicationBinding(Object.fromEntries(
+        ["sessionId","logicalSessionId","bindingId","routingVersion","providerId","providerSessionId"].map(k=>[k,ref[k]??null])),true);
+    }
+    if (job.completed) return {ok:true,deleted:true,sessionId:id,providerDeleted:true};
+    if (!flights.has(job.sessionId)) flights.set(job.sessionId, finish(job,context).finally(()=>flights.delete(job.sessionId)));
+    return flights.get(job.sessionId);
+  }
+  async function replay() {
+    if (!directory) return;
+    const path = directory();
+    const files = await readdir(path).catch(error=>{if(error.code==="ENOENT")return []; throw error;});
+    for (const name of files.filter(n=>/^[0-9a-f]{64}\.json$/.test(n))) {
+      const ref = JSON.parse(await readFile(join(path,name),"utf8"));
+      if (createHash("sha256").update(ref.sessionId).digest("hex")+".json" !== name) throw new Error("Invalid erasure receipt");
+      if (!await store.readSessionErasure(ref.sessionId)) await store.replaySessionErasure(ref);
+    }
+  }
+  return {erase,replay};
+}

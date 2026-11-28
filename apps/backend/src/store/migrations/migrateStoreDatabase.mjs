@@ -1,3 +1,4 @@
+import { installSessionErasure } from "../sessionErasure.mjs";
 import { migrateProjectIdentity } from "./projectIdentityMigration.mjs";
 import { repairStartupReceiptHashes } from "./startupReceiptRepair.mjs";
 import { migrateAutomationSources } from "./automationMigrations.mjs";
@@ -456,6 +457,7 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
         AND NOT EXISTS (SELECT 1 FROM agent_operations live WHERE live.session_id=NEW.session_id AND live.status IN ('queued','running')
           AND COALESCE(json_extract(live.source_json,'$.messageId'),live.task_id)=message_deliveries.message_id);
       END`);
+    installSessionErasure({ db, selectOne, runDataMigrationOnce });
     report(7); // finalize
 
 }

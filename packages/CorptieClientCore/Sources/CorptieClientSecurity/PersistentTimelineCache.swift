@@ -67,6 +67,17 @@ public actor PersistentTimelineCache {
         }
     }
 
+    public func remove(sessionIDs: Set<String>, scope: String) throws {
+        let prefix = hash(scope) + "-"
+        for id in sessionIDs {
+            let name = prefix + hash(id)
+            pending.removeValue(forKey: name)
+            let url = directory.appendingPathComponent(name + ".sealed")
+            do { try FileManager.default.removeItem(at: url) }
+            catch let error as CocoaError where error.code == .fileNoSuchFile { }
+        }
+    }
+
     public func flush() async throws {
         writer?.cancel(); writer = nil; writerGeneration = nil
         try await writePending()

@@ -1237,7 +1237,13 @@ final class PadWorkspace {
         persistentTimelineScope = scope
         guard let cached = try? await persistentTimelineCache.load(scope: scope),
               connection.serverID + "|" + (connection.deviceID ?? "") == scope, !Task.isCancelled else { return }
+        let authoritative = hasReceivedRealtimeState ? Set(sessions.map(\.id)) : nil
+        if let authoritative {
+            let expired = Set(cached.map(\.sessionID)).subtracting(authoritative)
+            removeCachedTimelines(expired, scope: scope)
+        }
         for record in cached.sorted(by: { $0.savedAt < $1.savedAt }) {
+            if let authoritative, !authoritative.contains(record.sessionID) { continue }
             if (timelineRepository.peek(sessionID: record.sessionID)?.revision ?? -1) >= record.revision { continue }
             timelineRepository.store(ClientResidentTimeline(messages: record.messages, before: record.before,
                 revision: record.revision, capabilities: nil, usage: nil, composer: nil), for: record.sessionID)
@@ -1633,14 +1639,27 @@ final class PadWorkspace {
         }
     }
 
+    private func removeCachedTimelines(_ ids: Set<String>, scope: String) {
+        guard !ids.isEmpty else { return }
+        Task {
+            do { try await persistentTimelineCache.remove(sessionIDs: ids, scope: scope) }
+            catch { ClientFailureDiagnostics.log(error, operation: "timelineCache.remove") }
+        }
+    }
+
     func applyRealtimeState(_ snapshot: ClientStateSnapshot) {
         guard snapshot.schemaVersion == 2, snapshot.revision >= realtimeStateRevision else { return }
         hasReceivedRealtimeState = true
         initialStateRecoveryWorker?.cancel()
         initialStateRecoveryWorker = nil
         realtimeStateRevision = snapshot.revision
-        var residentSessionIDs = Set(snapshot.sessions.map(\.id))
-        if let selection { residentSessionIDs.insert(selection) }
+        let residentSessionIDs = Set(snapshot.sessions.map(\.id))
+        let expired = Set(timelineRepository.sessionIDs).subtracting(residentSessionIDs)
+        if let selection, !residentSessionIDs.contains(selection) {
+            clearSelectionState()
+            self.selection = nil
+        }
+        if let scope = persistentTimelineScope { removeCachedTimelines(expired, scope: scope) }
         timelineRepository.retainActiveSessions(
             residentSessionIDs,
             pinnedSessionIDs: Set([selection].compactMap { $0 })

@@ -3,6 +3,7 @@ export async function deleteSessionWithOptionalMerge(rawId, { mergeWorktree = fa
   sessionApplicationService, sessionDeletionPlan, mergeSessionWorktreeBeforeDeletion,
   store, gitWorkspaces, supportsMergeBeforeDeletion
 }) {
+  if (!mergeWorktree) return { ...await sessionApplicationService.deleteSession(rawId, {source:"http"}), merge:null };
   const reference = await sessionApplicationService.referenceFor(rawId);
   let merge = null;
   if (mergeWorktree) {

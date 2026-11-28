@@ -238,3 +238,14 @@ test('deleted child cleanup uses the real database scope and retains resources f
  await service.reclaimDeletedTask(child.id);
  assert.equal(await service.exists(reference,image.managedPath),false);
 });
+
+test("Session erasure removes only its own image directory", async t => {
+  const {service,reference,input} = await importFixture(t);
+  const other = {sessionId:"session:other",logicalSessionId:"logical:other"};
+  const image = await service.importImage(reference,input);
+  const sibling = await service.importImage(other,input);
+  await service.reclaimSession(reference);
+  await service.reclaimSession(reference);
+  await assert.rejects(service.readImage(reference,image.managedPath));
+  assert.deepEqual((await service.readImage(other,sibling.managedPath)).data,PNG);
+});

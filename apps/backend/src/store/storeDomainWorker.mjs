@@ -375,7 +375,7 @@ if (initialized) parentPort.on("message", message => {
         committed ? { committed: true, retryable: false } : {});
     }
     parentPort.postMessage({ type: "result", requestId: message.requestId, committed,
-      notifications: committed ? committedNotifications() : undefined, payload }, [payload.buffer]);
+      notifications: committed ? committedNotifications(message.method) : undefined, payload }, [payload.buffer]);
   } catch (error) {
     if (error?.databaseConnectionInvalid) {
       // The connection is unusable, so this Worker cannot answer anything else.
@@ -387,7 +387,7 @@ if (initialized) parentPort.on("message", message => {
       return;
     }
     parentPort.postMessage({ type: "result", requestId: message.requestId, committed,
-      notifications: committed ? committedNotifications() : undefined,
+      notifications: committed ? committedNotifications(message.method) : undefined,
       error: serializeError(error) });
   } finally { notifications = null; }
 });
@@ -419,6 +419,6 @@ function assertMessageAdmission(input) {
   }
 }
 
-function committedNotifications() {
-  return { stateDirty: true, timelines: [...notifications.timelines.values()], productEvents: notifications.productEvents };
+function committedNotifications(method) {
+  return { stateDirty: method !== "advanceSessionErasure" || notifications.stateDirty, timelines: [...notifications.timelines.values()], productEvents: notifications.productEvents };
 }
