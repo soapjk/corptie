@@ -64,6 +64,38 @@ for(const provider of ['codex-app-server','claude-sdk','openclacky'])test(`${pro
   assert.equal((await f.repository.runtime(plan.planId)).state,'paused_user');
 });
 
+test('device trust blocks automatic delivery across recovery until the item is released',async t=>{
+  const f=await fixture(t);
+  const plan=await f.create(),itemId=plan.steps[0].stepId;
+  await f.change(plan,{action:'status',itemId,status:'blocked',reason:'等待设备端信任'});
+  await f.change(plan,{action:'close'});
+  await f.continuation.recover();
+  await f.flush();
+  const waiting=await f.repository.runtime(plan.planId);
+  assert.equal(waiting.state,'waiting_user');
+  assert.equal(waiting.reason,'等待设备端信任');
+  assert.equal(f.store.listAgentTasksForSession(f.sessionId).length,0);
+  await f.change(plan,{action:'status',itemId,status:'pending'});
+  await f.flush();
+  assert.equal(f.store.listAgentTasksForSession(f.sessionId).length,1);
+});
+
+test('a resolved tracked dependency releases the blocked item across reconciles',async t=>{
+  const f=await fixture(t);
+  const dependency=await f.create([{text:'Dependency'}],{instructionId:'instruction:dependency',turnId:'dependency'});
+  await f.change(dependency,{action:'status',itemId:dependency.steps[0].stepId,status:'completed'});
+  const plan=await f.create(),itemId=plan.steps[0].stepId;
+  await f.change(plan,{action:'status',itemId,status:'blocked',reason:'等待依赖完成'});
+  await f.repository.wait(plan.planId,{kind:'step',stepId:itemId,taskId:f.task.id,
+    dependencyPlanId:dependency.planId,resourceId:dependency.steps[0].stepId});
+  await f.continuation.reconcile(plan.planId);
+  await f.flush();
+  const current=await f.checklists.read(f.task.id,{planId:plan.planId});
+  assert.equal(current.steps[0].status,'pending');
+  assert.equal(current.steps[0].reason,null);
+  assert.equal(f.store.listAgentTasksForSession(f.sessionId).length,1);
+});
+
 test('repeated reconciles never enqueue a second continuation on top of an in-flight one',async t=>{
   const f=await fixture(t),plan=(await f.create());
   await f.continuation.reconcile(plan.planId);
