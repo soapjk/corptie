@@ -34,12 +34,12 @@ export async function reconcileIntegrationMergeEffect(manager, input) {
       blocked(`Git still holds ${name} in the target. Wait for its writer before retrying.`);
     }
     const head = (await manager.gitOutput(mainPath, ["rev-parse", "HEAD"])).trim();
-    const operation = await manager.integrationOperationState(mainPath);
-    const unmerged = (await manager.gitOutput(mainPath, ["ls-files", "--unmerged"])).trim();
+    const operation = await manager.integrationOperationState(mainPath, identity.gitDirCanonicalPath);
+    const unmerged = operation === "merge" ? (await manager.gitOutput(mainPath, ["ls-files", "--unmerged"])).trim() : "";
     // Job-owned legacy stashes are reapplied by the merge/abort path under
     // the worktree lock. Their presence alone does not determine Git state.
     let evidence;
-    if (!operation && !unmerged && head !== expectedMainHead) {
+    if (!operation && head !== expectedMainHead) {
       if (await manager.gitSucceeds(mainPath, ["merge-base", "--is-ancestor", sourceHead, head])
           && await manager.gitSucceeds(mainPath, ["merge-base", "--is-ancestor", expectedMainHead, head])) {
         evidence = "merge_commit";
@@ -48,7 +48,7 @@ export async function reconcileIntegrationMergeEffect(manager, input) {
         && (await manager.gitOutput(mainPath, ["rev-parse", "MERGE_HEAD"])).trim() === sourceHead) {
       if (unmerged.trim()) evidence = "conflict";
       else if (await matchesRecoveredMergeIndex(manager, mainPath, expectedMainHead, sourceHead)) evidence = "merge_index";
-    } else if (!operation && !unmerged && head === expectedMainHead) {
+    } else if (!operation && head === expectedMainHead) {
       evidence = "clean_baseline";
     }
     if (!evidence) blocked(`Cannot safely continue the interrupted merge in ${mainPath}. Expected HEAD: ${expectedMainHead}. Current HEAD: ${head}.\n${unmerged || operation || "The previous index and working tree could not be verified."}`);

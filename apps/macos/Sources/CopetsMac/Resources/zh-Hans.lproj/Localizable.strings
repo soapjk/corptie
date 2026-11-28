@@ -2785,3 +2785,9 @@
 "Stopping after the current step reaches a safe point." = "正在停止，等待当前步骤到达可安全停止的位置。";
 "The merge task could not be stopped. Refresh to see its current state." = "无法停止合并任务，请刷新查看当前状态。";
 "Corptie will stop at a safe boundary and preserve completed commits and unresolved repository state. You can refresh and start a new merge plan afterward." = "Corptie 会在当前步骤可以安全停止时停下，保留已完成的提交和未解决的仓库状态。随后可以刷新并发起新的合并计划。";
+
+"Patch application in progress" = "正在应用 Git 补丁";
+"Bisect in progress" = "正在进行 Git 二分排查";
+"Git sequence in progress" = "Git 批量操作尚未完成";
+"Unresolved index conflicts" = "暂存区有未解决的冲突";
+"The previous merge recorded these local changes. Retry to verify the current Git operation and merge result." = "上次合并记录了以下本地改动。重试时会重新核对当前 Git 操作和合并结果。";

@@ -79,7 +79,7 @@ test("composition preserves shared Store and explicit integration Git options", 
   });
   await repository.mergeWorktree({ repositoryId: "repository", mainPath: "/main", worktreeId: "source" });
   assert.deepEqual(calls, [
-    ["inspect", "/main", "repository", { inspectionLevel: "integration", reason: "integration_status" }],
+    ["integration-inspect", "/main", "repository", { reason: "integration_status" }],
     ["integration-inspect", "/main", "repository", {
       forceFresh: true,
       reason: "integration_candidate_confirmation",

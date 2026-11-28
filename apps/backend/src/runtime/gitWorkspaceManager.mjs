@@ -1,3 +1,4 @@
+import { gitWorktreeOperationState } from "../utils/gitWorktreeOperationState.mjs";
 import { readSessionCleanupReason } from "../domain/sessionActivityPolicy.mjs";
 import { availableShortWorktreePath, createGitWorktree, shortWorktreeName } from "../utils/createGitWorktree.mjs";
 import { integrationOccupiesWorktree } from "../domain/worktreeIntegrationOccupancy.mjs";
@@ -216,8 +217,8 @@ export class GitWorkspaceManager {
     // Enrich only these rows; do not run full management/push inspections.
     const worktrees = await mapConcurrentOrdered(status.worktrees, this.inspectionConcurrency, async row => {
       if (row.availability !== "available") return { ...row, changedFiles: [], conflictFiles: [], operationState: null };
-      const operationState = await operationStateForGitDir(row.gitDirCanonicalPath);
-      const conflictFiles = operationState || /^(?:UU|AA|DD|AU|UA|DU|UD) /m.test(row.statusSummary ?? "")
+      const operationState = await this.integrationOperationState(row.path, row.gitDirCanonicalPath);
+      const conflictFiles = operationState
         ? (await this.gitOutput(row.path, ["diff", "--name-only", "--diff-filter=U"])).split(/\r?\n/).filter(Boolean)
         : [];
       return { ...row, changedFiles: changedFilesFromPorcelain(row.statusSummary ?? ""), operationState, conflictFiles };
@@ -508,10 +509,8 @@ export class GitWorkspaceManager {
       if (worktree.availability !== "available") {
         return { ...worktree, cleanupAction: await this.staleRegistrationCapability(worktree, workingDirectory), operationState: null, conflictFiles: [], changedFiles: [] };
       }
-      const [operationState, conflicts] = await Promise.all([
-        (await this.integrationOperationState(worktree.path)),
-        (await this.gitOutput(worktree.path, ["diff", "--name-only", "--diff-filter=U"]))
-      ]);
+      const operationState = await this.integrationOperationState(worktree.path, worktree.gitDirCanonicalPath);
+      const conflicts = operationState ? await this.gitOutput(worktree.path, ["diff", "--name-only", "--diff-filter=U"]) : "";
       return {
         ...worktree,
         changedFiles: changedFilesFromPorcelain(worktree.statusSummary ?? ""),
@@ -546,7 +545,7 @@ export class GitWorkspaceManager {
         ? changedFilesFromPorcelain(worktree.statusSummary ?? "")
         : [],
       operationState: worktree.availability === "available"
-        ? await operationStateForGitDir(worktree.gitDirCanonicalPath)
+        ? await this.integrationOperationState(worktree.path, worktree.gitDirCanonicalPath)
         : null,
       conflictFiles: []
     }));
@@ -559,21 +558,8 @@ export class GitWorkspaceManager {
     return { ...status, worktrees };
   }
 
-  async integrationOperationState(workingDirectory) {
-    if (await this.gitSucceeds(workingDirectory, ["rev-parse", "-q", "--verify", "MERGE_HEAD"])) {
-      return "merge";
-    }
-    if (await this.gitSucceeds(workingDirectory, ["rev-parse", "-q", "--verify", "CHERRY_PICK_HEAD"])) {
-      return "cherry_pick";
-    }
-    if (await this.gitSucceeds(workingDirectory, ["rev-parse", "-q", "--verify", "REVERT_HEAD"])) {
-      return "revert";
-    }
-    for (const [name, gitPath] of [["rebase", "rebase-merge"], ["rebase", "rebase-apply"]]) {
-      const path = (await this.gitOutput(workingDirectory, ["rev-parse", "--git-path", gitPath])).trim();
-      if (await pathExists(isAbsolute(path) ? path : resolve(workingDirectory, path))) return name;
-    }
-    return null;
+  integrationOperationState(path, gitDir) {
+    return gitWorktreeOperationState(path, { gitOutput: this.gitOutput.bind(this), gitDir });
   }
 
   async recoverGitOperation(input) {
@@ -611,6 +597,9 @@ export class GitWorkspaceManager {
       );
       error.conflictFiles = conflicts;
       throw error;
+    }
+    if (!["merge", "rebase", "am", "cherry_pick", "revert"].includes(operation)) {
+      throw integrationGitError("GIT_OPERATION_MANUAL_RECOVERY_REQUIRED", `Resolve the ${operation} state in Git before continuing.`);
     }
     const command = operation === "cherry_pick" ? "cherry-pick" : operation;
     if (requestedAction === "continue") await this.ensureCommitGate?.(path);
@@ -1119,7 +1108,7 @@ export class GitWorkspaceManager {
     if (await this.gitSucceeds(input.mainPath, ["merge-base", "--is-ancestor", input.sourceHead, "HEAD"])) {
       const mainHead = (await this.gitOutput(input.mainPath, ["rev-parse", "--verify", "HEAD"])).trim();
       if(input.mergeStrategy==="ff-only" && mainHead!==input.sourceHead) throw integrationGitError("INTEGRATION_ACCEPTANCE_STALE","main is not exactly the accepted parent HEAD.");
-      await this.#assertIntegrationPostconditionClean(input.mainPath);
+      await this.#assertNoUnfinishedGitOperation(input.mainPath);
       await this.#restoreLegacyIntegrationStash(input, input.mainPath, input.expectedMainHead);
       return { merged: false, alreadyMerged: true, recovered: mainHead !== input.expectedMainHead, mainHead };
     }
@@ -1159,7 +1148,7 @@ export class GitWorkspaceManager {
         throw integrationGitError("MERGE_COMMIT_FAILED", safeGitError(error, "Could not finish the resolved merge"));
       }
       const mainHead = (await this.gitOutput(input.mainPath, ["rev-parse", "--verify", "HEAD"])).trim();
-      await this.#assertIntegrationPostconditionClean(input.mainPath);
+      await this.#assertNoUnfinishedGitOperation(input.mainPath);
       return { merged: true, alreadyMerged: false, recovered: true, mainHead };
     }
     if (operationState) {
@@ -1170,8 +1159,8 @@ export class GitWorkspaceManager {
       throw integrationGitError("MAIN_HEAD_CHANGED", `main HEAD changed while the integration task was running.\nTarget: ${input.mainPath}\nExpected HEAD: ${input.expectedMainHead}\nActual HEAD: ${mainHead}`,
         { expectedHead: input.expectedMainHead, actualHead: mainHead });
     }
-    await this.assertIntegrationTreePolicy(input.mainPath,input.sourceHead,input.expectedMainHead);
     await this.assertCommitHasNoMainLinkedAgentConfiguration(input.sourcePath ?? input.mainPath,input.mainPath,input.sourceHead);
+    await this.assertIntegrationTreePolicy(input.mainPath,input.sourceHead,input.expectedMainHead);
     const unmergedPaths = async () => (await this.gitOutput(input.mainPath, ["diff", "--name-only", "--diff-filter=U"]))
       .split(/\r?\n/).map((value) => value.trim()).filter(Boolean);
     const conflictError = (message, files, cause) => {
@@ -1180,7 +1169,7 @@ export class GitWorkspaceManager {
       return error;
     };
 
-    await this.#assertIntegrationPostconditionClean(input.mainPath);
+    await this.#assertNoUnfinishedGitOperation(input.mainPath);
     await this.#restoreLegacyIntegrationStash(input, input.mainPath, mainHead);
     await this.prepareUntrackedMergeFiles(input.mainPath,input.sourceHead,mainHead);
     if (input.mergeStrategy === "ff-only") {
@@ -1194,7 +1183,7 @@ export class GitWorkspaceManager {
       }
       const updatedHead = (await this.gitOutput(input.mainPath, ["rev-parse", "--verify", "HEAD"])).trim();
       if (updatedHead !== input.sourceHead) throw integrationGitError("INTEGRATION_ACCEPTANCE_STALE","Final main HEAD differs from the accepted parent.");
-      await this.#assertIntegrationPostconditionClean(input.mainPath);
+      await this.#assertNoUnfinishedGitOperation(input.mainPath);
       return { merged: true, alreadyMerged: false, recovered: false, mainHead: updatedHead };
     }
 
@@ -1227,7 +1216,7 @@ export class GitWorkspaceManager {
       throw integrationGitError("MERGE_COMMIT_FAILED", safeGitError(error, "Could not finish the resolved merge"), { cause: error });
     }
     const updatedHead = (await this.gitOutput(input.mainPath, ["rev-parse", "--verify", "HEAD"])).trim();
-    await this.#assertIntegrationPostconditionClean(input.mainPath);
+    await this.#assertNoUnfinishedGitOperation(input.mainPath);
     return { merged: true, alreadyMerged: false, recovered: false, mainHead: updatedHead };
   }
 
@@ -1258,7 +1247,7 @@ export class GitWorkspaceManager {
         if (isWorkspaceOutcomeUnknown(error)) throw error;
         throw integrationGitError("MERGE_FAILED", safeGitError(error, "Git could not update the integration target"), { cause: error });
       }
-      await this.#assertIntegrationPostconditionClean(input.mainPath);
+      await this.#assertNoUnfinishedGitOperation(input.mainPath);
       return { merged: true, alreadyMerged: false, recovered: false, mainHead: mergedHead };
     } catch (error) {
       preserveWorkspace = isWorkspaceOutcomeUnknown(error);
@@ -1320,10 +1309,13 @@ export class GitWorkspaceManager {
     }
   }
 
-  async #assertIntegrationPostconditionClean(path) {
-    const conflicts=(await this.gitOutput(path,["diff","--name-only","--diff-filter=U"])).split(/\r?\n/).filter(Boolean);
-    if(conflicts.length) throw integrationGitError("MERGE_CONFLICT","Git completed the merge but restoring local changes produced conflicts.",{conflictFiles:conflicts});
-    if(await this.integrationOperationState(path)) throw integrationGitError("GIT_OPERATION_IN_PROGRESS","Git has not finished the current integration operation.");
+  async #assertNoUnfinishedGitOperation(path) {
+    const operation = await this.integrationOperationState(path);
+    if (operation === "unmerged_index") {
+      const conflictFiles = (await this.gitOutput(path, ["diff", "--name-only", "--diff-filter=U"])).split(/\r?\n/).filter(Boolean);
+      throw integrationGitError("MERGE_CONFLICT", "The Worktree still has unresolved conflicts.", { conflictFiles });
+    }
+    if (operation) throw integrationGitError("GIT_OPERATION_IN_PROGRESS", `The Worktree has an unfinished ${operation} operation.`);
   }
 
   async inspectSyncWorktree({ repositoryId, item, targetHead, allowResume = true, syncStrategy = null }) {
@@ -1332,10 +1324,10 @@ export class GitWorkspaceManager {
       throw integrationGitError("WORKTREE_RECHECK_UNSAFE", "The synchronization workspace identity changed.");
     }
     const [operationState, branch, statusSummary, headOid, locked] = await Promise.all([
-      (await this.integrationOperationState(item.path)),
+      this.integrationOperationState(item.path, identity.gitDirCanonicalPath),
       this.gitOutput(item.path, ["symbolic-ref", "--quiet", "--short", "HEAD"]).catch(() => null),
-      (await this.gitOutput(item.path, ["status", "--porcelain=v1"])),
-      (await this.gitOutput(item.path, ["rev-parse", "--verify", "HEAD"])),
+      this.gitOutput(item.path, ["status", "--porcelain=v1"]),
+      this.gitOutput(item.path, ["rev-parse", "--verify", "HEAD"]),
       access(resolve(identity.gitDirCanonicalPath, "locked")).then(() => true, () => false)
     ]);
     let branchName = branch?.trim() ?? null;
@@ -1433,13 +1425,11 @@ export class GitWorkspaceManager {
     const head = (await this.gitOutput(input.path, ["rev-parse", "--verify", "HEAD"])).trim();
     if (head !== input.expectedSourceHead) {
       if (input.allowResolvedRebase === true
-        && !(await this.gitOutput(input.path, ["status", "--porcelain=v1"])).trim()
         && await this.gitSucceeds(input.path, ["merge-base", "--is-ancestor", input.targetHead, "HEAD"])) {
         return { rebased: false, recovered: true, alreadySynchronized: true, headOid: head };
       }
       throw integrationGitError("WORKTREE_HEAD_CHANGED", "The source branch changed while synchronization was running.");
     }
-    const status = (await this.gitOutput(input.path, ["status", "--porcelain=v1"])).trim();
     if (await this.gitSucceeds(input.path, ["merge-base", "--is-ancestor", input.targetHead, "HEAD"])) {
       return { rebased: false, alreadySynchronized: true, headOid: head };
     }
@@ -1470,10 +1460,8 @@ export class GitWorkspaceManager {
     if (head !== input.expectedSourceHead) {
       throw integrationGitError("WORKTREE_HEAD_CHANGED", "A selected branch changed before convergence was published.");
     }
-    const status = (await this.gitOutput(input.path, ["status", "--porcelain=v1"])).trim();
-    if (status) throw integrationGitError("WORKTREE_RECHECK_DIRTY", "A selected Worktree gained uncommitted changes.");
     try {
-      await this.runGit(input.path, ["merge", "--ff-only", input.targetHead]);
+      await this.runGit(input.path, ["merge", "--no-autostash", "--ff-only", input.targetHead]);
     } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
       throw integrationGitError("CONVERGENCE_FAST_FORWARD_FAILED", safeGitError(error, "Could not fast-forward the selected branch"));
@@ -1629,7 +1617,7 @@ export class GitWorkspaceManager {
       if (mainHead !== input.expectedMainHead) {
         throw integrationGitError("MAIN_HEAD_CHANGED", "The target HEAD changed while waiting to restore the task-owned merge.");
       }
-      await this.#assertIntegrationPostconditionClean(input.mainPath);
+      await this.#assertNoUnfinishedGitOperation(input.mainPath);
       await this.#restoreLegacyIntegrationStash(input, input.mainPath, mainHead);
       return { aborted: false, alreadyClean: true, mainHead };
     }
@@ -1660,7 +1648,7 @@ export class GitWorkspaceManager {
     await this.runGit(input.mainPath, ["merge", "--abort"]);
     const restoredHead = (await this.gitOutput(input.mainPath, ["rev-parse", "--verify", "HEAD"])).trim();
     if (restoredHead !== input.expectedMainHead) throw integrationGitError("MAIN_HEAD_CHANGED", "The target HEAD changed while aborting the merge.");
-    await this.#assertIntegrationPostconditionClean(input.mainPath);
+    await this.#assertNoUnfinishedGitOperation(input.mainPath);
     await this.#restoreLegacyIntegrationStash(input, input.mainPath, restoredHead);
     return { aborted: true, alreadyClean: false, mainHead: restoredHead };
   }
@@ -1739,10 +1727,7 @@ export class GitWorkspaceManager {
     if ((input.requireMain !== false && !main.isMain) || (input.branchName && main.branchName !== input.branchName)) {
       throw integrationGitError("INTEGRATION_FINAL_TARGET_INVALID", "The final integration target is no longer the reviewed Worktree and branch.");
     }
-    if (await this.integrationOperationState(main.path)) {
-      throw integrationGitError("GIT_OPERATION_IN_PROGRESS", `Final target ${main.branchName} still has an unfinished Git operation.`);
-    }
-    await this.#assertIntegrationPostconditionClean(main.path);
+    await this.#assertNoUnfinishedGitOperation(main.path);
     for (const head of new Set(input.requiredHeads)) {
       if (!await this.gitSucceeds(main.path, ["merge-base", "--is-ancestor", head, main.headOid])) {
         throw integrationGitError("INTEGRATION_RESULT_MISSING", `The integration is not complete.\nTarget: ${main.branchName}\nMain HEAD: ${main.headOid}\nMissing source or resolution commit: ${head}`);
@@ -1809,10 +1794,8 @@ export class GitWorkspaceManager {
             throw integrationGitError("CONFLICT_PLAN_SESSION_BUSY", "The plan Session still has unfinished work.");
           }
         }
-        if (workspace.isLocked || await this.integrationOperationState(workspace.path)
-          || (await this.gitOutput(workspace.path, ["status", "--porcelain=v1"])).trim()) {
-          throw integrationGitError("INTEGRATION_WORKSPACE_NOT_CLEAN", "The plan-owned conflict Worktree still contains unfinished changes.");
-        }
+        if (workspace.isLocked) throw integrationGitError("WORKTREE_LOCKED", "The conflict Worktree is locked.");
+        await this.#assertNoUnfinishedGitOperation(workspace.path);
         const head = (await this.gitOutput(workspace.path, ["rev-parse", "HEAD"])).trim();
         if (head !== main.headOid) {
           const targets = snapshot.worktrees.filter(tree => tree.availability === "available"
@@ -1824,6 +1807,10 @@ export class GitWorkspaceManager {
           if (!retained) throw integrationGitError("INTEGRATION_WORKSPACE_DIVERGED", "The previous conflict result has not been retained in a plan target. No workspace was reset.");
           // This clean scratch branch can move only after its old result is
           // retained by a reviewed target. Never reset a source or target tree.
+          if ((await this.gitOutput(workspace.path, ["status", "--porcelain=v1"])).trim()) {
+            throw integrationGitError("INTEGRATION_WORKSPACE_NOT_CLEAN",
+              "Resetting the conflict Worktree to the next target would discard local changes. Preserve them before retrying.");
+          }
           await this.runGit(workspace.path, ["reset", "--hard", main.headOid]);
         }
         const refreshed = await createGitWorkspaceSnapshot(workspace.path);
@@ -1854,16 +1841,7 @@ export class GitWorkspaceManager {
       if (await pathExists(targetPath)) snapshot = await this.operationSnapshot(targetPath, input);
       const byPath = snapshot.worktrees.find((worktree) => resolve(worktree.path) === targetPath);
       if (byPath?.availability === "available" && byPath.branchName === branchName) {
-        const operation = await this.integrationOperationState(byPath.path);
-        const status = (await this.gitOutput(byPath.path, ["status", "--porcelain=v1"])).trim();
-        if (operation || status) {
-          const error = integrationGitError(
-            "INTEGRATION_WORKSPACE_NOT_CLEAN",
-            `The plan-owned Integration Worktree is not clean: ${branchName} (${targetPath}).`
-          );
-          error.recoverable = false;
-          throw error;
-        }
+        await this.#assertNoUnfinishedGitOperation(byPath.path);
         if (byPath.headOid !== main.headOid) {
           const canFastForward = await this.gitSucceeds(main.path, [
             "merge-base", "--is-ancestor", byPath.headOid, main.headOid
@@ -1876,7 +1854,7 @@ export class GitWorkspaceManager {
             error.recoverable = false;
             throw error;
           }
-          await this.runGit(byPath.path, ["merge", "--ff-only", main.headOid]);
+          await this.runGit(byPath.path, ["merge", "--no-autostash", "--ff-only", main.headOid]);
           snapshot = await this.operationSnapshot(byPath.path, input);
           (await this.store.upsertGitWorkspaceSnapshot(snapshot));
           main = await this.#resolveIntegrationTarget(input, snapshot);
@@ -2211,7 +2189,7 @@ export class GitWorkspaceManager {
     }
     const mainHead = (await this.gitOutput(main.path, ["rev-parse", "--verify", "HEAD"])).trim();
     if (!operationState) {
-      await this.#assertIntegrationPostconditionClean(main.path);
+      await this.#assertNoUnfinishedGitOperation(main.path);
       if (await this.gitSucceeds(main.path, ["merge-base", "--is-ancestor", input.sourceHead, "HEAD"])) {
         const parents = (await this.gitOutput(main.path, ["rev-list", "--parents", "-n", "1", "HEAD"])).trim().split(/\s+/).slice(1);
         if (mainHead === input.expectedMainHead || (parents.length === 2
@@ -2284,7 +2262,7 @@ export class GitWorkspaceManager {
     }
 
     const mainHead = (await this.gitOutput(main.path, ["rev-parse", "--verify", "HEAD"])).trim();
-    await this.#assertIntegrationPostconditionClean(main.path);
+    await this.#assertNoUnfinishedGitOperation(main.path);
     if (input.recoveredConflictBaseline && main.branchName !== input.targetBranchName)
       throw integrationGitError("INTEGRATION_TARGET_CHANGED","父工作树分支已变化，请重新核对目标。");
     if (mainHead !== input.expectedMainHead) {
@@ -2300,10 +2278,13 @@ export class GitWorkspaceManager {
     const untracked = changedFilesFromPorcelain(
       await this.gitOutput(workspace.path, ["status", "--porcelain=v1", "--untracked-files=all"])
     ).filter((path) => !DEFAULT_SHARED_AGENT_CONFIGURATION_PATHS.includes(path));
-    if (workspaceOperation || trackedDirty || untracked.length > 0) {
+    if (workspaceOperation) {
+      throw integrationGitError("GIT_OPERATION_IN_PROGRESS", `The conflict Worktree has an unfinished ${workspaceOperation} operation.`);
+    }
+    if (trackedDirty || untracked.length > 0) {
       throw integrationGitError(
         "RESOLUTION_WORKTREE_DIRTY",
-        "The conflict Agent result is not a clean commit. Commit every resolved project change in the dedicated Integration Worktree, then retry."
+        "The conflict result still has uncommitted project files. Include the resolved changes in a commit before publishing it."
       );
     }
 
@@ -2355,10 +2336,8 @@ export class GitWorkspaceManager {
     if (!main || main.availability !== "available") {
       throw new Error("The repository's main worktree is unavailable.");
     }
-    const mainStatus = await this.gitOutput(main.path, ["status", "--porcelain=v1"]);
-    if (mainStatus.trim()) {
-      throw new Error("The main worktree has uncommitted changes. Clean it before merging a worktree.");
-    }
+    await this.#assertNoUnfinishedGitOperation(main.path);
+    await this.#assertNoUnfinishedGitOperation(source.path);
 
     const sourceStatus = await this.gitOutput(source.path, ["status", "--porcelain=v1"]);
     let committed = false;
@@ -2378,32 +2357,12 @@ export class GitWorkspaceManager {
     }
 
     const sourceHead = (await this.gitOutput(source.path, ["rev-parse", "--verify", "HEAD"])).trim();
-    await this.assertCommitHasNoMainLinkedAgentConfiguration(source.path, main.path, sourceHead);
-    const alreadyMerged = await this.gitSucceeds(main.path, [
-      "merge-base",
-      "--is-ancestor",
-      sourceHead,
-      "HEAD"
-    ]);
-    if (!alreadyMerged) {
-      try {
-        await this.runGit(main.path, ["merge", "--no-ff", "--no-edit", sourceHead]);
-      } catch (error) {
-      if(isWorkspaceOutcomeUnknown(error))throw error;
-        await this.runGit(main.path, ["merge", "--abort"]).catch(() => {});
-        const mergeError = new Error(safeGitError(error, "Could not merge the worktree into main"));
-        // Preserve Git's original multiline diagnostics for callers that need to
-        // distinguish merge conflicts and surface the exact files involved.
-        mergeError.stdout = error?.stdout;
-        mergeError.stderr = error?.stderr;
-        throw mergeError;
-      }
-    }
-    const mainHead = (await this.gitOutput(main.path, ["rev-parse", "--verify", "HEAD"])).trim();
+    const { mainHead, alreadyMerged } = await this.#mergeStandaloneWorktree(main.path, source.path, sourceHead);
     let sourceSynchronized = false;
     if (input.synchronizeSource === true && source.branchName) {
       try {
-        await this.runGit(source.path, ["merge", "--ff-only", mainHead]);
+        await this.#assertNoUnfinishedGitOperation(source.path);
+        await this.runGit(source.path, ["merge", "--no-autostash", "--ff-only", mainHead]);
         sourceSynchronized = true;
       } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
@@ -2464,7 +2423,7 @@ export class GitWorkspaceManager {
       throw integrationGitError("BRANCH_CHANGED", "The selected Worktree now checks out another branch.");
     }
     if (!main.headOid || !source.headOid) throw integrationGitError("NO_COMMITS", "Both branches need a commit before synchronization.");
-    const operation = await operationStateForGitDir(source.gitDirCanonicalPath);
+    const operation = await this.integrationOperationState(source.path, source.gitDirCanonicalPath);
     if (operation) throw integrationGitError("GIT_OPERATION_IN_PROGRESS", `Finish the current ${operation} in ${source.branchName} before synchronizing.`);
     const alreadySynchronized = await this.revisionContains(source.path, main.headOid, source.headOid);
     if (!alreadySynchronized) {
@@ -2863,10 +2822,8 @@ export class GitWorkspaceManager {
     if (!plan.requiresWorktreeMerge) {
       throw new Error("The Session is not bound to a non-main Git worktree.");
     }
-    const mainStatus = await this.gitOutput(plan.mainPath, ["status", "--porcelain=v1"]);
-    if (mainStatus.trim()) {
-      throw new Error("The main worktree has uncommitted changes. Clean it before merging this Session's worktree.");
-    }
+    await this.#assertNoUnfinishedGitOperation(plan.mainPath);
+    await this.#assertNoUnfinishedGitOperation(plan.sourcePath);
 
     let committed = false;
     let commitMessage = null;
@@ -2883,15 +2840,7 @@ export class GitWorkspaceManager {
     }
 
     const sourceHead = (await this.gitOutput(plan.sourcePath, ["rev-parse", "--verify", "HEAD"])).trim();
-    await this.assertCommitHasNoMainLinkedAgentConfiguration(plan.sourcePath, plan.mainPath, sourceHead);
-    try {
-      await this.runGit(plan.mainPath, ["merge", "--no-ff", "--no-edit", sourceHead]);
-    } catch (error) {
-      if(isWorkspaceOutcomeUnknown(error))throw error;
-      await this.runGit(plan.mainPath, ["merge", "--abort"]).catch(() => {});
-      throw new Error(safeGitError(error, "Could not merge the Session worktree into main"));
-    }
-    const mainHead = (await this.gitOutput(plan.mainPath, ["rev-parse", "--verify", "HEAD"])).trim();
+    const { mainHead } = await this.#mergeStandaloneWorktree(plan.mainPath, plan.sourcePath, sourceHead);
     return {
       merged: true,
       committed,
@@ -2903,6 +2852,26 @@ export class GitWorkspaceManager {
       sourcePath: plan.sourcePath,
       mainPath: plan.mainPath
     };
+  }
+
+  async #mergeStandaloneWorktree(mainPath, sourcePath, sourceHead) {
+    return withWorktreeOperationLock(mainPath, async () => {
+      await this.#assertNoUnfinishedGitOperation(mainPath);
+      const expectedMainHead = (await this.gitOutput(mainPath, ["rev-parse", "--verify", "HEAD"])).trim();
+      const input = { mainPath, sourcePath, sourceHead, expectedMainHead };
+      try {
+        return await this.mergeIntegrationSourceLocked(input);
+      } catch (error) {
+        if (error.code === "MERGE_CONFLICT") {
+          // The standalone path historically aborts its own conflict. The
+          // guarded abort verifies ownership and preserves later edits.
+          await this.abortIntegrationMergeLocked({ ...input, preserveTargetChanges: true });
+          error.stdout = error.cause?.stdout;
+          error.stderr = error.cause?.stderr;
+        }
+        throw error;
+      }
+    });
   }
 
   async requireLogicalRoute(logicalSessionId) {
@@ -3157,20 +3126,6 @@ async function pathExists(path) {
     if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return false;
     throw error;
   }
-}
-
-async function operationStateForGitDir(gitDir) {
-  if (!gitDir) return null;
-  for (const [name, marker] of [
-    ["merge", "MERGE_HEAD"],
-    ["cherry_pick", "CHERRY_PICK_HEAD"],
-    ["revert", "REVERT_HEAD"],
-    ["rebase", "rebase-merge"],
-    ["rebase", "rebase-apply"]
-  ]) {
-    if (await pathExists(resolve(gitDir, marker))) return name;
-  }
-  return null;
 }
 
 async function mapConcurrentOrdered(values, concurrency, transform) {

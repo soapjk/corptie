@@ -41,8 +41,7 @@ export function createWorktreeIntegrationServices({
     store,
     inspectRepository: async (repositoryId, options = {}) => {
       const repository = await repositoryApplicationService.requireRepository(repositoryId);
-      return gitWorkspaces.repositoryStatusForPath(repository.mainPath, repository.id, {
-        inspectionLevel: "integration",
+      return gitWorkspaces.integrationInspectionForRepository(repository.mainPath, repository.id, {
         reason: "integration_status",
         ...options
       });

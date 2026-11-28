@@ -395,26 +395,58 @@ test("session deletion plan commits a dirty bound worktree and merges it into ma
   }
 });
 
-test("session deletion merge refuses to modify a dirty main worktree", async () => {
-  const fixture = await createFixture("dirty-main", { activeFeatureWorktree: true });
-  const manager = new GitWorkspaceManager({
-    store: projectWorkspaceTestStore(fixture.store),
-    transitions: { switchWorkspace: async () => assert.fail("must not switch") }
-  });
-  await writeFile(join(fixture.repository, "main-change.txt"), "keep me\n");
-  await writeFile(join(fixture.activeWorktree, "source-change.txt"), "source\n");
-
+test("session deletion merge preserves unrelated target changes", async () => {
+  const fixture = await createFixture("local-main-changes", { activeFeatureWorktree: true });
+  const manager = new GitWorkspaceManager({ store: projectWorkspaceTestStore(fixture.store) });
   try {
-    await assert.rejects(
-      () => manager.mergeSessionWorktreeIntoMain({
-        logicalSessionId: "logical:one",
-        commitMessage: "Should not be used"
-      }),
-      /main worktree has uncommitted changes/
-    );
-    assert.match(await gitOutput(["status", "--porcelain"], fixture.activeWorktree), /source-change\.txt/);
+    await writeFile(join(fixture.repository, "main-change.txt"), "keep me\n");
+    await git(["add", "main-change.txt"], fixture.repository);
+    await writeFile(join(fixture.repository, "untracked.txt"), "leave untracked\n");
+    await writeFile(join(fixture.activeWorktree, "source-change.txt"), "source\n");
+    const result = await manager.mergeSessionWorktreeIntoMain({
+      logicalSessionId: "logical:one", commitMessage: "Include source changes"
+    });
+    assert.equal(result.merged, true);
+    assert.equal(await gitOutput(["show", "HEAD:source-change.txt"], fixture.repository), "source\n");
+    assert.equal(await gitOutput(["show", ":main-change.txt"], fixture.repository), "keep me\n");
+    assert.match(await gitOutput(["status", "--porcelain"], fixture.repository), /\?\? untracked\.txt/);
+    await assert.rejects(gitOutput(["show", "HEAD:main-change.txt"], fixture.repository));
   } finally {
     await fixture.close();
+  }
+});
+
+test("one Git operation detector handles linked worktrees, operation markers and a leftover unmerged index", async () => {
+  const f = await createFixture("git-operation-state", { activeFeatureWorktree: true });
+  const manager = new GitWorkspaceManager({ store: projectWorkspaceTestStore(f.store) });
+  try {
+    const gitDir = (await gitOutput(["rev-parse", "--absolute-git-dir"], f.activeWorktree)).trim();
+    await writeFile(join(f.repository, "untracked.txt"), "untracked\n");
+    await writeFile(join(f.activeWorktree, "staged.txt"), "staged\n");
+    await git(["add", "staged.txt"], f.activeWorktree);
+    await git(["commit", "-m", "Feature changes"], f.activeWorktree);
+    await writeFile(join(f.activeWorktree, "staged.txt"), "unstaged\n");
+    assert.equal(await manager.integrationOperationState(f.repository), null);
+    assert.equal(await manager.integrationOperationState(f.activeWorktree, gitDir), null);
+    for (const [type, marker] of [["bisect", "BISECT_START"], ["sequencer", "sequencer/todo"],
+      ["am", "rebase-apply/applying"], ["rebase", "rebase-merge/interactive"]]) {
+      await mkdir(join(gitDir, marker, ".."), { recursive: true });
+      await writeFile(join(gitDir, marker), "test");
+      assert.equal(await manager.integrationOperationState(f.activeWorktree), type);
+      assert.equal(await manager.integrationOperationState(f.repository), null);
+      await rm(join(gitDir, marker.split("/")[0]), { recursive: true });
+    }
+    await writeFile(join(f.repository, "staged.txt"), "different main version\n");
+    await git(["add", "staged.txt"], f.repository);
+    await git(["commit", "-m", "Main changes"], f.repository);
+    const featureHead = (await gitOutput(["rev-parse", "HEAD"], f.activeWorktree)).trim();
+    await assert.rejects(git(["merge", featureHead], f.repository));
+    assert.equal(await manager.integrationOperationState(f.repository), "merge");
+    await git(["merge", "--quit"], f.repository);
+    assert.equal(await manager.integrationOperationState(f.repository), "unmerged_index");
+    assert.equal(await manager.integrationOperationState(f.activeWorktree), null);
+  } finally {
+    await f.close();
   }
 });
 
@@ -746,7 +778,9 @@ test("management inspection preserves list fields while avoiding deep per-Worktr
     assert.equal(summaryCalls.some((args) => args[0] === "merge-base"), false);
     assert.equal(summaryCalls.filter((args) => args[0] === "rev-parse").length, 1);
     assert.equal(summaryCalls.filter((args) => args[0] === "worktree").length, 1);
-    assert.ok(calls.length >= summaryCalls.length + summary.worktrees.length * 2);
+    const operationChecks = (probes) => probes.filter(args => args[0] === "ls-files" && args[1] === "--unmerged");
+    assert.equal(operationChecks(summaryCalls).length, summary.worktrees.length);
+    assert.equal(operationChecks(calls).length, deep.worktrees.length);
   } finally {
     await fixture.close();
   }
@@ -2138,7 +2172,7 @@ test("stopping a job with no active merge preserves newer commits, the index and
     const input = { mainPath: path, sourceHead, expectedMainHead, jobId: "job:stop" };
     const status = await gitOutput(["status", "--porcelain=v1"], path);
     const head = (await gitOutput(["rev-parse", "HEAD"], path)).trim();
-    await assert.rejects(manager.abortIntegrationMerge(input), { code: "MAIN_NOT_RESTORED" });
+    await assert.rejects(manager.abortIntegrationMerge(input), { code: "MAIN_HEAD_CHANGED" });
     const result = await manager.abortIntegrationMerge({ ...input, preserveTargetChanges: true });
     assert.deepEqual(result, { aborted: false, mainHead: head });
     assert.equal(await gitOutput(["status", "--porcelain=v1"], path), status);
@@ -2740,8 +2774,10 @@ test("one Job retains its conflict Worktree across parent and main targets witho
     assert.equal((await gitOutput(["rev-parse", "HEAD"], parentPath)).trim(), resolved);
     assert.equal(await readFile(join(parentPath, "resolved.js"), "utf8"), "export const resolved = true;\n");
     await writeFile(join(first.path, "unfinished.js"), "keep\n");
-    await assert.rejects(manager.createIntegrationWorktreeForRepository({ repositoryId: f.repositoryId,
-      workingDirectory: f.repository, runId: "job:cross-target" }), { code: "INTEGRATION_WORKSPACE_NOT_CLEAN" });
+    const sameTarget = await manager.createIntegrationWorktreeForRepository({ repositoryId: f.repositoryId,
+      workingDirectory: f.repository, runId: "job:cross-target" });
+    assert.equal(sameTarget.worktreeId, first.worktreeId);
+    assert.equal(await readFile(join(first.path, "unfinished.js"), "utf8"), "keep\n");
     await git(["add", "unfinished.js"], first.path);
     await git(["commit", "-m", "Result not yet delivered"], first.path);
     const undelivered = (await gitOutput(["rev-parse", "HEAD"], first.path)).trim();

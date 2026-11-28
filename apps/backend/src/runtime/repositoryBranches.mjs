@@ -162,8 +162,8 @@ export class RepositoryBranches {
               if (identity.repositoryId !== repositoryId || (await this.#command(path, ["symbolic-ref", "--quiet", "HEAD"])).trim() !== localPrefix + branch.name) {
                 throw branchError("BRANCH_CHANGED", "The checked-out branch changed. Refresh and retry.");
               }
-              if (await this.git.integrationOperationState(path) || (await this.#command(path, ["status", "--porcelain=v1"])).length) {
-                throw branchError("WORKTREE_BUSY", "Finish the Git operation or preserve local changes before pulling.");
+              if (await this.git.integrationOperationState(path)) {
+                throw branchError("WORKTREE_BUSY", "Finish the Git operation before pulling.");
               }
               await this.#command(path, ["merge", "--ff-only", "--no-autostash", upstream]);
             } else {

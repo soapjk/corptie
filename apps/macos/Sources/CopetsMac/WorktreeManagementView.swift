@@ -1070,7 +1070,8 @@ struct WorktreeManagementView: View {
                     .help(worktreePushExplanation(worktree))
                     .accessibilityIdentifier("worktree.push-github.\(worktree.worktreeId)")
                 }
-                if worktree.operationState != nil {
+                if let operation = worktree.operationState,
+                   ["merge", "rebase", "am", "cherry_pick", "cherry-pick", "revert"].contains(operation) {
                     Button {
                         pendingGitOperationAction = PendingGitOperationAction(
                             worktree: worktree,
@@ -1570,7 +1571,7 @@ struct WorktreeManagementView: View {
                 .foregroundStyle(.orange)
                 .textSelection(.enabled)
             } else if let blocker = job.integrationPostconditionBlocker {
-                Text(L10n("The merge commit completed but left these target Worktree changes uncommitted. Review or preserve them, make the target clean, then retry."))
+                Text(L10n("The previous merge recorded these local changes. Retry to verify the current Git operation and merge result."))
                     .font(.caption)
                     .foregroundStyle(.orange)
                 ForEach(blocker.changedFiles, id: \.self) { path in
@@ -2562,8 +2563,12 @@ private func localizedGitOperation(_ value: String) -> String {
     switch value {
     case "merge": L10n("Merge in progress")
     case "rebase": L10n("Rebase in progress")
-    case "cherry-pick": L10n("Cherry-pick in progress")
+    case "cherry_pick", "cherry-pick": L10n("Cherry-pick in progress")
     case "revert": L10n("Revert in progress")
+    case "am": L10n("Patch application in progress")
+    case "bisect": L10n("Bisect in progress")
+    case "sequencer": L10n("Git sequence in progress")
+    case "unmerged_index": L10n("Unresolved index conflicts")
     default: value
     }
 }

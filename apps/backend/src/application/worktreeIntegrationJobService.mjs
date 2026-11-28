@@ -2400,7 +2400,7 @@ export class WorktreeIntegrationJobService {
           continue;
         }
         if (await this.#stopIfRequested(jobId)) return;
-        const refreshed = await this.#refreshWorktreeItem(job, item.worktreeId, { requireClean: true });
+        const refreshed = await this.#refreshWorktreeItem(job, item.worktreeId, { commitPendingSourceChanges: true });
         job = refreshed.job;
         item = refreshed.item;
         items = job.details.plan.items;
@@ -2511,7 +2511,7 @@ export class WorktreeIntegrationJobService {
               const main = inspection.worktrees.find((candidate) =>
                 candidate.worktreeId === (job.details.plan.targetWorktreeId ?? job.details.plan.mainWorktreeId)
               );
-              if (main?.availability === "available" && main.dirty !== true && !main.operationState) {
+              if (main?.availability === "available" && !main.operationState) {
                 expectedMainHead = main.headOid;
               }
               job = (await this.#update(job, {
@@ -3051,7 +3051,7 @@ export class WorktreeIntegrationJobService {
     );
   }
 
-  async #refreshWorktreeItem(job, worktreeId, { requireClean = false } = {}) {
+  async #refreshWorktreeItem(job, worktreeId, { commitPendingSourceChanges = false } = {}) {
     const inspection = (await this.#associate(await this.inspectRepository(job.repositoryId, { worktreeIds: [worktreeId] })));
     const current = inspection.worktrees.find((candidate) => candidate.worktreeId === worktreeId);
     const recorded = job.details.plan.items.find((candidate) => candidate.worktreeId === worktreeId);
@@ -3070,7 +3070,7 @@ export class WorktreeIntegrationJobService {
         && (current.dirty || current.headOid !== (recorded.commitHead ?? recorded.sourceHeadBefore))) {
       throw new WorktreeIntegrationJobError("WORKTREE_STATE_CHANGED", "The source changed after this interrupted merge was reviewed.", 409);
     }
-    if (requireClean && current.dirty === true) {
+    if (commitPendingSourceChanges && current.dirty === true) {
       const prepared=await this.commitChanges({path:current.path,expectedHead:current.headOid,
         expectedStatusSummary:current.statusSummary,commitMessage:recorded.commitMessage ?? "Corptie integration snapshot",jobId:job.id});
       job=(await this.#item(job,worktreeId,{commitHead:prepared.headOid,commitStatus:"completed",error:null},"preparing_source","source_prepared"));
@@ -3999,25 +3999,25 @@ function planMatchesInspection(plan, inspection) {
     const compare = rows => rows.map(row => integrationTargetForComparison(plan, row));
     return JSON.stringify(compare(plan.validationSnapshot)) === JSON.stringify(compare(planValidationSnapshot(inspection)));
   }
+  const targetId = plan.targetWorktreeId ?? plan.mainWorktreeId;
   const currentShape = plan.items.map((item) => {
     const worktree = inspection.worktrees.find((entry) => entry.worktreeId === item.worktreeId);
-    return { id: item.worktreeId, head: worktree?.headOid, status: worktree?.statusSummary ?? "" };
+    const status = item.worktreeId === targetId ? null : worktree?.statusSummary ?? "";
+    return { id: item.worktreeId, head: worktree?.headOid, status, operation: worktree?.operationState ?? null };
   });
   const expectedShape = plan.items.map((item) => ({
-    id: item.worktreeId, head: item.sourceHeadBefore, status: item.statusSummary
+    id: item.worktreeId, head: item.sourceHeadBefore,
+    status: item.worktreeId === targetId ? null : item.statusSummary, operation: null
   }));
   return JSON.stringify(currentShape) === JSON.stringify(expectedShape);
 }
 
 function planInspectionMismatch(plan, inspection) {
   if (planMatchesInspection(plan, inspection)) return null;
-  const expectedMain = (plan.validationSnapshot ?? []).find((entry) => entry.worktreeId === plan.mainWorktreeId);
-  const currentMain = inspection.worktrees.find((entry) => entry.worktreeId === plan.mainWorktreeId);
-  if (!isMergePlan(plan) && currentMain?.dirty === true && expectedMain?.dirty !== true) {
-    return {
-      code: "MAIN_DIRTY",
-      message: "main gained uncommitted changes after preflight. Nothing was changed; return to Worktree Management, preserve those changes manually, then generate a new plan."
-    };
+  const target = inspection.worktrees.find((entry) => entry.worktreeId === (plan.targetWorktreeId ?? plan.mainWorktreeId));
+  if (target?.operationState) {
+    return { code: "GIT_OPERATION_IN_PROGRESS",
+      message: `Target ${target.branchName ?? target.path} has an unfinished ${target.operationState} operation.` };
   }
   const currentConflict = inspection.worktrees.find((entry) => (
     !entry.isMain && (entry.conflictFiles ?? []).length > 0
@@ -4102,18 +4102,14 @@ function legacyFingerprint(value) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
-function isMergePlan(plan) {
-  return !plan.operationType || ["merge", "integrate"].includes(plan.operationType);
-}
-
 function integrationTargetForComparison(plan, row) {
-  if (!isMergePlan(plan) || row.worktreeId !== (plan.targetWorktreeId ?? plan.mainWorktreeId)) return row;
+  if (plan.operationType !== "sync" && row.worktreeId !== (plan.targetWorktreeId ?? plan.mainWorktreeId)) return row;
   const { dirty, statusSummary, changedFiles, ...identity } = row;
   return identity;
 }
 
 function fingerprint(value) {
-  if (value?.items && value.validationSnapshot && isMergePlan(value)) {
+  if (value?.items && value.validationSnapshot) {
     const { inventoryVersion, ...plan } = value;
     value = { ...plan, items: plan.items.map(row => integrationTargetForComparison(plan, row)),
       validationSnapshot: plan.validationSnapshot.map(row => integrationTargetForComparison(plan, row)) };

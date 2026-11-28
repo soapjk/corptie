@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -76,7 +76,9 @@ test("branch inventory and remote operations preserve a checkout-free branch thr
   await assert.rejects(perform({action:"pull", branch:name}));
   assert.equal(await git(path, "rev-parse", "HEAD"), originalLocal);
   await writeFile(join(path, "user.txt"), "preserve");
-  await assert.rejects(perform({action:"pull", branch:name}), {code:"WORKTREE_BUSY"});
+  await assert.rejects(perform({action:"pull", branch:name}), {code:"BRANCH_GIT_FAILED"});
+  assert.equal(await git(path, "rev-parse", "HEAD"), originalLocal);
+  assert.equal(await readFile(join(path, "user.txt"), "utf8"), "preserve");
   await git(peer, "push", "origin", "--delete", name);
   await perform({action:"fetch", branch:name, remote:"origin"});
   assert.equal((await branch()).status, "gone");

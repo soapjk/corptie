@@ -111,6 +111,10 @@ export class RepositoryWorktreeIntegrationService {
               `Branch ${item.branchName ?? item.worktreeId} changed after integration started.`
             );
           }
+          if (worktree.operationState) {
+            throw new RepositoryWorktreeIntegrationError("GIT_OPERATION_IN_PROGRESS",
+              `Worktree ${item.branchName ?? item.worktreeId} has an unfinished ${worktree.operationState} operation.`);
+          }
           if (worktree.dirty) {
             throw new RepositoryWorktreeIntegrationError(
               "WORKTREE_DIRTY",
@@ -354,6 +358,7 @@ export class RepositoryWorktreeIntegrationService {
       let reason = null;
       if (!task) reason = "not_bound_to_project_task";
       else if (worktree.availability !== "available") reason = "worktree_unavailable";
+      else if (worktree.operationState) reason = "git_operation_in_progress";
       else if (worktree.dirty) reason = "worktree_dirty";
       else if (worktree.mergedIntoMain) reason = "already_integrated";
       else if (!worktree.branchName || !worktree.headOid) reason = "branch_unavailable";

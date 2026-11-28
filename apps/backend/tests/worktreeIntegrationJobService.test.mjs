@@ -1027,9 +1027,9 @@ test("one-way synchronization rebases every source independently and leaves the 
   await service.confirm(plan.id, { confirmed: true, planFingerprint: plan.planFingerprint });
   const completed = await waitForJob(service, plan.id, "completed");
   assert.equal(completed.plan.operationType, "sync");
-  assert.deepEqual(calls, [
-    "rebase:/repo-feature:main:1",
-    "rebase:/repo-feature-two:main:1"
+  assert.deepEqual([...calls].sort(), [
+    "rebase:/repo-feature-two:main:1",
+    "rebase:/repo-feature:main:1"
   ]);
 });
 
