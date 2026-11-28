@@ -19,7 +19,7 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         let projects = ConsoleNativeOutlineGroup(id: "projects-heading", header: AnyView(Text("项目")),
             rows: [ConsoleNativeOutlineEntry.session(project)], isExpanded: true,
             usesSectionStyle: true, allowsCollapse: false, showsDisclosureIndicator: false,
-            rowHeight: { _ in 44 })
+            rowHeight: { _ in ConsoleNativeOutlineEntry.sessionHeight })
         let host = NSHostingView(rootView: ConsoleNativeOutline(groups: { [collapsed, projects] }) { Text($0.id) })
         let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 300, height: 500),
             styleMask: [.borderless], backing: .buffered, defer: false)
@@ -33,15 +33,15 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         }
         let outline = try XCTUnwrap(find(host))
         XCTAssertEqual(outline.numberOfRows, 9)
-        XCTAssertEqual(outline.rect(ofRow: 1).height, 26 + outline.intercellSpacing.height)
-        XCTAssertEqual(outline.rect(ofRow: 8).height, 44 + outline.intercellSpacing.height)
+        XCTAssertEqual(outline.rect(ofRow: 1).height, ConsoleNativeOutlineEntry.sessionHeight + outline.intercellSpacing.height)
+        XCTAssertEqual(outline.rect(ofRow: 8).height, ConsoleNativeOutlineEntry.sessionHeight + outline.intercellSpacing.height)
         let chatHeader = try XCTUnwrap(outline.view(atColumn: 0, row: 0, makeIfNecessary: true))
         let projectHeader = try XCTUnwrap(outline.view(atColumn: 0, row: 7, makeIfNecessary: true))
         XCTAssertEqual(chatHeader.frame.minX, projectHeader.frame.minX, accuracy: 0.5)
         let chatRow = try XCTUnwrap(outline.view(atColumn: 0, row: 1, makeIfNecessary: true))
         let groupedProjects = ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>(id: "projects-heading",
             header: AnyView(Text("项目")), isSection: true, showsDisclosureIndicator: false)
-        let groupedChats = ConsoleChatSection.group(header: AnyView(Text("聊天")), rows: chats, showsAll: false, grouped: true)
+        let groupedChats = ConsoleChatSection.group(header: AnyView(Text("聊天")), rows: chats, showsAll: false)
         let groupedHost = NSHostingView(rootView: ConsoleNativeOutline(groups: { [groupedChats, groupedProjects] }) { Text($0.id) })
         let groupedWindow = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 300, height: 500),
             styleMask: [.borderless], backing: .buffered, defer: false)
@@ -119,13 +119,12 @@ final class ConsoleFlatSessionListTests: XCTestCase {
 
     func testProjectSubtitleUsesDirectProjectThenTaskBindingAndUnassignedFallback() throws {
         let names = ["project-a": "Project A", "project-b": "Project B"]
-        let tasks = ["child-task": "project-b"]
         XCTAssertEqual(ConsoleFlatSessionList<EmptyView>.projectName(for: try session("direct", projectID: "project-a", taskID: "child-task"),
-            projectNames: names, taskProjects: tasks), "Project A")
+            projectNames: names, taskProjectID: "project-b"), "Project A")
         XCTAssertEqual(ConsoleFlatSessionList<EmptyView>.projectName(for: try session("child", taskID: "child-task"),
-            projectNames: names, taskProjects: tasks), "Project B")
+            projectNames: names, taskProjectID: "project-b"), "Project B")
         XCTAssertEqual(ConsoleFlatSessionList<EmptyView>.projectName(for: try session("chat"),
-            projectNames: names, taskProjects: tasks), L10n("未关联项目"))
+            projectNames: names, taskProjectID: nil), L10n("未关联项目"))
     }
 
     func testListReusesNameAndRecentActivityOrderingAndRestoresAsIndependentMode() throws {

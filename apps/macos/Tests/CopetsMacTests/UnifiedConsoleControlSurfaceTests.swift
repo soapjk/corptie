@@ -478,7 +478,7 @@ struct UnifiedConsoleControlSurfaceTests {
         let taskRow = try source(named: "Console/ConsoleSessionRows.swift")
 
         #expect(host.contains("ConsoleTaskRowContent("))
-        #expect(taskRow.contains("if task.hasPendingScheduledWake == true"))
+        #expect(taskRow.contains("if task?.hasPendingScheduledWake == true"))
         #expect(taskRow.contains("ConsoleScheduledWakeIcon()"))
         let icon = try source(named: "Console/ConsoleNavigationPolicies.swift")
         // The Mac wrapper keeps localization + tooltip; the animated body is shared with iPad.
@@ -895,8 +895,8 @@ struct UnifiedConsoleControlSurfaceTests {
     @Test
     func flatSessionListSharesTheOutlineRowSurfaceInsteadOfPaintingItsOwnHighlight() throws {
         let flat = try source(named: "Console/ConsoleFlatSessionList.swift")
-        #expect(flat.contains(".consoleOutlineRowSurface(isSelected:"))
-        #expect(flat.contains("fixesHeightToNativeRow: isChat"))
+        #expect(flat.contains("ConsoleSidebarSessionRow(row: row,"))
+        #expect(!flat.contains(".consoleOutlineRowSurface("))
         #expect(flat.contains("ConsoleNativeOutline(groups:"))
         #expect(flat.contains("ConsoleChatSection.group("))
         #expect(!flat.contains(".consoleHoverFeedback(isSelected:"))
@@ -1110,7 +1110,8 @@ struct UnifiedConsoleControlSurfaceTests {
     func taskRowsUseOneLineAndDoNotExposeSessionStartupAsTaskState() throws {
         let row = try source(named: "Console/ConsoleSessionRows.swift")
 
-        #expect(row.contains("Text(task.title)"))
+        #expect(row.contains("title: task.title"))
+        #expect(row.contains("Text(title)"))
         #expect(row.contains(".lineLimit(1)"))
         #expect(!row.contains("L10n(\"Not started\")"))
         #expect(!row.contains("Text(session == nil"))
@@ -1144,6 +1145,7 @@ struct UnifiedConsoleControlSurfaceTests {
         let row = source[rowStart.lowerBound..<rowEnd.lowerBound]
 
         #expect(host.contains("return ConsoleSessionRow("))
+        #expect(row.components(separatedBy: "ConsoleSessionListItem(showsHoverFeedback:").count == 4)
         #expect(row.contains("HStack(spacing: 9)"))
         #expect(row.contains(".frame(width: 8, height: 8)"))
         #expect(row.contains(".font(WorkbenchTypography.font(for: .navigation))"))
