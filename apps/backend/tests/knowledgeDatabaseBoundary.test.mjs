@@ -9,6 +9,10 @@ import { AsyncCorptieStore } from "../src/store/asyncCorptieStore.mjs";
 import { AsyncArtifactService } from "../src/application/asyncArtifactService.mjs";
 import { AsyncSceneApplicationService } from "../src/scenes/asyncSceneApplicationService.mjs";
 import { AsyncMemoryOperationService } from "../src/application/asyncMemoryOperationService.mjs";
+import { AsyncContextReadService } from "../src/application/asyncContextReadService.mjs";
+import { contextReadDynamicTools, callContextReadDynamicTool } from "../src/application/contextReadDynamicTools.mjs";
+import { HostToolCatalog } from "../src/application/hostToolCatalog.mjs";
+import { ToolHostService } from "../src/application/toolHostService.mjs";
 import { AsyncMemoryRecallService } from "../src/application/asyncMemoryRecallService.mjs";
 import { AsyncMemoryExtractor } from "../src/application/asyncMemoryExtractor.mjs";
 import { AsyncHubService } from "../src/application/asyncHubService.mjs";
@@ -71,6 +75,46 @@ function intercept(store, command) {
     return typeof value === "function" ? value.bind(target) : value;
   } });
 }
+
+test("context tools read and search through Tool Host without forwarding runtime objects to the database Worker", async () => {
+  const f = await fixture();
+  try {
+    const service = new AsyncContextReadService({ store: f.store });
+    const catalog = new HostToolCatalog([{
+      id: "context-read",
+      tools: contextReadDynamicTools,
+      authorize: ({ metadata }) => Boolean(metadata?.sessionId),
+      execute: input => callContextReadDynamicTool(service, input)
+    }]);
+    let bound = true;
+    const context = {
+      metadata: { sessionId: "session:chat" },
+      revalidate() {
+        if (!bound) throw Object.assign(new Error("Binding expired"), { code: "SESSION_TOOL_SCOPE_REQUIRED" });
+        return context;
+      }
+    };
+    const host = new ToolHostService({
+      catalog,
+      registry: {},
+      resolveInvocation: input => ({ ...input, metadata: context.metadata, context })
+    });
+    const call = (tool, args) => host.execute({ tool, arguments: args, signal: new AbortController().signal });
+    const search = await call("corptie_context_search", {
+      target_project_id: "work:one", resource_types: ["session"], query: "Knowledge"
+    });
+    assert.equal(search.items.length, 1);
+    const locator = search.items[0].readLocator;
+    const overview = await call("corptie_context_read", { ...locator, section: "overview" });
+    assert.equal(overview.item.title, "Knowledge");
+    const messages = await call("corptie_context_read", { ...locator, query: "concise answers" });
+    assert.ok(messages.items.some(item => item.text.includes("I prefer concise answers")));
+    await assert.rejects(call("corptie_context_read", { ...locator, target_id: "session:missing" }),
+      { code: "CONTEXT_RESOURCE_NOT_FOUND" });
+    bound = false;
+    await assert.rejects(call("corptie_context_read", locator), { code: "SESSION_TOOL_SCOPE_REQUIRED" });
+  } finally { await f.close(); }
+});
 
 test("memory tools keep host callbacks outside the database Worker", async () => {
   const f = await fixture({ bindWorker: true });
