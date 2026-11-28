@@ -32,6 +32,9 @@ final class SessionListRowStyleTests: XCTestCase {
                     let button = buttonBounds.convert(buttonBounds.bounds, to: host)
                     XCTAssertEqual(surface.width, width, accuracy: 0.5)
                     XCTAssertEqual(surface.height, ConsoleNativeOutlineEntry.sessionHeight, accuracy: 0.5)
+                    let ring = try XCTUnwrap(runningRing(in: host))
+                    let ringY = ring.convert(ring.bounds, to: host).midY
+                    XCTAssertGreaterThan(host.isFlipped ? surface.midY - ringY : ringY - surface.midY, 8)
                     XCTAssertGreaterThan(button.width, 0)
                     XCTAssertTrue(surface.divided(atDistance: 8, from: .minXEdge).remainder.contains(button),
                         "Title/button and status must fit inside the background: \(button) in \(surface)")
@@ -43,6 +46,12 @@ final class SessionListRowStyleTests: XCTestCase {
                 }
             }
         }
+    }
+
+    @MainActor
+    private func runningRing(in view: NSView) -> NSView? {
+        if NSStringFromClass(type(of: view)).hasSuffix(".TaskRunningRingView") { return view }
+        return view.subviews.lazy.compactMap { self.runningRing(in: $0) }.first
     }
 
     @MainActor

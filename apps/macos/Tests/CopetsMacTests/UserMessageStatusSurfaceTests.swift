@@ -18,7 +18,10 @@ final class UserMessageStatusSurfaceTests: XCTestCase {
                 cell.setContent(message, availableWidth: 1000, onToggleExpansion: { _ in })
                 cell.layoutSubtreeIfNeeded()
                 let card = try XCTUnwrap(descendants(cell).first { $0.identifier?.rawValue == "chat.timeline.card" })
-                XCTAssertEqual(card.toolTip, status.detail(languageCode: Locale.current.language.languageCode?.identifier ?? "en"))
+                let icon = try XCTUnwrap(descendants(card).first { $0.identifier?.rawValue == "chat.timeline.message-status" } as? NSButton)
+                XCTAssertFalse(icon.isHidden)
+                XCTAssertEqual(icon.imagePosition, .imageOnly)
+                XCTAssertEqual(icon.toolTip, status.detail(languageCode: Locale.current.language.languageCode?.identifier ?? "en"))
                 XCTAssertFalse(descendants(cell).contains { $0.identifier?.rawValue == "chat.timeline.message-glow" })
             }
         }
