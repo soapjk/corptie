@@ -5,6 +5,15 @@ import XCTest
 
 @MainActor
 final class ConsoleFlatSessionListTests: XCTestCase {
+    func testSessionRowsChooseLayoutFromKindAndVisibleProject() {
+        XCTAssertEqual(ConsoleSessionItemLayout.resolve(kind: .assistantChat, showsProject: false), .chat)
+        XCTAssertEqual(ConsoleSessionItemLayout.resolve(kind: .projectChat, showsProject: false), .chat)
+        XCTAssertEqual(ConsoleSessionItemLayout.resolve(kind: .projectChat, showsProject: true), .projectDiscussion)
+        XCTAssertEqual(ConsoleSessionItemLayout.resolve(kind: .projectChat, showsProject: true, discussionBranch: "main"), .listedTask)
+        XCTAssertEqual(ConsoleSessionItemLayout.resolve(kind: .worker, showsProject: false), .groupedTask)
+        XCTAssertEqual(ConsoleSessionItemLayout.resolve(kind: .worker, showsProject: true), .listedTask)
+    }
+
     func testSharedChatSectionKeepsGeometryAndProjectSubtitleHeight() throws {
         _ = NSApplication.shared
         let chats = try (0..<8).map { SessionRowModel(session: try session("chat-\($0)")) }
@@ -19,7 +28,7 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         let projects = ConsoleNativeOutlineGroup(id: "projects-heading", header: AnyView(Text("项目")),
             rows: [ConsoleNativeOutlineEntry.session(project)], isExpanded: true,
             usesSectionStyle: true, allowsCollapse: false, showsDisclosureIndicator: false,
-            rowHeight: { _ in ConsoleNativeOutlineEntry.sessionHeight })
+            rowHeight: { _ in ConsoleSessionItemLayout.listedTask.height })
         let host = NSHostingView(rootView: ConsoleNativeOutline(groups: { [collapsed, projects] }) { Text($0.id) })
         let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 300, height: 500),
             styleMask: [.borderless], backing: .buffered, defer: false)
@@ -33,8 +42,8 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         }
         let outline = try XCTUnwrap(find(host))
         XCTAssertEqual(outline.numberOfRows, 9)
-        XCTAssertEqual(outline.rect(ofRow: 1).height, ConsoleNativeOutlineEntry.sessionHeight + outline.intercellSpacing.height)
-        XCTAssertEqual(outline.rect(ofRow: 8).height, ConsoleNativeOutlineEntry.sessionHeight + outline.intercellSpacing.height)
+        XCTAssertEqual(outline.rect(ofRow: 1).height, ConsoleSessionItemLayout.chat.height + outline.intercellSpacing.height)
+        XCTAssertEqual(outline.rect(ofRow: 8).height, ConsoleSessionItemLayout.listedTask.height + outline.intercellSpacing.height)
         let chatHeader = try XCTUnwrap(outline.view(atColumn: 0, row: 0, makeIfNecessary: true))
         let projectHeader = try XCTUnwrap(outline.view(atColumn: 0, row: 7, makeIfNecessary: true))
         XCTAssertEqual(chatHeader.frame.minX, projectHeader.frame.minX, accuracy: 0.5)
@@ -54,7 +63,7 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         let groupedRow = try XCTUnwrap(groupedOutline.view(atColumn: 0, row: 1, makeIfNecessary: true))
         XCTAssertEqual(chatRow.frame.minX - chatHeader.frame.minX,
             groupedRow.frame.minX - groupedHeader.frame.minX, accuracy: 0.5)
-        XCTAssertEqual(groupedOutline.rect(ofRow: 1).height, ConsoleNativeOutlineEntry.sessionHeight + groupedOutline.intercellSpacing.height)
+        XCTAssertEqual(groupedOutline.rect(ofRow: 1).height, ConsoleSessionItemLayout.chat.height + groupedOutline.intercellSpacing.height)
         XCTAssertEqual(groupedOutline.rect(ofRow: 6).height, ConsoleChatSection.rowHeight + groupedOutline.intercellSpacing.height)
         XCTAssertEqual(outline.rect(ofRow: 0).height, 24 + outline.intercellSpacing.height)
         for width: CGFloat in [220, 420, 300] {

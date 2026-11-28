@@ -1150,7 +1150,7 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(row.contains("if let projectName"))
         #expect(row.contains(".frame(width: 8, height: 8)"))
         #expect(row.contains(".font(WorkbenchTypography.font(for: .navigation))"))
-        #expect(row.contains("Text(branch)"))
+        #expect(row.contains("SessionBranchLabel(path:"))
         #expect(!row.contains("CompactSessionRow("))
     }
 

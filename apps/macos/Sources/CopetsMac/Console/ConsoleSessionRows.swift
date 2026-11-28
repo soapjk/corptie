@@ -157,6 +157,26 @@ struct ConsoleTaskRowContent: View {
     }
 }
 
+enum ConsoleSessionItemLayout {
+    case chat, projectDiscussion, groupedTask, listedTask
+
+    static func resolve(kind: SessionKind, showsProject: Bool, discussionBranch: String? = nil) -> Self {
+        switch kind {
+        case .worker: showsProject ? .listedTask : .groupedTask
+        case .projectChat where showsProject: discussionBranch?.isEmpty == false ? .listedTask : .projectDiscussion
+        default: .chat
+        }
+    }
+
+    var height: CGFloat {
+        switch self {
+        case .chat: 34
+        case .projectDiscussion, .groupedTask: 52
+        case .listedTask: 76
+        }
+    }
+}
+
 /// Shared interactive row in grouped and flat navigation. The container owns
 /// hierarchy disclosure, selection routing and resource-specific menus.
 struct ConsoleSessionListItem: View {
@@ -190,64 +210,97 @@ struct ConsoleSessionListItem: View {
             label: L10nFormat("Session: %@", sessionActivity.label), isActive: isActive)
     }
 
+    private var layout: ConsoleSessionItemLayout {
+        .resolve(kind: session?.resolvedSessionKind ?? (task == nil ? .projectChat : .worker),
+                 showsProject: projectName != nil, discussionBranch: session?.external?.workspace?.branchName)
+    }
+
+    private var titleLabel: some View {
+        Text(title)
+            .font(WorkbenchTypography.font(for: .navigation))
+            .fontWeight(.semibold)
+            .layoutPriority(1)
+    }
+
+    @ViewBuilder private var identityIcons: some View {
+        if let session {
+            let identity = SessionTitleIdentity.resolve(.init(session: session),
+                roles: AppStateStore.shared.state.roles,
+                providers: BackendClient.shared.modelCatalog.agentProviders)
+            SessionTitleIdentityIcons(identity: identity, size: 14).fixedSize()
+        }
+    }
+
+    @ViewBuilder private var statusIndicators: some View {
+        if task?.hasPendingScheduledWake == true {
+            ConsoleScheduledWakeIcon()
+        }
+        if (session?.mailboxPendingCount ?? 0) > 0 {
+            Image(systemName: "envelope.badge").font(.caption2).foregroundStyle(.secondary)
+                .accessibilityLabel("信箱有待处理消息")
+        }
+        if session?.verificationPause != nil { Label("验证预算耗尽", systemImage: "pause.circle").font(.caption2).foregroundStyle(.orange) }
+        if let outlineActivity {
+            if outlineActivity.sessionId == nil { OutlineActivityLabel(activity: outlineActivity) }
+        } else if sessionActivity == .processing {
+            activityIndicator
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 4) {
+                    Text(sessionActivity.label).foregroundStyle(Color.accentColor)
+                    if let turn = session?.executionTurn, turn.processState == .running, turn.endedAt == nil,
+                       let start = turn.startedAt.flatMap(ISO8601DateFormatter.corptieThreadItemDate(from:)), start <= Date.now {
+                        Text(start, style: .timer).monospacedDigit().fixedSize().foregroundStyle(Color.accentColor)
+                    }
+                }
+                .fixedSize()
+                Color.clear.frame(width: 0, height: 0)
+            }
+        } else if task?.parentTaskId != nil || [.waitingForInput, .paused, .failed].contains(sessionActivity) {
+            activityIndicator
+        }
+        if task?.deletionStatus == "deleting", outlineActivity == nil {
+            ProgressView()
+                .controlSize(.mini)
+                .accessibilityLabel(L10n("后台处理中"))
+        }
+        if isUnread {
+            Circle()
+                .fill(Color.accentColor)
+                .frame(width: 8, height: 8)
+                .accessibilityLabel(L10n("Unread Session"))
+                .help(L10n("Unread Session"))
+        }
+    }
+
+    private func line<Leading: View, Trailing: View>(
+        @ViewBuilder leading: () -> Leading, @ViewBuilder trailing: () -> Trailing
+    ) -> some View {
+        HStack(spacing: 4) {
+            leading()
+            Spacer(minLength: 0)
+            trailing()
+        }
+        .font(.caption)
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             Button(action: onOpen) {
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 4) {
-                        if let projectName {
-                            Text(projectName).foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 0)
-                        if task?.hasPendingScheduledWake == true {
-                            ConsoleScheduledWakeIcon()
-                        }
-                        if (session?.mailboxPendingCount ?? 0) > 0 {
-                            Image(systemName: "envelope.badge").font(.caption2).foregroundStyle(.secondary)
-                                .accessibilityLabel("信箱有待处理消息")
-                        }
-                        if session?.verificationPause != nil { Label("验证预算耗尽", systemImage: "pause.circle").font(.caption2).foregroundStyle(.orange) }
-                        if let outlineActivity {
-                            if outlineActivity.sessionId == nil { OutlineActivityLabel(activity: outlineActivity) }
-                        } else if sessionActivity == .processing {
-                            activityIndicator
-                            Text(sessionActivity.label).foregroundStyle(Color.accentColor)
-                            if let turn = session?.executionTurn, turn.processState == .running, turn.endedAt == nil,
-                               let start = turn.startedAt.flatMap(ISO8601DateFormatter.corptieThreadItemDate(from:)), start <= Date.now {
-                                Text(start, style: .timer).monospacedDigit().fixedSize().foregroundStyle(Color.accentColor)
-                            }
-                        } else if task?.parentTaskId != nil || [.waitingForInput, .paused, .failed].contains(sessionActivity) {
-                            activityIndicator
-                        }
-                        if task?.deletionStatus == "deleting", outlineActivity == nil {
-                            ProgressView()
-                                .controlSize(.mini)
-                                .accessibilityLabel(L10n("后台处理中"))
-                        }
-                        if isUnread {
-                            Circle()
-                                .fill(Color.accentColor)
-                                .frame(width: 8, height: 8)
-                                .accessibilityLabel(L10n("Unread Session"))
-                                .help(L10n("Unread Session"))
-                        }
+                    if let projectName, layout == .listedTask || layout == .projectDiscussion {
+                        line { Text(projectName).foregroundStyle(.secondary) } trailing: { statusIndicators }
                     }
-                    .font(.caption)
-                    Text(title)
-                        .font(WorkbenchTypography.font(for: .navigation))
-                        .fontWeight(.semibold)
-                    HStack(spacing: 5) {
-                        SessionBranchLabel(path: session?.external?.workspace?.path ?? session?.external?.cwd,
-                                           snapshot: session?.external?.workspace?.branchName)
-                        Spacer(minLength: 0)
-                        if let session {
-                            let identity = SessionTitleIdentity.resolve(.init(session: session),
-                                roles: AppStateStore.shared.state.roles,
-                                providers: BackendClient.shared.modelCatalog.agentProviders)
-                            SessionTitleIdentityIcons(identity: identity, size: 14)
-                        }
+                    line { titleLabel } trailing: {
+                        if layout == .chat || layout == .projectDiscussion { identityIcons }
+                        if layout == .chat || layout == .groupedTask { statusIndicators }
                     }
-                    .frame(minHeight: 14)
+                    if layout == .listedTask || layout == .groupedTask {
+                        line {
+                            SessionBranchLabel(path: session?.external?.workspace?.path ?? session?.external?.cwd,
+                                               snapshot: session?.external?.workspace?.branchName)
+                        } trailing: { identityIcons }
+                        .frame(minHeight: 14)
+                    }
                 }
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)

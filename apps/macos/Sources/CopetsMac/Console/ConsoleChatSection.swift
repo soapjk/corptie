@@ -44,6 +44,6 @@ struct ConsoleSidebarSessionRow<MenuContent: View>: View {
         ConsoleSessionRow(isSelected: isSelected, task: task, projectName: projectName, showsHoverFeedback: false, isActive: isActive,
             row: row, selectionRequested: select, menuContent: menuContent)
             .consoleOutlineRowSurface(isSelected: isSelected, leadingInset: ConsoleChatSection.leadingInset,
-                nativeRowHeight: ConsoleNativeOutlineEntry.sessionHeight)
+                nativeRowHeight: ConsoleSessionItemLayout.resolve(kind: row.session.resolvedSessionKind, showsProject: projectName != nil, discussionBranch: row.session.external?.workspace?.branchName).height)
     }
 }

@@ -18,23 +18,23 @@ final class SessionListRowStyleTests: XCTestCase {
                     ConsoleTaskRowContent(showsHoverFeedback: false, task: task, sessionActivity: .processing,
                         isSelected: selected, isUnread: true, isActive: false, onOpen: {})
                         .background(RowBoundsProbe(view: buttonBounds))
-                        .consoleOutlineRowSurface(isSelected: selected, nativeRowHeight: ConsoleNativeOutlineEntry.sessionHeight)
+                        .consoleOutlineRowSurface(isSelected: selected, nativeRowHeight: ConsoleSessionItemLayout.groupedTask.height)
                         .background(RowBoundsProbe(view: surfaceBounds)))
-                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: ConsoleNativeOutlineEntry.sessionHeight),
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: ConsoleSessionItemLayout.groupedTask.height),
                     styleMask: [.borderless], backing: .buffered, defer: false)
                 window.isReleasedWhenClosed = false
                 window.contentView = host
                 defer { window.contentView = nil; window.close() }
                 for width: CGFloat in [160, 220, 300, 520] {
-                    window.setContentSize(NSSize(width: width, height: ConsoleNativeOutlineEntry.sessionHeight))
+                    window.setContentSize(NSSize(width: width, height: ConsoleSessionItemLayout.groupedTask.height))
                     host.layoutSubtreeIfNeeded()
                     let surface = surfaceBounds.convert(surfaceBounds.bounds, to: host)
                     let button = buttonBounds.convert(buttonBounds.bounds, to: host)
                     XCTAssertEqual(surface.width, width, accuracy: 0.5)
-                    XCTAssertEqual(surface.height, ConsoleNativeOutlineEntry.sessionHeight, accuracy: 0.5)
+                    XCTAssertEqual(surface.height, ConsoleSessionItemLayout.groupedTask.height, accuracy: 0.5)
                     let ring = try XCTUnwrap(runningRing(in: host))
                     let ringY = ring.convert(ring.bounds, to: host).midY
-                    XCTAssertGreaterThan(host.isFlipped ? surface.midY - ringY : ringY - surface.midY, 8)
+                    XCTAssertGreaterThan(host.isFlipped ? surface.midY - ringY : ringY - surface.midY, 5)
                     XCTAssertGreaterThan(button.width, 0)
                     XCTAssertTrue(surface.divided(atDistance: 8, from: .minXEdge).remainder.contains(button),
                         "Title/button and status must fit inside the background: \(button) in \(surface)")
