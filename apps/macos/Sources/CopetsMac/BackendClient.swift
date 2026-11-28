@@ -279,7 +279,7 @@ final class BackendClient: ObservableObject {
         activeSessions: { [weak self] in self?.sessions ?? [] },
         cachedDetail: { [weak self] in self?.cachedDetail(for: $0) },
         storeDetail: { [weak self] detail, sessionID in
-            self?.storeCachedDetail(detail, for: sessionID)
+            self?.storeCachedDetail(detail, for: sessionID, timelineRevision: SessionTimelineRepository.shared.timelineRevision(for: sessionID))
         },
         publishReplacement: { [weak self] in self?.publishSessionReplacement($0) },
         selectSession: { [weak self] in self?.select(session: $0) },
@@ -376,14 +376,10 @@ final class BackendClient: ObservableObject {
                 ?? self?.archivedSessions.first(where: { $0.id == id })
         },
         detailForSession: { [weak self] id in self?.cachedDetail(for: id) },
-        publishSessionDetail: { [weak self] detail, id in
-            guard let self else { return }
-            if self.selectedSession?.id == id,
-               self.viewingHistoricalThreadId == nil {
-                self.publishSelectedDetailIfSafe(detail)
-            } else {
-                self.storeCachedDetail(detail, for: id)
-            }
+        publishSessionDetail: { [weak self] detail, id, revision in
+            // The history controller merges with the live detail after its await.
+            // Publish in the same MainActor turn, including during a mouse gesture.
+            self?.storeCachedDetail(detail, for: id, timelineRevision: revision)
         },
         requestEarlierHistoryPage: { url in
             try await BackendClient.requestEarlierHistoryPage(at: url)
@@ -946,9 +942,9 @@ final class BackendClient: ObservableObject {
     func storeCachedDetail(
         _ detail: SessionTimelineSnapshot,
         for sessionId: String,
-        timelineRevision: Int? = nil
+        timelineRevision: Int
     ) {
-        if let timelineRevision, timelineRevision < SessionTimelineRepository.shared.timelineRevision(for: sessionId) { return }
+        if timelineRevision < SessionTimelineRepository.shared.timelineRevision(for: sessionId) { return }
         sessionCommandController.reconcileSendFailure(sessionID: sessionId, items: detail.items)
         let detail = collaborationConfirmationController.reconcile(detail, for: sessionId)
         SessionTimelineRepository.shared.publish(
@@ -1145,72 +1141,12 @@ final class BackendClient: ObservableObject {
         if viewingHistoricalThreadId != nil {
             selectedHistoricalDetail = updated
         } else if let sessionID = selectedSession?.id {
-            storeCachedDetail(updated, for: sessionID)
+            storeCachedDetail(updated, for: sessionID, timelineRevision: SessionTimelineRepository.shared.timelineRevision(for: sessionID))
         }
     }
 
     func applyingHandledChoices(to detail: SessionTimelineSnapshot) -> SessionTimelineSnapshot {
         timelineLocalOverlay.applyingHandledChoices(to: detail)
-    }
-
-    var deferredDetailPublishTask: Task<Void, Never>?
-
-    private func publishSelectedDetailIfSafe(_ detail: SessionTimelineSnapshot) {
-        if let historicalThreadID = viewingHistoricalThreadId {
-            guard detail.id == historicalThreadID else { return }
-            if selectedHistoricalDetail == detail { return }
-            selectedHistoricalDetail = detail
-            return
-        }
-        guard let currentSession = selectedSession,
-              detailBelongsToSelectedSession(detail, currentSession) else { return }
-        if let selectedDetail,
-           detailPublicationRevision(selectedDetail) == detailPublicationRevision(detail),
-           selectedDetail == detail {
-            return
-        }
-        // A row click can land while the mouse button is still physically held
-        // (pressedMouseButtons != 0). Publishing on that exact turn risks a
-        // transient gesture-driven re-render, so defer by one runloop turn
-        // instead of silently dropping the update — dropping it here left the
-        // detail view stuck on an empty placeholder with no way to recover.
-        guard NSEvent.pressedMouseButtons == 0 else {
-            let publicationGeneration = sessionSelectionController.generation
-            deferredDetailPublishTask?.cancel()
-            deferredDetailPublishTask = Task { @MainActor [weak self] in
-                await Task.yield()
-                guard let self,
-                      self.sessionSelectionController.generation == publicationGeneration,
-                      let current = self.selectedSession,
-                      self.detailBelongsToSelectedSession(detail, current) else { return }
-                self.publishSelectedDetailIfSafe(detail)
-            }
-            return
-        }
-        deferredDetailPublishTask?.cancel()
-        deferredDetailPublishTask = nil
-        ChatPerformanceRecorder.shared.increment(.detailPublishes)
-        ChatPerformanceTrace.event("ui.detail.publish", value: detail.items.count)
-        storeCachedDetail(detail, for: currentSession.id)
-    }
-
-    private func detailBelongsToSelectedSession(_ detail: SessionTimelineSnapshot, _ session: TaskSession) -> Bool {
-        let threadId = session.external?.threadId ?? session.id
-        return detail.id == threadId
-    }
-
-    private func detailPublicationRevision(_ detail: SessionTimelineSnapshot) -> String {
-        let tail = detail.items.last
-        return [
-            detail.id,
-            detail.updatedAt,
-            "\(detail.items.count)",
-            tail?.id ?? "",
-            tail?.turnStatus ?? "",
-            tail?.status ?? "",
-            "\(tail?.text.count ?? 0)",
-            String(tail?.text.suffix(64) ?? "")
-        ].joined(separator: ":")
     }
 
     private func installPerformanceFixture(replaysStreamingUpdates: Bool) {
@@ -1221,7 +1157,7 @@ final class BackendClient: ObservableObject {
         archivedSessionController.reset()
         sessionSelectionController.select(fixture.session.id)
         supplementaryDataController.select(fixture.session.id)
-        storeCachedDetail(fixture.detail, for: fixture.session.id)
+        storeCachedDetail(fixture.detail, for: fixture.session.id, timelineRevision: 0)
         isLoadingDetail = false
         isOnline = true
         lastError = nil
@@ -1244,7 +1180,7 @@ final class BackendClient: ObservableObject {
                 let batchInterval = Duration.milliseconds(flags.uiBatchIntervalMilliseconds)
                 if ContinuousClock.now - lastPublishedAt >= batchInterval
                     || step == finalStep {
-                    publishSelectedDetailIfSafe(detail)
+                    storeCachedDetail(detail, for: fixture.session.id, timelineRevision: step)
                     lastPublishedAt = .now
                 }
                 if step.isMultiple(of: 20) {

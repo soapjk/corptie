@@ -11,8 +11,6 @@ extension BackendClient {
         let trace = SessionSwitchTrace.shared.start(.backendSelection, sessionID: session.id)
         defer { SessionSwitchTrace.shared.finish(trace) }
         PerfStopwatch.event("会话切换.select", value: 1)
-        deferredDetailPublishTask?.cancel()
-        deferredDetailPublishTask = nil
         viewingHistoricalThreadId = nil
         selectedHistoricalDetail = nil
         let generation = sessionSelectionController.select(session.id)

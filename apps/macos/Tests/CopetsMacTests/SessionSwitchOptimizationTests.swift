@@ -412,7 +412,7 @@ final class SessionSwitchOptimizationTests: XCTestCase {
                     roleId: nil, sessionKind: .worker, projectId: projectIDs[index], taskId: taskIDs[index], status: .complete,
                     progress: 1, summary: "", suggestedOptions: nil, suggestedPrompt: nil, activityStatus: nil,
                     updatedAt: "2026-10-24", accent: .cyan, archived: false, pinned: false, sortOrder: 0, capabilities: nil, external: nil))
-                client.storeCachedDetail(fixture.detail, for: ids[index])
+                client.storeCachedDetail(fixture.detail, for: ids[index], timelineRevision: 0)
             }
         }
         seedFixtures()

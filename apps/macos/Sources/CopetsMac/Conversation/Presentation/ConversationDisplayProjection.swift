@@ -377,7 +377,10 @@ func nativeCollaborationCardPresentation(
         ?? item.collaborationProcessingStatus
         ?? item.status
         ?? "queued").lowercased()
+    let hasTargetSession = nonEmpty(item.collaborationRecipientSessionId) != nil
     let status: String = switch statusSource {
+    case "pending" where isConfirmation && item.collaborationAuthorizationKind == "session_channel" && !hasTargetSession:
+        L10n("等待你确认创建会话")
     case "sent", "delivered": L10n("已发送")
     case "confirmed": isConfirmation ? L10n("已发送") : L10n("已处理")
     case "submitting", "rejecting": L10n("正在提交…")
@@ -387,7 +390,6 @@ func nativeCollaborationCardPresentation(
     case "rejected", "cancelled", "canceled": L10n("已取消")
     default: isConfirmation ? L10n("等待确认") : L10n("等待处理")
     }
-    let hasTargetSession = nonEmpty(item.collaborationRecipientSessionId) != nil
     let hasSourceSession = nonEmpty(item.collaborationInitiatorSessionId) != nil
     let direction = item.collaborationDirection?.lowercased()
     let directionLabel: String? = switch direction {

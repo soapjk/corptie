@@ -1139,7 +1139,7 @@ import CorptieConversation
         var allocations = 0
         for id in ["memory-a", "memory-b", "memory-c", "memory-d", "memory-e", "memory-f", "memory-g", "memory-h", "memory-i"] {
             source.acceptCreatedSession(session(id, task: "task-" + id))
-            client.storeCachedDetail(fixture.detail, for: id)
+            client.storeCachedDetail(fixture.detail, for: id, timelineRevision: 0)
             cache.store(makeDetailDisplayCache(for: fixture.detail, sessionId: id, visibleMessageLimit: 7))
         }
         let controller = ResidentSessionPageHostController(fallback: ConsolePaneContent { Text("None") }, isVisible: { _ in true }, makeInputs: { id in
