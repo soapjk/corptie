@@ -909,6 +909,22 @@ test("repository summary counts only currently available Worktrees", async () =>
   assert.equal(repository.availability, "available");
 });
 
+test("Worktree links preserve same-title user Sessions and omit coordination shadows without releasing their bindings", async () => {
+  const {service, store, worktrees} = memoryFixture({mainDirty:false, featureAlreadyMerged:true, featureDirty:false});
+  const tree = worktrees[1];
+  const association = id => ({sessionId:id, logicalSessionId:"logical:" + id, title:"Shared title"});
+  tree.sessions = ["first", "shadow", "second"].map(association);
+  store.getSession = id => ({id, title:"Shared title", status:"complete",
+    sessionPurpose:id === "shadow" ? "coordinationShadow" : "ordinary"});
+  const readTree = async () => (await service.repository("repository:1")).inventory.worktrees[1];
+  assert.deepEqual((await readTree()).associations.map(row => row.sessionId), ["first", "second"]);
+  tree.sessions = [association("shadow")];
+  const onlyShadow = await readTree();
+  assert.deepEqual(onlyShadow.associations, []);
+  assert.ok(onlyShadow.deletionBlocker);
+  await assert.rejects(service.deleteWorktree("repository:1", tree.worktreeId), {code:"WORKTREE_IN_USE"});
+});
+
 test("completed Task bindings stop occupying a Worktree after their Session settles", async () => {
   const { service, calls, worktrees, tasks, removalInputs } = memoryFixture({
     mainDirty: false,

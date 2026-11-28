@@ -143,8 +143,9 @@ export class WorktreeIntegrationJobService {
   async repository(repositoryId, options = {}) {
     const repository = (await this.#requireRepository(repositoryId));
     const inspection = await this.inspectRepositorySummary(repository.id, options);
+    const associated = await this.#associate(inspection, { userFacing: true });
     const inventory = this.store.getTaskDeliveryBinding
-      ? await this.hierarchy.decorateInspection({...(await this.#associate(inspection)),repositoryId}) : (await this.#associate(inspection));
+      ? await this.hierarchy.decorateInspection({ ...associated, repositoryId }) : associated;
     return {
       repository: (await this.repositories()).find((entry) => entry.id === repository.id),
       // GitHub inspection executes many Git commands per Worktree. Keep the
@@ -3520,10 +3521,10 @@ export class WorktreeIntegrationJobService {
     return updated;
   }
 
-  async #associate(inspection) {
+  async #associate(inspection, options) {
     return {
       ...inspection,
-      worktrees: (await asyncMap(inspection.worktrees,async (worktree) => (await this.#deletionState(worktree)).worktree))
+      worktrees: (await asyncMap(inspection.worktrees,async (worktree) => (await this.#deletionState(worktree, options)).worktree))
     };
   }
 
@@ -3543,7 +3544,7 @@ export class WorktreeIntegrationJobService {
     return this.inspectGitHubPushStatus({ workingDirectory: worktree.path });
   }
 
-  async #deletionState(inspectedWorktree) {
+  async #deletionState(inspectedWorktree, { userFacing = false } = {}) {
     const associationState = (await this.#associationState(inspectedWorktree));
     const worktree = { ...inspectedWorktree, associations: associationState.associations };
     let blocker = worktreeDeletionBlocker(worktree);
@@ -3552,7 +3553,7 @@ export class WorktreeIntegrationJobService {
       blocker = { code: "WORKTREE_IN_USE", reason: "The stale registration still has a Session or Task binding." };
     }
     return {
-      worktree: { ...worktree, deletionBlocker: blocker,
+      worktree: { ...worktree, associations: userFacing ? associationState.visibleAssociations : worktree.associations, deletionBlocker: blocker,
         cleanupAction: worktree.cleanupAction ? { ...worktree.cleanupAction, available: !blocker, blocker } : null },
       blocker,
       releasableLogicalSessionIds: associationState.releasableLogicalSessionIds
@@ -3561,8 +3562,10 @@ export class WorktreeIntegrationJobService {
 
   async #associationState(worktree) {
     const releasableLogicalSessionIds = [];
+    const shadowIds = new Set();
     const associations = (await asyncMap(worktree.sessions ?? [],async (association) => {
       const session = association.sessionId ? (await this.store.getSession(association.sessionId)) : null;
+      if (session?.sessionPurpose === "coordinationShadow") shadowIds.add(association.sessionId);
       const logical = association.logicalSessionId && this.store.getLogicalSession
         ? (await this.store.getLogicalSession(association.logicalSessionId))
         : null;
@@ -3590,7 +3593,8 @@ export class WorktreeIntegrationJobService {
         taskTitle: task?.title ?? null
       };
     })).filter(Boolean);
-    return { associations, releasableLogicalSessionIds };
+    const visibleAssociations = shadowIds.size ? associations.filter(row => !shadowIds.has(row.sessionId)) : associations;
+    return { associations, visibleAssociations, releasableLogicalSessionIds };
   }
 
   #reportDeletionFailure(repositoryId, worktreeId, error) {
