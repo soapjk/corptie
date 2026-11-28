@@ -2572,6 +2572,15 @@ test("preflight completes when all task Worktrees are already integrated and mai
   assert.equal(plan.status, "completed");
 });
 
+test("changing only ordinary target files keeps a reviewed merge candidate valid", async () => {
+  const { service, worktrees } = memoryFixture();
+  const before = await service.createCandidate("repository:1");
+  const main = worktrees.find(tree => tree.isMain);
+  Object.assign(main, { dirty: true, changedFiles: ["local.txt"], statusSummary: "?? local.txt" });
+  const after = await service.createCandidate("repository:1");
+  assert.equal(before.fingerprint, after.fingerprint);
+});
+
 test("dirty main uses the Git preservation path without an automatic source commit on main",async()=>{
  const {service,calls}=memoryFixture({mainDirty:true});const plan=await service.preflight("repository:1");
  assert.equal(plan.plan.items[0].commitStatus,"not_needed");assert.equal(plan.plan.blockingRisks.length,0);

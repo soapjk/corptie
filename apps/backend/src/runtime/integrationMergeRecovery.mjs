@@ -7,9 +7,9 @@ function blocked(message) {
 }
 
 // Reconcile only the exact git merge --no-commit issued for this reviewed step.
-// A matching HEAD alone cannot distinguish untouched files from a partial checkout.
+// A matching HEAD is usable only after checking writer locks, operation state and unmerged entries.
 export async function reconcileIntegrationMergeEffect(manager, input) {
-  const { repositoryId, mainPath, branchName, sourceHead, expectedMainHead, jobId, targetWorktreeId } = input;
+  const { repositoryId, mainPath, branchName, sourceHead, expectedMainHead, targetWorktreeId } = input;
   const branch = `refs/heads/${branchName}`;
   return withWorktreeOperationLock(mainPath, () => withGitWriteResources(repositoryId, mainPath, branch, async () => {
     const identity = await inspectGitWorkspace(mainPath);
@@ -22,7 +22,7 @@ export async function reconcileIntegrationMergeEffect(manager, input) {
     const processes = await manager.execFile("ps", ["-axww", "-o", "command="], {
       encoding: "utf8", maxBuffer: 8 * 1024 * 1024
     });
-    const commands = ["merge --no-commit --no-ff " + sourceHead, "commit --no-edit"]
+    const commands = ["merge --no-commit --no-ff " + sourceHead, "merge --no-autostash --no-commit --no-ff " + sourceHead, "commit --no-edit"]
       .map(args => `git -C ${mainPath} ${args}`);
     if (processes.stdout.split("\n").some(line =>
       commands.some(command => line.trim() === command || line.trim().endsWith("/" + command)))) {
@@ -35,33 +35,28 @@ export async function reconcileIntegrationMergeEffect(manager, input) {
     }
     const head = (await manager.gitOutput(mainPath, ["rev-parse", "HEAD"])).trim();
     const operation = await manager.integrationOperationState(mainPath);
-    const status = (await manager.gitOutput(mainPath, ["status", "--porcelain=v1", "--untracked-files=all"])).trim();
-    const stashes = await manager.gitSucceeds(mainPath, ["show-ref", "--verify", "--quiet", "refs/stash"])
-      ? await manager.gitOutput(mainPath, ["log", "-g", "--format=%gs", "refs/stash"]) : "";
-    if (stashes.split("\n").some(subject => subject.endsWith(`: corptie-integration-${jobId}`))) {
-      blocked("The job still has preserved local changes in stash. Review them before continuing this merge.");
-    }
+    const unmerged = (await manager.gitOutput(mainPath, ["ls-files", "--unmerged"])).trim();
+    // Job-owned legacy stashes are reapplied by the merge/abort path under
+    // the worktree lock. Their presence alone does not determine Git state.
     let evidence;
-    if (!operation && !status && head !== expectedMainHead) {
+    if (!operation && !unmerged && head !== expectedMainHead) {
       if (await manager.gitSucceeds(mainPath, ["merge-base", "--is-ancestor", sourceHead, head])
           && await manager.gitSucceeds(mainPath, ["merge-base", "--is-ancestor", expectedMainHead, head])) {
         evidence = "merge_commit";
       }
     } else if (operation === "merge" && head === expectedMainHead
         && (await manager.gitOutput(mainPath, ["rev-parse", "MERGE_HEAD"])).trim() === sourceHead) {
-      const unmerged = await manager.gitOutput(mainPath, ["ls-files", "--unmerged"]);
       if (unmerged.trim()) evidence = "conflict";
       else if (await matchesRecoveredMergeIndex(manager, mainPath, expectedMainHead, sourceHead)) evidence = "merge_index";
-    } else if (!operation && !status && head === expectedMainHead) {
+    } else if (!operation && !unmerged && head === expectedMainHead) {
       evidence = "clean_baseline";
     }
-    if (!evidence) blocked(`Cannot safely continue the interrupted merge in ${mainPath}. Expected HEAD: ${expectedMainHead}. Current HEAD: ${head}.\n${status || operation || "The previous index and working tree could not be verified."}`);
+    if (!evidence) blocked(`Cannot safely continue the interrupted merge in ${mainPath}. Expected HEAD: ${expectedMainHead}. Current HEAD: ${head}.\n${unmerged || operation || "The previous index and working tree could not be verified."}`);
     return evidence;
   }));
 }
 
 export async function matchesRecoveredMergeIndex(manager, path, expectedMainHead, sourceHead) {
-  if (!await manager.gitSucceeds(path, ["diff", "--quiet"])) return false;
   let tree = await manager.gitOptionalOutput(path, ["rev-parse", "--verify", "AUTO_MERGE^{tree}"]);
   if (!tree) {
     if (await manager.gitOptionalOutput(path, ["config", "--get-regexp", "^merge\\..*\\.driver$"])) return false;

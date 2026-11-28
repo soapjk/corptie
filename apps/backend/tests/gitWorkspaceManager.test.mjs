@@ -1952,7 +1952,7 @@ test("Markdown Ignore residue can be committed as-is or replaced by exact-versio
   }
 });
 
-test("integration merge rejects a dirty target even when the source is already merged", async () => {
+test("integration merge permits an untracked target file even when the source is already merged", async () => {
   const fixture = await createFixture("integration-postcondition-dirty", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
     store: projectWorkspaceTestStore(fixture.store),
@@ -2061,6 +2061,13 @@ test("integration merge keeps conflicts in main and safely finishes them on retr
 
     await writeFile(join(fixture.repository, "shared.txt"), "main and feature\n");
     await git(["add", "shared.txt"], fixture.repository);
+    await writeFile(join(fixture.repository, "other.txt"), "private staged change");
+    await git(["add", "other.txt"], fixture.repository);
+    await assert.rejects(manager.mergeIntegrationSource({
+      mainPath: fixture.repository, sourceHead, expectedMainHead, jobId: "job:conflict"
+    }), { code: "INTEGRATION_RECOVERY_BLOCKED" });
+    assert.equal(await gitOutput(["show", ":other.txt"], fixture.repository), "private staged change");
+    await git(["restore", "--staged", "other.txt"], fixture.repository);
     const completed = await manager.mergeIntegrationSource({
       mainPath: fixture.repository, sourceHead, expectedMainHead, jobId: "job:conflict"
     });
@@ -2088,6 +2095,7 @@ test("replanning aborts only the recorded task-owned integration merge and resto
     const expectedMainHead = (await gitOutput(["rev-parse", "HEAD"], fixture.repository)).trim();
     const sourceHead = (await gitOutput(["rev-parse", "HEAD"], fixture.activeWorktree)).trim();
 
+    await writeFile(join(fixture.repository, "unrelated-untracked.txt"), "mine");
     await assert.rejects(
       () => manager.mergeIntegrationSource({
         mainPath: fixture.repository, sourceHead, expectedMainHead, jobId: "job:conflict-abort"
@@ -2101,7 +2109,9 @@ test("replanning aborts only the recorded task-owned integration merge and resto
     assert.equal(aborted.aborted, true);
     assert.equal(aborted.mainHead, expectedMainHead);
     await assert.rejects(async () => (await gitOutput(["rev-parse", "--verify", "MERGE_HEAD"], fixture.repository)));
-    assert.equal((await gitOutput(["status", "--porcelain=v1"], fixture.repository)).trim(), "");
+    assert.equal((await gitOutput(["status", "--porcelain=v1"], fixture.repository)).trim(), "?? unrelated-untracked.txt");
+    assert.equal((await manager.abortIntegrationMerge({ mainPath: fixture.repository, sourceHead, expectedMainHead,
+      jobId: "job:conflict-abort" })).alreadyClean, true);
     await assert.rejects(() => manager.mergeIntegrationSource({ mainPath: fixture.repository,
       sourceHead, expectedMainHead, jobId: "job:conflict-abort" }), { code: "MERGE_CONFLICT" });
     await writeFile(join(fixture.repository, "shared.txt"), "manual resolution must survive\n");
@@ -2241,6 +2251,33 @@ test("one-way synchronization rebases only the source Worktree onto the frozen t
   } finally {
     await fixture.close();
   }
+});
+
+test("merging keeps the user's index and unstaged version outside the merge commit", async () => {
+  const f = await createFixture("integration-staged-target", { activeFeatureWorktree: true });
+  const manager = new GitWorkspaceManager({store: projectWorkspaceTestStore(f.store), transitions: {}});
+  try {
+    await writeFile(join(f.activeWorktree, "incoming.txt"), "feature");
+    await git(["add", "incoming.txt"], f.activeWorktree);
+    await git(["commit", "-m", "incoming"], f.activeWorktree);
+    const sourceHead = (await gitOutput(["rev-parse", "HEAD"], f.activeWorktree)).trim();
+    const expectedMainHead = (await gitOutput(["rev-parse", "HEAD"], f.repository)).trim();
+    await writeFile(join(f.repository, "private.txt"), "staged");
+    await git(["add", "private.txt"], f.repository);
+    await writeFile(join(f.repository, "private.txt"), "unstaged");
+    // Simulate a conflict job paused by the previous release after abort.
+    await git(["stash", "push", "-m", "corptie-integration-job:legacy"], f.repository);
+    await writeFile(join(f.repository, "untracked.txt"), "untracked");
+    const input = {mainPath:f.repository, sourceHead, expectedMainHead, jobId:"job:legacy"};
+    await manager.abortIntegrationMerge(input);
+    await manager.abortIntegrationMerge(input);
+    await manager.mergeIntegrationSource(input);
+    assert.equal(await gitOutput(["ls-tree", "HEAD", "private.txt"], f.repository), "");
+    assert.equal(await gitOutput(["show", ":private.txt"], f.repository), "staged");
+    assert.equal(await readFile(join(f.repository, "private.txt"), "utf8"), "unstaged");
+    assert.equal(await readFile(join(f.repository, "untracked.txt"), "utf8"), "untracked");
+    await git(["merge-base", "--is-ancestor", sourceHead, "HEAD"], f.repository);
+  } finally { await f.close(); }
 });
 
 test("multi-branch convergence uses an isolated Worktree then fast-forwards every selected branch", async () => {
@@ -2502,8 +2539,8 @@ test("reconciles interrupted merges against a real branch, index, merge parents 
     const merge = ["merge", "--no-commit", "--no-ff", sourceHead];
     assert.equal(await inspect(), "clean_baseline");
     await writeFile(join(path, "user-file"), "preserve");
-    await assert.rejects(inspect, /user-file/);
-    await rm(join(path, "user-file"));
+    assert.equal(await inspect(), "clean_baseline");
+    assert.equal(await readFile(join(path, "user-file"), "utf8"), "preserve");
     await git(merge, path);
     assert.equal(await inspect(), "merge_index");
     assert.equal(await oid(), expectedMainHead);
