@@ -27,6 +27,10 @@ export function initializeCoordinationWaits(db) {
     CREATE INDEX IF NOT EXISTS coordination_wait_subject ON coordination_waits(subject,condition);
     CREATE INDEX IF NOT EXISTS coordination_effect_ready ON event_outbox(topic,event_type,created_at,outbox_id)
       WHERE status='pending' AND json_extract(payload_json,'$.phase')='pending';
+    CREATE TRIGGER IF NOT EXISTS startup_cleanup_wait_changed AFTER UPDATE OF state ON project_session_startup_operations
+    WHEN OLD.state <> NEW.state BEGIN DELETE FROM coordination_waits WHERE condition='startup_change' AND subject=OLD.startup_operation_id; END;
+    CREATE TRIGGER IF NOT EXISTS startup_cleanup_wait_removed AFTER DELETE ON project_session_startup_operations
+    BEGIN DELETE FROM coordination_waits WHERE condition='startup_change' AND subject=OLD.startup_operation_id; END;
     CREATE INDEX IF NOT EXISTS coordination_wait_owner ON coordination_waits(owner);
     CREATE TRIGGER IF NOT EXISTS coordination_wait_ready AFTER DELETE ON coordination_waits BEGIN
       UPDATE event_outbox SET payload_json=json_set(payload_json,'$.phase','pending')

@@ -166,6 +166,9 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
       operation=await this.advance(operation,{progress:{...operation.progress,executionStopped:true}});
     }
     if (scope.reclaim) {
+      if (!operation.snapshot.git && !operation.progress.gitJobId) operation = await this.prepareStartupCleanup(operation.operationId);
+      if (!operation.progress.preserveStartup && !operation.snapshot.git && await this.store.readTaskActiveStartup(operation.taskId))
+        throw waiting({condition:"startup_change"},"START_IN_PROGRESS","等待启动操作结束后继续回收。");
       // Finish a claimed Git job against its recorded input. At the next cleanup
       // boundary capture any child changes that arrived while the job ran.
       if (operation.snapshot.version === 3 && operation.phase === "code" && operation.progress.gitJobId) return operation;

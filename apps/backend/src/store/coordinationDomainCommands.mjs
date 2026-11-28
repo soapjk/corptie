@@ -259,7 +259,7 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
           fail('STARTUP_CLEANUP_SCOPE_CHANGED');
         if (!op.progress.preserveStartup) {
           if (op.state !== 'blocked' || op.errorCode !== 'STARTUP_ALLOCATION_PATH_MISSING') fail('STARTUP_CLEANUP_SCOPE_CHANGED');
-          childDelivery.advance(op,{progress:{...op.progress,preserveStartup:{startupId:preserve.startupId,userId:actor.id}}});
+          childDelivery.retainUnboundStartup(op,preserve.startupId,actor.id);
           childDelivery.retry(op.operationId);
         }
       }

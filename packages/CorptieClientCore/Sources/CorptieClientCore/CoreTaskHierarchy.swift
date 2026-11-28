@@ -35,6 +35,8 @@ public struct ChildOutlineActivity: Codable, Sendable, Hashable {
         if state == "accepted" { return "已验收" }
         if state == "delivered" { return phase == "reclamation_request" ? "已回收" : "已交付" }
         switch (phase, state) {
+        case ("startup_cleanup", "waiting_dependency"): return "等待启动结束"
+        case ("startup_cleanup", _): return needsAttention ? "启动清理需处理" : "正在清理失败子任务"
         case ("preparation", "waiting_dependency"): return "等待工作区"
         case ("preparation", _): return needsAttention ? "创建受阻" : "创建中"
         case ("reclamation_request", "queued"), ("reclamation_request", "preparing"): return "回收已排队"
@@ -81,7 +83,7 @@ public struct ChildOutlineActivity: Codable, Sendable, Hashable {
         case "conflict_resolution": return "arrow.triangle.merge"
         case "preparation": return "plus.circle"
         case "reclamation_request": return "doc.text.magnifyingglass"
-        case "reclamation": return "archivebox"
+        case "reclamation", "startup_cleanup": return "archivebox"
         case "delivery", "code_delivery", "artifact_delivery": return "tray.and.arrow.up"
         default: break
         }
