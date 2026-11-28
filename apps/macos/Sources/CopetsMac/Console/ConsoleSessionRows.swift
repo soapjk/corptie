@@ -185,12 +185,6 @@ struct ConsoleSessionListItem: View {
         return activity
     }
 
-    private var resolvedProjectName: String {
-        if let projectName { return projectName }
-        let projectID = task?.projectId ?? session?.projectId
-        return projectID.flatMap { AppStateStore.shared.project($0)?.name } ?? L10n("未关联项目")
-    }
-
     private var activityIndicator: some View {
         TaskActivityIndicator(activity: sessionActivity, lifecycleState: task?.lifecycleState ?? "",
             label: L10nFormat("Session: %@", sessionActivity.label), isActive: isActive)
@@ -201,8 +195,9 @@ struct ConsoleSessionListItem: View {
             Button(action: onOpen) {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 4) {
-                        Text(resolvedProjectName)
-                            .foregroundStyle(.secondary)
+                        if let projectName {
+                            Text(projectName).foregroundStyle(.secondary)
+                        }
                         Spacer(minLength: 0)
                         if task?.hasPendingScheduledWake == true {
                             ConsoleScheduledWakeIcon()
@@ -242,9 +237,8 @@ struct ConsoleSessionListItem: View {
                         .font(WorkbenchTypography.font(for: .navigation))
                         .fontWeight(.semibold)
                     HStack(spacing: 5) {
-                        if let branch = session?.external?.workspace?.branchName {
-                            Text(branch).font(.caption).foregroundStyle(.secondary)
-                        }
+                        SessionBranchLabel(path: session?.external?.workspace?.path ?? session?.external?.cwd,
+                                           snapshot: session?.external?.workspace?.branchName)
                         Spacer(minLength: 0)
                         if let session {
                             let identity = SessionTitleIdentity.resolve(.init(session: session),
@@ -271,11 +265,6 @@ struct ConsoleSessionListItem: View {
         .padding(.horizontal, 9)
         .padding(.vertical, 6)
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.65), in: RoundedRectangle(cornerRadius: 7))
-        .overlay {
-            RoundedRectangle(cornerRadius: 7)
-                .strokeBorder(isSelected ? Color.accentColor.opacity(0.5) : Color.secondary.opacity(0.2))
-                .allowsHitTesting(false)
-        }
         .buttonStyle(SessionSelectionPressStyle())
         .consoleHoverFeedback(enabled: showsHoverFeedback)
         .disabled(task?.deletionStatus == "deleting")

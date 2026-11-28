@@ -1126,7 +1126,7 @@ struct UnifiedConsoleControlSurfaceTests {
 
         #expect(host.contains("ConsoleProjectChatRowContent("))
         #expect(!host.contains("sessionRow(row, subtitle: L10n(\"Project discussion\"))"))
-        #expect(row.contains("Text(resolvedProjectName)"))
+        #expect(row.contains("if let projectName"))
         #expect(row.contains(".frame(width: 8, height: 8)"))
         #expect(row.contains(".font(WorkbenchTypography.font(for: .navigation))"))
         #expect(row.contains(".lineLimit(1)"))
@@ -1147,7 +1147,7 @@ struct UnifiedConsoleControlSurfaceTests {
 
         #expect(host.contains("return ConsoleSessionRow("))
         #expect(row.components(separatedBy: "ConsoleSessionListItem(showsHoverFeedback:").count == 4)
-        #expect(row.contains("Text(resolvedProjectName)"))
+        #expect(row.contains("if let projectName"))
         #expect(row.contains(".frame(width: 8, height: 8)"))
         #expect(row.contains(".font(WorkbenchTypography.font(for: .navigation))"))
         #expect(row.contains("Text(branch)"))

@@ -826,7 +826,11 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         cell.layoutSubtreeIfNeeded()
         let card = try XCTUnwrap(view(in: cell, identifier: "chat.timeline.card"))
         let icon = try XCTUnwrap(button(in: cell, identifier: "chat.timeline.message-status"))
-        XCTAssertTrue(icon.superview === card)
+        XCTAssertTrue(icon.superview === cell)
+        let badge = icon.convert(icon.bounds, to: card)
+        XCTAssertEqual(badge.minX, -5, accuracy: 0.5)
+        XCTAssertEqual(card.isFlipped ? badge.maxY - card.bounds.maxY : -badge.minY, 5, accuracy: 0.5)
+        XCTAssertLessThan(badge.midX, MessageCardMetrics.contentInset)
         XCTAssertEqual(icon.toolTip, status.detail(
             languageCode: Locale.current.language.languageCode?.identifier ?? "en"))
         XCTAssertEqual(icon.title, "")

@@ -378,8 +378,12 @@ public struct MessageTextCard<Content: View>: View {
 }
 
 #if os(macOS)
-/// Fits inside the card's existing bottom inset, outside the text and attachment frames.
+/// The glyph straddles the lower leading curve without contributing to card size.
 public struct UserMessageStatusIcon: View {
+    public static let symbolSize: CGFloat = 11
+    public static let targetSize: CGFloat = 16
+    public static let overhang: CGFloat = 5
+
     let status: UserMessageStatusPresentation
     public init(status: UserMessageStatusPresentation) { self.status = status }
     @Environment(\.locale) private var locale
@@ -393,13 +397,13 @@ public struct UserMessageStatusIcon: View {
         case .red: .red
         }
         Image(systemName: status.symbolName)
-            .font(.system(size: 8, weight: .medium))
+            .font(.system(size: Self.symbolSize, weight: .medium))
             .foregroundStyle(color)
-            .frame(width: 16, height: MessageCardMetrics.contentInset)
+            .frame(width: Self.targetSize, height: Self.targetSize)
             .contentShape(Rectangle())
-            .padding(.leading, 3)
             .help(detail)
             .accessibilityLabel(detail)
+            .offset(x: -Self.overhang, y: Self.overhang)
     }
 }
 #endif

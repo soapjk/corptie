@@ -17,6 +17,36 @@ final class GitBranchResolverTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testSidebarFollowsLinkedWorktreeSwitchAndDetach() async throws {
+        let repository = try makeRepository(branch: "main")
+        let linked = repository.appendingPathComponent("linked")
+        defer { try? FileManager.default.removeItem(at: repository) }
+        try runGit(["commit", "--allow-empty", "-m", "base"], at: repository)
+        try runGit(["worktree", "add", "-b", "feature/start", linked.path], at: repository)
+        let finished = expectation(description: "sidebar observes checkout and detach")
+        let reader = Task {
+            for await branch in SessionBranchObservation.updates(path: linked.path) {
+                switch branch {
+                case "feature/start":
+                    try runGit(["switch", "-c", "feature/next"], at: linked)
+                case "feature/next":
+                    try runGit(["switch", "--detach"], at: linked)
+                case nil:
+                    XCTAssertEqual(try gitOutput(["rev-parse", "--abbrev-ref", "HEAD"], at: linked), "HEAD")
+                    finished.fulfill()
+                    return
+                default:
+                    XCTFail("Unexpected branch")
+                    return
+                }
+            }
+        }
+        defer { reader.cancel() }
+        let result = await XCTWaiter.fulfillment(of: [finished], timeout: 8)
+        XCTAssertEqual(result, .completed)
+    }
+
     func testReportsAnUnbornBranch() throws {
         let repository = try makeRepository(branch: "feature/unborn")
         defer { try? FileManager.default.removeItem(at: repository) }
