@@ -189,6 +189,8 @@ final class SessionIndexStore: ObservableObject {
     @Published private(set) var projectUnreadSummary = ProjectRailUnreadSummary(sessions: [])
     @Published private(set) var processingProjectIDs: Set<String> = []
     @Published private(set) var hasProcessingAssistantSessions = false
+    @Published private(set) var runningChildrenByParent: [String: Int] = [:]
+    private var runningParentBySession: [String: String] = [:]
     private var processingAssistantCount = 0
     private var unreadAssistantCount = 0
     private var unreadProjectCounts: [String: Int] = [:]
@@ -236,7 +238,21 @@ final class SessionIndexStore: ObservableObject {
         let changes = patch.updated.map { (rowsByID[$0.sessionID]?.session, Optional($0.session)) }
             + patch.inserted.map { (Optional<TaskSession>.none, Optional($0.session)) }
             + patch.removedIDs.map { (rowsByID[$0]?.session, Optional<TaskSession>.none) }
+        func runningParent(_ session: TaskSession?) -> String? {
+            guard let session, session.archived != true, session.executionTaskStatus == .running else { return nil }
+            return session.boundParentTaskId
+        }
+        var childCounts = runningChildrenByParent
         for (old, new) in changes {
+            if let id = new?.id ?? old?.id, runningParentBySession[id] != runningParent(new) {
+                let before = runningParentBySession[id], after = runningParent(new)
+                runningParentBySession[id] = after
+                if let before {
+                    childCounts[before, default: 0] -= 1
+                    if childCounts[before] == 0 { childCounts.removeValue(forKey: before) }
+                }
+                if let after { childCounts[after, default: 0] += 1 }
+            }
             unread(old, delta: -1); unread(new, delta: 1)
             processingAssistant(old, delta: -1); processingAssistant(new, delta: 1)
             if old?.lastMessageAt != new?.lastMessageAt || old?.projectId != new?.projectId
@@ -246,6 +262,7 @@ final class SessionIndexStore: ObservableObject {
                 affectedTasks.formUnion(boundTasksBySession[session.id] ?? [])
             }
         }
+        if childCounts != runningChildrenByParent { runningChildrenByParent = childCounts }
         if patch.hasStructuralChanges { affectedTasks.formUnion(projectTasks.keys) }
         let summary = ProjectRailUnreadSummary(hasUnreadAssistantSessions: unreadAssistantCount > 0,
             projectIDs: Set(unreadProjectCounts.keys))

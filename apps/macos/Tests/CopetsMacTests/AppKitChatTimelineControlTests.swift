@@ -639,7 +639,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         }
     }
 
-    func testPaintedReplyCardsReserveTheirLeadingInsetWithoutMovingUserCards() {
+    func testPaintedReplyAndUserCardInsets() {
         for functional in [false, true] {
             let answer = row(id: "wide-answer", text: String(repeating: "Wide reply body ", count: 120), showsHeader: functional)
             for skin in [ConversationSkin.classic, .codexFlat] {
@@ -654,9 +654,14 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         let user = AppKitChatTimelineRow(id: "user-edge", contentRevision: 1, nativeText: "User", copyText: "User",
             nativeStyle: .user, title: "", metadata: "", expandableTurnId: nil, isExpanded: false)
         for skin in [ConversationSkin.classic, .codexFlat] {
-            XCTAssertEqual(ReplyLeadingLayout.cardLeading(for: user, skin: skin), 2)
-            XCTAssertEqual(ReplyLeadingLayout.additionalCardInset(for: user, skin: skin), 0)
-            XCTAssertEqual(ChatBubbleWidthPolicy.userTrailingInset, 2)
+            let left = ReplyLeadingLayout.cardLeading(for: user, skin: skin)
+            XCTAssertEqual(left, skin == .classic ? 22 : 12)
+            var longUser = user
+            longUser.nativeText = String(repeating: "Wide user message ", count: 150)
+            for width: CGFloat in [240, 420, 1000] {
+                let layout = NativeTimelineLayoutCache.shared.intrinsicContent(for: longUser, columnWidth: width, skin: skin)
+                XCTAssertEqual(width - ReplyLeadingLayout.contentLeading - layout.cardWidth, left)
+            }
         }
     }
 

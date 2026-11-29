@@ -29,6 +29,7 @@ extension UnifiedConsoleView {
 
 /// Uses the SDK's reusable list rows; status updates stay on SessionRowModel.
 struct ConsoleFlatSessionList<MenuContent: View>: View {
+    @State private var expandedOwners: Set<String> = []
     @ObservedObject var store: SessionIndexStore
     let projects: [Project]
     let tasks: [CorptieTask]
@@ -50,7 +51,7 @@ struct ConsoleFlatSessionList<MenuContent: View>: View {
             return ConsoleFlatSessionList<EmptyView>.projectName(for: row.session, projectNames: projectNames,
                 taskProjectID: row.session.taskId.flatMap { tasksByID[$0]?.projectId })
         }
-        let groups = [
+        var groups = [
             ConsoleChatSection.group(header: chatHeader, rows: sections.chats, showsAll: showsAllChats),
             ConsoleNativeOutlineGroup(id: "projects-heading",
                 header: AnyView(ConsolePrimarySectionHeading(title: L10n("Projects"))),
@@ -61,12 +62,27 @@ struct ConsoleFlatSessionList<MenuContent: View>: View {
                     return ConsoleSessionItemLayout.resolve(kind: row.session.resolvedSessionKind, showsProject: projectName(row) != nil, discussionBranch: row.session.external?.workspace?.branchName).height
                 })
         ]
+        for index in groups.indices {
+            groups[index].structureRevision = sections.childrenRevision
+            groups[index].dataRevision = sections.childrenRevision
+            groups[index].childRows = { entry in
+                (sections.children[entry.id] ?? []).map { .session($0) }
+            }
+            groups[index].rowIsExpandable = { sections.children[$0.id] != nil }
+            groups[index].rowIsExpanded = { expandedOwners.contains($0.id) }
+            groups[index].rowExpansionChanged = { entry, expanded in
+                if expanded { expandedOwners.insert(entry.id) }
+                else { expandedOwners.remove(entry.id) }
+            }
+        }
         return ConsoleNativeOutline(groups: { groups }) { entry in
             switch entry {
             case .session(let row):
                 let task = row.session.taskId.flatMap { tasksByID[$0] }
+                let boundTask = task.flatMap { store.taskSessionLookup.session(for: $0)?.id == row.id ? $0 : nil }
                 ConsoleSidebarSessionRow(row: row,
-                    task: task.flatMap { store.taskSessionLookup.session(for: $0)?.id == row.id ? $0 : nil },
+                    runningChildren: boundTask.flatMap { store.runningChildrenByParent[$0.id] } ?? 0,
+                    task: boundTask,
                     projectName: projectName(row),
                     isActive: isActive, isSelected: selectedSessionID == row.id,
                     select: select, menuContent: menuContent)
@@ -84,13 +100,24 @@ struct ConsoleFlatSessionList<MenuContent: View>: View {
 
 extension ConsoleFlatSessionList where MenuContent == EmptyView {
     @MainActor static func partitionedRows(_ rows: [SessionRowModel], sort: ProjectOutlineSort)
-        -> (chats: [SessionRowModel], projects: [SessionRowModel]) {
+        -> (chats: [SessionRowModel], projects: [SessionRowModel], children: [String: [SessionRowModel]], childrenRevision: Int) {
         let ordered = orderedRows(rows, sort: sort)
-        let chats = ProjectOutlineSort.updated.ordered(ordered.filter { $0.session.resolvedSessionKind == .assistantChat },
+        let ownerIDs = Dictionary(ordered.map { ($0.session.external?.logicalSessionId ?? $0.id, $0.id) },
+                                  uniquingKeysWith: { first, _ in first })
+        var children: [String: [SessionRowModel]] = [:]
+        var revision = Hasher()
+        let roots = ordered.filter { row in
+            guard let owner = row.session.shadowOwnerSessionId, let parent = ownerIDs[owner], parent != row.id else { return true }
+            children["session:" + parent, default: []].append(row)
+            revision.combine(parent)
+            revision.combine(row.id)
+            return false
+        }
+        let chats = ProjectOutlineSort.updated.ordered(roots.filter { $0.session.resolvedSessionKind == .assistantChat },
             id: { $0.id }, title: { $0.listTitle }, updatedAt: { $0.session.updatedAt },
             activityAt: { $0.session.lastMessageAt })
         return (chats,
-                ordered.filter { $0.session.resolvedSessionKind != .assistantChat })
+                roots.filter { $0.session.resolvedSessionKind != .assistantChat }, children, revision.finalize())
     }
 
     @MainActor static func orderedRows(_ rows: [SessionRowModel], sort: ProjectOutlineSort) -> [SessionRowModel] {

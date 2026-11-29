@@ -95,6 +95,8 @@ struct SessionAttention: Codable, Equatable, Sendable {
 
 struct TaskSession: Identifiable, Codable, Equatable, Sendable {
     var sessionPurpose: SessionPurpose? = nil
+    var boundParentTaskId: String? = nil
+    var shadowOwnerSessionId: String? = nil
     var verificationPause: ClientVerificationPause? = nil
     let id: String
     let title: String
@@ -220,6 +222,8 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
     // Legacy transport names remain stable; business code uses Role.
     enum CodingKeys: String, CodingKey {
         case sessionPurpose
+        case boundParentTaskId
+        case shadowOwnerSessionId
         case verificationPause
         case id
         case title
@@ -264,6 +268,8 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
 extension TaskSession {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
+        boundParentTaskId = try values.decodeIfPresent(String.self, forKey: .boundParentTaskId)
+        shadowOwnerSessionId = try values.decodeIfPresent(String.self, forKey: .shadowOwnerSessionId)
         verificationPause = try values.decodeIfPresent(ClientVerificationPause.self, forKey: .verificationPause)
         id = try values.decode(String.self, forKey: .id)
         title = try values.decode(String.self, forKey: .title)
