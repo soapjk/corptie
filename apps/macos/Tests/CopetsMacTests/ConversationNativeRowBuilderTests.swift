@@ -879,6 +879,22 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
         }
     }
 
+    func testFailedReplyWithoutStepsCanOpenItsRecordedReason() {
+        let reason = "The provider did not confirm the Session Tool schema."
+        let entry = ChatDisplayEntry(kind: .process(turnId: "turn:failed", items: []),
+            processReplyState: .failed, processFailureDetail: reason)
+        let projection = builder()
+        let collapsed = projection.nativeAppKitRow(entry, expandedTurnIds: [])
+        XCTAssertEqual(collapsed.expandableTurnId, entry.processDisclosureID)
+        XCTAssertFalse(collapsed.isExpanded)
+        XCTAssertTrue(MacSharedMessageTextCard.supportsProcess(collapsed))
+
+        let expanded = projection.nativeAppKitRow(entry, expandedTurnIds: [entry.processDisclosureID])
+        XCTAssertTrue(expanded.isExpanded)
+        XCTAssertEqual(expanded.nativeText, reason)
+        XCTAssertEqual(expanded.copyText, reason)
+    }
+
     func testStableProcessDisclosureInvalidatesExpansionAndChangedEarlierStep() throws {
         func entry(_ text: String) throws -> ChatDisplayEntry {
             .init(kind: .process(turnId: "provider-turn", items: [

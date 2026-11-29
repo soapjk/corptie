@@ -233,7 +233,8 @@ struct ConversationNativeRowBuilder {
                     } : []
                 return managed + local
             }
-            let expanded = (!items.isEmpty || !(entry.processFailureDetail ?? "").isEmpty) && expandedTurnIds.contains(entry.processDisclosureID)
+            let hasProcessDetails = !items.isEmpty || !(entry.processFailureDetail ?? "").isEmpty
+            let expanded = hasProcessDetails && expandedTurnIds.contains(entry.processDisclosureID)
             if expanded {
                 processSteps = NativeExecutionTimelineProjection.steps(for: items)
                 let processStepsText = NativeExecutionTimelineProjection.plainText(for: processSteps)
@@ -255,7 +256,7 @@ struct ConversationNativeRowBuilder {
             style = .process
             title = ""
             metadata = ""
-            expandableTurnId = items.isEmpty ? nil : entry.processDisclosureID
+            expandableTurnId = hasProcessDetails ? entry.processDisclosureID : nil
             isExpanded = expanded
             processSubagentCount = ConversationExecutionProjection.subagentCount(for: items)
             processCount = ConversationExecutionProjection.displayedCount(for: items)
@@ -283,8 +284,7 @@ struct ConversationNativeRowBuilder {
             } else if processState == .failed {
                 // Only advertise details that exist. An empty reply with no
                 // reported reason would otherwise promise a panel that is blank.
-                let hasBody = !items.isEmpty || !(entry.processFailureDetail ?? "").isEmpty
-                processCurrentStepTitle = hasBody ? L10n("展开查看失败原因与诊断") : nil
+                processCurrentStepTitle = hasProcessDetails ? L10n("展开查看失败原因与诊断") : nil
             }
             showsHeader = false
             contextTimestamp = ""

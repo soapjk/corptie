@@ -576,7 +576,9 @@ export class ToolHostMaterializationCoordinator {
       }, refreshing.resourceVersion);
       const failure = toolError(
         "SESSION_TOOL_CATALOG_REFRESH_FAILED",
-        "Session Tool catalog refresh failed before the next Turn.",
+        error?.code === "PROVIDER_TOOL_APPLICATION_UNCONFIRMED"
+          ? "The Provider did not confirm the Session Tool schema. The message was not sent."
+          : "Session Tool catalog refresh failed before the next Turn.",
         503,
         error
       );

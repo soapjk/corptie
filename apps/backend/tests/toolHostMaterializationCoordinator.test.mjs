@@ -895,6 +895,7 @@ test("unconfirmed bootstrap-only Tool schema is marked safe for one binding repl
       }),
       (error) => error?.code === "SESSION_TOOL_CATALOG_REFRESH_FAILED"
         && error.dispatchState === "not_sent"
+        && error.message === "The Provider did not confirm the Session Tool schema. The message was not sent."
         && error.recoveryAction === "replace_provider_binding"
         && error.replacementReason === "PROVIDER_TOOL_APPLICATION_UNCONFIRMED"
     );
