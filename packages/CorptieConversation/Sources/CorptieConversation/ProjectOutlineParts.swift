@@ -22,6 +22,21 @@ public enum ProjectOutlineMetrics {
     public static let chatGroupTint = Color(red: 0.36, green: 0.32, blue: 0.86)
 }
 
+public struct TaskReclaimingLabel: View {
+    public init() {}
+
+    public var body: some View {
+        Label {
+            Text("回收中", bundle: .module)
+        } icon: {
+            Image(systemName: "archivebox")
+        }
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+        .fixedSize()
+    }
+}
+
 /// Red 8pt dot placed at the trailing edge of headers and rows with unread agent output.
 public struct UnreadSessionDot: View {
     private let label: String

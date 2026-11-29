@@ -637,6 +637,9 @@ struct PadProjectOutline: View {
             ?? .resolve(hasBinding: sessionID != nil, sessionExecutionStatus: workspace.executionByTaskID[task.id],
                         taskExecutionStatus: task.executionStatus)
         let isDeleting = task.deletionStatus == "deleting"
+        let reclamation = (task.hierarchy?.activity).flatMap {
+            ["reclamation", "reclamation_request"].contains($0.phase) ? $0 : nil
+        }
         return Button {
             if showingArchived {
                 selectedArchivedTask = task
@@ -646,7 +649,9 @@ struct PadProjectOutline: View {
         } label: {
             HStack(spacing: ProjectOutlineMetrics.rowSpacing) {
                 if let sessionID, workspace.sessionsByID[sessionID]?.verificationPause != nil { Label("验证预算耗尽", systemImage: "pause.circle").font(.caption2).foregroundStyle(.orange) }
-                TaskActivityIndicator(activity: activity, lifecycleState: task.lifecycleState, isActive: isActive)
+                if !isDeleting && reclamation == nil {
+                    TaskActivityIndicator(activity: activity, lifecycleState: task.lifecycleState, isActive: isActive)
+                }
                 Text(task.title)
                     .font(rowFont)
                     .lineLimit(1)
@@ -655,9 +660,10 @@ struct PadProjectOutline: View {
                 }
                 Spacer(minLength: 0)
                 if isDeleting {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .accessibilityLabel("后台处理中")
+                    TaskReclaimingLabel()
+                } else if let reclamation {
+                    Label(LocalizedStringKey(reclamation.title), systemImage: reclamation.symbol)
+                        .font(.caption2).fixedSize()
                 }
                 if let sessionID, workspace.unreadSessionIDs.contains(sessionID) {
                     UnreadSessionDot()
@@ -668,7 +674,7 @@ struct PadProjectOutline: View {
         }
         .buttonStyle(.plain)
         .disabled(isDeleting)
-        .accessibilityValue(activity.labelKey)
+        .accessibilityValue(Text(LocalizedStringKey(isDeleting ? "回收中" : reclamation?.title ?? activity.labelKey)))
         .accessibilityIdentifier("project-task-\(task.id)")
         .contextMenu {
             if sessionID == nil && task.deletionStatus == nil {
