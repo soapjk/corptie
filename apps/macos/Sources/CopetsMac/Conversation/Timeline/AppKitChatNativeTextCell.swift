@@ -6,6 +6,7 @@ import CorptieClientCore
 // Position the full hover target, including the space AppKit normally
 // excludes when aligning a button's bezel with adjacent controls.
 private final class CornerStatusButton: NSButton {
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
     override var alignmentRectInsets: NSEdgeInsets { .init() }
 }
 
@@ -60,6 +61,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
     private let timeSeparatorLabel = NSTextField(labelWithString: "")
     private let titleLabel = NSTextField(labelWithString: "")
     private let metadataLabel = NSTextField(labelWithString: "")
+    private var movingStatus: NSHostingView<LiveUserMessageStatusGlyph>?
     private let messageStatusButton = CornerStatusButton()
     private let withdrawnEditButton = NSButton()
     private let label = NativeTimelineTextView()
@@ -933,6 +935,10 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
 
     private func configureMessageStatus(_ status: UserMessageStatusPresentation?) {
         messageStatusButton.isHidden = status == nil
+        if status.map(LiveUserMessageStatusGlyph.hasMotion) != true {
+            movingStatus?.removeFromSuperview()
+            movingStatus = nil
+        }
         guard let status else {
             messageStatusButton.toolTip = nil
             messageStatusDetail = ""
@@ -941,7 +947,20 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         let language = Locale.current.language.languageCode?.identifier ?? "en"
         messageStatusDetail = status.detail(languageCode: language)
         let key = "\(status.symbolName)-\(status.tone)" as NSString
-        if let image = Self.statusImages.object(forKey: key) {
+        if LiveUserMessageStatusGlyph.hasMotion(status) {
+            if let movingStatus {
+                if movingStatus.rootView.status.kind != status.kind {
+                    movingStatus.rootView = LiveUserMessageStatusGlyph(status: status)
+                }
+            } else {
+                let host = NSHostingView(rootView: LiveUserMessageStatusGlyph(status: status))
+                host.frame = messageStatusButton.bounds
+                host.autoresizingMask = [.width, .height]
+                messageStatusButton.addSubview(host)
+                movingStatus = host
+            }
+            messageStatusButton.image = nil
+        } else if let image = Self.statusImages.object(forKey: key) {
             messageStatusButton.image = image
         } else {
             let renderer = ImageRenderer(content: UserMessageStatusGlyph(status: status))

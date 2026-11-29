@@ -391,7 +391,7 @@ public struct UserMessageStatusIcon: View {
 
     public var body: some View {
         let detail = status.detail(languageCode: locale.language.languageCode?.identifier ?? "en")
-        UserMessageStatusGlyph(status: status)
+        LiveUserMessageStatusGlyph(status: status)
             .keyframeAnimator(initialValue: CGFloat(1), trigger: status.kind) { glyph, scale in
                 glyph.scaleEffect(reduceMotion ? 1 : scale)
             } keyframes: { _ in
@@ -409,7 +409,11 @@ public struct UserMessageStatusIcon: View {
 /// Paint each silhouette first, then its markings in opaque ink.
 public struct UserMessageStatusGlyph: View {
     public let status: UserMessageStatusPresentation
-    public init(status: UserMessageStatusPresentation) { self.status = status }
+    let hidesDots: Bool
+    public init(status: UserMessageStatusPresentation, hidesDots: Bool = false) {
+        self.status = status
+        self.hidesDots = hidesDots
+    }
 
     public var body: some View {
         Canvas { context, size in
@@ -464,6 +468,7 @@ public struct UserMessageStatusGlyph: View {
                     stroke([point(8,3),point(8,9)])
                     context.fill(Path(ellipseIn:CGRect(x:7,y:11,width:2,height:2)), with: ink)
                 case .processing, .waitingToSend, .retrying, .deliveryUnknown:
+                    if hidesDots && status.kind == .processing { return }
                     let mark = status.kind == .processing ? "ellipsis" :
                         (status.kind == .deliveryUnknown ? "questionmark" : "arrow.clockwise")
                     context.draw(Text(Image(systemName: mark)).font(.system(size: 10, weight: .bold))
