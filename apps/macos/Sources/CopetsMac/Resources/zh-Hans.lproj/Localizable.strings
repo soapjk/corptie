@@ -2798,3 +2798,17 @@
 "/%@/ · %d matching paths" = "/%@/ · 当前匹配 %d 项";
 "Ignore /%@/ including future files" = "忽略整个 /%@/，包括以后新增的文件";
 "Ignore only the listed paths" = "只忽略本次列出的路径";
+
+"Changed file" = "变更文件";
+
+"No changed files" = "没有变更文件";
+
+"Staged changes" = "已暂存的变更";
+
+"Working tree changes" = "工作区变更";
+
+"Diff preview truncated" = "差异较大，仅显示开头部分。";
+
+"File too large to preview" = "文件过大，无法预览。";
+
+"No line diff available" = "此项没有可展示的逐行差异。";

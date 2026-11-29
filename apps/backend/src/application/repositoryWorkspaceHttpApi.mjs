@@ -24,6 +24,15 @@ export function handleRepositoryWorkspaceHttpRequest({
       .catch(error => sendJson(response, error.statusCode ?? unifiedErrorStatus(error), worktreeErrorBody(error)));
     return true;
   }
+  const diffMatch = url.pathname.match(/^\/worktree-management\/repositories\/([^/]+)\/worktrees\/([^/]+)\/diff$/);
+  if (diffMatch && request.method === "GET") {
+    Promise.resolve().then(() => worktreeIntegrationJobService.worktreeDiff(
+      decodeRouteId(diffMatch[1], "INVALID_REPOSITORY_ID"), decodeRouteId(diffMatch[2], "INVALID_WORKTREE_ID"),
+      url.searchParams.get("path")
+    )).then(result => sendJson(response, 200, result))
+      .catch(error => sendJson(response, error.statusCode ?? unifiedErrorStatus(error), worktreeErrorBody(error)));
+    return true;
+  }
   const localStateMatch = url.pathname.match(/^\/worktree-management\/repositories\/([^/]+)\/worktrees\/([^/]+)\/local-state$/);
   if (localStateMatch && ["GET", "POST"].includes(request.method)) {
     Promise.resolve().then(async () => {
