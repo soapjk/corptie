@@ -1537,17 +1537,19 @@ struct SessionConversationSurface: View {
             let cache = await withTaskCancellationHandler {
                 await worker.value
             } onCancel: { worker.cancel() }
-            guard request.isCurrent(
+            let shouldCommit = request.finish(
                 sessionID: sessionId,
                 sourceSignature: appKitDetailRevision,
                 generation: displayProjectionGeneration,
                 isCancelled: Task.isCancelled
-            ) else {
+            ) {
+                pendingProjectionSourceSignature = nil
+                displayProjectionTask = nil
+            }
+            guard shouldCommit else {
                 ChatPerformanceRecorder.shared.increment(.displayProjectionCancellations)
                 return
             }
-            pendingProjectionSourceSignature = nil
-            displayProjectionTask = nil
             ChatPerformanceRecorder.shared.increment(.displayProjectionCommits)
             commitDisplayCache(cache)
         }

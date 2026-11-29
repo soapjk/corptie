@@ -8,8 +8,7 @@ export function isDirectUserOperation(operation) {
 
 export function recordManualChildStop(store, sessionId, turnId, source) {
   if (!directUserSources.has(source?.type)) return;
-  const session = store.getSession(sessionId);
-  const child = session?.taskId && store.getTask(session.taskId);
+  const child = store.selectOne("SELECT t.parent_task_id,t.current_session_id FROM sessions s JOIN tasks t ON t.id=s.task_id WHERE s.id=?", [sessionId]);
   if (!child?.parent_task_id || child.current_session_id !== sessionId) return;
   const running = store.getRunningAgentTaskForSession(sessionId);
   const operation = store.getAgentTaskForTurn(sessionId, turnId)

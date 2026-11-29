@@ -353,7 +353,11 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
   handlers.readCoordinationSessionByName=name=>store.getLogicalSessionByName(name);
   handlers.readCoordinationRequestReference = id => bindings.resolve(id);
   handlers.readCollaborationSessionEligibility = sessionId => collaborationSessionEligibility(store,sessionId);
-  handlers.recordManualChildStop = ({sessionId,turnId,source}) => recordManualChildStop(store,sessionId,turnId,source)??false;
+  handlers.recordManualChildStop = ({sessionId,turnId,source,pauseChecklist}) => {
+    const held = recordManualChildStop(store,sessionId,turnId,source) ?? false;
+    if (!held && pauseChecklist && turnId) continuations.pauseTurn(sessionId,turnId);
+    return held;
+  };
   handlers.readCoordinationShadowRequest = id => store.selectOne("SELECT * FROM coordination_shadow_requests WHERE request_id=?", [id]);
   handlers.scheduleCoordinationShadowRequests = (mainId, cursor) => shadow.scheduleRequests(mainId, cursor);
   handlers.admitCoordinationShadowDelivery = input => {

@@ -93,13 +93,14 @@ export class CoordinationTurnService extends AsyncCoordinationPort {
   }
   async recoverPendingShadowReviews(register,mainId=null){const result=await this.store.command('recoverCoordinationShadowReviews',[mainId]);if(typeof register==='function')for(const item of result.queued)await register(item.sessionId,item.operationId);return result.count;}
   async recover(register){const result=await this.store.command('recoverCoordinationTurns',[]);if(typeof register==='function')for(const item of result.queued)await register(item.sessionId,item.operationId);return result.count;}
-  async interrupt(reference){const controller=this.active.get(reference.sessionId);if(!controller)return null;controller.abort();return {...reference.metadata?.session,interruptRequested:true,coordination:true};}
+  async interrupt(reference){const controller=this.active.get(reference.sessionId);if(!controller)return null;if(reference.turnId && controller.turnId!==reference.turnId)throw failure("SESSION_INTERRUPT_TARGET_CHANGED","The coordination turn changed.");controller.abort();return {...reference.metadata?.session,interruptRequested:true,coordination:true};}
   async send(reference,message,context={}) {
     if(!this.supported(reference.providerId))throw failure('COORDINATION_ISOLATION_UNSUPPORTED','当前 Provider 无法落实协调隔离。');
     if(message?.images?.length&&(!(await this.requests?.forShadow(reference.logicalSessionId))||this.registry.get(reference.providerId).descriptor.metadata?.backgroundImages!==true))throw failure('COORDINATION_IMAGE_UNSUPPORTED','协调规划目前不支持图片输入，请补充文字要求。');
     if(this.active.has(reference.sessionId))throw failure('SESSION_BUSY','当前执行尚未结束。');
     const controller=new AbortController();this.active.set(reference.sessionId,controller);
     const turnId=`coordination:${context.idempotencyKey??randomUUID()}`;
+    controller.turnId=turnId;
     const safeContext={idempotencyKey:context.idempotencyKey??null,source:context.source??null,requestId:context.requestId??null,
       options:{agentTask:context.options?.agentTask?{taskId:context.options.agentTask.taskId,source:context.options.agentTask.source??null}:null}};
     let execution;

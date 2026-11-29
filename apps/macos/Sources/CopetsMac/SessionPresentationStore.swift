@@ -7,6 +7,14 @@ struct SessionDisplayProjectionRequest: Equatable, Sendable {
     let sourceSignature: String
     let generation: Int
 
+    func finish(sessionID: String, sourceSignature: String, generation: Int, isCancelled: Bool,
+                releaseRegistration: () -> Void) -> Bool {
+        guard self.generation == generation else { return false }
+        releaseRegistration()
+        return isCurrent(sessionID: sessionID, sourceSignature: sourceSignature,
+                         generation: generation, isCancelled: isCancelled)
+    }
+
     func isCurrent(sessionID currentSessionID: String, sourceSignature currentSourceSignature: String, generation currentGeneration: Int, isCancelled: Bool) -> Bool {
         !isCancelled && sessionID == currentSessionID
             && sourceSignature == currentSourceSignature && generation == currentGeneration

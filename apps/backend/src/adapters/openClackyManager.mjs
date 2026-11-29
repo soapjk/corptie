@@ -342,7 +342,11 @@ export class OpenClackyManager {
     return result;
   }
 
-  async interrupt(sessionId) {
+  async interrupt(sessionId, expectedTurnId) {
+    const currentTurnId = this.activeTurns.get(sessionId)?.turnId;
+    if (expectedTurnId && currentTurnId && currentTurnId !== expectedTurnId) {
+      throw Object.assign(new Error("The target execution changed before interruption."), { code: "SESSION_INTERRUPT_TARGET_CHANGED", statusCode: 409 });
+    }
     this.sendSocket(sessionId, { type: "interrupt", session_id: sessionId });
     return { interrupted: true };
   }

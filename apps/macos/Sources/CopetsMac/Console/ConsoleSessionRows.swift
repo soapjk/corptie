@@ -111,14 +111,14 @@ struct ConsoleSessionRow<MenuContent: View>: View {
 
 struct ConsoleProjectChatRowContent: View {
     var isActive = true
-    var showsHoverFeedback = true
+    var inProjectOutline = false
     @ObservedObject var row: SessionRowModel
     let isSelected: Bool
     let onSelect: () -> Void
 
     var body: some View {
         let session = row.session
-        ConsoleSessionListItem(showsHoverFeedback: showsHoverFeedback, title: L10n("Project Chat"),
+        ConsoleSessionListItem(showsHoverFeedback: true, inProjectOutline: inProjectOutline, title: L10n("Project Chat"),
             session: session, isSelected: isSelected, isUnread: isSessionUnread(session),
             isActive: isActive, onOpen: onSelect)
         .accessibilityLabel(L10n("Open Project Chat"))
@@ -185,6 +185,7 @@ enum ConsoleSessionItemLayout {
 /// hierarchy disclosure, selection routing and resource-specific menus.
 struct ConsoleSessionListItem: View {
     var showsHoverFeedback = true
+    var inProjectOutline = false
     let title: String
     var task: CorptieTask? = nil
     var activity: TaskSessionActivity? = nil
@@ -298,6 +299,12 @@ struct ConsoleSessionListItem: View {
         .font(.caption)
     }
 
+    private var trailingAction: ChildOutlineActivity? {
+        guard task?.deletionStatus != "deleting", let activity = outlineActivity,
+              activity.sessionId != nil else { return nil }
+        return activity
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             Button(action: onOpen) {
@@ -325,21 +332,24 @@ struct ConsoleSessionListItem: View {
                 }
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 9)
+                .padding(.trailing, trailingAction == nil ? (inProjectOutline ? 13 : 9) : 0)
+                .padding(.vertical, inProjectOutline ? 0 : (layout == .chat || layout == .listedTask ? 2 : 6))
+                .frame(height: inProjectOutline ? layout.height : nil)
                 .contentShape(Rectangle())
             }
-            if let task, task.deletionStatus != "deleting", let activity = outlineActivity, let sessionId = activity.sessionId {
+            if let task, let activity = trailingAction, let sessionId = activity.sessionId {
                 Button {
                     AppDelegate.shared?.openProcessing(session: sessionId, message: activity.messageId, title: activity.title, reason: activity.reason, jobID: activity.jobId)
                 } label: {
-                    OutlineActivityLabel(activity: activity).padding(.vertical, 4)
+                    OutlineActivityLabel(activity: activity).padding(.vertical, 4).padding(.trailing, 9)
                 }
                 .accessibilityIdentifier("task.conflictStatus." + task.id)
             }
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, layout == .chat || layout == .listedTask ? 2 : 6)
         .buttonStyle(SessionSelectionPressStyle())
         .consoleHoverFeedback(enabled: showsHoverFeedback, isSelected: isSelected)
+        .padding(.leading, inProjectOutline ? ConsoleSessionItemLayout.compactLeadingInset : 0)
         .disabled(task?.deletionStatus == "deleting")
         .help([title, outlineActivity.map { L10n($0.title) } ?? sessionActivity.label, outlineActivity.flatMap { $0.reason.isEmpty ? nil : $0.reason }, session?.external?.provider].compactMap { $0 }.joined(separator: " · "))
 

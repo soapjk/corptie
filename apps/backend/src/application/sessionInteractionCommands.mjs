@@ -5,25 +5,40 @@ import { approvalRequestIsCurrent } from "./clientSessionAPI.mjs";
 export function createSessionInteractionCommands({
   store, requireSessionReference, sessionApplicationService, providerEventIngestion,
   handleCommittedProviderTerminalLifecycle, sendUnifiedSessionMessage, emitEvent, now,
-  interruptTimeoutMs = 15_000, onInterruptRequested = () => {}, mcpInteractions = null, childTaskDiscard = () => null, coordinationDecisions = () => null
+  liveInterruptTarget = () => null, interruptTimeoutMs = 15_000, onInterruptRequested = () => {}, mcpInteractions = null, childTaskDiscard = () => null, coordinationDecisions = () => null
 }) {
+  const interrupts = new Map();
   async function interruptUnifiedSession(sessionId, source = { type: "desktop" }, options = {}) {
-    const reference = await requireSessionReference(sessionId);
-    const summary = reference.metadata.session;
-    const activeTurnId = await store.readSessionInterruptTurn(reference.sessionId, reference.bindingId,
-      { includeRunningWork: options.reason === "parent_user_interrupt" });
-    if (options.expectedBindingId && options.expectedBindingId !== reference.bindingId
-      || options.expectedTurnId && options.expectedTurnId !== activeTurnId) {
-      throw Object.assign(new Error("The target execution changed before interruption."), { code: "SESSION_INTERRUPT_TARGET_CHANGED" });
+    let target = liveInterruptTarget(sessionId, options.expectedBindingId, options.expectedTurnId);
+    const lookup = target ? "live" : "store";
+    const started = performance.now();
+    target ??= await store.readSessionInterruptTarget(sessionId, { includeRunningWork: options.reason === "parent_user_interrupt" });
+    if (!target) throw Object.assign(new Error("Session has no active Provider binding."), { code: "NO_ACTIVE_RUN", statusCode: 409 });
+    if ((options.expectedBindingId && options.expectedBindingId !== target.bindingId)
+      || (options.expectedTurnId && options.expectedTurnId !== target.turnId)) {
+      throw Object.assign(new Error("The target execution changed before interruption."), { code: "SESSION_INTERRUPT_TARGET_CHANGED", statusCode: 409 });
     }
+    const key = JSON.stringify([target.bindingId, target.turnId, options.reason ?? "user_interrupt"]);
+    let pending = interrupts.get(key);
+    if (!pending) {
+      pending = stopTarget(target, source, options, lookup, started).finally(() => interrupts.delete(key));
+      interrupts.set(key, pending);
+    }
+    const result = await pending;
+    return options.ackOnly ? result : result ?? await store.getSession(target.sessionId);
+  }
+
+  async function stopTarget(reference, source, options, lookup, started) {
+    const activeTurnId = reference.turnId;
     let session;
-    try { await onInterruptRequested({ ...reference, turnId: activeTurnId, source, reason: options.reason ?? "user_interrupt" }); }
-    catch (error) { console.warn("[session-interrupt] runtime cleanup failed", error?.code ?? "CLEANUP_FAILED"); }
+    const cleanup = Promise.resolve().then(() => onInterruptRequested({
+      ...reference, source, reason: options.reason ?? "user_interrupt"
+    })).catch(error => console.warn("[session-interrupt] runtime cleanup failed", error?.code ?? error?.message));
     let timeout;
     console.info(`[session-interrupt] requested session=${reference.sessionId} binding=${reference.bindingId} turn=${activeTurnId}`);
     try {
       session = await Promise.race([
-        sessionApplicationService.interrupt(sessionId, { summary, source, expectedExecution: { ...reference, turnId: activeTurnId } }),
+        sessionApplicationService.interrupt(reference.sessionId, { source, expectedExecution: reference, interruptTarget: reference }),
         new Promise((_, reject) => {
           timeout = setTimeout(() => reject(Object.assign(
             new Error("Stop acknowledgement timed out; Provider execution state is unknown. No cancellation has been confirmed."),
@@ -49,10 +64,12 @@ export function createSessionInteractionCommands({
     } finally {
       clearTimeout(timeout);
     }
+    console.info(`[session-interrupt] acknowledged session=${reference.sessionId} turn=${activeTurnId} lookup=${lookup} elapsedMs=${Math.round(performance.now() - started)}`);
+    if (options.reason === "parent_user_interrupt") await cleanup;
     emitEvent("SessionRunInterrupted", {
       sessionId: reference.sessionId,
       logicalSessionId: reference.logicalSessionId,
-      session,
+      turnId: activeTurnId, bindingId: reference.bindingId, session,
       source
     }, { sessionId: reference.sessionId, source });
     return session;

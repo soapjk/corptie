@@ -32,4 +32,7 @@ struct SessionInterruptSource: Codable, Equatable, Sendable {
 
 struct SessionInterruptRequest: Codable, Equatable, Sendable {
     let source: SessionInterruptSource
+    var expectedTurnId: String? = nil
+    var expectedBindingId: String? = nil
+    var ackOnly = true
 }
