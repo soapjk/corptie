@@ -15,7 +15,7 @@ test('control-plane snapshots and deltas await decoration and strip internal rea
  assert.equal(snapshot.state.sessions[0].timelineRevision,9);assert.equal('__clientReadiness' in snapshot.state.sessions[0],false);
  assert.deepEqual((await projection.readControlPlaneChanges(10)).upserts.sessions,snapshot.state.sessions);
  assert.deepEqual(await projection.readControlPlaneEntity('session','s1'),snapshot.state.sessions[0]);
- assert.deepEqual(calls,[{environment:'test',providers:[]}]);
+ assert.deepEqual(calls,[{environment:'test'}]);
 });
 
 test('a runtime readiness transition during the database read forces a new coherent envelope',async()=>{

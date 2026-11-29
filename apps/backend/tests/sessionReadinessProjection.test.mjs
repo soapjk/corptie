@@ -31,3 +31,22 @@ test('one supplied snapshot supplies mailbox, Tool and verification facts withou
  assert.equal('__clientReadiness'in value,false);assert.equal(input.activityStatus,undefined);
 });
 test('null Sessions stay absent',async()=>{assert.equal(await fixture().decorateSessionForClient(null),null);});
+
+test('a rejected SQLite lock keeps reads available and retries the readiness write', async () => {
+  let attempts = 0;
+  const f = fixture({ touchClientProviderReadiness: async () => {
+    if (++attempts === 1) throw Object.assign(new Error('database is locked'), { code: 'ERR_SQLITE_ERROR' });
+  } });
+  const session = { id: 's1', provider: 'provider', __clientReadiness: {
+    logicalSession: { logicalSessionId: 'logical:s1', activeBinding: { bindingId: 'live', state: 'active' } }
+  } };
+  await f.setProviderRuntimeReadiness('provider', { state: 'ready' });
+  await f.decorateSessionForClient.waitForProjection();
+  assert.equal((await f.decorateSessionForClient(session)).activityStatus, 'Provider is preparing to accept Session messages.');
+  const deadline = Date.now() + 3_000;
+  while (attempts < 2 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+  await f.decorateSessionForClient.waitForProjection();
+  assert.equal(attempts, 2);
+  assert.equal((await f.decorateSessionForClient(session)).activityStatus, undefined);
+  assert.deepEqual(f.calls, [['publish']]);
+});

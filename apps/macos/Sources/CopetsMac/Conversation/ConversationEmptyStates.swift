@@ -148,13 +148,31 @@ struct SessionNotReadyComposerSurface: View {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.orange)
 
-            SessionPreparationNotice(sessionID: session.id, api: {
-                let transport = try BackendTransport(endpoint: BackendEndpoint(backendClient.baseURL))
-                return ClientSessionPreparationAPI(transport: transport, route: .desktop)
-            }, didPrepare: {
-                guard allowsActions else { return }
-                await AppStateSyncController.shared.refreshSnapshot()
-            }, activity: renderInputs?.activity, fallbackReason: fallbackReason)
+            if reason.shouldOfferRestartRecovery {
+                Text(reason.presentationMessage)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                if session.actions?.restart?.available == true {
+                    Button(L10n("Restart Session")) {
+                        guard allowsActions else { return }
+                        backendClient.restart(session: session)
+                    }
+                    .controlSize(.small)
+                    .disabled(!allowsActions || renderInputs?.restart?.isActive == true
+                        || backendClient.restartingSessionIds.contains(session.id))
+                }
+            } else {
+                SessionPreparationNotice(sessionID: session.id, api: {
+                    let transport = try BackendTransport(endpoint: BackendEndpoint(backendClient.baseURL))
+                    return ClientSessionPreparationAPI(transport: transport, route: .desktop)
+                }, refreshSnapshot: {
+                    guard allowsActions else { return nil }
+                    await AppStateSyncController.shared.refreshSnapshot()
+                    return AppStateStore.shared.syncError
+                }, activity: renderInputs?.activity, fallbackReason: fallbackReason)
+            }
 
             Spacer(minLength: 8)
         }
@@ -172,8 +190,7 @@ struct SessionNotReadyComposerSurface: View {
         }
     }
 
-    /// One plain line of reason. No controls: recovery is automatic, and a ready
-    /// Session removes this surface entirely.
+    /// Keep a reason visible while automatic preparation is in flight.
     private var fallbackReason: String {
         let detail = reason.message.trimmingCharacters(in: .whitespacesAndNewlines)
         return detail.isEmpty ? "会话不可用（\(reason.code)）" : "会话不可用：\(detail)"

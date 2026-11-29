@@ -12,14 +12,35 @@ export function createSessionReadinessProjection({
     message: `${provider.displayName} is preparing to accept Session messages.`, retryable: true
   }]));
   let pendingReadiness = Promise.resolve(), generation = 0;
+  const deferredObservations = new Map();
   function setProviderRuntimeReadiness(providerId, readiness) {
     const resolved = agentProviderRegistry.resolveId(providerId) ?? providerId;
     const next = structuredClone(readiness);
+    const previous = deferredObservations.get(resolved);
+    if (previous?.timer) clearTimeout(previous.timer);
+    const observation = { timer: null };
+    deferredObservations.set(resolved, observation);
     const update = pendingReadiness.catch(() => {}).then(async () => {
-      if (JSON.stringify(providerRuntimeReadiness.get(resolved)) === JSON.stringify(next)) return;
+      if (deferredObservations.get(resolved) !== observation
+        || JSON.stringify(providerRuntimeReadiness.get(resolved)) === JSON.stringify(next)) return;
       if (next?.state !== "ready") readBindingProbe?.()?.invalidateProvider(resolved);
       const descriptor = agentProviderRegistry.descriptors().find(provider => provider.id === resolved);
-      await store.touchClientProviderReadiness([resolved, ...(descriptor?.aliases ?? [])]);
+      try {
+        await store.touchClientProviderReadiness([resolved, ...(descriptor?.aliases ?? [])]);
+      } catch (error) {
+        if (!isDefinitelyRejectedSQLiteLock(error)) throw error;
+        // Keep serving the last published revision. The retry waits outside
+        // the read barrier, and a newer Provider observation supersedes it.
+        if (deferredObservations.get(resolved) === observation) {
+          observation.timer = setTimeout(() => {
+            if (deferredObservations.get(resolved) === observation) {
+              setProviderRuntimeReadiness(resolved, next);
+            }
+          }, 1_000);
+          observation.timer.unref?.();
+        }
+        return;
+      }
       providerRuntimeReadiness.set(resolved, next);
       generation += 1;
       scheduleStateSyncPublish();
@@ -63,4 +84,10 @@ export function createSessionReadinessProjection({
   decorateSessionForClient.waitForProjection = () => pendingReadiness;
   decorateSessionForClient.projectionGeneration = () => generation;
   return { setProviderRuntimeReadiness, decorateSessionForClient };
+}
+
+function isDefinitelyRejectedSQLiteLock(error) {
+  if (error?.committed || error?.outcome === "unknown") return false;
+  return ["SQLITE_BUSY", "SQLITE_LOCKED"].includes(error?.code)
+    || (error?.code === "ERR_SQLITE_ERROR" && /^database(?: table| schema)? is locked(?::.*)?$/i.test(error.message));
 }

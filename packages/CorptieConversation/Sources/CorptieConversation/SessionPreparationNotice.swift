@@ -14,42 +14,44 @@ public struct SessionPreparationNotice: View {
     private let sessionID: String
     private let fallbackReason: String
     private let api: @MainActor () async throws -> ClientSessionPreparationAPI
-    private let didPrepare: @MainActor () async -> Void
+    private let refreshSnapshot: @MainActor () async -> String?
     @State private var preparation: ClientSessionPreparation?
     @State private var issue: String?
 
     public init(sessionID: String,
                 api: @escaping @MainActor () async throws -> ClientSessionPreparationAPI,
-                didPrepare: @escaping @MainActor () async -> Void,
+                refreshSnapshot: @escaping @MainActor () async -> String?,
                 activity: ConversationDetailPresentationActivity? = nil,
                 fallbackReason: String = "会话不可用") {
-        self.sessionID = sessionID; self.api = api; self.didPrepare = didPrepare
+        self.sessionID = sessionID; self.api = api; self.refreshSnapshot = refreshSnapshot
         self.activity = activity; self.fallbackReason = fallbackReason
     }
 
     public var body: some View {
-        // The task lives on a stable container so it keeps running even after a
-        // confirmed attempt stops rendering chrome.
-        VStack(spacing: 0) {
-            if preparation?.isReady != true {
-                Text(displayedReason)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityIdentifier("session-preparation-notice")
-            }
-        }
-        .task(id: "\(sessionID):\(isActive):\(activity?.generation ?? 0)") { await run() }
+        Text(displayedReason)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("session-preparation-notice")
+            .task(id: "\(sessionID):\(isActive):\(activity?.generation ?? 0)") { await run() }
     }
 
-    /// Only reasons, never progress or success copy: a ready Session shows
-    /// nothing here at all.
     private var displayedReason: String {
-        if let issue { return issue }
-        if let detail = preparation?.failureDetail { return detail }
-        return fallbackReason
+        Self.message(preparation: preparation, issue: issue, fallback: fallbackReason)
+    }
+
+    static func message(preparation: ClientSessionPreparation?, issue: String?, fallback: String) -> String {
+        if preparation?.isReady == true {
+            if let issue = issue?.trimmingCharacters(in: .whitespacesAndNewlines), !issue.isEmpty {
+                return "会话核验已完成，状态同步失败（\(issue)），正在重试…"
+            }
+            return "会话核验已完成，正在同步会话状态…"
+        }
+        return [issue, preparation?.failureDetail, fallback].compactMap {
+            $0?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }.first { !$0.isEmpty } ?? "会话不可用"
     }
 
     private func run() async {
@@ -83,7 +85,14 @@ public struct SessionPreparationNotice: View {
                 }
                 guard accepts() else { return }
                 if current?.isReady == true {
-                    await didPrepare()
+                    // Only the owning Session snapshot decides when to remove
+                    // the banner. A failed refresh may leave it mounted.
+                    while accepts() {
+                        let snapshotIssue = await refreshSnapshot()
+                        guard accepts() else { return }
+                        issue = snapshotIssue
+                        try await Task.sleep(for: .seconds(5))
+                    }
                     return
                 }
             } catch is CancellationError {
