@@ -8,7 +8,7 @@ import {
 } from "../utils/codexPermissions.mjs";
 
 export function createCodexSessionCreator({
-  collaborationCore, codexRuntime, resolvedNewCodexRuntimeConfig,
+  collaborationCore, codexRuntime, resolvedNewCodexRuntimeConfig, loadCodexModels,
   collaborationThreadOptionsWithAgentContext, withPersistedCodexToolConfirmation,
   codexAppServerSessionCapabilities
 }) {
@@ -31,7 +31,10 @@ async function createCodexProviderSessionNow(input = {}, forkSource = null) {
       error.code = "AGENT_NOT_FOUND";
       throw error;
     }
-    const runtime = await measureCurrentStartup("codex.runtime-config", () => resolvedNewCodexRuntimeConfig(input));
+    const model = typeof input.model === "string" ? input.model.trim() : "";
+    const effort = typeof input.reasoningLevel === "string" ? input.reasoningLevel.trim() : "";
+    const explicitConfig = Boolean(model && effort);
+    const runtime = explicitConfig ? { model, reasoningLevel: effort } : await measureCurrentStartup("codex.runtime-config", () => resolvedNewCodexRuntimeConfig(input));
     const permissions = {
       sandbox: normalizeCodexSandbox(input.sandbox),
       approvalPolicy: normalizeCodexApprovalPolicy(input.approvalPolicy)
@@ -44,9 +47,10 @@ async function createCodexProviderSessionNow(input = {}, forkSource = null) {
       cwd: input.cwd,
       ...permissions,
       runtimeWorkspaceRoots: input.runtimeWorkspaceRoots,
-      model: runtime.model,
       modelProvider: input.modelProvider,
       ...providerThreadOptions,
+      model: runtime.model,
+      ...(explicitConfig ? { config: { ...providerThreadOptions.config, model_reasoning_effort: effort } } : {}),
       developerInstructions: [providerThreadOptions.developerInstructions, input.recoveryContext]
         .filter(Boolean).join("\n\n") || undefined
     };
@@ -60,6 +64,11 @@ async function createCodexProviderSessionNow(input = {}, forkSource = null) {
           })
         : await measureCurrentStartup("codex.thread-start", () => codexRuntime.startThread(threadOptions));
     } catch (error) {
+      if (explicitConfig) {
+        // Preserve the original creation error and never replay a possibly accepted request.
+        void measureCurrentStartup("codex.refresh-models-after-create-error", async () =>
+          loadCodexModels({ refresh: true })).catch(() => {});
+      }
       if (forkSource && error.code === "PROVIDER_RPC_TIMEOUT" && error.remoteDisposition === "unknown") {
         const seconds = Number.isFinite(error.timeoutMs) ? `（${Math.ceil(error.timeoutMs / 1000)} 秒）` : "";
         error.message = `复制会话历史等待超时${seconds}，Codex 可能仍在创建分支，远端结果尚未确认；未自动重试。`;

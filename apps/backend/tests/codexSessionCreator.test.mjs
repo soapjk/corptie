@@ -174,3 +174,29 @@ test("restricted native thread creation removes inherited MCP and built-in tools
   assert.equal(start.config["features.shell_tool"], false);
   assert.equal(start.config.mcp_servers.inherited.enabled, false);
 });
+
+test("explicit selection reaches thread creation directly and only a failed create refreshes discovery", async () => {
+  const attempts = [], refreshes = [];
+  const failure = new Error("provider rejected model");
+  const creator = createCodexSessionCreator({
+    collaborationCore: { getAgent: () => ({}) },
+    codexRuntime: { startThread: async options => {
+      attempts.push(options);
+      if (attempts.length === 2) throw failure;
+      return { thread: { id: "explicit" } };
+    } },
+    resolvedNewCodexRuntimeConfig: () => assert.fail("explicit selection cannot wait for discovery"),
+    loadCodexModels: async options => { refreshes.push(options); throw new Error("catalog unavailable"); },
+    codexAppServerSessionCapabilities: () => ({})
+  });
+  const input = { model: "chosen", reasoningLevel: "medium", toolHost: {
+    actorId: "agent", providerAttachment: { config: { keep: true } }
+  } };
+  await creator.create(input);
+  assert.equal(attempts[0].model, "chosen");
+  assert.deepEqual(attempts[0].config, { keep: true, model_reasoning_effort: "medium" });
+  assert.deepEqual(refreshes, []);
+  await assert.rejects(creator.create(input), error => error === failure);
+  assert.deepEqual(refreshes, [{ refresh: true }]);
+  assert.equal(attempts.length, 2);
+});
