@@ -163,22 +163,155 @@ struct WorktreePanel: ViewModifier {
     }
 }
 
+struct WorktreeDiffResponse: Decodable {
+    struct File: Decodable, Identifiable {
+        let path: String
+        let status: String
+        var id: String { path }
+    }
+    struct Patch: Decodable {
+        let text: String
+        let truncated: Bool
+    }
+    let files: [File]?
+    let working: Patch?
+    let staged: Patch?
+    let kind: String?
+}
+
 struct WorktreeChangesView: View {
     let tree: ManagedWorktree
+    let revision: String
+    let load: (String?) async throws -> WorktreeDiffResponse
+    @State private var files: [WorktreeDiffResponse.File] = []
+    @State private var selection: String?
+    @State private var listError: String?
+    @State private var refresh = 0
+
     var body: some View {
-        LazyVStack(alignment: .leading, spacing: 12) {
-            Text(WorktreePresentationPolicy.changeSummary(tree)).font(WorkbenchTypography.font(for: .help))
-            if let stat = tree.diffStat, !stat.isEmpty { Text(stat).font(WorkbenchTypography.font(for: .technical)).textSelection(.enabled) }
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                if !files.isEmpty {
+                    Picker(L10n("Changed file"), selection: $selection) {
+                        ForEach(files) { file in
+                            Text("\(file.status)   \(file.path)").tag(Optional(file.path))
+                        }
+                    }.labelsHidden().accessibilityLabel(L10n("Changed file"))
+                }
+                Spacer()
+                Button { refresh += 1 } label: { Image(systemName: "arrow.clockwise") }
+                    .help(L10n("Refresh")).accessibilityLabel(L10n("Refresh"))
+            }
+            if let listError {
+                Text(listError).foregroundStyle(.secondary)
+            } else if let selection {
+                WorktreePatchView { try await load(selection) }
+                    .id([selection, revision, String(refresh)])
+            } else if loading {
+                ProgressView().controlSize(.small)
+            } else {
+                Text(L10n("No changed files")).foregroundStyle(.secondary)
+            }
             if !tree.conflictFiles.isEmpty {
                 Label(L10n("Conflicting Files"), systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 ForEach(tree.conflictFiles, id: \.self) { Text($0).textSelection(.enabled) }
-                Divider()
-            }
-            ForEach(tree.changedFiles, id: \.self) { file in
-                Label(file, systemImage: "doc").font(WorkbenchTypography.font(for: .help)).textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+        .task(id: [revision, String(refresh)]) {
+            loading = true
+            listError = nil
+            do {
+                let response = try await load(nil)
+                try Task.checkCancellation()
+                files = response.files ?? []
+                if !files.contains(where: { $0.path == selection }) { selection = files.first?.path }
+            } catch {
+                guard !Task.isCancelled else { return }
+                listError = error.localizedDescription
+            }
+            loading = false
+        }
+    }
+
+    @State private var loading = true
+}
+
+private struct WorktreePatchView: View {
+    let load: () async throws -> WorktreeDiffResponse
+    @State private var response: WorktreeDiffResponse?
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let error {
+                Text(error).foregroundStyle(.secondary)
+            } else if let response {
+                if let patch = response.staged, !patch.text.isEmpty { section("Staged changes", patch) }
+                if let patch = response.working, !patch.text.isEmpty { section("Working tree changes", patch) }
+                if (response.working?.text ?? "").isEmpty && (response.staged?.text ?? "").isEmpty {
+                    Text(L10n(response.kind == "large" ? "File too large to preview" : "No line diff available"))
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                ProgressView().controlSize(.small)
+            }
+        }.task {
+            do {
+                let result = try await load()
+                try Task.checkCancellation()
+                response = result
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
+            }
+        }
+    }
+
+    private func section(_ title: String, _ patch: WorktreeDiffResponse.Patch) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(L10n(title)).font(.headline)
+            WorktreePatchText(text: patch.text).frame(height: 300)
+            if patch.truncated { Text(L10n("Diff preview truncated")).font(.caption) }
+        }
+    }
+}
+
+private struct WorktreePatchText: NSViewRepresentable {
+    let text: String
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSTextView.scrollableTextView()
+        if let view = scroll.documentView as? NSTextView {
+            view.isEditable = false
+            view.font = .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+            view.textContainerInset = NSSize(width: 6, height: 6)
+            view.isAutomaticLinkDetectionEnabled = false
+        }
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let view = scroll.documentView as? NSTextView, view.string != text,
+              let storage = view.textStorage else { return }
+        storage.beginEditing()
+        storage.setAttributedString(NSAttributedString(string: text, attributes: [
+            .font: NSFont.monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular),
+            .foregroundColor: NSColor.labelColor
+        ]))
+        let string = text as NSString
+        var offset = 0
+        while offset < string.length {
+            let range = string.lineRange(for: NSRange(location: offset, length: 0))
+            let color: NSColor? = switch string.character(at: offset) {
+            case 43: .systemGreen
+            case 45: .systemRed
+            case 64: .systemBlue
+            default: nil
+            }
+            if let color { storage.addAttribute(.foregroundColor, value: color, range: range) }
+            offset = NSMaxRange(range)
+        }
+        storage.endEditing()
+        view.scrollRangeToVisible(NSRange(location: 0, length: 0))
     }
 }
 
