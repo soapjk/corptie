@@ -648,15 +648,15 @@ struct ConversationView: View {
     var body: some View {
         Group {
             if usesStandardTimeline {
-                GeometryReader { viewport in conversationContent(safeArea: viewport.safeAreaInsets) }
+                GeometryReader { viewport in conversationContent(safeArea: viewport.safeAreaInsets, size: viewport.size) }
             } else {
-                GeometryReader { viewport in conversationContent(safeArea: viewport.safeAreaInsets) }
+                GeometryReader { viewport in conversationContent(safeArea: viewport.safeAreaInsets, size: viewport.size) }
                     .ignoresSafeArea(.keyboard)
             }
         }
     }
 
-    private func conversationContent(safeArea: EdgeInsets) -> some View {
+    private func conversationContent(safeArea: EdgeInsets, size: CGSize) -> some View {
         let nativeScope = [connection.serverID, connection.deviceID ?? "", sessionID]
         let timeline = PadNativeTimeline(ids: ["__history__"] + visibleTimelineEntryIDs,
             versions: usesStandardTimeline ? [:] : nativeRowVersions, ready: timelineReady && readingScope == nativeScope,
@@ -668,7 +668,15 @@ struct ConversationView: View {
             tracksVisibleFrames: false,
             rowAliases: workspace.timelineRowAliases,
             row: { id, width in timelineRow(id: id, width: width) },
-            composer: Group {
+            composer: VStack(spacing: 0) {
+                if let plan = workspace.pinnedChecklist, let taskID = plan.taskId {
+                    PadPinnedChecklist(plan: plan, width: max(1, min(560, size.width - 24)),
+                                       maximumHeight: min(280, size.height * 0.36)) { command in
+                        _ = try await ClientExecutionChecklistAPI(transport: try await connection.transport(),
+                            route: .pairedDevice).update(taskID: taskID, command: command)
+                    }
+                    .id(plan.planId)
+                }
                 if usesStandardTimeline { composer }
                 else { composer.ignoresSafeArea(.keyboard) }
             }.accessibilityElement(children: .contain)
@@ -844,7 +852,7 @@ struct ConversationView: View {
             let presentation = ConversationProcessPresentation(state: state, count: cached.count, duration: duration ?? cached.duration,
                 currentStepTitle: state == .running ? cached.currentStepTitle : nil, subagentCount: cached.subagentCount)
             PadProcessCard(entryID: entryID,
-                           steps: workspace.processSteps[entryID] ?? [], presentation: presentation,
+                           steps: workspace.processSteps[entryID] ?? [], failureDetail: entry.processFailureDetail, presentation: presentation,
                            commentaryIDs: workspace.processCommentaryIDs[entryID] ?? [],
                            laneWidth: laneWidth, coordinateSpace: timelineCoordinateSpace,
                            startedAt: presentation.state == .running
@@ -891,7 +899,7 @@ struct ConversationView: View {
             result[entry.id] = .init(messages: messages, decoration: decoration + ":phases-\(phaseRevisions[entry.id] ?? 0)",
                 expanded: expandedProcessEntryIDs.contains(entry.id),
                 canRespond: workspace.capabilities?.collaborationConfirmation?.available == true,
-                executionTurn: ConversationExecutionTurn.resolve(entry, current: currentTurn), replyState: entry.processReplyState,
+                executionTurn: ConversationExecutionTurn.resolve(entry, current: currentTurn), failureDetail: entry.processFailureDetail, replyState: entry.processReplyState,
                 replyStartedAt: workspace.processReplyBounds[entry.id]?.startedAt,
                 replyEndedAt: workspace.processReplyBounds[entry.id]?.endedAt)
         }
@@ -1668,6 +1676,7 @@ private struct PadCommandConfirmationView: View {
 private struct PadProcessCard: View {
     let entryID: String
     let steps: [ConversationExecutionStep]
+    let failureDetail: String?
     let presentation: ConversationProcessPresentation
     let commentaryIDs: Set<String>
     @Environment(\.locale) private var locale
@@ -1746,14 +1755,16 @@ private struct PadProcessCard: View {
     }
 
     private func processCard(summary: String, liveSummary: ((Date) -> String)? = nil) -> some View {
-        ProcessCardLayout(expanded: expanded && !steps.isEmpty, laneWidth: laneWidth) {
+        let hasBody = !steps.isEmpty || !(failureDetail ?? "").isEmpty
+        return ProcessCardLayout(expanded: expanded && hasBody, laneWidth: laneWidth) {
             ProcessCard(summary: summary, liveSummary: liveSummary,
                         secondary: presentation.currentStepTitle,
                         symbol: state.symbolName, tint: tint, expanded: expanded,
                         progress: latestPlan?.completionFraction,
                         progressLabel: progressLabel,
-                        toggle: steps.isEmpty ? nil : toggle) {
+                        toggle: hasBody ? toggle : nil) {
                 LazyVStack(alignment: .leading, spacing: 10) {
+                    if steps.isEmpty, let failureDetail { Text(failureDetail).textSelection(.enabled) }
                     let phases = ExecutionPhase.project(steps)
                     let state = phaseState ?? ExecutionPhaseDisclosure(phases: phases)
                     let hidden = state.hiddenCount(in: phases)
@@ -2391,6 +2402,31 @@ private struct PadUserInputCard: View {
         .padding(14)
         .modifier(ConversationContentSurface(cornerRadius: 14, isMessage: true))
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct PadPinnedChecklist: View {
+    let plan: ConversationExecutionPlan
+    let width: CGFloat
+    let maximumHeight: CGFloat
+    let submit: (ExecutionChecklistCommand) async throws -> Void
+    @State private var expanded = false
+
+    var body: some View {
+        let contentWidth = max(1, width - 24)
+        let card = TaskExecutionChecklist(plan: plan, width: contentWidth, canEdit: plan.continuation != nil,
+            isExpanded: expanded, onToggleExpansion: { expanded.toggle() },
+            compactSummary: plan.checklistSummary, submit: submit)
+        ScrollView {
+            card
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(height: expanded ? min(maximumHeight, TaskExecutionChecklist.heights(plan: plan, width: contentWidth).expanded) : 20)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(width: width)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .accessibilityIdentifier("conversation-pinned-checklist")
     }
 }
 

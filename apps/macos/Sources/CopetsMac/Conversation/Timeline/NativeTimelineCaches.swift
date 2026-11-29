@@ -195,11 +195,7 @@ final class NativePlanChecklistHeightCache {
     private(set) var taskPreparationCount = 0
 
     static func summaryText(for plan: ConversationExecutionPlan) -> String {
-        if let current = plan.steps.first(where: { $0.status == "inProgress" }) { return current.text }
-        if let next = plan.steps.first(where: { $0.status != "completed" }) {
-            return (next.status == "blocked" ? "待补充：" : "待执行：") + next.text
-        }
-        return plan.steps.isEmpty ? "暂无事项" : "清单已完成"
+        plan.checklistSummary
     }
 
     func summary(of plan: ConversationExecutionPlan, width: CGFloat) -> String {

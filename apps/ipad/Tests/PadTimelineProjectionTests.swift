@@ -15,7 +15,7 @@ struct PadTimelineProjectionTests {
         #expect(!contents.contains("ProcessCollapseTracker"))
         #expect(!contents.contains("ProcessCollapseCandidate("))
         #expect(contents.contains("tracksVisibleFrames: false"))
-        #expect(contents.contains("toggle: toggle"))
+        #expect(contents.contains("toggle: hasBody ? toggle : nil"))
     }
 
     @Test func processSummaryUsesTheUsersPreferredLanguage() throws {
@@ -156,6 +156,25 @@ struct PadTimelineProjectionTests {
         #expect(workspace.messages.first?.executionPlan?.steps.first?.status == "completed")
         workspace.applyLatestWindow([first], cursor: nil, revision: 10)
         #expect(workspace.messages.first?.executionPlan?.revision == 2)
+    }
+
+    @Test func openChecklistIsPinnedAndItsClosedRevisionReturnsToHistory() throws {
+        let workspace = PadWorkspace()
+        workspace.selection = "session:pinned"
+        func message(_ revision: Int, closed: Bool) throws -> ClientMessage {
+            let data = Data("""
+            {"id":"checklist","type":"executionChecklist","text":"","executionPlan":{
+            "schemaVersion":1,"taskId":"task:one","planId":"checklist","revision":\(revision),
+            "closed":\(closed),"lifecycle":"active","steps":[],"updatedAt":"2026-11-29T00:00:00Z"}}
+            """.utf8)
+            return try JSONDecoder().decode(ClientMessage.self, from: data)
+        }
+        workspace.messages = [try message(1, closed: false)]
+        #expect(workspace.pinnedChecklist?.revision == 1)
+        #expect(workspace.displayEntries.isEmpty)
+        workspace.messages = [try message(2, closed: true)]
+        #expect(workspace.pinnedChecklist == nil)
+        #expect(workspace.displayEntries.map(\.id) == ["message:checklist"])
     }
 
     @Test func latestWindowReconcilesSupplementalBoundaryWithoutDuplicateDisplayIdentity() throws {
