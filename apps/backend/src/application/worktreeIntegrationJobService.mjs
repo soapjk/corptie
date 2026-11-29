@@ -4,7 +4,8 @@ import {asyncMap,asyncSome} from "../utils/asyncCollections.mjs";
 import {withWorktreeOperationLock} from "../runtime/worktreeOperationLock.mjs";
 import {isWorkspaceOutcomeUnknown} from "./projectWorkspaceOutcome.mjs";
 import { createHash, randomUUID } from "node:crypto";
-import { inspectGitWorkspace } from "../utils/gitWorktreeInventory.mjs";
+import { readWorktreeFileDiff } from "../runtime/worktreeFileDiff.mjs";
+import { createGitWorkspaceSnapshot, inspectGitWorkspace } from "../utils/gitWorktreeInventory.mjs";
 import { ensureRepositoryLocalState, inspectRepositoryLocalState, rollbackRepositoryLocalState, verifyRepositoryLocalState } from "../runtime/repositoryLocalStateDirectory.mjs";
 import { deliveryMergeTarget, deliveryOwnsWorktree, TaskWorktreeHierarchyService } from "./taskWorktreeHierarchyService.mjs";
 import { WorktreeIntegrationGraph } from "./worktreeIntegrationGraph.mjs";
@@ -172,6 +173,21 @@ export class WorktreeIntegrationJobService {
         return latest ? presentJob(await this.#reconcileConflictResolution(latest)) : null;
       })())
     };
+  }
+
+  async worktreeDiff(repositoryId, worktreeId, path) {
+    const root = await this.store.resolveWorkspacePath(repositoryId);
+    const snapshot = root && await createGitWorkspaceSnapshot(root);
+    const tree = snapshot?.repository.id === repositoryId
+      ? snapshot.worktrees.find(entry => entry.worktreeId === worktreeId) : null;
+    if (tree?.availability !== "available") {
+      throw new WorktreeIntegrationJobError("WORKTREE_UNAVAILABLE", "Worktree unavailable.", 409);
+    }
+    const identity = await inspectGitWorkspace(tree.path);
+    if (identity.repositoryId !== repositoryId || identity.worktreeId !== worktreeId) {
+      throw new WorktreeIntegrationJobError("WORKTREE_IDENTITY_CHANGED", "Worktree binding changed.", 409);
+    }
+    return readWorktreeFileDiff(identity.canonicalPath, path);
   }
 
   async worktreeLocalState(repositoryId, worktreeId, { repair = false } = {}) {

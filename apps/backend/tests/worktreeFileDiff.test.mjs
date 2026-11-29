@@ -1,0 +1,30 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { readWorktreeFileDiff } from "../src/runtime/worktreeFileDiff.mjs";
+
+test("diff follows Git's index and working tree separately, including unborn and untracked paths", async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "worktree-diff-")));
+  t.after(() => rm(root, {recursive:true, force:true}));
+  const git = (...args) => execFileSync("git", ["-C", root, ...args]);
+  git("init", "-q");
+  const name = "中文 [x] -> a.txt";
+  await writeFile(join(root, name), "index\n");
+  assert.deepEqual((await readWorktreeFileDiff(root, null)).files, [{path:name, status:"??"}]);
+  assert.match((await readWorktreeFileDiff(root, name)).working.text, /\+index/);
+  git("add", "--", name);
+  await writeFile(join(root, name), "worktree\n");
+  const diff = await readWorktreeFileDiff(root, name);
+  assert.match(diff.staged.text, /\+index/);
+  assert.match(diff.working.text, /-index\n\+worktree/);
+  await symlink("/etc/hosts", join(root, "link"));
+  assert.match((await readWorktreeFileDiff(root, "link")).working.text, /\+\/etc\/hosts/);
+  await writeFile(join(root, "binary"), Buffer.from([0,1,2]));
+  assert.match((await readWorktreeFileDiff(root, "binary")).working.text, /Binary files/);
+  await assert.rejects(readWorktreeFileDiff(root, "../outside"));
+  await writeFile(join(root, "big"), "line\n".repeat(50000));
+  assert.equal((await readWorktreeFileDiff(root, "big")).working.truncated, true);
+});

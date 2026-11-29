@@ -1007,7 +1007,11 @@ struct WorktreeManagementView: View {
                         case .overview:
                             overviewSections(worktree)
                         case .changes:
-                            WorktreeChangesView(tree: worktree)
+                            if let inventory = client.detail?.inventory {
+                                WorktreeChangesView(tree: worktree, revision: inventory.inventoryVersion) { file in
+                                    try await client.worktreeChanges(repositoryId: inventory.repositoryId, worktreeId: worktree.worktreeId, file: file)
+                                }.id(worktree.worktreeId)
+                            }
                         case .execution:
                             if let job = client.visibleJob {
                                 jobProgress(job)

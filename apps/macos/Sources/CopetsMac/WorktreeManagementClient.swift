@@ -1408,6 +1408,11 @@ final class WorktreeManagementClient: ObservableObject {
         }
     }
 
+    func worktreeChanges(repositoryId: String, worktreeId: String, file: String?) async throws -> WorktreeDiffResponse {
+        try await get("worktree-management/repositories/\(repositoryId)/worktrees/\(worktreeId)/diff",
+                      queryItems: file.map { [URLQueryItem(name: "path", value: $0)] } ?? [])
+    }
+
     func localState(repositoryId: String, worktreeId: String, repair: Bool = false) async throws -> ClientProjectLocalState {
         let path = "worktree-management/repositories/\(repositoryId)/worktrees/\(worktreeId)/local-state"
         if repair { return try await post(path, body: [:]) }
@@ -1433,7 +1438,12 @@ final class WorktreeManagementClient: ObservableObject {
     ) async throws -> Response {
         let pathURL = baseURL.appending(path: path)
         var components = URLComponents(url: pathURL, resolvingAgainstBaseURL: false)
-        if !queryItems.isEmpty { components?.queryItems = queryItems }
+        if !queryItems.isEmpty {
+            components?.queryItems = queryItems
+            // URLSearchParams on the backend decodes a literal plus as a space.
+            let encoded = components?.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+            components?.percentEncodedQuery = encoded
+        }
         guard let url = components?.url else { throw URLError(.badURL) }
         var request = URLRequest(url: url)
         request.httpMethod = method
