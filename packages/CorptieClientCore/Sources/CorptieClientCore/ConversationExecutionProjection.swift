@@ -2,6 +2,14 @@ import Foundation
 
 /// Provider-neutral, versioned checklist delivered with a timeline item.
 public struct ConversationExecutionPlan: Codable, Sendable, Hashable {
+    public var checklistSummary: String {
+        if let current = steps.first(where: { $0.status == "inProgress" }) { return current.text }
+        if let next = steps.first(where: { $0.status != "completed" }) {
+            return (next.status == "blocked" ? "待补充：" : "待执行：") + next.text
+        }
+        return steps.isEmpty ? "暂无事项" : "清单已完成"
+    }
+
     public struct Verification: Codable, Sendable, Hashable {
         public let state: String
         public let candidateLabel: String?

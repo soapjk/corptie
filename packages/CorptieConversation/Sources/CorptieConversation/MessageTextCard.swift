@@ -187,7 +187,7 @@ public struct MessageTextCard<Content: View>: View {
         self.cardWidth = cardWidth; self.cardHeight = cardHeight
         self.status = status
         self.contextMenu = contextMenu
-        self.rendersStatusGlow = true
+        self.rendersStatusGlow = false
         self.surfaceRole = surfaceRole
         self.scrollsContent = scrollsContent
         self.copy = copy
@@ -283,11 +283,9 @@ public struct MessageTextCard<Content: View>: View {
                         MessageStatusGlow(status: status)
                     }
                 }
-                #if os(macOS)
                 .overlay(alignment: .bottomLeading) {
                     if role == .user, let status { UserMessageStatusIcon(status: status) }
                 }
-                #endif
                 .accessibilityValue(status?.detail(languageCode: Locale.current.language.languageCode?.identifier ?? "en") ?? "")
             #if os(iOS)
             if let status, let detail = status.inlineDeliveryDetail(languageCode: Locale.preferredLanguages.first ?? "en") {
@@ -377,7 +375,6 @@ public struct MessageTextCard<Content: View>: View {
     }
 }
 
-#if os(macOS)
 /// The glyph straddles the lower leading curve without contributing to card size.
 public struct UserMessageStatusIcon: View {
     public static let symbolSize: CGFloat = 11
@@ -408,7 +405,6 @@ public struct UserMessageStatusIcon: View {
             .offset(x: -Self.leadingOverhang, y: Self.bottomOverhang)
     }
 }
-#endif
 
 /// An overlay only: receipt changes must never resize a message or its neighbours.
 public struct MessageStatusGlow: View {

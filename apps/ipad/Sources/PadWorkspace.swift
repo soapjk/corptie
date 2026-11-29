@@ -680,6 +680,7 @@ final class PadWorkspace {
             if oldValue[selection ?? ""] != outgoingMessages[selection ?? ""] { refreshDisplayEntries() }
         }
     }
+    private(set) var pinnedChecklist: ConversationExecutionPlan?
     private(set) var displayEntries: [ConversationEntry<ClientMessage>] = []
     private(set) var displayEntryByID: [String: ConversationEntry<ClientMessage>] = [:]
     private(set) var tailDisplayRevision: UInt64 = 0
@@ -927,6 +928,12 @@ final class PadWorkspace {
 
     private func refreshDisplayEntries() {
         let source = visibleMessages
+        // A jump to older history replaces the visible window, not the active task.
+        let checklistSource = isNavigatingHistory ? messages : source
+        let latest = checklistSource.lazy.compactMap(\.executionPlan).filter { $0.taskId != nil }
+            .max { $0.revision < $1.revision }
+        let pinned = latest?.closed == true ? nil : latest
+        if pinnedChecklist != pinned { pinnedChecklist = pinned }
         guard source != projectedMessages || visibleMessageLimit != projectedMessageLimit
                 || projectedSessionID != selection else { return }
         let previousEntries = projectedSessionID == selection ? displayEntries : []
@@ -934,7 +941,11 @@ final class PadWorkspace {
         projectedMessages = source
         projectedMessageLimit = visibleMessageLimit
         let projection = ConversationReplyProgressProjection.project(ConversationTimeline.makeEntries(from: source))
-        let allEntries = projection.entries
+        let allEntries = projection.entries.filter { entry in
+            guard case .message(let message) = entry.kind, let plan = message.executionPlan,
+                  plan.taskId != nil else { return true }
+            return plan.closed == true
+        }
         totalDisplayEntryCount = allEntries.count
         let visibleEntries = Self.visibleEntries(from: allEntries, limit: visibleMessageLimit)
         var entryPositions: [String: Int] = [:]
