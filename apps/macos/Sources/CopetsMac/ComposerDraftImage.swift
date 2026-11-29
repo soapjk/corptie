@@ -41,6 +41,8 @@ struct ComposerDraftImage: Codable, Hashable, Identifiable, Sendable {
 struct PersistedComposerDraft: Codable, Sendable {
     var text: String
     var images: [ComposerDraftImage]
+    var mentions: [ConversationMention]? = nil
+    var restoredWithdrawalIDs: Set<String>? = nil
 }
 
 /// No transport or backend dependency. All file work runs on this actor;

@@ -24,49 +24,78 @@ final class ComposerDraftRepository {
     static func consumeFocus(for sessionID: String?) {
         if pendingFocusSessionID == sessionID { pendingFocusSessionID = nil }
     }
-    private var draftsBySessionId: [String: ComposerDraftBuffer] = [:]
+    static let shared = ComposerDraftRepository()
+    private let drafts = NSMapTable<NSString, ComposerDraftBuffer>.strongToWeakObjects()
+    private var focusedDraft: ComposerDraftBuffer?
     private let imageStore: ComposerDraftImageStore
-    private var persistence: [String: Task<Void, Never>] = [:]
+    private var writers: [String: Task<Void, Never>] = [:]
+    private var deadlines: [String: ContinuousClock.Instant] = [:]
+    // A failed save must remain available even if its editor closes.
+    private var unsaved: [String: ComposerDraftBuffer] = [:]
 
     init(imageStore: ComposerDraftImageStore = .shared) { self.imageStore = imageStore }
 
-    private func persist(_ draft: ComposerDraftBuffer, sessionID: String) {
-        let snapshot = PersistedComposerDraft(text: draft.text, images: draft.images)
-        let previous = persistence[sessionID]
-        persistence[sessionID] = Task {
-            await previous?.value
-            do { try await imageStore.save(snapshot, sessionID: sessionID) }
-            catch { ClientFailureDiagnostics.log(error, operation: "ComposerDraft.persist") }
+    var hasPendingWrites: Bool { !unsaved.isEmpty }
+
+    private func scheduleSave(_ draft: ComposerDraftBuffer, sessionID: String) {
+        unsaved[sessionID] = draft
+        let cleared = draft.text.isEmpty && draft.images.isEmpty
+        deadlines[sessionID] = cleared ? .now : .now.advanced(by: .milliseconds(300))
+        if let writer = writers[sessionID] {
+            if cleared { writer.cancel() }
+            return
+        }
+        writers[sessionID] = Task {
+            defer { writers[sessionID] = nil }
+            while let deadline = deadlines[sessionID], let latest = unsaved[sessionID] {
+                if !Task.isCancelled && ContinuousClock.now < deadline {
+                    try? await Task.sleep(until: deadline, clock: .continuous)
+                    continue
+                }
+                deadlines[sessionID] = nil
+                do {
+                    try await imageStore.save(latest.snapshot, sessionID: sessionID)
+                    if deadlines[sessionID] == nil { unsaved[sessionID] = nil }
+                } catch { ClientFailureDiagnostics.log(error, operation: "ComposerDraft.persist") }
+            }
+        }
+    }
+
+    func flushPendingWrites() async {
+        // Cancel only the debounce wait. The writer drains edits received during I/O.
+        for (id, draft) in unsaved where writers[id] == nil { scheduleSave(draft, sessionID: id) }
+        while !writers.isEmpty {
+            let batch = Array(writers.values)
+            for writer in batch { writer.cancel() }
+            for writer in batch { await writer.value }
         }
     }
 
     func requestFocus(for sessionId: String) {
-        for draft in draftsBySessionId.values { draft.focusRequested = false }
+        focusedDraft?.focusRequested = false
         let draft = draft(for: sessionId)
+        focusedDraft = draft
         draft.focusRequested = true
         draft.focusEventNumber = NSApp.currentEvent?.eventNumber
         NotificationCenter.default.post(name: .consoleComposerFocusRequested, object: sessionId)
     }
 
     func draft(for sessionId: String) -> ComposerDraftBuffer {
-        if let draft = draftsBySessionId[sessionId] {
+        if let draft = drafts.object(forKey: sessionId as NSString) {
             return draft
         }
         let draft = ComposerDraftBuffer()
         draft.sessionId = sessionId
-        draftsBySessionId[sessionId] = draft
+        drafts.setObject(draft, forKey: sessionId as NSString)
         draft.onChange = { [weak self, weak draft] in
             guard let self, let draft else { return }
-            self.persist(draft, sessionID: sessionId)
+            self.scheduleSave(draft, sessionID: sessionId)
         }
-        let previousSave = persistence[sessionId]
         Task {
-            await previousSave?.value
             do {
                 let saved = try await imageStore.load(sessionID: sessionId)
                 guard draft.persistenceRevision == 0, let saved else { return }
-                draft.updateFromEditor(saved.text)
-                draft.images = saved.images
+                draft.restore(saved)
                 NotificationCenter.default.post(name: .composerDraftRestored, object: sessionId)
             } catch { ClientFailureDiagnostics.log(error, operation: "ComposerDraft.restore") }
         }
@@ -74,7 +103,10 @@ final class ComposerDraftRepository {
     }
 
     func retainDrafts(for sessionIds: Set<String>) {
-        draftsBySessionId = draftsBySessionId.filter { sessionIds.contains($0.key) }
+        for key in drafts.keyEnumerator().allObjects.compactMap({ $0 as? NSString })
+            where !sessionIds.contains(key as String) {
+            drafts.removeObject(forKey: key)
+        }
     }
 }
 
@@ -87,7 +119,22 @@ final class ComposerDraftBuffer {
     var onChange: (() -> Void)?
     private(set) var persistenceRevision: UInt64 = 0
     private func changed() { persistenceRevision &+= 1; onChange?() }
-    var mentions: [ConversationMention] = []
+    var mentions: [ConversationMention] = [] { didSet { if mentions != oldValue { changed() } } }
+
+    fileprivate var snapshot: PersistedComposerDraft {
+        PersistedComposerDraft(text: text, images: images, mentions: mentions,
+                               restoredWithdrawalIDs: restoredWithdrawalIDs)
+    }
+
+    fileprivate func restore(_ saved: PersistedComposerDraft) {
+        let notify = onChange
+        onChange = nil
+        updateFromEditor(saved.text)
+        images = saved.images
+        mentions = saved.mentions ?? []
+        restoredWithdrawalIDs = saved.restoredWithdrawalIDs ?? []
+        onChange = notify
+    }
     struct Submission: Equatable {
         let text: String
         let revision: UInt64

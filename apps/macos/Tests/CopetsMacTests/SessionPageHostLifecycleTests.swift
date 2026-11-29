@@ -1159,17 +1159,6 @@ import CorptieConversation
         let window = NSWindow(contentRect: controller.view.bounds, styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = controller.view; window.orderBack(nil)
         defer { controller.disposeAll(); window.contentView = nil; window.close() }
-        func footprint() throws -> UInt64 {
-            var info = task_vm_info_data_t()
-            var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
-            let result = withUnsafeMutablePointer(to: &info) { pointer in
-                pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                    task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
-                }
-            }
-            XCTAssertEqual(result, KERN_SUCCESS)
-            return info.phys_footprint
-        }
         func show(_ id: String) {
             XCTAssertTrue(controller.presentOpeningPage(sessionID: id, title: id) {
                 // Measure page activation with resident data, without issuing network requests for fixture IDs.
@@ -1177,11 +1166,11 @@ import CorptieConversation
             })
             XCTAssertEqual(controller.visiblePage?.inputs.scope.sessionID, id)
         }
-        let baseline = try footprint()
+        let baseline = try testProcessFootprint()
         var memory: [UInt64] = [baseline]
         for id in ["memory-a", "memory-b", "memory-c", "memory-d", "memory-e", "memory-f", "memory-g", "memory-h", "memory-i"] {
             show(id); controller.view.layoutSubtreeIfNeeded(); window.displayIfNeeded(); await settle()
-            memory.append(try footprint())
+            memory.append(try testProcessFootprint())
         }
         let hosts = controller.entries.map { ObjectIdentifier($0.host) }
         let before = allocations
@@ -1202,9 +1191,9 @@ import CorptieConversation
         XCTAssertLessThan(synchronous[28], 16)
         controller.handleMemoryPressure(.critical); await settle()
         XCTAssertEqual(controller.entries.count, 8)
-        print("[resident-memory] after critical pressure, 8 pages retained=\(try footprint()) bytes")
+        print("[resident-memory] after critical pressure, 8 pages retained=\(try testProcessFootprint()) bytes")
         controller.disposeAll(); await settle()
-        print("[resident-memory] after disposal=\(try footprint()) bytes (allocator/shared caches may retain memory)")
+        print("[resident-memory] after disposal=\(try testProcessFootprint()) bytes (allocator/shared caches may retain memory)")
         XCTAssertTrue(controller.entries.isEmpty)
     }
 
@@ -1299,4 +1288,16 @@ import CorptieConversation
         XCTAssertFalse(source.contains("releaseCompletedSessionPages()"))
         XCTAssertFalse(source.contains("reason: \"session-completed\""))
     }
+}
+
+func testProcessFootprint() throws -> UInt64 {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+    let result = withUnsafeMutablePointer(to: &info) { pointer in
+        pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+            task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+        }
+    }
+    XCTAssertEqual(result, KERN_SUCCESS)
+    return info.phys_footprint
 }

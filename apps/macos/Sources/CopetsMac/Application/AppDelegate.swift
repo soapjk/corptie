@@ -279,22 +279,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             // Development must always honor Quit. The one-shot backend job is
             // best-effort stopped and cannot be resurrected by launchd.
             CorptieBackendSupervisor.stopDevelopmentBackendBestEffort()
-            return .terminateNow
+            return finishDraftWritesBeforeQuit(sender)
         }
         // An unbundled executable must never own the production launch agent.
         guard CorptieAppEnvironment.canManageProductionBackend else {
-            return .terminateNow
+            return finishDraftWritesBeforeQuit(sender)
         }
         guard confirmTerminationFromCurrentState() else {
             return .terminateCancel
         }
         do {
             try CorptieBackendSupervisor.stopProductionBackend()
-            return .terminateNow
+            return finishDraftWritesBeforeQuit(sender)
         } catch {
             showBackendShutdownError(error)
             return .terminateCancel
         }
+    }
+
+    private func finishDraftWritesBeforeQuit(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let drafts = ComposerDraftRepository.shared
+        guard drafts.hasPendingWrites else { return .terminateNow }
+        Task {
+            await drafts.flushPendingWrites()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
