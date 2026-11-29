@@ -1,3 +1,4 @@
+import { measureCurrentStartup as measure } from "../utils/startupTiming.mjs";
 import { codexNoToolsConfig } from "./codexNoToolsPolicy.mjs";
 import { codexMcpRequestMetadata } from "./codexMcpRequestMetadata.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
@@ -312,7 +313,8 @@ export class CodexAppServerClient {
   }
 
   async startThread(options = {}) {
-    await this.initialize();
+    const initialization = this.transport.initialized ? "warm" : this.transport.initializePromise ? "pending" : "cold";
+    await measure("codex.initialize-" + initialization, () => this.initialize());
     if (options.executionPolicy === "no-tools") {
       const configuration = await this.request("config/read", { includeLayers: false, cwd: options.cwd ?? defaultWorkspacePath() });
       if (!configuration?.config || typeof configuration.config !== "object") {
@@ -322,7 +324,7 @@ export class CodexAppServerClient {
         config: codexNoToolsConfig(configuration.config.mcp_servers ?? {}),
         baseInstructions: "This Session is host-managed. Model operations run only through the restricted background executor." };
     }
-    const result = await this.request("thread/start", {
+    const params = {
       cwd: options.cwd ?? defaultWorkspacePath(),
       approvalPolicy: options.approvalPolicy ?? "on-request",
       sandbox: options.sandbox ?? "workspace-write",
@@ -337,7 +339,12 @@ export class CodexAppServerClient {
       ephemeral: options.ephemeral ?? false,
       ...(options.environments !== undefined ? { environments: options.environments } : {}),
       ...(options.baseInstructions !== undefined ? { baseInstructions: options.baseInstructions } : {})
-    }, options.requestTimeoutMs ?? 30000);
+    };
+    const result = await measure("codex.thread-start-rpc", () => this.request("thread/start", params, options.requestTimeoutMs ?? 30000));
+    return measure("codex.thread-local-metadata", () => this.recordStartedThread(result, options));
+  }
+
+  recordStartedThread(result, options) {
     if (result?.thread?.id && options.dynamicToolAgentId) {
       this.dynamicToolAgentsByThread.set(result.thread.id, options.dynamicToolAgentId);
       this.dynamicToolMetadataByThread.set(result.thread.id, options.dynamicToolMetadata ?? null);

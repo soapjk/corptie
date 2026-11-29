@@ -125,3 +125,26 @@ test("first official login can create its own missing Home without Corptie writi
   await assert.rejects(registry.validate(registry.selection({ mode: "native", home: join(options.nativeHome, "missing-custom") })),
     { code: "PROVIDER_HOME_UNAVAILABLE" });
 });
+
+test("created native threads route immediately and recover before the background index is written", async t => {
+  const { registry, options } = await fixture(t);
+  const profile = registry.selection({ mode: "native" });
+  await registry.register(profile, { makeDefault: true });
+  let unblock;
+  registry.pending = new Promise(resolve => { unblock = resolve; });
+  let indexed;
+  const measure = (name, run) => {
+    const result = run();
+    if (name === "codex.route-index-background") indexed = result;
+    return result;
+  };
+  await registry.registerCreatedThread(profile, "fresh", measure);
+  assert.equal(registry.state.threads.fresh, undefined);
+  assert.equal(registry.forThread("fresh").profileId, profile.profileId);
+  const restored = new CodexEnvironmentRegistry(options);
+  await restored.initialize();
+  assert.equal(restored.forThread("fresh").profileId, profile.profileId);
+  // Stand in for the crashed process without racing it against the restored writer.
+  unblock();
+  await indexed.catch(error => assert.equal(error.code, "ENOENT"));
+});

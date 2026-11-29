@@ -1229,7 +1229,7 @@ const codexAccounts = new CodexAccountManager({
   command: codexAppServerCommand,
   isBusy: async profile => !await codexRuntime.canUpdateExecutionAccount(profile) || await codexEnvironmentHasActiveSession(profile),
   bindingCount: async (profile) => {
-    const threads = new Set(Object.keys(codexEnvironmentRegistry.state.threads));
+    const threads = new Set([...Object.keys(codexEnvironmentRegistry.state.threads), ...codexEnvironmentRegistry.newThreadRoutes.keys()]);
     if (profile.profileId === codexEnvironmentRegistry.legacy.profileId) {
       for (const id of await domainStore.listProviderSessionBindings("codex-app-server")) threads.add(id);
     }

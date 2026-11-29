@@ -1,8 +1,10 @@
 import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./projectWorkspaceOutcome.mjs";
 import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { access, cp, mkdir, realpath, rename, rm, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { cp, mkdir, readdir, realpath, rm, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve, sep } from "node:path";
+import { createStartupTiming } from "../utils/startupTiming.mjs";
 import { decodeProjectSessionStartCommand } from "../contracts/projectSessionStartCommand.mjs";
 
 // Provider-neutral startup strategy for writable Tasks whose Workspace has no
@@ -38,7 +40,8 @@ export class ManagedSandboxStartupCoordinator {
     if (running) return running;
     const root = this.root;
     this.startingTasks.set(operationId, command.taskId);
-    const operation = this.rootContext.run(root, () => this.#drive(operationId, command, authorization))
+    const timing = createStartupTiming({ startupOperationId: operationId, taskId: command.taskId, providerId: authorization.providerId });
+    const operation = this.rootContext.run(root, () => timing.measure("startup.total", span => this.#drive(operationId, command, authorization, span)))
       .finally(() => { this.inFlight.delete(operationId); this.startingTasks.delete(operationId); });
     this.inFlight.set(operationId, operation);
     return operation;
@@ -71,7 +74,7 @@ export class ManagedSandboxStartupCoordinator {
 
   async getReceipt(input) {return (await this.#database("readManagedSandboxReceipt",input));}
   async getSessionBinding(id) {return (await this.#database("readManagedSandboxSessionBinding",id));}
-  async #drive(operationId, command, authorization) {
+  async #drive(operationId, command, authorization, timing) {
     const task = (await this.store.getTask(command.taskId));
     if (!task) throw coded("TASK_NOT_FOUND", "Task was not found.", 404);
     const sourcePath = await canonicalDirectory(authorization.workspaceRootPath);
@@ -100,17 +103,32 @@ export class ManagedSandboxStartupCoordinator {
     try {
       (await this.#assertNotDeleting(command.taskId));
       if (!session) {
-        await this.#prepareCopy(sourcePath, rootPath, operationId);
-        (await this.#assertNotDeleting(command.taskId));
-        await this.#database("recordManagedSandboxPrepared",operationId);
-        session = await this.#effect(operationId,'create-session',()=>this.providerProjectSessionPort.createSession({
-          ...command,
-          projectId: authorization.projectId,
-          workspaceId,
-          executionStrategy: "managedSandbox",
+        const create = span => this.providerProjectSessionPort.createSession({
+          ...command, startupTiming: span,
+          projectId: authorization.projectId, workspaceId, executionStrategy: "managedSandbox",
           workspace: { canonicalWorktreePath: rootPath, canonicalExecutionPath: rootPath },
           trustedContext: this.#trustedContext(row, rootPath)
-        }),async(value,effect)=>{await this.#database('recordManagedSandboxSessionBound',operationId,value.id,effect);return value;});
+        });
+        let populationError;
+        await this.#effect(operationId, "create-session", async () => {
+          const remaining = await timing.measure("workspace.prepare-root", () =>
+            this.#prepareRoot(sourcePath, rootPath, row.prepared_at));
+          const [files, created] = await Promise.allSettled([
+            timing.measure("workspace.populate", async () => {
+              await copyEntries(sourcePath, rootPath, remaining);
+              await this.#database("recordManagedSandboxPrepared", operationId);
+            }),
+            timing.measure("session.create", create)
+          ]);
+          if (created.status === "rejected") throw created.reason;
+          session = created.value;
+          // The outer failure path compensates this Session if population failed.
+          if (files.status === "rejected") populationError = files.reason;
+          return session;
+        }, (value, effect) => populationError
+          ? this.#database("settleManagedSandboxEffect", effect, {sessionId:value.id})
+          : this.#database("recordManagedSandboxSessionBound", operationId, value.id, effect));
+        if (populationError) throw populationError;
         const logical = (await this.store.getLogicalSessionByLegacySessionId(session?.id));
         if (!session?.id || !logical?.logicalSessionId
           || resolve(logical.activeBinding?.boundCwd ?? "") !== rootPath) {
@@ -122,7 +140,8 @@ export class ManagedSandboxStartupCoordinator {
       (await this.#assertNotDeleting(command.taskId));
       const activationClaim=await this.#database('claimManagedSandboxEffect',operationId,'activate-session');
       let activation;
-      try { activation=await this.providerProjectSessionPort.activateSession({
+      try { activation=await timing.measure("session.activate", span => this.providerProjectSessionPort.activateSession({
+        startupTiming: span,
         ...command,
         session,
         projectId: authorization.projectId,
@@ -131,7 +150,7 @@ export class ManagedSandboxStartupCoordinator {
         workingDirectory: rootPath,
         startupOperationId: operationId,
         dispatchInitialTurn: command.dispatchInitialTurn !== false
-      }); } catch(error) { if(isWorkspaceOutcomeUnknown(error))throw error;await this.#database('settleManagedSandboxEffect',activationClaim,{rejected:true,code:error.code});throw error; }
+      })); } catch(error) { if(isWorkspaceOutcomeUnknown(error))throw error;await this.#database('settleManagedSandboxEffect',activationClaim,{rejected:true,code:error.code});throw error; }
       (await this.#assertNotDeleting(command.taskId));
       const logical = (await this.store.getLogicalSessionByLegacySessionId(session.id));
       const now = this.clock();
@@ -176,17 +195,20 @@ export class ManagedSandboxStartupCoordinator {
   }
 
   async #allocate(input) {return (await this.#database("allocateManagedSandboxStartup",input));}
-  async #prepareCopy(sourcePath, rootPath, operationId) {
-    try {
-      await access(rootPath);
-      return;
-    } catch {}
-    await mkdir(this.root, { recursive: true });
-    const staging = `${rootPath}.staging-${digest(operationId).slice(0, 12)}`;
-    assertOwnedPath(this.root, staging);
-    await rm(staging, { recursive: true, force: true });
-    await cp(sourcePath, staging, { recursive: true, preserveTimestamps: true, errorOnExist: true });
-    await rename(staging, rootPath);
+  async #prepareRoot(sourcePath, rootPath, preparedAt) {
+    if (preparedAt && (await stat(rootPath).catch(error => {
+      if (error.code !== "ENOENT") throw error;
+    }))?.isDirectory()) return [];
+    // A directory without a preparation receipt can be an interrupted partial copy.
+    await rm(rootPath, { recursive: true, force: true });
+    await mkdir(rootPath, { recursive: true });
+    const entries = (await readdir(sourcePath, {withFileTypes:true})).filter(entry => entry.name !== ".git");
+    // Providers may inspect workspace instructions and settings during thread creation.
+    const bootstrap = new Set(["AGENTS.md", "AGENTS.override.md", "CLAUDE.md", ".claude", ".codex", ".agents", ".mcp.json", ".openclacky"]);
+    const early = entries.filter(entry => bootstrap.has(entry.name));
+    const copyFirst = early.some(entry => entry.isSymbolicLink()) ? entries : early;
+    await copyEntries(sourcePath, rootPath, copyFirst);
+    return entries.filter(entry => !copyFirst.includes(entry));
   }
 
   #trustedContext(row, rootPath) {
@@ -208,6 +230,15 @@ export class ManagedSandboxStartupCoordinator {
   }
   async #row(id) {return (await this.#database("readManagedSandboxStartup",id));}
   async #view(row,replay) {return (await this.#database("readManagedSandboxView",row,replay));}}
+
+async function copyEntries(source, target, entries) {
+  for (const {name} of entries) {
+    await cp(join(source, name), join(target, name), {
+      recursive: true, preserveTimestamps: true, verbatimSymlinks: true,
+      mode: constants.COPYFILE_FICLONE
+    });
+  }
+}
 
 function managedOperationId(taskId, idempotencyKey) {
   return `execution-space:${digest(`${taskId}\0${idempotencyKey}`).slice(0, 32)}`;

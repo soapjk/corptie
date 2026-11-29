@@ -1,3 +1,4 @@
+import { measureCurrentStartup as measure } from "../../utils/startupTiming.mjs";
 import { join } from "node:path";
 import { stageNativeCodexThread } from "../../runtime/codexNativeThreadStorage.mjs";
 import { CodexProviderRuntime } from "./codexProviderRuntime.mjs";
@@ -84,14 +85,14 @@ export function createCodexEnvironmentRuntime({ registry, environment, prepare, 
   });
   const acquireExecutionRuntime = async (profile) => {
     if (!accountAuthentication) {
-      await assertProfileReady(profile);
+      await measure("codex.account-ready", () => assertProfileReady(profile));
       return { runtime: runtimeFor(profile), release: () => {} };
     }
     const id = profile.profileId;
     const account = executionAccount();
     const pending = accountTransitions.get(id) ?? Promise.resolve();
     const operation = pending.catch(() => {}).then(async () => {
-      await assertProfileReady(account);
+      await measure("codex.account-ready", () => assertProfileReady(account));
       if (executionAccount().profileId !== account.profileId) {
         throw switchError("CODEX_ACCOUNT_SWITCH_SUPERSEDED", "当前账号已再次变更，请重新准备会话。");
       }
@@ -261,14 +262,21 @@ export function createCodexEnvironmentRuntime({ registry, environment, prepare, 
       return runtimeFor(profile).initialize();
     },
     async startThread(input = {}) {
-      const sourceThreadId = input.sourceThreadId ?? await resolveSourceThread(input);
+      const sourceThreadId = input.sourceThreadId ?? await measure("codex.source-route", () => resolveSourceThread(input));
       const profile = sourceThreadId ? registry.forThread(sourceThreadId) : registry.current;
-      return withExecutionRuntime(profile, async runtime => {
-        const result = await runtime.startThread(await attach(profile, input));
-        try { await registry.register(profile, { threadId: result.thread.id }); }
-        catch (error) { await runtime.archiveThread(result.thread.id).catch(() => {}); throw error; }
+      const lease = await measure("codex.acquire-runtime", () => acquireExecutionRuntime(profile));
+      try {
+        const preparedInput = await measure(prepared.has(profile.profileId) ? "codex.attach-cached" : "codex.attach-first",
+          () => attach(profile, input));
+        const result = await lease.runtime.startThread(preparedInput);
+        try {
+          await measure("codex.publish-route", () => registry.registerCreatedThread(profile, result.thread.id, measure));
+        } catch (error) {
+          await lease.runtime.archiveThread(result.thread.id).catch(() => {});
+          throw error;
+        }
         return result;
-      });
+      } finally { lease.release(); }
     },
     async forkThread(threadId, input = {}) {
       const profile = registry.forThread(threadId);

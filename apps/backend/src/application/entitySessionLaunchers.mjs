@@ -46,10 +46,8 @@ export function createEntitySessionLaunchers({
       error.code = "START_EXECUTION_SPACE_BINDING_REQUIRED";
       throw error;
     }
-    const task = await projectService.getTask(taskId);
-    const prompt = typeof requestedPrompt === "string" && requestedPrompt.trim()
-      ? requestedPrompt.trim()
-      : taskExecutionPrompt(task);
+    const prompt = deferInitialPromptUntilBound ? "" : (typeof requestedPrompt === "string" && requestedPrompt.trim())
+      || taskExecutionPrompt(await projectService.getTask(taskId));
 
     const phaseStartedAt = performance.now();
     const session = await createSessionThroughApplication(
@@ -58,7 +56,7 @@ export function createEntitySessionLaunchers({
         cwd,
         title,
         defaultTitle: defaultSessionTitleForTask(taskTitle, assigneeName),
-        prompt: deferInitialPromptUntilBound ? "" : prompt,
+        prompt,
         agent: assigneeName,
         sessionKind: "worker",
         autoUniqueTitle,
