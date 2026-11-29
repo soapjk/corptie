@@ -2146,7 +2146,7 @@ async function deleteUserMessage(sessionId, messageId) {
 }
 
 const codexSessionCreator = createCodexSessionCreator({
-  collaborationCore, codexRuntime, resolvedNewCodexRuntimeConfig,
+  collaborationCore, codexRuntime, resolvedNewCodexRuntimeConfig, loadCodexModels,
   collaborationThreadOptionsWithAgentContext, withPersistedCodexToolConfirmation,
   codexAppServerSessionCapabilities
 });
