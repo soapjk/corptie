@@ -72,14 +72,14 @@ struct ConsoleOverlayScrollerTests {
             #expect(scroller.frame.maxX + 4 <= contentFrame.minX)
         }
     }
-    @Test func classicTaskListsDoNotAddASecondVisibleIndicator() throws {
+    @Test func classicTaskListsUseThePageIndicator() throws {
         let source = try String(contentsOf: URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .appendingPathComponent("Sources/CopetsMac/Console/UnifiedConsoleWorkTaskList.swift"),
             encoding: .utf8)
-        #expect(source.components(separatedBy: ".scrollIndicators(.hidden)").count - 1 == 3)
+        #expect(!source.contains(".scrollIndicators(.hidden)"))
         #expect(!source.contains("ConsoleOverlayScroller(placeOnLeadingEdge: true)"))
     }
 

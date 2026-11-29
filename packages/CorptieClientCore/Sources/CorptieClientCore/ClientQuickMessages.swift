@@ -14,6 +14,11 @@ public struct ClientQuickMessage: Codable, Equatable, Identifiable, Sendable {
         self.id = id; self.text = text; self.scope = scope; self.count = count
     }
 
+    fileprivate var recommendationKey: String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "？", with: "?").lowercased()
+    }
+
     public static let defaults: [Self] = ["继续", "开始开发", "给我一个完整方案"].map {
         Self(id: "default:\($0)", text: $0, scope: "default", count: 0)
     }
@@ -183,11 +188,11 @@ public final class ClientQuickMessageCache {
         var seen = Set<String>()
         let learned = items.filter { item in
             item.scope != "default" && !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && seen.insert(item.text.lowercased()).inserted
+                && seen.insert(item.recommendationKey).inserted
         }
         var result = Array(learned.prefix(ClientQuickMessage.maximumRecommendations))
         for item in ClientQuickMessage.defaults where result.count < ClientQuickMessage.maximumRecommendations {
-            if seen.insert(item.text.lowercased()).inserted { result.append(item) }
+            if seen.insert(item.recommendationKey).inserted { result.append(item) }
         }
         return result
     }

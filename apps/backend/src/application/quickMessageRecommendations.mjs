@@ -23,6 +23,10 @@ export function quickMessageContribution(row) {
   return eligibleQuickMessage(row.text);
 }
 
+function recommendationKey(text) {
+  return text.replaceAll("？", "?").toLocaleLowerCase("en-US");
+}
+
 export function rankQuickMessages(taskRows, commonRows, taskId) {
   function frequencies(rows) {
     const counts = new Map();
@@ -30,7 +34,7 @@ export function rankQuickMessages(taskRows, commonRows, taskId) {
       const text = eligibleQuickMessage(row.text);
       if (!text) continue;
       try { if (JSON.parse(row.raw_metadata_json ?? "{}").images?.length) continue; } catch { continue; }
-      const key = text.toLocaleLowerCase("en-US");
+      const key = recommendationKey(text);
       const item = counts.get(key) ?? { text, count: 0, last: row.created_at ?? "", tasks: new Set(), taskCount: 0 };
       item.count += row.count ?? 1;
       item.taskCount = Math.max(item.taskCount, row.task_count ?? 0);
@@ -42,7 +46,7 @@ export function rankQuickMessages(taskRows, commonRows, taskId) {
   }
   const items = [], seen = new Set();
   function add(value, scope) {
-    const key = value.text.toLocaleLowerCase("en-US");
+    const key = recommendationKey(value.text);
     if (seen.has(key) || items.length >= QUICK_MESSAGE_LIMIT) return;
     seen.add(key);
     items.push({ id: DEFAULTS.has(value.text) ? `default:${value.text}` : createHash("sha256").update(key).digest("hex").slice(0, 20), text: value.text, scope, count: value.count });

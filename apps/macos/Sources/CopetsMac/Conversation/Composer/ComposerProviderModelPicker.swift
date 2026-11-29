@@ -62,7 +62,18 @@ struct ComposerProviderModelPicker<Options: View>: View {
             }.frame(width: 122)
             Divider()
             VStack(alignment: .leading, spacing: 8) {
-                TextField(L10n("Search models"), text: $search)
+                HStack(spacing: 6) {
+                    TextField(L10n("Search models"), text: $search)
+                    Button { reload += 1 } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 12))
+                            .frame(width: 22, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n("Reload models"))
+                    .help(L10n("Reload models"))
+                }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
                         if !current {
@@ -88,15 +99,6 @@ struct ComposerProviderModelPicker<Options: View>: View {
                 }
                 if current { options() }
                 if let message = note ?? loadError { Text(message).font(.caption).textSelection(.enabled) }
-                Button { reload += 1 } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 12))
-                        .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(L10n("Reload models"))
-                .help(L10n("Reload models"))
             }.padding(10).frame(width: 240)
         }
         .frame(height: 285)

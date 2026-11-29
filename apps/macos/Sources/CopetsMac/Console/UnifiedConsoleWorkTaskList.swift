@@ -16,7 +16,6 @@ extension UnifiedConsoleView {
             }
         }
         .listStyle(.sidebar)
-        .scrollIndicators(.hidden)
         .scrollContentBackground(.hidden)
         .contentMargins(.top, 40, for: .scrollContent)
     }
@@ -61,7 +60,6 @@ extension UnifiedConsoleView {
             }
         }
         .listStyle(.sidebar)
-        .scrollIndicators(.hidden)
         .scrollContentBackground(.hidden)
         .contentMargins(.top, 40, for: .scrollContent)
     }
@@ -95,7 +93,6 @@ extension UnifiedConsoleView {
             }
         }
         .listStyle(.sidebar)
-        .scrollIndicators(.hidden)
         .scrollContentBackground(.hidden)
         .contentMargins(.top, 40, for: .scrollContent)
     }

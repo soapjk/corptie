@@ -18,15 +18,20 @@ class ProjectOutlineThinScroller: ConsoleThinScroller {
 enum ProjectNavigationScrollStyle {
     static let trailingClearance: CGFloat = 4
 
-    static func configure(_ scroll: NSScrollView, allowsVerticalIndicator: Bool = true) {
-        // A transitioning container owns this gate. Never temporarily enable
-        // the indicator while applying the shared drawing/fading policy.
-        if !allowsVerticalIndicator, scroll.hasVerticalScroller { scroll.hasVerticalScroller = false }
+    /// Appearance only. Each pane retains its content insets, background and scrolling policy.
+    static func configureIndicator(_ scroll: NSScrollView) {
         if scroll.scrollerStyle != .overlay { scroll.scrollerStyle = .overlay }
         if !(scroll.verticalScroller is ProjectOutlineThinScroller) {
             scroll.verticalScroller = ProjectOutlineThinScroller()
         }
         if !scroll.autohidesScrollers { scroll.autohidesScrollers = true }
+    }
+
+    static func configure(_ scroll: NSScrollView, allowsVerticalIndicator: Bool = true) {
+        // A transitioning container owns this gate. Never temporarily enable
+        // the indicator while applying the shared drawing/fading policy.
+        if !allowsVerticalIndicator, scroll.hasVerticalScroller { scroll.hasVerticalScroller = false }
+        configureIndicator(scroll)
         if scroll.drawsBackground { scroll.drawsBackground = false }
         if scroll.contentView.drawsBackground { scroll.contentView.drawsBackground = false }
         if scroll.borderType != .noBorder { scroll.borderType = .noBorder }

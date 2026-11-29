@@ -319,6 +319,34 @@ final class MainTabPageContainer: NSView {
     }
 }
 
+/// Only visit the outer panes. Stopping at each scroll view keeps the cost
+/// independent of transcript length, list rows, and nested editors.
+@MainActor
+enum MainTabScrollIndicators {
+    static func configure(in view: NSView) {
+        guard !view.isHidden else { return }
+        if let scroll = view as? NSScrollView {
+            if scroll.hasVerticalScroller, !(scroll.documentView is NSTextView) {
+                ProjectNavigationScrollStyle.configureIndicator(scroll)
+            }
+            return
+        }
+        for child in view.subviews { configure(in: child) }
+    }
+}
+
+final class MainTabHostingView<Content: View>: NSHostingView<Content> {
+    override func layout() {
+        super.layout()
+        if !inLiveResize { MainTabScrollIndicators.configure(in: self) }
+    }
+
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        MainTabScrollIndicators.configure(in: self)
+    }
+}
+
 private struct MainTabPageHost: NSViewRepresentable {
     let selection: AppTab
     let router: AppTabRouter
@@ -340,7 +368,7 @@ private struct MainTabPageHost: NSViewRepresentable {
             case .settings:
                 root = AnyView(SettingsView())
             }
-            let hostingView = NSHostingView(
+            let hostingView = MainTabHostingView(
                 rootView: root
                     .ignoresSafeArea(
                         .container,
