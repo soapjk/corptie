@@ -49,6 +49,12 @@ test("Provider domain factories cannot touch synchronous Store from the event lo
 test("Provider inbox, Turn, message, work, Task and durable terminal wake share one commit", { timeout: 40000 }, async t => {
   const { store, paths, binding } = await fixture(t);
   await store.ingestProviderEvent(event("turn.started"));
+  for (const id of ["logical:one", "session:one"]) {
+    const target = await store.readSessionInterruptTarget(id);
+    assert.equal(target.turnId, "turn:one");
+    assert.equal(target.providerSessionId, "native:one");
+    assert.equal(target.bindingId, "binding:one");
+  }
   const result = await store.ingestProviderEvent(event("turn.completed", "terminal:one"));
   assert.equal(result.status, "applied");
   const snapshot = await fixtureAction(paths, "snapshot");

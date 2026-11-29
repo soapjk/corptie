@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 private struct ProviderSwitchErrorEnvelope: Decodable {
     let error: String
@@ -15,9 +16,55 @@ struct SessionRestartActivity: Equatable {
     let isActive: Bool
 }
 
+@MainActor @Observable
+final class SessionStopRequests {
+    struct Run: Equatable {
+        let bindingID: String?
+        let turnID: String?
+        init(_ session: TaskSession) {
+            bindingID = session.executionTurn?.bindingId
+            turnID = session.executionTurn?.turnId
+        }
+    }
+
+    private var pending: [String: (run: Run, acknowledged: Bool)] = [:]
+
+    func contains(_ session: TaskSession) -> Bool { pending[session.id]?.run == Run(session) }
+
+    func begin(_ session: TaskSession) -> Bool {
+        guard !contains(session) else { return false }
+        pending[session.id] = (Run(session), false)
+        return true
+    }
+
+    func acknowledge(_ session: TaskSession) {
+        if contains(session) { pending[session.id]?.acknowledged = true }
+    }
+
+    func acknowledged(_ session: TaskSession) -> Bool {
+        contains(session) && pending[session.id]?.acknowledged == true
+    }
+
+    func clear(_ session: TaskSession) {
+        if contains(session) { pending.removeValue(forKey: session.id) }
+    }
+
+    func reconcile(_ sessions: [TaskSession]) {
+        guard !pending.isEmpty else { return }
+        for (id, run) in pending {
+            guard let session = sessions.first(where: { $0.id == id }),
+                  session.executionTaskStatus == .running, Run(session) == run.run else {
+                pending.removeValue(forKey: id)
+                continue
+            }
+        }
+    }
+}
+
 /// Connection transitions, restart presentation, and Provider switching share one lifecycle.
 @MainActor
 final class SessionLifecycleController {
+    let stopRequests = SessionStopRequests()
     private let baseURL: URL
     private let commands: SessionCommandController
     private let restartActivity: SessionRestartActivityController
@@ -64,20 +111,27 @@ final class SessionLifecycleController {
     }
 
     func interrupt(session: TaskSession, surface: SessionInterruptSurface) {
+        guard stopRequests.begin(session) else { return }
         let source = SessionInterruptSource.userAction(surface: surface)
         Task {
             do {
                 var request = URLRequest(url: baseURL.appending(path: "sessions/\(session.id)/interrupt"))
                 request.httpMethod = "POST"
                 request.setValue("application/json", forHTTPHeaderField: "content-type")
-                request.httpBody = try JSONEncoder().encode(SessionInterruptRequest(source: source))
+                let turn = session.executionTurn.flatMap { ["running", "blocked"].contains($0.status) ? $0 : nil }
+                request.httpBody = try JSONEncoder().encode(SessionInterruptRequest(
+                    source: source, expectedTurnId: turn?.turnId, expectedBindingId: turn?.bindingId))
                 let (data, response) = try await URLSession.shared.data(for: request)
                 guard let httpResponse = response as? HTTPURLResponse,
                       (200..<300).contains(httpResponse.statusCode) else {
                     throw BackendError.message(errorMessage(data) ?? "Interrupt failed")
                 }
-                sendStatusMessage = L10n("Interrupted")
+                guard stopRequests.contains(session) else { return }
+                stopRequests.acknowledge(session)
+                sendStatusMessage = L10n("Stop request acknowledged")
             } catch {
+                guard stopRequests.contains(session) else { return }
+                stopRequests.clear(session)
                 lastError = error.localizedDescription
                 sendStatusMessage = L10nFormat("Interrupt failed: %@", error.localizedDescription)
             }

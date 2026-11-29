@@ -1521,19 +1521,18 @@ const { interruptUnifiedSession, respondUnifiedSessionApproval, respondUnifiedSe
   store: domainStore, requireSessionReference: requireAsyncSessionReference, sessionApplicationService, providerEventIngestion,
   handleCommittedProviderTerminalLifecycle, sendUnifiedSessionMessage, emitEvent, now,
   mcpInteractions, childTaskDiscard: () => projectService.childTaskDiscardService,coordinationDecisions:()=>coordinationDecisionService,
+  liveInterruptTarget: (...args) => providerTurnResponseWatchdog?.interruptTarget(...args),
   onInterruptRequested: async (entry) => {
-    if(entry.reason==='parent_user_interrupt')await domainStore.recordManualChildStop({sessionId:entry.sessionId,turnId:entry.turnId,source:entry.source});
-    if(entry.reason==='user_interrupt'){
-      if (!await domainStore.recordManualChildStop({sessionId:entry.sessionId,turnId:entry.turnId,source:entry.source})) {
-        await checklistContinuationService?.pauseTurn(entry.sessionId,entry.turnId);
-      }
-    }
-    await verificationBudgetService.cancelSession(entry.sessionId);
+    const pause = ["user_interrupt", "parent_user_interrupt"].includes(entry.reason)
+      ? domainStore.recordManualChildStop({ sessionId: entry.sessionId, turnId: entry.turnId, source: entry.source,
+          pauseChecklist: entry.reason === "user_interrupt" }) : null;
+    verificationBudgetService.cancelSession(entry.sessionId);
     mcpInteractions.cancelSession(entry.logicalSessionId, entry.turnId, { revokeGrants: true });
     skillMcpGateway.cancelSession(entry.logicalSessionId, entry.turnId);
     if (entry.turnId) void skillMcpGateway.endTurn(entry.logicalSessionId, entry.turnId, "Interrupt")
       .catch(error => logError("mcp.interrupt", error));
     if (entry.turnId) turnExecutionProbe?.request(entry);
+    await pause;
   }
 });
 const { handleProviderResponseDelayed, handleProviderResponseTimeout } = createProviderResponseHandlers({

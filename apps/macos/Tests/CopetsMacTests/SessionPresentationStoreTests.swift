@@ -375,6 +375,21 @@ final class SessionPresentationCacheTests: XCTestCase {
         XCTAssertEqual(stateA.cache?.sessionId, "a")
     }
 
+    func testStaleProjectionReleasesRegistrationWithoutClearingReplacement() {
+        let first = SessionDisplayProjectionRequest(sessionID: "s", sourceSignature: "A", generation: 1)
+        var pending: String? = "A"
+        XCTAssertFalse(first.finish(sessionID: "s", sourceSignature: "B", generation: 1, isCancelled: false) {
+            pending = nil
+        })
+        XCTAssertNil(pending, "Returning to A must be able to schedule A again")
+
+        pending = "A"
+        XCTAssertFalse(first.finish(sessionID: "s", sourceSignature: "A", generation: 2, isCancelled: true) {
+            pending = nil
+        })
+        XCTAssertEqual(pending, "A", "Only the replacement owns generation 2")
+    }
+
     func testABAProjectionCannotCommitAnOlderGeneration() {
         let oldA = SessionDisplayProjectionRequest(
             sessionID: "a",

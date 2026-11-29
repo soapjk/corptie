@@ -690,6 +690,7 @@
 "Stop and Re-preflight" = "Stop and Re-preflight";
 "Remaining steps stop at the next safe boundary. If this task left a merge conflict in main, Corptie aborts only that merge and verifies main is clean before generating a new plan. Completed commits and earlier merges are kept." = "Remaining steps stop at the next safe boundary. If this task left a merge conflict in main, Corptie aborts only that merge and verifies main is clean before generating a new plan. Completed commits and earlier merges are kept.";
 "Could not restore main for re-preflight" = "Could not restore main for re-preflight";
+"Stop request acknowledged" = "Stop acknowledged";
 "Stopping" = "Stopping";
 "Generating a new plan" = "Generating a new plan";
 "Could not generate a new plan" = "Could not generate a new plan";

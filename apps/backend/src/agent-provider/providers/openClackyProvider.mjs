@@ -106,7 +106,7 @@ export function createOpenClackyProvider(manager, options = {}) {
       ...context,
       turnId: context.turnId ?? context.idempotencyKey ?? null
     }),
-    interrupt: (reference) => manager.interrupt(reference.providerSessionId),
+    interrupt: (reference, context) => manager.interrupt(reference.providerSessionId, context?.expectedExecution?.turnId),
     respondToApproval: (reference, approval) => manager.respondToApproval(reference.providerSessionId, approval),
     listModels: () => manager.listModels(),
     switchModel: (reference, modelId) => manager.switchModel(reference.providerSessionId, modelId),

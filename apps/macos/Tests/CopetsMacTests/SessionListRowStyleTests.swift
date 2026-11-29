@@ -49,6 +49,32 @@ final class SessionListRowStyleTests: XCTestCase {
     }
 
     @MainActor
+    func testProjectDiscussionHighlightedPaddingSelectsExactlyOnce() throws {
+        _ = NSApplication.shared
+        var count = 0
+        let host = NSHostingView(rootView: ConsoleSessionListItem(inProjectOutline: true, title: "项目讨论",
+            isUnread: false, isActive: true, onOpen: { count += 1 }))
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 240, height: 34),
+            styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        host.layoutSubtreeIfNeeded()
+        for (index, point) in [NSPoint(x: 80, y: 3), NSPoint(x: 12, y: 17),
+                               NSPoint(x: 236, y: 17), NSPoint(x: 80, y: 31)].enumerated() {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: index, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
+                window.sendEvent(event)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+                XCTAssertEqual(count, index + 1)
+            }
+        }
+    }
+
+    @MainActor
     private func runningRing(in view: NSView) -> NSView? {
         if NSStringFromClass(type(of: view)).hasSuffix(".TaskRunningRingView") { return view }
         return view.subviews.lazy.compactMap { self.runningRing(in: $0) }.first

@@ -444,8 +444,12 @@ export class ClaudeAgentManager {
     return this.toSessionSummary(session);
   }
 
-  async interrupt(id) {
+  async interrupt(id, expectedTurnId) {
     const session = this.get(id);
+    const currentTurnId = session?.currentTurnId;
+    if (expectedTurnId && currentTurnId && currentTurnId !== expectedTurnId) {
+      throw Object.assign(new Error("The target execution changed before interruption."), { code: "SESSION_INTERRUPT_TARGET_CHANGED", statusCode: 409 });
+    }
     if (!session) {
       // The provider process can exit (or the Adapter can be reconstructed on
       // restart) while Corptie still tracks a running turn. Surface a coded

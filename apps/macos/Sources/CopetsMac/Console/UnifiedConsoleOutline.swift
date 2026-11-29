@@ -227,12 +227,11 @@ extension UnifiedConsoleView {
     @ViewBuilder
     func outlineProjectChatRow(_ project: Project) -> some View {
         if let session = projectChatSession(for: project.id), let row = sessionIndexStore.row(id: session.id) {
-            ConsoleProjectChatRowContent(isActive: sidebarState.isSelected, showsHoverFeedback: false,
+            ConsoleProjectChatRowContent(isActive: sidebarState.isSelected, inProjectOutline: true,
                 row: row, isSelected: selectionController.presentationSessionID == session.id) {
                     guard let current = projectChatSession(for: project.id) else { return }
                     openProjectChat(for: project, session: current)
                 }
-                .consoleOutlineRowSurface(isSelected: selectionController.presentationSessionID == session.id, leadingInset: ConsoleSessionItemLayout.compactLeadingInset, nativeRowHeight: ConsoleSessionItemLayout.compact.height)
         } else {
             ConsoleSessionListItem(showsHoverFeedback: false, title: L10n("Project Chat"),
                 isUnread: false, isActive: false, onOpen: {})
