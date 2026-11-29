@@ -160,6 +160,8 @@ struct ConsoleTaskRowContent: View {
 enum ConsoleSessionItemLayout {
     case chat, compact, projectDiscussion, groupedTask, listedTask
 
+    static let compactLeadingInset: CGFloat = 8
+
     static func resolve(kind: SessionKind, showsProject: Bool, discussionBranch: String? = nil) -> Self {
         switch kind {
         case .worker: showsProject ? .listedTask : .groupedTask

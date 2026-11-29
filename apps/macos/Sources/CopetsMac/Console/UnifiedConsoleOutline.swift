@@ -4,8 +4,6 @@ import CorptieClientCore
 import SwiftUI
 
 extension UnifiedConsoleView {
-    private static let groupedSessionLeadingInset: CGFloat = 8
-
     var unifiedTaskSidebar: some View {
         VStack(spacing: 0) {
             if let project = selectedProject {
@@ -59,10 +57,10 @@ extension UnifiedConsoleView {
                 outlineProjectChatRow(project)
             case .task(let task):
                 hierarchyTaskRow(task, showsHoverFeedback: false, nativeDisclosure: !isShowingWorkerArchive)
-                    .consoleOutlineRowSurface(isSelected: selectedTaskId == task.id, leadingInset: Self.groupedSessionLeadingInset, nativeRowHeight: ConsoleSessionItemLayout.groupedTask.height)
+                    .consoleOutlineRowSurface(isSelected: selectedTaskId == task.id, leadingInset: ConsoleSessionItemLayout.compactLeadingInset, nativeRowHeight: ConsoleSessionItemLayout.groupedTask.height)
             case .pendingChild(let child, let parent):
                 pendingChildRow(child, parent: parent)
-                    .consoleOutlineRowSurface(isSelected: false, leadingInset: Self.groupedSessionLeadingInset)
+                    .consoleOutlineRowSurface(isSelected: false, leadingInset: ConsoleSessionItemLayout.compactLeadingInset)
             case .empty(_, let title):
                 outlineGroupEmptyRow(title)
             case .more(let projectID, let count):
@@ -234,7 +232,7 @@ extension UnifiedConsoleView {
                     guard let current = projectChatSession(for: project.id) else { return }
                     openProjectChat(for: project, session: current)
                 }
-                .consoleOutlineRowSurface(isSelected: selectionController.presentationSessionID == session.id, leadingInset: Self.groupedSessionLeadingInset, nativeRowHeight: ConsoleSessionItemLayout.compact.height)
+                .consoleOutlineRowSurface(isSelected: selectionController.presentationSessionID == session.id, leadingInset: ConsoleSessionItemLayout.compactLeadingInset, nativeRowHeight: ConsoleSessionItemLayout.compact.height)
         } else {
             ConsoleSessionListItem(showsHoverFeedback: false, title: L10n("Project Chat"),
                 isUnread: false, isActive: false, onOpen: {})
