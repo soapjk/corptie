@@ -1,4 +1,10 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
+
+const activeTiming = new AsyncLocalStorage();
+export function measureCurrentStartup(stage, operation) {
+  return measureStartup(activeTiming.getStore(), stage, operation);
+}
 
 // Diagnostic spans only: existing stdout logging, no files, Store writes,
 // hashes, prompts, command arguments, command output or filesystem paths.
@@ -14,7 +20,8 @@ export function createStartupTiming({ startupOperationId, taskId, providerId, at
       const spanId = ++sequence, started = now();
       publish({ stage, spanId, parentSpanId, event: "start" });
       try {
-        const value = await operation(scope(spanId));
+        const child = scope(spanId);
+        const value = await activeTiming.run(child, operation, child);
         publish({ stage, spanId, parentSpanId, event: "end", outcome: "ok", durationMs: elapsed(started),
           ...(stage === "startup.total" && ["ready", "pending", "failed"].includes(value?.status) ? { startupStatus: value.status } : {}) });
         return value;

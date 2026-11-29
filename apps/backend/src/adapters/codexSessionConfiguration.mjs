@@ -1,3 +1,4 @@
+import { measureCurrentStartup } from "../utils/startupTiming.mjs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import os from "node:os";
@@ -51,8 +52,8 @@ export function createCodexSessionConfiguration({ store, upsertManagedCodexSessi
 
   async function resolvedNewCodexRuntimeConfig(input = {}) {
     const [currentConfig, modelPayload] = await Promise.all([
-      readDefaultConfig(),
-      loadCodexModels().catch(() => ({ models: [] }))
+      measureCurrentStartup("codex.read-config", () => readDefaultConfig()),
+      measureCurrentStartup("codex.load-models", () => loadCodexModels()).catch(() => ({ models: [] }))
     ]);
     return resolveNewCodexRuntimeConfig({
       request: input,

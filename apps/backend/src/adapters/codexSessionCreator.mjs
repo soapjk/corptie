@@ -1,3 +1,4 @@
+import { measureCurrentStartup } from "../utils/startupTiming.mjs";
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { SerializedOperationQueue } from "../application/serializedOperationQueue.mjs";
@@ -30,7 +31,7 @@ async function createCodexProviderSessionNow(input = {}, forkSource = null) {
       error.code = "AGENT_NOT_FOUND";
       throw error;
     }
-    const runtime = await resolvedNewCodexRuntimeConfig(input);
+    const runtime = await measureCurrentStartup("codex.runtime-config", () => resolvedNewCodexRuntimeConfig(input));
     const permissions = {
       sandbox: normalizeCodexSandbox(input.sandbox),
       approvalPolicy: normalizeCodexApprovalPolicy(input.approvalPolicy)
@@ -57,7 +58,7 @@ async function createCodexProviderSessionNow(input = {}, forkSource = null) {
             lastTurnId: forkSource.point.turnId, deferGoalContinuation: true,
             excludeTurns: true
           })
-        : await codexRuntime.startThread(threadOptions);
+        : await measureCurrentStartup("codex.thread-start", () => codexRuntime.startThread(threadOptions));
     } catch (error) {
       if (forkSource && error.code === "PROVIDER_RPC_TIMEOUT" && error.remoteDisposition === "unknown") {
         const seconds = Number.isFinite(error.timeoutMs) ? `（${Math.ceil(error.timeoutMs / 1000)} 秒）` : "";
@@ -115,6 +116,6 @@ async function createCodexProviderSessionNow(input = {}, forkSource = null) {
 }
 
   return {
-    create: (input = {}, forkSource = null) => queue.run(() => createCodexProviderSessionNow(input, forkSource))
+    create: (input = {}, forkSource = null) => queue.run(() => measureCurrentStartup("codex.create-after-queue", () => createCodexProviderSessionNow(input, forkSource)))
   };
 }

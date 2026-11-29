@@ -102,6 +102,7 @@ function fixture(options = {}) {
   const native = { profileId: "new", mode: "native", home: "/native" };
   const threads = new Map(); const calls = []; const prepared = []; const clients = [];
   const registry = { current: isolated, forThread: id => threads.get(id) ?? isolated,
+    registerCreatedThread(profile, threadId) { return this.register(profile, { threadId }); },
     register: async (profile, { threadId }) => threads.set(threadId, profile) };
   let sequence = 0;
   const runtime = createCodexEnvironmentRuntime({ registry,

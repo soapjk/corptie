@@ -1,6 +1,6 @@
 import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
-import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -9,7 +9,7 @@ import { ManagedSandboxStartupCoordinator } from "../src/application/managedSand
 import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 
-test("managed Sandbox starts a non-Git Task in an isolated copy and persists its ExecutionSpace", async () => {
+test("managed Sandbox starts a non-Git Task in an isolated copy and persists its ExecutionSpace", {timeout:15000}, async () => {
   const directory = await mkdtemp(join(tmpdir(), "corptie-managed-sandbox-"));
   const source = join(directory, "source");
   const dataRoot = join(directory, "data");
@@ -19,6 +19,8 @@ test("managed Sandbox starts a non-Git Task in an isolated copy and persists its
   try {
     await store.initialize();
     await import("node:fs/promises").then(({ mkdir }) => mkdir(source, { recursive: true }));
+    await mkdir(join(source, ".git"));
+    await writeFile(join(source, "AGENTS.md"), "test instructions");
     await writeFile(join(source, "brief.md"), "original");
     const projectService = new ProjectApplicationService({ store:projectWorkspaceTestStore(store) });
     const agent = store.createAgent({ id: "agent:worker", name: "Worker", role: "independentContributor" });
@@ -36,9 +38,22 @@ test("managed Sandbox starts a non-Git Task in an isolated copy and persists its
       providerId: "codex-app-server", providerSessionId: "sandbox-source", providerThreadId: "sandbox-source",
       boundCwd: source, sessionName: "Project discussion" });
     let createdCwd = null;
+    const sessionStarted = Promise.withResolvers();
+    const port = projectWorkspaceTestStore(store);
+    let filesReady = false;
+    const startupStore = Object.create(port);
+    Object.defineProperty(startupStore, "recordManagedSandboxPrepared", {value: async (...args) => {
+      // A serial implementation cannot finish this barrier.
+      await sessionStarted.promise;
+      const result = await port.recordManagedSandboxPrepared(...args);
+      filesReady = true;
+      return result;
+    }});
     const providerProjectSessionPort = {
       async createSession(input) {
         createdCwd = input.workspace.canonicalWorktreePath;
+        assert.equal(await readFile(join(createdCwd, "AGENTS.md"), "utf8"), "test instructions");
+        sessionStarted.resolve();
         store.createSession({
           id: "codex:sandbox", title: "Write docs", provider: "codex-app-server",
           agentId: agent.agentId, sessionKind: "worker", projectId: project.id,
@@ -54,6 +69,8 @@ test("managed Sandbox starts a non-Git Task in an isolated copy and persists its
         return store.getSession("codex:sandbox");
       },
       async activateSession() {
+        assert.equal(filesReady, true);
+        await assert.rejects(access(join(createdCwd, ".git")), {code:"ENOENT"});
         return {
           providerResourceId: "sandbox-thread",
           toolContractHash: "a".repeat(64),
@@ -63,7 +80,7 @@ test("managed Sandbox starts a non-Git Task in an isolated copy and persists its
       async compensateSession() {}
     };
     const coordinator = new ManagedSandboxStartupCoordinator({
-      store:projectWorkspaceTestStore(store), providerProjectSessionPort, root: join(dataRoot, "execution-spaces")
+      store:startupStore, providerProjectSessionPort, root: join(dataRoot, "execution-spaces")
     });
     const command = {
       taskId: task.id, assigneeAgentId: agent.agentId, expectedTaskVersion: task.resource_version,

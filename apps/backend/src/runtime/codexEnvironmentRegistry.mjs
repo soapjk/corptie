@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { access, mkdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, readdir, rmdir, realpath, rename, stat, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import os from "node:os";
@@ -13,6 +13,7 @@ export class CodexEnvironmentRegistry {
     this.legacy = this.profile("isolated", this.isolatedHome);
     this.state = { version: 1, legacyProfileId: this.legacy.profileId, defaultProfileId: this.legacy.profileId,
       profiles: { [this.legacy.profileId]: this.legacy }, threads: {} };
+    this.newThreadRoutes = new Map();
     this.pending = Promise.resolve();
   }
 
@@ -36,6 +37,20 @@ export class CodexEnvironmentRegistry {
       this.state.profiles[this.legacy.profileId] ??= this.legacy;
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
+    }
+    const directory = this.path() + ".pending";
+    const markers = await readdir(directory).catch(error => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    });
+    for (const marker of markers) {
+      const [profileId, threadId] = marker.split(" ").map(decodeURIComponent);
+      if (!this.state.threads[threadId]) {
+        const profile = this.state.profiles[profileId];
+        if (!profile || !threadId) throw new Error("Cannot restore pending Codex thread route.");
+        await this.register(profile, { threadId });
+      }
+      await rmdir(join(directory, marker));
     }
     // Corptie's managed Home is authoritative until the user explicitly selects
     // another environment. Restarting must preserve that selection and every
@@ -82,10 +97,26 @@ export class CodexEnvironmentRegistry {
   }
 
   forThread(threadId) {
-    const profileId = this.state.threads[threadId] ?? this.legacy.profileId;
+    const profileId = this.state.threads[threadId] ?? this.newThreadRoutes.get(threadId) ?? this.legacy.profileId;
     const profile = this.state.profiles[profileId];
     if (!profile) throw new Error("会话原有的 Codex 环境不可用，不能切换 Home 恢复。");
     return profile;
+  }
+
+  async registerCreatedThread(profile, threadId, measure) {
+    // Unindexed legacy threads already resolve to this same Home after restart.
+    // For other Homes preserve a recoverable route before exposing the thread.
+    let marker;
+    if (profile.profileId !== this.legacy.profileId) {
+      marker = join(this.path() + ".pending", encodeURIComponent(profile.profileId) + " " + encodeURIComponent(threadId));
+      await measure("codex.route-recovery-marker", () => mkdir(marker, { recursive: true, mode: 0o700 }));
+    }
+    this.newThreadRoutes.set(threadId, profile.profileId);
+    void measure("codex.route-index-background", async () => {
+      await this.register(profile, { threadId });
+      this.newThreadRoutes.delete(threadId);
+      if (marker) await rmdir(marker);
+    }).catch(error => console.error("[codex-route-index]", error.code ?? error.name));
   }
 
   register(profile, { makeDefault = false, threadId } = {}) {
