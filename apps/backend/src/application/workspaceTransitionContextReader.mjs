@@ -29,12 +29,8 @@ export function createWorkspaceTransitionContextReader({
     return store.readWorkspaceTransitionCheckpoint(sessionId, bindingId);
   }
 
-  async function storedTransitionTimelineItems({ sessionId, lastCompletedTurnId }) {
-    if (!sessionId) return [];
-    const items = await store.getItems(sessionId, 500);
-    if (!lastCompletedTurnId) return items;
-    const lastIndex = items.findLastIndex((item) => item.turnId === lastCompletedTurnId);
-    return lastIndex >= 0 ? items.slice(0, lastIndex + 1) : items;
+  function storedTransitionTimelineItems(input) {
+    return store.readWorkspaceHandoffPage(input);
   }
 
   return {

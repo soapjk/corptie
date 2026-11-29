@@ -215,6 +215,7 @@ import { AsyncProviderEventIngestionService } from "./application/asyncProviderE
 import { ProviderTurnResponseWatchdog } from "./application/providerTurnResponseWatchdog.mjs";
 import { createTurnExecutionProbe } from "./application/turnExecutionProbeComposition.mjs";
 import { LegacySessionHistoryRepairService } from "./application/legacySessionHistoryRepairService.mjs";
+import { compressSessionRecoveryHandoff } from "./application/sessionRecoveryHandoff.mjs";
 import { createSessionRecoveryComposition } from "./agent-provider/bootstrap/sessionRecoveryComposition.mjs";
 import { StoreDataLocation } from "./store/storeDataLocation.mjs";
 import { StoreSettings } from "./store/storeSettings.mjs";
@@ -983,10 +984,24 @@ const workspaceContinuationCoordinator = new WorkspaceContinuationCoordinator({
     if (transitionId) settleTaskForWorkspaceContinuation(transitionId);
   }
 });
+const compressWorkspaceHandoff = input => compressSessionRecoveryHandoff(
+  request => backgroundAgentService.run(request), { ...input, timeoutMs: 10_000 }
+);
+async function workspaceHandoffModelWindow(providerId, model) {
+  if (!agentProviderRegistry.supports(providerId, AGENT_PROVIDER_CAPABILITIES.MODEL_LIST)) return null;
+  try {
+    const catalog = await agentProviderRegistry.invoke(providerId, AGENT_PROVIDER_CAPABILITIES.MODEL_LIST, {});
+    return catalog?.models?.find(option => option.id === model)?.contextWindow ?? null;
+  } catch {
+    return null;
+  }
+}
 const workspaceTransitionManager = new ForkingWorkspaceTransitionManager({
   store: domainStore,
   providerPort: codexRuntime,
   sourceTimelineItems: storedTransitionTimelineItems,
+  compressHandoff: compressWorkspaceHandoff,
+  resolveModelWindow: workspaceHandoffModelWindow,
   requiredInstructionSources: ({ cwd }) => requiredWorkspaceInstructionSources(cwd),
   globalInstructionSources: () => knownGlobalInstructionSources(),
   confirmToolSchema: ({ threadId, dynamicTools }) => (
@@ -1090,6 +1105,8 @@ const openClackyWorkspaceTransitionManager = new ForkingWorkspaceTransitionManag
     }
   }),
   sourceTimelineItems: storedTransitionTimelineItems,
+  compressHandoff: compressWorkspaceHandoff,
+  resolveModelWindow: workspaceHandoffModelWindow,
   requiredInstructionSources: ({ cwd }) => requiredWorkspaceInstructionSources(cwd),
   globalInstructionSources: () => knownGlobalInstructionSources(),
   prepareToolMaterialization: prepareDesiredWorkspaceToolMaterialization,
@@ -1115,6 +1132,8 @@ const claudeWorkspaceTransitionManager = new ForkingWorkspaceTransitionManager({
     instructionSources: requiredWorkspaceInstructionSources
   }),
   sourceTimelineItems: storedTransitionTimelineItems,
+  compressHandoff: compressWorkspaceHandoff,
+  resolveModelWindow: workspaceHandoffModelWindow,
   requiredInstructionSources: ({ cwd }) => requiredWorkspaceInstructionSources(cwd),
   globalInstructionSources: () => knownGlobalInstructionSources(),
   prepareToolMaterialization: prepareDesiredWorkspaceToolMaterialization,

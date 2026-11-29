@@ -9,7 +9,6 @@ import {
   ForkingWorkspaceTransitionManager,
   isForkUnsupported,
   rewriteWorkspacePath,
-  workspaceHandoffPrompt
 } from "../src/runtime/forkingWorkspaceTransitionManager.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { toolDefinitionsContractHash } from "../src/application/hostToolCatalog.mjs";
@@ -109,18 +108,19 @@ test("a Git workspace session restarts its thread while preserving context", asy
   const dynamicTools = [{ name: "corptie_tool_gateway" }];
   const sourceProof = toolProof("thread-source", dynamicTools, "thread-start");
   const childProof = toolProof("thread-restarted", dynamicTools, "thread-fork-inherited");
-  const commitWorkspaceTransition = fixture.store.commitWorkspaceTransition.bind(fixture.store);
-  fixture.store.commitWorkspaceTransition = (transitionId, binding) => {
-    committedBindings.push(binding);
-    return commitWorkspaceTransition(transitionId, { ...binding, toolMaterialization: null });
-  };
-  const updateWorkspaceTransition = fixture.store.updateWorkspaceTransition.bind(fixture.store);
-  fixture.store.updateWorkspaceTransition = (transitionId, update) => {
-    transitionUpdates.push(update);
-    return updateWorkspaceTransition(transitionId, update);
+  const port = projectWorkspaceTestStore(fixture.store);
+  const intercept = {
+    commitWorkspaceTransition(transition, binding) {
+      committedBindings.push(binding);
+      return port.commitWorkspaceTransition(transition, { ...binding, toolMaterialization: null });
+    },
+    advanceWorkspaceTransition(transition, update) {
+      transitionUpdates.push(update);
+      return port.advanceWorkspaceTransition(transition, update);
+    }
   };
   const manager = new ForkingWorkspaceTransitionManager({
-    store: projectWorkspaceTestStore(fixture.store),
+    store: new Proxy(port, { get: (target, key) => intercept[key] ?? target[key] }),
     providerPort: {
       async forkThread(threadId, options) {
         calls.push({ threadId, options });
@@ -514,7 +514,7 @@ test("a cross-repository switch uses handoff without attempting a fork", async (
   }
 });
 
-test("fork fallback detection and handoff prompt are conservative", () => {
+test("fork fallback detection is conservative", () => {
   assert.equal(isForkUnsupported(Object.assign(new Error("missing"), { code: -32601 })), true);
   assert.equal(isForkUnsupported(Object.assign(new Error("source missing"), {
     code: "PROVIDER_SESSION_UNAVAILABLE"
@@ -524,15 +524,7 @@ test("fork fallback detection and handoff prompt are conservative", () => {
   })), true);
   assert.equal(isForkUnsupported(new Error("thread/fork unsupported by server")), true);
   assert.equal(isForkUnsupported(new Error("thread/fork timed out")), false);
-  const prompt = workspaceHandoffPrompt([
-    { type: "userMessage", presentationText: "Keep going", turnId: "turn-1" }
-  ], {
-    sourceCwd: "/old",
-    targetCwd: "/new",
-    lastCompletedTurnId: "turn-1"
-  });
-  assert.match(prompt, /not a new user instruction/);
-  assert.match(prompt, /Keep going/);
+
 });
 
 test("a moved worktree path is rebound in place with updated sandbox roots and instructions", async () => {
@@ -742,15 +734,9 @@ test("backend restart recovers a native fork only with its persisted child Tool 
   });
   fixture.store.updateWorkspaceTransition("transition:recover-tool-proof", {
     phase: "validatingInstructions",
-    newThreadId: "thread-recovered-tools"
+    newThreadId: "thread-recovered-tools",
+    toolConfirmation: childProof
   });
-  const getWorkspaceTransition = fixture.store.getWorkspaceTransition.bind(fixture.store);
-  fixture.store.getWorkspaceTransition = (transitionId) => {
-    const transition = getWorkspaceTransition(transitionId);
-    return transitionId === "transition:recover-tool-proof" && transition
-      ? { ...transition, toolConfirmation: childProof }
-      : transition;
-  };
   const calls = [];
   const manager = new ForkingWorkspaceTransitionManager({
     store: projectWorkspaceTestStore(fixture.store),

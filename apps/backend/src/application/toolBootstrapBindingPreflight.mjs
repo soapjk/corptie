@@ -107,7 +107,7 @@ function recoveryRequired(input) {
 }
 
 export function safeToReplace(error) {
-  return error?.code === "SESSION_TOOL_CATALOG_REFRESH_FAILED"
+  return ["SESSION_TOOL_CATALOG_REFRESH_FAILED", RECOVERY_REQUIRED_CODE].includes(error?.code)
     && error?.dispatchState === "not_sent"
     && error?.recoveryAction === "replace_provider_binding"
     && error?.replacementReason === REPLACEMENT_ERROR;

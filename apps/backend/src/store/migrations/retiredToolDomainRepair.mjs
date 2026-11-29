@@ -7,9 +7,8 @@
 //
 // So the rename is applied to the stored intent once, at startup, before any
 // Turn is dispatched. The row is then closed (`stale`, no applied proof) and
-// re-materialized on next use, which rebuilds the exposure plan and the signed
-// Provider receipt under the canonical ids. Rewriting those hashed blobs in
-// place would invalidate their signatures, so they are dropped, never edited.
+// re-materialized on next use. A compatible gateway can keep its exact
+// Provider receipt and installed domain records while updating the intent.
 //
 // This table is the migration's own record of what was retired. It is not a
 // lookup table: no runtime path may consult it. A rename adds one entry plus a
@@ -29,16 +28,47 @@ export function repairRetiredToolDomainIds({ db, runDataMigrationOnce, now = () 
   let rewritten = 0;
   const applied = runDataMigrationOnce(MIGRATION_ID, () => {
     const rows = db.all(`SELECT logical_session_id, provider_binding_id,
-        desired_domains_json, applied_domains_json
+        desired_domains_json, applied_domains_json, applied_version, applied_catalog_version,
+        exposure_plan_json, provider_receipt_json
       FROM session_tool_catalog_materializations`);
     for (const row of rows) {
       scanned++;
       const desired = renameDomainIds(row.desired_domains_json);
       const appliedDomains = renameDomainIds(row.applied_domains_json);
       if (desired === null && appliedDomains === null) continue;
+      const previousPlan = parseStoredJSON(row.exposure_plan_json);
+      const receipt = parseStoredJSON(row.provider_receipt_json);
+      const appliedBefore = parseStoredJSON(row.applied_domains_json);
+      const preserve = previousPlan?.surface === "restricted_gateway"
+        && receipt?.providerBindingId === row.provider_binding_id
+        && Boolean(row.applied_version) && receipt.appliedVersion === row.applied_version
+        && receipt.appliedCatalogVersion === row.applied_catalog_version
+        && JSON.stringify(receipt.appliedDomains) === JSON.stringify(appliedBefore)
+        && typeof receipt.providerContractHash === "string" && receipt.providerContractHash.length > 0
+        && typeof receipt.providerDefinitionsHash === "string" && receipt.providerDefinitionsHash.length > 0
+        && Number.isSafeInteger(receipt.providerDefinitionsCount)
+        && typeof receipt.providerRevision === "string" && typeof receipt.receiptId === "string"
+        && Array.isArray(appliedBefore)
+        && ["thread_start_accepted", "thread_fork_inherited"].includes(receipt.providerObservationKind);
+      if (preserve) {
+        const canonicalIntent = new Map([
+          ...JSON.parse(appliedDomains ?? row.applied_domains_json),
+          ...arrayOrEmpty(parseStoredJSON(desired ?? row.desired_domains_json))
+        ].filter(domain => domain?.domainId).map(domain => [domain.domainId, domain]));
+        db.run(`UPDATE session_tool_catalog_materializations
+          SET desired_domains_json = ?, exposure_plan_json = ?, status = 'stale',
+              resource_version = resource_version + 1, updated_at = ?
+          WHERE logical_session_id = ? AND provider_binding_id = ?`, [
+          JSON.stringify([...canonicalIntent.values()]),
+          JSON.stringify({ ...previousPlan, canonicalIntentMigrated: true }),
+          now(), row.logical_session_id, row.provider_binding_id
+        ]);
+        rewritten++;
+        continue;
+      }
       db.run(`UPDATE session_tool_catalog_materializations
         SET desired_domains_json = ?, applied_domains_json = ?,
-            status = 'stale', applied_version = NULL, provider_receipt_json = NULL,
+            status = 'stale', applied_version = NULL, provider_receipt_json = NULL, resource_version = resource_version + 1,
             updated_at = ?
         WHERE logical_session_id = ? AND provider_binding_id = ?`, [
         desired ?? row.desired_domains_json,
@@ -72,4 +102,13 @@ function renameDomainIds(value) {
     return { ...domain, domainId: canonical };
   });
   return changed ? JSON.stringify(next) : null;
+}
+
+function parseStoredJSON(text) {
+  try { return JSON.parse(text ?? "null"); }
+  catch { return null; }
+}
+
+function arrayOrEmpty(value) {
+  return Array.isArray(value) ? value : [];
 }

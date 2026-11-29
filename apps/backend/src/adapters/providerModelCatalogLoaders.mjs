@@ -46,6 +46,7 @@ export function createProviderModelCatalogLoaders({
           id: model.slug,
           name: model.display_name || model.slug,
           description: model.description || "",
+          ...declaredContextWindow(model.effective_context_window ?? model.context_window),
           defaultReasoningLevel: model.default_reasoning_level || null,
           reasoningLevels: Array.isArray(model.supported_reasoning_levels)
             ? model.supported_reasoning_levels.map((level) => level.effort).filter(Boolean)
@@ -85,6 +86,7 @@ export function createProviderModelCatalogLoaders({
           id: model.value || model.id,
           name: model.displayName || model.display_name || model.value || model.id,
           description: model.description || "",
+          ...declaredContextWindow(model.contextWindow ?? model.maxContextTokens),
           defaultReasoningLevel: null,
           reasoningLevels: Array.isArray(model.supportedEffortLevels)
             ? model.supportedEffortLevels.filter(Boolean)
@@ -134,4 +136,8 @@ export function createProviderModelCatalogLoaders({
       if (id === "codex-app-server") codexModelsCache = null;
     }
   };
+}
+
+function declaredContextWindow(value) {
+  return Number.isSafeInteger(value) && value > 0 ? { contextWindow: value } : {};
 }

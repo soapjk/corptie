@@ -231,6 +231,28 @@ handlers = {
     return readBootstrapCandidates(store, {maxCandidates:limit, isSessionBusy:sessionHasActiveRun,
       isAppliedProofCurrent:({binding, record}) => codexAppliedToolProofIsCurrent(binding, record, capabilityRevision)});
   },
+  readWorkspaceHandoffPage({ sessionId, lastCompletedTurnId, cursor }) {
+    if (!sessionId || !lastCompletedTurnId || lastCompletedTurnId.startsWith("corptie-empty:")) {
+      return { items: [], cursor: null };
+    }
+    const edge = cursor ?? store.selectOne(`SELECT created_at, id FROM session_items
+      WHERE session_id = ? AND turn_id = ? ORDER BY created_at DESC, id DESC LIMIT 1`,
+    [sessionId, lastCompletedTurnId]);
+    if (!edge) return { items: [], cursor: null, boundaryUnavailable: true };
+    const rows = store.selectAll(`SELECT id, type, status, turn_status AS turnStatus,
+      created_at, CASE WHEN length(COALESCE(presentation_text, text)) > 16000
+        THEN substr(COALESCE(presentation_text, text), 1, 8000)
+          || ' [… omitted; see the original Corptie message …] '
+          || substr(COALESCE(presentation_text, text), -8000)
+        ELSE COALESCE(presentation_text, text) END AS text
+      FROM session_items WHERE session_id = ? AND (created_at, id) ${cursor ? "<" : "<="} (?, ?)
+        AND type IN ('userMessage','agentMessage')
+        AND COALESCE(presentation_role, '') NOT IN ('commentary', 'reasoning')
+        AND turn_status IN ('completed','complete','succeeded')
+      ORDER BY created_at DESC, id DESC LIMIT 12`, [sessionId, edge.created_at, edge.id]);
+    const last = rows.at(-1);
+    return { items: rows, cursor: rows.length === 12 ? { created_at: last.created_at, id: last.id } : null };
+  },
   readWorkspaceTransitionCheckpoint(sessionId, bindingId) {
     const unsettled = store.listUnsettledSessionTurns(sessionId);
     const active = [...unsettled].reverse().find((turn) => !bindingId || turn.binding_id === bindingId)

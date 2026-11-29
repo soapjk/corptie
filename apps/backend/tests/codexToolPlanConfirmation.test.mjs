@@ -43,7 +43,7 @@ function restartedRuntime() {
 
 function storeWith(patch = {}) {
   return {
-    getSessionToolCatalogMaterialization: () => ({
+    getSessionToolCatalogMaterialization: async () => ({
       exposurePlan: { bootstrapSchemaHash: patch.recordBootstrapSchemaHash ?? plan.bootstrapSchemaHash },
       appliedVersion: patch.recordAppliedVersion ?? patch.appliedVersion ?? request.requestedVersion,
       appliedCatalogVersion: request.catalogVersion,
@@ -67,9 +67,9 @@ function storeWith(patch = {}) {
   };
 }
 
-test("a restarted Codex runtime restores an exact thread-start Tool receipt", () => {
+test("a restarted Codex runtime restores an exact thread-start Tool receipt", async () => {
   const runtime = restartedRuntime();
-  const confirmation = confirmOrRestoreCodexToolPlan({
+  const confirmation = await confirmOrRestoreCodexToolPlan({
     runtime, store: storeWith(), binding, plan, request
   });
   assert.equal(confirmation.restored, true);
@@ -128,8 +128,8 @@ test("startup proof still rejects contract drift when the persisted contract is 
   );
 });
 
-test("persisted legacy thread-fork claims are never restored as Provider confirmation", () => {
-  assert.throws(() => confirmOrRestoreCodexToolPlan({
+test("persisted legacy thread-fork claims are never restored as Provider confirmation", async () => {
+  await assert.rejects(() => confirmOrRestoreCodexToolPlan({
     runtime: restartedRuntime(),
     store: storeWith({ providerRevision: `thread-fork:${binding.providerSessionId}:claimed` }),
     binding,
@@ -138,9 +138,9 @@ test("persisted legacy thread-fork claims are never restored as Provider confirm
   }), { code: "PROVIDER_TOOL_APPLICATION_UNCONFIRMED" });
 });
 
-test("Tool-schema confirmation survives a new authorization materialization generation", () => {
+test("Tool-schema confirmation survives a new authorization materialization generation", async () => {
   const runtime = restartedRuntime();
-  const confirmation = confirmOrRestoreCodexToolPlan({
+  const confirmation = await confirmOrRestoreCodexToolPlan({
     runtime,
     store: storeWith({
       requestedVersion: "materialization:previous",
@@ -155,7 +155,7 @@ test("Tool-schema confirmation survives a new authorization materialization gene
   assert.equal(runtime.confirmThreadToolPlan(binding.providerSessionId, definitions).restored, true);
 });
 
-test("persisted confirmation recovery fails closed on binding, generation, or schema drift", () => {
+test("persisted confirmation recovery fails closed on binding, generation, or schema drift", async () => {
   for (const patch of [
     { providerBindingId: "binding:other" },
     { recordAppliedVersion: "materialization:other" },
@@ -164,14 +164,14 @@ test("persisted confirmation recovery fails closed on binding, generation, or sc
     { providerObservationKind: "thread_fork_inherited" },
     { providerRevision: "thread-start:thread:other:confirmed" }
   ]) {
-    assert.throws(() => confirmOrRestoreCodexToolPlan({
+    await assert.rejects(() => confirmOrRestoreCodexToolPlan({
       runtime: restartedRuntime(), store: storeWith(patch), binding, plan, request
     }), { code: "PROVIDER_TOOL_APPLICATION_UNCONFIRMED" });
   }
 });
 
-test("persisted confirmation recovery fails closed when materialization record or receipt is null", () => {
-  assert.throws(() => confirmOrRestoreCodexToolPlan({
+test("persisted confirmation recovery fails closed when materialization record or receipt is null", async () => {
+  await assert.rejects(() => confirmOrRestoreCodexToolPlan({
     runtime: restartedRuntime(),
     store: { getSessionToolCatalogMaterialization: () => null },
     binding,
@@ -179,7 +179,7 @@ test("persisted confirmation recovery fails closed when materialization record o
     request
   }), { code: "PROVIDER_TOOL_APPLICATION_UNCONFIRMED" });
 
-  assert.throws(() => confirmOrRestoreCodexToolPlan({
+  await assert.rejects(() => confirmOrRestoreCodexToolPlan({
     runtime: restartedRuntime(),
     store: { getSessionToolCatalogMaterialization: () => ({ providerReceipt: null }) },
     binding,

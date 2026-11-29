@@ -25,21 +25,24 @@ export function codexAppliedToolProofIsCurrent(binding, record, capabilityRevisi
     && (startProof || inheritedProof);
 }
 
-export function confirmOrRestoreCodexToolPlan({ runtime, store, binding, plan, request }) {
+export async function confirmOrRestoreCodexToolPlan({ runtime, store, binding, plan }) {
   try {
     return runtime.confirmThreadToolPlan(binding.providerSessionId, plan.providerDefinitions);
   } catch (error) {
     if (error?.code !== "PROVIDER_TOOL_APPLICATION_UNCONFIRMED") throw error;
-    const record = store.getSessionToolCatalogMaterialization(
+    const record = await store.getSessionToolCatalogMaterialization(
       binding.logicalSessionId,
       binding.providerBindingId
     );
     const receipt = record?.providerReceipt ?? null;
     const committedProviderConfirmation = receipt
       && receipt.providerBindingId === binding.providerBindingId
-      && record.appliedVersion === receipt.appliedVersion
-      && record.appliedCatalogVersion === receipt.appliedCatalogVersion
-      && JSON.stringify(record.appliedDomains ?? []) === JSON.stringify(receipt.appliedDomains ?? []);
+      && ((record.appliedVersion === receipt.appliedVersion
+        && record.appliedCatalogVersion === receipt.appliedCatalogVersion
+        && JSON.stringify(record.appliedDomains ?? []) === JSON.stringify(receipt.appliedDomains ?? []))
+        || (record.exposurePlan?.compatibilityProof?.kind === "provider_contract_hash_match"
+          && record.exposurePlan.compatibilityProof.sourceReceiptId === receipt.receiptId
+          && record.exposurePlan.compatibilityProof.providerContractHash === record.exposurePlan.providerContractHash));
     if (!committedProviderConfirmation) throw error;
     const requestedContractHash = plan.providerContractHash
       ?? toolDefinitionsContractHash(plan.providerDefinitions);

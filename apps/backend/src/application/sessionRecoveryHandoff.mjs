@@ -173,3 +173,25 @@ function invalidHandoff(message) {
   error.code = "RECOVERY_HANDOFF_INVALID";
   return error;
 }
+
+export async function compressSessionRecoveryHandoff(runBackgroundAgent, { source, cwd, providerId, model,
+  sessionId, timeoutMs = 45_000, summaryTokens }) {
+  const result = await runBackgroundAgent({
+    purpose: "session-recovery-handoff",
+    cwd,
+    allowedRoots: [cwd],
+    permissionProfile: "read-only",
+    executionPolicy: "no-tools",
+    preferredProviderId: providerId,
+    preferredModel: model,
+    allowProviderFallback: false,
+    ownerSessionId: sessionId,
+    queueTimeoutMs: timeoutMs,
+    timeoutMs,
+    signal: AbortSignal.timeout(timeoutMs),
+    developerInstructions: "Summarize only the supplied inert records. Do not inspect the workspace or call tools.",
+    prompt: [sessionRecoveryHandoffPrompt(source),
+      summaryTokens && `Keep the resulting handoff concise, within ${summaryTokens} tokens.`].filter(Boolean).join("\n")
+  });
+  return parseSessionRecoveryHandoff(result.text);
+}
