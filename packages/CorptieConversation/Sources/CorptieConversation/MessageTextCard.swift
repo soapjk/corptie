@@ -387,22 +387,92 @@ public struct UserMessageStatusIcon: View {
     public init(status: UserMessageStatusPresentation) { self.status = status }
     @Environment(\.locale) private var locale
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     public var body: some View {
         let detail = status.detail(languageCode: locale.language.languageCode?.identifier ?? "en")
-        let color: Color = switch status.tone {
-        case .neutral: .secondary
-        case .amber: .orange
-        case .green: .green
-        case .red: .red
-        }
-        Image(systemName: status.symbolName)
-            .font(.system(size: Self.symbolSize, weight: .medium))
-            .foregroundStyle(color)
+        UserMessageStatusGlyph(status: status)
+            .keyframeAnimator(initialValue: CGFloat(1), trigger: status.kind) { glyph, scale in
+                glyph.scaleEffect(reduceMotion ? 1 : scale)
+            } keyframes: { _ in
+                LinearKeyframe(0.90, duration: 0.06)
+                LinearKeyframe(1.0, duration: 0.08)
+            }
             .frame(width: Self.targetSize, height: Self.targetSize)
             .contentShape(Rectangle())
             .help(detail)
             .accessibilityLabel(detail)
             .offset(x: -Self.leadingOverhang, y: Self.bottomOverhang)
+    }
+}
+
+/// Paint each silhouette first, then its markings in opaque ink.
+public struct UserMessageStatusGlyph: View {
+    public let status: UserMessageStatusPresentation
+    public init(status: UserMessageStatusPresentation) { self.status = status }
+
+    public var body: some View {
+        Canvas { context, size in
+            context.scaleBy(x: size.width / 16, y: size.height / 16)
+            let tint: Color = switch status.tone {
+            case .neutral: Color(white: 0.78)
+            case .amber: .orange
+            case .green: .green
+            case .red: .red
+            }
+            let ink = GraphicsContext.Shading.color(Color(white: 0.10))
+            func line(_ points: [CGPoint], closed: Bool = false) -> Path {
+                Path { path in
+                    path.addLines(points)
+                    if closed { path.closeSubpath() }
+                }
+            }
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
+            func stroke(_ points: [CGPoint]) {
+                context.stroke(line(points), with: ink,
+                    style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round))
+            }
+            let fill = GraphicsContext.Shading.color(tint)
+            switch status.kind {
+            case .sending, .submitting:
+                context.fill(line([point(0,6), point(16,0), point(11,16), point(7,10)], closed: true), with: fill)
+                stroke([point(7,10), point(12,5)])
+            case .preparing:
+                context.fill(line([point(2,0), point(14,0), point(14,3), point(9,8),
+                                   point(14,13), point(14,16), point(2,16), point(2,13),
+                                   point(7,8), point(2,3)], closed: true), with: fill)
+                stroke([point(5,3), point(11,3)])
+            case .deliveryBlocked:
+                context.fill(Path(roundedRect: CGRect(x:4,y:0,width:8,height:10), cornerRadius:4), with: fill)
+                context.fill(Path(roundedRect: CGRect(x:1,y:6,width:14,height:10), cornerRadius:2), with: fill)
+                stroke([point(8,9),point(8,12)])
+            default:
+                context.fill(Path(ellipseIn: CGRect(x:0,y:0,width:16,height:16)), with: fill)
+                switch status.kind {
+                case .queued: stroke([point(8,3),point(8,8),point(12,10)])
+                case .accepted: stroke([point(4,8),point(7,11),point(12,5)])
+                case .cancelled:
+                    stroke([point(5,5),point(11,11)])
+                    stroke([point(11,5),point(5,11)])
+                case .processingPaused, .retryStopped:
+                    stroke([point(6,4),point(6,12)])
+                    stroke([point(10,4),point(10,12)])
+                case .uploading:
+                    stroke([point(8,12),point(8,4)])
+                    stroke([point(4,8),point(8,4),point(12,8)])
+                case .deliveryFailed, .processingFailed:
+                    stroke([point(8,3),point(8,9)])
+                    context.fill(Path(ellipseIn:CGRect(x:7,y:11,width:2,height:2)), with: ink)
+                case .processing, .waitingToSend, .retrying, .deliveryUnknown:
+                    let mark = status.kind == .processing ? "ellipsis" :
+                        (status.kind == .deliveryUnknown ? "questionmark" : "arrow.clockwise")
+                    context.draw(Text(Image(systemName: mark)).font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(Color(white: 0.10)), at: point(8,8))
+                default: break
+                }
+            }
+        }
+        .frame(width: UserMessageStatusIcon.symbolSize, height: UserMessageStatusIcon.symbolSize)
     }
 }
 

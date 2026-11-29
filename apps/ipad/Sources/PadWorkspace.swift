@@ -2154,15 +2154,16 @@ final class PadWorkspace {
         }
     }
 
-    func refreshPreparedCapabilities(_ connection: PadConnection, sessionID: String) async {
-        guard selection == sessionID else { return }
+    func refreshPreparedCapabilities(_ connection: PadConnection, sessionID: String) async -> String? {
+        guard selection == sessionID else { return nil }
         let generation = timelineGeneration
         do {
             let api = ClientSessionAPI(transport: try await connection.transport())
             let snapshot = try await api.capabilities(sessionId: sessionID)
-            guard !Task.isCancelled, selection == sessionID, timelineGeneration == generation else { return }
+            guard !Task.isCancelled, selection == sessionID, timelineGeneration == generation else { return nil }
             capabilities = snapshot
-        } catch { /* Preserve authoritative projection and the existing draft. */ }
+            return nil
+        } catch { return error.localizedDescription }
     }
 
     func loadCommandCatalog(_ connection: PadConnection) async {
