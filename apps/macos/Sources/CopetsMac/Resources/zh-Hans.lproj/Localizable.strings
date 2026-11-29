@@ -2798,3 +2798,4 @@
 "/%@/ · %d matching paths" = "/%@/ · 当前匹配 %d 项";
 "Ignore /%@/ including future files" = "忽略整个 /%@/，包括以后新增的文件";
 "Ignore only the listed paths" = "只忽略本次列出的路径";
+"Could not start Corptie." = "无法启动 Corptie。";

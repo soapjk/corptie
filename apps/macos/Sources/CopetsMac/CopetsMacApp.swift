@@ -7,7 +7,21 @@ import UserNotifications
 
 @main
 enum CorptieMacLauncher {
+    @MainActor
     static func main() {
+        if CorptieAppEnvironment.canManageProductionBackend {
+            let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            do {
+                guard try ProductionInstanceLock.acquire(in: support.appendingPathComponent("Corptie", isDirectory: true))
+                else { return }
+            } catch {
+                NSLog("Corptie could not acquire its production application lock: %@", error.localizedDescription)
+                let alert = NSAlert(error: error)
+                alert.messageText = L10n("Could not start Corptie.")
+                alert.runModal()
+                return
+            }
+        }
         if #available(macOS 15.0, *) {
             ExplicitWindowLaunchApp.main()
         } else {

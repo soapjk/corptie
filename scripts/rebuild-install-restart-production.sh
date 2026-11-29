@@ -403,7 +403,7 @@ cleanup() {
 
   if [[ "${STOPPED_PRODUCTION}" == true && "${FINISHED}" != true && -d "${APP_PATH}" ]]; then
     echo "Upgrade did not finish; reopening the installed Corptie app." >&2
-    open -na "${APP_PATH}" >/dev/null 2>&1 || true
+    open -a "${APP_PATH}" >/dev/null 2>&1 || true
   fi
   exit "${status}"
 }
@@ -538,7 +538,7 @@ while :; do
 
   if (( health_status == 0 )); then
     echo "Opening the newly installed Corptie app..."
-    open -na "${APP_PATH}"
+    open -a "${APP_PATH}"
     FINISHED=true
     [[ -z "${OLD_APP}" ]] || rm -rf "${OLD_APP}"
     OLD_APP=""
