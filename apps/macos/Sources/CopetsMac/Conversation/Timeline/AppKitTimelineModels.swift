@@ -16,13 +16,11 @@ struct ConversationReplyIdentity: Equatable {
 enum ReplyIdentityLayout {
     static let avatarSize: CGFloat = 32
     static let headerHeight: CGFloat = 36
-    static let topSpacing: CGFloat = 8
+    static let topSpacing: CGFloat = 2
     static let bottomSpacing: CGFloat = 0
 }
 
 struct AppKitChatTimelineRow: Identifiable {
-    /// Prose immediately following the process card in the same reply.
-    var followsReplyProcess = false
     var memorySourceItemIDs: [String] = []
     var memoryMarkers: [MessageMemoryBadge] = []
 
@@ -38,8 +36,9 @@ struct AppKitChatTimelineRow: Identifiable {
 
     static let memoryMarkerInset: CGFloat = 20
     var needsMemoryInset: Bool { !memoryMarkers.isEmpty && (nativeStyle == .user || !showsReplyActions) }
-    // With the two exterior row insets and table spacing this leaves ~8pt.
-    static let processProseTopInset: CGFloat = 5
+    private var isReplyProse: Bool { nativeStyle == .agent && contentSurfaceRole == .assistant }
+    var contentTopInset: CGFloat { isReplyProse ? 2 : MessageCardMetrics.contentInset }
+    var bottomRowInset: CGFloat { isReplyProse && !isCommentary ? 6 : MessageCardMetrics.rowInset }
     var processParentID: String? = nil
     var phaseButtonTitle: String? = nil
     var processStep: NativeExecutionTimelineStep? = nil
@@ -489,7 +488,6 @@ enum SDKRowContainerResetPolicy {
               previous.title == next.title, previous.metadata == next.metadata,
               previous.showsHeader == next.showsHeader, previous.isExpanded == next.isExpanded,
               previous.showsReplyActions == next.showsReplyActions,
-              previous.followsReplyProcess == next.followsReplyProcess,
               (previous.replyIdentity == nil) == (next.replyIdentity == nil),
               previous.images.isEmpty, next.images.isEmpty,
               previous.actions.isEmpty, next.actions.isEmpty,

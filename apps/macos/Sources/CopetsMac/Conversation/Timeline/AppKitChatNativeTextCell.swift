@@ -432,7 +432,6 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         if representedRowID == row.id, renderedRow?.sessionID == row.sessionID,
            representedContentRevision == row.contentRevision, representedImageGeometries == row.imageGeometries,
            (representedReplyIdentity != row.replyIdentity || renderedRow?.memoryMarkers != row.memoryMarkers),
-           renderedRow?.followsReplyProcess == row.followsReplyProcess,
            renderedWidth == availableWidth, let measuredLayout {
             // Update chrome without rebinding the message's text or attachments.
             let markerChanged = renderedRow?.memoryMarkers != row.memoryMarkers
@@ -547,7 +546,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         messageActionBar.alphaValue = 1
         timeSeparatorLabel.stringValue = row.timeSeparatorText ?? ""
         timeSeparatorLabel.isHidden = layout.timeSeparatorHeight == 0
-        cardTopConstraint.constant = layout.timeSeparatorHeight + row.replyIdentityHeight + (row.followsReplyProcess ? MessageCardMetrics.rowInset : layout.typography.rowInset)
+        cardTopConstraint.constant = layout.timeSeparatorHeight + row.replyIdentityHeight + MessageCardMetrics.rowInset
         cardLeadingConstraint.constant = ReplyLeadingLayout.cardLeading(for: row, skin: skin)
         messageActionBarLeadingConstraint.constant = MessageCardMetrics.contentInset - ReplyActionBar.leadingImageInset
         cardLeadingConstraint.isActive = row.nativeStyle != .user
@@ -727,7 +726,6 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         guard representedRowID == row.id, renderedRow?.sessionID == row.sessionID,
               representedContentRevision == row.contentRevision,
               representedReplyIdentity == row.replyIdentity,
-              renderedRow?.followsReplyProcess == row.followsReplyProcess,
               renderedRow?.memoryMarkers == row.memoryMarkers,
               representedImageGeometries == row.imageGeometries else { return .needsContent }
         let typography = row.readingTypography(skin.typography(for: row.nativeStyle == .user ? .user : .assistant))
@@ -761,13 +759,13 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
             cardLeadingConstraint.constant = ReplyLeadingLayout.cardLeading(for: row, skin: skin)
         }
         timeSeparatorLabel.isHidden = layout.timeSeparatorHeight == 0
-        cardTopConstraint.constant = layout.timeSeparatorHeight + (renderedRow?.replyIdentityHeight ?? 0) + (renderedRow?.followsReplyProcess == true ? MessageCardMetrics.rowInset : layout.typography.rowInset)
-        cardBottomStandardConstraint.constant = -layout.typography.rowInset
-        cardBottomWithMessageActionsConstraint.constant = -26 - layout.typography.rowInset
+        cardTopConstraint.constant = layout.timeSeparatorHeight + (renderedRow?.replyIdentityHeight ?? 0) + MessageCardMetrics.rowInset
+        cardBottomStandardConstraint.constant = -(renderedRow?.bottomRowInset ?? MessageCardMetrics.rowInset)
+        cardBottomWithMessageActionsConstraint.constant = -26 - (renderedRow?.bottomRowInset ?? MessageCardMetrics.rowInset)
         let markerInset = renderedRow?.needsMemoryInset == true ? AppKitChatTimelineRow.memoryMarkerInset : 0
         let topInset = renderedRow?.nativeStyle == .user ? markerInset : 0
         let bottomInset = renderedRow?.nativeStyle == .user ? 0 : markerInset
-        let proseInset = renderedRow?.followsReplyProcess == true ? AppKitChatTimelineRow.processProseTopInset : MessageCardMetrics.contentInset
+        let proseInset = renderedRow?.contentTopInset ?? MessageCardMetrics.contentInset
         labelTopToCardConstraint.constant = proseInset + topInset
         imageTopToCardConstraint.constant = MessageCardMetrics.contentInset + topInset
         titleTopConstraint.constant = 9 + topInset

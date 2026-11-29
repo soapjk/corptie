@@ -407,7 +407,7 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
         for index in [2, 7] {
             let original = LegacyTimelineLayoutReference.shared.layout(for: base[index], columnWidth: 640)
             let decorated = LegacyTimelineLayoutReference.shared.layout(for: rows[index], columnWidth: 640)
-            XCTAssertEqual(decorated.rowHeight, original.rowHeight + 44)
+            XCTAssertEqual(decorated.rowHeight, original.rowHeight + ReplyIdentityLayout.topSpacing + ReplyIdentityLayout.headerHeight)
             XCTAssertEqual(decorated.cardHeight, original.cardHeight)
             XCTAssertEqual(decorated.cardWidth, original.cardWidth)
             XCTAssertTrue(decorated.attributedText === original.attributedText)
@@ -417,7 +417,7 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
         XCTAssertEqual(expanded.indices.filter { expanded[$0].replyIdentity != nil }, [2, 7])
     }
 
-    func testProcessProseSpacingUsesSameReplyBoundaryAndRecomputesReusedRows() throws {
+    func testProseInsetsBelongToTheRowAcrossTurnBoundaries() throws {
         let projection = builder() // The layout relation must work without identity metadata.
         let process = ChatDisplayEntry(kind: .process(turnId: "turn:one", items: [try item([
             "id": "tool", "type": "mcpToolCall", "presentationRole": NSNull()
@@ -428,9 +428,10 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
         let rows = projection.applyingReplyIdentity(to: entries.map {
             projection.nativeAppKitRow($0, expandedTurnIds: [])
         }, entries: entries)
-        XCTAssertEqual(rows.map(\.followsReplyProcess), [false, true, false])
+        XCTAssertEqual(rows[1].contentTopInset, 2)
+        XCTAssertEqual(rows[2].contentTopInset, rows[1].contentTopInset)
         let reused = projection.applyingReplyIdentity(to: [rows[1]], entries: [body])
-        XCTAssertFalse(reused[0].followsReplyProcess)
+        XCTAssertEqual(reused[0].contentTopInset, rows[1].contentTopInset)
         XCTAssertEqual(reused[0].contentRevision, rows[1].contentRevision)
     }
 

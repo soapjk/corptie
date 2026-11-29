@@ -301,7 +301,7 @@ struct MacSharedMessageTextCard: View {
             if let identity = row.replyIdentity {
                 MacReplyIdentityHeader(identity: identity, skin: skin)
                     .padding(.horizontal, ReplyLeadingLayout.contentLeading)
-                    .padding(.top, ReplyIdentityLayout.topSpacing + layout.typography.rowInset)
+                    .padding(.top, ReplyIdentityLayout.topSpacing + MessageCardMetrics.rowInset)
                     .padding(.bottom, ReplyIdentityLayout.bottomSpacing)
             }
             Group {
@@ -351,7 +351,7 @@ struct MacSharedMessageTextCard: View {
                 else {
                     MacOrdinaryMessageCardRegion(messageID: row.id, style: row.nativeStyle,
                         isCommentary: row.isCommentary, surfaceRole: row.contentSurfaceRole,
-                        followsReplyProcess: row.followsReplyProcess,
+                        contentTopInset: row.contentTopInset,
                         cardWidth: layout.cardWidth, text: layout.attributedText, blocks: layout.richBlocks,
                         imageLayout: layout.imageLayout, images: row.images, actions: row.actions,
                         memoryMarkers: row.showsReplyActions && row.nativeStyle == .agent ? [] : row.memoryMarkers,
@@ -367,13 +367,14 @@ struct MacSharedMessageTextCard: View {
                 alignment: row.nativeStyle == .user ? .topTrailing : .topLeading)
             .padding(.leading, ReplyLeadingLayout.cardLeading(for: row, skin: skin))
             .padding(.trailing, row.nativeStyle == .user ? ChatBubbleWidthPolicy.userTrailingInset : 2)
-            .padding(.top, row.replyIdentity != nil ? 0 : (row.followsReplyProcess ? MessageCardMetrics.rowInset : layout.typography.rowInset))
-            .padding(.bottom, layout.typography.rowInset)
+            .padding(.top, row.replyIdentity != nil ? 0 : MessageCardMetrics.rowInset)
+            .padding(.bottom, row.showsReplyActions ? MessageCardMetrics.rowInset : row.bottomRowInset)
             if row.showsReplyActions {
                 ReplyActions(row: row, copy: copy, performAction: performAction)
                     .frame(width: min(ReplyActionBar.width(for: row), layout.cardWidth - 4), height: 22)
                     .frame(maxWidth: .infinity, minHeight: 26, maxHeight: 26, alignment: .topLeading)
                     .padding(.leading, ReplyLeadingLayout.cardLeading(for: row, skin: skin) + MessageCardMetrics.contentInset - ReplyActionBar.leadingImageInset)
+                    .padding(.bottom, row.bottomRowInset - MessageCardMetrics.rowInset)
             }
         }
         .environment(\.conversationSkin, skin)
@@ -389,7 +390,7 @@ private struct MacOrdinaryMessageCardRegion: View {
     let style: AppKitChatTimelineRow.NativeStyle
     let isCommentary: Bool
     let surfaceRole: ConversationSurfaceRole
-    let followsReplyProcess: Bool
+    let contentTopInset: CGFloat
     let cardWidth: CGFloat
     let text: NSAttributedString
     let blocks: [NativeTimelineLayoutCache.Layout.RichBlock]
@@ -424,7 +425,7 @@ private struct MacOrdinaryMessageCardRegion: View {
             cardHeight: nil,
             status: presentedMessageStatus, rendersStatusGlow: false,
             surfaceRole: surfaceRole, scrollsContent: scrollsUserContent,
-            contentTopInset: (followsReplyProcess ? AppKitChatTimelineRow.processProseTopInset : MessageCardMetrics.contentInset)
+            contentTopInset: contentTopInset
                 + (style == .user && !memoryMarkers.isEmpty ? AppKitChatTimelineRow.memoryMarkerInset : 0), copy: copy) {
             VStack(alignment: .leading, spacing: 0) {
                 if let source = source {
@@ -979,7 +980,6 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
     func reflow(_ row: AppKitChatTimelineRow, availableWidth: CGFloat) -> TimelineCellReflow {
         guard self.row?.id == row.id, self.row?.sessionID == row.sessionID,
               self.row?.contentRevision == row.contentRevision, self.row?.replyIdentity == row.replyIdentity,
-              self.row?.followsReplyProcess == row.followsReplyProcess,
               self.row?.memoryMarkers == row.memoryMarkers,
               representedImageGeometries == row.imageGeometries else { return .needsContent }
         let typography = row.readingTypography(skin.typography(for: row.nativeStyle == .user ? .user : .assistant))

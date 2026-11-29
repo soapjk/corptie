@@ -1084,7 +1084,6 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
             previousRows[index].contentRevision != nextRows[index].contentRevision
                 || previousRows[index].replyIdentity != nextRows[index].replyIdentity
                 || previousRows[index].memoryMarkers != nextRows[index].memoryMarkers
-                || previousRows[index].followsReplyProcess != nextRows[index].followsReplyProcess
         })
         guard !changed.isEmpty else { return }
         let processExpansionChanged = changed.contains {
@@ -1114,7 +1113,6 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
         let geometryChanges = IndexSet(changed.filter {
             let previous = previousRows[$0], next = nextRows[$0]
             return previous.contentRevision != next.contentRevision || previous.replyIdentity != next.replyIdentity
-                || previous.followsReplyProcess != next.followsReplyProcess
                 || previous.needsMemoryInset != next.needsMemoryInset
         })
         guard !geometryChanges.isEmpty else { return }
@@ -1148,7 +1146,6 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
                 && SDKRowContainerResetPolicy.canRetainForAppend(previous: previous, next: next)))
             || previous.needsMemoryInset != next.needsMemoryInset
             || (previous.replyIdentity == nil) != (next.replyIdentity == nil)
-            || previous.followsReplyProcess != next.followsReplyProcess
     }
 
     private func applyStructuralDifference(
@@ -1175,8 +1172,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
             }
             guard previous.contentRevision != row.contentRevision
                 || previous.memoryMarkers != row.memoryMarkers
-                || previous.replyIdentity != row.replyIdentity
-                || previous.followsReplyProcess != row.followsReplyProcess else { continue }
+                || previous.replyIdentity != row.replyIdentity else { continue }
             changedRows.insert(index)
             if requiresSDKRowReset(previous: previous, next: row) { resetSDKRows.insert(index) }
             let key = CellCacheKey(sessionID: representedSessionID, rowID: row.id, revision: previous.contentRevision)

@@ -14,7 +14,6 @@ final class AppKitChatTimelineControlTests: XCTestCase {
                     height: 700, useSharedProcessCards: true)
                 h.coordinator.updateSkin(skin)
                 var body = row(id: "process-body", text: "我会把锁定页修正打成独立版本。", showsHeader: false)
-                body.followsReplyProcess = true
                 func process(_ expanded: Bool) -> AppKitChatTimelineRow {
                     var row = AppKitChatTimelineRow(id: "process", contentRevision: expanded ? 1 : 0,
                         nativeText: "Command inProgress", copyText: "Command inProgress", nativeStyle: .process,
@@ -34,7 +33,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
                     // Process chrome ends one exterior row inset before its row ends.
                     let cardBottom = h.tableView.rect(ofRow: 0).maxY - MessageCardMetrics.rowInset
                     let gap = textFrame.minY - cardBottom
-                    XCTAssertEqual(gap, 8, accuracy: 1,
+                    XCTAssertEqual(gap, 5, accuracy: 1,
                         "Process and prose retain a compact positive gap")
                     let manager = try XCTUnwrap(text.layoutManager)
                     let container = try XCTUnwrap(text.textContainer)
@@ -54,15 +53,14 @@ final class AppKitChatTimelineControlTests: XCTestCase {
                     XCTAssertEqual(text.string, body.nativeText)
                     XCTAssertTrue(text.isSelectable)
                 }
-                // Same content revision, different reply boundary: restore ordinary spacing.
-                body.followsReplyProcess = false
-                h.coordinator.apply(rows: [process(false), body])
+                // A standalone reply uses the same intrinsic top inset.
+                h.coordinator.apply(rows: [body])
                 await settlePositionPublication()
-                let cell = try XCTUnwrap(h.tableView.view(atColumn: 0, row: 1, makeIfNecessary: true))
+                let cell = try XCTUnwrap(h.tableView.view(atColumn: 0, row: 0, makeIfNecessary: true))
                 let text = try XCTUnwrap(textView(in: cell, identifier: "chat.timeline.body"))
                 let restored = text.convert(text.bounds, to: h.tableView).minY
-                    - (h.tableView.rect(ofRow: 0).maxY - MessageCardMetrics.rowInset)
-                XCTAssertEqual(restored, 2 + skin.typography(for: .assistant).rowInset + 10, accuracy: 1)
+                    - h.tableView.rect(ofRow: 0).minY
+                XCTAssertEqual(restored, MessageCardMetrics.rowInset + body.contentTopInset, accuracy: 1)
             }
         }
     }
@@ -2857,13 +2855,11 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         let prefix = "我会对照这个会话的合并记录和对应工作树的 Git 状态，"
         let full = prefix + "查清“有冲突”指的是当前状态还是之前的失败记录。"
         var reply = row(id: "wrapped-reply", text: prefix, showsHeader: false)
-        reply.followsReplyProcess = true
         h.coordinator.apply(rows: history + [reply])
         await settlePositionPublication()
         let last = history.count
         let previousHeight = h.tableView.rect(ofRow: last).height
         reply = row(id: reply.id, revision: reply.contentRevision + 1, text: full, showsHeader: false)
-        reply.followsReplyProcess = true
         h.coordinator.apply(rows: history + [reply])
         await settlePositionPublication()
         // A native scroll can reach the bottom before follow state is published.

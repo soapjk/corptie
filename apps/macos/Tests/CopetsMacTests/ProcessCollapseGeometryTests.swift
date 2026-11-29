@@ -58,7 +58,6 @@ final class ProcessCollapseGeometryTests: XCTestCase {
                 expandedTurnIds: expanded ? [entry.processDisclosureID] : [])
             var body = text("body", "我先查看实际消息和执行记录，确认连续输入卡在受理、执行还是回复展示。\n第二行正文边界探针。")
             body.contentRevision = bodyRevision
-            body.followsReplyProcess = true
             let tail = trailingHistory ? (0..<20).map { text("tail:\($0)", "Later message \($0)") } : []
             coordinator.apply(rows: history + [process, body] + tail)
         }
