@@ -43,10 +43,11 @@ export class CoordinationProgressService {
   scheduleDispatch(id){for(const row of this.store.selectAll('SELECT batch_id FROM coordination_progress_assignments WHERE dispatch_id=?',[id]))this.schedule(row.batch_id);}
   schedule(batchId){if(this.pending.has(batchId))return;this.pending.add(batchId);setImmediate(()=>{this.pending.delete(batchId);if(!this.store.db)return;try{this.refresh(batchId);}catch(error){console.warn('[coordination-progress]',error.code??error.message);}});}
   facts(batch,offset=null){
-    return this.store.selectAll(`SELECT a.*,json_extract(d.request_json,'$.action') AS request_action,cr.dispatch_id AS reclaimed_dispatch,op.status AS mailbox_project_status,
+    return this.store.selectAll(`SELECT a.*,(SELECT charge.status FROM verification_budget_charges charge
+        WHERE charge.operation_id=d.operation_id ORDER BY charge.created_at DESC,charge.rowid DESC LIMIT 1) AS verification_status,json_extract(d.request_json,'$.action') AS request_action,cr.completed_at AS reclaimed_at,cr.dispatch_id AS reclaimed_dispatch,op.status AS mailbox_project_status,
       json_extract(d.request_json,'$.closeoutMode') AS review_mode,
       json_extract(report.authorization_json,'$.purpose') AS report_purpose,report.disposition AS report_disposition,
-      review_turn.execution_status AS review_status,op.updated_at AS mailbox_updated_at,op.last_error AS mailbox_error,d.status AS dispatch_state,d.target_task_id,d.error_message,d.error_code,d.operation_id,d.updated_at,d.runtime_json,
+      review_turn.execution_status AS review_status,op.updated_at AS mailbox_updated_at,op.last_error AS mailbox_error,d.status AS dispatch_state,d.created_at AS dispatched_at,d.target_task_id,d.error_message,d.error_code,d.operation_id,d.updated_at,d.runtime_json,
       t.title,t.current_session_id,t.lifecycle_state,t.deletion_status,s.status AS session_status,
       CASE WHEN t.deletion_status='deleted' OR delivery.state='completed' THEN (
         SELECT json_group_array(json_object('artifactId',p.artifact_id,'title',file.title,'version',p.version,'contentHash',p.content_hash))
@@ -72,12 +73,12 @@ export class CoordinationProgressService {
         WHERE recent.child_task_id=COALESCE(d.target_task_id,a.task_id) AND (recent.created_at>=COALESCE(d.created_at,a.created_at) OR json_extract(d.request_json,'$.action')='request_reclamation'
           OR recent.operation_id=cr.operation_id)
         ORDER BY recent.created_at DESC,recent.rowid DESC LIMIT 1)
-      WHERE a.batch_id=? AND (json_extract(d.request_json,'$.action')='request_reclamation' OR json_extract(a.state_json,'$.reclamationRequested')=1 OR COALESCE(d.target_task_id,a.task_id) IS NULL OR (t.id IS NOT NULL AND t.lifecycle_state<>'done' AND COALESCE(t.archived,0)=0) OR ((t.deletion_status='deleted' OR delivery.state='completed') AND EXISTS (SELECT 1 FROM artifact_consumer_pins p WHERE p.kind='delivery' AND p.source_part=t.id AND p.source_id=t.parent_task_id))) ORDER BY a.assignment_id LIMIT ? OFFSET ?`,[batch.batch_id,offset===null?10001:21,offset??0]).map(row=>({
+      WHERE a.batch_id=? AND (cr.completed_at IS NOT NULL OR json_extract(d.request_json,'$.action')='request_reclamation' OR json_extract(a.state_json,'$.reclamationRequested')=1 OR COALESCE(d.target_task_id,a.task_id) IS NULL OR (t.id IS NOT NULL AND t.lifecycle_state<>'done' AND COALESCE(t.archived,0)=0) OR ((t.deletion_status='deleted' OR delivery.state='completed') AND EXISTS (SELECT 1 FROM artifact_consumer_pins p WHERE p.kind='delivery' AND p.source_part=t.id AND p.source_id=t.parent_task_id))) ORDER BY a.assignment_id LIMIT ? OFFSET ?`,[batch.batch_id,offset===null?10001:21,offset??0]).map(row=>({
       reclamationRequested:Boolean(row.reclaimed_dispatch && row.reclaimed_dispatch===row.dispatch_id)||row.request_action==='request_reclamation'||JSON.parse(row.state_json||'{}')?.reclamationRequested===true,
       reviewStatus:row.review_mode==='model_review' && row.report_purpose==='shadow_report'
         ? row.report_disposition==='pending' ? 'queued' : row.review_status==='running' ? 'reviewing' : null : null,
       reclaimed:row.deletion_status==='deleted' && !row.reclamation_phase,
-      mailboxFailed:row.mailbox_project_status==='failed',
+      dispatchId:row.dispatch_id,dispatchedAt:row.dispatched_at,verificationStatus:row.verification_status,mailboxFailed:row.mailbox_project_status==='failed',
       mailboxWorkStatus:row.mailbox_project_status,
       attentionOwner:row.delivery_id??row.dispatch_id??row.assignment_id,preparedState:row.state_json,assignmentId:row.assignment_id,taskId:row.target_task_id??row.task_id,sessionId:row.current_session_id,
       title:row.title || row.requested_title || JSON.parse(row.state_json || '{}')?.title || '准备子任务',
@@ -92,7 +93,7 @@ export class CoordinationProgressService {
       executionState:row.session_status,waitingInput:row.session_status==='blocked' && (!row.dispatch_state || row.dispatch_state==='running'),
       continuationState:row.error_code===MANUAL_CHILD_STOP&&manualChildHold(this.store,row.target_task_id??row.task_id)?'paused_user':null,
       inconsistent:row.dispatch_state==='running' && ['complete','completed','failed','cancelled'].includes(row.session_status),
-      deliveryVerified:row.delivery_state==='completed'||(row.deletion_status==='deleted' && row.files_json!=='[]' && !!row.files_json),acceptanceVerified:row.delivery_state==='completed'&&row.lifecycle_state==='done',
+      deliveryVerified:Boolean(row.reclaimed_at)||row.delivery_state==='completed'||(row.deletion_status==='deleted' && row.files_json!=='[]' && !!row.files_json),acceptanceVerified:row.delivery_state==='completed'&&row.lifecycle_state==='done',
       summary:row.summary,reason:(row.mailbox_project_status==='failed' ? row.mailbox_error : null)??row.delivery_error??row.reclamation_error??(row.dispatch_state==='failed' && !row.target_task_id && !row.operation_id
         ? preparationFailureReason(row)
         : ['completed','queued','running'].includes(row.dispatch_state)?'':row.error_message??''),
@@ -109,6 +110,14 @@ export class CoordinationProgressService {
     [sessionId,requestId,batch.source_session_id,id]);
     if (request) repairDispatchResponse(this.store,sessionId,request,batch.batch_id,JSON.parse(request.dispatch_json));
     return true;
+  }
+  replyAnchor(sessionId, ownerId, requestId, turnId, bindingId=null) {
+    if (requestId) return this.store.selectOne(`SELECT i.id,i.turn_id,i.created_at,i.binding_id
+      FROM coordination_requests r JOIN session_items i ON i.session_id=? AND i.id=r.response_item_id
+      WHERE r.request_id=? AND r.main_session_id=? AND i.type='agentMessage'`,[sessionId,requestId,ownerId]);
+    return this.store.selectOne(`SELECT id,turn_id,created_at,binding_id FROM session_items
+      WHERE session_id=? AND turn_id=? AND (? IS NULL OR binding_id=?) AND type='agentMessage' AND presentation_role='final_answer'
+      ORDER BY created_at DESC LIMIT 1`,[sessionId,turnId,bindingId,bindingId]);
   }
   refresh(batchId){
     const batch=this.batch(batchId);if(!batch)return null;
@@ -148,6 +157,9 @@ export class CoordinationProgressService {
     for(const fact of facts){const data=JSON.stringify(projectCoordinationAssignment(fact));if(data!==fact.preparedState){
       this.store.db.run('UPDATE coordination_progress_assignments SET state_json=?,task_id=COALESCE(task_id,?) WHERE batch_id=? AND assignment_id=?',[data,fact.taskId,batchId,fact.assignmentId]);preparedChanged=true;}}
     const planId=facts.some(fact=>fact.reclamationRequested) ? null : this.checklists?.repository.planForBatch(batchId);
+    const requestId = /^coordination:(request:[^:]+):\d+$/.exec(batch.source_turn_id)?.[1];
+    const reply = !planId && this.replyAnchor(session.id,batch.source_session_id,requestId,batch.source_turn_id);
+    if (reply) snapshot.replyItemId=reply.id;
     if(batch.snapshot_json===JSON.stringify(snapshot)){
       if ((planId || !snapshot.total) && this.removeBatchCard(session.id,batch) && planId) this.refreshGroup(planId);
       if (preparedChanged) {
@@ -160,8 +172,8 @@ export class CoordinationProgressService {
     this.store.runInTransaction(()=>{
       this.store.db.run('UPDATE coordination_progress_batches SET revision=?,snapshot_json=? WHERE batch_id=?',[snapshot.revision,JSON.stringify(snapshot),batchId]);
       const text=['子任务进展',...snapshot.items.map(item=>`${item.title} · ${item.state}${item.summary?'：'+item.summary:''}`),snapshot.focus,snapshot.decision].filter(Boolean).join('\n');
-      const item={id:`coordination-progress:${batchId}`,turnId:`coordination-progress:${batchId}`,type:'coordinationProgress',title:'子任务进展',text,
-        presentationRole:'system_event',status:'completed',turnStatus:'completed',createdAt:batch.created_at,coordinationProgress:snapshot};
+      const item={id:`coordination-progress:${batchId}`,turnId:reply?.turn_id??`coordination-progress:${batchId}`,bindingId:reply?.binding_id,type:'coordinationProgress',title:'子任务进展',text,
+        presentationRole:'system_event',status:'completed',turnStatus:'completed',createdAt:reply ? new Date(Date.parse(reply.created_at)+1).toISOString() : batch.created_at,coordinationProgress:snapshot};
       if(snapshot.total>0&&!planId)this.store.upsertTimelineItemProjection(session.id,{...item,rawMetadataJSON:JSON.stringify(item)});
     });
     const stage=snapshot.total>0&&snapshot.counts.accepted===snapshot.total?'accepted'
@@ -178,11 +190,15 @@ export class CoordinationProgressService {
     const route=this.store.getLogicalSession(plan.logicalSessionId);if(!route?.legacySessionId)return null;
     const dispatchIds=[...new Set(plan.steps.map(s=>s.assignment?.dispatchId).filter(Boolean))];
     const batches=this.store.selectAll(`SELECT b.* FROM coordination_progress_batches b JOIN execution_plan_batches p ON p.batch_id=b.batch_id WHERE p.plan_id=? AND EXISTS(SELECT 1 FROM coordination_progress_assignments a WHERE a.batch_id=b.batch_id AND a.dispatch_id IN (SELECT value FROM json_each(?))) ORDER BY b.created_at,b.rowid`,[planId,JSON.stringify(dispatchIds)]);
-    const latest=new Map();for(const batch of batches)for(const fact of this.facts(batch))latest.set(fact.taskId??fact.assignmentId,fact);
+    const latest=new Map();for(const batch of batches)for(const fact of this.facts(batch)){
+      const key=fact.taskId??fact.assignmentId, previous=latest.get(key);
+      if (!previous || (previous.dispatchedAt??'') <= (fact.dispatchedAt??'')) latest.set(key,fact);
+    }
     const assignments=new Map(),waits=repository.waits(planId);
     for(const step of plan.steps)if(step.assignment){
       const resolved=this.checklists.resolveAssignment(plan.taskId,step.assignment);
       const id=resolved.taskId??step.stepId,fact=latest.get(id);
+      if (fact?.dispatchId && step.assignment.dispatchId && fact.dispatchId!==step.assignment.dispatchId) continue;
       const childRuntime=resolved.taskId&&this.store.selectOne(`SELECT r.* FROM execution_checklist_runtime r JOIN execution_checklist_plans p USING(plan_id)
         WHERE p.task_id=? AND r.enabled=1 AND r.state NOT IN ('completed','cancelled') ORDER BY r.updated_at DESC LIMIT 1`,[resolved.taskId]);
       const childOperation=childRuntime?.operation_id&&this.store.getAgentTask(childRuntime.operation_id);
@@ -191,8 +207,8 @@ export class CoordinationProgressService {
       const continuationState=held?'paused_user':step.status==='blocked'?'needs_attention':childRuntime?.state==='running'&&childOperation?.status==='queued'?'queued':childRuntime?.state??(wait&&wait.kind!=='decision'?'waiting_dependency':null);
       const fallback={assignmentId:step.stepId,taskId:resolved.taskId,sessionId:resolved.sessionId,title:resolved.title==='关联任务不可用'?step.text:resolved.title,
         dispatchState:step.status==='blocked'?'blocked':step.status==='completed'?'completed':resolved.status??'queued',summary:step.reason??'',reason:step.reason??'',updatedAt:plan.updatedAt,
-        deliveryVerified:step.status==='completed',acceptanceVerified:false};
-      assignments.set(id,{...fallback,...fact,...(childOperation&&['queued','running'].includes(childOperation.status)?{dispatchState:childOperation.status,executionState:childOperation.status}:{}),continuationState,...(held?{reason:MANUAL_CHILD_STOP_MESSAGE}:step.status==='blocked' && step.reason?{reason:step.reason}:{}),assignmentId:assignments.get(id)?.assignmentId??step.stepId,...(step.status==='completed'?{deliveryVerified:true}:{} )});
+        deliveryVerified:false,acceptanceVerified:false};
+      assignments.set(id,{...fallback,...fact,...(childOperation&&['queued','running'].includes(childOperation.status)?{dispatchState:childOperation.status,executionState:childOperation.status}:{}),continuationState,...(held?{reason:MANUAL_CHILD_STOP_MESSAGE}:step.status==='blocked' && step.reason?{reason:step.reason}:{}),assignmentId:assignments.get(id)?.assignmentId??step.stepId});
     }
     if(!assignments.size)return null;
     const runtime=repository.runtime(planId),report=this.store.selectOne("SELECT report_id,body FROM coordination_shadow_reports WHERE main_session_id=? AND source_turn_id=?",[plan.logicalSessionId,`summary-plan:${planId}`]);
@@ -202,10 +218,12 @@ export class CoordinationProgressService {
       assignments:[...assignments.values()],focus:nextStep?.text??(runtime?.state==='completed'?'全部事项已完成':'继续推进未完成事项'),decision:''}),
       groupId:planId,planId,overallState:runtime?.state??'idle',nextAction:nextStep?.text??runtime?.reason??'',finalized:runtime?.finalized===true,
       reportMessageId:report?.report_id??null,summary:report?.body?.slice(0,240)??'',pendingDecisionIds:this.decisions?.pending(plan.logicalSessionId,planId).map(d=>d.id)??[]};
+    const reply = this.replyAnchor(route.legacySessionId, plan.logicalSessionId, plan.originRequestId, plan.anchorTurnId, plan.anchorBindingId);
+    if (reply) snapshot.replyItemId=reply.id;
     if(readOnly)return all?{...snapshot,items:[...assignments.values()].map(projectCoordinationAssignment),hasMore:false}:snapshot;
     if(JSON.stringify({...old,updatedAt:null})===JSON.stringify({...snapshot,updatedAt:null}))return old;
     snapshot.revision=(old?.revision??0)+1;
-    const item={id,turnId:id,type:'coordinationProgress',title:'任务进展',text:`任务进展 ${plan.completedCount}/${plan.steps.length}`,status:'completed',turnStatus:'completed',createdAt:plan.createdAt,
+    const item={id,turnId:reply?.turn_id??id,bindingId:reply?.binding_id,type:'coordinationProgress',title:'任务进展',text:`任务进展 ${plan.completedCount}/${plan.steps.length}`,status:'completed',turnStatus:'completed',createdAt:reply ? new Date(Date.parse(reply.created_at)+1).toISOString() : plan.createdAt,
       presentationRole:'system_event',coordinationProgress:snapshot};
     this.store.upsertTimelineItemProjection(route.legacySessionId,{...item,rawMetadataJSON:JSON.stringify(item)});
     this.store.touchSessionProjectionDependency?.(route.legacySessionId);this.store.scheduleSave();this.onChanged?.(plan.taskId);return snapshot;

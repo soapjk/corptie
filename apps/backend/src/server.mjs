@@ -1903,7 +1903,7 @@ projectService.onCoordinationChanged = async taskId => {
 };
 toolHostService.assertExecutionAllowed = async input => {
   const id = input.metadata?.logicalSessionId;
-  if (id && input.executionEffect !== "read" && await sessionApplicationService.coordinationTurns.enabled(await requireAsyncSessionReference(id))) {
+  if (id && !["read", "coordination"].includes(input.executionEffect) && await sessionApplicationService.coordinationTurns.enabled(await requireAsyncSessionReference(id))) {
     throw Object.assign(new Error("协调会话可以执行已声明的只读查询；开发写入请派发给子任务。"), {
       code: "COORDINATION_WRITE_REQUIRES_DISPATCH", statusCode: 403
     });

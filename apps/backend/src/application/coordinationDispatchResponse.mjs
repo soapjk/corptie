@@ -11,12 +11,13 @@ export function dispatchResponse(store, sessionId, request, batchId, dispatches,
     ? Boolean(batch.instruction_id) && (batch.instruction_id === request.message_id || batch.instruction_id === request.operation_id)
     : batch.source_turn_id === `coordination:${request.request_id}:${request.attempt}`);
   const replyId = `${request.request_id}:reply`;
-  if (ownsCard && store.selectOne("SELECT 1 FROM session_items WHERE session_id=? AND id=? AND type='coordinationProgress'",
+  if (ownsCard && !dispatches.some(item=>item.delivered===false) && store.selectOne("SELECT 1 FROM session_items WHERE session_id=? AND id=? AND type='coordinationProgress'",
     [sessionId, progressId]) && !store.selectOne("SELECT 1 FROM session_items WHERE session_id=? AND id=?", [sessionId, replyId])) {
     return { id: progressId };
   }
   const reused = dispatches.filter(dispatch => dispatch.reused).length;
-  const text = reused
+  const rejected = dispatches.filter(item => item.delivered === false);
+  const text = rejected.length ? `本次有 ${rejected.length} 项指令未投递。${rejected[0].errorMessage}其余受理 ${dispatches.length-rejected.length} 项。` : reused
     ? `本次新增 ${dispatches.length - reused} 项子任务指令，复用 ${reused} 项已有指令。`
     : `本次已受理 ${dispatches.length} 项子任务指令。`;
   const item = { id: replyId, turnId: request.request_id, type: "agentMessage", presentationRole: "final_answer",

@@ -8,6 +8,19 @@ import { createStartupTiming } from "../utils/startupTiming.mjs";
 import { parseJson } from "../store/storedJson.mjs";
 import { manualChildHold, MANUAL_CHILD_STOP, MANUAL_CHILD_STOP_MESSAGE } from "../application/manualChildStop.mjs";
 
+const unavailableTarget = new Map([
+  ["CHILD_TASK_RECLAIMED", "子任务已回收"],
+  ["CHILD_RECLAMATION_IN_PROGRESS", "子任务正在回收"],
+  ["CHILD_TASK_INACTIVE", "子任务已归档或结束"],
+  ["DISPATCH_TARGET_UNAVAILABLE", "当前父会话无法向这个目标派发指令"]
+]);
+const alternativeTarget = "本次指令未投递，请另选可用的直属子任务或创建新子任务。";
+function dispatchBatchReceipt(batchId, dispatches, instruction) {
+  const rejected = dispatches.filter(item => item.delivered === false);
+  return { accepted: rejected.length < dispatches.length, batchId, dispatches,
+    instruction: rejected.length ? `本批有 ${rejected.length} 项未投递，请按各项回执处理。` : instruction };
+}
+
 const terminal = new Set(["completed", "failed", "cancelled", "unknown"]);
 const inspectable = new Set([...terminal, "blocked", "waiting_input"]);
 const fail = (code, message = code, statusCode = 409) => { throw Object.assign(new Error(message), { code, statusCode }); };
@@ -69,6 +82,9 @@ export class TaskCoordinationDatabaseService {
       revision:op?.revision,errorCode:op?.errorCode,errorMessage:reclaim.error_message??op?.errorMessage}} : {}), dispatchId: row.dispatch_id, targetTaskId: row.target_task_id, mailboxMessageId: row.mailbox_message_id,
       deliveryId: row.operation_id, status: row.status === "running" && session?.status === "blocked" ? "blocked" : row.status,
       errorCode: row.error_code, errorMessage: row.error_message,
+      ...(unavailableTarget.has(row.error_code) && !row.mailbox_message_id ? {
+        delivered:false, retryable:false, nextActions:["select_child","create_child"]
+      } : {}),
       executionEvidence: row.operation_id ? this.store.getAgentTask(row.operation_id)?.executionEvidence ?? null : null };
   }
   pendingCreation(parentTaskId, roleId, request, runtime) {
@@ -169,32 +185,34 @@ export class TaskCoordinationDatabaseService {
   acceptDispatch(metadata, input, progressContext = {}) {
     const {scope,requestOwner,delegation,executorSessionId}=this.dispatchScope(metadata);
     const progressScope = scope;
+    const requestTurnId = requestOwner && `coordination:${requestOwner.request_id}:${requestOwner.attempt}`;
     if (!input || Object.keys(input).some(key => key !== "items")) fail("INVALID_DISPATCH", "Only items may be supplied.", 400);
     if (!Array.isArray(input?.items) || input.items.length < 1 || input.items.length > 100) fail("INVALID_TASK_BATCH_SIZE", "Dispatch accepts 1-100 items, internally admitted in groups of ten.", 400);
     if(input.items.length>10) {
       if(new Set(input.items.map(item=>item.idempotencyKey)).size!==input.items.length) fail("DUPLICATE_TASK_BATCH_KEY");
-      const sourceTurnId=progressContext.sourceTurnId ?? scope.session.external?.activeTurnId ?? `dispatch-admission:${randomUUID()}`;
+      const sourceTurnId=progressContext.sourceTurnId ?? requestTurnId ?? scope.session.external?.activeTurnId ?? `dispatch-admission:${randomUUID()}`;
       const dispatches=[];let batchId=progressContext.batchId ?? null;
       for(let offset=0;offset<input.items.length;offset+=10) {
-        const receipt=this.acceptDispatch(metadata,{items:input.items.slice(offset,offset+10)},{...progressContext,sourceTurnId,batchId});
+        const receipt=this.acceptDispatch(metadata,{items:input.items.slice(offset,offset+10)},{...progressContext,sourceTurnId,batchId,partialBatch:true});
         batchId=receipt.batchId;dispatches.push(...receipt.dispatches);
       }
-      return {accepted:true,batchId,dispatches,instruction:"派发已受理，子任务正在准备，尚不代表已开始执行。立即交还控制权；不要轮询。"};
+      return dispatchBatchReceipt(batchId,dispatches,"派发已受理，子任务正在准备，尚不代表已开始执行。立即交还控制权；不要轮询。");
     }
     const prepared = input.items.map(item => this.collaboration.prepareCoordinationDispatch(scope, item, {
+      partialBatch: input.items.length>1 || progressContext.partialBatch===true,
       replay: Boolean(this.store.selectOne("SELECT 1 FROM task_coordination_dispatches WHERE source_session_id=? AND idempotency_key=?", [scope.logicalSessionId, item?.idempotencyKey ?? null]))
     }));
     if (new Set(prepared.map(item => item.request.idempotencyKey)).size !== prepared.length) fail("DUPLICATE_TASK_BATCH_KEY");
     const rows = [], reused = new Map(), amendments = [];
     const shadowOwner = prepared.some(({request})=>request.action!=="request_reclamation") && this.shadow && !delegation
       ? this.shadow.reserve(scope.logicalSessionId) : null;
-    const sourceTurnId = progressContext.sourceTurnId ?? scope.session.external?.activeTurnId ?? `dispatch-admission:${randomUUID()}`;
+    const sourceTurnId = progressContext.sourceTurnId ?? requestTurnId ?? scope.session.external?.activeTurnId ?? `dispatch-admission:${randomUUID()}`;
     let batch;
     this.store.runInTransaction(() => {
-      for (const { request, runtime } of prepared) {
+      for (const { request, runtime, targetUnavailable } of prepared) {
         // Reuse each original amendment even when the summary handles a batch.
         // executor_session_id remains the original request identity for UI replies.
-        if (delegation && request.action === "send") {
+        if (!targetUnavailable && delegation && request.action === "send") {
           const explicit = progressContext.managementDispatchId && this.get(progressContext.managementDispatchId);
           const management = explicit?.target_task_id === request.taskId ? explicit
             : this.store.selectOne(`SELECT * FROM task_coordination_dispatches WHERE parent_task_id=? AND target_task_id=?
@@ -235,14 +253,17 @@ export class TaskCoordinationDatabaseService {
           (dispatch_id,source_session_id,parent_task_id,source_role_id,idempotency_key,request_json,runtime_json,mode_at_admission,target_task_id,created_at,updated_at)
           VALUES(?,?,?,?,?,?,?,?,?,?,?)`, [id, scope.logicalSessionId, scope.session.taskId, scope.session.agentId, request.idempotencyKey,
           JSON.stringify(request), JSON.stringify(runtime),
-          scope.parent.coordination_enabled === 1 ? 1 : 0, request.taskId ?? null, now, now]);
+          scope.parent.coordination_enabled === 1 ? 1 : 0, targetUnavailable ? null : request.taskId ?? null, now, now]);
         if (requestOwner || delegation) this.store.db.run("UPDATE task_coordination_dispatches SET executor_session_id=? WHERE dispatch_id=?", [executorSessionId, id]);
-        if (request.action === "send" && childReclamationActive(this.store, request.taskId)) {
-          this.update(id,{status:"failed",error_code:"CHILD_RECLAMATION_IN_PROGRESS",error_message:"宿主已接管该子任务并正在回收。"});
+        if (targetUnavailable) {
+          this.update(id,{status:"failed",error_code:"DISPATCH_TARGET_UNAVAILABLE",error_message:unavailableTarget.get("DISPATCH_TARGET_UNAVAILABLE")+"。"+alternativeTarget});
           rows.push(this.get(id));
           continue;
         }
-        if (request.action === "send") this.deliverChildInstruction(scope, this.get(id), request);
+        if (request.action === "send" && !this.deliverChildInstruction(scope, this.get(id), request)) {
+          rows.push(this.get(id));
+          continue;
+        }
         rows.push(this.get(id));
         if (request.action === "send") amendments.push({ id, taskId: request.taskId, text: request.text.slice(0, 2400) });
       }
@@ -254,21 +275,31 @@ export class TaskCoordinationDatabaseService {
       const candidate = allReused && rows[0].progress_batch_id ? this.progress.batch(rows[0].progress_batch_id) : null;
       const reuseBatch = candidate?.source_session_id===scope.logicalSessionId ? candidate.batch_id : null;
       batch=this.progress.ensure(progressScope,sourceTurnId,progressContext.batchId??reuseBatch);
-      for(const row of rows)this.progress.attach(batch,row);
+      for (const row of rows) {
+        if (!unavailableTarget.has(row.error_code) || row.mailbox_message_id) this.progress.attach(batch,row);
+      }
       if (shadowOwner && amendments.length) this.shadow.revise(scope.logicalSessionId);
     });
     this.store.scheduleSave();
     if (shadowOwner) this.shadow.requestRecovery(scope.logicalSessionId);
     for (const row of rows) if (row.status === "accepted") this.runDispatch(row.dispatch_id);
     this.changed(scope.parent.id);
-    return { accepted: true, batchId:batch.batch_id, dispatches: rows.map((row, index) => reused.get(index) ?? this.receipt(row)), instruction: rows.every(row => readDispatchRequest(row).action === "request_reclamation")
+    return dispatchBatchReceipt(batch.batch_id, rows.map((row, index) => reused.get(index) ?? this.receipt(row)), rows.every(row => readDispatchRequest(row).action === "request_reclamation")
       ? "宿主已登记回收。请按每项 reclamation 回执说明当前步骤和阻塞原因，后续由宿主自动推进。"
-      : "派发已受理，子任务正在准备，尚不代表已开始执行。立即将控制权交还用户，不要轮询等待子任务。" };
+      : "派发已受理，子任务正在准备，尚不代表已开始执行。立即将控制权交还用户，不要轮询等待子任务。");
   }
   deliverChildInstruction(scope, row, request) {
     const id = row.dispatch_id;
-    const child = this.store.getTask(row.target_task_id);
+    const child = this.store.selectOne("SELECT * FROM tasks WHERE id=?", [row.target_task_id]);
     this.collaboration.assertDirectChild(scope, child);
+    let code;
+    if (child.deletion_status === "deleted") code = "CHILD_TASK_RECLAIMED";
+    else if (child.deletion_status || childReclamationActive(this.store, child.id)) code = "CHILD_RECLAMATION_IN_PROGRESS";
+    else if (child.archived || child.lifecycle_state === "done") code = "CHILD_TASK_INACTIVE";
+    if (code) {
+      this.update(id, {status:"failed", error_code:code, error_message:unavailableTarget.get(code) + "。" + alternativeTarget});
+      return false;
+    }
     const logical = this.store.getLogicalSessionByLegacySessionId(child.current_session_id);
     if (!logical) fail("RECIPIENT_SESSION_UNAVAILABLE");
     const message = this.mailbox.receiveEvent({ recipientSessionId: logical.logicalSessionId, sourceType: "background", sourceId: id,
@@ -277,6 +308,7 @@ export class TaskCoordinationDatabaseService {
         coordinationDispatchId: id, sourceSessionId: row.source_session_id, purpose: "child_instruction" } });
     this.update(id, { mailbox_message_id: message.messageId, operation_id: message.operationId,
       status: "queued", request_json: JSON.stringify({ ...request, text: null }) });
+    return true;
   }
   handoffReclamation(row) {
     this.childDelivery.admitReclamation({taskId:row.target_task_id,parentId:row.parent_task_id,
@@ -430,6 +462,7 @@ export class TaskCoordinationDatabaseService {
       const receipt=this.store.runInTransaction(()=>this.handoffReclamation(row));
       return {...this.receipt(receipt ?? this.get(id)),reused:true,retryAction:'inspect_delivery'};
     }
+    if (unavailableTarget.has(row.error_code) && !row.mailbox_message_id) return {...this.receipt(row),reused:true,retryAction:"select_another_child"};
     if (row.error_code === "CHILD_RECLAMATION_IN_PROGRESS" ||
         (JSON.parse(row.request_json).action === "send" && childReclamationActive(this.store,row.target_task_id))) {
       return {...this.receipt(row),reused:true,retryAction:"inspect_delivery"};
@@ -529,6 +562,11 @@ export class TaskCoordinationDatabaseService {
     // Events are notifications about stored state, not a second state authority.
     // A late started/cancelled event must not roll a newer operation back.
     const work = currentWork ?? receivedWork;
+    if (work?.status==="completed" && work.targetTurnId && work.sessionId) {
+      const main=this.store.getLogicalSessionByLegacySessionId(work.sessionId);
+      const batch=main && this.store.selectOne("SELECT batch_id FROM coordination_progress_batches WHERE source_session_id=? AND source_turn_id=?",[main.logicalSessionId,work.targetTurnId]);
+      if (batch) this.progress.schedule(batch.batch_id);
+    }
     if (currentWork && receivedWork?.status && currentWork.status !== receivedWork.status && !["blocked", "waiting_input"].includes(currentWork.status)) return;
     if (currentWork?.updatedAt && receivedWork?.updatedAt && receivedWork.updatedAt < currentWork.updatedAt) return;
     if (work?.sessionId && ["AgentWorkStarted", "AgentWorkFailed", "AgentWorkCompleted"].includes(type)) {

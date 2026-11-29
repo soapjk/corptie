@@ -71,3 +71,10 @@ test('admitted reclamation with no queued or running work exposes the missing op
   assert.match(item.reason,/缺少.*交付作业/);
   assert.equal(projectCoordinationAssignment(row('a','completed',{reviewStatus:'reviewing'})).state,'reviewing');
 });
+
+test('completed child turn with a reserved verification shows missing launch receipt',()=>{
+ const projected=projectCoordinationAssignment(row('v','completed',{phase:'execution',verificationStatus:'reserved'}));
+ assert.equal(projected.phase,'verification');
+ assert.equal(projected.state,'blocked');
+ assert.match(projected.reason,/启动回执/);
+});
