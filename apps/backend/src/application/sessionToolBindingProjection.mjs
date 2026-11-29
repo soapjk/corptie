@@ -136,7 +136,7 @@ export function createSessionToolBindingProjection({ store, prepareDesiredReplac
 export function desiredToolDomainIds(materialization = null) {
   return [...new Set([
     ...(materialization?.desiredDomains ?? []),
-    ...(materialization?.appliedDomains ?? [])
+    ...(materialization?.exposurePlan?.canonicalIntentMigrated ? [] : materialization?.appliedDomains ?? [])
   ].map((domain) => typeof domain === "string" ? domain : domain?.domainId)
     .filter(Boolean))].sort();
 }

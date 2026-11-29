@@ -75,6 +75,18 @@ test("provider preparation and tool confirmation do not disable the composer for
   assert.equal(toolFailure.activityStatus, "Tool schema was not confirmed.");
 });
 
+test("a confirmed Tool recovery requirement exposes restart instead of accepting blocked messages", () => {
+  for (const code of ["PROVIDER_TOOL_RECOVERY_REQUIRED", "PROVIDER_TOOL_APPLICATION_UNCONFIRMED"]) {
+    const session = withSessionReadiness(sendable, {
+      logicalSession: { activeBinding: { bindingId: "binding:one" } },
+      toolMaterialization: { status: "error", lastErrorCode: code, exposurePlan: { surface: "restricted_gateway" } }
+    });
+    assert.equal(session.readiness, "not_ready");
+    assert.equal(session.notReadyReason.code, "PROVIDER_TOOL_RECOVERY_REQUIRED");
+    assert.equal(session.actions.send.available, false);
+  }
+});
+
 test("compatible stale Tool guidance does not block Session readiness", () => {
   const compatible = withSessionReadiness(sendable, {
     logicalSession: { activeBinding: { bindingId: "binding:one" } },

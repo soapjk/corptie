@@ -191,7 +191,9 @@ export class SessionToolCatalogRepository {
          applied_at = COALESCE(applied_at, ?),
          resource_version = resource_version + 1, updated_at = ?
        WHERE logical_session_id = ? AND provider_binding_id = ? AND resource_version = ?
-         AND status IN ('applied', 'error') AND provider_receipt_json IS NOT NULL`,
+         AND (status IN ('applied', 'error') OR (status = 'stale'
+           AND json_extract(exposure_plan_json, '$.canonicalIntentMigrated') = 1))
+         AND provider_receipt_json IS NOT NULL`,
       [
         input.desiredVersion, input.desiredVersion,
         input.desiredCatalogVersion, input.desiredCatalogVersion,

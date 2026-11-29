@@ -632,6 +632,51 @@ test("an existing restricted-gateway binding hot-loads a newly registered deferr
   }
 });
 
+test("renaming an internal domain preserves exact confirmed gateway proof and adopts the new intent", async () => {
+  const catalog = new HostToolCatalog([
+    { id: "artifacts", tools: [{ name: "corptie_artifact_get", inputSchema: { type: "object" } }], execute: () => null },
+    { id: "project-chat", tools: [{ name: "corptie_project_context", inputSchema: { type: "object" } }], execute: () => null }
+  ]);
+  const value = await fixture({
+    catalog,
+    capability: {
+      bootstrapAttach: true, appendInPlace: false, replaceAtTurnBoundary: false,
+      generatedMcpRefresh: false, restrictedGateway: true, bindingReplacement: true,
+      capabilityRevision: "fake:gateway:1"
+    },
+    apply: async input => receipt(input, {
+      providerDefinitionsHash: input.plan.providerDefinitionsHash,
+      providerContractHash: input.plan.providerContractHash,
+      providerDefinitionsCount: input.plan.providerDefinitions.length,
+      providerObservationKind: "thread_start_accepted",
+      providerRevision: "thread-start:old:confirmed"
+    })
+  });
+  value.binding.providerSessionId = "old";
+  try {
+    const identity = { logicalSessionId: "logical:worker", providerBindingId: "binding:worker" };
+    const { record } = await value.coordinator.ensureApplied({ ...identity, desiredDomains: ["project-chat"] });
+    const domains = JSON.stringify(record.appliedDomains).replace('"project-chat"', '"work-chat"');
+    const proof = { ...record.providerReceipt, appliedDomains: JSON.parse(domains) };
+    value.store.db.run(`UPDATE session_tool_catalog_materializations SET desired_domains_json = ?,
+      applied_domains_json = ?, provider_receipt_json = ?`, [domains, domains, JSON.stringify(proof)]);
+    assert.equal(repairRetiredToolDomainIds({
+      db: value.store.db, runDataMigrationOnce: (...args) => value.store.runDataMigrationOnce(...args)
+    }).rewritten, 1);
+    const migrated = value.store.getSessionToolCatalogMaterialization("logical:worker", "binding:worker");
+    assert.equal(migrated.status, "stale");
+    assert.deepEqual(migrated.providerReceipt, proof);
+    assert.ok(migrated.appliedDomains.some(domain => domain.domainId === "work-chat"));
+    const renewed = await value.coordinator.ensureApplied(identity);
+    assert.equal(renewed.status, "applied");
+    assert.equal(value.applyCount, 1);
+    assert.ok(renewed.record.appliedDomains.some(domain => domain.domainId === "project-chat"));
+  } finally {
+    value.store.close();
+    await rm(value.directory, { recursive: true, force: true });
+  }
+});
+
 test("a receipt written under a retired domain id is rewritten before the next Turn", async () => {
   // A rename cannot be absorbed on the read path: the desired set for the next
   // Turn is the union of the persisted row, so a translated id would be replayed
@@ -893,15 +938,19 @@ test("unconfirmed bootstrap-only Tool schema is marked safe for one binding repl
       () => value.coordinator.ensureApplied({
         logicalSessionId: "logical:worker", providerBindingId: "binding:worker"
       }),
-      (error) => error?.code === "SESSION_TOOL_CATALOG_REFRESH_FAILED"
+      (error) => error?.code === "PROVIDER_TOOL_RECOVERY_REQUIRED"
         && error.dispatchState === "not_sent"
-        && error.message === "The Provider did not confirm the Session Tool schema. The message was not sent."
+        && error.cause?.code === "PROVIDER_TOOL_APPLICATION_UNCONFIRMED"
         && error.recoveryAction === "replace_provider_binding"
         && error.replacementReason === "PROVIDER_TOOL_APPLICATION_UNCONFIRMED"
     );
     const failed = value.store.getSessionToolCatalogMaterialization("logical:worker", "binding:worker");
     assert.equal(failed.status, "error");
-    assert.equal(failed.lastErrorCode, "PROVIDER_TOOL_APPLICATION_UNCONFIRMED");
+    assert.equal(failed.lastErrorCode, "PROVIDER_TOOL_RECOVERY_REQUIRED");
+    await assert.rejects(() => value.coordinator.ensureApplied({
+      logicalSessionId: "logical:worker", providerBindingId: "binding:worker"
+    }), { code: "PROVIDER_TOOL_RECOVERY_REQUIRED" });
+    assert.equal(value.applyCount, 1);
   } finally {
     value.store.close();
     await rm(value.directory, { recursive: true, force: true });

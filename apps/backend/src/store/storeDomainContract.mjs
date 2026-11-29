@@ -48,7 +48,7 @@ const reads = [
   "readDetailFocusTasks", "readDetailRecentRecalls", "readDetailMemoryHits", "readDetailMemoryPage",
   "readDetailDocumentScope", "readClientInspectorMemory", "readDetailInvalidations", "readClientInspectorScope", "readClientInspectorArtifact", "readClientInspectorMemoryAudit",
   "readClientInspectorOverview", "readClientInspectorRecalls", "readClientInspectorMemoryPage",
-  "readStartupBootstrapCandidates", "readWorkspaceTransitionCheckpoint", "listEmptyActiveProviderBindings", "listLegacyHistoryRepairCandidates",
+  "readStartupBootstrapCandidates", "readWorkspaceTransitionCheckpoint", "readWorkspaceHandoffPage", "listEmptyActiveProviderBindings", "listLegacyHistoryRepairCandidates",
   "listUnusableReplacedTaskSessionIds", "listResumableSessionRecoveryAttempts", "listPendingWorkspaceTransitions",
   "listMemoryPage", "listProviderSessionBindings", "listProviderActiveThreads", "providerHasActiveRun",
   "readProviderWorkspaceProof", "firstRunHasProjects", "firstRunHasProviderUsage", "firstRunProjectSession", "firstRunAssistantSession",

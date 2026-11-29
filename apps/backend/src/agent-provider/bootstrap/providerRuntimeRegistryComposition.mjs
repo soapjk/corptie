@@ -82,8 +82,8 @@ export function createProviderRuntimeRegistryComposition({
         )
       ),
       applyToolPlanAtTurnBoundary: async (binding, plan, request) => {
-        const confirmation = confirmOrRestoreCodexToolPlan({
-          runtime: codexRuntime, store, binding, plan, request
+        const confirmation = await confirmOrRestoreCodexToolPlan({
+          runtime: codexRuntime, store, binding, plan
         });
         return appliedToolMaterializationReceipt({
           providerBindingId: binding.providerBindingId,

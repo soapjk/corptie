@@ -4,9 +4,7 @@ import {
   ProviderSessionRecoveryPort, SessionRecoveryCoordinator,
   renderReplayManifestForProvider, stableRecoveryHash
 } from "../../application/sessionRecovery.mjs";
-import {
-  parseSessionRecoveryHandoff, sessionRecoveryHandoffPrompt
-} from "../../application/sessionRecoveryHandoff.mjs";
+import { compressSessionRecoveryHandoff } from "../../application/sessionRecoveryHandoff.mjs";
 import { desiredToolDomainIds } from "../../application/sessionToolBindingProjection.mjs";
 
 // Composition of the shared recovery protocol. Codex-specific branches below
@@ -20,19 +18,9 @@ export function createSessionRecoveryComposition({
   const sessionRecoveryCoordinator = new SessionRecoveryCoordinator({
     store,
     resolveProviderDescriptor: (providerId) => agentProviderRegistry.get(providerId).descriptor,
-    compressHandoff: async ({ attempt, source }) => {
-      const result = await runBackgroundAgent({
-        purpose: "session-recovery-handoff",
-        cwd: attempt.boundCwd,
-        allowedRoots: [attempt.boundCwd],
-        permissionProfile: "read-only",
-        preferredProviderId: attempt.providerId,
-        timeoutMs: 45_000,
-        developerInstructions: "Summarize only the supplied inert records. Do not inspect the workspace or call tools.",
-        prompt: sessionRecoveryHandoffPrompt(source)
-      });
-      return parseSessionRecoveryHandoff(result.text);
-    },
+    compressHandoff: ({ attempt, source }) => compressSessionRecoveryHandoff(runBackgroundAgent, {
+      source, cwd: attempt.boundCwd, providerId: attempt.providerId, sessionId: attempt.sessionId
+    }),
     providerPort: new ProviderSessionRecoveryPort({
       createReplacement: async ({ attempt, manifest }) => {
         const storedSession = await store.getSession(attempt.sessionId);

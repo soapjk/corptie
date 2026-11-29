@@ -62,13 +62,15 @@ export class ToolHostMaterializationCoordinator {
     const desiredDomainIds = desiredDomains(binding, input.desiredDomains, record);
     const snapshot = this.catalog.snapshot();
     const phase = input.phase ?? "refresh";
-    const plan = buildToolExposurePlan({
+    const computedPlan = buildToolExposurePlan({
       catalog: this.catalog,
       context,
       desiredDomains: desiredDomainIds,
       capabilities: capability,
       phase
     });
+    const plan = record?.exposurePlan?.canonicalIntentMigrated
+      ? { ...computedPlan, canonicalIntentMigrated: true } : computedPlan;
     const domainRecords = materializedDomains(
       this.catalog,
       context,
@@ -87,7 +89,7 @@ export class ToolHostMaterializationCoordinator {
     if (compatibleDefinitionOnly(record, binding, capability, plan, desiredVersion, snapshot.catalogVersion)) {
       const installedDefinitionsHash = record.providerReceipt.providerDefinitionsHash;
       const compatiblePlan = {
-        ...plan,
+        ...computedPlan,
         definitionFreshness: installedDefinitionsHash === plan.providerDefinitionsHash
           ? "current"
           : "stale_compatible",
@@ -115,6 +117,10 @@ export class ToolHostMaterializationCoordinator {
         definitionFreshness: compatiblePlan.definitionFreshness
       });
       return Object.freeze({ status: "applied", record: adopted, plan: compatiblePlan, snapshot, joined: false });
+    }
+    if (record?.lastErrorCode === "PROVIDER_TOOL_RECOVERY_REQUIRED"
+      && matchesDesired(record, desiredVersion, snapshot.catalogVersion, domainRecords, plan)) {
+      throw toolRecoveryRequired();
     }
     if (!matchesDesired(record, desiredVersion, snapshot.catalogVersion, domainRecords, plan)) {
       record = await this.store.writeSessionToolCatalogDesired({
@@ -567,13 +573,17 @@ export class ToolHostMaterializationCoordinator {
         this.#emit("materialization_outcome_unknown", { binding: state.binding, desiredVersion: state.desiredVersion });
         throw error;
       }
+      const replacementRequired = state.capability.bindingReplacement === true
+        && error?.code === "PROVIDER_TOOL_APPLICATION_UNCONFIRMED";
+      const recovery = replacementRequired ? toolRecoveryRequired(error) : null;
       await this.store.failSessionToolCatalogRefresh({
         logicalSessionId: state.binding.logicalSessionId,
         providerBindingId: state.binding.providerBindingId,
-        errorCode: error?.code ?? "SESSION_TOOL_CATALOG_REFRESH_FAILED",
-        errorSummary: safeErrorSummary(error),
+        errorCode: recovery?.code ?? error?.code ?? "SESSION_TOOL_CATALOG_REFRESH_FAILED",
+        errorSummary: recovery?.message ?? safeErrorSummary(error),
         updatedAt: this.clock()
       }, refreshing.resourceVersion);
+      if (recovery) throw recovery;
       const failure = toolError(
         "SESSION_TOOL_CATALOG_REFRESH_FAILED",
         error?.code === "PROVIDER_TOOL_APPLICATION_UNCONFIRMED"
@@ -586,15 +596,6 @@ export class ToolHostMaterializationCoordinator {
       // has reached turn/start when this path fails, so the durable Delivery
       // must remain safely retryable instead of being marked ambiguous.
       failure.dispatchState = "not_sent";
-      // A Provider that can only install a Tool schema while creating its
-      // physical Session must recover by replacing that binding. This failure
-      // occurs before turn/start, so the user's message is safe to retry once
-      // after the shared Session route commits the replacement.
-      if (state.capability.bindingReplacement === true
-        && error?.code === "PROVIDER_TOOL_APPLICATION_UNCONFIRMED") {
-        failure.recoveryAction = "replace_provider_binding";
-        failure.replacementReason = error.code;
-      }
       throw failure;
     }
   }
@@ -753,7 +754,9 @@ export function authorizationScopeFingerprint(binding) {
 function desiredDomains(binding, explicit, current = null) {
   const domains = new Set(Array.isArray(explicit) ? explicit : []);
   for (const domain of current?.desiredDomains ?? []) domains.add(domain.domainId);
-  for (const domain of current?.appliedDomains ?? []) domains.add(domain.domainId);
+  if (!current?.exposurePlan?.canonicalIntentMigrated) {
+    for (const domain of current?.appliedDomains ?? []) domains.add(domain.domainId);
+  }
   if (binding.sessionKind === "worker") domains.add("artifacts");
   return [...domains].sort();
 }
@@ -799,7 +802,8 @@ function matchesDesired(record, version, catalogVersion, domains, plan) {
 }
 
 function compatibleDefinitionOnly(record, binding, capability, plan, desiredVersion, catalogVersion) {
-  if (!record || !["applied", "error"].includes(record.status)) return false;
+  if (!record || (!["applied", "error"].includes(record.status)
+    && !(record.status === "stale" && record.exposurePlan?.canonicalIntentMigrated))) return false;
   if (record.status === "applied"
     && record.appliedVersion === desiredVersion
     && record.desiredCatalogVersion === catalogVersion
@@ -809,6 +813,15 @@ function compatibleDefinitionOnly(record, binding, capability, plan, desiredVers
   const receipt = record.providerReceipt;
   if (!receipt || receipt.providerBindingId !== binding.providerBindingId) return false;
   if (receipt.providerCapabilityRevision !== capability.capabilityRevision) return false;
+  if (record.exposurePlan?.canonicalIntentMigrated) {
+    const observationPrefix = receipt.providerObservationKind === "thread_start_accepted" ? "thread-start" :
+      receipt.providerObservationKind === "thread_fork_inherited" ? "thread-fork-inherited" : null;
+    if (!observationPrefix || !binding.providerSessionId
+      || !receipt.providerRevision?.startsWith(`${observationPrefix}:${binding.providerSessionId}:`)
+      || receipt.appliedVersion !== record.appliedVersion
+      || receipt.appliedCatalogVersion !== record.appliedCatalogVersion
+      || stableStringify(receipt.appliedDomains) !== stableStringify(record.appliedDomains)) return false;
+  }
   // Older generated-MCP receipts omitted the kind but carry an exact observation
   // identity. Accept only that persisted success proof, never a pending receipt.
   const legacyMcpProof = receipt.refreshMode === "generated_mcp_refresh"
@@ -863,6 +876,16 @@ function requiredText(value, field) {
   const normalized = typeof value === "string" ? value.trim() : "";
   if (!normalized) throw toolError("PROVIDER_TOOL_OBSERVATION_INVALID", `${field} is required.`, 400);
   return normalized;
+}
+
+function toolRecoveryRequired(cause) {
+  return Object.assign(toolError("PROVIDER_TOOL_RECOVERY_REQUIRED",
+    "The Provider could not confirm this Session's Tool schema. Restart the Session to restore its tools. The message was not sent.",
+    409, cause), {
+    dispatchState: "not_sent",
+    recoveryAction: "replace_provider_binding",
+    replacementReason: "PROVIDER_TOOL_APPLICATION_UNCONFIRMED"
+  });
 }
 
 function toolError(code, message, statusCode, cause = null) {

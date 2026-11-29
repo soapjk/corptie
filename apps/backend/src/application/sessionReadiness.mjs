@@ -67,6 +67,14 @@ export function resolveSessionReadiness(session, context = {}) {
   if (!context.logicalSession?.activeBinding && context.requireActiveBinding === true) {
     return notReady("SESSION_BINDING_NOT_FOUND", "The Session has no active Provider binding.", true);
   }
+  const materialization = context.toolMaterialization ?? null;
+  const requiresToolRecovery = materialization?.lastErrorCode === "PROVIDER_TOOL_RECOVERY_REQUIRED"
+    || (materialization?.exposurePlan?.surface === "restricted_gateway"
+      && materialization.lastErrorCode === "PROVIDER_TOOL_APPLICATION_UNCONFIRMED");
+  if (requiresToolRecovery) {
+    return notReady("PROVIDER_TOOL_RECOVERY_REQUIRED",
+      "The Provider could not confirm this Session's Tool schema. Restart the Session to restore its tools.", false);
+  }
   if (context.bindingRuntime?.state && context.bindingRuntime.state !== READY) {
     return notReady(
       context.bindingRuntime.reasonCode ?? "BINDING_RUNTIME_VERIFYING",
@@ -81,7 +89,6 @@ export function resolveSessionReadiness(session, context = {}) {
       context.providerRuntime.retryable !== false
     );
   }
-  const materialization = context.toolMaterialization ?? null;
   if (materialization && (
     materialization.status !== "applied"
     || materialization.appliedVersion !== materialization.desiredVersion
