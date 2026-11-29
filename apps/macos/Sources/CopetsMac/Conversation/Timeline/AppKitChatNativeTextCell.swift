@@ -928,6 +928,9 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         return
     }
 
+    // One raster per status symbol and tone, shared by recycled cells.
+    private static let statusImages = NSCache<NSString, NSImage>()
+
     private func configureMessageStatus(_ status: UserMessageStatusPresentation?) {
         messageStatusButton.isHidden = status == nil
         guard let status else {
@@ -937,17 +940,17 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         }
         let language = Locale.current.language.languageCode?.identifier ?? "en"
         messageStatusDetail = status.detail(languageCode: language)
-        messageStatusButton.image = NSImage(
-            systemSymbolName: status.symbolName,
-            accessibilityDescription: messageStatusDetail
-        )?.withSymbolConfiguration(.init(pointSize: UserMessageStatusIcon.symbolSize, weight: .medium))
-        messageStatusButton.imagePosition = .imageOnly
-        messageStatusButton.contentTintColor = switch status.tone {
-        case .neutral: NativeTimelineCardPalette.secondaryText
-        case .amber: NSColor.systemOrange
-        case .green: NSColor.systemGreen
-        case .red: NSColor.systemRed
+        let key = "\(status.symbolName)-\(status.tone)" as NSString
+        if let image = Self.statusImages.object(forKey: key) {
+            messageStatusButton.image = image
+        } else {
+            let renderer = ImageRenderer(content: UserMessageStatusGlyph(status: status))
+            renderer.scale = 3
+            let image = renderer.nsImage
+            if let image { Self.statusImages.setObject(image, forKey: key) }
+            messageStatusButton.image = image
         }
+        messageStatusButton.imagePosition = .imageOnly
         messageStatusButton.toolTip = messageStatusDetail
         messageStatusButton.setAccessibilityLabel(messageStatusDetail)
     }

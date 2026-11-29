@@ -93,7 +93,9 @@ struct UserMessageStatusPresentationTests {
             from: Data(#"{"code":"SESSION_BUSY","kind":"waiting","message":"上一条消息仍在执行"}"#.utf8))
         let queued = try #require(UserMessageStatusPresentation(authoritativeStatus: "queued",
             legacyStatus: nil, executionBlock: block))
-        #expect(queued.inlineDeliveryDetail(languageCode: "zh")?.contains(block.message) == true)
+        #expect(queued.inlineDeliveryDetail(languageCode: "zh") == nil)
+        #expect(queued.symbolName == "clock")
+        #expect(queued.detail(languageCode: "zh").contains(block.message))
         let unknown = try #require(UserMessageStatusPresentation(authoritativeStatus: "unknown",
             legacyStatus: nil, processingError: "Provider receipt timed out"))
         #expect(unknown.inlineDeliveryDetail(languageCode: "en")?.contains("Provider receipt timed out") == true)

@@ -1248,7 +1248,7 @@ struct ConversationView: View {
                workspace.capabilities?.preparation == true {
                 SessionPreparationNotice(sessionID: sessionID, api: {
                     ClientSessionPreparationAPI(transport: try await connection.transport(), route: .paired)
-                }, didPrepare: {
+                }, refreshSnapshot: {
                     await workspace.refreshPreparedCapabilities(connection, sessionID: sessionID)
                 })
             }

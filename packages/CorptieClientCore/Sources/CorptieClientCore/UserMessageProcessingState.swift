@@ -111,7 +111,7 @@ public struct UserMessageStatusPresentation: Equatable, Sendable {
     public func inlineDeliveryDetail(languageCode: String) -> String? {
         switch kind {
         case .deliveryFailed, .processingFailed, .processingPaused, .deliveryUnknown,
-             .deliveryBlocked, .queued, .preparing, .waitingToSend, .retrying, .retryStopped:
+             .deliveryBlocked, .preparing, .waitingToSend, .retrying, .retryStopped:
             return detail(languageCode: languageCode)
         default:
             return nil
