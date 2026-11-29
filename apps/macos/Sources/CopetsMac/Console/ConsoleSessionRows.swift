@@ -239,18 +239,11 @@ struct ConsoleSessionListItem: View {
 
     private func chatRow(_ identity: SessionTitleIdentity) -> some View {
         HStack(spacing: 9) {
-            SessionRoleAvatar(identity: identity, roleID: identity.roleID ?? session?.id ?? title, size: 13)
+            SessionRoleAvatar(identity: identity, roleID: identity.roleID ?? session?.id ?? title, size: 26)
             titleLabel
             Spacer(minLength: 0)
-            VStack(alignment: .trailing, spacing: 0) {
-                HStack(spacing: 4) { statusIndicators }
-                Spacer(minLength: 0)
-                Text(identity.providerName)
-                    .foregroundStyle(.secondary)
-                    .help(identity.providerHelp)
-            }
-            .font(.caption)
-            .frame(height: 30)
+            HStack(spacing: 4) { statusIndicators }
+                .font(.caption)
         }
     }
 
@@ -263,7 +256,9 @@ struct ConsoleSessionListItem: View {
                 .accessibilityLabel("信箱有待处理消息")
         }
         if session?.verificationPause != nil { Label("验证预算耗尽", systemImage: "pause.circle").font(.caption2).foregroundStyle(.orange) }
-        if let outlineActivity {
+        if task?.deletionStatus == "deleting" {
+            TaskReclaimingLabel()
+        } else if let outlineActivity {
             if outlineActivity.sessionId == nil { OutlineActivityLabel(activity: outlineActivity) }
         } else if sessionActivity == .processing {
             activityIndicator
@@ -280,11 +275,6 @@ struct ConsoleSessionListItem: View {
             }
         } else if task?.parentTaskId != nil || [.waitingForInput, .paused, .failed].contains(sessionActivity) {
             activityIndicator
-        }
-        if task?.deletionStatus == "deleting", outlineActivity == nil {
-            ProgressView()
-                .controlSize(.mini)
-                .accessibilityLabel(L10n("后台处理中"))
         }
         if isUnread {
             Circle()
@@ -335,7 +325,7 @@ struct ConsoleSessionListItem: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
-            if let task, let activity = outlineActivity, let sessionId = activity.sessionId {
+            if let task, task.deletionStatus != "deleting", let activity = outlineActivity, let sessionId = activity.sessionId {
                 Button {
                     AppDelegate.shared?.openProcessing(session: sessionId, message: activity.messageId, title: activity.title, reason: activity.reason, jobID: activity.jobId)
                 } label: {
