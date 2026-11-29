@@ -902,7 +902,7 @@ export class SessionApplicationService {
   }
 
   async interrupt(sessionId, context = {}) {
-    const reference = await this.referenceFor(sessionId);
+    const reference = context.interruptTarget ?? await this.referenceFor(sessionId);
     const expected = context.expectedExecution;
     if (expected && (reference.bindingId !== expected.bindingId || reference.routingVersion !== expected.routingVersion
       || reference.providerId !== expected.providerId || reference.providerSessionId !== expected.providerSessionId

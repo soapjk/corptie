@@ -1,8 +1,37 @@
 import Foundation
 import Testing
+import CorptieClientCore
 @testable import CorptieMac
 
 struct SessionInterruptObservabilityTests {
+    @MainActor @Test
+    func pendingStopSurvivesUpdatesAndOnlyClearsForItsOwnRun() throws {
+        let requests = SessionStopRequests()
+        var session = TaskSession(id: "s", title: "s", agent: "Fixture", roleId: nil,
+            status: .running, progress: 0, summary: "", suggestedOptions: nil, suggestedPrompt: nil,
+            activityStatus: nil, updatedAt: "", accent: .cyan, archived: false, pinned: false,
+            sortOrder: 0, capabilities: nil, external: nil)
+        session.executionTurn = try JSONDecoder().decode(ConversationExecutionTurn.self,
+            from: Data(#"{"turnId":"a","bindingId":"b","status":"running"}"#.utf8))
+        #expect(requests.begin(session))
+        requests.reconcile([session])
+        #expect(!requests.begin(session))
+        requests.acknowledge(session)
+        #expect(requests.acknowledged(session))
+        var next = session
+        next.executionTurn = try JSONDecoder().decode(ConversationExecutionTurn.self,
+            from: Data(#"{"turnId":"c","bindingId":"b","status":"running"}"#.utf8))
+        requests.reconcile([next])
+        #expect(requests.begin(next))
+        requests.acknowledge(session)
+        #expect(!requests.acknowledged(next))
+        requests.clear(session)
+        #expect(requests.contains(next))
+        next.executionStatus = "cancelled"
+        requests.reconcile([next])
+        #expect(!requests.contains(next))
+    }
+
     @Test
     func interruptRequestEncodesExactClientInteractionSource() throws {
         let source = SessionInterruptSource.userAction(
@@ -11,10 +40,13 @@ struct SessionInterruptObservabilityTests {
             clientTimestampMs: 1_788_572_227_389
         )
 
-        let data = try JSONEncoder().encode(SessionInterruptRequest(source: source))
+        let data = try JSONEncoder().encode(SessionInterruptRequest(source: source, expectedTurnId: "t", expectedBindingId: "b"))
         let payload = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let encodedSource = try #require(payload["source"] as? [String: Any])
 
+        #expect(payload["expectedTurnId"] as? String == "t")
+        #expect(payload["expectedBindingId"] as? String == "b")
+        #expect(payload["ackOnly"] as? Bool == true)
         #expect(encodedSource["type"] as? String == "desktop")
         #expect(encodedSource["surface"] as? String == "task_detail.execution_control")
         #expect(encodedSource["action"] as? String == "interrupt_session")
@@ -51,12 +83,14 @@ struct SessionInterruptObservabilityTests {
         let composer = try source(named: "Conversation/Composer/MessageComposer.swift")
         #expect(composer.contains("headerAtBottom: true"))
         let footer = try #require(composer.range(of: "private var composerToolbar:"))
-        let status = try #require(composer.range(of: "statusRow", range: footer.lowerBound..<composer.endIndex))
+        let status = try #require(composer.range(of: "ComposerStatusSurface(", range: footer.lowerBound..<composer.endIndex))
         let stop = try #require(composer.range(of: "stopButton(compact: false)", range: footer.lowerBound..<composer.endIndex))
         #expect(status.lowerBound < stop.lowerBound)
         #expect(composer.contains("if showsStopControl {"))
-        #expect(composer.contains(".transition(.move(edge: .trailing).combined(with: .opacity))"))
-        #expect(composer.contains(".animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: showsStopControl)"))
+        let actions = try source(named: "Conversation/Composer/ComposerRegions.swift")
+        #expect(composer.contains("showsStop: showsStopControl"))
+        #expect(actions.contains(".transition(.move(edge: .trailing).combined(with: .opacity))"))
+        #expect(actions.contains(".animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: showsStop)"))
     }
 
     private func source(named name: String) throws -> String {

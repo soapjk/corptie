@@ -14,7 +14,9 @@ function fixture(options = {}) {
   };
   const commands = createSessionInteractionCommands({
     store: {
-      readSessionInterruptTurn: async () => session.external.activeTurnId,
+      readSessionInterruptTarget: async () => ({ sessionId: "stored", logicalSessionId: "logical",
+        bindingId: "binding", providerSessionId: "native", providerId: "test", routingVersion: 1,
+        turnId: session.external.activeTurnId }),
       claimSessionUserInput: async ({ input }) => {
         const previous = item;
         item = { ...item, status: "dispatching" };
@@ -217,4 +219,26 @@ test("desktop and paired child discard decisions bypass Provider approval and pr
   await f.commands.respondUnifiedSessionApproval("public", { itemId: "child-discard:one", optionId: "approve", approved: true }, { type: "remote-client", deviceId: "phone" });
   assert.equal(calls[0].input.itemId, "child-discard:one");
   assert.equal(calls[1].source.deviceId, "phone");
+});
+
+test("50 concurrent stops share the native request while persistence is blocked", async () => {
+  const target = { sessionId: "stored", logicalSessionId: "logical", providerSessionId: "native",
+    providerId: "test", bindingId: "b", turnId: "t", routingVersion: 1 };
+  let sent = 0, release;
+  const f = fixture({
+    liveInterruptTarget: () => target, store: {}, onInterruptRequested: () => new Promise(() => {}),
+    sessionApplicationService: { interrupt: async (_id, context) => {
+      assert.equal(context.expectedExecution, target);
+      sent++;
+      return new Promise(resolve => { release = resolve; });
+    } }
+  });
+  const options = { expectedBindingId: "b", expectedTurnId: "t", ackOnly: true };
+  const stops = Array.from({length: 50}, () => f.commands.interruptUnifiedSession("logical", {}, options));
+  assert.equal(sent, 1);
+  release(null);
+  await Promise.all(stops);
+  await assert.rejects(f.commands.interruptUnifiedSession("logical", {}, { ...options, expectedTurnId: "old" }),
+    {code: "SESSION_INTERRUPT_TARGET_CHANGED"});
+  assert.equal(sent, 1);
 });

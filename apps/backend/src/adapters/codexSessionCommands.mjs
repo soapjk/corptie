@@ -8,7 +8,7 @@ export function createCodexSessionCommands({
 }) {
   async function interruptCodexProviderSession(reference, context = {}) {
     const summary = context.summary ?? reference.metadata?.session;
-    const activeTurnId = summary?.external?.activeTurnId ?? summary?.rawStatus?.activeTurnId ?? null;
+    const activeTurnId = context.expectedExecution?.turnId ?? summary?.external?.activeTurnId ?? summary?.rawStatus?.activeTurnId ?? null;
     if (!activeTurnId) {
       const error = new Error("Session does not have an active turn to interrupt.");
       error.code = "NO_ACTIVE_RUN";
@@ -31,7 +31,7 @@ export function createCodexSessionCommands({
     }
     // Command acknowledgement is not an execution-state event. The persisted
     // turn.cancelled Provider event owns the terminal Session projection.
-    return await store.getSession(reference.sessionId) ?? summary;
+    return context.interruptTarget ? null : await store.getSession(reference.sessionId) ?? summary;
   }
 
   async function updateCodexProviderConfiguration(reference, updates) {

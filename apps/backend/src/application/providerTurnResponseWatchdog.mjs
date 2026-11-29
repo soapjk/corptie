@@ -46,6 +46,13 @@ export class ProviderTurnResponseWatchdog {
     this.maximumResolvedKeys = options.maximumResolvedKeys ?? 4_096;
   }
 
+  interruptTarget(sessionId, bindingId, turnId) {
+    if (!bindingId || !turnId) return null;
+    const current = this.pending.get(turnKey({ bindingId, turnId }));
+    if (!current || (current.sessionId !== sessionId && current.logicalSessionId !== sessionId)) return null;
+    return publicEntry(current);
+  }
+
   watch(input = {}) {
     const entry = normalizedEntry(input);
     const key = turnKey(entry);

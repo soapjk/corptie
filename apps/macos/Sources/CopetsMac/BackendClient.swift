@@ -750,6 +750,7 @@ final class BackendClient: ObservableObject {
         let nextSelected = selectedID.flatMap { id in
             nextSessions.first(where: { $0.id == id })
         }
+        stopRequests.reconcile(nextSessions)
         lastProjectedSessions = nextSessions
         if previousSelected != nextSelected {
             // The selection identity remains controller-owned. Invalidate only
@@ -1021,8 +1022,7 @@ final class BackendClient: ObservableObject {
         await timelineSyncController.fetchStoredDetail(for: session)
     }
 
-    @discardableResult
-
+    var stopRequests: SessionStopRequests { sessionLifecycleController.stopRequests }
 
     func interrupt(session: TaskSession, surface: SessionInterruptSurface) {
         sessionLifecycleController.interrupt(session: session, surface: surface)

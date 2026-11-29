@@ -151,7 +151,10 @@ export function handleSessionInteractionHttpRequest({
       .catch(() => ({}))
       .then((input) => interruptUnifiedSession(
         sessionId,
-        input.source && typeof input.source === "object" ? input.source : { type: "desktop" }
+        input.source && typeof input.source === "object" ? input.source : { type: "desktop" },
+        ...(input.ackOnly === true || input.expectedTurnId || input.expectedBindingId ? [{
+          ackOnly: input.ackOnly === true, expectedTurnId: input.expectedTurnId, expectedBindingId: input.expectedBindingId
+        }] : [])
       ))
       .then((session) => sendJson(response, 200, { session }))
       .catch((error) => sendJson(response, unifiedErrorStatus(error), { error: error.message, code: error.code }));

@@ -335,7 +335,7 @@ struct SessionMessageComposerSurface: View {
     }
 
     private func stopButton(compact: Bool) -> some View {
-        SessionComposerStopSurface(session: session, online: online, compact: compact) {
+        SessionComposerStopSurface(session: session, online: online, compact: compact, stopRequests: backendClient.stopRequests) {
             guard allowsActions, !viewsHistoricalThread else { return }
             let target = renderInputs?.actionSession(generation: renderInputs?.activity.generation ?? 0) ?? session
             guard let target, target.executionTaskStatus == .running, target.canInterruptNow else { return }
