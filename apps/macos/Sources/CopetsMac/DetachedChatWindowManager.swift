@@ -343,7 +343,7 @@ private struct DetachedChatWindowView: View {
     @ObservedObject private var backendClient = BackendClient.shared
     @ObservedObject private var archivedSessionState = BackendClient.shared.archivedSessionController
     @StateObject private var layoutState = PanelLayoutState()
-    @State private var draftRepository = ComposerDraftRepository()
+    @State private var draftRepository = ComposerDraftRepository.shared
     @State private var showsWindowPresets = false
 
     let sessionID: String

@@ -152,6 +152,81 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         }
     }
 
+    /// Opt in to the wall-clock run; ordinary unit tests should remain short.
+    func testMixedSessionAging() async throws {
+        let seconds = Int(ProcessInfo.processInfo.environment["CORPTIE_AGING_SECONDS"] ?? "") ?? 0
+        try XCTSkipIf(seconds <= 0, "Set CORPTIE_AGING_SECONDS to run the mixed interaction benchmark.")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let drafts = ComposerDraftRepository(imageStore: ComposerDraftImageStore(directory: directory))
+        let h = makeHarness(followsLatest: true, useSharedTextCards: true)
+        var rows = (0..<200).map { row(id: "history-\($0)", text: "History **\($0)**", showsHeader: false) }
+        h.coordinator.apply(rows: rows)
+        h.coordinator.jumpToLatest()
+        await settlePositionPublication()
+        let clock = ContinuousClock()
+        let start = clock.now
+        var checkpoints = Array(Set([0, min(900, seconds), seconds])).sorted()
+        var step = 0
+        func milliseconds(_ work: () -> Void) -> Double {
+            let elapsed = clock.measure(work).components
+            return Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15
+        }
+        func probe() -> [String: Double] {
+            var samples = [String: [Double]]()
+            for i in 0..<32 {
+                samples["focus", default: []].append(milliseconds {
+                    drafts.requestFocus(for: "baseline")
+                    drafts.draft(for: "baseline").updateFromEditor("probe \(i)")
+                })
+                for axis in ["height", "width"] {
+                    samples[axis, default: []].append(milliseconds {
+                        let size = axis == "height"
+                            ? CGSize(width: 420, height: i.isMultiple(of: 2) ? 350 : 320)
+                            : CGSize(width: 500, height: h.window.frame.height)
+                        h.window.setContentSize(size)
+                        h.window.layoutIfNeeded()
+                        h.scrollView.layoutSubtreeIfNeeded()
+                        if axis == "width" {
+                            h.window.setContentSize(CGSize(width: 420, height: size.height))
+                            h.window.layoutIfNeeded()
+                        }
+                    })
+                }
+                samples["stream", default: []].append(milliseconds {
+                    step += 1
+                    rows[199] = row(id: "history-199", revision: step, text: "Probe **\(i)**", showsHeader: false)
+                    h.coordinator.apply(rows: rows)
+                    h.window.layoutIfNeeded()
+                })
+            }
+            return samples.mapValues { $0.sorted()[Int(ceil(Double($0.count) * 0.95)) - 1] }
+        }
+        _ = probe() // Warm both the native cells and text caches.
+        while let next = checkpoints.first {
+            if start.duration(to: clock.now) >= .seconds(next) {
+                let metrics = probe()
+                let footprint = try testProcessFootprint()
+                print("[aging] seconds=\(next) sampleCount=32 footprint_bytes=\(footprint) p95_ms=\(metrics)")
+                checkpoints.removeFirst()
+                continue
+            }
+            step += 1
+            let id = "session-\(step / 100)"
+            drafts.requestFocus(for: id)
+            drafts.draft(for: id).updateFromEditor("Synthetic edit \(step)")
+            rows[199] = row(id: "history-199", revision: step,
+                            text: String(repeating: "Streaming **markdown**. ", count: 1 + step % 80), showsHeader: false)
+            h.coordinator.apply(rows: rows)
+            if step.isMultiple(of: 50) { h.coordinator.scrollToTurn(rows[50].id) }
+            if step % 50 == 5 { h.coordinator.jumpToLatest() }
+            if step.isMultiple(of: 20) { h.window.setContentSize(.init(width: step.isMultiple(of: 40) ? 440 : 420, height: 320)) }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        await drafts.flushPendingWrites()
+        XCTAssertFalse(drafts.hasPendingWrites)
+    }
+
     func testLiveResizeCoalescesFrameNotificationsInTheCurrentNativeLayoutPass() {
         let h = makeHarness(followsLatest: false)
         let baseline = h.coordinator.resizeLayoutCommitCount

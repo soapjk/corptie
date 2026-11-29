@@ -61,6 +61,45 @@ final class ComposerDraftTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testBurstWritesLatestSnapshotAndReleasesUnmountedDraft() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ComposerDraftImageStore(directory: directory)
+        let repository = ComposerDraftRepository(imageStore: store)
+        var draft: ComposerDraftBuffer? = repository.draft(for: "edited")
+        weak var unmounted = draft
+        for edit in 1...1000 { draft?.updateFromEditor("edit \(edit)") }
+        draft?.mentions = [.init(targetType: .project, targetId: "p", displayName: "Project")]
+        draft = nil
+        XCTAssertNotNil(unmounted)
+        let beforeSave = try await store.load(sessionID: "edited")
+        XCTAssertNil(beforeSave)
+        await repository.flushPendingWrites()
+        let saved = try await store.load(sessionID: "edited")
+        XCTAssertEqual(saved?.text, "edit 1000")
+        XCTAssertEqual(saved?.mentions?.first?.targetId, "p")
+        XCTAssertFalse(repository.hasPendingWrites)
+        XCTAssertNil(unmounted)
+    }
+
+    @MainActor
+    func testQuitFlushPersistsClearAndNewerEditIndependently() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ComposerDraftImageStore(directory: directory)
+        let repository = ComposerDraftRepository(imageStore: store)
+        let sent = repository.draft(for: "sent")
+        sent.updateFromEditor("sending")
+        XCTAssertTrue(sent.clear(ifUnchangedSince: try XCTUnwrap(sent.submission())))
+        repository.draft(for: "other").updateFromEditor("last character")
+        await repository.flushPendingWrites()
+        let cleared = try await store.load(sessionID: "sent")
+        let other = try await store.load(sessionID: "other")
+        XCTAssertEqual(cleared?.text, "")
+        XCTAssertEqual(other?.text, "last character")
+    }
+
     func testSendableStateIgnoresWhitespaceOnlyDrafts() async {
         await MainActor.run {
             let draft = ComposerDraftBuffer()

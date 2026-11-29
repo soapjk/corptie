@@ -264,6 +264,7 @@ struct SessionMessageComposerSurface: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .composerDraftRestored)) { notification in
             guard notification.object as? String == sessionId, acceptsPresentationUpdates else { return }
+            selectedMentions = editorController.draft.mentions
             attachedImages = editorController.draft.images
             hasSendableText = editorController.draft.hasSendableText
             editorController.synchronizeExternalDraft()
