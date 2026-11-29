@@ -8,6 +8,12 @@ struct ChecklistDelivery: Identifiable, Equatable {
     let text: String
     let date: Date?
 
+    var summary: String? {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, value != "本轮清单已全部完成。交付与验证结果请查看任务进展。" else { return nil }
+        return value
+    }
+
     init(row: AppKitChatTimelineRow) {
         id = row.id
         planID = row.coordinationEvent?.batchId
@@ -41,27 +47,39 @@ struct ChecklistDeliveryButton: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     ForEach(records.reversed()) { record in
+                        let steps = record.planID.flatMap { plans[$0] }?.steps.filter { $0.status == "completed" } ?? []
                         VStack(alignment: .leading, spacing: 5) {
-                            if let date = record.date { Text(date, style: .date) + Text(" ") + Text(date, style: .time) }
-                            Text(CoordinationSummaryContent(kind: "delivery", text: record.text).attributed)
-                                .font(.body).textSelection(.enabled)
-                            if let planID = record.planID, let plan = plans[planID] {
-                                ForEach(plan.steps.filter { $0.status == "completed" }) { step in
-                                    if let assignment = step.assignment, let task = assignment.taskId, let session = assignment.sessionId {
-                                        Button(step.text) {
-                                            open = false
-                                            AppTabRouter.shared.openTaskSession(taskId: task, sessionId: session, source: .userSelection)
-                                        }.buttonStyle(.link)
-                                    } else {
+                            ForEach(steps) { step in
+                                if let assignment = step.assignment, let task = assignment.taskId, let session = assignment.sessionId {
+                                    Button {
+                                        open = false
+                                        AppTabRouter.shared.openTaskSession(taskId: task, sessionId: session, source: .userSelection)
+                                    } label: {
                                         Label(step.text, systemImage: "checkmark")
-                                    }
+                                    }.buttonStyle(.link)
+                                } else {
+                                    Label(step.text, systemImage: "checkmark")
                                 }
                             }
+                            if let summary = record.summary {
+                                Text(CoordinationSummaryContent(kind: "delivery", text: summary).attributed)
+                                    .textSelection(.enabled)
+                            }
+                            HStack(spacing: 4) {
+                                if steps.isEmpty && record.summary == nil {
+                                    Image(systemName: "checkmark").accessibilityLabel("已完成")
+                                }
+                                if let date = record.date {
+                                    Text(date, style: .date) + Text(" ") + Text(date, style: .time)
+                                }
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                         }
                         if record.id != records.first?.id { Divider() }
                     }
                 }
-                .font(.caption)
+                .font(.body)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding()
             }
