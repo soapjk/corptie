@@ -14,6 +14,7 @@ public struct ClientCoordinationProgress: Codable, Equatable, Sendable {
     public let hasMore: Bool
     public let focus: String
     public let decision: String
+    public var replyItemId: String? = nil
     public var groupId: String? = nil
     public var planId: String? = nil
     public var overallState: String? = nil
@@ -68,6 +69,14 @@ extension ClientCoordinationProgressItem {
             case "running" where phase == "reclamation": return "回收中"
             case "running": return "正在核对交付"
             case "needs_review" where phase == "shadow": return "等待交付记录"
+            default: break
+            }
+        }
+        if phase == "verification" {
+            switch state {
+            case "blocked": return "验证受阻"
+            case "running": return "验证中"
+            case "queued": return "验证待启动"
             default: break
             }
         }

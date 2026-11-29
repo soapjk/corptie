@@ -509,6 +509,31 @@ test("admission returns before startup, freezes defaults, and mailbox owns one i
   });
 });
 
+test("dispatch returns a scoped reclaimed receipt alongside a live amendment and replays both", async t => {
+  const f=await fixture(t);
+  const gone=f.child("retired"), live=f.child("current");
+  f.open("live",live.id);
+  f.store.db.run("UPDATE tasks SET deletion_status='deleting' WHERE id=?",[gone.id]);
+  f.store.db.run("UPDATE tasks SET deletion_status='deleted' WHERE id=?",[gone.id]);
+  const items=[gone,live].map(child=>({action:"send",taskId:child.id,text:"继续",idempotencyKey:child.id}));
+  const receipt=await f.coordinator.acceptDispatch(f.source,{items});
+  assert.equal(receipt.accepted,true);
+  assert.equal(receipt.dispatches[0].errorCode,"CHILD_TASK_RECLAIMED");
+  assert.equal(receipt.dispatches[0].retryable,false);
+  assert.equal(receipt.dispatches[0].mailboxMessageId,null);
+  assert.ok(receipt.dispatches[1].mailboxMessageId);
+  const replay=await f.coordinator.acceptDispatch(f.source,{items});
+  assert.deepEqual(replay.dispatches.map(x=>x.dispatchId),receipt.dispatches.map(x=>x.dispatchId));
+  const rejected=await f.coordinator.acceptDispatch(f.source,{items:[items[0]]});
+  assert.equal(rejected.accepted,false);
+  const retry=await f.coordinator.retryDispatch(f.source,rejected.dispatches[0].dispatchId);
+  assert.equal(retry.retryAction,"select_another_child");
+  const mixed=await f.coordinator.acceptDispatch(f.source,{items:[{...items[0],taskId:f.parent.id,idempotencyKey:"outside"},items[1]]});
+  assert.equal(mixed.dispatches[0].errorCode,"DISPATCH_TARGET_UNAVAILABLE");
+  assert.equal(mixed.dispatches[0].targetTaskId,null);
+  assert.equal(mixed.dispatches[1].dispatchId,receipt.dispatches[1].dispatchId);
+});
+
 test("batch is bounded at ten; queued child reuse needs no user evidence and rejects siblings or grandchildren", async t => {
   const f = await fixture(t);
   (await assert.rejects(async () => (await f.coordinator.acceptDispatch(f.source, { items: Array.from({ length: 101 }, (_, i) => f.item(String(i))) })), { code: "INVALID_TASK_BATCH_SIZE" }));
@@ -3106,6 +3131,29 @@ test("parent sends multiple amendments without replacing their original request 
     assert.equal(current.status, "queued");
   }
   assert.equal(f.store.selectOne("SELECT count(*) n FROM task_coordination_dispatches WHERE parent_task_id=?", [f.parent.id]).n, 2);
+});
+
+test("parent reply anchors the original request progress and survives shadow cleanup", async t => {
+  const f=await requestFixture(t);
+  let enter, release;
+  const entered=new Promise(resolve=>{enter=resolve}), gate=new Promise(resolve=>{release=resolve});
+  f.setPlanner(async()=>{enter();await gate;return {text:JSON.stringify({kind:"discussion",reply:"阶段结论",items:[]})};});
+  const request=await f.admit("investigate");
+  await entered;
+  try {
+    const shadow=(await f.requests.get(request.request_id)).shadow_session_id;
+    const checklists=new ExecutionChecklistService({store:f.store});
+    const plan=checklists.mutate(f.parent.id,{action:"create",expectedRevision:0,operationId:"create-plan",steps:[{text:"验证"}]},
+      {logicalSessionId:shadow,ownerLogicalSessionId:"logical:parent",turnId:"shadow-turn",bindingId:f.reference(shadow).bindingId}).checklist;
+    const child=f.child("工作台验证");
+    checklists.mutate(f.parent.id,{action:"assign",planId:plan.planId,expectedRevision:plan.revision,operationId:"assign-child",itemId:plan.steps[0].stepId,taskId:child.id},{logicalSessionId:"logical:parent"});
+    release();await f.requests.running.get(request.request_id);await f.drainEffects();
+    const reply=f.store.getSessionItem(f.source.sessionId,request.request_id+":reply");
+    const card=f.store.getSessionItem(f.source.sessionId,"coordination-progress:"+plan.planId);
+    assert.equal(card.coordinationProgress.replyItemId,reply.id);
+    assert.equal(card.turnId,reply.turnId);
+    assert.ok(card.createdAt>reply.createdAt);
+  } finally { release(); }
 });
 
 test("request-planned follow-up reaches child without another summary decision", async t => {

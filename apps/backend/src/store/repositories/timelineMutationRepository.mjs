@@ -71,6 +71,7 @@ export class TimelineMutationRepository {
         binding_id, presentation_role, presentation_text, status, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(session_id, id) DO UPDATE SET
+        created_at=CASE WHEN excluded.type='coordinationProgress' THEN excluded.created_at ELSE session_items.created_at END,
         turn_id=excluded.turn_id,
         turn_status=excluded.turn_status,
         type=excluded.type,

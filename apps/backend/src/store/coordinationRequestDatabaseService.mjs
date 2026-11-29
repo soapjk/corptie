@@ -249,7 +249,7 @@ export class CoordinationRequestDatabaseService {
     const main = this.owner(row);
     this.turns.dispatch.progress?.refresh(admitted.batchId);
     const dispatches = admitted.dispatches.map(receipt => ({dispatchId:receipt.dispatchId,taskId:receipt.targetTaskId,
-      status:receipt.status,...(receipt.reused ? {reused:true} : {})}));
+      status:receipt.status,...(receipt.delivered===false ? {delivered:false,errorMessage:receipt.errorMessage}:{}),...(receipt.reused ? {reused:true} : {})}));
     const response = dispatchResponse(this.store, main.sessionId, row, admitted.batchId, dispatches, now());
     this.store.runInTransaction(() => {
       if (response.item) this.store.upsertTimelineItemProjection(main.sessionId, {...response.item,bindingId:main.bindingId});
@@ -257,6 +257,7 @@ export class CoordinationRequestDatabaseService {
     });
     this.emitEvent("SessionCoordinationCompleted", {turnId:id,hasAgentMessage:Boolean(response.item),item:response.item,
       progressBatchId:admitted.batchId}, {sessionId:main.sessionId});
+    this.refreshReplyProgress(row);
     this.finish(id,"completed");
   }
   publish(id, item, dispatches = null) {
@@ -271,7 +272,16 @@ export class CoordinationRequestDatabaseService {
       this.update(id, { response_item_id: itemId, dispatch_json: JSON.stringify(this.store.selectAll("SELECT dispatch_id AS dispatchId,target_task_id AS taskId,status FROM task_coordination_dispatches WHERE executor_session_id=?", [row.shadow_session_id])) });
     });
     this.emitEvent("SessionCoordinationCompleted", { turnId: id, item: projected, hasAgentMessage: true }, { sessionId: main.sessionId });
+    this.refreshReplyProgress(row);
     this.finish(id, "completed");
+  }
+  refreshReplyProgress(request) {
+    const batch=this.store.selectOne("SELECT batch_id FROM coordination_progress_batches WHERE source_session_id=? AND source_turn_id=?",
+      [request.main_session_id,`coordination:${request.request_id}:${request.attempt}`]);
+    if(batch) this.turns.dispatch.progress?.schedule(batch.batch_id);
+    for (const plan of this.store.selectAll(`SELECT plan_id FROM execution_checklist_plans
+      WHERE task_id=? AND owner_session_id=? AND json_extract(body_json,'$.originRequestId')=?`,
+      [request.parent_task_id,request.main_session_id,request.request_id])) this.turns.dispatch.progress?.refreshGroup(plan.plan_id);
   }
   finish(id, status, error = null) {
     const row = this.get(id);

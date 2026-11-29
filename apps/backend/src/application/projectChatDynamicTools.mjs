@@ -3,6 +3,7 @@ function tool(name, description, properties = {}, required = []) {
   return Object.freeze({
     type: "function",
     name,
+    executionEffect: "read",
     description,
     deferLoading: false,
     inputSchema: { type: "object", properties, required, additionalProperties: false }

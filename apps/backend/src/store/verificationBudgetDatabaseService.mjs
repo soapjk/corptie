@@ -220,7 +220,9 @@ export class VerificationBudgetDatabaseService {
       this.store.db.run("INSERT INTO verification_budget_charges(instruction_id,execution_id,status,created_at,operation_id,executor_session_id,executor_task_id) VALUES(?,?,'reserved',?,?,?,?)",
         [scope.instructionId, executionId, new Date().toISOString(),scope.operationId ?? null,scope.logicalSessionId ?? scope.executorSessionId ?? null,scope.executorTaskId ?? scope.taskId]);
       this.store.scheduleSave();
-      return { launch: true, budget: this.read(scope.instructionId) };
+      const reserved = this.read(scope.instructionId);
+      this.changed(reserved);
+      return { launch: true, budget: reserved };
     });
   }
   finish(instructionId, executionId, status) {

@@ -143,6 +143,7 @@ export class ExecutionChecklistService {
         const previousRevision = value?.revision ?? 0;
         const sourceOperationId=context.sourceOperationId??this.store.getRunningAgentTaskForSession(this.store.getLogicalSession(context.logicalSessionId)?.legacySessionId)?.taskId??null;
         const instructionRoot=sourceOperationId&&this.instructionRoot?.(sourceOperationId);
+        const request = this.store.selectOne("SELECT request_id FROM coordination_requests WHERE shadow_session_id=? AND main_session_id=?", [context.logicalSessionId,owner]);
         const previousPlanId = value?.planId;
         if (value && (!context.instructionId || value.instructionId===(instructionRoot?.instructionId??context.instructionId) || value.lifecycle==='completed')) {
           value.closed = true;
@@ -154,6 +155,7 @@ export class ExecutionChecklistService {
         }
         value = { schemaVersion: 1, planId: previousPlanId ? `checklist:${taskId}:${randomUUID()}` : `checklist:${taskId}`, taskId,
           revision: previousRevision + (archived ? 1 : 0), closed: false,
+          ...(request ? {originRequestId:request.request_id} : {}),
           logicalSessionId: owner, instructionId:instructionRoot?.instructionId??context.instructionId??context.turnId,anchorTurnId: context.turnId, anchorBindingId: context.bindingId,
           lifecycle: "active", stopReason: null, explanation: null, createdAt: this.clock(), updatedAt:this.clock(), steps: steps.map((step, ordinal) => ({
             stepId: `item:${randomUUID()}`, ordinal, text: text(step.text), condition: step.condition ? text(step.condition) : "",

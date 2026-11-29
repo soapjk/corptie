@@ -35,6 +35,9 @@ public struct ChildOutlineActivity: Codable, Sendable, Hashable {
         if state == "accepted" { return "已验收" }
         if state == "delivered" { return phase == "reclamation_request" ? "已回收" : "已交付" }
         switch (phase, state) {
+        case ("verification", "queued"): return "验证待启动"
+        case ("verification", "running"): return "验证中"
+        case ("verification", "blocked"): return "验证受阻"
         case ("startup_cleanup", "waiting_dependency"): return "等待启动结束"
         case ("startup_cleanup", _): return needsAttention ? "启动清理需处理" : "正在清理失败子任务"
         case ("preparation", "waiting_dependency"): return "等待工作区"

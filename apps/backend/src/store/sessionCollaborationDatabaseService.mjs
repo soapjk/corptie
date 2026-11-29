@@ -437,7 +437,7 @@ export class SessionCollaborationDatabaseService {
     if (!child || child.parent_task_id !== scope.parent.id || child.project_id !== scope.parent.project_id) throw coded("TASK_PARENT_OUTSIDE_SCOPE", "Only direct children of this Session's Task are allowed.", 403);
   }
 
-  prepareCoordinationDispatch(scope, item, { replay = false } = {}) {
+  prepareCoordinationDispatch(scope, item, { replay = false, partialBatch = false } = {}) {
     if (!item || typeof item !== "object" || Array.isArray(item)) throw coded("INVALID_DISPATCH", "Invalid dispatch.", 400);
     assertKnown(item, ["action", "taskId", "text", "idempotencyKey", "creation", "conflictJobId","closeoutMode","reviewCriteria"]);
     const request = { action: item.action, taskId: item.taskId ?? null, text: required(item.text, "text"),
@@ -459,13 +459,21 @@ export class SessionCollaborationDatabaseService {
       request.closeoutMode=item.closeoutMode;
     }
     if (Buffer.byteLength(request.text) > 48 * 1024 || request.idempotencyKey.length > 200) throw coded("DISPATCH_TOO_LARGE", "Dispatch exceeds its input budget.", 400);
+    let targetUnavailable = false;
     if (request.action === "request_reclamation") {
       const child = this.store.selectOne("SELECT project_id,parent_task_id FROM tasks WHERE id=?", [required(request.taskId,"taskId")]);
       if (!child || child.parent_task_id !== scope.parent.id || child.project_id !== scope.parent.project_id) throw coded("TASK_PARENT_OUTSIDE_SCOPE","Only direct children can be reclaimed.",403);
       if (item.creation || item.conflictJobId) throw coded("INVALID_DISPATCH","Reclamation accepts only an existing child.",400);
     } else if (request.action === "send") {
       required(request.taskId, "taskId");
-      if (!replay) this.assertDirectChild(scope, this.store.getTask(request.taskId));
+      if (!replay) {
+        const target=this.store.selectOne("SELECT parent_task_id,project_id FROM tasks WHERE id=?",[request.taskId]);
+        try { this.assertDirectChild(scope,target); }
+        catch (error) {
+          if (!partialBatch || error.code!=="TASK_PARENT_OUTSIDE_SCOPE") throw error;
+          targetUnavailable=true;
+        }
+      }
       if (item.creation != null) throw coded("INVALID_DISPATCH", "send cannot create a Task.", 400);
     } else if (request.action === "create") {
       if (request.taskId !== null) throw coded("INVALID_DISPATCH", "create cannot target an existing Task.", 400);
@@ -484,7 +492,7 @@ export class SessionCollaborationDatabaseService {
         ...(creation.artifactReference ? { artifactReference: creation.artifactReference } : {}),
         ...(creation.fileReference ? { fileReference: creation.fileReference } : {}) };
     } else throw coded("INVALID_DISPATCH", "action must be create or send.", 400);
-    return { request, runtime: resolveTaskCreationDefaults({ providerId: request.creation?.providerId }, this.store.settings?.().newSessionDefaults ?? {}, this.defaultProviderId) };
+    return { request, targetUnavailable, runtime: resolveTaskCreationDefaults({ providerId: request.creation?.providerId }, this.store.settings?.().newSessionDefaults ?? {}, this.defaultProviderId) };
   }
 
   prepareChildDiscard(metadata,actorId,input={}) {

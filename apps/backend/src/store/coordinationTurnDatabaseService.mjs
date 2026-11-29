@@ -524,6 +524,11 @@ export class CoordinationTurnDatabaseService {
               ??current.steps.find(s=>eligible(s)&&!s.assignment);
             if(!step){const added=this.checklists.mutate(task.id,{action:'add',planId:current.planId,expectedRevision:current.revision,operationId:`${rootTurnId}:step:${index}`,text:(plan.items[index].title||'执行后续指令').slice(0,120)},
               {logicalSessionId:reference.logicalSessionId,ownerLogicalSessionId:ownerId});current=added.checklist;step=current.steps.at(-1);}
+            if (accepted.delivered===false) {
+              this.checklists.mutate(task.id,{action:'status',planId:current.planId,expectedRevision:current.revision,operationId:`${rootTurnId}:reject:${index}`,itemId:step.stepId,status:'blocked',reason:accepted.errorMessage},
+                {logicalSessionId:reference.logicalSessionId,ownerLogicalSessionId:ownerId});
+              continue;
+            }
             this.checklists.mutate(task.id,{action:'assign',planId:current.planId,expectedRevision:current.revision,operationId:`${rootTurnId}:assign:${index}`,itemId:step.stepId,dispatchId:accepted.dispatchId},
               {logicalSessionId:reference.logicalSessionId,ownerLogicalSessionId:ownerId});
           }

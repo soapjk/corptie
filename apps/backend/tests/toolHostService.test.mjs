@@ -19,6 +19,14 @@ import { taskAcceptanceDynamicTools } from "../src/application/taskAcceptanceDyn
 import { buildToolExposurePlan } from "../src/application/toolExposurePlan.mjs";
 import { CLAUDE_TOOL_SCHEMA_CAPABILITIES } from "../src/agent-provider/providers/claudeAgentSdkProvider.mjs";
 
+test("coordination catalog distinguishes child dispatch, resource reads and independent task creation", async () => {
+  const {collaborationDynamicTools}=await import("../src/collaboration/collaborationDynamicTools.mjs");
+  const catalog=new HostToolCatalog([{id:"collaboration",tools:collaborationDynamicTools,execute:()=>null}]);
+  assert.equal(catalog.entry("corptie_task_dispatch").executionEffect,"coordination");
+  assert.equal(catalog.entry("corptie_collaboration_tasks_list").executionEffect,"read");
+  assert.equal(catalog.entry("corptie_collaboration_tasks_create").executionEffect,"write");
+});
+
 test("Claude tools/list never eagerly connects or exposes assigned MCP schemas", async () => {
   const catalog = new HostToolCatalog([{ id: "business", tools: [{ name: "business_read", inputSchema: { type: "object" } }], execute: () => "ok" }]);
   const plan = buildToolExposurePlan({ catalog, desiredDomains: ["business"], capabilities: CLAUDE_TOOL_SCHEMA_CAPABILITIES });

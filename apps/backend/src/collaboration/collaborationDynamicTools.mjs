@@ -52,22 +52,25 @@ function tool(name, description, properties = {}, required = [], constraints = {
   };
 }
 
+const readTool = (...args) => ({ ...tool(...args), executionEffect: "read" });
+const coordinationTool = (...args) => ({ ...tool(...args), executionEffect: "coordination" });
+
 export const collaborationDynamicTools = Object.freeze([
-  tool("corptie_collaboration_capabilities", "Read collaboration actions authorized for this exact authenticated Session. Session is the only actor and routing principal; Agent, Project, and Task are resources bound to it."),
-  tool("corptie_sessions_discover", "Discover collaboration-receiving Sessions only after a direct recipient_session_name lookup returns RECIPIENT_SESSION_NOT_FOUND or RECIPIENT_SESSION_ALIAS_AMBIGUOUS. Without peer filters, results stay in the authenticated Project; explicit agent_id/project_id filters may return minimal peer-Project routing descriptors with Workspace and Provider details redacted.", {
+  readTool("corptie_collaboration_capabilities", "Read collaboration actions authorized for this exact authenticated Session. Session is the only actor and routing principal; Agent, Project, and Task are resources bound to it."),
+  readTool("corptie_sessions_discover", "Discover collaboration-receiving Sessions only after a direct recipient_session_name lookup returns RECIPIENT_SESSION_NOT_FOUND or RECIPIENT_SESSION_ALIAS_AMBIGUOUS. Without peer filters, results stay in the authenticated Project; explicit agent_id/project_id filters may return minimal peer-Project routing descriptors with Workspace and Provider details redacted.", {
     agent_id: agentIdSchema,
     project_id: projectIdSchema,
     task_id: taskIdSchema,
     session_kind: { type: "string", enum: ["projectChat", "worker", "assistantChat", "legacy"] }
   }),
-  tool("corptie_sessions_get", "Read one visible logical Session without assuming that Sessions owned by the same Agent share context. Peer-Project results expose only the minimal collaboration route.", {
+  readTool("corptie_sessions_get", "Read one visible logical Session without assuming that Sessions owned by the same Agent share context. Peer-Project results expose only the minimal collaboration route.", {
     session_id: sessionIdSchema
   }, ["session_id"]),
-  tool("corptie_collaboration_tasks_list", "List Tasks visible to this Session. Project Chat sees its Project; Worker sees its bound Task and explicitly related collaboration Tasks."),
-  tool("corptie_collaboration_tasks_get", "Read one Task visible to this Session.", {
+  readTool("corptie_collaboration_tasks_list", "List Tasks visible to this Session. Project Chat sees its Project; Worker sees its bound Task and explicitly related collaboration Tasks."),
+  readTool("corptie_collaboration_tasks_get", "Read one Task visible to this Session.", {
     task_id: taskIdSchema
   }, ["task_id"]),
-  tool("corptie_task_dispatch", "Quickly admit 1-100 asynchronous child instructions. The authenticated parent Session decides create versus reuse. Receipt means accepted, NOT started or completed. Return control to the user immediately; never poll waiting. Request formal child reclamation with action=request_reclamation for each direct child in one batch. The host queues or reuses the scoped delivery operation and returns its current phase and progress receipt. Follow-up development instructions use action=send with the original child Task id. Read authoritative Task/mailbox status rather than old chat status. Available in normal and coordination modes; each Session acts on its own direct children at any hierarchy level.", {
+  coordinationTool("corptie_task_dispatch", "Quickly admit 1-100 asynchronous child instructions. The authenticated parent Session decides create versus reuse. Receipt means accepted, NOT started or completed. Return control to the user immediately; never poll waiting. Request formal child reclamation with action=request_reclamation for each direct child in one batch. The host queues or reuses the scoped delivery operation and returns its current phase and progress receipt. Follow-up development instructions use action=send with the original child Task id. Read authoritative Task/mailbox status rather than old chat status. Available in normal and coordination modes; each Session acts on its own direct children at any hierarchy level.", {
     items: { type: "array", minItems: 1, maxItems: 100, items: { type: "object", additionalProperties: false,
       properties: { action: { type: "string", enum: ["create", "send", "request_reclamation"] }, task_id: taskIdSchema,
         conflict_job_id: { type:"string", minLength:1, description:"Delegate the related paused merge to this child. The child receives the target worktree while this conflict is active." },
@@ -82,13 +85,13 @@ export const collaborationDynamicTools = Object.freeze([
       required: ["action", "text", "idempotency_key"],
       allOf: [{ if: { properties: { action: { const: "create" } } }, then: { required: ["creation"] }, else: { required: ["task_id"] } }] } }
   }, ["items"]),
-  tool("corptie_child_auto_reclaim_set","Explicitly change a direct child's persistent automatic reclamation setting.",{
+  coordinationTool("corptie_child_auto_reclaim_set","Explicitly change a direct child's persistent automatic reclamation setting.",{
     task_id:taskIdSchema, enabled:{type:"boolean"}, request_key:{type:"string",minLength:1,maxLength:200}
   },["task_id","enabled","request_key"]),
-  tool("corptie_children_reclaim_all","Request reclamation of all current direct children in one fixed host-enumerated batch.",{
+  coordinationTool("corptie_children_reclaim_all","Request reclamation of all current direct children in one fixed host-enumerated batch.",{
     request_key:{type:"string",minLength:1,maxLength:100}
   },["request_key"]),
-  tool("corptie_task_dispatch_retry", "Retry failed child preparation with the original dispatch identity and frozen runtime settings. Existing mailbox/Provider receipts are reconciled first; an accepted or uncertain instruction is never blindly resent.", {
+  coordinationTool("corptie_task_dispatch_retry", "Retry failed child preparation with the original dispatch identity and frozen runtime settings. Existing mailbox/Provider receipts are reconciled first; an accepted or uncertain instruction is never blindly resent.", {
     dispatch_id: { type: "string", minLength: 1 }
   }, ["dispatch_id"]),
   tool("corptie_collaboration_tasks_create", "Create a Task and its companion Worker Session. Child creation is autonomous: the authenticated parent Session decides when and how many children to create, without explicit user creation requests, message evidence, confirmation or a total creation quota. Specify parent_task_id; no parent version is needed; Worker may target only its bound root Task, Project Chat a root in its Project. Prefer create_batch for 1-10 children per call. Independent Tasks (parent omitted/null) require authoritative current direct-user turn evidence. Never use platform administration as a fallback.", {
@@ -143,7 +146,7 @@ export const collaborationDynamicTools = Object.freeze([
     version_policy: { type: "string", enum: ["fixed", "latest_approved"] },
     version: { type: "integer", minimum: 1 }
   }, ["task_id", "artifact_id"]),
-  tool("corptie_agents_discover", "Discover registered peer Agents and their capabilities. Do not use this tool to resolve an @Session name for Channel messaging.", {
+  readTool("corptie_agents_discover", "Discover registered peer Agents and their capabilities. Do not use this tool to resolve an @Session name for Channel messaging.", {
     status: { type: "string", enum: ["available", "unavailable"] }
   }),
   tool("corptie_agents_get", "Get one registered Agent, including its current Session binding.", {

@@ -132,7 +132,7 @@ export class HostToolCatalog {
         exposure: normalizedExposure(rawDefinition?.exposure ?? exposure),
         definition: Object.freeze(definition),
         // Explicit resource capability, not inferred from a tool's name.
-        executionEffect: rawDefinition.executionEffect === "read" ? "read" : "write",
+        executionEffect: ["read", "coordination"].includes(rawDefinition.executionEffect) ? rawDefinition.executionEffect : "write",
         aliases: Object.freeze(aliases),
         source: normalizedSource(rawDefinition?.source ?? source),
         eligibleSurfaces: normalizedSurfaces(rawDefinition?.eligibleSurfaces ?? eligibleSurfaces),

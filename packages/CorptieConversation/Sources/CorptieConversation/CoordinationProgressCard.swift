@@ -15,6 +15,29 @@ public struct CoordinationProgressCard: View {
         self.progress = progress; self.api = api; self.openSession = openSession; self.openArtifact = openArtifact
     }
     public var body: some View {
+        if progress.replyItemId != nil, let item = progress.items.first {
+            Button { showingAll = true } label: {
+                HStack {
+                    Image(systemName: item.statusSymbol)
+                    Text(item.title).lineLimit(1)
+                    Text(LocalizedStringKey(item.statusTitle), bundle: .module)
+                    if progress.total > 1 { Text("共 \(progress.total) 项", bundle: .module) }
+                    Image(systemName: "chevron.right")
+                }
+                .font(.callout)
+                .foregroundStyle(item.requiresAttention ? Color.orange : Color.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(Text("查看任务详情", bundle: .module))
+            .sheet(isPresented: $showingAll) {
+                CoordinationProgressList(progress: progress, api: api, openSession: openSession, openArtifact: openArtifact)
+                    .frame(minWidth: 280, minHeight: 360)
+            }
+        } else {
+            fullCard
+        }
+    }
+    private var fullCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
                 Text(progress.reclamationRequested == true ? "子任务回收" : progress.groupId == nil ? "子任务进展" : "任务进展", bundle: .module).font(.headline)

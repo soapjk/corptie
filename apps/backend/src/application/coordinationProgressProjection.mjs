@@ -9,6 +9,7 @@ const rank = Object.freeze({
   delivered:9, accepted:10, cancelled:11
 });
 export function projectCoordinationAssignment(input) {
+  let phase = input.phase ?? null;
   let state, reason = input.reason ?? '';
   if (input.reclamationRequested && input.reclaimed) state = 'delivered';
   else if (input.mailboxFailed) state = 'blocked';
@@ -57,8 +58,22 @@ export function projectCoordinationAssignment(input) {
       reason ||= '回收请求已受理，宿主缺少可继续执行的交付作业。';
     }
   }
+  if (phase === 'execution' && !input.deliveryVerified && !input.waitingInput && !input.reclamationRequested &&
+      ['idle','running','queued','needs_attention','blocked'].includes(state)) {
+    if (input.verificationStatus === 'running') { phase='verification'; state='running'; }
+    if (input.verificationStatus === 'reserved') {
+      phase='verification';
+      const ended=['completed','failed','cancelled'].includes(input.dispatchState);
+      state=ended?'blocked':'queued';
+      reason ||= ended?'执行回合已结束，验证只有预留记录，命令尚无启动回执。':'验证已预留，等待命令启动。';
+    }
+    if (state==='idle' && ['failed','not_started','unknown','cancelled'].includes(input.verificationStatus)) {
+      phase='verification'; state='blocked';
+      reason ||= {failed:'验证命令执行失败。',not_started:'验证命令未启动。',unknown:'验证中断，宿主缺少命令退出回执。',cancelled:'验证命令已取消。'}[input.verificationStatus];
+    }
+  }
   return { ...(input.reclamationRequested ? {reclamationRequested:true} : {}), assignmentId:input.assignmentId, taskId:input.taskId ?? null, sessionId:input.sessionId ?? null,
-    title:input.title, state, phase:input.phase ?? null, previousExecutionStatus:input.previousExecutionStatus ?? null, summary:input.summary ?? '', reason,
+    title:input.title, state, phase, previousExecutionStatus:input.previousExecutionStatus ?? null, summary:input.summary ?? '', reason,
     ...(input.deliverables?.length ? { deliverables: input.deliverables } : {}),
     reportMessageId:input.reportMessageId ?? null, updatedAt:input.updatedAt };
 }
@@ -79,11 +94,11 @@ const string={type:'string',maxLength:1000};
 const nullableId={type:['string','null'],maxLength:512};
 export const coordinationProgressSchema={type:'object',additionalProperties:false,
  required:['version','batchId','parentSessionId','revision','updatedAt','counts','total','items','hasMore','focus','decision'],properties:{
- reclamationRequested:{type:'boolean'},groupId:nullableId,planId:nullableId,overallState:{type:'string',maxLength:64},nextAction:{type:'string',maxLength:2000},finalized:{type:'boolean'},pendingDecisionIds:{type:'array',maxItems:200,items:nullableId},reportMessageId:nullableId,summary:{type:'string',maxLength:240},
+ replyItemId:nullableId,reclamationRequested:{type:'boolean'},groupId:nullableId,planId:nullableId,overallState:{type:'string',maxLength:64},nextAction:{type:'string',maxLength:2000},finalized:{type:'boolean'},pendingDecisionIds:{type:'array',maxItems:200,items:nullableId},reportMessageId:nullableId,summary:{type:'string',maxLength:240},
  version:{const:1},batchId:{type:'string',maxLength:512},parentSessionId:{type:'string',maxLength:512},revision:{type:'integer',minimum:0},updatedAt:string,
  counts:{type:'object',additionalProperties:{type:'integer',minimum:0},maxProperties:14},total:{type:'integer',minimum:0,maximum:10000},
  items:{type:'array',maxItems:3,items:{type:'object',additionalProperties:false,
  required:['assignmentId','taskId','sessionId','title','state','summary','reason','reportMessageId','updatedAt'],properties:{
  reclamationRequested:{type:'boolean'}, deliverables:{type:'array',items:{type:'object',additionalProperties:false,required:['artifactId','title','version','contentHash'],
    properties:{artifactId:{type:'string'},title:{type:'string'},version:{type:'integer',minimum:1},contentHash:{type:'string',pattern:'^[a-f0-9]{64}$'}}}},
- assignmentId:{type:'string',maxLength:512},taskId:nullableId,sessionId:nullableId,title:string,phase:{type:['string','null'],enum:['preparation','dispatch','execution','shadow','delivery','reclamation',null]},previousExecutionStatus:{type:['string','null'],maxLength:64},state:{enum:COORDINATION_PROGRESS_STATES},summary:string,reason:{type:'string',maxLength:2000},reportMessageId:nullableId,updatedAt:string}}},hasMore:{type:'boolean'},focus:string,decision:string}};
+ assignmentId:{type:'string',maxLength:512},taskId:nullableId,sessionId:nullableId,title:string,phase:{type:['string','null'],enum:['preparation','dispatch','execution','shadow','delivery','verification','reclamation',null]},previousExecutionStatus:{type:['string','null'],maxLength:64},state:{enum:COORDINATION_PROGRESS_STATES},summary:string,reason:{type:'string',maxLength:2000},reportMessageId:nullableId,updatedAt:string}}},hasMore:{type:'boolean'},focus:string,decision:string}};
