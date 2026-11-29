@@ -4,6 +4,23 @@ import Testing
 
 @MainActor
 struct SessionCollectionPatchTests {
+    @Test func runningChildrenCountTracksExecutionIndependentlyOfParentAndDisclosure() {
+        let store = SessionIndexStore()
+        var parent = makeSession(id: "parent")
+        var first = makeSession(id: "child-one", status: .running)
+        var second = makeSession(id: "child-two", status: .running)
+        first.boundParentTaskId = "task:parent"
+        second.boundParentTaskId = "task:parent"
+        store.replaceAll(with: [parent, first, second])
+        #expect(store.runningChildrenByParent == ["task:parent": 2])
+        parent.executionStatus = "running"
+        first.executionStatus = "blocked"
+        store.replaceAll(with: [parent, first, second])
+        #expect(store.runningChildrenByParent == ["task:parent": 1])
+        store.replaceAll(with: [parent, first])
+        #expect(store.runningChildrenByParent.isEmpty)
+    }
+
     @Test func taskRestartNeverFallsBackToAnUnrelatedOrHistoricalSession() {
         var task = makeCorptieTask(id: "task:restart", lifecycleState: "in_progress")
         task.currentSessionId = "current"

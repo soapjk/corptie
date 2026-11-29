@@ -33,6 +33,7 @@ struct ConsoleChatPreviewButton: View {
 /// Shared row wrapper so neither navigation mode adds a separate List inset.
 struct ConsoleSidebarSessionRow<MenuContent: View>: View {
     let row: SessionRowModel
+    var runningChildren = 0
     var task: CorptieTask? = nil
     var projectName: String? = nil
     let isActive: Bool
@@ -40,7 +41,7 @@ struct ConsoleSidebarSessionRow<MenuContent: View>: View {
     let select: (TaskSession) -> Void
     @ViewBuilder var menuContent: (TaskSession, Binding<Bool>) -> MenuContent
     var body: some View {
-        ConsoleSessionRow(isSelected: isSelected, task: task, projectName: projectName, showsHoverFeedback: false, isActive: isActive,
+        ConsoleSessionRow(isSelected: isSelected, runningChildren: runningChildren, task: task, projectName: projectName, showsHoverFeedback: false, isActive: isActive,
             row: row, selectionRequested: select, menuContent: menuContent)
             .consoleOutlineRowSurface(isSelected: isSelected, leadingInset: row.session.resolvedSessionKind == .assistantChat ? ConsoleSessionItemLayout.compactLeadingInset : 16,
                 nativeRowHeight: ConsoleSessionItemLayout.resolve(kind: row.session.resolvedSessionKind, showsProject: projectName != nil, discussionBranch: row.session.external?.workspace?.branchName).height)

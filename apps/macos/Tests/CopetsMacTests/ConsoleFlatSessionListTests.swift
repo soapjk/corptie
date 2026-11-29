@@ -105,6 +105,21 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         XCTAssertFalse(result.projects.contains { $0.id == chat.id })
     }
 
+    func testShadowNestsUnderItsOwnerRegardlessOfOrderOrSharedTask() throws {
+        let parent = SessionRowModel(session: try session("parent", projectID: "p", taskID: "task"))
+        let sibling = SessionRowModel(session: try session("other", projectID: "p", taskID: "task"))
+        var shadow = try session("shadow", projectID: "p", taskID: "task")
+        let beforeBinding = shadow
+        shadow.shadowOwnerSessionId = parent.id
+        XCTAssertTrue(SessionCollectionDiffer.changedFields(from: beforeBinding, to: shadow).contains(.metadata))
+        let child = SessionRowModel(session: try JSONDecoder().decode(TaskSession.self, from: JSONEncoder().encode(shadow)))
+        let sections = ConsoleFlatSessionList<EmptyView>.partitionedRows([child, sibling, parent], sort: .standard)
+        XCTAssertEqual(sections.projects.map(\.id), [sibling.id, parent.id])
+        XCTAssertEqual(sections.children[ConsoleNativeOutlineEntry.session(parent).id]?.map(\.id), [child.id])
+        let missingParent = ConsoleFlatSessionList<EmptyView>.partitionedRows([child], sort: .standard)
+        XCTAssertEqual(missingParent.projects.map(\.id), [child.id])
+    }
+
     func testChatAlwaysShowsFiveMostRecentAndShowMoreRevealsTheRest() throws {
         let rows = try (0..<9).map { index in
             var value = try session("chat-\(index)")

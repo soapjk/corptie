@@ -2798,3 +2798,5 @@
 "/%@/ · %d matching paths" = "/%@/ · 当前匹配 %d 项";
 "Ignore /%@/ including future files" = "忽略整个 /%@/，包括以后新增的文件";
 "Ignore only the listed paths" = "只忽略本次列出的路径";
+
+"%lld subtasks running" = "%lld 个子任务正在处理";

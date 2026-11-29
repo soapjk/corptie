@@ -210,6 +210,7 @@ extension UnifiedConsoleView {
         let rowView = ConsoleTaskRowContent(
             showsHoverFeedback: showsHoverFeedback,
             task: task,
+            runningChildren: sessionIndexStore.runningChildrenByParent[task.id] ?? 0,
             sessionActivity: sessionActivity,
             session: session,
             isSelected: selectedTaskId == task.id,
