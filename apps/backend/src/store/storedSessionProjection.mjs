@@ -2,9 +2,11 @@ import { parseJson } from "./storedJson.mjs";
 
 export function sessionProjectionSelectSQL() {
   return `SELECT sessions.*,
-    (SELECT processing_source FROM tasks WHERE id=sessions.task_id) AS processing_source,
-    (EXISTS (SELECT 1 FROM coordination_shadow_sessions sh WHERE sh.shadow_session_id=projection_logical.logical_session_id)
-      OR EXISTS (SELECT 1 FROM coordination_requests rq WHERE rq.shadow_session_id=projection_logical.logical_session_id)) AS projection_is_shadow,
+    projection_task.processing_source AS processing_source,
+    CASE WHEN projection_task.current_session_id=sessions.id AND projection_task.archived=0
+      THEN projection_task.parent_task_id END AS bound_parent_task_id,
+    COALESCE((SELECT sh.main_session_id FROM coordination_shadow_sessions sh WHERE sh.shadow_session_id=projection_logical.logical_session_id),
+      (SELECT rq.main_session_id FROM coordination_requests rq WHERE rq.shadow_session_id=projection_logical.logical_session_id)) AS projection_shadow_owner,
     projection_logical.logical_session_id AS projection_logical_session_id,
     projection_logical.transition_state AS projection_transition_state,
     projection_logical.routing_version AS projection_routing_version,
@@ -38,9 +40,7 @@ export function sessionProjectionSelectSQL() {
        ON cursors.binding_id = bindings.binding_id
      WHERE logical.legacy_session_id = sessions.id
      LIMIT 1) AS projection_provider_connection_status,
-    (SELECT tasks.lifecycle_state FROM tasks
-     WHERE tasks.id = sessions.task_id
-     LIMIT 1) AS projection_task_status,
+    projection_task.lifecycle_state AS projection_task_status,
     (SELECT cursors.sync_health
      FROM logical_sessions logical
      JOIN provider_thread_bindings bindings
@@ -50,6 +50,7 @@ export function sessionProjectionSelectSQL() {
      WHERE logical.legacy_session_id = sessions.id
      LIMIT 1) AS projection_sync_health
     FROM sessions
+    LEFT JOIN tasks projection_task ON projection_task.id=sessions.task_id
     LEFT JOIN session_turns projection_turn ON projection_turn.rowid = COALESCE(
       (SELECT rowid FROM session_turns WHERE session_id = sessions.id AND execution_status = 'blocked' ORDER BY updated_at DESC, rowid DESC LIMIT 1),
       (SELECT rowid FROM session_turns WHERE session_id = sessions.id AND execution_status = 'running' ORDER BY updated_at DESC, rowid DESC LIMIT 1),

@@ -300,11 +300,14 @@ extension AppKitChatTimelineRow {
 
 /// Shared leading coordinates for the native and hosted macOS reply renderers.
 enum ReplyLeadingLayout {
-    static let contentLeading: CGFloat = 12
+    static var contentLeading: CGFloat { cardLeading + MessageCardMetrics.contentInset }
     static let cardLeading: CGFloat = 2
     static var processLeadingAdjustment: CGFloat { contentLeading - cardLeading }
 
     static func cardLeading(for row: AppKitChatTimelineRow, skin: ConversationSkin) -> CGFloat {
+        if row.nativeStyle == .user {
+            return contentLeading + (skin.surface(for: .assistant) == .legacy ? MessageCardMetrics.contentInset : 0)
+        }
         if row.nativeStyle == .process { return contentLeading }
         if row.nativeStyle == .agent, skin.surface(for: row.contentSurfaceRole) == .legacy {
             return contentLeading
@@ -314,14 +317,14 @@ enum ReplyLeadingLayout {
 
     static func additionalCardInset(for row: AppKitChatTimelineRow, skin: ConversationSkin) -> CGFloat {
         // Process widths already reserve their leading adjustment in the width policy.
-        row.nativeStyle == .agent ? cardLeading(for: row, skin: skin) - cardLeading : 0
+        if row.nativeStyle == .user { return cardLeading(for: row, skin: skin) - cardLeading + MessageCardMetrics.contentInset }
+        return row.nativeStyle == .agent ? cardLeading(for: row, skin: skin) - cardLeading : 0
     }
 }
 
 /// AppKit measurement on top of the shared `MessageBubbleWidthPolicy` clamp.
 @MainActor
 enum ChatBubbleWidthPolicy {
-    static let userTrailingInset: CGFloat = 2
     static let functionalCardMaximumWidth: CGFloat = 480
     static let maximumWidth = MessageBubbleWidthPolicy.maximumWidth
     static let minimumWidth = MessageBubbleWidthPolicy.minimumWidth
@@ -383,7 +386,7 @@ enum ChatBubbleWidthPolicy {
     ) -> CGFloat {
         let metrics = prepared ?? NaturalWidthMetrics(text: text, style: style,
             title: title, metadata: metadata, typography: typography)
-        let widthCeiling = style == .agent ? availableWidth : maximumWidth
+        let widthCeiling = (style == .agent || style == .user) ? availableWidth : maximumWidth
         return MessageBubbleWidthPolicy.preferredWidth(
             bodyWidth: metrics.fullWidth ? widthCeiling - horizontalPadding : metrics.bodyWidth,
             headerWidth: metrics.headerWidth, processWidth: processWidth,

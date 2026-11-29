@@ -80,6 +80,7 @@ struct SessionSidebarFunctionBarGlassModifier: ViewModifier {
 /// observes the stable row model directly so content-only patches stay local.
 struct ConsoleSessionRow<MenuContent: View>: View {
     var isSelected = false
+    var runningChildren = 0
     var task: CorptieTask? = nil
     var projectName: String? = nil
     var showsHoverFeedback = true
@@ -94,7 +95,7 @@ struct ConsoleSessionRow<MenuContent: View>: View {
         let session = row.session
         ConsoleSessionListItem(showsHoverFeedback: showsHoverFeedback,
             title: session.resolvedSessionKind == .projectChat ? L10n("Project Chat") : task?.title ?? row.listTitle,
-            task: task, session: session, projectName: projectName, isSelected: isSelected,
+            runningChildren: runningChildren, task: task, session: session, projectName: projectName, isSelected: isSelected,
             isUnread: isSessionUnread(session), isActive: isActive) {
                 selectionRequested(session)
             }
@@ -143,6 +144,7 @@ struct OutlineActivityLabel: View {
 struct ConsoleTaskRowContent: View {
     var showsHoverFeedback = true
     let task: CorptieTask
+    var runningChildren = 0
     let sessionActivity: TaskSessionActivity
     var session: TaskSession? = nil
     let isSelected: Bool
@@ -152,7 +154,7 @@ struct ConsoleTaskRowContent: View {
 
     var body: some View {
         ConsoleSessionListItem(showsHoverFeedback: showsHoverFeedback, title: task.title,
-            task: task, activity: sessionActivity, session: session,
+            runningChildren: runningChildren, task: task, activity: sessionActivity, session: session,
             isSelected: isSelected, isUnread: isUnread, isActive: isActive, onOpen: onOpen)
     }
 }
@@ -187,6 +189,7 @@ struct ConsoleSessionListItem: View {
     var showsHoverFeedback = true
     var inProjectOutline = false
     let title: String
+    var runningChildren = 0
     var task: CorptieTask? = nil
     var activity: TaskSessionActivity? = nil
     var session: TaskSession? = nil
@@ -278,6 +281,18 @@ struct ConsoleSessionListItem: View {
             }
         } else if task?.parentTaskId != nil || [.waitingForInput, .paused, .failed].contains(sessionActivity) {
             activityIndicator
+        }
+        if runningChildren > 0 {
+            let description = L10nFormat("%lld subtasks running", runningChildren)
+            Text(verbatim: String(runningChildren))
+                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                .padding(.horizontal, 5)
+                .frame(minWidth: 18, minHeight: 14)
+                .foregroundStyle(.white)
+                .background(Color.purple, in: Capsule())
+                .fixedSize()
+                .help(description)
+                .accessibilityLabel(description)
         }
         if isUnread {
             Circle()

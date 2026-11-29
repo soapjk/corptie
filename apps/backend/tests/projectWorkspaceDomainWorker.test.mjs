@@ -190,6 +190,21 @@ test('a conflict question survives a worker restart and its resolution clears th
  }finally{await f.close();}
 });
 
+test('session projection identifies only the bound session of a child task', async () => {
+ const f = await fixture(null, 'task:parent', seed => {
+   seed.createTask({id:'task:child',parentTaskId:'task:parent',projectId:'project:one',title:'Child',mainAgentId:'agent:worker'});
+   for (const id of ['child-current','child-history']) {
+     seed.createSession({id,title:id,provider:'provider:test',sessionKind:'worker',agentId:'agent:worker',
+       projectId:'project:one',taskId:'task:child',deferTaskProjection:true});
+   }
+   seed.db.run("UPDATE tasks SET current_session_id='child-current' WHERE id='task:child'");
+ });
+ try {
+   assert.equal((await f.store.getSession('child-current')).boundParentTaskId, 'task:parent');
+   assert.equal((await f.store.getSession('child-history')).boundParentTaskId, null);
+ } finally { await f.close(); }
+});
+
 test('cleanup rejects other tasks and records failure independently of the completed merge',async()=>{
  const id='worktree_integration:cleanup', taskId='task:opaque-cleanup-helper';
  const f=await fixture(null,taskId,seed=>{

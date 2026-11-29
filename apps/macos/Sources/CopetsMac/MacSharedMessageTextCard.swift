@@ -366,7 +366,7 @@ struct MacSharedMessageTextCard: View {
             .frame(maxWidth: .infinity, maxHeight: nil,
                 alignment: row.nativeStyle == .user ? .topTrailing : .topLeading)
             .padding(.leading, ReplyLeadingLayout.cardLeading(for: row, skin: skin))
-            .padding(.trailing, row.nativeStyle == .user ? ChatBubbleWidthPolicy.userTrailingInset : 2)
+            .padding(.trailing, row.nativeStyle == .user ? ReplyLeadingLayout.contentLeading : 2)
             .padding(.top, row.replyIdentity != nil ? 0 : MessageCardMetrics.rowInset)
             .padding(.bottom, row.showsReplyActions ? MessageCardMetrics.rowInset : row.bottomRowInset)
             if row.showsReplyActions {

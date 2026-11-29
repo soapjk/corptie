@@ -39,7 +39,7 @@ final class ChatBubbleWidthPolicyTests: XCTestCase {
                         title: "", metadata: "", availableWidth: width, typography: typography)
                     let attributed = NativeMarkdownTextCache.shared.value(text: text, style: .user, typography: typography)
                     let actual = try renderedGeometry(attributed, width: cardWidth - ChatBubbleWidthPolicy.horizontalPadding)
-                    XCTAssertEqual(cardWidth, min(width, ChatBubbleWidthPolicy.maximumWidth))
+                    XCTAssertEqual(cardWidth, width)
                     XCTAssertGreaterThan(actual.lines, 1)
                     XCTAssertLessThanOrEqual(actual.width, cardWidth - ChatBubbleWidthPolicy.horizontalPadding + 0.01)
                 }
@@ -137,7 +137,7 @@ final class ChatBubbleWidthPolicyTests: XCTestCase {
         }
         XCTAssertLessThan(ChatBubbleWidthPolicy.preferredWidth(text: "Hi", style: .agent,
             title: "", metadata: ""), 60)
-        XCTAssertEqual(preferredWidth(text: long, availableWidth: 1000), 640)
+        XCTAssertEqual(preferredWidth(text: long, availableWidth: 1000), 1000)
     }
 
     func testShortUserMessageHugsBodyInsteadOfMaximumWidth() {

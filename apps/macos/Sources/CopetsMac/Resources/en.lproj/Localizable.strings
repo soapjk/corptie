@@ -2452,3 +2452,5 @@
 
 "关闭交付记录提醒" = "Dismiss delivery notice";
 "Could not start Corptie." = "Could not start Corptie.";
+
+"%lld subtasks running" = "Running subtasks: %lld";
