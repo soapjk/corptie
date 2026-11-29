@@ -152,7 +152,7 @@ struct ConversationTimelineTests {
         for authority in ["unknown"] {
             #expect(projected([try input(authority, status: "processing")]).count == 1)
         }
-        #expect(projected([try input(nil, status: "queued")]).count == 2)
+        #expect(projected([try input(nil, status: "queued")]).count == 1)
         #expect(projected([try input(nil, status: "processing", turnStatus: "completed")]).map(\.id) == ["message:input"])
     }
 
@@ -172,15 +172,14 @@ struct ConversationTimelineTests {
         #expect(!done.contains { $0.id == "message:" + notice.id })
     }
 
-    @Test func pendingInputCanShowImmediateProcessingWithoutChangingExecutionAuthority() throws {
+    @Test func pendingInputUsesOnlyUserMessageUntilExecution() throws {
         for state in ["preparing"] {
             let value: [String: Any] = ["id": "pending", "type": "userMessage", "text": "request",
                 "turnId": "delivery:pending", "turnStatus": state, "userMessageStatus": state]
             let item = try JSONDecoder().decode(ClientMessage.self, from: JSONSerialization.data(withJSONObject: value))
-            #expect(ConversationTimeline.makeEntries(from: [item]).count == 2)
+            #expect(ConversationTimeline.makeEntries(from: [item]).count == 1)
             let immediate = ConversationTimeline.makeEntries(from: [item], showsPendingInputAsProcessing: true)
-            #expect(immediate.last?.isProcessGroup == true)
-            #expect(immediate.last?.processReplyState == .waiting)
+            #expect(immediate.map(\.id) == ["message:pending"])
             #expect(item.userMessageStatus == state)
             #expect(UserMessageStatusPresentation(authoritativeStatus: state, legacyStatus: nil,
                 showsPendingAsProcessing: true)?.kind == .processing)
@@ -190,7 +189,7 @@ struct ConversationTimelineTests {
                 "turnId": "delivery:queued", "turnStatus": "running", "status": "queued"]
             if authoritative { value["userMessageStatus"] = "queued" }
             let item = try JSONDecoder().decode(ClientMessage.self, from: JSONSerialization.data(withJSONObject: value))
-            #expect(ConversationTimeline.makeEntries(from: [item], showsPendingInputAsProcessing: true).last?.processReplyState == .waiting)
+            #expect(ConversationTimeline.makeEntries(from: [item], showsPendingInputAsProcessing: true).map(\.id) == ["message:queued"])
             let status = UserMessageStatusPresentation(authoritativeStatus: authoritative ? "queued" : nil,
                 legacyStatus: "queued", queuePosition: 3, showsPendingAsProcessing: true)
             #expect(status?.kind == .queued)
@@ -223,14 +222,15 @@ struct ConversationTimelineTests {
         let accepted = try input("queued", turn: "delivery:one")
         let executing = try input("processing", turn: "provider:one")
         let tool = try message("real-step", "commandExecution", turn: "provider:one", status: "inProgress")
-        let snapshots = [[submitted], [accepted], [executing], [executing, tool], [executing, tool]]
-        let expected: [ConversationProcessState] = [.sending, .waiting, .running, .running, .running]
-        for (index, snapshot) in snapshots.enumerated() {
+        for pending in [submitted, accepted] {
+            #expect(rows([pending]).map(\.id) == ["message:stable"])
+        }
+        for snapshot in [[executing], [executing, tool]] {
             let cards = rows(snapshot).filter(\.isProcessGroup)
             #expect(cards.count == 1)
             #expect(cards.first?.id == "process:input:stable")
             #expect(cards.first?.processDisclosureID == "input:stable")
-            #expect(cards.first?.processReplyState == expected[index])
+            #expect(cards.first?.processReplyState == .running)
         }
         // A late HTTP acknowledgement cannot replace authoritative execution.
         #expect(rows([executing, tool]).last?.processReplyState == .running)
@@ -242,7 +242,7 @@ struct ConversationTimelineTests {
         }
         let waiting = try JSONDecoder().decode(ClientMessage.self, from: Data(#"{"id":"next","type":"userMessage","text":"same text","turnId":"delivery:next","status":"queued"}"#.utf8))
         #expect(rows([executing, tool, waiting]).filter(\.isProcessGroup).map(\.id)
-            == ["process:input:stable", "process:input:next"])
+            == ["process:input:stable"])
         #expect(ConversationProcessPresentation(state: .sending, count: 0).summary(languageCode: "zh") == "正在发送")
         #expect(ConversationProcessPresentation(state: .waiting, count: 0).summary(languageCode: "en") == "Waiting to run")
     }
@@ -251,6 +251,10 @@ struct ConversationTimelineTests {
         for state in [ConversationProcessState.sending, .waiting, .failed, .cancelled] {
             let local = ClientMessage(id: "mobile", text: "request", submissionState: state)
             let rows = ConversationReplyProgressProjection.entries(ConversationTimeline.makeEntries(from: [local]))
+            if state == .sending || state == .waiting {
+                #expect(rows.map(\.id) == ["message:mobile"])
+                continue
+            }
             #expect(rows.last?.id == "process:input:mobile")
             #expect(rows.last?.processReplyState == state)
         }

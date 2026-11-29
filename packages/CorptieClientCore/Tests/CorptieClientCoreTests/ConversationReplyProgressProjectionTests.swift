@@ -31,7 +31,10 @@ struct ConversationReplyProgressProjectionTests {
                 "turnId": "turn", "turnStatus": status, "userMessageStatus": status]
             return try JSONDecoder().decode(ClientMessage.self, from: JSONSerialization.data(withJSONObject: value))
         }
-        for state in ["queued", "preparing", "failed", "cancelled"] {
+        for state in ["queued", "preparing"] {
+            #expect(project([try user(state)]).entries.map(\.id) == ["message:user"])
+        }
+        for state in ["failed", "cancelled"] {
             #expect(project([try user(state)]).entries.map(\.id) == ["message:user", "process:input:user"])
         }
         #expect(project([try user("consumed")]).entries.map(\.id) == ["message:user"])

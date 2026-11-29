@@ -29,6 +29,19 @@ test("defaults are cold-start fallback and all eight slots can be learned", () =
   assert.ok(capped.items.every(item => item.scope === "session"));
 });
 
+test("question mark widths share frequency and identity while preserving the latest spelling", () => {
+  const { items } = rankQuickMessages([
+    { text: "?", created_at: "2026-01-01" }, { text: "？", created_at: "2026-01-02" },
+    { text: "??", count: 2 }
+  ], [], null);
+  const single = items.filter(item => ["?", "？"].includes(item.text));
+  assert.equal(single.length, 1);
+  assert.equal(single[0].text, "？");
+  assert.equal(single[0].count, 2);
+  assert.equal(single[0].id, rankQuickMessages([{ text: "?", count: 2 }], [], null).items[0].id);
+  assert.ok(items.some(item => item.text === "??"));
+});
+
 test("short exact repeats rank before common defaults; sensitive/attachment content stays out", () => {
   const row = (text, task_id = "a", extra = {}) => ({ text, task_id, ...extra });
   const result = rankQuickMessages([

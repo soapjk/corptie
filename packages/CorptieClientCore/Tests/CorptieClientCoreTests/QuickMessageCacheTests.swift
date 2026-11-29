@@ -36,6 +36,19 @@ struct QuickMessageCacheTests {
         }
     }
 
+    @Test func historicalQuestionMarkVariantsShareOneChip() throws {
+        let scope = "question-marks"
+        let variants = [learned("？"), learned("?"), learned("??")]
+        let data = try JSONEncoder().encode(variants)
+        withCache { cache, defaults in
+            cache.remember(variants, for: scope)
+            defaults.set(data, forKey: scope)
+            let restored = ClientQuickMessageCache(defaults: defaults).items(for: scope)
+            #expect(restored == [variants[0], variants[2]] + ClientQuickMessage.defaults)
+            #expect(cache.items(for: scope) == restored)
+        }
+    }
+
     @Test func snapshotsSurviveRecreationButSuccessfulRefreshReplacesOldRecommendations() {
         withCache { cache, defaults in
             let scope = ClientQuickMessageCache.scope(host: "host", taskID: "a", sessionID: "s1")

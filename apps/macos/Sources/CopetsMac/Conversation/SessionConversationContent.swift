@@ -78,6 +78,7 @@ struct SessionConversationSurface: View {
     @State private var visibleTimelineCheck: UInt64 = 0
     @State private var cachedRowsRevision: UInt64 = 0
     @State private var messageMemoryMarkers = MessageMemoryMarkerStore()
+    @AppStorage private var dismissedLatestDeliveryID: String
     @State private var dismissedDeliveryNoticeIDs: Set<String> = []
     @State private var updatingDisclosureRow = false
     private var cachedDisclosureRowIndices: [String: Int] { cachedChecklistDock.disclosureRowIndices }
@@ -117,7 +118,8 @@ struct SessionConversationSurface: View {
             sessionID: sessionId).id(sessionId))
     }
     private var hasPinnedChecklist: Bool {
-        !showsWelcome && ((currentChecklist != nil && currentChecklist?.closed != true) || !deliveries.isEmpty)
+        !showsWelcome && ((currentChecklist != nil && currentChecklist?.closed != true)
+            || deliveries.last.map { $0.id != dismissedLatestDeliveryID } == true)
     }
     /// Eligibility is independent of visibility and quick-message availability.
     private var usesJumpControlSlot: Bool {
@@ -181,6 +183,8 @@ struct SessionConversationSurface: View {
         legacyRevision: UInt64 = 0, legacyCanRenderMessages: Bool = true,
         quickMessageCache: ClientQuickMessageCache = BackendClient.quickMessageCache
     ) {
+        _dismissedLatestDeliveryID = AppStorage(wrappedValue: "", "checklist.deliveries.dismissedLatest." + sessionId,
+            store: CorptieAppEnvironment.userDefaults)
         self.sessionId = sessionId
         self.presentationCache = presentationCache
         self.composerDraftRepository = composerDraftRepository
@@ -722,6 +726,14 @@ struct SessionConversationSurface: View {
                     Label("交付记录", systemImage: "tray.full")
                     Spacer()
                     deliveryControl
+                    Button {
+                        if let latest = deliveries.last { dismissedLatestDeliveryID = latest.id }
+                    } label: {
+                        Image(systemName: "xmark").frame(width: 22, height: 22)
+                    }
+                    .buttonStyle(.plain)
+                    .help("关闭交付记录提醒")
+                    .accessibilityLabel("关闭交付记录提醒")
                 }
                 .font(.caption)
                 .padding(.horizontal, 10).frame(height: 36)

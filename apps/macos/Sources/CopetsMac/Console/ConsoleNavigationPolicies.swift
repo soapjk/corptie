@@ -261,6 +261,7 @@ struct ConsoleGroupStatusIndicators: View {
 
 struct ConsoleProjectOutlineHeader: View {
     let project: Project
+    var workspaceRoot: String? = nil
     let isExpanded: Bool
     let isSelected: Bool
     let isWorking: Bool
@@ -286,10 +287,8 @@ struct ConsoleProjectOutlineHeader: View {
         ProjectOutlineHeaderRow(toggleExpanded: toggleExpanded) {
             Button(action: toggleExpanded) {
                 HStack(spacing: 7) {
-                    ProjectOutlineFolderIcon(isExpanded: isExpanded)
-                        .stroke(.secondary, style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
-                        .frame(width: 18, height: 14)
-                        .animation(reduceMotion ? nil : ConsoleProjectOutlineMetrics.disclosureAnimation, value: isExpanded)
+                    ConsoleProjectIcon(source: .init(avatar: project.avatarPath, root: workspaceRoot),
+                        isExpanded: isExpanded)
                     ConsoleProjectTitle(title: project.name, isWorking: isWorking, isActive: isActive)
                         .font(WorkbenchTypography.font(for: .navigation))
                         .foregroundStyle(.primary)
@@ -334,6 +333,7 @@ extension ConsoleProjectOutlineHeader: Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         guard lhs.actionOwner === rhs.actionOwner else { return false }
         return lhs.project == rhs.project
+            && lhs.workspaceRoot == rhs.workspaceRoot
             && lhs.isExpanded == rhs.isExpanded
             && lhs.isSelected == rhs.isSelected
             && lhs.isWorking == rhs.isWorking

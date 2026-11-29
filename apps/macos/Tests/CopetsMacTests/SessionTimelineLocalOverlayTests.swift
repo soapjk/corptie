@@ -19,7 +19,7 @@ final class SessionTimelineLocalOverlayTests: XCTestCase {
         XCTAssertEqual(overlay.reconcile(fixture.detail, for: fixture.session.id).items.last?.localDraftImages, [image])
     }
 
-    func testBusyOrUnacknowledgedSessionKeepsSubmissionCardThroughAcknowledgement() {
+    func testBusyOrUnacknowledgedSessionKeepsUserMessageThroughAcknowledgement() {
         let fixture = ChatPerformanceFixture.make(configuration: .init(turnCount: 1, rawItemCount: 3, longMessageCharacters: 32))
         for busy in [false, true] {
             let overlay = SessionTimelineLocalOverlay()
@@ -32,11 +32,11 @@ final class SessionTimelineLocalOverlayTests: XCTestCase {
                 to: session, residentDetail: first, now: fixture.detail.updatedAt, submitting: true)
             XCTAssertEqual(second.items.last?.status, "queued")
             let queuedEntries = makeChatDisplayEntries(from: second.items.filter { $0.id == "second" })
-            XCTAssertEqual(queuedEntries.last?.processReplyState, .sending)
+            XCTAssertEqual(queuedEntries.map(\.id), ["message:second"])
             let accepted = overlay.acknowledge("second", messageID: "second", deliveryID: "second",
                 to: session, residentDetail: second, now: fixture.detail.updatedAt)
             let confirmed = makeChatDisplayEntries(from: accepted.items.filter { $0.id == "second" })
-            XCTAssertEqual(confirmed.last?.processReplyState, .waiting)
+            XCTAssertEqual(confirmed.map(\.id), ["message:second"])
             XCTAssertEqual(confirmed.last?.id, queuedEntries.last?.id)
         }
     }
@@ -49,7 +49,7 @@ final class SessionTimelineLocalOverlayTests: XCTestCase {
         XCTAssertEqual(local.items.last?.status, "queued")
         XCTAssertEqual(local.items.last?.sourceType, "local_submission")
         let projected = makeChatDisplayEntries(from: local.items)
-        XCTAssertTrue(projected.last?.isProcessGroup == true)
+        XCTAssertEqual(projected.last?.id, "message:instant")
         let failed = try XCTUnwrap(overlay.removeSubmission(messageID: "instant", sessionID: fixture.session.id, from: local))
         XCTAssertFalse(failed.items.contains { $0.id == "instant" })
         XCTAssertEqual(overlay.reconcile(fixture.detail, for: fixture.session.id), fixture.detail)

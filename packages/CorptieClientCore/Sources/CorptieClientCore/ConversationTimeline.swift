@@ -449,7 +449,7 @@ public static func entriesForTurn<Item: ConversationTimelineItem>(
         }
     }
     flushProcessBuffer(isLastInTurn: true)
-    // Processing and opted-in pending user feedback can precede visible
+    // Execution and exceptional delivery states can precede visible
     // Provider content. Reuse a process row without rewriting source lifecycle
     // or creating a persisted message/tool step.
     if lastProcessIndex == nil, !baseTurnId.isEmpty,
@@ -468,7 +468,7 @@ public static func entriesForTurn<Item: ConversationTimelineItem>(
             guard case .message(let item) = entry.kind else { return false }
             return item.id == input.id
         }).map { $0 + 1 } ?? 0
-        let replyState: ConversationProcessState = {
+        let replyState: ConversationProcessState? = {
             let state = UserMessageProcessingState(authoritativeValue: input.userMessageStatus,
                 legacyStatus: input.timelineLegacyMessageStatus)
             if state == .failed || items.contains(where: { ["failed", "error"].contains($0.timelineTurnStatus.lowercased()) }) { return .failed }
@@ -480,17 +480,18 @@ public static func entriesForTurn<Item: ConversationTimelineItem>(
                     && ["running", "inprogress", "processing"].contains(evidence.timelineTurnStatus.lowercased())
             }) { return .running }
             if state != .queued && ["PROVIDER_RECEIPT_PENDING", "PROVIDER_RECEIPT_PENDING_AFTER_RESTART"].contains(input.timelineDispatchBlockCode) { return .confirmingDelivery }
-            if input.timelineIsLocalSubmission { return .sending }
-            return state == .processing ? .running : .waiting
+            return state == .processing ? .running : nil
         }()
-        // The aggregate card owns the failure body: this segment has no steps,
-        // so the reason reported for the message is the only diagnosis there is.
-        let failureDetail = [.failed, .cancelled].contains(replyState)
-            ? input.timelineFailureDetail?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
-        entries.insert(.init(kind: .process(turnId: baseTurnId, items: []),
-                             processReplyState: replyState,
-                             processFailureDetail: (failureDetail?.isEmpty ?? true) ? nil : failureDetail,
-                             processRowIdentity: processIdentity, replyStartedAt: turnStartedAt), at: insertion)
+        if let replyState {
+            // The aggregate card owns the failure body: this segment has no steps,
+            // so the reason reported for the message is the only diagnosis there is.
+            let failureDetail = [.failed, .cancelled].contains(replyState)
+                ? input.timelineFailureDetail?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+            entries.insert(.init(kind: .process(turnId: baseTurnId, items: []),
+                                 processReplyState: replyState,
+                                 processFailureDetail: (failureDetail?.isEmpty ?? true) ? nil : failureDetail,
+                                 processRowIdentity: processIdentity, replyStartedAt: turnStartedAt), at: insertion)
+        }
     }
     if !taskChecklists.isEmpty {
         let insertion = entries.lastIndex(where: { $0.isProcessGroup }).map { $0 + 1 }
