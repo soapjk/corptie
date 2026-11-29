@@ -26,6 +26,29 @@ struct MessageStatusBadgeLayoutTests {
         #expect(clock.colorAt(x: 0, y: 0)?.alphaComponent == 0)
     }
 
+    @Test func activeGlyphReusesLayersAndStopsWhenDetached() throws {
+        let artwork = MotionArtwork()
+        let processing = try #require(UserMessageStatusPresentation(authoritativeStatus: "processing", legacyStatus: nil))
+        artwork.update(processing, attached: true)
+        let dots = try #require(artwork.container.sublayers)
+        #expect(dots.count == 3)
+        let starts = dots.compactMap { $0.animation(forKey: "wave")?.beginTime }
+        #expect(starts.count == 3 && starts == starts.sorted() && Set(starts).count == 3)
+        artwork.update(processing, attached: true)
+        #expect(artwork.container.sublayers == dots)
+        #expect(dots.compactMap { $0.animation(forKey: "wave")?.beginTime } == starts)
+        artwork.setAttached(false)
+        #expect(dots.allSatisfy { $0.animationKeys()?.isEmpty != false })
+        for kind in ["queued", "preparing"] {
+            let status = try #require(UserMessageStatusPresentation(authoritativeStatus: kind, legacyStatus: nil))
+            artwork.update(status, attached: true)
+            #expect(artwork.container.sublayers?.isEmpty != false)
+            #expect(artwork.container.animationKeys() == ["rotation"])
+            artwork.setAttached(false)
+            #expect(artwork.container.animationKeys()?.isEmpty != false)
+        }
+    }
+
     @Test func statusChangesDoNotResizeMessage() {
         let states: [String?] = [nil, "Sending", "Sent", "等待重试，将自动发送",
             "送达状态未确认", "发送失败：测试", "上传图片 50%"]
