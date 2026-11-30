@@ -23,7 +23,6 @@ final class ConsoleNavigationSelectionState {
 }
 
 struct UnifiedConsoleView: View {
-    @State private var syncSummaries = SessionSyncProjectSummaries()
     @State private var detailPresentation = ConversationDetailPresentationRepository(defaults: CorptieAppEnvironment.userDefaults)
     let modelCatalog = BackendClient.shared.modelCatalog
     let backendClient = BackendClient.shared
@@ -171,11 +170,7 @@ struct UnifiedConsoleView: View {
         .environmentObject(layoutState)
         .environment(\.isLiquidGlass, false)
         .modifier(ConversationSkinHost())
-        .environment(syncSummaries)
-        .task(id: sidebarState.isSelected ? selectedProjectId : nil) {
-            guard sidebarState.isSelected, let project = selectedProjectId else { return }
-            await syncSummaries.observe(project: project, client: DesktopSessionSync.client())
-        }
+
         .task(id: outlinePreparationKey) { await prepareOutline() }
         .onAppear {
             sessionIndexStore.updateProjectTasks(entityClient.tasks)
@@ -227,7 +222,7 @@ struct UnifiedConsoleView: View {
             // @Published emits before storing the new value. Use the emitted
             // identity and never write back into the selection publisher.
             guard let sessionID,
-                  let session = backendClient.sessions.first(where: { $0.id == sessionID })
+                  let session = backendClient.appState.session(sessionID)
                     ?? backendClient.archivedSessions.first(where: { $0.id == sessionID }) else { return }
             showNewSessionCreation = false
             synchronizeConsoleSelection(with: session)
@@ -816,6 +811,8 @@ struct UnifiedConsoleView: View {
 
     func openSessionFromUserSelection(_ session: TaskSession) {
         selectSessionAfterHighlight(session, focusComposer: true)
+        // Clicking an already selected row must also retry a failed receipt.
+        markOpenedSessionRead(backendClient.appState.session(session.id) ?? session)
     }
 
     func selectSessionAfterHighlight(_ session: TaskSession, focusComposer: Bool = false) {
