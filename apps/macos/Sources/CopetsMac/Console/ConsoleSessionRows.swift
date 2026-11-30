@@ -93,11 +93,11 @@ struct ConsoleSessionRow<MenuContent: View>: View {
 
     var body: some View {
         let session = row.session
-        ConsoleSessionListItem(showsHoverFeedback: showsHoverFeedback,
-            title: session.resolvedSessionKind == .projectChat ? L10n("Project Chat") : task?.title ?? row.listTitle,
-            runningChildren: runningChildren, task: task, session: session, projectName: projectName, isSelected: isSelected,
-            isUnread: isSessionUnread(session), isActive: isActive) {
-                selectionRequested(session)
+        ConsoleObservedSessionItem(row: row,
+            title: session.resolvedSessionKind == .projectChat ? L10n("Project Chat") : task?.title,
+            task: task, projectName: projectName, runningChildren: runningChildren,
+            showsHoverFeedback: showsHoverFeedback, isSelected: isSelected, isActive: isActive) {
+                selectionRequested(row.session)
             }
             .contextMenu {
                 menuContent(session, $isRenaming)
@@ -120,9 +120,9 @@ struct ConsoleProjectChatRowContent: View {
 
     var body: some View {
         let session = row.session
-        ConsoleSessionListItem(showsHoverFeedback: true, inProjectOutline: inProjectOutline, title: L10n("Project Chat"),
-            session: session, projectName: projectName, isSelected: isSelected, isUnread: isSessionUnread(session),
-            isActive: isActive, onOpen: onSelect)
+        ConsoleObservedSessionItem(row: row, title: L10n("Project Chat"),
+            projectName: projectName, inProjectOutline: inProjectOutline,
+            isSelected: isSelected, isActive: isActive, onOpen: onSelect)
         .accessibilityLabel(L10n("Open Project Chat"))
         .accessibilityIdentifier("console.project-chat." + (session.projectId ?? session.id))
 
@@ -147,7 +147,6 @@ struct ConsoleTaskRowContent: View {
     let task: CorptieTask
     var projectName: String? = nil
     var runningChildren = 0
-    let sessionActivity: TaskSessionActivity
     var session: TaskSession? = nil
     let isSelected: Bool
     let isUnread: Bool
@@ -156,8 +155,30 @@ struct ConsoleTaskRowContent: View {
 
     var body: some View {
         ConsoleSessionListItem(showsHoverFeedback: showsHoverFeedback, title: task.title,
-            runningChildren: runningChildren, task: task, activity: sessionActivity, session: session, projectName: projectName,
+            runningChildren: runningChildren, task: task, session: session, projectName: projectName,
             isSelected: isSelected, isUnread: isUnread, isActive: isActive, onOpen: onOpen)
+    }
+}
+
+/// All Session types observe the same authoritative row and render the same item.
+struct ConsoleObservedSessionItem: View {
+    @ObservedObject var row: SessionRowModel
+    var title: String?
+    var task: CorptieTask?
+    var projectName: String?
+    var runningChildren = 0
+    var showsHoverFeedback = true
+    var inProjectOutline = false
+    var isSelected = false
+    var isActive = true
+    let onOpen: () -> Void
+
+    var body: some View {
+        ConsoleSessionListItem(showsHoverFeedback: showsHoverFeedback,
+            inProjectOutline: inProjectOutline, title: title ?? row.listTitle,
+            runningChildren: runningChildren, task: task, session: row.session,
+            projectName: projectName, isSelected: isSelected,
+            isUnread: isSessionUnread(row.session), isActive: isActive, onOpen: onOpen)
     }
 }
 
@@ -188,14 +209,11 @@ enum ConsoleSessionItemLayout {
 /// Shared interactive row in grouped and flat navigation. The container owns
 /// hierarchy disclosure, selection routing and resource-specific menus.
 struct ConsoleSessionListItem: View {
-    @Environment(SessionSyncProjectSummaries.self) private var summaries: SessionSyncProjectSummaries?
-    private var summary: SessionSyncProjectSummaries.Summary? { summaries?.summary(for: session?.id) }
     var showsHoverFeedback = true
     var inProjectOutline = false
     let title: String
     var runningChildren = 0
     var task: CorptieTask? = nil
-    var activity: TaskSessionActivity? = nil
     var session: TaskSession? = nil
     var projectName: String? = nil
     var isSelected = false
@@ -204,12 +222,9 @@ struct ConsoleSessionListItem: View {
     let onOpen: () -> Void
 
     private var sessionActivity: TaskSessionActivity {
-        if let summary {
-            return .resolve(hasBinding: true, sessionExecutionStatus: summary.executionStatus, taskExecutionStatus: task?.executionStatus)
-        }
-        return activity ?? .resolve(hasBinding: session != nil,
+        .resolve(hasBinding: session != nil,
             sessionExecutionStatus: session?.executionTaskStatus.rawValue,
-            taskExecutionStatus: task?.executionStatus)
+            taskExecutionStatus: nil)
     }
 
     private var outlineActivity: ChildOutlineActivity? {
@@ -231,7 +246,7 @@ struct ConsoleSessionListItem: View {
     }
 
     private var titleLabel: some View {
-        Text(task == nil && session?.resolvedSessionKind != .projectChat ? summary?.title ?? title : title)
+        Text(title)
             .font(WorkbenchTypography.font(for: .navigation))
             .fontWeight(.semibold)
             .truncationMode(.tail)
@@ -301,7 +316,7 @@ struct ConsoleSessionListItem: View {
                 .help(description)
                 .accessibilityLabel(description)
         }
-        if summary?.unread ?? isUnread {
+        if isUnread {
             Circle()
                 .fill(Color.green)
                 .frame(width: 8, height: 8)

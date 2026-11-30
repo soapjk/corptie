@@ -40,7 +40,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
                     rowIsExpandable: { task in nested && task.id == tasks.first?.id }),
                  ConsoleNativeOutlineGroup(id: "next", header: AnyView(Text("Next Project")), isSection: true)]
             }) { task in
-                ConsoleTaskRowContent(task: task, sessionActivity: .idle,
+                ConsoleTaskRowContent(task: task,
                     session: session, isSelected: false, isUnread: true, onOpen: {})
                     .onAppear { state.mounted.insert(task.id) }
             }

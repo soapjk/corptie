@@ -14,9 +14,14 @@ final class SessionListRowStyleTests: XCTestCase {
                     mainRoleId: "role:row", currentSessionId: nil, executionStatus: "running",
                     acceptanceAssessment: nil, completionSuggestion: nil,
                     createdAt: "2026-11-03T00:00:00Z", updatedAt: "2026-11-03T00:00:00Z")
+                let session = TaskSession(id: "session:row", title: title, agent: "Fixture", roleId: nil, sessionKind: .worker,
+                    status: .running, progress: 0, summary: "", suggestedOptions: nil, suggestedPrompt: nil,
+                    activityStatus: nil, updatedAt: "", accent: .cyan, archived: false, pinned: false,
+                    sortOrder: 0, capabilities: nil, external: nil)
                 let host = NSHostingView(rootView:
-                    ConsoleTaskRowContent(showsHoverFeedback: false, task: task, sessionActivity: .processing,
-                        isSelected: selected, isUnread: true, isActive: false, onOpen: {})
+                    ConsoleObservedSessionItem(row: SessionRowModel(session: session), title: title,
+                        task: task, showsHoverFeedback: false, inProjectOutline: true,
+                        isSelected: selected, isActive: false, onOpen: {})
                         .background(RowBoundsProbe(view: buttonBounds))
                         .consoleOutlineRowSurface(isSelected: selected, nativeRowHeight: ConsoleSessionItemLayout.groupedTask.height)
                         .background(RowBoundsProbe(view: surfaceBounds)))

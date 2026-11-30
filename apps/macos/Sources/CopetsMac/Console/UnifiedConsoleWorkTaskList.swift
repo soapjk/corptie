@@ -205,18 +205,28 @@ extension UnifiedConsoleView {
     func taskRow(_ task: CorptieTask, ownsContextMenu: Bool = true, showsHoverFeedback: Bool = true, projectName: String? = nil) -> some View {
         let session = workerSession(for: task)
             ?? archivedSessionIndexStore.taskSessionLookup.firstSession(for: task.id)
-        let sessionActivity = sessionIndexStore.taskSessionLookup.activity(for: task)
-        let rowView = ConsoleTaskRowContent(
+        let rowView = Group {
+            if let session, let row = sessionIndexStore.row(id: session.id)
+                ?? archivedSessionIndexStore.row(id: session.id) {
+                ConsoleObservedSessionItem(row: row, title: task.title, task: task, projectName: projectName,
+                    showsHoverFeedback: showsHoverFeedback,
+                    isSelected: selectedTaskId == task.id, isActive: sidebarState.isSelected) {
+                        openTask(task, session: row.session)
+                    }
+            } else {
+                ConsoleTaskRowContent(
             showsHoverFeedback: showsHoverFeedback,
             task: task,
             projectName: projectName,
-            sessionActivity: sessionActivity,
             session: session,
             isSelected: selectedTaskId == task.id,
             isUnread: session.map(isSessionUnread) ?? false,
             isActive: sidebarState.isSelected
         ) {
             openTask(task, session: session)
+        }
+
+            }
         }
 
         if ownsContextMenu {
