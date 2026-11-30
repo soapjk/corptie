@@ -118,13 +118,13 @@ extension UnifiedConsoleView {
         .help([child.title, L10n(child.activity.title), child.activity.reason].filter { !$0.isEmpty }.joined(separator: " · "))
     }
 
-    func hierarchyTaskRow(_ task: CorptieTask, showsHoverFeedback: Bool = true, nativeDisclosure: Bool = false) -> some View {
+    func hierarchyTaskRow(_ task: CorptieTask, showsHoverFeedback: Bool = true, nativeDisclosure: Bool = false, projectName: String? = nil) -> some View {
         let isExpanded = expandedParentTaskIDs.contains(task.id)
             || (nativeDisclosure && !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         let hasChildren = (task.hierarchy?.childCount ?? 0) > 0 || task.hierarchy?.pendingChildren?.isEmpty == false
             || (nativeDisclosure && outlineProjection.projectRowsByProjectID[task.projectId]?.nativeChildren[task.id]?.isEmpty == false)
         return HStack(spacing: 4) {
-            taskRow(task, showsHoverFeedback: showsHoverFeedback)
+            taskRow(task, showsHoverFeedback: showsHoverFeedback, projectName: projectName)
             if hasChildren || task.hierarchy?.reclamationBatch != nil {
                 Button {
                     let wasExpanded = expandedParentTaskIDs.contains(task.id)
@@ -202,14 +202,14 @@ extension UnifiedConsoleView {
     }
 
     @ViewBuilder
-    func taskRow(_ task: CorptieTask, ownsContextMenu: Bool = true, showsHoverFeedback: Bool = true) -> some View {
+    func taskRow(_ task: CorptieTask, ownsContextMenu: Bool = true, showsHoverFeedback: Bool = true, projectName: String? = nil) -> some View {
         let session = workerSession(for: task)
             ?? archivedSessionIndexStore.taskSessionLookup.firstSession(for: task.id)
         let sessionActivity = sessionIndexStore.taskSessionLookup.activity(for: task)
         let rowView = ConsoleTaskRowContent(
             showsHoverFeedback: showsHoverFeedback,
             task: task,
-
+            projectName: projectName,
             sessionActivity: sessionActivity,
             session: session,
             isSelected: selectedTaskId == task.id,

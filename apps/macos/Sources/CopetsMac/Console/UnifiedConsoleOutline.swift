@@ -35,7 +35,7 @@ extension UnifiedConsoleView {
     }
 
     var projectOutlineList: some View {
-        ConsoleNativeOutline(groups: { nativeOutlineGroups }, presentation: ConsoleOutlinePresentationStamp(
+        ConsoleNativeOutline(groups: { navigationOutlineGroups }, presentation: ConsoleOutlinePresentationStamp(
             entityRevision: entityGroupingRevision, sessionRevision: sessionIndexStore.contentRevision,
             archiveRevision: archivedSessionIndexStore.contentRevision,
             projectionCount: outlineProjectionStore.computationCount, projectionKey: outlineProjectionStore.preparedKey,
@@ -44,7 +44,7 @@ extension UnifiedConsoleView {
             language: AppLanguageController.shared.languageCode, search: searchText,
             fullyExpandedProjectIDs: outlineFullyExpandedProjectIDs, expandedTaskIDs: expandedParentTaskIDs,
             showingArchive: isShowingWorkerArchive, sidebarActive: sidebarState.isSelected,
-            showsAllChats: showsAllChatSessions)) { entry in
+            showsAllChats: showsAllChatSessions, flatLayout: navigationMode == .sessionList)) { entry in
             switch entry {
             case .session(let row):
                 ConsoleSidebarSessionRow(row: row, isActive: sidebarState.isSelected,
@@ -56,8 +56,8 @@ extension UnifiedConsoleView {
             case .projectChat(let project):
                 outlineProjectChatRow(project)
             case .task(let task):
-                hierarchyTaskRow(task, showsHoverFeedback: false, nativeDisclosure: !isShowingWorkerArchive)
-                    .consoleOutlineRowSurface(isSelected: selectedTaskId == task.id, leadingInset: ConsoleSessionItemLayout.compactLeadingInset, nativeRowHeight: ConsoleSessionItemLayout.groupedTask.height)
+                hierarchyTaskRow(task, showsHoverFeedback: false, nativeDisclosure: !isShowingWorkerArchive, projectName: navigationMode == .sessionList ? entityClient.projects.first(where: { $0.id == task.projectId })?.name : nil)
+                    .consoleOutlineRowSurface(isSelected: selectedTaskId == task.id, leadingInset: ConsoleSessionItemLayout.compactLeadingInset, nativeRowHeight: navigationMode == .sessionList ? ConsoleSessionItemLayout.listedTask.height : ConsoleSessionItemLayout.groupedTask.height)
             case .pendingChild(let child, let parent):
                 pendingChildRow(child, parent: parent)
                     .consoleOutlineRowSurface(isSelected: false, leadingInset: ConsoleSessionItemLayout.compactLeadingInset)
@@ -69,6 +69,78 @@ extension UnifiedConsoleView {
                 chatPreviewToggleButton
             }
         }
+    }
+
+    var navigationOutlineGroups: [ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>] {
+        var groups = nativeOutlineGroups
+        let sessions = visibleSessionIndexStore.rows
+        let shadowTree = ConsoleFlatSessionList<EmptyView>.partitionedRows(sessions, sort: outlineSort)
+        for index in groups.indices {
+            let original = groups[index]
+            func shadowRows(_ entry: ConsoleNativeOutlineEntry) -> [ConsoleNativeOutlineEntry] {
+                let sessionID: String?
+                switch entry {
+                case .session(let row): sessionID = row.id
+                case .task(let task): sessionID = workerSession(for: task)?.id
+                case .projectChat(let project): sessionID = projectChatSession(for: project.id)?.id
+                default: sessionID = nil
+                }
+                guard let sessionID else { return [] }
+                return (shadowTree.children["session:" + sessionID] ?? []).map { .session($0) }
+            }
+            groups[index].rowDisclosureIndicator = { entry in
+                !original.rowIsExpandable(entry) && !shadowRows(entry).isEmpty
+            }
+            groups[index].childRows = { original.childRows($0) + shadowRows($0) }
+            groups[index].rowIsExpandable = { original.rowIsExpandable($0) || !shadowRows($0).isEmpty }
+            groups[index].rowIsExpanded = { original.rowIsExpanded($0) || expandedParentTaskIDs.contains($0.id) }
+            groups[index].rowExpansionChanged = { entry, expanded in
+                original.rowExpansionChanged(entry, expanded)
+                if expanded { expandedParentTaskIDs.insert(entry.id) }
+                else { expandedParentTaskIDs.remove(entry.id) }
+            }
+            groups[index].structureRevision ^= shadowTree.childrenRevision
+        }
+        guard navigationMode == .sessionList else { return groups }
+        let projectGroups = Array(groups.dropFirst(2))
+        var owners: [String: ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>] = [:]
+        for group in projectGroups {
+            for row in group.rows { owners[row.id] = group }
+        }
+        func owner(_ entry: ConsoleNativeOutlineEntry) -> ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>? {
+            switch entry {
+            case .task(let task): return projectGroups.first { $0.id == task.projectId }
+            case .pendingChild(_, let parent): return projectGroups.first { $0.id == parent.projectId }
+            default: return owners[entry.id]
+            }
+        }
+        let rows = projectGroups.flatMap(\.rows)
+        let tasks = sortedOutlineTasks(rows.compactMap { entry in
+            if case .task(let task) = entry { return task }
+            return nil
+        })
+        let otherRows = rows.filter { entry in
+            if case .task = entry { return false }
+            return true
+        }
+        let flat = ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>(
+            id: "flat-projects", header: AnyView(ConsolePrimarySectionHeading(title: L10n("Projects"))),
+            rows: otherRows + tasks.map { .task($0) }, isExpanded: true,
+            usesSectionStyle: true, allowsCollapse: false,
+            showsDisclosureIndicator: false, showsRowDisclosureIndicator: false,
+            rowDisclosureIndicator: { owner($0)?.rowDisclosureIndicator?($0) ?? false },
+            structureRevision: outlineProjectionStore.computationCount,
+            dataRevision: outlineProjectionStore.computationCount,
+            rowHeight: { entry in
+                if case .task = entry { return ConsoleSessionItemLayout.listedTask.height }
+                if case .projectChat = entry { return ConsoleSessionItemLayout.projectDiscussion.height }
+                return entry.sessionRowHeight ?? 30
+            },
+            childRows: { owner($0)?.childRows($0) ?? [] },
+            rowIsExpanded: { owner($0)?.rowIsExpanded($0) ?? false },
+            rowExpansionChanged: { entry, expanded in owner(entry)?.rowExpansionChanged(entry, expanded) },
+            rowIsExpandable: { owner($0)?.rowIsExpandable($0) ?? false })
+        return [groups[0], flat]
     }
 
     var nativeOutlineGroups: [ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>] {
@@ -101,8 +173,8 @@ extension UnifiedConsoleView {
                     + (outlineProjection.archivedRowsByProjectID[project.id] ?? []).map { .session($0) }
                 if rows.isEmpty { rows = [.empty("archive-empty", L10n("No Archived Sessions"))] }
             } else {
-                rows = (showsAll || queryIsActive ? projectRows.nativeRoots : projectRows.nativePreviewRoots).map { .task($0) }
-                if hiddenTaskCount > 0 { rows.append(.more(project.id, hiddenTaskCount)) }
+                rows = (showsAll || queryIsActive || navigationMode == .sessionList ? projectRows.nativeRoots : projectRows.nativePreviewRoots).map { .task($0) }
+                if hiddenTaskCount > 0 && navigationMode != .sessionList { rows.append(.more(project.id, hiddenTaskCount)) }
             }
             rows.insert(.projectChat(project), at: 0)
             groups.append(.init(id: project.id,
@@ -228,7 +300,7 @@ extension UnifiedConsoleView {
     func outlineProjectChatRow(_ project: Project) -> some View {
         if let session = projectChatSession(for: project.id), let row = sessionIndexStore.row(id: session.id) {
             ConsoleProjectChatRowContent(isActive: sidebarState.isSelected, inProjectOutline: true,
-                row: row, isSelected: selectionController.presentationSessionID == session.id) {
+                row: row, projectName: navigationMode == .sessionList ? project.name : nil, isSelected: selectionController.presentationSessionID == session.id) {
                     guard let current = projectChatSession(for: project.id) else { return }
                     openProjectChat(for: project, session: current)
                 }

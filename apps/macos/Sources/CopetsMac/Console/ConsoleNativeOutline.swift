@@ -31,6 +31,7 @@ struct ConsoleNativeOutlineGroup<Row: Identifiable> where Row.ID == String {
     var allowsCollapse = true
     var showsDisclosureIndicator = true
     var showsRowDisclosureIndicator = true
+    var rowDisclosureIndicator: ((Row) -> Bool)? = nil
     var expansionChanged: (Bool) -> Void = { _ in }
     var structureRevision: Int = 0
     var dataRevision: Int = 0
@@ -61,6 +62,7 @@ struct ConsoleOutlinePresentationStamp: Equatable {
     var showingArchive = false
     var sidebarActive = true
     var showsAllChats = false
+    var flatLayout = false
 }
 
 struct ConsoleNativeOutline<Row: Identifiable, Content: View>: View where Row.ID == String {
@@ -325,6 +327,7 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
         let outline = ConsoleNativeOutlineView()
         outline.showsDisclosure = { item in
             guard let node = item as? Node else { return true }
+            if let row = node.row, let visibility = node.owner?.group?.rowDisclosureIndicator { return visibility(row) }
             return node.group?.showsDisclosureIndicator ?? node.owner?.group?.showsRowDisclosureIndicator ?? true
         }
         let column = NSTableColumn(identifier: .init("content"))
