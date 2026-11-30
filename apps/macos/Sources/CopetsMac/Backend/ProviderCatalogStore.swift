@@ -57,6 +57,13 @@ final class ProviderCatalogStore: ObservableObject {
         return agentProviders.displayName(for: fallback) ?? fallback
     }
 
+    func acceptModels(_ decoded: CodexModelsResponse, for provider: String) {
+        loadedModelProvider = provider
+        codexDefaultModel = decoded.currentModel
+        codexDefaultReasoningLevel = decoded.currentReasoningLevel
+        codexModels = decoded.models
+    }
+
     func loadModels(for provider: String, forceRefresh: Bool = false) async {
         if isLoadingCodexModels {
             return
@@ -66,10 +73,7 @@ final class ProviderCatalogStore: ObservableObject {
 
         do {
             let decoded = try await api.models(for: provider, forceRefresh: forceRefresh)
-            loadedModelProvider = provider
-            codexDefaultModel = decoded.currentModel
-            codexDefaultReasoningLevel = decoded.currentReasoningLevel
-            codexModels = decoded.models
+            acceptModels(decoded, for: provider)
             publishError(nil)
         } catch {
             publishError(error.localizedDescription)

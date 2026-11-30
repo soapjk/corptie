@@ -274,7 +274,7 @@ struct SessionMessageComposerSurface: View {
         }
         .popover(isPresented: Binding(get: { capacityPickerSessionID == sessionId }, set: { if !$0 { capacityPickerSessionID = nil } })) {
             if let session, capacityPickerSessionID == session.id {
-                ComposerProviderModelPicker(session: session, activeModels: modelCatalog.models(for: session.external?.provider),
+                ComposerProviderModelPicker(context: .session(session), activeModels: modelCatalog.models(for: session.external?.provider),
                     activeModelID: session.external?.currentModel ?? "", catalog: modelCatalog, backend: backendClient,
                     canAct: { allowsActions && backendClient.selectedSession?.id == session.id }) { EmptyView() }
                     .disabled(session.executionTaskStatus == .running)

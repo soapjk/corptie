@@ -1,8 +1,25 @@
 import SwiftUI
 
+enum ComposerModelPickerContext {
+    case session(TaskSession)
+    case draft(provider: String, select: (String, String) -> Void)
+
+    var session: TaskSession? {
+        if case .session(let value) = self { return value }
+        return nil
+    }
+
+    var provider: String? {
+        switch self {
+        case .session(let session): session.external?.provider
+        case .draft(let provider, _): provider
+        }
+    }
+}
+
 /// Browsing is local to the open popover. Only choosing a model changes the session.
 struct ComposerProviderModelPicker<Options: View>: View {
-    let session: TaskSession
+    let context: ComposerModelPickerContext
     let activeModels: [CodexModel]
     let activeModelID: String
     @ObservedObject var catalog: ProviderCatalogStore
@@ -11,7 +28,7 @@ struct ComposerProviderModelPicker<Options: View>: View {
     @ViewBuilder let options: () -> Options
     @State private var browsed: String?
     @State private var search = ""
-    @State private var downloaded: [CodexModel] = []
+    @State private var downloaded: CodexModelsResponse?
     @State private var loadedID: String?
     @State private var reload = 0
     @State private var applying = false
@@ -19,15 +36,15 @@ struct ComposerProviderModelPicker<Options: View>: View {
     @State private var loadError: String?
 
     private var providers: [AgentProviderDescriptor] {
-        catalog.agentProviders.filter { ($0.isExecutionEnabled && $0.supports("session.create")) || $0.matches(session.external?.provider) }
+        catalog.agentProviders.filter { ($0.isExecutionEnabled && $0.supports("session.create")) || (context.session != nil && $0.matches(context.provider)) }
     }
     private var active: String {
-        catalog.agentProviders.canonicalProviderId(for: session.external?.provider) ?? session.external?.provider ?? ""
+        catalog.agentProviders.canonicalProviderId(for: context.provider) ?? context.provider ?? ""
     }
     private var target: String { browsed ?? active }
     private var current: Bool { target == active }
     private var choices: [CodexModel] {
-        let list = loadedID == target ? downloaded : (current ? activeModels : [])
+        let list = loadedID == target ? downloaded?.models ?? [] : (current ? activeModels : [])
         return search.isEmpty ? list : list.filter {
             $0.name.localizedCaseInsensitiveContains(search) || $0.id.localizedCaseInsensitiveContains(search)
         }
@@ -56,7 +73,7 @@ struct ComposerProviderModelPicker<Options: View>: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(target == provider.id ? .isSelected : [])
-                        .disabled(!provider.matches(session.external?.provider) && !session.canSwitchProviderNow)
+                        .disabled(!provider.matches(context.provider) && context.session?.canSwitchProviderNow == false)
                     }
                 }.padding(6)
             }.frame(width: 122)
@@ -76,7 +93,10 @@ struct ComposerProviderModelPicker<Options: View>: View {
                 }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
-                        if !current {
+                        if case .draft = context {
+                            Button(L10n("默认模型")) { apply(nil) }
+                                .buttonStyle(.link)
+                        } else if !current {
                             Button(L10n("Use this provider")) { apply(nil) }
                                 .buttonStyle(.link)
                         }
@@ -88,8 +108,8 @@ struct ComposerProviderModelPicker<Options: View>: View {
                                     if current && model.id == activeModelID { Image(systemName: "checkmark") }
                                 }.padding(5).contentShape(Rectangle())
                             }.buttonStyle(.plain)
-                            .disabled(current ? !session.canSwitchModelNow :
-                                providers.first(where: { $0.id == target })?.supports("configuration.model.switch") != true)
+                            .disabled(context.session != nil && (current ? context.session?.canSwitchModelNow != true :
+                                providers.first(where: { $0.id == target })?.supports("configuration.model.switch") != true))
                         }
                         if choices.isEmpty {
                             if loadedID != target && loadError == nil { ProgressView().controlSize(.small) }
@@ -102,7 +122,7 @@ struct ComposerProviderModelPicker<Options: View>: View {
             }.padding(10).frame(width: 240)
         }
         .frame(height: 285)
-        .disabled(applying || session.external?.providerSwitchInFlight == true)
+        .disabled(applying || context.session?.external?.providerSwitchInFlight == true)
         .task(id: reload) {
             if catalog.agentProviders.isEmpty {
                 await catalog.loadProviders()
@@ -115,14 +135,15 @@ struct ComposerProviderModelPicker<Options: View>: View {
             if current && !activeModels.isEmpty && reload == 0 { return }
             if providers.first(where: { $0.id == id })?.supports("configuration.model.list") == false {
                 loadedID = id
-                downloaded = []
+                downloaded = nil
                 return
             }
             do {
                 let response = try await ProviderCatalogAPI(baseURL: backend.baseURL, urlSession: .shared)
                     .models(for: id, forceRefresh: reload > 0)
                 guard !Task.isCancelled else { return }
-                downloaded = response.models
+                downloaded = response
+                if case .draft = context, current { catalog.acceptModels(response, for: id) }
                 loadedID = id
             } catch { if !Task.isCancelled { loadError = error.localizedDescription } }
         }
@@ -131,6 +152,12 @@ struct ComposerProviderModelPicker<Options: View>: View {
     private func apply(_ model: CodexModel?) {
         guard canAct(), !applying else { return }
         let provider = target
+        if case .draft(_, let select) = context {
+            if loadedID == provider, let downloaded { catalog.acceptModels(downloaded, for: provider) }
+            select(provider, model?.id ?? "")
+            return
+        }
+        guard let session = context.session else { return }
         let changesProvider = !current
         applying = true
         note = nil

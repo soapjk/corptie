@@ -294,42 +294,26 @@ struct UnifiedConversationCreateView: View {
                     draftState.permission = $0
                 }
             }
-            Menu {
-                ForEach(providers) { provider in
-                    Button(provider.displayName) { providerID = provider.id; modelID = "" }
-                }
-                Divider()
-                Button(L10n("默认模型")) { modelID = "" }
-                ForEach(catalog.models(for: providerID)) { model in
-                    Button(model.name) { modelID = model.id }
-                }
-                if let fastTier {
-                    Divider()
-                    Toggle("Fast", isOn: Binding(get: { ComposerServiceTier.isFast(draftState.serviceTier) },
-                        set: { draftState.serviceTier = $0 ? fastTier : "default" }))
-                }
-                Button(L10n("加载模型列表")) { Task { await backend.loadModels(for: providerID) } }
-            } label: {
-                HStack(spacing: 4) {
-                    if let icon = ProviderBrandIcon.menuImage(for: providerID, providers: providers) {
-                        Image(nsImage: icon).resizable().interpolation(.high).scaledToFit()
-                            .frame(width: 14, height: 14).accessibilityHidden(true)
-                    } else {
-                        Image(systemName: "cpu").frame(width: 14, height: 14).accessibilityHidden(true)
+            let modelLabel = catalog.models(for: providerID).first { $0.id == modelID }?.name
+                ?? (modelID.isEmpty ? L10n("默认模型") : modelID)
+            ComposerModelPickerButton(currentProvider: providerID, providers: providers, currentModelLabel: modelLabel,
+                serviceTier: draftState.serviceTier, maxWidth: 194) {
+                ComposerProviderModelPicker(context: .draft(provider: providerID, select: { provider, model in
+                    providerID = provider
+                    modelID = model
+                }), activeModels: catalog.models(for: providerID), activeModelID: modelID,
+                    catalog: catalog, backend: backend, canAct: { !submissionStarted }) {
+                    if let fastTier {
+                        Divider()
+                        Toggle("Fast", isOn: Binding(get: { ComposerServiceTier.isFast(draftState.serviceTier) },
+                            set: { draftState.serviceTier = $0 ? fastTier : "default" }))
                     }
-                    if ComposerServiceTier.isFast(draftState.serviceTier) {
-                        Image(systemName: "bolt.fill").accessibilityLabel("Fast")
-                    }
-                    Text(ComposerModelLabel.compact(modelID.isEmpty ? (selectedProvider?.displayName ?? L10n("执行引擎")) : modelID))
-                        .lineLimit(1).truncationMode(.middle)
-                        .frame(maxWidth: 176)
-                        .fixedSize(horizontal: true, vertical: true)
-                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
                 }
-            }.menuStyle(.borderlessButton).menuIndicator(.hidden)
-                .fixedSize().disabled(submissionStarted)
-                .help(modelID.isEmpty ? (selectedProvider?.displayName ?? L10n("执行引擎")) : modelID)
-                .accessibilityIdentifier("creation-provider-model-menu")
+            }
+            .disabled(submissionStarted)
+            .help(L10n("Choose provider and model"))
+            .accessibilityLabel(L10nFormat("%@: %@", L10n("Choose provider and model"), modelLabel))
+            .accessibilityIdentifier("creation-provider-model-menu")
             ComposerSendControl(disabled: busy || draftState.importingLocalImages || validation != nil || (!hasSendableText && imageURLs.isEmpty),
                                 busy: busy, action: submit)
                 .keyboardShortcut(.return, modifiers: .command)
