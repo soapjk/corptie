@@ -55,13 +55,11 @@ import { resolveExternalCommand, externalCommandCandidates } from "./utils/exter
 import { createMockSessionFixtures } from "./application/mockSessionFixtures.mjs";
 import { createBackendShutdown } from "./application/backendShutdown.mjs";
 import { createWorkspaceTransitionContextReader } from "./application/workspaceTransitionContextReader.mjs";
-import { execFile } from "node:child_process";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathExists, assertDirectory } from "./utils/localPathAccess.mjs";
 import { sendJson, readJson } from "./application/backendHttpIO.mjs";
 import { proxyEnvForProfile } from "./adapters/providerProxyEnv.mjs";
 import { safeTurnFileChanges, turnDiffFor, writeTurnPatch, prepareExternalDiff, launchDiffTool } from "./application/turnDiffReview.mjs";
-import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { createProviderModelCatalogLoaders } from "./adapters/providerModelCatalogLoaders.mjs";
 import {
@@ -351,7 +349,6 @@ const runIsolationCoordinator = runIsolationDataRoot && !developmentPreview
 let runIsolationAuthorityResolver = new RunIsolationAuthorityResolver();
 // 会话快照只返回尾部窗口的完整消息，更早的历史通过补拉端点按需获取。
 // 打开会话时前端只渲染尾部一屏，全量 text（千级消息约 1MB+）是切会话延迟的主因。
-const execFileAsync = promisify(execFile);
 const sessions = new Map();
 const { seedSessions, updateMockProgress } = createMockSessionFixtures({ sessions, now, emitEvent });
 // The global product-event stream is only a wake-up/side-effect transport; the
@@ -917,11 +914,9 @@ async function codexEnvironmentHasActiveSession(profile) {
   return threads.some(id => codexEnvironmentRegistry.forThread(id).profileId === profile.profileId);
 }
 const { loadCodexModels, loadClaudeModels, invalidateProviderModels } = createProviderModelCatalogLoaders({
-  store: domainStore, codexAppServerCommand, corptieCodexRuntimePaths, environmentForCommand,
-  codexHome: () => codexEnvironmentRegistry.current.home,
-  execFileAsync, readCodexDefaultConfig: () => readCodexDefaultConfig(codexEnvironmentRegistry.current.home), defaultWorkspacePath,
+  defaultWorkspacePath, codexCommand: codexAppServerCommand,
+  codexEnvironment: () => codexEnvironment(codexEnvironmentRegistry.current),
   claudeCommand: () => firstRunSetup.command("claude-sdk", () => resolveExternalCommand("claude")),
-  claudeConnection: () => providerRuntimeSettings?.connectionMetadata("claude-sdk"),
   claudeEnvironment: () => providerRuntimeSettings?.executionEnvironment("claude-sdk",
     selectedCredentialEnvironment(process.env, "claude-sdk", providerRuntimeSettings?.sources["claude-sdk"])) ?? process.env
 });

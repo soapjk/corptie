@@ -1,0 +1,46 @@
+function unsupported(operation) {
+  return Object.assign(new Error(`The ACP agent did not advertise ${operation}.`), {
+    code: "CAPABILITY_UNSUPPORTED"
+  });
+}
+
+export async function openAcpSession(connection, { cwd, sessionId, mcpServers = [], fork = false }) {
+  const { agent, handshake } = connection;
+  const capabilities = handshake.agentCapabilities ?? {};
+  const sessionCapabilities = capabilities.sessionCapabilities ?? {};
+  const params = { cwd, mcpServers };
+  let method = "session/new";
+  if (fork || sessionId) {
+    params.sessionId = sessionId;
+    if (fork && sessionId && sessionCapabilities.fork) method = "session/fork";
+    else if (fork) throw unsupported("session/fork");
+    else if (sessionCapabilities.resume) method = "session/resume";
+    else if (capabilities.loadSession) method = "session/load";
+    else throw unsupported("session/load");
+  }
+  for (const server of mcpServers) {
+    if (server.type && server.type !== "stdio" && !capabilities.mcpCapabilities?.[server.type]) {
+      throw unsupported(`MCP transport ${server.type}`);
+    }
+  }
+  const setup = await agent.request(method, params);
+  const id = setup.sessionId ?? sessionId;
+  if (!id || (fork && id === sessionId)) throw new Error(`Invalid ${method} session identity`);
+  return {
+    id, setup,
+    prompt: prompt => agent.request("session/prompt", { sessionId: id, prompt }),
+    cancel: () => agent.notify("session/cancel", { sessionId: id }),
+    steer(prompt) {
+      if (!handshake._meta?.steering?.supported) throw unsupported("steering");
+      return agent.request("_session/steering", {
+        sessionId: id, prompt, _meta: { steering: { idleBehavior: "promptRequired" } }
+      });
+    },
+    setConfig(configId, value) {
+      const params = { sessionId: id, configId, value };
+      if (typeof value === "boolean") params.type = "boolean";
+      return agent.request("session/set_config_option", params);
+    },
+    setMode: modeId => agent.request("session/set_mode", { sessionId: id, modeId })
+  };
+}
