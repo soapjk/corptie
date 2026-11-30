@@ -32,12 +32,11 @@ export class SkillMcpGateway {
     this.timeoutMs = Number(options.timeoutMs ?? 10_000);
     this.computerUseTimeoutMs = options.computerUseTimeoutMs ?? 300_000;
     this.retryMs = Number(options.retryMs ?? 10_000);
-    this.connectServer = options.connectServer ?? ((serverName, config, context) => {
+    this.connectServer = options.connectServer ?? ((serverName, config) => {
       const elicit = (client, request, extra) => this.elicit(client, request, extra);
       if (isComputerUseBridgeConfig(config) || isBuiltinComputerUseConfig(config)) return connectDesktopMcp(config, elicit);
       if (isNativeComputerUseMcpConfig(config)) {
-        if (!options.connectComputerUseServer) throw gatewayError("COMPUTER_USE_PROVIDER_UNSUPPORTED", "An official Provider tool-host connection is required.", 409);
-        return options.connectComputerUseServer(config, context, elicit);
+        throw gatewayError("COMPUTER_USE_PROVIDER_UNSUPPORTED", "Select a Session MCP Computer Use runtime.", 409);
       }
       return connectServer(serverName, config, this.timeoutMs, elicit);
     });
@@ -170,7 +169,7 @@ export class SkillMcpGateway {
     // Permission checks now cross the database Worker boundary. Another request
     // may retire this host while that check is pending; never dispatch a stale
     // client after the permission result arrives.
-    if (lease.retired || lease.closePromise || lease.requiresReconnect) {
+    if (lease.retired || lease.closePromise) {
       throw gatewayError("TOOL_CATALOG_STALE", "The MCP host changed during authorization. Reload its tools before retrying.", 409);
     }
     if (this.clientCalls.has(target.client) || (desktop && this.desktopCall)) {
@@ -261,20 +260,14 @@ export class SkillMcpGateway {
     }
   }
 
-  async endTurn(logicalSessionId, turnId, reason = "Stop") {
+  async endTurn(logicalSessionId, turnId) {
     this.cancelSession(logicalSessionId, turnId);
     // Use real identities only. Hosts are per binding and are never shared across Sessions.
-    for (const [key, entry] of this.entries) {
+    for (const entry of this.entries.values()) {
       if (entry.context.logicalSessionId !== logicalSessionId) continue;
       if (!entry.computerUse || (this.leases.get(entry).lastTurnId && this.leases.get(entry).lastTurnId !== turnId)) continue;
       // Desktop facades reopen with fresh state; ordinary MCPs stay connected.
       for (const client of entry.computerUseClients) {
-        if (client.nativeTurnEnded) this.leases.get(entry).requiresReconnect = true;
-        if (client.nativeTurnEnded && turnId && entry.context.providerSessionId) {
-          await client.callTool({ name: "turn_ended", arguments: {
-            hook_event_name: reason, session_id: entry.context.providerSessionId, turn_id: turnId
-          } }, undefined, { timeout: 1000 }).catch(() => {});
-        }
         await this.#closeDesktop(client);
       }
     }
@@ -351,7 +344,7 @@ export class SkillMcpGateway {
     const fingerprint = createHmac("sha256", this.fingerprintKey)
       .update(stableStringify(servers ?? {})).digest("hex");
     const existing = this.entries.get(key);
-    if (existing?.fingerprint === fingerprint && !this.leases.get(existing)?.requiresReconnect && Date.now() < existing.retryAfter) return existing;
+    if (existing?.fingerprint === fingerprint && Date.now() < existing.retryAfter) return existing;
     const pending = this.pending.get(key);
     if (pending?.fingerprint === fingerprint) return pending.promise;
     if (pending) {
@@ -437,7 +430,6 @@ export class SkillMcpGateway {
             }
             observedNames.add(remoteName);
             if (allowedNames && !allowedNames.has(remoteName)) continue;
-            if (isNativeComputerUseMcpConfig(config) && !["js", "js_reset"].includes(remoteName)) continue;
             let name = serverName.startsWith("standalone_")
               ? `${serverName}__${remoteName}` : remoteName;
             if (candidateAmbiguousNames.has(name) && !serverName.startsWith("standalone_")) {
@@ -464,14 +456,12 @@ export class SkillMcpGateway {
             const serverInstructions = remoteName === "js" ? String(client.getInstructions?.() ?? "").slice(0, 32_768) : "";
             const definition = Object.freeze({
               name,
-              description: (typeof raw.description === "string" ? raw.description : "") + (isNativeComputerUseMcpConfig(config) && remoteName === "js"
-                ? " Official macOS Computer Use entry point. Bootstrap with var sky = (await import('@oai/sky')).sky; use app-targeted methods only. Return screenshots with nodeRepl.emitImage. App approvals must be completed through Corptie. Never substitute shell UI automation or global input." : "") + (serverInstructions ? `\n\n${serverInstructions}` : ""),
+              description: (typeof raw.description === "string" ? raw.description : "") + (serverInstructions ? `\n\n${serverInstructions}` : ""),
               inputSchema: raw.inputSchema,
               ...(raw.annotations ? { annotations: raw.annotations } : {})
             });
             serverTools.push({ name, remoteName, definition });
           }
-          client.nativeTurnEnded = isNativeComputerUseMcpConfig(config);
           clients.push(client);
           if (isComputerUseMcpConfig(config)) computerUseClients.push(client);
           for (const { name, remoteName, definition } of serverTools) {

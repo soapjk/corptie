@@ -1,11 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { access } from "node:fs/promises";
-import { createCodexReplyProbe, createClaudeReplyProbe, createOpenClackyReplyProbe, runProbeProcess } from "../src/agent-provider/providers/providerReplyProbe.mjs";
+import { createClaudeReplyProbe, createOpenClackyReplyProbe, runProbeProcess } from "../src/agent-provider/providers/providerReplyProbe.mjs";
 
 const cases = [
-  ["Codex", createCodexReplyProbe, [{ type: "item.completed", item: { type: "agent_message", text: "CORPTIE_OK" } }, { type: "turn.completed" }]],
-  ["Claude", createClaudeReplyProbe, [{ type: "result", subtype: "success", result: "CORPTIE_OK" }]],
   ["OpenClacky", createOpenClackyReplyProbe, [{ type: "assistant_message", content: "CORPTIE_OK" }, { type: "complete" }]]
 ];
 for (const [name, create, events] of cases) {
@@ -35,9 +33,22 @@ for (const [name, create, events] of cases) {
   });
 }
 
-test("error completion cannot masquerade as an assistant reply", async () => {
-  await assert.rejects(createCodexReplyProbe({ execute: async () => '{"type":"turn.failed"}\n{"type":"item.completed","item":{"type":"agent_message","text":"CORPTIE_OK"}}' })("/bin/provider"));
-  await assert.rejects(createClaudeReplyProbe({ execute: async () => '{"type":"result","subtype":"success","is_error":true,"result":"CORPTIE_OK"}' })("/bin/provider"));
+test("Claude checks the selected command, account environment and model using a no-tools ACP prompt", async () => {
+  let cwd;
+  const probe = createClaudeReplyProbe({ environment: async () => ({ CLAUDE_CONFIG_DIR: "/account" }),
+    runPrompt: async (input, options) => {
+      assert.equal(options.environment().CLAUDE_CONFIG_DIR, "/account");
+      assert.equal(options.executable(), "/chosen/claude");
+      assert.equal(input.model, "selected");
+      assert.equal(input.executionPolicy, "no-tools");
+      cwd = input.cwd;
+      await access(cwd);
+      return { text: "Hello" };
+    } });
+  assert.deepEqual(await probe("/chosen/claude", { model: "selected" }), { ok: true, effectiveModel: "selected" });
+  await assert.rejects(access(cwd));
+  const empty = createClaudeReplyProbe({ environment: () => ({}), runPrompt: async () => ({ text: "  " }) });
+  await assert.rejects(empty("/chosen/claude"), /有效回复/);
 });
 
 test("subprocess timeout and cancellation terminate the probe", async () => {

@@ -111,11 +111,17 @@ function fixture(options = {}) {
     instructions: async () => "Corptie scoped instructions", ...options,
     createRuntime: config => {
       clients.push(config);
-      return new Proxy({ notifications: [], close: async () => {} }, { get(target, method) {
+      const fingerprints = new Map();
+      return new Proxy({ client: { threadResumeFingerprints: fingerprints }, notifications: [], close: async () => {} }, { get(target, method) {
         if (method in target) return target[method];
         return async (...args) => {
-          calls.push({ method, home: config.env().CODEX_HOME, args });
-          if (["startThread", "forkThread"].includes(method)) return { thread: { id: `thread-${++sequence}` } };
+          calls.push({ method, home: config.env().CODEX_HOME, storage: config.storageEnvironment().CODEX_HOME, args });
+          if (method === "resumeThread") fingerprints.set(args[0], true);
+          if (["startThread", "forkThread"].includes(method)) {
+            const id = `thread-${++sequence}`;
+            fingerprints.set(id, true);
+            return { thread: { id } };
+          }
           return { ok: true };
         };
       } });
@@ -134,7 +140,8 @@ test("start, resume, turn, fork and approvals route through persisted Home", asy
   await f.runtime.respondToApproval(current.thread.id, {});
   const fork = await f.runtime.forkThread(old.thread.id, {});
   await f.runtime.startTurn(fork.thread.id, "fork", {});
-  assert.deepEqual(f.calls.map(call => call.home), ["/old", "/native", "/old", "/old", "/native", "/old", "/old"]);
+  assert.deepEqual(f.calls.map(call => call.storage), ["/old", "/native", "/old", "/old", "/native", "/old", "/old"]);
+  assert.deepEqual(f.calls.map(call => call.home), ["/old", "/native", "/native", "/native", "/native", "/native", "/native"]);
   assert.equal(f.calls[0].args[0].developerInstructions, "original");
   assert.equal(f.calls[1].args[0].developerInstructions, "Corptie scoped instructions\n\noriginal");
   assert.deepEqual(f.prepared, ["old", "new"]);
@@ -157,7 +164,8 @@ test("fork boundary inspection follows the fork's persisted environment after a 
   await f.runtime.readLastThreadTurn(fork.thread.id);
   assert.equal(f.calls.at(-1).method, "readLastThreadTurn");
   assert.deepEqual(f.calls.at(-1).args, [fork.thread.id]);
-  assert.equal(f.calls.at(-1).home, "/old");
+  assert.equal(f.calls.at(-1).home, "/native");
+  assert.equal(f.calls.at(-1).storage, "/old");
 });
 
 test("no-tools background operations do not inherit Corptie tool instructions", async t => {
@@ -183,7 +191,7 @@ test("clear, recovery and handoff replacements retain their source environment",
   await f.runtime.readAccountRateLimits(original.thread.id);
   assert.equal(f.threads.get(clear.thread.id).mode, "isolated");
   assert.equal(f.threads.get(recovery.thread.id).mode, "isolated");
-  assert.ok(f.calls.every(call => call.home === "/old"));
+  assert.deepEqual(f.calls.map(call => call.home), ["/old", "/native", "/native", "/native"]);
 });
 
 test("binding persistence failure never publishes the new provider thread", async t => {
@@ -200,8 +208,7 @@ test("switches execution credentials without changing storage or thread ID, afte
   const actions = [];
   const processes = [];
   const runtime = createCodexEnvironmentRuntime({ registry,
-    environment: profile => ({ CODEX_HOME: profile.home }), prepare: async () => {},
-    accountAuthentication: async (account, _refresh, profile) => ({ account: account.profileId, home: profile.home }),
+    environment: profile => ({ CODEX_HOME: profile.home }), prepare: async () => {}, instructions: async () => "",
     createRuntime: config => {
       const fingerprints = new Map();
       processes.push(config);
@@ -209,12 +216,12 @@ test("switches execution credentials without changing storage or thread ID, afte
         client: { threadResumeFingerprints: fingerprints },
         close: async () => actions.push("closed"),
         ensureThreadResumed: async id => {
-          const auth = await config.accountAuthentication();
+          const auth = { execution: config.env().CODEX_HOME, history: config.storageEnvironment().CODEX_HOME };
           actions.push({ ...auth, id });
           fingerprints.set(id, true);
           return { thread: { id } };
         },
-        startTurn: async id => ({ threadId: id, auth: await config.accountAuthentication() })
+        startTurn: async id => ({ threadId: id, execution: config.env().CODEX_HOME })
       };
     }
   });
@@ -231,11 +238,36 @@ test("switches execution credentials without changing storage or thread ID, afte
   const resumed = await runtime.ensureThreadResumed("original");
   assert.equal(resumed.thread.id, "original");
   assert.deepEqual(actions, [
-    { account: "A", home: storage.home, id: "original" },
+    { execution: storage.home, history: storage.home, id: "original" },
     "closed",
-    { account: "B", home: storage.home, id: "original" }
+    { execution: selected.home, history: storage.home, id: "original" }
   ]);
   assert.equal(await runtime.accountSwitchReadiness("original"), null);
-  assert.deepEqual(await runtime.startTurn("original"), { threadId: "original", auth: { account: "B", home: storage.home } });
+  assert.deepEqual(await runtime.startTurn("original"), { threadId: "original", execution: selected.home });
+  registry.current = storage;
+  await runtime.ensureThreadResumed("original");
+  assert.equal(processes.length, 3);
+  assert.deepEqual(await runtime.startTurn("original"), { threadId: "original", execution: storage.home });
   assert.equal(registry.forThread("original"), storage);
+});
+
+test("a missing native thread reaches unified recovery with its original error and storage owner", async t => {
+  const native = { profileId: "native", mode: "native", home: "/native" };
+  const selected = { profileId: "B", mode: "isolated", home: "/B" };
+  const missing = Object.assign(new Error("Session not found"), { code: "PROVIDER_SESSION_UNAVAILABLE" });
+  const registry = { current: selected, forThread: () => native };
+  const prepared = [];
+  const runtime = createCodexEnvironmentRuntime({ registry,
+    prepare: async profile => prepared.push(profile.home), environment: profile => ({ CODEX_HOME: profile.home }),
+    createRuntime: options => ({
+      client: {}, close: async () => {}, ensureThreadResumed: async () => {
+        assert.equal(options.env().CODEX_HOME, selected.home);
+        assert.deepEqual(options.storageEnvironment(), { CODEX_HOME: native.home });
+        throw missing;
+      }
+    }) });
+  t.after(() => runtime.close());
+  await assert.rejects(runtime.ensureThreadResumed("original"), error => error === missing);
+  assert.deepEqual(prepared, [selected.home]);
+  assert.equal(registry.forThread("original"), native);
 });
