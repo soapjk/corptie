@@ -853,3 +853,39 @@ private struct NativeHostedParent: View {
         }
     }
 }
+
+@MainActor final class HostedMessageStatusMotionTests: XCTestCase {
+    func testForegroundCellUsesItsOwnSceneAndRestartsAfterDeactivation() throws {
+        try XCTSkipIf(UIAccessibility.isReduceMotionEnabled, "This test exercises motion with Reduce Motion disabled.")
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let window = UIWindow(windowScene: scene)
+        let controller = UIViewController()
+        window.rootViewController = controller
+        window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let status = try XCTUnwrap(UserMessageStatusPresentation(authoritativeStatus: "queued", legacyStatus: nil))
+        let content = UIHostingConfiguration {
+            UserMessageStatusIcon(status: status)
+                .environment(\.scenePhase, .inactive)
+        }.makeContentView()
+        content.frame = CGRect(x: 0, y: 0, width: 50, height: 50)
+        controller.view.addSubview(content)
+        content.layoutIfNeeded()
+        func rotatingLayer(_ layer: CALayer) -> CALayer? {
+            if layer.animation(forKey: "rotation") != nil { return layer }
+            return layer.sublayers?.lazy.compactMap { rotatingLayer($0) }.first
+        }
+        let started = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            MainActor.assumeIsolated { rotatingLayer(content.layer) != nil }
+        }, object: nil)
+        wait(for: [started], timeout: 3)
+        let layer = try XCTUnwrap(rotatingLayer(content.layer))
+        NotificationCenter.default.post(name: UIScene.willDeactivateNotification, object: scene)
+        XCTAssertNil(layer.animation(forKey: "rotation"))
+        NotificationCenter.default.post(name: UIScene.didActivateNotification, object: scene)
+        XCTAssertNotNil(layer.animation(forKey: "rotation"))
+        content.removeFromSuperview()
+        XCTAssertNil(layer.animation(forKey: "rotation"))
+    }
+}

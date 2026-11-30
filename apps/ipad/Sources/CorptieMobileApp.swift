@@ -2348,7 +2348,9 @@ private struct PadSpecialEventCard: View {
             }
             if !isSystemEvent && (message.automationRunId == nil || message.messageOrigin == "scheduled_task") && !bodyText.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(words.text("触发消息", "Trigger message")).font(.caption.weight(.semibold))
+                    if message.presentationKind == .automationEvent {
+                        Text(words.text("触发消息", "Trigger message")).font(.caption.weight(.semibold))
+                    }
                     Text(bodyText).font(.caption).textSelection(.enabled)
                 }
             }
