@@ -52,7 +52,7 @@ export function createProviderTerminalDomain(store, { productEvents, mailbox }) 
     const effectId = `provider-terminal:${identity}`;
     // Keep an ACK receipt so distinct native terminal notifications for one
     // execution cannot recreate already-consumed terminal effects.
-    if (store.selectOne("SELECT 1 FROM event_outbox WHERE outbox_id=?", [effectId])) return effectId;
+    if (store.selectOne("SELECT 1 FROM provider_terminal_outbox WHERE outbox_id=?", [effectId])) return effectId;
     const status = turn.execution_status;
     const matchingTurns = store.selectAll("SELECT binding_id FROM session_turns WHERE session_id=? AND turn_id=? LIMIT 2", [sessionId, event.turnId]);
     // Legacy operations have no binding column. Never guess when a physical
@@ -88,14 +88,14 @@ export function createProviderTerminalDomain(store, { productEvents, mailbox }) 
   }
 
   function readPendingProviderTerminalEffects({ limit = 50 } = {}) {
-    return store.selectAll(`SELECT outbox_id,payload_json FROM event_outbox
+    return store.selectAll(`SELECT outbox_id,payload_json FROM provider_terminal_outbox
       WHERE topic=? AND status='pending' AND json_extract(payload_json,'$.phase')='pending' ORDER BY created_at,outbox_id LIMIT ?`,
     [PROVIDER_TERMINAL_TOPIC, Math.max(1, Math.min(100, Math.trunc(Number(limit)) || 50))])
       .map(row => JSON.parse(row.payload_json));
   }
 
   function readProviderTerminalEffectContext(effectId) {
-    const row = store.selectOne("SELECT payload_json,status FROM event_outbox WHERE outbox_id=? AND topic=?", [effectId, PROVIDER_TERMINAL_TOPIC]);
+    const row = store.selectOne("SELECT payload_json,status FROM provider_terminal_outbox WHERE outbox_id=? AND topic=?", [effectId, PROVIDER_TERMINAL_TOPIC]);
     if (!row || row.status !== "pending") return null;
     const effect = JSON.parse(row.payload_json);
     const session = store.getSession(effect.sessionId);
@@ -111,7 +111,7 @@ export function createProviderTerminalDomain(store, { productEvents, mailbox }) 
     const context = readProviderTerminalEffectContext(effectId);
     if (!context || context.phase !== "pending") return null;
     const claimId = randomUUID();
-    store.db.run(`UPDATE event_outbox SET payload_json=json_set(payload_json,'$.phase','executing','$.claimId',?),
+    store.db.run(`UPDATE provider_terminal_outbox SET payload_json=json_set(payload_json,'$.phase','executing','$.claimId',?),
       attempt_count=attempt_count+1 WHERE outbox_id=? AND topic=? AND status='pending'
       AND json_extract(payload_json,'$.phase')='pending'`, [claimId, effectId, PROVIDER_TERMINAL_TOPIC]);
     return { ...context, phase: "executing", claimId };
@@ -119,21 +119,21 @@ export function createProviderTerminalDomain(store, { productEvents, mailbox }) 
 
   function settleProviderTerminalEffect(effectId, { claimId, outcome, errorCode = null }) {
     if (!["completed", "unknown"].includes(outcome) || !claimId) throw Object.assign(new Error("Invalid terminal effect receipt."), { code: "PROVIDER_TERMINAL_RECEIPT_INVALID" });
-    const row = store.selectOne("SELECT payload_json FROM event_outbox WHERE outbox_id=? AND topic=?", [effectId, PROVIDER_TERMINAL_TOPIC]);
+    const row = store.selectOne("SELECT payload_json FROM provider_terminal_outbox WHERE outbox_id=? AND topic=?", [effectId, PROVIDER_TERMINAL_TOPIC]);
     if (!row) throw Object.assign(new Error("Terminal effect no longer exists."), { code: "PROVIDER_TERMINAL_EFFECT_NOT_FOUND" });
     const effect = JSON.parse(row.payload_json);
     if (effect.claimId !== claimId || !["executing", outcome].includes(effect.phase)) throw Object.assign(new Error("Terminal effect claim changed."), { code: "PROVIDER_TERMINAL_CLAIM_CHANGED" });
-    store.db.run(`UPDATE event_outbox SET status=?,published_at=?,last_error=?,payload_json=json_set(payload_json,'$.phase',?)
+    store.db.run(`UPDATE provider_terminal_outbox SET status=?,published_at=?,last_error=?,payload_json=json_set(payload_json,'$.phase',?)
       WHERE outbox_id=? AND topic=?`, [outcome === "completed" ? "published" : "failed", new Date().toISOString(),
       errorCode, outcome, effectId, PROVIDER_TERMINAL_TOPIC]);
     return { effectId, outcome };
   }
 
   function recoverProviderTerminalEffects({ limit = 100 } = {}) {
-    const rows = store.selectAll(`SELECT outbox_id FROM event_outbox WHERE topic=? AND status='pending'
+    const rows = store.selectAll(`SELECT outbox_id FROM provider_terminal_outbox WHERE topic=? AND status='pending'
       AND json_extract(payload_json,'$.phase')='executing' LIMIT ?`,
       [PROVIDER_TERMINAL_TOPIC, Math.max(1, Math.min(100, Number(limit) || 100))]);
-    for (const row of rows) store.db.run(`UPDATE event_outbox SET status='failed',last_error='PROVIDER_TERMINAL_OUTCOME_UNKNOWN',
+    for (const row of rows) store.db.run(`UPDATE provider_terminal_outbox SET status='failed',last_error='PROVIDER_TERMINAL_OUTCOME_UNKNOWN',
       payload_json=json_set(payload_json,'$.phase','unknown') WHERE outbox_id=? AND topic=?`, [row.outbox_id, PROVIDER_TERMINAL_TOPIC]);
     return { recovered: rows.length };
   }

@@ -103,7 +103,7 @@ test("empty database and repeated migration preserve schema and migration receip
   }
 });
 
-test("event_outbox has a topic-leading index for coordination effect recovery", async () => {
+test("delivery recovery probes only interruptions of the requested operation", async () => {
   const store = new CorptieStore({
     dbPath: ":memory:", configPath: "/unused-outbox-index-config",
     manageProcessEnvironment: false
@@ -115,18 +115,12 @@ test("event_outbox has a topic-leading index for coordination effect recovery", 
       selectAll: store.selectAll.bind(store), ensureColumn: store.ensureColumn.bind(store)
     };
     ensureProviderEventPipelineTables(context);
-    const index = store.selectOne(
-      "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_event_outbox_topic_status'"
-    );
-    assert.ok(index, "topic-leading outbox index must exist");
-    assert.match(index.sql, /event_outbox\(topic,\s*status,\s*outbox_id\)/);
-    // Recovery filters topic+status and orders by outbox_id; verify the plan
-    // actually uses the leading columns rather than a full scan.
     const plan = store.selectAll(
-      "EXPLAIN QUERY PLAN SELECT * FROM event_outbox WHERE topic='coordination-effects:v1' " +
-      "AND status='pending' AND outbox_id>'' ORDER BY outbox_id LIMIT 100"
+      "EXPLAIN QUERY PLAN SELECT last_error FROM child_delivery_interruptions WHERE operation_id=? LIMIT 1", ["missing"]
     ).map(row => row.detail).join(" ");
-    assert.match(plan, /idx_event_outbox_topic_status/);
+    assert.match(plan, /SEARCH child_delivery_interruptions.*operation_id=/);
+    assert.equal(store.selectOne("SELECT type FROM sqlite_master WHERE name='event_outbox'").type,"view");
+    assert.deepEqual(store.selectAll("PRAGMA foreign_key_check"), []);
   } finally {
     await store.close();
   }

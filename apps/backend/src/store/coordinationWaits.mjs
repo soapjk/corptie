@@ -22,14 +22,14 @@ export function initializeCoordinationWaits(db) {
       DELETE FROM worktree_cleanup_claims WHERE operation_id=NEW.operation_id;
     END;
     CREATE TABLE IF NOT EXISTS coordination_waits(
-    effect_id TEXT PRIMARY KEY REFERENCES event_outbox(outbox_id) ON DELETE CASCADE,
+    effect_id TEXT PRIMARY KEY REFERENCES outbox_routes(outbox_id) ON DELETE CASCADE,
     owner TEXT NOT NULL, condition TEXT NOT NULL, subject TEXT NOT NULL, resource TEXT NOT NULL);
     CREATE TRIGGER IF NOT EXISTS coordination_child_reclaimed AFTER UPDATE OF completed_at ON child_reclamation_receipts
     WHEN OLD.completed_at IS NULL AND NEW.completed_at IS NOT NULL BEGIN
       DELETE FROM coordination_waits WHERE condition='child_reclaimed' AND subject=NEW.task_id;
     END;
     CREATE INDEX IF NOT EXISTS coordination_wait_subject ON coordination_waits(subject,condition);
-    CREATE INDEX IF NOT EXISTS coordination_effect_ready ON event_outbox(topic,event_type,created_at,outbox_id)
+    CREATE INDEX IF NOT EXISTS coordination_effect_ready ON coordination_effect_queue(topic,event_type,created_at,outbox_id)
       WHERE status='pending' AND json_extract(payload_json,'$.phase')='pending';
     CREATE TRIGGER IF NOT EXISTS startup_cleanup_wait_changed AFTER UPDATE OF state ON project_session_startup_operations
     WHEN OLD.state <> NEW.state BEGIN DELETE FROM coordination_waits WHERE condition='startup_change' AND subject=OLD.startup_operation_id; END;
@@ -57,7 +57,7 @@ export function initializeCoordinationWaits(db) {
             AND NOT EXISTS(SELECT 1 FROM json_each(NEW.details_json,'$.plan.reservedWorktreeIds') WHERE value=resource)
             AND NOT EXISTS(SELECT 1 FROM json_each(NEW.details_json,'$.dispatchSafety.blockedWorktreeIds') WHERE value=resource)))));
     END;
-    CREATE INDEX IF NOT EXISTS coordination_cleanup_lease ON event_outbox(
+    CREATE INDEX IF NOT EXISTS coordination_cleanup_lease ON coordination_effect_queue(
       json_extract(payload_json,'$.hostId'),json_extract(payload_json,'$.leaseUntil'))
       WHERE status='pending' AND event_type='child.delivery' AND json_extract(payload_json,'$.phase')='executing';
     DROP TRIGGER IF EXISTS coordination_wait_delivery_revision;

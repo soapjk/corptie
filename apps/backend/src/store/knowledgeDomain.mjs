@@ -11,7 +11,7 @@ export function createKnowledgeDomain(store) {
   const lifecycle = new MemoryLifecycleService({ store });
   const handlers = {
     readKnowledgeOperationReceipt: id => readKnowledgeOperationReceipt(store, id),
-    readPendingKnowledgeEffects: (limit = 100) => store.selectAll(`SELECT outbox_id, payload_json FROM event_outbox
+    readPendingKnowledgeEffects: (limit = 100) => store.selectAll(`SELECT outbox_id, payload_json FROM host_effect_outbox
       WHERE topic='knowledge-effects' AND status='pending' AND json_extract(payload_json,'$.owner')='knowledge'
       ORDER BY created_at, outbox_id LIMIT ?`, [Math.max(1, Math.min(100, Number(limit) || 100))])
       .map(row => ({ effectId: row.outbox_id, ...JSON.parse(row.payload_json) })),

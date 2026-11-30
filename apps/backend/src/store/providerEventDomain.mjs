@@ -69,7 +69,7 @@ export function createProviderEventDomain(store, { terminal }) {
 
   function readPendingProviderOutboxPage(input = {}) {
     const limit = Math.max(1, Math.min(200, Math.trunc(Number(input.limit)) || 100));
-    return store.selectAll(`SELECT * FROM event_outbox WHERE status = 'pending'
+    return store.selectAll(`SELECT * FROM host_effect_outbox WHERE status = 'pending'
       AND topic IN ('timeline','state','provider-commands','provider-events') ORDER BY created_at,outbox_id LIMIT ?`, [limit])
       .map(row => {
         if (row.topic !== "provider-events") return row;

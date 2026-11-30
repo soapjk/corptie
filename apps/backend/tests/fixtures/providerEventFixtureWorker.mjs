@@ -87,7 +87,7 @@ try {
     const task = store.getAgentTask("message:queue");
     value = store.updateAgentTask(task.taskId, { source: { ...task.source, type: "scheduled_session_task" } });
   } else if (workerData.action === "rejectTerminal") {
-    store.db.run(`CREATE TRIGGER reject_terminal BEFORE INSERT ON event_outbox WHEN NEW.topic='provider-terminal-effects:v1'
+    store.db.run(`CREATE TRIGGER reject_terminal BEFORE INSERT ON provider_terminal_outbox WHEN NEW.topic='provider-terminal-effects:v1'
       BEGIN SELECT RAISE(ABORT, 'terminal outbox fault'); END;`);
   } else if (workerData.action === "snapshot") {
     value = { task: store.getTask("task:one"), work: store.getAgentTask("message:one"),

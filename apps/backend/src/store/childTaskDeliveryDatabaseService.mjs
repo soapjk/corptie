@@ -29,8 +29,10 @@ export class ChildTaskDeliveryDatabaseService {
   }
   integrationOwners(repositoryId,worktreeId){return this.store.listWorktreeIntegrationJobsForWorktree(repositoryId,worktreeId);}
   getOperation(id){return this.repository.getOperation(id);}
-  unknownDelivery(operationId){return this.store.selectOne("SELECT last_error FROM event_outbox WHERE topic='coordination-effects:v1' AND event_type='child.delivery' AND json_extract(payload_json,'$.input.operationId')=? AND json_extract(payload_json,'$.phase')='unknown' LIMIT 1",[operationId]);}
-  claimOperation(operation, claim = null){const current=this.repository.getOperation(operation.operationId);if(current && this.unknownDelivery(operation.operationId))throw Object.assign(failure(DELIVERY_RECEIPT_MISSING,current.errorMessage || missingDeliveryReceipt(current)),{outcome:'unknown'});if (!current || ['completed','superseded','blocked'].includes(current.state)) return current;if (claim && current.state === "waiting" && current.errorCode === "SESSION_BUSY" && this.cleanupBlocker(current)) {
+  interruptedDelivery(operationId) {
+    return this.store.selectOne("SELECT last_error FROM child_delivery_interruptions WHERE operation_id=? LIMIT 1",[operationId]);
+  }
+  claimOperation(operation, claim = null){const current=this.repository.getOperation(operation.operationId);if(current && this.interruptedDelivery(operation.operationId))throw Object.assign(failure(DELIVERY_RECEIPT_MISSING,current.errorMessage || missingDeliveryReceipt(current)),{outcome:'unknown'});if (!current || ['completed','superseded','blocked'].includes(current.state)) return current;if (claim && current.state === "waiting" && current.errorCode === "SESSION_BUSY" && this.cleanupBlocker(current)) {
       return this.park(current, {}, {condition:"session_idle"}, claim);
     }
     const children = this.store.selectAll(`SELECT t.id,r.completed_at FROM tasks t
@@ -64,7 +66,7 @@ export class ChildTaskDeliveryDatabaseService {
   }
   wake(operationId){
     const op=this.repository.getOperation(operationId);if(!op||['completed','blocked','superseded'].includes(op.state))return null;
-    const receipt = this.unknownDelivery(operationId);
+    const receipt = this.interruptedDelivery(operationId);
     if (receipt && this.resumeInterruptedCode(op)) return;
     if(receipt){
       this.advance(op,{state:"blocked",errorCode:DELIVERY_RECEIPT_MISSING,
@@ -90,8 +92,7 @@ export class ChildTaskDeliveryDatabaseService {
       // Keep the old error for audit. Retire only the scheduling attempt.
       // The resumed code phase must establish Git ancestry or inspect the job.
       this.store.db.run(`UPDATE event_outbox SET status='published',payload_json=json_set(payload_json,'$.phase','completed','$.reconciledWake',1)
-        WHERE topic='coordination-effects:v1' AND event_type='child.delivery'
-        AND json_extract(payload_json,'$.input.operationId')=? AND json_extract(payload_json,'$.phase')='unknown'`,[operation.operationId]);
+        WHERE outbox_id IN (SELECT effect_id FROM child_delivery_interruptions WHERE operation_id=?)`,[operation.operationId]);
       this.advance(operation,{state:"queued",errorCode:null,errorMessage:null});
       wakeChildDelivery(this.store,operation.operationId);
     });
@@ -121,13 +122,13 @@ export class ChildTaskDeliveryDatabaseService {
           this.store.db.run('UPDATE child_reclamation_receipts SET dispatch_id=?,session_id=?,native_user_id=? WHERE task_id=?',
             [dispatchId,dispatchId?actor.id:null,dispatchId?null:actor.id,child.id]);
           const op=this.getOperation(existing.operation_id);
-          if(op?.state==='blocked' && op.errorCode!==DELIVERY_RECEIPT_MISSING && !this.unknownDelivery(op.operationId))this.retry(op.operationId);
+          if(op?.state==='blocked' && op.errorCode!==DELIVERY_RECEIPT_MISSING && !this.interruptedDelivery(op.operationId))this.retry(op.operationId);
         }
       }
       const paused = existing.operation_id && this.getOperation(existing.operation_id);
       if (paused?.state === 'blocked' && ["code","cleanup"].includes(paused.phase)
           && ![DELIVERY_RECEIPT_MISSING,"STARTUP_ALLOCATION_PATH_MISSING","STARTUP_CLEANUP_SCOPE_CHANGED"].includes(paused.errorCode)
-          && !this.unknownDelivery(paused.operationId) && (dispatchId || actor.type === 'user')) this.retry(paused.operationId);
+          && !this.interruptedDelivery(paused.operationId) && (dispatchId || actor.type === 'user')) this.retry(paused.operationId);
       if (paused?.state === 'waiting' && (dispatchId || actor.type === 'user')) this.wake(paused.operationId);
       return this.store.selectOne('SELECT * FROM child_reclamation_receipts WHERE task_id=?',[child.id]);
     }
@@ -145,7 +146,7 @@ export class ChildTaskDeliveryDatabaseService {
       VALUES(?,?,?,?,?,?,?)`,[child.id,parent.id,isSessionDelivery(actor) ? actor.id : null,actor.type === "user" ? actor.id : null,dispatchId,op?.operationId ?? null,
       child.deletion_status==='deleted'?'purge':'delivery']);
     if (child.deletion_status==='deleted') this.reclaimChild(child.id);
-    else if (op.state==='blocked' && op.errorCode!==DELIVERY_RECEIPT_MISSING && !this.unknownDelivery(op.operationId)) this.retry(op.operationId);
+    else if (op.state==='blocked' && op.errorCode!==DELIVERY_RECEIPT_MISSING && !this.interruptedDelivery(op.operationId)) this.retry(op.operationId);
     else this.wake(op.operationId);
     return this.store.selectOne('SELECT * FROM child_reclamation_receipts WHERE task_id=?',[child.id]);
   }
@@ -365,8 +366,10 @@ export class ChildTaskDeliveryDatabaseService {
     if(!operation) throw failure("CHILD_DELIVERY_NOT_FOUND","收尾记录不存在。");
     if(operation.state==="completed") return this.present(operation);
     if(operation.state==="superseded") throw failure("CHILD_DELIVERY_APPROVAL_INVALID","此版本已被新的验收取代。");
-    if ((operation.errorCode===DELIVERY_RECEIPT_MISSING || this.unknownDelivery(id)) && this.resumeInterruptedCode(operation)) return this.present(this.getOperation(id));
-    if(operation.errorCode===DELIVERY_RECEIPT_MISSING || this.unknownDelivery(id))throw failure(DELIVERY_RECEIPT_MISSING,operation.errorMessage || missingDeliveryReceipt(operation));
+    if (operation.errorCode===DELIVERY_RECEIPT_MISSING || this.interruptedDelivery(id)) {
+      if (this.resumeInterruptedCode(operation)) return this.present(this.getOperation(id));
+      throw failure(DELIVERY_RECEIPT_MISSING,operation.errorMessage || missingDeliveryReceipt(operation));
+    }
     if(!['blocked','waiting'].includes(operation.state))throw failure('CHILD_DELIVERY_ALREADY_ACTIVE',`交付作业 ${id} 当前状态为 ${operation.state}，请查看原作业进度。`);
     const progress={...operation.progress,retryGeneration:(operation.progress.retryGeneration??0)+1};
     if (operation.errorCode === "CHILD_DELIVERY_GIT_STOPPED") delete progress.gitJobId;
@@ -389,10 +392,20 @@ export class ChildTaskDeliveryDatabaseService {
       void this.requestShadowDelivery(row.task_id);
     }
   }
-  recover({stage='operations',after=''}={}) {
-    const finish=(rows,key,next)=>({processed:rows.length,nextCursor:rows.length===100?{stage,after:rows.at(-1)[key]}:next?{stage:next,after:''}:null});
+  recover({stage='released_descendants',after=''}={}) {
+    const finish=(rows,key,next)=>({processed:rows.length,nextCursor:rows.length===10?{stage,after:rows.at(-1)[key]}:next?{stage:next,after:''}:null});
+    if (stage === 'released_descendants') {
+      // Publish already satisfied waits before doing any per-job recovery.
+      // The wait deletion trigger requeues the same effect in this transaction.
+      const rows = this.store.selectAll(`SELECT w.effect_id FROM coordination_waits w
+        JOIN child_reclamation_receipts r ON r.task_id=w.subject
+        WHERE w.condition='child_reclaimed' AND r.completed_at IS NOT NULL
+          AND w.effect_id>? ORDER BY w.effect_id LIMIT 10`, [after]);
+      for (const row of rows) this.store.db.run('DELETE FROM coordination_waits WHERE effect_id=?',[row.effect_id]);
+      return finish(rows,'effect_id','operations');
+    }
     if(stage==='operations'){
-      const rows=this.store.selectAll("SELECT operation_id FROM child_task_delivery_operations WHERE operation_id>? AND state IN ('queued','running','waiting') ORDER BY operation_id LIMIT 100",[after]);
+      const rows=this.store.selectAll("SELECT operation_id FROM child_task_delivery_operations WHERE operation_id>? AND state IN ('queued','running','waiting') ORDER BY operation_id LIMIT 10",[after]);
       for (const row of rows) {
         const wait = this.store.selectOne("SELECT effect_id FROM coordination_waits WHERE owner=? AND condition='session_idle'",[row.operation_id]);
         if (wait && !this.cleanupBlocker(this.getOperation(row.operation_id))) {
@@ -409,11 +422,11 @@ export class ChildTaskDeliveryDatabaseService {
           OR (error_code IN ('CHILD_ARTIFACT_DELIVERABLE_MISSING','CHILD_DELIVERY_APPROVAL_INVALID','COMMIT_REVIEW_CHANGED') AND EXISTS (SELECT 1 FROM child_reclamation_receipts r WHERE r.operation_id=child_task_delivery_operations.operation_id AND r.completed_at IS NULL))
           OR (phase='code' AND error_code='STARTUP_ALLOCATION_PATH_MISSING' AND EXISTS(SELECT 1 FROM child_reclamation_receipts r WHERE r.operation_id=child_task_delivery_operations.operation_id AND r.completed_at IS NULL))
           OR (phase='code' AND error_code IN ('REPOSITORY_BUSY','CHILD_DELIVERY_GIT_PAUSED','UNTRACKED_MERGE_DECISION_REQUIRED','CHILD_DELIVERY_RECEIPT_MISSING','CHILD_DELIVERY_CHANGED')))
-        ORDER BY operation_id LIMIT 100`,[after]);
+        ORDER BY operation_id LIMIT 10`,[after]);
       for(const row of rows){
       const blocked = this.repository.getOperation(row.operation_id);
       if ([DELIVERY_RECEIPT_MISSING,"CHILD_DELIVERY_CHANGED"].includes(blocked.errorCode) && this.resumeInterruptedCode(blocked)) continue;
-      if (this.unknownDelivery(blocked.operationId)) continue;
+      if (this.interruptedDelivery(blocked.operationId)) continue;
       if (blocked.errorCode === "STARTUP_ALLOCATION_PATH_MISSING") {
         if (unboundStartupId(this.store,this.store.getTask(blocked.taskId))) this.retry(blocked.operationId);
         continue;
@@ -491,7 +504,7 @@ export class ChildTaskDeliveryDatabaseService {
       const rows=this.store.selectAll(`SELECT t.id AS task_id FROM tasks t WHERE t.id>? AND t.deletion_status='deleted'
         AND (EXISTS(SELECT 1 FROM coordination_shadow_reclamation r WHERE r.task_id=t.id)
           OR EXISTS(SELECT 1 FROM child_reclamation_receipts r WHERE r.task_id=t.id AND r.completed_at IS NULL))
-        ORDER BY t.id LIMIT 100`,[after]);
+        ORDER BY t.id LIMIT 10`,[after]);
       for(const row of rows)this.reclaimChild(row.task_id);
       return finish(rows,'task_id','reviews');
     }
@@ -499,7 +512,7 @@ export class ChildTaskDeliveryDatabaseService {
     const rows=this.store.selectAll(`SELECT r.task_id FROM coordination_shadow_reclamation r
       JOIN tasks t ON t.id=r.task_id WHERE r.task_id>? AND COALESCE(t.deletion_status,'')<>'deleted' AND r.phase='delivery'
       AND NOT EXISTS(SELECT 1 FROM child_task_delivery_operations d WHERE d.approval_operation_id=r.report_id||':'||r.task_id)
-      ORDER BY r.task_id LIMIT 100`,[after]);
+      ORDER BY r.task_id LIMIT 10`,[after]);
     for(const row of rows)this.requestShadowDelivery(row.task_id);
     return finish(rows,'task_id',null);
   }
@@ -539,7 +552,7 @@ export class ChildTaskDeliveryDatabaseService {
       if (blocked) {
         const op=this.repository.getOperation(blocked.operation_id);
         const deletion=op.progress.deletionOperationId && this.deletionService.getOperation(op.progress.deletionOperationId);
-        if (this.sessionCleanupReleased(op,deletion) && !this.unknownDelivery(op.operationId)) this.retry(op.operationId);
+        if (this.sessionCleanupReleased(op,deletion) && !this.interruptedDelivery(op.operationId)) this.retry(op.operationId);
       }
     }
     const resource=payload?.artifact ?? payload?.entity;
@@ -565,7 +578,7 @@ export class ChildTaskDeliveryDatabaseService {
         WHERE state='blocked' AND phase='code' AND error_code='CHILD_DELIVERY_CONFLICT_FAILED'
           AND json_extract(progress_json,'$.gitJobId')=?`, [job.id])) {
         const op = this.repository.getOperation(row.operation_id);
-        if (matchesDeliveryJob(job,op.snapshot.git) && !this.unknownDelivery(op.operationId)) this.retry(op.operationId);
+        if (matchesDeliveryJob(job,op.snapshot.git) && !this.interruptedDelivery(op.operationId)) this.retry(op.operationId);
       }
     }
     const changedTarget = job?.status === "completed" ? job.plan?.targetWorktreeId
@@ -576,7 +589,7 @@ export class ChildTaskDeliveryDatabaseService {
           AND (json_extract(progress_json,'$.gitJobId')=? OR json_extract(snapshot_json,'$.git.parentWorktreeId')=?)`, [job?.id ?? null,changedTarget ?? null])) {
         const operation = this.repository.getOperation(row.operation_id);
         if ((operation.snapshot.git?.parentWorktreeId === changedTarget || matchesDeliveryJob(job, operation.snapshot.git))
-          && !this.unknownDelivery(operation.operationId)) this.retry(operation.operationId);
+          && !this.interruptedDelivery(operation.operationId)) this.retry(operation.operationId);
       }
     }
     for(const op of this.repository.listRecoverableOperations()) {

@@ -40,7 +40,7 @@ test('central coordination services reject main-thread construction',()=>{
 
 test('mailbox operation, mailbox row and wake intent roll back together',async t=>{
   const f=await fixture(t);
-  f.seed.db.run(`CREATE TRIGGER fail_coordination_wake BEFORE INSERT ON event_outbox
+  f.seed.db.run(`CREATE TRIGGER fail_coordination_wake BEFORE INSERT ON coordination_effect_queue
     WHEN NEW.topic='coordination-effects:v1' AND NEW.event_type='queue.wake'
     BEGIN SELECT RAISE(ABORT,'fixture outbox refusal'); END`);
   await assert.rejects(f.port.command('sessionMailboxEnqueueExternalOperation',mailInput('operation:rollback')),/fixture outbox refusal/);

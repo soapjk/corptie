@@ -13,7 +13,7 @@ test('cleanup batches only retired Session rows and survives idempotent replay',
   let pool;
   try {
     db.run("PRAGMA journal_mode=WAL; CREATE TABLE sessions(id TEXT PRIMARY KEY,status TEXT,deleted_at TEXT); INSERT INTO sessions VALUES('old','deleted','now'),('live','running',NULL);");
-    for(const table of ['session_items','session_events','session_logs','provider_event_inbox','event_outbox',
+    for(const table of ['session_items','session_events','session_logs','provider_event_inbox','outbox_routes',
       'message_deliveries','session_turns','session_execution_plan_state','session_memory_topics','memory_extraction_progress','memory_backfill_progress','memory_extraction_jobs','session_context_references']) {
       const column=table==='session_context_references'?'owner_session_id':'session_id';
       db.run(`CREATE TABLE ${table}(${column} TEXT); CREATE INDEX idx_${table} ON ${table}(${column});

@@ -4,7 +4,7 @@ import { configureStoreDatabase } from './storeDatabaseConnection.mjs';
 
 // Only idempotent reclamation of already retired coordination Sessions runs
 // here. No Provider dispatch or user-message admission is retried by this lane.
-const tables = new Set(['session_items','session_events','session_logs','provider_event_inbox','event_outbox',
+const tables = new Set(['session_items','session_events','session_logs','provider_event_inbox','outbox_routes',
   'message_deliveries','session_turns','session_execution_plan_state','session_memory_topics',
   'memory_extraction_progress','memory_backfill_progress','memory_extraction_jobs','session_context_references']);
 let db;

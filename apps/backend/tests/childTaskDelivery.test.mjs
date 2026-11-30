@@ -1243,7 +1243,9 @@ for (const missedNotification of [false,true]) test(`nested reclamation resumes 
   await purge.reclaim(f.child.id);
   if (missedNotification) {
     assert.equal((await f.service.store.readCoordinationEffect(slot.effectId)).phase, "waiting");
-    await f.service.recover();
+    const page = await f.service.store.command("childDeliveryRecover",[{}]);
+    assert.equal(page.nextCursor.stage,"operations");
+    assert.equal((await f.service.store.readCoordinationEffect(slot.effectId)).phase,"pending");
     await f.service.recover();
   }
   assert.equal((await f.service.store.readCoordinationEffect(slot.effectId)).phase, "pending");
@@ -1251,4 +1253,17 @@ for (const missedNotification of [false,true]) test(`nested reclamation resumes 
   assert.equal(delivered.state,"completed",delivered.errorMessage);
   await purge.reclaim(f.parent.id);
   assert.ok(f.store.selectOne("SELECT completed_at FROM child_reclamation_receipts WHERE task_id=?",[f.parent.id]).completed_at);
+});
+
+test("recovery retries a rolled back page at its original cursor", async () => {
+  const cursor = {stage:"operations",after:"previous"};
+  const calls = [];
+  const store = {async command(name,[position]) {
+    calls.push(position);
+    if (calls.length === 1) return {processed:1,nextCursor:cursor};
+    if (calls.length === 2) throw Object.assign(new Error("rolled back"),{code:"STORE_WRITE_NOT_COMMITTED"});
+    return {processed:2,nextCursor:null};
+  }};
+  assert.equal(await ChildTaskDeliveryService.prototype.recover.call({store}),3);
+  assert.deepEqual(calls,[{},cursor,cursor]);
 });
