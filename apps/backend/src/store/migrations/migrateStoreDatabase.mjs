@@ -1,3 +1,4 @@
+import { partitionEventOutbox } from "./partitionEventOutbox.mjs";
 import { currentIntegrationJob } from "../../domain/worktreeIntegrationOccupancy.mjs";
 import { outstandingConflictCleanup } from "../repositories/repositoryIntegrationRepository.mjs";
 import { installSessionErasure } from "../sessionErasure.mjs";
@@ -382,6 +383,7 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     });
     // Rebuilding the intent CHECK constraint requires all trigger-referenced
     // Session columns to exist (including on a fresh database).
+    partitionEventOutbox({db,runInTransaction,onPage:() => report(6)});
     migrateChildTaskDelivery({ db, selectOne, runDataMigrationOnce });
     migrateTaskCoordination({ db, ensureColumn });
     migrateMailboxTimeline({ db, selectAll, selectOne, runDataMigrationOnce });

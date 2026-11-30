@@ -1,10 +1,12 @@
+import { outboxTables, pendingOutboxBucket } from "../eventOutboxPartitions.mjs";
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 import { parseJson } from "../storedJson.mjs";
 
 // Ingestion owns the atomic inbox/projection/outbox transaction through the Store.
 export class ProviderEventRepository {
-  constructor({ getDatabase, selectAll, selectOne }) {
+  constructor({ getDatabase, selectAll, selectOne, runInTransaction }) {
     this.getDatabase = getDatabase;
+    this.runInTransaction = runInTransaction;
     this.selectAll = selectAll;
     this.selectOne = selectOne;
   }
@@ -350,19 +352,23 @@ export class ProviderEventRepository {
   }
 
   enqueueEventOutbox({ outboxId, topic, sessionId = null, revision = null, eventType, payload, createdAt }) {
-    this.db.run(
-      `INSERT INTO event_outbox (
-        outbox_id, topic, session_id, revision, event_type, payload_json, status, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
-      [outboxId, topic, sessionId, revision, eventType, JSON.stringify(payload ?? {}), createdAt]
-    );
-    return this.selectOne("SELECT * FROM event_outbox WHERE outbox_id = ?", [outboxId]);
+    const bucket = pendingOutboxBucket(topic);
+    const table = outboxTables[bucket];
+    return this.runInTransaction(() => {
+      this.db.run("INSERT INTO outbox_routes(outbox_id,session_id,bucket) VALUES(?,?,?)",
+        [outboxId,sessionId,bucket]);
+      this.db.run(`INSERT INTO ${table}(rowid,outbox_id,topic,session_id,revision,event_type,payload_json,created_at)
+        SELECT seq,outbox_id,?,session_id,?,?,?,? FROM outbox_routes WHERE outbox_id=?`,
+        [topic,revision,eventType,JSON.stringify(payload ?? {}),createdAt,outboxId]);
+      return this.selectOne(`SELECT * FROM ${table} WHERE outbox_id=?`, [outboxId]);
+    });
   }
 
   listPendingEventOutbox(limit = 200) {
     const pageLimit = Math.max(1, Math.min(500, Number(limit) || 200));
     return this.selectAll(
-      `SELECT * FROM event_outbox WHERE status = 'pending'
+      `SELECT * FROM (${outboxTables.filter(table => table !== "coordination_effect_receipts")
+         .map(table => `SELECT * FROM ${table} WHERE status='pending'`).join(" UNION ALL ")})
        ORDER BY created_at ASC, outbox_id ASC LIMIT ?`,
       [pageLimit]
     );

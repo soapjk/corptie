@@ -17,16 +17,16 @@ class ManagedSandboxDatabase {
   if(this.pendingEffect(id))throw Object.assign(coded('WORKSPACE_EFFECT_OUTCOME_UNKNOWN','Sandbox has an unresolved external effect.',409),{outcome:'unknown'});
   this.store.db.run("UPDATE tasks SET creation_state='failed',creation_error_code=? WHERE id=? AND creation_state='pending'",[error.code,row.task_id]);return this.#update(id,{status:'prepareFailed',errorCode:error.code,errorMessage:error.message});
  }
- pendingEffect(id){return this.store.selectOne("SELECT outbox_id FROM event_outbox WHERE topic='sandbox-startup-effects' AND json_extract(payload_json,'$.owner')=? AND status='pending' LIMIT 1",[id]);}
+ pendingEffect(id){return this.store.selectOne("SELECT outbox_id FROM host_effect_outbox WHERE topic='sandbox-startup-effects' AND json_extract(payload_json,'$.owner')=? AND status='pending' LIMIT 1",[id]);}
  claim(id,phase){if(!['create-session','activate-session','compensate-session'].includes(phase))throw coded('START_EFFECT_PHASE_INVALID','Unknown sandbox phase.',409);
   const row=this.#row(id);if(!row||row.status==='ready'||row.status==='released')throw coded('START_READY_COMMIT_CONFLICT','Sandbox changed.',409);
   if(this.pendingEffect(id))throw Object.assign(coded('WORKSPACE_EFFECT_OUTCOME_UNKNOWN','A previous Sandbox effect has no receipt.',409),{outcome:'unknown'});
   const effect={effectId:`sandbox-effect:${randomUUID()}`,claimId:randomUUID(),owner:id,phase};
   this.store.enqueueEventOutbox({outboxId:effect.effectId,topic:'sandbox-startup-effects',eventType:phase,createdAt:this.clock(),payload:{...effect,outcome:'executing'}});return effect;
  }
- settle(effect,result){if(!effect)return;const row=this.store.selectOne("SELECT * FROM event_outbox WHERE topic='sandbox-startup-effects' AND outbox_id=?",[effect.effectId]);
+ settle(effect,result){if(!effect)return;const row=this.store.selectOne("SELECT * FROM host_effect_outbox WHERE topic='sandbox-startup-effects' AND outbox_id=?",[effect.effectId]);
   if(!row||JSON.parse(row.payload_json).claimId!==effect.claimId||row.status!=='pending')throw coded('START_EFFECT_CLAIM_INVALID','Sandbox effect claim changed.',409);
-  this.store.db.run("UPDATE event_outbox SET status='published',payload_json=?,published_at=? WHERE outbox_id=?",[JSON.stringify({...JSON.parse(row.payload_json),outcome:'completed',result}),this.clock(),effect.effectId]);
+  this.store.db.run("UPDATE host_effect_outbox SET status='published',payload_json=?,published_at=? WHERE outbox_id=?",[JSON.stringify({...JSON.parse(row.payload_json),outcome:'completed',result}),this.clock(),effect.effectId]);
  }
  ready(operationId,command,receipt,sessionId,effect){
   const row=this.#row(operationId),session=this.store.getSession(sessionId),logical=this.store.getLogicalSessionByLegacySessionId(sessionId);

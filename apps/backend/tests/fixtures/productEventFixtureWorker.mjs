@@ -18,7 +18,7 @@ try {
     store.updateAgentTask("message:one", { status: "failed" });
     value = { task: store.getAgentTask("message:one") };
   } else if (workerData.action === "rejectOutbox") {
-    store.db.run(`CREATE TRIGGER reject_product_outbox BEFORE INSERT ON event_outbox
+    store.db.run(`CREATE TRIGGER reject_product_outbox BEFORE INSERT ON product_event_outbox
       WHEN NEW.outbox_id='product-event:rollback' BEGIN SELECT RAISE(ABORT, 'injected outbox failure'); END;`);
   } else throw new Error("Unknown fixture action");
   await store.close({ checkpoint: false });

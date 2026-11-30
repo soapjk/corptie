@@ -93,17 +93,17 @@ export function createProductEventDomain(store) {
 
   function readPendingProductEventOutbox(limit = 100) {
     const count = Math.max(1, Math.min(200, Math.trunc(Number(limit)) || 100));
-    return store.selectAll(`SELECT outbox_id, session_id, payload_json FROM event_outbox
+    return store.selectAll(`SELECT outbox_id, session_id, payload_json FROM product_event_outbox
       WHERE topic='product-events' AND status='pending' ORDER BY created_at, outbox_id LIMIT ?`, [count]).map(decodePending);
   }
 
   function readPendingProductEventIds(cursor) {
-    return store.selectAll(`SELECT rowid AS cursor, outbox_id AS outboxId FROM event_outbox
+    return store.selectAll(`SELECT rowid AS cursor, outbox_id AS outboxId FROM product_event_outbox
       WHERE topic='product-events' AND status='pending' AND rowid>? ORDER BY rowid LIMIT 100`, [cursor]);
   }
 
   function readPendingProductEvent(id) {
-    const row = store.selectOne(`SELECT outbox_id, session_id, payload_json FROM event_outbox
+    const row = store.selectOne(`SELECT outbox_id, session_id, payload_json FROM product_event_outbox
       WHERE outbox_id=? AND topic='product-events' AND status='pending'`, [id]);
     return row ? decodePending(row) : null;
   }

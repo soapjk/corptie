@@ -8,7 +8,7 @@ export function createArtifactFileDomain(store, service, authority) {
         if (!["materialize", "promote", "export", "backup"].includes(kind)) throw new TypeError("Unsupported Artifact file effect.");
         const plan = kind === "backup" ? service.backupScopeDatabase(authority(context), input)
           : service.fileAccessDatabase(authority(context), artifactId, input, kind);
-        const existing = store.selectOne("SELECT payload_json FROM event_outbox WHERE outbox_id=? AND topic='artifact-file-effects'", [effectId]);
+        const existing = store.selectOne("SELECT payload_json FROM host_effect_outbox WHERE outbox_id=? AND topic='artifact-file-effects'", [effectId]);
         if (existing) throw Object.assign(new Error("Artifact effect is already admitted; inspect its receipt."), { code: "ARTIFACT_EFFECT_OUTCOME_UNKNOWN", outcome: "unknown" });
         store.enqueueEventOutbox({ outboxId: effectId, topic: "artifact-file-effects", eventType: "ArtifactFileEffect",
           sessionId: plan.context.sessionId, createdAt: new Date().toISOString(), payload: { owner: "artifact", kind,
@@ -42,7 +42,7 @@ export function createArtifactFileDomain(store, service, authority) {
   }
   return handlers;
   function requireEffect(id, kind, artifactId, contentHash, input) {
-    const row = store.selectOne("SELECT payload_json FROM event_outbox WHERE outbox_id=? AND topic='artifact-file-effects'", [id]);
+    const row = store.selectOne("SELECT payload_json FROM host_effect_outbox WHERE outbox_id=? AND topic='artifact-file-effects'", [id]);
     const effect = row && JSON.parse(row.payload_json);
     if (!effect || effect.owner !== "artifact" || effect.kind !== kind || effect.artifactId !== artifactId || effect.contentHash !== contentHash
       || JSON.stringify(effect.input) !== JSON.stringify(input) || store.getArtifact(artifactId)?.resourceVersion !== effect.expectedRevision) {
@@ -51,9 +51,9 @@ export function createArtifactFileDomain(store, service, authority) {
     return effect;
   }
   function complete(id, kind) {
-    const row = store.selectOne("SELECT payload_json FROM event_outbox WHERE outbox_id=? AND topic='artifact-file-effects'", [id]);
+    const row = store.selectOne("SELECT payload_json FROM host_effect_outbox WHERE outbox_id=? AND topic='artifact-file-effects'", [id]);
     if (!row || JSON.parse(row.payload_json).kind !== kind) throw Object.assign(new Error("Artifact file effect is missing."), { code: "ARTIFACT_EFFECT_INVALID" });
-    store.db.run("UPDATE event_outbox SET status='published',published_at=?,payload_json=json_set(payload_json,'$.phase','completed') WHERE outbox_id=?", [new Date().toISOString(), id]);
+    store.db.run("UPDATE host_effect_outbox SET status='published',published_at=?,payload_json=json_set(payload_json,'$.phase','completed') WHERE outbox_id=?", [new Date().toISOString(), id]);
     return true;
   }
 }

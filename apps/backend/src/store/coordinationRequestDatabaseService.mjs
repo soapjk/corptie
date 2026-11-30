@@ -345,7 +345,7 @@ export class CoordinationRequestDatabaseService {
     const current=this.reclaimAuthority(input);if(!current)return null;
     if(current.logical?.activeBinding?.state==='active')throw fault('REQUEST_CLEANUP_PENDING');
     for(const sessionId of current.ids){
-      for(const table of ['session_items','session_events','session_logs','provider_event_inbox','event_outbox','message_deliveries','session_turns','session_execution_plan_state','session_memory_topics','memory_extraction_progress','memory_backfill_progress','memory_extraction_jobs'])this.store.db.run(`DELETE FROM ${table} WHERE session_id=?`,[sessionId]);
+      for(const table of ['session_items','session_events','session_logs','provider_event_inbox','outbox_routes','message_deliveries','session_turns','session_execution_plan_state','session_memory_topics','memory_extraction_progress','memory_backfill_progress','memory_extraction_jobs'])this.store.db.run(`DELETE FROM ${table} WHERE session_id=?`,[sessionId]);
       this.store.db.run('DELETE FROM session_context_references WHERE owner_session_id=?',[sessionId]);
       this.store.db.run("UPDATE agent_operations SET text='',source_json='{}',execution_evidence_json=NULL,last_error=NULL WHERE session_id=?",[sessionId]);
       this.store.db.run("UPDATE sessions SET title='',summary='',raw_json='{}' WHERE id=?",[sessionId]);

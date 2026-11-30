@@ -298,6 +298,7 @@ export function createStoreRepositories({ getDatabase, getSshWorkspaces, environ
       getSession: bound.getSession
     });
     const providerEventRepository = new ProviderEventRepository({
+      runInTransaction: (...args) => ports.runInTransaction(...args),
       getDatabase: () => getDatabase(),
       selectAll: bound.selectAll,
       selectOne: bound.selectOne

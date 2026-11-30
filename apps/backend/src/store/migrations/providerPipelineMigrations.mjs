@@ -109,14 +109,6 @@ export function ensureProviderEventPipelineTables({ db, ensureColumn }) {
       published_at TEXT,
       FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
     );
-    CREATE INDEX IF NOT EXISTS idx_event_outbox_pending
-    ON event_outbox(status, created_at);
-    -- Coordination effect recovery filters by topic+status and an outbox_id
-    -- cursor. Without a leading topic column the (status, created_at) index
-    -- cannot serve it, so the startup recover scan grows with the whole table.
-    CREATE INDEX IF NOT EXISTS idx_event_outbox_topic_status
-    ON event_outbox(topic, status, outbox_id);
-
     CREATE TABLE IF NOT EXISTS message_deliveries (
       delivery_id TEXT PRIMARY KEY,
       message_id TEXT NOT NULL UNIQUE,

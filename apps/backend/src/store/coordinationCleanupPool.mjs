@@ -7,7 +7,7 @@ export class CoordinationCleanupPool extends DatabaseWorkerPool {
     super({...options,size:1,maxQueueDepth:32,createWorker: (workerData => new Worker(new URL('./coordinationCleanupWorker.mjs',import.meta.url), { workerData }))});
   }
   async reclaimSessionRows(sessionId) {
-    for(const table of ['session_items','session_events','session_logs','provider_event_inbox','event_outbox',
+    for(const table of ['session_items','session_events','session_logs','provider_event_inbox','outbox_routes',
       'message_deliveries','session_turns','session_execution_plan_state','session_memory_topics',
       'memory_extraction_progress','memory_backfill_progress','memory_extraction_jobs','session_context_references']) {
       while(true) {

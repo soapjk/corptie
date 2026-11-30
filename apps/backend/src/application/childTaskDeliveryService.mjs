@@ -28,7 +28,18 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
   }
   async recover(){
     let cursor={},processed=0;
-    do{const page=await this.store.command('childDeliveryRecover',[cursor]);processed+=page.processed;cursor=page.nextCursor;}while(cursor);
+    let failures = 0;
+    while (cursor) {
+      try {
+        const page = await this.store.command("childDeliveryRecover",[cursor]);
+        processed += page.processed;
+        cursor = page.nextCursor;
+        failures = 0;
+      } catch (error) {
+        if (!["STORE_QUEUE_TIMEOUT","STORE_WRITE_NOT_COMMITTED"].includes(error.code) || failures >= 4) throw error;
+        await new Promise(resolve => setTimeout(resolve, 250 * 2 ** failures++));
+      }
+    }
     return processed;
   }
   async prepareVersion(taskId,{revalidate=()=>{},operationId=null,preserveStartup=null,policyVersion=2,onExternalEffect=()=>{}}={}) {

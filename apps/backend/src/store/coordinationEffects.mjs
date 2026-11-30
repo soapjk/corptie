@@ -1,3 +1,4 @@
+import { readOutboxById } from "./eventOutboxPartitions.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { COORDINATION_EFFECT_TOPIC, COORDINATION_EFFECT_KINDS } from "./coordinationEffectContract.mjs";
 export { COORDINATION_EFFECT_TOPIC, COORDINATION_EFFECT_KINDS } from "./coordinationEffectContract.mjs";
@@ -32,7 +33,7 @@ export function enqueueCoordinationEffect(store, kind, input, identity = null) {
   const encoded = stable(input ?? {});
   if (Buffer.byteLength(encoded, "utf8") > 128 * 1024) fail("COORDINATION_EFFECT_TOO_LARGE", undefined, 413);
   const effectId = coordinationEffectId(kind, identity ?? input);
-  const old = store.selectOne("SELECT * FROM event_outbox WHERE outbox_id=?", [effectId]);
+  const old = readOutboxById(store,effectId);
   if (old) {
     if (old.topic !== COORDINATION_EFFECT_TOPIC || old.event_type !== kind
       || stable(JSON.parse(old.payload_json).input) !== encoded) fail("COORDINATION_EFFECT_IDEMPOTENCY_CONFLICT");
@@ -48,7 +49,7 @@ export function enqueueCoordinationEffect(store, kind, input, identity = null) {
 export function wakeChildDelivery(store, operationId) {
   const effect = enqueueCoordinationEffect(store, "child.delivery", {operationId});
   if (effect.phase === "executing") {
-    store.db.run("UPDATE event_outbox SET payload_json=json_set(payload_json,'$.wakePending',1) WHERE outbox_id=?", [effect.effectId]);
+    store.db.run("UPDATE coordination_effect_queue SET payload_json=json_set(payload_json,'$.wakePending',1) WHERE outbox_id=?", [effect.effectId]);
   } else if (["completed", "rejected"].includes(effect.phase)) {
     resetDeliveryWake(store, effect.effectId);
   }
@@ -64,12 +65,13 @@ export function resetDeliveryWake(store, effectId) {
 export const coordinationEffectHandlers = {
   readPendingCoordinationEffects(store, { limit = 50, kinds = null } = {}) {
     if(kinds!=null&&(!Array.isArray(kinds)||!kinds.length||kinds.some(kind=>!Object.hasOwn(COORDINATION_EFFECT_KINDS,kind))))fail("COORDINATION_EFFECT_KIND_INVALID");
-    return store.selectAll(`SELECT * FROM event_outbox WHERE topic=? AND status='pending'
+    return store.selectAll(`SELECT * FROM coordination_effect_queue WHERE topic=? AND status='pending'
       AND json_extract(payload_json,'$.phase')='pending' AND coalesce(json_extract(payload_json,'$.readyAt'),'')<=? ${kinds?'AND event_type IN (SELECT value FROM json_each(?))':''} ORDER BY created_at,outbox_id LIMIT ?`,
     [COORDINATION_EFFECT_TOPIC,new Date().toISOString(),...(kinds?[JSON.stringify(kinds)]:[]), Math.max(1, Math.min(100, Number(limit) || 50))]).map(present);
   },
   readCoordinationEffect(store, effectId) {
-    return present(store.selectOne("SELECT * FROM event_outbox WHERE topic=? AND outbox_id=?", [COORDINATION_EFFECT_TOPIC, effectId]));
+    const row = readOutboxById(store,effectId);
+    return row?.topic === COORDINATION_EFFECT_TOPIC ? present(row) : null;
   },
   retryRejectedCoordinationEffect(store, effectId) {
     const effect = this.readCoordinationEffect(store, effectId);
@@ -93,7 +95,7 @@ export const coordinationEffectHandlers = {
     }
     checkedKind(effect.kind);
     const claimId = randomUUID();
-    store.db.run(`UPDATE event_outbox SET payload_json=json_set(payload_json,'$.phase','executing','$.claimId',?,'$.hostId',?,'$.leaseUntil',?),
+    store.db.run(`UPDATE coordination_effect_queue SET payload_json=json_set(payload_json,'$.phase','executing','$.claimId',?,'$.hostId',?,'$.leaseUntil',?),
       attempt_count=attempt_count+1 WHERE topic=? AND outbox_id=? AND status='pending'
       AND json_extract(payload_json,'$.phase')='pending'`, [claimId, hostId, Date.now()+60_000, COORDINATION_EFFECT_TOPIC, effectId]);
     return this.readCoordinationEffect(store, effectId);
@@ -114,7 +116,7 @@ export const coordinationEffectHandlers = {
       }
     }
     if (!claimId || effect.claimId !== claimId || effect.phase !== "executing") fail("COORDINATION_EFFECT_CLAIM_CHANGED");
-    store.db.run(`UPDATE event_outbox SET payload_json=json_set(payload_json,'$.phase',?),status=?,last_error=?,published_at=?
+    store.db.run(`UPDATE coordination_effect_queue SET payload_json=json_set(payload_json,'$.phase',?),status=?,last_error=?,published_at=?
       WHERE topic=? AND outbox_id=? AND json_extract(payload_json,'$.claimId')=?`,
     [outcome, outcome === "completed" ? "published" : "failed", errorCode == null ? null : String(errorCode).slice(0, 200),
       new Date().toISOString(), COORDINATION_EFFECT_TOPIC, effectId, claimId]);
@@ -123,18 +125,18 @@ export const coordinationEffectHandlers = {
   maintainCleanupClaims(store, hostId, liveClaims) {
     const now = Date.now();
     for (const claim of liveClaims) {
-      store.db.run(`UPDATE event_outbox SET payload_json=json_set(payload_json,'$.leaseUntil',?)
+      store.db.run(`UPDATE coordination_effect_queue SET payload_json=json_set(payload_json,'$.leaseUntil',?)
         WHERE outbox_id=? AND status='pending' AND json_extract(payload_json,'$.claimId')=?
         AND json_extract(payload_json,'$.hostId')=?`,[now+60_000,claim.effectId,claim.claimId,hostId]);
     }
-    const orphans=store.selectAll(`SELECT * FROM event_outbox WHERE topic=? AND status='pending'
+    const orphans=store.selectAll(`SELECT * FROM coordination_effect_queue WHERE topic=? AND status='pending'
       AND event_type='child.delivery' AND json_extract(payload_json,'$.phase')='executing'
       AND json_extract(payload_json,'$.hostId')=? AND json_extract(payload_json,'$.leaseUntil')<=? LIMIT 100`,
       [COORDINATION_EFFECT_TOPIC,hostId,now]);
     for (const row of orphans) reconcileCleanupClaim(store,row);
   },
   recoverCoordinationEffects(store, { after = "", limit = 100 } = {}) {
-    const rows = store.selectAll(`SELECT * FROM event_outbox WHERE topic=? AND outbox_id>? AND (
+    const rows = store.selectAll(`SELECT * FROM coordination_effect_queue WHERE topic=? AND outbox_id>? AND (
         (status='pending' AND json_extract(payload_json,'$.phase')='executing') OR
         (status='failed' AND event_type='child.delivery' AND last_error='COORDINATION_EFFECT_OUTCOME_UNKNOWN'
           AND json_extract(payload_json,'$.phase')='unknown'))

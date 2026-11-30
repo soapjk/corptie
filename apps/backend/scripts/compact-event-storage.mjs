@@ -109,12 +109,14 @@ async function compactEventStorage({ dbPath, batchSize }) {
       reportProgress(store, "session-events", counts.providerSessionEventsCompacted);
     }
 
+    const partitioned = store.selectOne("SELECT type FROM sqlite_master WHERE name='event_outbox'")?.type === "view";
+    const deleteTarget = partitioned ? "outbox_routes" : "event_outbox";
     while (true) {
       store.db.run(
-        `DELETE FROM event_outbox
+        `DELETE FROM ${deleteTarget}
          WHERE rowid IN (
            SELECT rowid FROM event_outbox
-           WHERE status = 'published' ORDER BY rowid ASC LIMIT ?
+           WHERE status = 'published' AND topic <> 'coordination-effects:v1' ORDER BY rowid ASC LIMIT ?
          )`,
         [outboxBatchSize]
       );

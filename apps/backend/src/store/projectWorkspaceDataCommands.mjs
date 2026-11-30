@@ -36,14 +36,14 @@ export const projectWorkspaceDataHandlers={
   if(logical?.routingVersion!==scope.routingVersion||logical.activeBinding?.bindingId!==scope.bindingId||logical.activeWorkspaceId!==scope.worktreeId||(target?.canonicalPath||target?.path)!==scope.targetCwd)fail('WORKSPACE_ROUTE_CHANGED');
   const owner=`workspace-path:${scope.logicalSessionId}:${scope.routingVersion}:${scope.bindingId}`;
   const effectId=`workspace-path:${createHash('sha256').update(JSON.stringify([owner,scope.targetCwd,phase])).digest('hex')}`;
-  const row=store.selectOne('SELECT * FROM event_outbox WHERE outbox_id=?',[effectId]);
+  const row=store.selectOne('SELECT * FROM host_effect_outbox WHERE outbox_id=?',[effectId]);
   if(row){const old=presentEffect(row);if(old.outcome==='completed')return {...old,completed:true};if(old.outcome==='rejected')throw Object.assign(new Error(old.error?.message??'Provider rejected workspace path update.'),{code:old.error?.code??'WORKSPACE_PROVIDER_REJECTED'});throw Object.assign(new Error('Workspace path update has an unconfirmed Provider outcome.'),{code:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN',outcome:'unknown',statusCode:409});}
-  const pending=store.selectOne("SELECT outbox_id FROM event_outbox WHERE topic=? AND json_extract(payload_json,'$.owner')=? AND json_extract(payload_json,'$.outcome') IN ('executing','unknown') LIMIT 1",[topic,owner]);
+  const pending=store.selectOne("SELECT outbox_id FROM host_effect_outbox WHERE topic=? AND json_extract(payload_json,'$.owner')=? AND json_extract(payload_json,'$.outcome') IN ('executing','unknown') LIMIT 1",[topic,owner]);
   if(pending)throw Object.assign(new Error('Another workspace path update has an unconfirmed outcome.'),{code:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN',outcome:'unknown',statusCode:409});
   const claimId=randomUUID();store.enqueueEventOutbox({outboxId:effectId,topic,eventType:'workspace-path-provider',sessionId:logical.legacySessionId,createdAt:new Date().toISOString(),payload:{owner,scope,phase,claimId,outcome:'executing'}});return {effectId,claimId};
  },
 
- readWorkspaceProviderEffects(store,transitionId){return store.selectAll("SELECT * FROM event_outbox WHERE topic=? AND json_extract(payload_json,'$.owner')=? AND event_type='workspace-provider' ORDER BY created_at,outbox_id",[topic,transitionId]).map(presentEffect);},
+ readWorkspaceProviderEffects(store,transitionId){return store.selectAll("SELECT * FROM host_effect_outbox WHERE topic=? AND json_extract(payload_json,'$.owner')=? AND event_type='workspace-provider' ORDER BY created_at,outbox_id",[topic,transitionId]).map(presentEffect);},
  advanceWorkspaceTransition(store,expected,patch){
   const current=store.getWorkspaceTransition(expected.transitionId);
   if(!current || current.phase !== expected.phase || current.newThreadId !== expected.newThreadId
@@ -181,18 +181,18 @@ export const projectWorkspaceDataHandlers={
   const transition=store.getWorkspaceTransition(transitionId),logical=transition&&store.getLogicalSession(transition.logicalSessionId);
   if(!transition||!logical?.activeBinding||logical.routingVersion!==transition.sourceRoutingVersion||logical.activeThreadId!==transition.sourceThreadId)fail('WORKSPACE_ROUTE_CHANGED');
   const effectId=`workspace-provider:${createHash('sha256').update(transitionId+'\0'+phase).digest('hex')}`;
-  const row=store.selectOne('SELECT * FROM event_outbox WHERE outbox_id=?',[effectId]);
+  const row=store.selectOne('SELECT * FROM host_effect_outbox WHERE outbox_id=?',[effectId]);
   if(row){const old=presentEffect(row);if(old.outcome==='completed')return {...old,completed:true};if(old.outcome==='rejected')throw Object.assign(new Error(old.error?.message??'Provider rejected the transition.'),{code:old.error?.code??'WORKSPACE_PROVIDER_REJECTED'});throw Object.assign(new Error('The previous Provider transition has an unknown outcome.'),{code:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN',outcome:'unknown',statusCode:409});}
   const claimId=randomUUID();store.enqueueEventOutbox({outboxId:effectId,topic,eventType:'workspace-provider',sessionId:logical.legacySessionId,createdAt:new Date().toISOString(),payload:{owner:transitionId,phase,claimId,outcome:'executing',sourceRoutingVersion:logical.routingVersion}});
   return {effectId,claimId};
  },
  settleWorkspaceProviderEffect(store,claim,{outcome,result=null,error=null}){
   if(!['completed','rejected'].includes(outcome))fail('WORKSPACE_EFFECT_OUTCOME_INVALID');
-  const row=store.selectOne('SELECT * FROM event_outbox WHERE topic=? AND outbox_id=?',[topic,claim.effectId]),old=presentEffect(row);
+  const row=store.selectOne('SELECT * FROM host_effect_outbox WHERE topic=? AND outbox_id=?',[topic,claim.effectId]),old=presentEffect(row);
   if(!old||old.claimId!==claim.claimId||old.outcome!=='executing')fail('WORKSPACE_EFFECT_CLAIM_CHANGED');
   const payload={...JSON.parse(row.payload_json),outcome,result,error};
   if(Buffer.byteLength(JSON.stringify(payload))>256*1024)fail('WORKSPACE_EFFECT_RECEIPT_TOO_LARGE');
-  store.db.run("UPDATE event_outbox SET payload_json=?,status='published',published_at=? WHERE outbox_id=? AND topic=?",[JSON.stringify(payload),new Date().toISOString(),claim.effectId,topic]);
+  store.db.run("UPDATE host_effect_outbox SET payload_json=?,status='published',published_at=? WHERE outbox_id=? AND topic=?",[JSON.stringify(payload),new Date().toISOString(),claim.effectId,topic]);
   return {completed:true};
  },
 
@@ -306,25 +306,25 @@ export const projectWorkspaceDataHandlers={
   const task=store.selectOne("SELECT id,deletion_status,resource_version,updated_at FROM tasks WHERE id=?",[operation.taskId]);
   if(task?.deletion_status==='deleted'){
    const latest=store.selectOne('SELECT operation_id FROM task_deletion_operations WHERE task_id=? ORDER BY rowid DESC LIMIT 1',[operation.taskId]);
-   const claims=store.selectAll("SELECT outbox_id,payload_json FROM event_outbox WHERE topic='task-deletion-effects' AND json_extract(payload_json,'$.owner')=? AND status='pending'",[operationId]);
+   const claims=store.selectAll("SELECT outbox_id,payload_json FROM host_effect_outbox WHERE topic='task-deletion-effects' AND json_extract(payload_json,'$.owner')=? AND status='pending'",[operationId]);
    if(latest?.operation_id!==operationId||!claims.length||!['finalizing','outcome_unknown'].includes(operation.stage))fail('TASK_DELETE_STATE_CONFLICT');
    const completedAt=task.updated_at??new Date().toISOString();
    const result={...operation.result,ok:true,taskId:operation.taskId,resources:{...operation.result?.resources,alreadyDeleted:true}};
    const settled=store.updateTaskDeletionOperation(operationId,{state:'succeeded',stage:'completed',errorCode:null,errorMessage:null,retryable:false,result,completedAt});
-   for(const row of claims)store.db.run("UPDATE event_outbox SET status='published',published_at=?,payload_json=? WHERE outbox_id=? AND status='pending'",[completedAt,JSON.stringify({...JSON.parse(row.payload_json),outcome:'succeeded',evidence:{kind:'task_tombstone',taskId:task.id,resourceVersion:task.resource_version}}),row.outbox_id]);
+   for(const row of claims)store.db.run("UPDATE host_effect_outbox SET status='published',published_at=?,payload_json=? WHERE outbox_id=? AND status='pending'",[completedAt,JSON.stringify({...JSON.parse(row.payload_json),outcome:'succeeded',evidence:{kind:'task_tombstone',taskId:task.id,resourceVersion:task.resource_version}}),row.outbox_id]);
    return {settled};
   }
-  const old=store.selectOne("SELECT outbox_id FROM event_outbox WHERE topic='task-deletion-effects' AND json_extract(payload_json,'$.owner')=? AND status='pending' LIMIT 1",[operationId]);
+  const old=store.selectOne("SELECT outbox_id FROM host_effect_outbox WHERE topic='task-deletion-effects' AND json_extract(payload_json,'$.owner')=? AND status='pending' LIMIT 1",[operationId]);
   if(old)throw Object.assign(new Error('The prior task cleanup has no durable outcome; existing resources need inspection.'),{code:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN',outcome:'unknown',statusCode:409});
   const effect={effectId:`task-deletion-effect:${randomUUID()}`,claimId:randomUUID(),owner:operationId};
   store.enqueueEventOutbox({outboxId:effect.effectId,topic:'task-deletion-effects',eventType:'task-cleanup',createdAt:new Date().toISOString(),payload:{...effect,outcome:'executing'}});return effect;
  },
  settleTaskDeletionPass(store,claim,patch){
-  const row=store.selectOne("SELECT * FROM event_outbox WHERE topic='task-deletion-effects' AND outbox_id=?",[claim.effectId]);
+  const row=store.selectOne("SELECT * FROM host_effect_outbox WHERE topic='task-deletion-effects' AND outbox_id=?",[claim.effectId]);
   if(!row||JSON.parse(row.payload_json).claimId!==claim.claimId||row.status!=='pending')fail('TASK_DELETE_STATE_CONFLICT');
   if(!['succeeded','failed'].includes(patch.state))fail('TASK_DELETE_STATE_CONFLICT');
   const result=store.updateTaskDeletionOperation(claim.owner,patch);
-  store.db.run("UPDATE event_outbox SET status='published',published_at=?,payload_json=? WHERE outbox_id=?",[new Date().toISOString(),JSON.stringify({...JSON.parse(row.payload_json),outcome:patch.state}),claim.effectId]);return result;
+  store.db.run("UPDATE host_effect_outbox SET status='published',published_at=?,payload_json=? WHERE outbox_id=?",[new Date().toISOString(),JSON.stringify({...JSON.parse(row.payload_json),outcome:patch.state}),claim.effectId]);return result;
  },
  holdTaskDeletionOutcome(store,id,detail){
   const operation=store.getTaskDeletionOperation(id);if(!operation||['failed','succeeded'].includes(operation.state))return operation;

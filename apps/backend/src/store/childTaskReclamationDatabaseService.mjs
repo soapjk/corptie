@@ -15,7 +15,7 @@ export class ChildTaskReclamationDatabaseService {
   purge(taskId){
     if(!this.prepare(taskId))return null;
     const sessions=this.store.selectAll('SELECT id FROM sessions WHERE task_id=? ORDER BY id',[taskId]);
-    const payloadTables=['session_items','session_events','session_logs','provider_event_inbox','event_outbox','message_deliveries','session_turns','session_execution_plan_state','session_memory_topics','memory_extraction_progress','memory_backfill_progress','memory_extraction_jobs'];
+    const payloadTables=['session_items','session_events','session_logs','provider_event_inbox','outbox_routes','message_deliveries','session_turns','session_execution_plan_state','session_memory_topics','memory_extraction_progress','memory_backfill_progress','memory_extraction_jobs'];
     const ids=this.store.selectAll("SELECT s.id,l.logical_session_id FROM sessions s LEFT JOIN logical_sessions l ON l.legacy_session_id=s.id WHERE s.task_id=? ORDER BY s.id",[taskId]).flatMap(row=>[row.id,row.logical_session_id].filter(Boolean));
     for(const id of ids)for(const table of payloadTables){
       const count=this.store.selectOne(`SELECT COUNT(*) AS count FROM (SELECT rowid FROM ${table} WHERE session_id=? LIMIT 1001)`,[id]).count;
@@ -30,7 +30,7 @@ export class ChildTaskReclamationDatabaseService {
           this.store.db.run("UPDATE session_collaboration_channels SET status='revoked' WHERE session_a_id=? OR session_b_id=?", [sessionId, sessionId]);
           this.store.db.run("DELETE FROM scheduled_session_tasks WHERE logical_session_id=?", [sessionId]);
           this.store.db.run("UPDATE agent_operations SET text='',source_json='{}',execution_evidence_json=NULL,last_error=NULL WHERE session_id=?", [sessionId]);
-          for (const table of ["session_items", "session_events", "session_logs", "provider_event_inbox", "event_outbox", "message_deliveries", "session_turns", "session_execution_plan_state"]) {
+          for (const table of ["session_items", "session_events", "session_logs", "provider_event_inbox", "outbox_routes", "message_deliveries", "session_turns", "session_execution_plan_state"]) {
             this.store.db.run(`DELETE FROM ${table} WHERE session_id=?`, [sessionId]);
           }
           for (const table of ["session_memory_topics", "memory_extraction_progress", "memory_backfill_progress", "memory_extraction_jobs"]) {
