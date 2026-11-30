@@ -24,6 +24,10 @@ export function initializeCoordinationWaits(db) {
     CREATE TABLE IF NOT EXISTS coordination_waits(
     effect_id TEXT PRIMARY KEY REFERENCES event_outbox(outbox_id) ON DELETE CASCADE,
     owner TEXT NOT NULL, condition TEXT NOT NULL, subject TEXT NOT NULL, resource TEXT NOT NULL);
+    CREATE TRIGGER IF NOT EXISTS coordination_child_reclaimed AFTER UPDATE OF completed_at ON child_reclamation_receipts
+    WHEN OLD.completed_at IS NULL AND NEW.completed_at IS NOT NULL BEGIN
+      DELETE FROM coordination_waits WHERE condition='child_reclaimed' AND subject=NEW.task_id;
+    END;
     CREATE INDEX IF NOT EXISTS coordination_wait_subject ON coordination_waits(subject,condition);
     CREATE INDEX IF NOT EXISTS coordination_effect_ready ON event_outbox(topic,event_type,created_at,outbox_id)
       WHERE status='pending' AND json_extract(payload_json,'$.phase')='pending';

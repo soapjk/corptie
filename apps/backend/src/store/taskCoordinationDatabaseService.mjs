@@ -1,3 +1,4 @@
+import { requireAccess } from "../domain/sessionAuthorization.mjs";
 import { childReclamationActive } from "./childReclamationActive.mjs";
 import { readDispatchRequest } from "./storedDispatchRequest.mjs";
 import { isMainThread } from "node:worker_threads";
@@ -137,12 +138,13 @@ export class TaskCoordinationDatabaseService {
       scope = this.collaboration.coordinationScope({ sessionId: main.logicalSessionId, providerBindingId: main.activeBinding.bindingId });
     }
     if (scope.parent.current_session_id !== scope.session.id) fail("TASK_PARENT_OUTSIDE_SCOPE");
+
     return {scope,requestOwner,delegation,executorSessionId};
   }
   setAutoReclaim(metadata, {taskId, enabled, requestKey}) {
     const {scope,executorSessionId}=this.dispatchScope(metadata);
     if (typeof enabled !== "boolean" || typeof requestKey !== "string" || !requestKey.trim() || requestKey.length>200) fail("INVALID_INPUT");
-    this.collaboration.assertDirectChild(scope,this.store.getTask(taskId));
+    requireAccess(scope,"manage_descendant",this.store.getTask(taskId),this.store);
     this.store.runInTransaction(() => {
       const previous = this.store.selectOne("SELECT enabled FROM child_reclaim_setting_changes WHERE task_id=? AND request_key=?", [taskId,requestKey]);
       if (previous) {
@@ -291,7 +293,7 @@ export class TaskCoordinationDatabaseService {
   deliverChildInstruction(scope, row, request) {
     const id = row.dispatch_id;
     const child = this.store.selectOne("SELECT * FROM tasks WHERE id=?", [row.target_task_id]);
-    this.collaboration.assertDirectChild(scope, child);
+    requireAccess(scope,"manage_descendant",child,this.store);
     let code;
     if (child.deletion_status === "deleted") code = "CHILD_TASK_RECLAIMED";
     else if (child.deletion_status || childReclamationActive(this.store, child.id)) code = "CHILD_RECLAMATION_IN_PROGRESS";
@@ -311,7 +313,9 @@ export class TaskCoordinationDatabaseService {
     return true;
   }
   handoffReclamation(row) {
-    this.childDelivery.admitReclamation({taskId:row.target_task_id,parentId:row.parent_task_id,
+    const target=this.store.selectOne("SELECT id,parent_task_id,project_id FROM tasks WHERE id=?",[row.target_task_id]);
+    requireAccess({session:{id:row.source_session_id},parent:this.store.getTask(row.parent_task_id)},"manage_descendant",target,this.store);
+    this.childDelivery.admitReclamation({taskId:row.target_task_id,parentId:target.parent_task_id,
       dispatchId:row.dispatch_id,actor:{type:'parent_session',id:row.source_session_id}});
     if(row.status!=='completed' || row.error_code) this.update(row.dispatch_id,{
       status:'completed',error_code:null,error_message:null
@@ -375,7 +379,7 @@ export class TaskCoordinationDatabaseService {
       return;
     }
     const child = this.store.getTask(dispatch.target_task_id);
-    this.collaboration.assertDirectChild(scope, child);
+    requireAccess(scope,"manage_descendant",child,this.store);
     const recipient = this.store.getLogicalSession(row.recipient_session_id);
     if (!recipient || this.store.getSession(recipient.legacySessionId)?.taskId !== child.id || terminal.has(dispatch.status)) fail("COORDINATION_INSTRUCTION_STALE");
   }
@@ -456,7 +460,7 @@ export class TaskCoordinationDatabaseService {
       targetTurnId: message.adopted_turn_id };
   }
   retryDispatch(metadata, id) {
-    const scope = this.collaboration.coordinationScope(metadata), row = this.get(id);
+    const {scope} = this.dispatchScope(metadata), row = this.get(id);
     if (!row || row.source_session_id !== scope.logicalSessionId || row.parent_task_id !== scope.parent.id) fail("TASK_PARENT_OUTSIDE_SCOPE");
     if (JSON.parse(row.request_json).action==='request_reclamation') {
       const receipt=this.store.runInTransaction(()=>this.handoffReclamation(row));

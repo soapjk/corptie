@@ -43,8 +43,9 @@ export const projectCodeDynamicTools = Object.freeze([
   ),
   tool(
     "corptie_project_code_read",
-    "Read a bounded text window from a file contained by the persisted authoritative Snapshot.",
+    "Read a bounded source file window. Supply target_session_id to read another Worker’s current worktree.",
     {
+      target_session_id: { type: "string", minLength: 1, description: "Logical Session owning the target worktree." },
       snapshot_receipt_id: snapshotId,
       snapshot_policy: { type: "string", enum: ["reuse_current", "require_exact", "create_new"] },
       path: { type: "string", minLength: 1 },
@@ -70,7 +71,7 @@ export function createProjectCodeHostNamespace(options = {}) {
   return Object.freeze({
     id: "project-code",
     tools: projectCodeDynamicTools,
-    authorize: ({ metadata }) => metadata?.sessionKind === "worker"
+    authorize: ({ tool, metadata }) => (tool === "corptie_project_code_read" && Boolean(metadata?.logicalSessionId)) || metadata?.sessionKind === "worker"
       && Boolean(metadata?.logicalSessionId)
       && Boolean(metadata?.taskId)
       && Boolean(metadata?.projectId),
@@ -110,6 +111,7 @@ export async function callProjectCodeDynamicTool(service, input = {}) {
   if (input.tool === "corptie_project_code_read") {
     return service.pointRead({
       logicalSessionId,
+      targetSessionId: args.target_session_id,
       snapshotReceiptId: args.snapshot_receipt_id,
       snapshotPolicy: args.snapshot_policy,
       path: args.path,

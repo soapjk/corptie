@@ -189,24 +189,24 @@ test("Project Chat may choose a same-Project root; parent Session replacement pr
   const created = await f.service.createTaskAndSession(chat, f.agent.agentId, input);
   const replacement = f.open("parent-replacement", f.root.id);
   assert.equal((await f.service.getTask(replacement, f.agent.agentId, created.task.id)).parentTaskId, f.root.id);
-  assert.equal((await f.service.getTask(replacement, f.agent.agentId, created.task.id)).referencesAvailable, false);
+  assert.equal((await f.service.getTask(replacement, f.agent.agentId, created.task.id)).referencesAvailable, true);
   const childSession = { sessionId: f.store.getTask(created.task.id).current_session_id };
   assert.equal((await f.service.getTask(childSession, f.agent.agentId, f.root.id)).id, f.root.id);
-  assert.equal((await f.service.getTask(childSession, f.agent.agentId, f.root.id)).referencesAvailable, false);
+  assert.equal((await f.service.getTask(childSession, f.agent.agentId, f.root.id)).referencesAvailable, true);
   const outsider = f.store.createTask({ projectId: f.project.id, title: "Unrelated" });
-  (await assert.rejects(async () => (await f.service.getTask(childSession, f.agent.agentId, outsider.id)), { code: "TASK_OUTSIDE_SCOPE" }));
+  assert.equal((await f.service.getTask(childSession, f.agent.agentId, outsider.id)).id, outsider.id);
 });
 
-test("parent scope is enforced while nested child Sessions may create their own children", async t => {
+test("parent scope is enforced while nested child Sessions cannot create children", async t => {
   const f = await fixture(t), initial = f.store.listTasks().length;
   const other = f.store.createTask({ projectId: f.project.id, title: "Other_root" });
   await assert.rejects(f.service.createTaskAndSession(f.source, f.agent.agentId, f.input({ parentTaskId: other.id })), { code: "TASK_PARENT_OUTSIDE_SCOPE" });
   assert.equal(f.store.listTasks().length, initial + 1);
   const child = f.store.createTask({ projectId: f.project.id, title: "Existing_child", parentTaskId: f.root.id }, {}, { expectedParentResourceVersion: f.store.getTask(f.root.id).resource_version });
   const childSource = f.open("child-source", child.id);
-  await assert.doesNotReject((f.service.createTaskAndSession(childSource, f.agent.agentId, { ...f.input(), parentTaskId: child.id, ...f.evidence(childSource) })));
-  assert.equal((await f.service.capabilities(childSource, f.agent.agentId)).taskHierarchyCapabilities.createChild, true);
-  assert.equal(f.starts.length, 1);
+  await assert.rejects(f.service.createTaskAndSession(childSource, f.agent.agentId, { ...f.input(), parentTaskId: child.id, ...f.evidence(childSource) }), {code:"CHILD_TASK_MANAGEMENT_FORBIDDEN"});
+  assert.equal((await f.service.capabilities(childSource, f.agent.agentId)).taskHierarchyCapabilities.createChild, false);
+  assert.equal(f.starts.length, 0);
 });
 
 test("failed startup retains the original Task, recovery details and frozen default model", async t => {

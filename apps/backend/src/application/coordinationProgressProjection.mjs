@@ -72,7 +72,7 @@ export function projectCoordinationAssignment(input) {
       reason ||= {failed:'验证命令执行失败。',not_started:'验证命令未启动。',unknown:'验证中断，宿主缺少命令退出回执。',cancelled:'验证命令已取消。'}[input.verificationStatus];
     }
   }
-  return { ...(input.reclamationRequested ? {reclamationRequested:true} : {}), assignmentId:input.assignmentId, taskId:input.taskId ?? null, sessionId:input.sessionId ?? null,
+  return { ...(input.verificationAt ? {verificationAt:input.verificationAt} : {}), ...(input.reclamationRequested ? {reclamationRequested:true} : {}), assignmentId:input.assignmentId, taskId:input.taskId ?? null, sessionId:input.sessionId ?? null,
     title:input.title, state, phase, previousExecutionStatus:input.previousExecutionStatus ?? null, summary:input.summary ?? '', reason,
     ...(input.deliverables?.length ? { deliverables: input.deliverables } : {}),
     reportMessageId:input.reportMessageId ?? null, updatedAt:input.updatedAt };
@@ -99,6 +99,6 @@ export const coordinationProgressSchema={type:'object',additionalProperties:fals
  counts:{type:'object',additionalProperties:{type:'integer',minimum:0},maxProperties:14},total:{type:'integer',minimum:0,maximum:10000},
  items:{type:'array',maxItems:3,items:{type:'object',additionalProperties:false,
  required:['assignmentId','taskId','sessionId','title','state','summary','reason','reportMessageId','updatedAt'],properties:{
- reclamationRequested:{type:'boolean'}, deliverables:{type:'array',items:{type:'object',additionalProperties:false,required:['artifactId','title','version','contentHash'],
+ verificationAt:string, reclamationRequested:{type:'boolean'}, deliverables:{type:'array',items:{type:'object',additionalProperties:false,required:['artifactId','title','version','contentHash'],
    properties:{artifactId:{type:'string'},title:{type:'string'},version:{type:'integer',minimum:1},contentHash:{type:'string',pattern:'^[a-f0-9]{64}$'}}}},
  assignmentId:{type:'string',maxLength:512},taskId:nullableId,sessionId:nullableId,title:string,phase:{type:['string','null'],enum:['preparation','dispatch','execution','shadow','delivery','verification','reclamation',null]},previousExecutionStatus:{type:['string','null'],maxLength:64},state:{enum:COORDINATION_PROGRESS_STATES},summary:string,reason:{type:'string',maxLength:2000},reportMessageId:nullableId,updatedAt:string}}},hasMore:{type:'boolean'},focus:string,decision:string}};

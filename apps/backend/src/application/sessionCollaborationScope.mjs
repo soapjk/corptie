@@ -34,6 +34,7 @@ function sessionScope(store, metadata, options) {
 export function collaborationScope(store, collaborationCore, metadata, actorId, options = {}) {
   const scope = sessionScope(store, metadata, options);
   const bound = collaborationCore.getAgentForSession(scope.session.id);
+  if (options.mutation === false && !options.validateContext && actorId == null) return { ...scope, agent: bound };
   if (!bound || bound.agentId !== actorId) throw coded("SOURCE_SESSION_ACTOR_MISMATCH", "Authenticated Agent does not own the source Session.");
   return { ...scope, agent: bound };
 }

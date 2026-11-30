@@ -179,10 +179,20 @@ export class ExecutionChecklistService {
             if (!input.taskId && !input.dispatchId) fail("CHECKLIST_ASSIGNMENT_REQUIRED", 400);
             assignment = { ...(input.taskId ? { taskId: text(input.taskId, 200) } : {}),
               ...(input.dispatchId ? { dispatchId: text(input.dispatchId, 200) } : {}) };
+            if (assignment.dispatchId) {
+              const batch=this.store.selectOne("SELECT progress_batch_id FROM task_coordination_dispatches WHERE dispatch_id=?",[assignment.dispatchId]);
+              const owner=this.repository.planForBatch(batch?.progress_batch_id);
+              if (owner && owner!==value.planId) fail("CHECKLIST_ASSIGNMENT_SCOPE_INVALID",403);
+            }
             const resolved=this.resolveAssignment(taskId, assignment, true);
             assignment={...assignment,...(resolved.taskId?{taskId:resolved.taskId}:{}),title:resolved.title};
           }
           for (const step of selected) {
+            if (step.completionEvidence && (!assignment || assignment.dispatchId!==step.assignment?.dispatchId || assignment.taskId!==step.assignment?.taskId)) {
+              delete step.completionEvidence;
+              step.status="pending";
+              step.reason=null;
+            }
             if (assignment) step.assignment = {...assignment,assignedAt:this.clock(),executionRevision:step.executionRevision??0};
             else delete step.assignment;
           }

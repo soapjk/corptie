@@ -1,3 +1,4 @@
+import { requireAccess, taskLineage } from "../domain/sessionAuthorization.mjs";
 import { generatedEntityTitle } from "../domain/entityTitlePolicy.mjs";
 import { randomUUID } from "node:crypto";
 
@@ -126,14 +127,7 @@ export class SessionChannelService {
   }
 
   taskLineage(taskId, projectId) {
-    const ancestors = new Set();
-    let current = this.store.getTask(taskId);
-    while (current && current.project_id === projectId && !ancestors.has(current.id)) {
-      ancestors.add(current.id);
-      if (!current.parent_task_id) return { rootId: current.id, ancestors };
-      current = this.store.getTask(current.parent_task_id);
-    }
-    return null;
+    return taskLineage(this.store,this.store.getTask(taskId),projectId);
   }
 
   resolveTaskFamilyAuthorization(sourceId, recipientId) {
@@ -343,6 +337,7 @@ export class SessionChannelService {
 
   listChannels(sessionId, options = {}) {
     const logical = this.#requireLogicalSession(sessionId, "sessionId");
+    requireAccess({session:{id:logical.logicalSessionId}},"read");
     const statuses = Array.isArray(options.statuses) && options.statuses.length
       ? options.statuses.map((status) => {
         if (!CHANNEL_STATUSES.has(status)) throw channelError("INVALID_CHANNEL_STATUS", `Unsupported Channel status: ${status}.`);
@@ -352,9 +347,9 @@ export class SessionChannelService {
     const placeholders = statuses.map(() => "?").join(",");
     return this.store.selectAll(
       `SELECT * FROM session_collaboration_channels
-       WHERE (session_a_id=? OR session_b_id=?) AND status IN (${placeholders})
+       WHERE status IN (${placeholders})
        ORDER BY updated_at DESC LIMIT ?`,
-      [logical.logicalSessionId, logical.logicalSessionId, ...statuses, boundedLimit(options.limit)]
+      [...statuses, boundedLimit(options.limit)]
     ).map((row) => this.#presentChannel(row));
   }
 
@@ -363,9 +358,7 @@ export class SessionChannelService {
     if (!channel) throw channelError("CHANNEL_NOT_FOUND", `Channel ${input.channelId} was not found.`, 404);
     if (channel.status !== "active") throw channelError("CHANNEL_NOT_ACTIVE", `Channel ${channel.channelId} is ${channel.status}.`, 409);
     const sender = this.#requireActiveLogicalSession(input.senderSessionId, "senderSessionId");
-    if (![channel.sessionAId, channel.sessionBId].includes(sender.logicalSessionId)) {
-      throw channelError("CHANNEL_PARTICIPANT_REQUIRED", "Only a Channel participant may send a message.", 403);
-    }
+    requireAccess({session:{id:sender.logicalSessionId}}, "write_channel", channel);
     const existing = this.store.selectOne(
       "SELECT * FROM session_collaboration_messages WHERE sender_session_id=? AND idempotency_key=?",
       [sender.logicalSessionId, requiredText(input.idempotencyKey, "idempotencyKey")]
@@ -420,7 +413,7 @@ export class SessionChannelService {
   }
 
   listMessagePage(channelId, actorSessionId, options = {}) {
-    const channel = this.#requireParticipantChannel(channelId, actorSessionId);
+    const channel = this.#requireChannelAccess(channelId, actorSessionId,"read");
     if (options.beforeCursor && options.afterCursor) throw channelError("INVALID_CHANNEL_CURSOR", "Use one cursor direction.");
     const cursor = options.beforeCursor ?? options.afterCursor;
     if (cursor != null && !/^[1-9][0-9]*$/.test(String(cursor))) throw channelError("INVALID_CHANNEL_CURSOR", "Invalid message cursor.");
@@ -463,7 +456,7 @@ export class SessionChannelService {
   }
 
   revokeChannel(channelId, actorSessionId, reason, evidence = {}) {
-    const channel = this.#requireParticipantChannel(channelId, actorSessionId);
+    const channel = this.#requireChannelAccess(channelId, actorSessionId,"write_channel");
     if (channel.status === "revoked") return channel;
     if (channel.status !== "active") throw channelError("CHANNEL_NOT_ACTIVE", `Channel ${channel.channelId} is ${channel.status}.`, 409);
     const timestamp = this.clock();
@@ -700,13 +693,11 @@ export class SessionChannelService {
     };
   }
 
-  #requireParticipantChannel(channelId, actorSessionId) {
+  #requireChannelAccess(channelId, actorSessionId, action) {
     const channel = this.getChannel(channelId);
     if (!channel) throw channelError("CHANNEL_NOT_FOUND", `Channel ${channelId} was not found.`, 404);
     const actor = this.#requireLogicalSession(actorSessionId, "actorSessionId");
-    if (![channel.sessionAId, channel.sessionBId].includes(actor.logicalSessionId)) {
-      throw channelError("CHANNEL_PARTICIPANT_REQUIRED", "The authenticated Session is not a Channel participant.", 403);
-    }
+    requireAccess({session:{id:actor.logicalSessionId}},action,channel);
     return channel;
   }
 

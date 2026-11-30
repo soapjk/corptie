@@ -1,3 +1,4 @@
+import { isDescendant } from "../domain/sessionAuthorization.mjs";
 import { isMainThread } from "node:worker_threads";
 import { childManagementRelation } from "../application/childManagementRoute.mjs";
 import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
@@ -258,7 +259,7 @@ export class CoordinationShadowDatabaseService {
   }
   recordDelivery({ shadowId, taskId, reportId, evidence }) {
     const delegation = this.assertDelegate(shadowId, "deliver_children"), child = this.store.getTask(taskId);
-    if (!child || child.parent_task_id !== delegation.parent_task_id) fail("SHADOW_CHILD_OUTSIDE_SCOPE");
+    if (!isDescendant(this.store,this.store.getTask(delegation.parent_task_id),child)) fail("SHADOW_CHILD_OUTSIDE_SCOPE");
 
     const report = this.store.selectOne("SELECT * FROM coordination_shadow_reports WHERE report_id=? AND shadow_session_id=?", [reportId, shadowId]);
     if (!report || report.requirement_revision !== delegation.requirement_revision)

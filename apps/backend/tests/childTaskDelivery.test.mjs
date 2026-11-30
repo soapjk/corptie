@@ -1218,3 +1218,27 @@ test("startup rechecks a missing code receipt against the original parent after 
   };
   assert.equal((await settled(f,id)).state,"completed");
 });
+
+test("nested reclamation parks the parent until the child's final receipt", async t => {
+  const f = await fixture(t, "codex-app-server", true);
+  const {operationId} = await f.service.store.command("requestNativeChildReclamation", [f.parent.id,actor]);
+  const operation = await f.service.getOperation(operationId);
+  const [slot] = await f.service.store.readPendingCoordinationEffects({kinds:["child.delivery"]});
+  const claim = await f.service.store.claimCoordinationEffect(slot.effectId);
+  const parked = await f.service.claimOperation(operation, claim);
+  assert.equal(parked.state, "waiting");
+  assert.equal(parked.errorCode, "CHILD_DELIVERY_WAITING_DESCENDANTS");
+  const receipt = f.store.selectOne("SELECT * FROM child_reclamation_receipts WHERE task_id=?", [f.child.id]);
+  assert.equal(receipt.parent_task_id, f.parent.id);
+  assert.equal(receipt.native_user_id, actor.id);
+  assert.equal(f.store.selectOne("SELECT subject FROM coordination_waits WHERE owner=?", [operationId]).subject, f.child.id);
+  const {ChildTaskReclamationService} = await import("../src/application/childTaskReclamationService.mjs");
+  const purge = new ChildTaskReclamationService({store:f.service.store,resources:{reclaimDeletedTask:async()=>{}}});
+  assert.equal((await settled(f,receipt.operation_id)).state,"completed");
+  await purge.reclaim(f.child.id);
+  assert.equal((await f.service.store.readCoordinationEffect(slot.effectId)).phase, "pending");
+  const delivered = await settled(f,operationId);
+  assert.equal(delivered.state,"completed",delivered.errorMessage);
+  await purge.reclaim(f.parent.id);
+  assert.ok(f.store.selectOne("SELECT completed_at FROM child_reclamation_receipts WHERE task_id=?",[f.parent.id]).completed_at);
+});

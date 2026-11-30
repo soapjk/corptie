@@ -375,3 +375,24 @@ test('answer choices and plan scope prevent unrelated decisions from merging',as
  const second=(await d.propose({...scope,planId:secondPlan.planId},{...question,existingDecisionId:first.id}));assert.notEqual(second.id,first.id);
  (await d.repairExisting());assert.equal((await d.pending(f.logicalId)).length,3);
 });
+
+test('startup restores only the confirmed crossed assignment to its previous recorded blocker',async t=>{
+  const f=await fixture(t),plan=await f.create();
+  const step=plan.steps[0];
+  const reason="五文件已提交，需单独核对第六个文件";
+  await f.change(plan,{action:"status",itemId:step.stepId,status:"blocked",reason,operationId:"child-git-final-1"});
+  const row=await f.checklists.read(f.task.id,{planId:plan.planId});
+  const dispatchId="dispatch:0d9648ae-4bc0-43a2-a0dd-22e431655034";
+  f.store.db.run(`INSERT INTO task_coordination_dispatches(dispatch_id,source_session_id,parent_task_id,source_role_id,idempotency_key,
+    request_json,runtime_json,mode_at_admission,status,created_at,updated_at) VALUES(?,?,?,?,?,'{}','{}',1,'completed','now','now')`,
+    [dispatchId,f.logicalId,f.task.id,f.agent.agentId,"apple"]);
+  Object.assign(row.steps[0],{status:"completed",assignment:{dispatchId},completionEvidence:{deliveryOperationId:"child-delivery:f48eaeab-a237-4ce6-9519-7bb258deac1f"}});
+  f.store.db.run("UPDATE execution_checklist_plans SET body_json=? WHERE plan_id=?",[JSON.stringify(row),row.planId]);
+  await f.continuation.recover();
+  const restored=await f.checklists.read(f.task.id,{planId:plan.planId});
+  assert.equal(restored.steps[0].reason,reason);
+  assert.equal(restored.steps[0].status,"blocked");
+  assert.equal(restored.steps[0].assignment,undefined);
+  assert.equal(restored.steps[0].completionEvidence,undefined);
+  assert.equal(restored.completedCount,0);
+});

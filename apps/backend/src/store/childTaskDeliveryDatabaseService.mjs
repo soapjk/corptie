@@ -1,3 +1,4 @@
+import { isDescendant } from "../domain/sessionAuthorization.mjs";
 import { cleanupSessionBlocker } from "./taskWorktreeInspectionDomain.mjs";
 import { integrationOccupiesWorktree } from "../domain/worktreeIntegrationOccupancy.mjs";
 import { matchesDeliveryJob, waitingForDeliveryResource } from "../domain/childDeliveryJob.mjs";
@@ -31,6 +32,23 @@ export class ChildTaskDeliveryDatabaseService {
   unknownDelivery(operationId){return this.store.selectOne("SELECT last_error FROM event_outbox WHERE topic='coordination-effects:v1' AND event_type='child.delivery' AND json_extract(payload_json,'$.input.operationId')=? AND json_extract(payload_json,'$.phase')='unknown' LIMIT 1",[operationId]);}
   claimOperation(operation, claim = null){const current=this.repository.getOperation(operation.operationId);if(current && this.unknownDelivery(operation.operationId))throw Object.assign(failure(DELIVERY_RECEIPT_MISSING,current.errorMessage || missingDeliveryReceipt(current)),{outcome:'unknown'});if (!current || ['completed','superseded','blocked'].includes(current.state)) return current;if (claim && current.state === "waiting" && current.errorCode === "SESSION_BUSY" && this.cleanupBlocker(current)) {
       return this.park(current, {}, {condition:"session_idle"}, claim);
+    }
+    const children = this.store.selectAll(`SELECT t.id,r.completed_at FROM tasks t
+      LEFT JOIN child_reclamation_receipts r ON r.task_id=t.id
+      WHERE t.parent_task_id=? AND (t.deletion_status IS NOT 'deleted' OR (r.task_id IS NOT NULL AND r.completed_at IS NULL))`,[current.taskId]);
+    if (children.length) {
+      return this.store.runInTransaction(() => {
+        const running = this.repository.claimOperation(current);
+        this.assertAuthority(running.operationId);
+        for (const child of children) {
+          this.admitReclamation({taskId:child.id,parentId:running.taskId,actor:running.actor});
+        }
+        const progress = {...running.progress,codeDelivered:false,artifactsDelivered:false};
+        delete progress.gitJobId;
+        delete progress.deliveredGit;
+        return this.recordWait(running,{phase:"code",progress,errorCode:"CHILD_DELIVERY_WAITING_DESCENDANTS",
+          errorMessage:"等待下级任务完成交付与清理。"}, {condition:"child_reclaimed",taskId:children[0].id},claim);
+      });
     }
     return this.repository.claimOperation(current);
   }
@@ -115,7 +133,7 @@ export class ChildTaskDeliveryDatabaseService {
       },actor);
     }
     this.store.db.run(`INSERT INTO child_reclamation_receipts(task_id,parent_task_id,session_id,native_user_id,dispatch_id,operation_id,phase)
-      VALUES(?,?,?,?,?,?,?)`,[child.id,parent.id,dispatchId ? actor.id : null,dispatchId ? null : actor.id,dispatchId,op?.operationId ?? null,
+      VALUES(?,?,?,?,?,?,?)`,[child.id,parent.id,isSessionDelivery(actor) ? actor.id : null,actor.type === "user" ? actor.id : null,dispatchId,op?.operationId ?? null,
       child.deletion_status==='deleted'?'purge':'delivery']);
     if (child.deletion_status==='deleted') this.reclaimChild(child.id);
     else if (op.state==='blocked' && op.errorCode!==DELIVERY_RECEIPT_MISSING && !this.unknownDelivery(op.operationId)) this.retry(op.operationId);
@@ -158,7 +176,7 @@ export class ChildTaskDeliveryDatabaseService {
     const review=this.store.selectOne('SELECT * FROM coordination_shadow_reclamation WHERE task_id=?',[taskId]);
     if(!review||review.phase!=='delivery')throw failure('SHADOW_REVIEW_REQUIRED','缺少影子会话的技术验收记录。');
     const delegation=coordinationDelegation(this.store,review.shadow_session_id),task=this.store.getTask(taskId);
-    if(delegation?.kind!=='summary-shadow'||delegation.mainSessionId!==review.main_session_id||delegation.taskId!==task?.parent_task_id)
+    if(delegation?.kind!=='summary-shadow'||delegation.mainSessionId!==review.main_session_id||!isDescendant(this.store,this.store.getTask(delegation.taskId),task))
       throw failure('SHADOW_REVIEW_CHANGED','验收会话的授权或绑定已变化。');
     const existing=this.store.selectOne('SELECT operation_id FROM child_task_delivery_operations WHERE approval_operation_id=?',[`${review.report_id}:${taskId}`]);
     if(existing){
@@ -279,7 +297,9 @@ export class ChildTaskDeliveryDatabaseService {
     if (next.state !== "waiting") return next;
     const git = next.snapshot.git;
     let subject;
-    if (wait.condition === "session_idle") {
+    if (wait.condition === "child_reclaimed") {
+      subject = wait.taskId;
+    } else if (wait.condition === "session_idle") {
       const blocked = this.cleanupBlocker(next);
       subject = blocked?.id;
       if (blocked) wait = {...wait, resource: blocked.reason};
@@ -398,6 +418,21 @@ export class ChildTaskDeliveryDatabaseService {
         const deletion = this.deletionService.getOperation(blocked.progress.deletionOperationId);
         if (deletion?.state === "failed" && deletion.retryable && deletion.taskId === blocked.taskId &&
             deletion.input?.actor?.type === "child_delivery" && deletion.input.actor.id === blocked.operationId) {
+          if (deletion.errorCode === "TASK_DELETE_FORBIDDEN" && deletion.stage === "cleanup"
+              && this.store.selectOne("SELECT 1 FROM tasks WHERE parent_task_id=? AND deletion_status IS NOT 'deleted' LIMIT 1",[blocked.taskId])
+              && !this.store.getTask(blocked.taskId)?.deletion_worktree_removed_at && !deletion.result?.cleanup?.worktreeRemoved) {
+            this.store.runInTransaction(() => {
+              this.store.markTaskDeletion(blocked.taskId,null);
+              this.store.updateTaskDeletionOperation(deletion.operationId,{retryable:false});
+              this.store.db.run("DELETE FROM worktree_cleanup_claims WHERE operation_id=?",[blocked.operationId]);
+              const progress={...blocked.progress,codeDelivered:false,cleanupAttempt:(blocked.progress.cleanupAttempt ?? 0)+1};
+              delete progress.gitJobId;
+              delete progress.deletionOperationId;
+              this.advance(blocked,{state:"queued",phase:"code",errorCode:null,errorMessage:null,progress});
+              this.wake(blocked.operationId);
+            });
+            continue;
+          }
           const artifactPhaseChanged = !blocked.progress.artifactCleanupRecoveryAttempted &&
             deletion.stage === "artifact_cleanup" && deletion.errorCode === "CHILD_DELIVERY_PHASE_CHANGED" &&
             deletion.input.artifactDisposition === "retain";

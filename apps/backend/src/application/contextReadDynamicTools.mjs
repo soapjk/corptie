@@ -26,7 +26,7 @@ export const contextReadDynamicTools = Object.freeze([
       type: "object", additionalProperties: false, required: ["target_type", "target_id"],
       properties: {
         target_type: resourceType, target_id: id,
-        section: { type: "string", enum: ["overview", "definition", "summary", "tasks", "sessions", "artifacts", "messages", "message", "metadata"] },
+        section: { type: "string", enum: ["overview", "definition", "summary", "tasks", "sessions", "artifacts", "messages", "message", "metadata", "checklist", "deliveries", "verification"] },
         item_id: id, query: { type: "string", maxLength: 200 }, cursor, limit
       }
     }

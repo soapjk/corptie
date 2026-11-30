@@ -1,3 +1,4 @@
+import { requireAccess } from "../domain/sessionAuthorization.mjs";
 import { childCreationSource } from "./childCreationSource.mjs";
 import { isMainThread } from "node:worker_threads";
 import { manualChildHold } from "../application/manualChildStop.mjs";
@@ -23,7 +24,7 @@ export class CoordinationReadDatabaseService {
     const {source,route,root}=this.scope(reference,rootTaskId);
     if(!tools.includes(input.tool))fail("COORDINATION_READ_TOOL_UNSUPPORTED");
     if(['read_checklist','read_continuations','read_decisions'].includes(input.tool)){
-      const task=this.task(root,input.taskId??root.id),plan=this.checklists?.read(task.id,input.targetId?{planId:input.targetId}:{});
+      const task=this.task(input.taskId??root.id),plan=this.checklists?.read(task.id,input.targetId?{planId:input.targetId}:{});
       if(input.tool==='read_decisions'){
         const owner=coordinationDelegation(this.store,route.logicalSessionId)?.mainSessionId??route.logicalSessionId;
         const rows=this.store.selectAll("SELECT body_json FROM coordination_decisions WHERE main_session_id=? AND status='pending' ORDER BY created_at LIMIT ?",[owner,input.limit??6]);
@@ -38,7 +39,7 @@ export class CoordinationReadDatabaseService {
         root:{id:root.id,projectId:root.project_id,revision:root.revision,resourceVersion:root.resource_version},
         authority:{bindingId:route.activeBinding.bindingId,routingVersion:route.routingVersion,rootRevision:root.revision,rootResourceVersion:root.resource_version}};
     }
-    const task=this.task(root,input.taskId??root.id);
+    const task=this.task(input.taskId??root.id);
     const limit=Math.max(1,Math.min(12,input.limit??6));
     const before=input.tool === "read_mailbox" ? null : position(input.cursor);
     let result;
@@ -49,7 +50,7 @@ export class CoordinationReadDatabaseService {
         FROM tasks WHERE parent_task_id=? AND project_id=? AND COALESCE(deletion_status,'')<>'deleted'
         ${query?"AND title LIKE ? ESCAPE '\\'":""}
         ${before?"AND (created_at < ? OR (created_at=? AND id<?))":""}
-        ORDER BY created_at DESC,id DESC LIMIT ?`,[task.id,root.project_id,...(query?[`%${query}%`]:[]),
+        ORDER BY created_at DESC,id DESC LIMIT ?`,[task.id,task.project_id,...(query?[`%${query}%`]:[]),
         ...(before?[before.createdAt,before.createdAt,before.id]:[]),limit+1]),limit);
     }else if(input.tool==="read_task"){
       result={task:{createdBySessionId:this.store.selectOne(`SELECT ${childCreationSource} AS source FROM tasks WHERE id=?`,[task.id])?.source ?? null,id:task.id,parentTaskId:task.parent_task_id??null,title:task.title,
@@ -58,24 +59,24 @@ export class CoordinationReadDatabaseService {
         archived:Boolean(task.archived),deletionStatus:task.deletion_status,sessionId:task.current_session_id},
         truncated:false};
     }else if(input.tool==="read_execution"){
-      const session=this.session(root,task,input.sessionId);
-      result=this.executionSnapshot(task,session);
+      const session=this.session(task,input.sessionId,input.taskId);
+      result=this.executionSnapshot(session.taskId ? this.task(session.taskId) : task,session);
     }else if(input.tool==="list_sessions"){
       result=page(this.store.selectAll(`SELECT id,title,status,archived,created_at AS createdAt FROM sessions
         WHERE task_id=? AND project_id=? AND deleted_at IS NULL
         ${before?"AND (created_at < ? OR (created_at=? AND id<?))":""}
-        ORDER BY created_at DESC,id DESC LIMIT ?`,[task.id,root.project_id,
+        ORDER BY created_at DESC,id DESC LIMIT ?`,[task.id,task.project_id,
         ...(before?[before.createdAt,before.createdAt,before.id]:[]),limit+1]),limit);
     }else if(input.tool==="read_dispatches"){
       result=page(this.store.selectAll(`SELECT source_session_id AS sourceSessionId,dispatch_id AS id,target_task_id AS targetTaskId,status,error_code AS errorCode,
         progress_batch_id AS batchId,json_extract(request_json,'$.action') AS action,json_extract(request_json,'$.creation.title') AS title,
         substr(error_message,1,500) AS errorMessage,created_at AS createdAt,updated_at AS updatedAt
-        FROM task_coordination_dispatches WHERE parent_task_id=? ${task.id!==root.id?"AND target_task_id=?":""}
+        FROM task_coordination_dispatches WHERE ${task.id===root.id?"parent_task_id=?":"target_task_id=?"}
         ${before?"AND (created_at < ? OR (created_at=? AND dispatch_id<?))":""}
-        ORDER BY created_at DESC,dispatch_id DESC LIMIT ?`,[root.id,...(task.id!==root.id?[task.id]:[]),
+        ORDER BY created_at DESC,dispatch_id DESC LIMIT ?`,[task.id,
         ...(before?[before.createdAt,before.createdAt,before.id]:[]),limit+1]),limit);
     }else{
-      const session=this.session(root,task,input.sessionId);
+      const session=this.session(task,input.sessionId,input.taskId);
       if(input.tool==="read_messages"){
         if(input.query?.trim()){
           const query=input.query.trim(),like=`%${query.replaceAll("\\","\\\\").replaceAll("%","\\%").replaceAll("_","\\_")}%`;
@@ -130,6 +131,7 @@ export class CoordinationReadDatabaseService {
       || root.archived || root.deletion_status || source.archived || source.deletedAt || route?.archived
       || route?.activeBinding?.state!=="active" || route.activeBinding.bindingId!==reference.bindingId)fail("COORDINATION_READ_SCOPE_INVALID");
     if (root.current_session_id !== source.id && !coordinationDelegation(this.store, route.logicalSessionId)) fail("COORDINATION_READ_SCOPE_INVALID");
+    requireAccess({session:source},"read");
     return {source,route,root};
   }
   executionSnapshot(task,session) {
@@ -177,10 +179,9 @@ export class CoordinationReadDatabaseService {
     return {items:snapshots,selection:"active_and_recent_dispatch_targets",hasMore:targets.length===20};
   }
   revisionFor(reference,rootTaskId,input) {
-    const {root}=this.scope(reference,rootTaskId),task=this.task(root,input.taskId??rootTaskId);
-    if(!task)fail("COORDINATION_READ_TASK_OUTSIDE_SCOPE");
+    const {root}=this.scope(reference,rootTaskId),task=this.task(input.taskId??rootTaskId);
     if(["read_execution","read_messages","read_message","read_mailbox"].includes(input.tool)) {
-      const session=this.session(root,task,input.sessionId);
+      const session=this.session(task,input.sessionId,input.taskId);
       const latest=this.store.selectOne("SELECT task_id,status,updated_at FROM agent_operations WHERE session_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1",[session.id]);
       const mailbox=input.tool==="read_mailbox" ? this.store.selectOne("SELECT MAX(sequence) AS sequence,MAX(updated_at) AS updatedAt FROM session_mailbox_messages WHERE recipient_session_id=?",[this.store.getLogicalSessionByLegacySessionId(session.id)?.logicalSessionId??session.id]):null;
       const verification=input.tool==="read_execution" ? this.verificationBudget?.stateForOperation(
@@ -191,26 +192,16 @@ export class CoordinationReadDatabaseService {
     if(input.tool==="read_task")return JSON.stringify([task.id,task.revision,task.resource_version,task.lifecycle_state,task.execution_status,task.creation_state,task.current_session_id,task.archived,task.deletion_status]);
     return String(this.store.stateRevision());
   }
-  task(root,id){
+  task(id) {
     const task=this.store.getTask(id);
-    if(!task || task.project_id!==root.project_id)fail("COORDINATION_READ_TASK_OUTSIDE_SCOPE");
-    let current=task;
-    const seen=new Set();
-    while(current.id!==root.id) {
-      if(!current.parent_task_id || seen.has(current.id))fail("COORDINATION_READ_TASK_OUTSIDE_SCOPE");
-      seen.add(current.id);current=this.store.getTask(current.parent_task_id);
-      if(!current || current.project_id!==root.project_id)fail("COORDINATION_READ_TASK_OUTSIDE_SCOPE");
-    }
+    if (!task) fail("COORDINATION_READ_TASK_NOT_FOUND");
     return task;
   }
-  session(root,task,id){
+  session(task,id,explicitTaskId) {
     const route=id && this.store.getLogicalSession(id);
-    const candidate=route?.legacySessionId ?? id ?? task.current_session_id;
-    if(!candidate)fail("COORDINATION_READ_SESSION_OUTSIDE_SCOPE");
-    const session=this.store.getSession(candidate);
-    if(!session || session.projectId!==root.project_id)fail("COORDINATION_READ_SESSION_OUTSIDE_SCOPE");
-    const owner=this.task(root,session.taskId);
-    if(task.id!==root.id && owner.id!==task.id)fail("COORDINATION_READ_SESSION_OUTSIDE_SCOPE");
+    const session=this.store.getSession(route?.legacySessionId ?? id ?? task.current_session_id);
+    if (!session) fail("COORDINATION_READ_SESSION_NOT_FOUND");
+    if (explicitTaskId && session.taskId!==explicitTaskId) fail("COORDINATION_READ_TARGET_MISMATCH");
     return session;
   }
 }

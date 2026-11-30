@@ -69,7 +69,7 @@ export function createHostToolCatalog({
     }),
     {
       id: "collaboration",
-      domainRevision: "4",
+      domainRevision: "5",
       tools: sessionCollaborationV2Enabled
         ? collaborationDynamicTools
         : collaborationDynamicTools.filter((tool) => !tool.name.startsWith("corptie_sessions_")

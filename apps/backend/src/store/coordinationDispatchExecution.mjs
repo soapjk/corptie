@@ -1,4 +1,4 @@
-import { assertChildAutomationAllowed } from "../application/manualChildStop.mjs";
+import { requireAccess } from "../domain/sessionAuthorization.mjs";
 import { readDispatchRequest } from "./storedDispatchRequest.mjs";
 
 const fail = code => { throw Object.assign(new Error(code), { code, statusCode: 409 }); };
@@ -11,13 +11,12 @@ export function createCoordinationDispatchExecution(store, dispatch) {
     const canonical = !row.target_task_id && dispatch.pendingCreation(row.parent_task_id, row.source_role_id, request, runtime);
     if (canonical && canonical.dispatch_id !== id) { dispatch.retireDuplicateCreation(row, canonical, request); return null; }
     if (request.action === "request_reclamation") {
-      const child = store.selectOne("SELECT parent_task_id,project_id,deletion_status FROM tasks WHERE id=?", [row.target_task_id]);
-      if (!child || child.parent_task_id !== scope.parent.id || child.project_id !== scope.parent.project_id) fail("TASK_PARENT_OUTSIDE_SCOPE");
+      const child = store.selectOne("SELECT id,parent_task_id,project_id,deletion_status FROM tasks WHERE id=?", [row.target_task_id]);
+      requireAccess(scope,"manage_descendant",child,store);
       if (child.deletion_status === "deleted") {
         dispatch.update(id, {status:"completed", error_code:null, error_message:null});
         return null;
       }
-      assertChildAutomationAllowed(store, row.target_task_id);
       return {row,request,mode:"reclamation",expectedSourceBindingId:scope.logical.activeBinding.bindingId};
     }
     dispatch.update(id, { status: "preparing", error_code: null, error_message: null });

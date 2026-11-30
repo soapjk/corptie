@@ -1,3 +1,4 @@
+import { authorizeCollaborationTool } from "../src/collaboration/collaborationToolAuthorization.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -305,4 +306,16 @@ test("stale direct deletion calls are trapped by the user confirmation boundary,
   assert.equal(result.requiresUserConfirmation, true);
   assert.equal(calls[0].path, "/internal/collaboration/tasks/delete-child");
   assert.equal(calls[0].input.childTaskId, "task:child");
+});
+
+test("child Sessions can read collaboration and manage existing descendants without creating children", () => {
+  for (const providerId of ["codex","claude-sdk"]) {
+    const metadata={sessionId:"worker",providerId,parentTaskId:"root"};
+    for (const tool of ["corptie_task_dispatch","corptie_task_dispatch_retry","corptie_children_reclaim_all",
+      "corptie_child_auto_reclaim_set","corptie_collaboration_tasks_create","corptie_collaboration_tasks_create_batch"]) {
+      assert.equal(authorizeCollaborationTool({tool,metadata}),!tool.startsWith("corptie_collaboration_tasks_create"));
+      assert.equal(authorizeCollaborationTool({tool,metadata:{...metadata,parentTaskId:null}}),true);
+    }
+    assert.equal(authorizeCollaborationTool({tool:"corptie_collaboration_tasks_get",metadata}),true);
+  }
 });

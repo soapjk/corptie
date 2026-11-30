@@ -24,7 +24,8 @@ export function readChildOutlineActivity(selectAll, ids) {
       WHERE child_task_id=t.id AND state<>'superseded' ORDER BY created_at DESC,rowid DESC LIMIT 1)
     LEFT JOIN worktree_integration_jobs j ON op.phase='code' AND j.id=json_extract(op.progress_json,'$.gitJobId')
     LEFT JOIN coordination_progress_assignments a ON a.rowid=(SELECT rowid FROM coordination_progress_assignments
-      WHERE task_id=t.id AND state_json IS NOT NULL ORDER BY created_at DESC,rowid DESC LIMIT 1)
+      WHERE task_id=t.id AND state_json IS NOT NULL
+      ORDER BY MAX(created_at,COALESCE(json_extract(state_json,'$.verificationAt'),'')) DESC,created_at DESC,rowid DESC LIMIT 1)
     WHERE t.parent_task_id IS NOT NULL AND (t.id IN (${params}) OR
       t.parent_task_id IN (${params}))
       AND (t.deletion_status IS NOT 'deleted' OR r.task_id IS NOT NULL OR cr.phase='purge')`,
