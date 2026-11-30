@@ -90,6 +90,7 @@ export function createProviderEventPublisher({
         console.warn(`[provider-outbox] client write failed event=${providerEvent.type}: ${error.message}`);
       }
     }
+    if (providerEvent.type?.startsWith("turn.") && envelope.sessionId) await publishDeviceTimeline(envelope.sessionId);
     if (providerEvent.type === "usage.updated") {
       const sessionId = envelope.sessionId ?? null;
       if (sessionId) await publishDeviceTimeline(sessionId);

@@ -39,10 +39,11 @@ export function parseRealtimeResumeQuery(query) {
  * Never forwards raw Provider payloads. Reconnect always repairs, not suffix replay.
  */
 export class ClientEventStream {
-  constructor({ coalesceMs = 500, heartbeatMs = 10000, stateSnapshot = null,
+  constructor({ onSessionChange = () => {}, coalesceMs = 500, heartbeatMs = 10000, stateSnapshot = null,
     controlSnapshot = null, timeline = null, automationNotifications = null, operationNotices = null, userDecisionNotices = null, backgroundTimelineLimit = 48,
     backgroundTimelineBatchSize = 2, backgroundTimelineBatchDelayMs = 1000,
     backgroundTimelineBytesPerSecond = 128 * 1024 } = {}) {
+    this.onSessionChange = onSessionChange;
     this.clients = new Set();
     this.coalesceMs = coalesceMs;
     this.heartbeatMs = heartbeatMs;
@@ -82,6 +83,7 @@ export class ClientEventStream {
     }
   }
   invalidate({ inventory = false, control = false, sessionId = null, sessionIds = null } = {}) {
+    this.onSessionChange([...(sessionIds ?? []), sessionId], inventory);
     if (!this.clients.size) return;
     this.inventory ||= inventory;
     this.control ||= control;
@@ -255,6 +257,7 @@ export class ClientEventStream {
   }
 
   publishState() {
+    this.onSessionChange([], true);
     if (this.statePublishTimer) return;
     this.statePublishTimer = setTimeout(() => {
       this.statePublishTimer = null;
@@ -284,25 +287,13 @@ export class ClientEventStream {
   }
 
   publishTimeline(sessionIds) {
+    this.onSessionChange(Array.isArray(sessionIds) ? sessionIds : [sessionIds], false);
     const ids = new Set(Array.isArray(sessionIds) ? sessionIds : [sessionIds]);
     for (const client of this.clients) if (client.version === 2) {
       for (const sessionId of ids) if (typeof sessionId === "string" && sessionId) {
         if (client.onDemandTimelines && sessionId !== client.sessionId && !client.timelineRevisions.has(sessionId)) continue;
         this.#scheduleTimeline(client, sessionId);
       }
-    }
-  }
-
-  /** Successful latest-window reads opt Sessions into an existing stream.
-   * Selection changes must not reconnect or miss updates racing the read. */
-  observeTimeline(deviceId, sessionId, revision) {
-    if (!sessionId || !Number.isSafeInteger(revision) || revision < 0) return;
-    for (const client of this.clients) {
-      if (client.version !== 2 || client.closed || client.deviceId !== deviceId || !client.onDemandTimelines) continue;
-      client.sessionId = sessionId;
-      client.timelineRevisions.set(sessionId, Math.max(revision, client.timelineRevisions.get(sessionId) ?? 0));
-      while (client.timelineRevisions.size > 48) client.timelineRevisions.delete(client.timelineRevisions.keys().next().value);
-      this.#scheduleTimeline(client, sessionId);
     }
   }
 

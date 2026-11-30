@@ -86,7 +86,7 @@ test("reconnect resumes cached timelines and prioritizes selection with bounded 
   } finally { hub.close(); }
 });
 
-test("on-demand clients skip unrelated history and subscribe without reconnecting", async () => {
+test("on-demand legacy streams keep their declared selection", async () => {
   const reads = [];
   const hub = new ClientEventStream({
     stateSnapshot: async () => ({ revision: 1, sessions: ["selected", "other"].map(id => ({ id })) }),
@@ -102,15 +102,9 @@ test("on-demand clients skip unrelated history and subscribe without reconnectin
     hub.publishTimeline("other");
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(reads, [["selected", 0, true]]);
-    hub.observeTimeline("wrong-device", "other", 7);
+    hub.publishTimeline("selected");
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(reads.length, 1);
-    hub.observeTimeline(identity.deviceId, "other", 7);
-    await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(reads.at(-1), ["other", 7, true]);
-    hub.publishTimeline("other");
-    await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(reads.at(-1), ["other", 8, true]);
+    assert.deepEqual(reads.at(-1), ["selected", 1, true]);
     assert.equal(hub.clients.size, 1);
     assert.equal(response.destroyed, false);
   } finally { hub.close(); }
