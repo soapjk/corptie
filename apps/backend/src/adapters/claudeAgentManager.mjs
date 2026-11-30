@@ -2,8 +2,10 @@ import { logError } from "../utils/errorDiagnostics.mjs";
 import { randomUUID } from "node:crypto";
 import { publicUserInput, validateInteractionAnswers } from "../application/interactionInput.mjs";
 import { question, elicitationInput, elicitationResponse, interactionError } from "../application/structuredInteraction.mjs";
-import { makeClaudeUserMessage } from "./claudeMessageInput.mjs";
-import { deleteSession as deleteTranscript, forkSession, query } from "@anthropic-ai/claude-agent-sdk";
+import { acpMcpServers, acpPromptContent, openAcpConversation } from "./acpConversation.mjs";
+import { projectAcpUpdate } from "./acpTimeline.mjs";
+import { connectAcpAgent } from "./acpConnection.mjs";
+import { openAcpSession } from "./acpSession.mjs";
 import { createdAtFromOrNow } from "../utils/timestamps.mjs";
 import { defaultWorkspacePath } from "../utils/workspacePaths.mjs";
 import { providerMessageWithSessionContext } from "../utils/sessionContextMessage.mjs";
@@ -15,36 +17,30 @@ import { createClaudeTimelineWriter } from "./claudeTimelineWriter.mjs";
 import { timelineItem, timelineNotice } from "../domain/timelineItemContract.mjs";
 import { claudeSessionDetail, claudeSessionSummary, hasPendingChoices } from "./claudeSessionProjection.mjs";
 import {
-  normalizeClaudeAccountUsage,
   unavailableClaudeAccountUsage,
-  finiteNumber,
   shortTitle
 } from "./claudeMessageProjection.mjs";
-import { claudePermissionMode, claudePermissionOptions, normalizeClaudeEffortLevel, normalizeClaudeRuntimeOptions } from "./claudeRuntimeOptions.mjs";
+import { claudePermissionMode, normalizeClaudeEffortLevel, normalizeClaudeRuntimeOptions } from "./claudeRuntimeOptions.mjs";
 export { normalizeClaudeEffortLevel, normalizeClaudeRuntimeOptions } from "./claudeRuntimeOptions.mjs";
 import { buildToolChoice, optionResolution, advanceAskUserChoice } from "./claudeChoiceProtocol.mjs";
 import {
   claudeConnectionTestOptions,
   claudeProviderErrorDiagnostic,
-  claudeSecretValues, claudeRuntimeEnvironment,
-  claudeSdkResultError,
+  claudeSecretValues,
   normalizeClaudeProviderError
 } from "../agent-provider/providers/claudeProviderConfiguration.mjs";
 
 export class ClaudeAgentManager {
   constructor(options = {}) {
     this.executable = options.executable;
+    this.connect = options.connect;
+    this.connectionOptions = options.connectionOptions;
     this.sessions = new Map();
     this.store = options.store ?? null;
     this.maxItems = options.maxItems ?? 2_000;
     this.onTurnSettled = options.onTurnSettled ?? null;
     this.onProviderEvent = options.onProviderEvent ?? null;
     this.resolveRuntimeOptions = options.resolveRuntimeOptions ?? null;
-    const createQuery = options.query ?? query;
-    this.queryFactory = request => createQuery({ ...request,
-      options: { ...request.options, ...options.connectionOptions?.() } });
-    this.deleteTranscript = options.deleteTranscript ?? deleteTranscript;
-    this.forkSessionFactory = options.forkSession ?? forkSession;
     this.environment = options.environment ?? (() => process.env);
     this.secretValues = () => [...claudeSecretValues(this.environment()),
       options.connectionOptions?.()?.settings?.apiKeyHelper].filter(Boolean);
@@ -151,10 +147,22 @@ export class ClaudeAgentManager {
     if (source.turnState !== "idle" || !source.agentSessionId || !forkSource.point.providerMessageId) {
       throw Object.assign(new Error("Claude 历史中缺少可验证的分叉消息位置，请选择更新后的完整回复。"), { code: "FORK_POINT_UNAVAILABLE" });
     }
-    const result = await this.forkSessionFactory(source.agentSessionId, {
-      dir: source.cwd, upToMessageId: forkSource.point.providerMessageId, title: input.title
-    });
-    return this.start({ ...input, prompt: "", agentSessionId: result.sessionId });
+    const agentSessionId = await this.forkTranscript(source.agentSessionId, input.cwd ?? source.cwd, forkSource.point.providerMessageId);
+    return this.start({ ...input, prompt: "", agentSessionId });
+  }
+
+  async withConnection(cwd, operation) {
+    const connect = this.connect ?? connectAcpAgent;
+    const connection = await connect({ providerId: "claude-sdk", cwd, env: this.environment(),
+      executable: this.executable?.(), onUpdate() {} });
+    try { return await operation(connection); }
+    finally { connection.close(); }
+  }
+
+  forkTranscript(sessionId, cwd, forkMessageId) {
+    return this.withConnection(cwd, async connection => (await openAcpSession(connection, {
+      cwd, sessionId, fork: true, forkMessageId
+    })).id);
   }
 
   async storedSession(id) {
@@ -204,44 +212,11 @@ export class ClaudeAgentManager {
   }
 
   async readSessionUsage(id) {
-    try {
-      const session = await this.sessionForOperation(id);
-      const query = await this.ensureQueryStarted(session);
-      if (typeof query?.getContextUsage !== "function") return null;
-      const usage = await query.getContextUsage();
-      const usedTokens = finiteNumber(usage?.totalTokens);
-      const contextWindow = finiteNumber(usage?.maxTokens);
-      if (usedTokens === null || contextWindow === null || contextWindow <= 0) return null;
-      return {
-        usedTokens,
-        contextWindow,
-        remainingTokens: Math.max(0, contextWindow - usedTokens),
-        usedPercent: finiteNumber(usage?.percentage)
-          ?? Math.max(0, Math.min(100, usedTokens / contextWindow * 100))
-      };
-    } catch (error) {
-      const failure = normalizeClaudeProviderError(error, {
-        secretValues: this.secretValues()
-      });
-      console.log(`[claude-sdk] context usage unavailable id=${id} code=${failure.code}`);
-      return null;
-    }
+    return this.get(id)?.contextUsage ?? null;
   }
 
   async readAccountUsage(id) {
-    try {
-      const session = await this.sessionForOperation(id);
-      const query = await this.ensureQueryStarted(session);
-      const readUsage = query?.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET;
-      if (typeof readUsage !== "function") return unavailableClaudeAccountUsage(session.currentModel);
-      return normalizeClaudeAccountUsage(await readUsage.call(query), session.currentModel);
-    } catch (error) {
-      const failure = normalizeClaudeProviderError(error, {
-        secretValues: this.secretValues()
-      });
-      console.log(`[claude-sdk] account usage unavailable id=${id} code=${failure.code}`);
-      return unavailableClaudeAccountUsage(this.get(id)?.currentModel);
-    }
+    return unavailableClaudeAccountUsage(this.get(id)?.currentModel);
   }
 
   async testConnection(configuration = {}) {
@@ -250,50 +225,13 @@ export class ClaudeAgentManager {
       environment: this.environment()
     });
     resolved.secretValues.push(...this.secretValues());
-    const abortController = new AbortController();
-    const timeout = setTimeout(() => abortController.abort(), resolved.timeoutMs);
-    let operation = null;
-    try {
-      operation = this.queryFactory({
-        prompt: "Reply with OK.",
-        options: { ...resolved.queryOptions, abortController }
-      });
-      let providerSessionId = null;
-      let model = resolved.validation.configuration.model;
-      for await (const message of operation) {
-        providerSessionId = message?.session_id ?? providerSessionId;
-        if (message?.type === "system" && message?.subtype === "init") {
-          model = message.model ?? model;
-        }
-        if (message?.type === "assistant" && message?.error) {
-          throw { code: message.error, status: message.api_error_status };
-        }
-        if (message?.type === "result") {
-          const failure = claudeSdkResultError(message, { secretValues: resolved.secretValues });
-          if (failure) throw failure;
-          return {
-            ok: true,
-            provider: "claude-sdk",
-            model: model ?? null,
-            providerSessionId,
-            durationMs: Date.now() - startedAt,
-            authentication: resolved.validation.configuration.apiKey
-          };
-        }
-      }
-      throw new Error("Claude connection closed before returning a result.");
-    } catch (error) {
-      logError("claude-sdk.connection-test", error, { secretValues: resolved.secretValues });
-      throw normalizeClaudeProviderError(error, { secretValues: resolved.secretValues });
-    } finally {
-      clearTimeout(timeout);
-      try {
-        await operation?.close?.();
-      } catch {
-        // Connection-test cleanup is best effort; the classified request result
-        // remains authoritative and no secret-bearing cleanup error is surfaced.
-      }
-    }
+    const options = resolved.queryOptions;
+    const reply = await runClaudeBackgroundPrompt({ executionPolicy: "no-tools", prompt: "Reply with OK.",
+      model: options.model, maxTurns: options.maxTurns, maxBudgetUsd: options.maxBudgetUsd, timeoutMs: resolved.timeoutMs
+    }, { environment: () => options.env, executable: this.executable, connect: this.connect, connectionOptions: this.connectionOptions });
+    if (!reply.text.trim()) throw new Error("Claude connection returned an empty reply");
+    return { ok: true, provider: "claude-sdk", model: options.model ?? null,
+      durationMs: Date.now() - startedAt, authentication: resolved.validation.configuration.apiKey };
   }
 
   async send(id, message, options = {}) {
@@ -323,7 +261,10 @@ export class ClaudeAgentManager {
         session.runtimeOptions = { ...runtimeOptions, additionalDirectories: directories };
       }
     }
-    await this.ensureQueryStarted(session);
+    const providerValue = providerMessageWithSessionContext(value, options.contextPrompt);
+    const content = await acpPromptContent(providerValue, images);
+    const conversation = await this.ensureQueryStarted(session);
+    if (session.turnState !== "idle") throw new Error("Claude session is busy");
     session.interruptRequested = false;
     session.activeTaskIds.clear();
     session.deferredResult = null;
@@ -351,8 +292,22 @@ export class ClaudeAgentManager {
       occurredAt: session.updatedAt
     });
     console.log(`[claude-sdk] send queued id=${id} chars=${value.length}`);
-    const providerValue = providerMessageWithSessionContext(value, options.contextPrompt);
-    this.enqueueInput(session, await makeClaudeUserMessage(providerValue, images));
+    session.queryTask = conversation.prompt(content).then(result => {
+      if (session.query !== conversation || session.interruptRequested) return;
+      if (result.stopReason === "cancelled") {
+        session.turnState = "idle";
+        session.phase = "ready";
+        session.status = "complete";
+        this.notifyTurnSettled(session, { turnId, status: "cancelled" });
+      } else {
+        this.settleClaudeResult(session, { turnId, succeeded: true });
+      }
+    }).catch(error => {
+      if (session.interruptRequested) return;
+      const failure = normalizeClaudeProviderError(error, { secretValues: this.secretValues() });
+      this.settleClaudeResult(session, { turnId, succeeded: false, failure, text: failure.message });
+    }).finally(() => this.resolveAllPendingChoices(session, "Turn ended"));
+
     return { ...this.toSessionSummary(session), turnId, delivery: "accepted" };
   }
 
@@ -365,8 +320,7 @@ export class ClaudeAgentManager {
     }
     await this.closeIdleQuery(session);
     if (session.agentSessionId) {
-      const forked = await forkSession(session.agentSessionId, { dir: session.cwd, title: session.title });
-      session.agentSessionId = forked.sessionId;
+      session.agentSessionId = await this.forkTranscript(session.agentSessionId, cwd);
     }
     session.cwd = cwd;
     session.updatedAt = new Date().toISOString();
@@ -385,7 +339,7 @@ export class ClaudeAgentManager {
       throw new Error("Model is required");
     }
     if (session.query) {
-      await session.query.setModel(nextModel);
+      await session.query.configure("model", nextModel);
     }
     // Do not publish a model which the live Query rejected.
     session.currentModel = nextModel;
@@ -407,7 +361,7 @@ export class ClaudeAgentManager {
     // An idle Query is recreated cheaply so the next instruction launches with
     // the new effort level; a live Query applies it through flag settings.
     if (session.query) {
-      await session.query.applyFlagSettings({ effortLevel: nextLevel });
+      await session.query.configure("thought_level", nextLevel);
     }
     session.currentReasoningLevel = nextLevel;
     session.updatedAt = new Date().toISOString();
@@ -434,7 +388,7 @@ export class ClaudeAgentManager {
       if (!session.query) {
         throw new Error("Claude session is not connected");
       }
-      await session.query.setPermissionMode(permissionMode);
+      await session.query.setMode(permissionMode);
       this.applyPermissionModeToPendingChoices(session, permissionMode);
     }
     session.sandbox = sandbox;
@@ -472,7 +426,7 @@ export class ClaudeAgentManager {
     session.interruptRequested = true;
     if (query) {
       try {
-        await query.interrupt();
+        await query.cancel();
       } catch (error) {
         // Closing the Query below is the authoritative cancellation path. The
         // SDK can reject interrupt() when its child process has already exited.
@@ -650,11 +604,11 @@ export class ClaudeAgentManager {
     const transcript = session?.agentSessionId ?? reference.metadata?.session?.external?.agentSessionId
       ?? await recoverClaudeSessionIdentity({configDirectory,cwd,logicalSessionId:reference.logicalSessionId});
     if (transcript) {
-      if (!configDirectory || configDirectory !== process.env.CLAUDE_CONFIG_DIR) {
+      if (!configDirectory) {
         throw Object.assign(new Error("Isolated Claude transcript directory is unavailable"),{code:"CLAUDE_TRANSCRIPT_DIRECTORY_UNAVAILABLE"});
       }
-      try { await this.deleteTranscript(transcript,{dir:cwd}); }
-      catch (error) { if (error.code !== "ENOENT" && !/^Session not found:/i.test(error.message)) throw error; }
+      try { await this.withConnection(cwd, connection => connection.agent.request("session/delete", { sessionId: transcript })); }
+      catch (error) { if (error.code !== -32002) throw error; }
     } else if (reference.hadConversation || session?.agentSessionId) {
       throw Object.assign(new Error("Claude transcript identity could not be recovered"),{code:"CLAUDE_TRANSCRIPT_ID_MISSING"});
     }
@@ -791,7 +745,7 @@ export class ClaudeAgentManager {
       // for a restored binding that has not acquired an SDK Session id yet.
       await this.ensureQueryStarted(session);
     } else if (agentSessionId && startQuery) {
-      void this.ensureQueryStarted(session);
+      await this.ensureQueryStarted(session);
     }
     return this.toSessionSummary(session);
   }
@@ -839,7 +793,7 @@ export class ClaudeAgentManager {
       return this.toSessionSummary(session);
     }
 
-    const resolution = optionResolution(pendingDecision.choice, option);
+    const resolution = pendingDecision.choice.kind === "acp" ? { optionId: option.id } : optionResolution(pendingDecision.choice, option);
     console.log(`[claude-sdk] choice selected id=${id} choiceId=${pendingDecision.choice.id ?? ""} option=${option.id} behavior=${resolution.behavior} updatedPermissions=${Array.isArray(resolution.updatedPermissions) ? resolution.updatedPermissions.length : 0}`);
     pendingDecision.resolve(resolution);
     session.pendingChoices?.delete(pendingDecision.choice.id);
@@ -856,32 +810,37 @@ export class ClaudeAgentManager {
     if (session.query) return session.query;
     if (session.queryStartTask) return session.queryStartTask;
     const startTask = (async () => {
-      if (session.query) return session.query;
-      console.log("[claude-sdk] query startup", JSON.stringify({
-        sessionId: session.id, agentSessionId: session.agentSessionId ?? null, status: "starting"
-      }));
-      session.queryClosed = false;
-      const permissionOptions = claudePermissionOptions(session);
-      const runtimeOptions = await this.runtimeOptionsFor(session);
-      session.query = this.queryFactory({
-        prompt: this.inputStream(session),
-        options: {
-          cwd: session.cwd,
-          resume: session.agentSessionId || undefined,
-          persistSession: true,
-          model: session.currentModel || undefined,
-          effort: session.currentReasoningLevel || undefined,
-          env: claudeRuntimeEnvironment(this.environment()),
-          includePartialMessages: true,
-          ...runtimeOptions,
-          ...(this.executable ? { pathToClaudeCodeExecutable: this.executable() } : {}),
-          ...permissionOptions,
-          canUseTool: async (toolName, input, options) => this.handleToolRequest(session, toolName, input, options),
-          onElicitation: (request, options) => this.handleElicitation(session, request, options)
+      const { additionalDirectories, mcpServers, systemPrompt, ...runtime } = await this.runtimeOptionsFor(session);
+      const instructions = typeof systemPrompt === "string" ? systemPrompt : systemPrompt?.append;
+      let conversation;
+      conversation = await openAcpConversation({
+        providerId: "claude-sdk", cwd: session.cwd, env: this.environment(), executable: this.executable?.(),
+        clientCapabilities: { elicitation: { form: {}, url: {} } },
+        onUpdate: update => projectAcpUpdate(this, session, update),
+        onPermission: ({ params, signal }) => this.requestAcpPermission(session, params, signal),
+        onElicitation: ({ params, signal }) => this.handleElicitation(session, params, { signal }),
+        onDisconnect: () => {
+          if (session.query === conversation) session.query = null;
+          this.emitProviderEvent(session, { type: "provider.error", willRetry: false,
+            error: { code: "PROVIDER_CONNECTION_LOST", message: "Claude ACP 连接已断开。", retryable: true } });
         }
-      });
-      session.queryTask = this.consumeQuery(session);
-      return session.query;
+      }, { cwd: session.cwd, sessionId: session.agentSessionId, mcpServers: acpMcpServers(mcpServers),
+        additionalDirectories, systemPrompt: instructions ? { mode: typeof systemPrompt === "string" ? "override" : "append",
+          content: [{ type: "text", text: instructions }] } : undefined,
+        metadata: { claudeCode: { options: { ...runtime, ...this.connectionOptions?.() } } }
+      }, this.connect);
+      try {
+        await conversation.setMode(session.permissionMode);
+        if (session.currentModel) await conversation.configure("model", session.currentModel);
+        if (session.currentReasoningLevel) await conversation.configure("thought_level", session.currentReasoningLevel);
+        session.agentSessionId = conversation.id;
+        await this.persistSessionIdentity(session);
+        session.query = conversation;
+        return conversation;
+      } catch (error) {
+        conversation.close();
+        throw error;
+      }
     })();
     session.queryStartTask = startTask;
     try {
@@ -914,146 +873,40 @@ export class ClaudeAgentManager {
     return session.runtimeOptions;
   }
 
-  async consumeQuery(session) {
-    const query = session.query;
-    try {
-      for await (const message of query) {
-        await this.handleSdkMessage(session, message);
-      }
-      console.log(`[claude-sdk] query ended id=${session.id} status=${session.status} turnState=${session.turnState}`);
-      if (!session.queryClosed && session.query === query) {
-        const incompleteTurn = Boolean(session.currentTurnId)
-          && session.status === "running"
-          && ["running", "requires_action"].includes(session.turnState);
-        this.releaseQueryInput(session, query);
-        session.updatedAt = new Date().toISOString();
-        if (incompleteTurn) {
-          const failure = {
-            code: "PROVIDER_STREAM_ENDED_INCOMPLETE",
-            message: "模型流式连接在返回完成事件前结束，请重试本轮消息。",
-            retryable: true
-          };
-          this.resolveAllPendingChoices(session, failure.message);
-          session.pendingChoice = null;
-          session.pendingDecision = null;
-          session.activeTaskIds.clear();
-          session.hiddenTaskIds.clear();
-          // The failure notice is emitted once by the projector when this Turn
-          // settles as `turn.failed` for every Provider.
-          this.settleClaudeResult(session, {
-            turnId: session.currentTurnId,
-            succeeded: false,
-            text: failure.message,
-            failure,
-            notified: false
-          });
-        } else {
-          session.turnState = "idle";
-          session.phase = session.status === "failed" ? "failed" : "ready";
-        }
-      }
-    } catch (error) {
-      const secretValues = this.secretValues();
-      if (!session.interruptRequested && error?.name !== "AbortError") logError("claude-sdk.query", error, { sessionId: session.id, secretValues });
-      const failure = normalizeClaudeProviderError(error, {
-        secretValues
-      });
-      console.error("[claude-sdk] query failed", JSON.stringify({
-        sessionId: session.id,
-        code: failure.code,
-        retryable: failure.retryable,
-        diagnostic: claudeProviderErrorDiagnostic(error, { secretValues })
-      }));
-      const wasInterrupted = session.interruptRequested === true;
-      if (!this.releaseQueryInput(session, query)) {
-        console.warn(`[claude-sdk] ignored stale query failure id=${session.id}`);
-        return;
-      }
-      this.resolveAllPendingChoices(session, wasInterrupted
-        ? "Claude Code turn interrupted in Corptie."
-        : "Claude Code query failed before the permission request was answered.");
-      session.pendingChoice = null;
-      session.pendingDecision = null;
-      session.turnState = "idle";
-      session.interruptRequested = false;
-      session.status = wasInterrupted ? "complete" : (session.status === "cancelled" ? "cancelled" : "failed");
-      session.phase = wasInterrupted ? "ready" : "failed";
-      session.updatedAt = new Date().toISOString();
-      this.notifyTurnSettled(session, {
-        turnId: session.currentTurnId,
-        status: wasInterrupted ? "cancelled" : "failed",
-        error: wasInterrupted ? null : {
-          code: failure.code,
-          message: failure.message,
-          retryable: failure.retryable
-        }
-      });
-    }
-  }
-
-  releaseQueryInput(session, query) {
-    if (session.query !== query) return false;
-    // A failed/ended SDK query may leave its prompt iterator suspended in
-    // ClaudeQueryInput. Release those readers before a replacement query is
-    // allowed to start, otherwise the next user message can be consumed by
-    // the dead query instead of the new one.
-    session.queryClosed = true;
-    session.queryInput.reset();
-    session.query = null;
-    session.queryTask = null;
-    session.queryClosed = false;
-    return true;
-  }
-
   async runBackgroundPrompt(input = {}) {
     return runClaudeBackgroundPrompt(input, {
-      queryFactory: (options) => this.queryFactory(options),
-      environment: () => this.environment()
+      connect: this.connect, executable: this.executable, connectionOptions: this.connectionOptions, environment: this.environment
     });
   }
 
-  async handleToolRequest(session, toolName, input, options = {}) {
-    if (toolName === "AskUserQuestion") {
-      const model = publicUserInput({ schemaVersion: 1, kind: "question", isBlocking: true, canCancel: true,
-        questions: (Array.isArray(input?.questions) ? input.questions : []).map((q, i) => question(`question-${i}`, q?.question, null, {
-          header: q?.header, isOther: true, selectionMode: q?.multiSelect === true ? "multiple" : "single",
-          options: Array.isArray(q?.options) ? q.options.map(o => ({ label: o?.label, description: o?.description ?? "" })) : null
-        })) });
-      if (!model) {
-        this.appendItem(session, timelineNotice({
-          kind: "unsupportedInteraction", text: "问题格式无法完整展示，已拒绝请求。"
-        }));
-        return { behavior: "deny", message: "Unsupported question schema. Ask in plain language instead." };
-      }
-      return this.waitForInteraction(session, model, response => response.action === "cancel"
-        ? { behavior: "deny", message: "User cancelled the question." }
-        : { behavior: "allow", updatedInput: { ...input, answers: Object.fromEntries(input.questions.map((q, i) => [q.question, response.answers[`question-${i}`].join(", ")])) } }, options.signal);
-    }
-    console.log(`[claude-sdk] tool request id=${session.id} tool=${toolName} requestId=${options.requestId ?? ""} toolUseID=${options.toolUseID ?? ""} suggestions=${Array.isArray(options?.suggestions) ? options.suggestions.length : 0}`);
-    const choice = buildToolChoice(toolName, input, options);
-    if (!choice) {
-      return { behavior: "allow" };
-    }
-
+  requestAcpPermission(session, request, signal) {
+    const cancelled = { outcome: { outcome: "cancelled" } };
+    if (signal?.aborted || !request.options?.length) return cancelled;
+    const id = session.id + ":choice:" + session.nextItemSeq;
+    const choice = { id, kind: "acp", title: request.toolCall.title ?? "Tool",
+      text: request.toolCall.title ?? "", options: request.options.map((entry, index) => ({
+        id: entry.optionId, label: entry.name, index, selected: false, role: entry.kind === "allow_always"
+          ? "approve_always" : entry.kind === "allow_once" ? "approve" : "deny"
+      })) };
     session.turnState = "requires_action";
     session.phase = "waiting_approval";
-    const choiceId = `${session.id}:choice:${session.nextItemSeq}`;
-    choice.id = choiceId;
-    session.pendingChoice = choice;
-    session.updatedAt = new Date().toISOString();
-    this.appendItem(session, {
-      id: choiceId,
-      type: "choice",
-      title: choice.title,
-      text: choice.text,
-      status: "pending",
-      options: choice.options
-    });
-
-    return await new Promise((resolve) => {
-      const pendingDecision = { resolve, choice };
-      session.pendingChoices.set(choice.id, pendingDecision);
-      session.pendingDecision = pendingDecision;
+    this.appendItem(session, { ...choice, type: "choice", status: "pending" });
+    return new Promise(resolve => {
+      const abort = () => {
+        session.pendingChoices.delete(id);
+        session.pendingChoice = latestPendingChoice(session);
+        session.pendingDecision = latestPendingDecision(session);
+        resolve(cancelled);
+      };
+      const pending = { choice, resolve: selection => {
+        signal?.removeEventListener("abort", abort);
+        resolve(choice.options.some(entry => entry.id === selection?.optionId)
+          ? { outcome: { outcome: "selected", optionId: selection.optionId } } : cancelled);
+      } };
+      session.pendingChoices.set(id, pending);
+      session.pendingChoice = choice;
+      session.pendingDecision = pending;
+      signal?.addEventListener("abort", abort, { once: true });
     });
   }
 

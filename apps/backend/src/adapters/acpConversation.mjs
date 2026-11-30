@@ -1,0 +1,59 @@
+import { readFile } from "node:fs/promises";
+import { connectAcpAgent } from "./acpConnection.mjs";
+import { openAcpSession } from "./acpSession.mjs";
+
+export async function acpPromptContent(text, images = []) {
+  const content = [];
+  for (const image of images) {
+    if (!image.absolutePath) throw Object.assign(new Error("Image path is missing"), { code: "CHAT_IMAGE_MISSING" });
+    const mimeType = String(image.mimeType ?? "").toLowerCase();
+    if (!["image/jpeg", "image/png", "image/gif", "image/webp"].includes(mimeType)) {
+      throw Object.assign(new Error("Unsupported image format"), { code: "CHAT_IMAGE_FORMAT_UNSUPPORTED" });
+    }
+    content.push({ type: "image", mimeType, data: (await readFile(image.absolutePath)).toString("base64") });
+  }
+  if (text) content.push({ type: "text", text });
+  return content;
+}
+
+export function acpMcpServers(servers = {}) {
+  const pairs = record => Object.entries(record ?? {}).map(([name, value]) => ({ name, value }));
+  return Object.entries(servers).map(([name, server]) => {
+    if (server.type === "http" || server.type === "sse") {
+      return { name, type: server.type, url: server.url, headers: pairs(server.headers) };
+    }
+    if (!server.command || (server.type && server.type !== "stdio")) {
+      throw new Error(`Unsupported MCP server transport for ${name}`);
+    }
+    return { name, command: server.command, args: server.args ?? [], env: pairs(server.env) };
+  });
+}
+
+// One process owns the selected credential environment for the lifetime of
+// the attachment. Ignore transcript replay while attaching a stored session.
+export async function openAcpConversation(options, setup, connect = connectAcpAgent) {
+  let session;
+  const connection = await connect({ ...options,
+    onUpdate: ({ sessionId, update }) => {
+      if (session && sessionId === session.id) options.onUpdate?.(update);
+    }
+  });
+  try {
+    session = await openAcpSession(connection, setup);
+    let config = session.setup.configOptions ?? [];
+    return {
+      ...session,
+      close: connection.close,
+      async configure(category, value) {
+        const option = config.find(entry => entry.category === category);
+        if (!option) throw Object.assign(new Error(`Unavailable ACP option: ${category}`), { code: "CAPABILITY_UNSUPPORTED" });
+        if (option.currentValue === value) return;
+        const result = await session.setConfig(option.id, value);
+        config = result.configOptions ?? config;
+      }
+    };
+  } catch (error) {
+    connection.close();
+    throw error;
+  }
+}

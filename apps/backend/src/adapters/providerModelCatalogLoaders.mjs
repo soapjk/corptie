@@ -19,7 +19,8 @@ export function acpModelCatalog(setup) {
       id: model.value, name: model.name, description: model.description ?? "",
       defaultReasoningLevel: model.value === selected ? effort?.currentValue ?? null : null,
       reasoningLevels: model.value === selected ? choices(effort).map(option => option.value) : [],
-      serviceTiers: []
+      serviceTiers: model.value === selected && options.some(option => option.id === "fast-mode"
+        && option.category === "speed") ? [{ id: "priority", name: "Fast" }] : []
     }))
   };
 }

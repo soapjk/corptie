@@ -4,11 +4,24 @@ function unsupported(operation) {
   });
 }
 
-export async function openAcpSession(connection, { cwd, sessionId, mcpServers = [], fork = false }) {
+export async function openAcpSession(connection, { cwd, sessionId, mcpServers = [], fork = false, systemPrompt, additionalDirectories, metadata, forkMessageId }) {
   const { agent, handshake } = connection;
   const capabilities = handshake.agentCapabilities ?? {};
   const sessionCapabilities = capabilities.sessionCapabilities ?? {};
   const params = { cwd, mcpServers };
+  if (systemPrompt) {
+    if (!sessionCapabilities.systemPrompt) throw unsupported("systemPrompt");
+    params.systemPrompt = systemPrompt;
+  }
+  if (additionalDirectories?.length) {
+    if (!sessionCapabilities.additionalDirectories) throw unsupported("additionalDirectories");
+    params.additionalDirectories = additionalDirectories;
+  }
+  if (metadata) params._meta = metadata;
+  if (forkMessageId) {
+    if (!fork) throw new Error("A fork point requires a fork request");
+    params._meta = { ...metadata, jetbrains: { air: { fork: { version: 1, messageId: forkMessageId } } } };
+  }
   let method = "session/new";
   if (fork || sessionId) {
     params.sessionId = sessionId;
