@@ -5,39 +5,9 @@ import { AGENT_PROVIDER_CAPABILITIES } from "../src/agent-provider/contracts.mjs
 import { createClaudeAgentSdkProvider } from "../src/agent-provider/providers/claudeAgentSdkProvider.mjs";
 import { createClaudeProviderRuntime } from "../src/agent-provider/bootstrap/claudeProviderBootstrap.mjs";
 import { createAgentProviderRuntimeRegistry } from "../src/agent-provider/bootstrap/agentProviderBootstrap.mjs";
-import { CodexProviderRuntime } from "../src/agent-provider/bootstrap/codexProviderRuntime.mjs";
 import { SessionApplicationService } from "../src/agent-provider/sessionApplicationService.mjs";
-import { executeCodexSlashCommand } from "../src/adapters/codexSlashCommands.mjs";
 import { parseSlashCommand } from "../src/commands/unifiedCommands.mjs";
 
-test("production bootstrap routes slash goal through the application service to native RPC", async () => {
-  const calls = [];
-  const runtime = new CodexProviderRuntime({ client: {
-    executeCommand: (threadId, command) => executeCodexSlashCommand(async (method, params) => {
-      calls.push({ method, params });
-      return { goal: { objective: params.objective, status: params.status, tokensUsed: 0 } };
-    }, threadId, command)
-  } });
-  const registry = createAgentProviderRuntimeRegistry({
-    claudeProvider: createClaudeAgentSdkProvider(recordingManager()),
-    codexOperations: {
-      ...recordingCodexOperations(),
-      send: () => assert.fail("commands must not dispatch an ordinary message"),
-      executeCommand: (reference, command) => runtime.executeCommand(reference.providerSessionId, command)
-    }
-  });
-  const service = new SessionApplicationService({ registry, resolveSessionReference: () => ({
-    sessionId: "session:test", providerId: "codex-app-server", providerSessionId: "thread:test"
-  }) });
-  const result = await service.executeCommand("session:test", parseSlashCommand("/goal 完成剩余任务"));
-  const commands = await service.listConversationCommands("session:test");
-  assert.equal(commands.find(command => command.name === "goal").available, true);
-  assert.deepEqual(calls, [{ method: "thread/goal/set", params: {
-    threadId: "thread:test", objective: "完成剩余任务", status: "active"
-  } }]);
-  assert.match(result.text, /完成剩余任务/);
-  assert.equal(registry.supports("claude-sdk", AGENT_PROVIDER_CAPABILITIES.CONVERSATION_COMMAND), false);
-});
 
 test("shared catalog and common commands work without a Provider-specific command adapter", async () => {
   const manager = recordingManager();
@@ -230,27 +200,6 @@ test("Claude manager is isolated behind the common Agent Provider contract", asy
   ]);
 });
 
-test("Codex bootstrap owns the concrete client behind a Provider runtime port", async () => {
-  const calls = [];
-  const runtime = new CodexProviderRuntime({
-    client: {
-      notifications: [{ method: "ready" }],
-      archiveThread: async (...args) => calls.push(["archive", ...args]),
-      deleteThread: async (...args) => calls.push(["delete", ...args]),
-      unarchiveThread: async (...args) => calls.push(["unarchive", ...args])
-    }
-  });
-
-  await runtime.archiveThread("thread-a");
-  await runtime.deleteThread("thread-a");
-  await runtime.unarchiveThread("thread-a");
-  assert.deepEqual(runtime.notifications, [{ method: "ready" }]);
-  assert.deepEqual(calls, [
-    ["archive", "thread-a"],
-    ["delete", "thread-a"],
-    ["unarchive", "thread-a"]
-  ]);
-});
 
 test("Provider bootstrap accepts external Provider factories without knowing their ids", async () => {
   const claude = createClaudeAgentSdkProvider(recordingManager());

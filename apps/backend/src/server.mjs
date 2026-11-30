@@ -72,7 +72,7 @@ import { createCodexTurnDispatcher } from "./adapters/codexTurnDispatcher.mjs";
 import { createCodexSessionCreator } from "./adapters/codexSessionCreator.mjs";
 import {
   mapCodexThreadToLegacyTimelineItems
-} from "./adapters/codexAppServer.mjs";
+} from "./adapters/codexThreadProjection.mjs";
 import { configureChoiceParserRuntime, parseChoiceStageWithConfiguredParser } from "./adapters/choiceParser.mjs";
 import { createCodexChoiceProjection } from "./adapters/codexChoiceProjection.mjs";
 import { createSessionApplicationComposition } from "./application/sessionApplicationComposition.mjs";
@@ -942,12 +942,7 @@ const codexRuntime = createCodexEnvironmentRuntime({
       void firstRunSetup.invalidateConnectionTest("codex-app-server").catch(() => {});
     }
     handleCodexAppServerNotificationSafely(message);
-  },
-  onDynamicToolCall: (params) => toolHostService.execute({
-    ...params,
-    actorId: params.agentId,
-    evidence: { kind: "provider-thread", providerId: "codex-app-server", threadId: params.threadId }
-  })
+  }
 });
 const codexEnvironmentSetup = createCodexEnvironmentSetup({
   registry: codexEnvironmentRegistry, environment: codexEnvironment,
@@ -999,24 +994,14 @@ const workspaceTransitionManager = new ForkingWorkspaceTransitionManager({
   resolveModelWindow: workspaceHandoffModelWindow,
   requiredInstructionSources: ({ cwd }) => requiredWorkspaceInstructionSources(cwd),
   globalInstructionSources: () => knownGlobalInstructionSources(),
-  confirmToolSchema: ({ threadId, dynamicTools }) => (
-    codexRuntime.confirmThreadToolPlan(threadId, dynamicTools)
-  ),
-  prepareToolMaterialization: async ({
-    logicalSessionId,
-    sessionId,
-    sourceBinding,
-    binding,
-    dynamicToolConfirmation
-  }) => {
+  prepareToolMaterialization: async ({ logicalSessionId, sessionId, sourceBinding, binding }) => {
     const session = sessionId ? await domainStore.getSession(sessionId) : null;
     const source = sourceBinding?.bindingId
       ? await domainStore.getSessionToolCatalogMaterialization(logicalSessionId, sourceBinding.bindingId)
       : null;
-    return toolHostMaterializationCoordinator.prepareAppliedReplacement({
+    return toolHostMaterializationCoordinator.prepareDesiredReplacement({
       binding: await prospectiveToolHostBinding({ logicalSessionId, binding, session }),
-      desiredDomains: desiredToolDomainIds(source),
-      providerConfirmation: dynamicToolConfirmation
+      desiredDomains: desiredToolDomainIds(source)
     });
   },
   onRouteCommitted: async (event) => {
@@ -1035,7 +1020,6 @@ const providerSessionLifecycle = new ProviderSessionLifecycle({
     "codex-app-server": codexLifecycleAdapter({
       runtime: codexRuntime,
       ensureSessionPermissions: ensureCodexSessionPermissions,
-      withPersistedToolConfirmation: withPersistedCodexToolConfirmation,
       collaborationThreadOptionsForSession,
       ensureLogicalRouteForCodexSession
     })
@@ -1150,7 +1134,7 @@ const {
   updateCodexProviderPermissions, respondCodexProviderApproval, respondCodexProviderUserInput
 } = createCodexSessionCommands({
   store: domainStore, codexRuntime, now, codexAppServerSessionCapabilities, upsertManagedCodexSession,
-  withPersistedCodexToolConfirmation, collaborationThreadOptionsForSession,
+  collaborationThreadOptionsForSession,
   invalidateWorkspaceRoute: (logicalSessionId) => workspaceRoutePreparationCache.invalidate(logicalSessionId)
 });
 const { sendCodexProviderMessage } = createCodexTurnDispatcher({
@@ -2141,7 +2125,7 @@ async function deleteUserMessage(sessionId, messageId) {
 
 const codexSessionCreator = createCodexSessionCreator({
   collaborationCore, codexRuntime, resolvedNewCodexRuntimeConfig, loadCodexModels,
-  collaborationThreadOptionsWithAgentContext, withPersistedCodexToolConfirmation,
+  collaborationThreadOptionsWithAgentContext,
   codexAppServerSessionCapabilities
 });
 
@@ -2266,9 +2250,6 @@ async function workspaceTransitionRuntimeForLogicalSession(logical) {
   });
 }
 
-function withPersistedCodexToolConfirmation(reference, attachment = {}) {
-  return sessionProviderAttachments.withPersistedCodexToolConfirmation(reference, attachment);
-}
 function requiredToolDomainsForSession(context = {}) {
   return resolveSessionToolDomainRequirements(context, {
     projectCodeRecommendationEnabled: PROJECT_CODE_MODEL_RECOMMENDATION_ENABLED

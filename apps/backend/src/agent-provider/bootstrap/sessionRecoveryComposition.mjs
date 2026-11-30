@@ -64,29 +64,11 @@ export function createSessionRecoveryComposition({
           creationError.code = "RECOVERY_REPLACEMENT_INVALID";
           throw creationError;
         }
-        let toolConfirmation = null;
-        if (attempt.providerId === "codex-app-server") {
-          const definitions = preparedToolHost?.providerAttachment?.dynamicTools;
-          if (!Array.isArray(definitions)) {
-            const confirmationError = new Error("Replacement Codex Session has no prospective Tool schema.");
-            confirmationError.code = "RECOVERY_TOOL_CONFIRMATION_MISSING";
-            throw confirmationError;
-          }
-          const confirmed = codexRuntime.confirmThreadToolPlan(providerThreadId, definitions);
-          toolConfirmation = {
-            providerRevision: confirmed.providerRevision,
-            providerDefinitionsHash: confirmed.providerDefinitionsHash,
-            providerContractHash: confirmed.providerContractHash,
-            providerDefinitionsCount: confirmed.providerDefinitionsCount,
-            providerObservationKind: confirmed.providerObservationKind
-          };
-        }
         return {
           providerThreadId,
           providerSessionId,
           bindingId: `binding:${randomUUID()}`,
           sessionProjection: created,
-          toolConfirmation,
           recoveryContextHash: stableRecoveryHash(recoveryContext),
           replayManifestHash: stableRecoveryHash(manifest)
         };
@@ -105,24 +87,10 @@ export function createSessionRecoveryComposition({
           desiredToolDomains: desiredToolDomainIds(attempt.toolCatalog)
         };
         const preparedToolHost = await toolHostService.prepareSession(attempt.providerId, recoveryToolContext);
-        const expected = replacement.toolConfirmation;
-        if (!expected || !Array.isArray(preparedToolHost?.providerAttachment?.dynamicTools)) {
-          const confirmationError = new Error("Journaled Codex recovery target has no exact Tool schema proof.");
-          confirmationError.code = "RECOVERY_TOOL_CONFIRMATION_MISSING";
-          throw confirmationError;
-        }
-        const providerAttachment = {
-          ...preparedToolHost.providerAttachment,
-          dynamicToolConfirmation: {
-            providerRevision: expected.providerRevision,
-            providerDefinitionsHash: expected.providerDefinitionsHash,
-            providerContractHash: expected.providerContractHash,
-            providerDefinitionsCount: expected.providerDefinitionsCount,
-            providerObservationKind: expected.providerObservationKind
-          }
-        };
+        const providerAttachment = preparedToolHost.providerAttachment;
         try {
           await codexRuntime.inspectEmptyThreadForRouteCommit(replacement.providerThreadId, {
+            recoveryAttemptId: attempt.attemptId,
             cwd: attempt.boundCwd,
             runtimeWorkspaceRoots: [attempt.boundCwd],
             ...providerAttachment
@@ -141,42 +109,6 @@ export function createSessionRecoveryComposition({
       },
       attachToolHost: async ({ attempt, replacement }) => {
         const storedSession = await store.getSession(attempt.sessionId);
-        const prepared = await toolHostService.prepareSession(attempt.providerId, {
-          purpose: "session-recovery-validation",
-          actorId: storedSession?.agentId ?? null,
-          sessionId: attempt.sessionId,
-          logicalSessionId: attempt.logicalSessionId,
-          sessionKind: storedSession?.sessionKind ?? "legacy",
-          projectId: attempt.projectId,
-          taskId: attempt.taskId,
-          desiredToolDomains: desiredToolDomainIds(attempt.toolCatalog)
-        });
-        let confirmed = null;
-        if (attempt.providerId === "codex-app-server") {
-          const definitions = prepared?.providerAttachment?.dynamicTools;
-          const expected = replacement.toolConfirmation;
-          if (Array.isArray(definitions)) {
-            try {
-              confirmed = codexRuntime.confirmThreadToolPlan(replacement.providerThreadId, definitions);
-            } catch (error) {
-              if (error?.code !== "PROVIDER_TOOL_APPLICATION_UNCONFIRMED" || !expected) throw error;
-              confirmed = codexRuntime.restoreThreadToolPlanConfirmation(
-                replacement.providerThreadId,
-                definitions,
-                expected
-              );
-            }
-          }
-          if (!confirmed || !expected
-            || confirmed.providerRevision !== expected.providerRevision
-            || confirmed.providerDefinitionsHash !== expected.providerDefinitionsHash
-            || confirmed.providerDefinitionsCount !== expected.providerDefinitionsCount
-            || confirmed.providerObservationKind !== expected.providerObservationKind) {
-            const confirmationError = new Error("Replacement Codex Tool schema confirmation changed before recovery validation.");
-            confirmationError.code = "RECOVERY_TOOL_CONFIRMATION_MISMATCH";
-            throw confirmationError;
-          }
-        }
         const prospectiveBinding = await prospectiveToolHostBinding({
           logicalSessionId: attempt.logicalSessionId,
           binding: {
@@ -196,21 +128,11 @@ export function createSessionRecoveryComposition({
           binding: prospectiveBinding,
           desiredDomains: desiredToolDomainIds(attempt.toolCatalog)
         };
-        const materialization = attempt.providerId === "codex-app-server"
-          ? await toolHostMaterializationCoordinator.prepareAppliedReplacement({
-              ...replacementInput,
-              providerConfirmation: replacement.toolConfirmation
-            })
-          : await toolHostMaterializationCoordinator.prepareDesiredReplacement(replacementInput);
+        const materialization = await toolHostMaterializationCoordinator.prepareDesiredReplacement(replacementInput);
         return {
           catalogHash: stableRecoveryHash(attempt.toolCatalog),
           catalogGeneration: attempt.toolCatalog?.appliedCatalogVersion ?? null,
           domains: materialization?.appliedDomains ?? attempt.toolCatalog?.appliedDomains ?? [],
-          providerRevision: replacement.toolConfirmation?.providerRevision ?? null,
-          providerDefinitionsHash: replacement.toolConfirmation?.providerDefinitionsHash ?? null,
-          providerContractHash: replacement.toolConfirmation?.providerContractHash ?? null,
-          providerDefinitionsCount: replacement.toolConfirmation?.providerDefinitionsCount ?? null,
-          providerObservationKind: replacement.toolConfirmation?.providerObservationKind ?? null,
           materialization
         };
       },
@@ -245,18 +167,7 @@ export function createSessionRecoveryComposition({
           desiredToolDomains: desiredToolDomainIds(attempt.toolCatalog)
         };
         const preparedToolHost = await toolHostService.prepareSession(attempt.providerId, recoveryToolContext);
-        const providerAttachment = replacement.toolConfirmation
-          ? {
-              ...(preparedToolHost?.providerAttachment ?? {}),
-              dynamicToolConfirmation: {
-                providerRevision: replacement.toolConfirmation.providerRevision,
-                providerDefinitionsHash: replacement.toolConfirmation.providerDefinitionsHash,
-                providerContractHash: replacement.toolConfirmation.providerContractHash,
-                providerDefinitionsCount: replacement.toolConfirmation.providerDefinitionsCount,
-                providerObservationKind: replacement.toolConfirmation.providerObservationKind
-              }
-            }
-          : preparedToolHost?.providerAttachment;
+        const providerAttachment = preparedToolHost?.providerAttachment;
         return agentProviderRegistry.invoke(
           attempt.providerId,
           AGENT_PROVIDER_CAPABILITIES.SESSION_RECOVERY_STABILIZE,
@@ -291,18 +202,7 @@ export function createSessionRecoveryComposition({
           desiredToolDomains: desiredToolDomainIds(attempt.toolCatalog)
         };
         const preparedToolHost = await toolHostService.prepareSession(attempt.providerId, recoveryToolContext);
-        const providerAttachment = replacement.toolConfirmation
-          ? {
-              ...(preparedToolHost?.providerAttachment ?? {}),
-              dynamicToolConfirmation: {
-                providerRevision: replacement.toolConfirmation.providerRevision,
-                providerDefinitionsHash: replacement.toolConfirmation.providerDefinitionsHash,
-                providerContractHash: replacement.toolConfirmation.providerContractHash,
-                providerDefinitionsCount: replacement.toolConfirmation.providerDefinitionsCount,
-                providerObservationKind: replacement.toolConfirmation.providerObservationKind
-              }
-            }
-          : preparedToolHost?.providerAttachment;
+        const providerAttachment = preparedToolHost?.providerAttachment;
         const reference = {
           sessionId: attempt.sessionId,
           logicalSessionId: attempt.logicalSessionId,
