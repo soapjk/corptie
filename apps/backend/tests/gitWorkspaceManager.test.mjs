@@ -2409,6 +2409,14 @@ test("sync rebase recovery checks original head, target and branch and never res
     const inspected = await manager.inspectSyncWorktree({ repositoryId: fixture.repositoryId, item, targetHead });
     assert.equal(inspected.operationState, "rebase");
     assert.equal(inspected.branchName, item.branchName);
+    const cancel = { repositoryId: fixture.repositoryId, item, targetHead };
+    await assert.rejects(manager.abortSyncSource({ ...cancel, targetHead: item.sourceHeadBefore }), { code: "GIT_OPERATION_IN_PROGRESS" });
+    await manager.abortSyncSource(cancel);
+    await manager.abortSyncSource(cancel);
+    assert.equal((await gitOutput(["symbolic-ref", "--short", "HEAD"], item.path)).trim(), item.branchName);
+    assert.equal((await gitOutput(["rev-parse", "HEAD"], item.path)).trim(), item.sourceHeadBefore);
+    assert.equal(await manager.integrationOperationState(item.path), null);
+    await assert.rejects(manager.rebaseIntegrationSource({ path: item.path, targetHead, expectedSourceHead: item.sourceHeadBefore }), { code: "REBASE_CONFLICT" });
     await writeFile(join(item.path, "shared.txt"), "main and feature\n");
     await git(["add", "shared.txt"], item.path);
     await git(["-c", "core.editor=true", "rebase", "--continue"], item.path);

@@ -2518,7 +2518,7 @@ private func localizedIntegrationStatus(_ value: String) -> String {
     case "cancellation_requested": L10n("Stopping")
     case "replanning": L10n("Generating a new plan")
     case "replanning_cleanup_failed": L10n("Could not restore main for re-preflight")
-    case "cancellation_cleanup_failed": L10n("Could not restore main while canceling")
+    case "cancellation_cleanup_failed": L10n("Could not finish canceling the Git operation")
     case "replanning_failed": L10n("Could not generate a new plan")
     default: value.replacingOccurrences(of: "_", with: " ")
     }

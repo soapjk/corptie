@@ -1152,18 +1152,30 @@ test("sync cancellation waits for all started operations and never dispatches re
   assert.deepEqual(canceled.syncExecution.runningWorktreeIds, []);
 });
 
-test("canceling a conflicted synchronization preserves source rebases and never invokes main merge abort", async () => {
+test("sync cancel aborts each conflicted source, retains success and retries only failed cleanup", async () => {
   const fixture = concurrentSyncFixture(3);
-  fixture.service.rebaseSource = async () => {
+  fixture.service.rebaseSource = async ({ path }) => {
+    if (path === "/sync-2") return { headOid: "synced" };
     throw Object.assign(new Error("source rebase conflict"), { code: "REBASE_CONFLICT", conflictFiles: ["shared.txt"] });
+  };
+  const attempts = [];
+  fixture.service.abortSyncSource = async ({ item }) => {
+    if (item.path === "/sync-1" && !attempts.includes(item.path)) {
+      attempts.push(item.path);
+      throw new Error("Git lock");
+    }
+    attempts.push(item.path);
   };
   const plan = await fixture.start();
   await waitForJob(fixture.service, plan.id, "paused");
+  const blocked = await fixture.service.cancel(plan.id);
+  assert.equal(blocked.phase, "cancellation_cleanup_failed");
+  assert.match(blocked.error, /feature\/sync-1.*Git lock/);
+  assert.deepEqual(blocked.availableActions, ["cancel"]);
   const canceled = await fixture.service.cancel(plan.id);
-  assert.equal(canceled.status, "canceled");
-  assert.equal(canceled.phase, "canceled_conflict_preserved");
-  assert.equal(canceled.plan.items.some(item => item.mergeStatus === "conflict"), true);
-  assert.equal(fixture.calls.some(call => call.startsWith("abort:")), false);
+  assert.equal(canceled.phase, "canceled");
+  assert.deepEqual(attempts.sort(), ["/sync-0", "/sync-1", "/sync-1"]);
+  assert.equal(canceled.plan.items.find(item => item.path === "/sync-2").mergeStatus, "completed");
 });
 
 test("automatic sync requires a persisted grant and checks it again at execution", async () => {

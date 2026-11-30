@@ -68,6 +68,7 @@ export class WorktreeIntegrationJobService {
     this.rollbackReviews = new Map();
     this.activeRollbacks = new Set();
     this.verifySyncResult = options.verifySyncResult;
+    this.abortSyncSource = options.abortSyncSource;
     this.rebaseSource = options.rebaseSource ?? null;
     this.inspectSyncWorktree = options.inspectSyncWorktree ?? null;
     this.syncConcurrency = Math.max(1, Math.min(4, Math.floor(Number(options.syncConcurrency) || 3)));
@@ -1250,7 +1251,28 @@ export class WorktreeIntegrationJobService {
     const conflictItem = job.details.plan.items.find((candidate) =>
       candidate.worktreeId === job.details.currentWorktreeId);
     const isSync = job.details.plan.operationType === "sync";
-    if (isSync) conflictPreserved = job.details.plan.items.some(item => item.mergeStatus === "conflict");
+    if (isSync) {
+      const plan = job.details.plan;
+      const errors = [];
+      for (const item of plan.items) {
+        if (item.isMain || !item.rebaseStarted || !["conflict", "running", "failed", "outcome_unknown"].includes(item.mergeStatus)) continue;
+        try {
+          await this.abortSyncSource({ jobId: job.id, repositoryId: job.repositoryId, item,
+            targetHead: plan.mainHeadBefore, syncStrategy: plan.syncStrategy });
+        } catch (error) {
+          errors.push(`${item.branchName ?? item.path}（${error.message}）`);
+          continue;
+        }
+        job = await this.#item(job, item.worktreeId, {
+          mergeStatus: "canceled", conflictFiles: [], error: null
+        }, "stopping", "sync_source_cancellation_verified");
+      }
+      if (errors.length) return this.#update(job, {
+        status: "paused", phase: "cancellation_cleanup_failed",
+        error: `以下 Worktree 未能完成取消：${errors.join("、")}`, auditEvent: "sync_cancellation_cleanup_failed"
+      });
+      conflictPreserved = false;
+    }
     const shouldRestoreTaskOwnedConflict = !isSync && (conflictItem?.mergeStatus === "conflict"
       || job.details.plan.items.some(item => item.mergeStatus === "conflict"));
     if (!isSync) {
@@ -3005,7 +3027,7 @@ export class WorktreeIntegrationJobService {
             });
             if (executing) throw new WorktreeIntegrationJobError("ACTIVE_SESSION_IN_PROGRESS", "此 Worktree 的会话正在执行，已暂缓同步。", 409);
             (await this.#item(latest, recorded.worktreeId, {
-              mergeStatus: "running", rebaseStarted: true, error: null, startedAt: new Date().toISOString(), completedAt: null
+              mergeStatus: "running", rebaseStarted: true, sourceHeadBefore: recorded.sourceHeadBefore, error: null, startedAt: new Date().toISOString(), completedAt: null
             }, "rebasing", "rebase_started", { auditData: {
               inspectionMs: Math.round(performance.now() - itemStartedAt),
               queueMs: Math.round(itemStartedAt - startedAt)
@@ -4390,7 +4412,7 @@ function integrationJobAvailableActions(job) {
   if (job.phase === "outcome_unknown") {
     return job.plan?.operationType === "sync" ? ["cancel"] : ["retry", "cancel"];
   }
-  if (job.phase === "cancellation_cleanup_failed") return ["rollback", "cancel"];
+  if (job.phase === "cancellation_cleanup_failed") return job.plan?.operationType === "sync" ? ["cancel"] : ["rollback", "cancel"];
   const latestCode = [...(job.audit ?? [])].reverse().find(event => event.code)?.code;
   const failureCode = job.failureDiagnostic && job.failureDiagnostic.code === latestCode
     ? job.failureDiagnostic.rootCauseCode ?? latestCode : latestCode;
@@ -4415,6 +4437,7 @@ function integrationJobRecovery(job, availableActions) {
   const action = availableActions[0] ?? null;
   if (job.phase === "canceled_rolled_back") return { kind: action,
     message: "This integration was canceled and its merge targets were restored. Source Worktree commits were retained." };
+  if (job.phase === "cancellation_cleanup_failed" && job.plan?.operationType === "sync") return { kind: "cancel", message: job.error };
   if (job.phase === "rollback_review" || job.phase === "cancellation_cleanup_failed") return { kind: "rollback",
     message: "Further integration steps have stopped. Review and confirm restoring this round's merge targets; source Worktree commits will be retained." };
   if (job.cleanupResult?.status === "blocked") return { kind: action,

@@ -942,7 +942,7 @@
 "Clean Up Orphaned Worktrees" = "清理游离 Worktree";
 "Preparing Worktree merge…" = "正在准备合并 Worktree…";
 "The integration state changed. Cancel this operation and start again." = "Worktree 状态已变化，请取消本次操作后重新开始。";
-"Could not restore main while canceling" = "取消时无法安全恢复 main";
+"Could not finish canceling the Git operation" = "取消时未能完成 Git 清理";
 "Review Plan" = "查看计划";
 "Review Worktree Integration Plan" = "审阅 Worktree 集成计划";
 "Only local commits and merges will be performed. Nothing is pushed, deleted, reset, or force-cleaned." = "只会执行本地提交与合并；不会推送、删除、重置或强制清理任何内容。";

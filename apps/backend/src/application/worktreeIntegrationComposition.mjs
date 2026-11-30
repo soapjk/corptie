@@ -169,6 +169,7 @@ export function createWorktreeIntegrationServices({
         return tree.headOid;
       } catch { return null; }
     },
+    abortSyncSource: input => gitWorkspaces.abortSyncSource(input),
     rebaseSource: (input) => gitWorkspaces.rebaseIntegrationSource(input),
     inspectSyncWorktree: input => gitWorkspaces.inspectSyncWorktree(input),
     fastForwardSource: (input) => gitWorkspaces.fastForwardIntegrationSource(input),
