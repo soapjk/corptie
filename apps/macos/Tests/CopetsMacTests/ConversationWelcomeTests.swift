@@ -3,6 +3,22 @@ import XCTest
 
 @MainActor
 final class ConversationWelcomeTests: XCTestCase {
+    func testBuiltInIntroductionFollowsLanguageWithoutTranslatingOrdinaryReplies() {
+        let controller = AppLanguageController.shared
+        let original = controller.selection
+        defer { controller.selection = original }
+        let item = CodexThreadItem(id: "first-run:introduction:v1:assistant", turnId: "intro",
+            turnStatus: "completed", type: "agentMessage", title: "Corptie", text: "Stored English",
+            options: nil, status: "completed", createdAt: nil)
+        controller.selection = .simplifiedChinese
+        XCTAssertTrue(AssistantIntroductionPresentation.localizedText(for: item)?.hasPrefix("你好") == true)
+        controller.selection = .english
+        XCTAssertTrue(AssistantIntroductionPresentation.localizedText(for: item)?.hasPrefix("Hi,") == true)
+        let reply = CodexThreadItem(id: "ordinary-reply", turnId: "turn", turnStatus: "completed",
+            type: "agentMessage", title: "Corptie", text: "Original reply", options: nil, status: "completed", createdAt: nil)
+        XCTAssertNil(AssistantIntroductionPresentation.localizedText(for: reply))
+    }
+
     private func detail(items: [CodexThreadItem] = [], turns: Int = 0) -> SessionTimelineSnapshot {
         SessionTimelineSnapshot(
             id: "thread", title: "Assistant", source: nil, cwd: nil, createdAt: "", updatedAt: "",

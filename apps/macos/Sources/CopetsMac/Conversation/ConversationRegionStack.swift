@@ -115,7 +115,8 @@ final class ConversationRegionContainer<Content: View, Accessory: View>: NSView,
     /// jump-control slot floats over message text; reserving it produces a
     /// blank white band that clips the last visible line above the composer.
     var floatingRegionClearance: CGFloat? {
-        hasFloating ? max(0, floatingHost.frame.height - floatingClearanceInset) : nil
+        // A shared transcript-to-composer gap, independent of the last message kind.
+        hasFloating ? max(0, floatingHost.frame.height - floatingClearanceInset) + 16 : nil
     }
     var floatingClearanceDidLayout: ((CGFloat) -> Void)?
     private var lastPublishedClearance: CGFloat?

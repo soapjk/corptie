@@ -19,14 +19,14 @@ enum AppLanguage: String, CaseIterable, Identifiable {
         }
     }
 
-    var localizationKey: String {
+    @MainActor var displayName: String {
         switch self {
         case .system:
-            "System Default"
+            L10n("System Default")
         case .english:
             "English"
         case .simplifiedChinese:
-            "Simplified Chinese"
+            "简体中文"
         }
     }
 }

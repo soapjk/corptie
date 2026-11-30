@@ -31,7 +31,7 @@ struct ConsoleNativeOutlineGroup<Row: Identifiable> where Row.ID == String {
     var allowsCollapse = true
     var showsDisclosureIndicator = true
     var showsRowDisclosureIndicator = true
-    var rowDisclosureIndicator: ((Row) -> Bool)? = nil
+    var rowTrailingDisclosureIndicator: ((Row) -> Bool)? = nil
     var expansionChanged: (Bool) -> Void = { _ in }
     var structureRevision: Int = 0
     var dataRevision: Int = 0
@@ -200,7 +200,15 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
                 return AnyView(group.header.id(node.id).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading))
             }
             if let row = node.row {
-                return AnyView(parent.rowContent(row).id(node.id).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading))
+                return AnyView(HStack(spacing: 4) {
+                    parent.rowContent(row)
+                    if let group = node.owner?.group, group.rowTrailingDisclosureIndicator?(row) == true {
+                        ConsoleRowDisclosureButton(isExpanded: group.rowIsExpanded(row)) {
+                            group.rowExpansionChanged(row, !group.rowIsExpanded(row))
+                        }
+                        .padding(.trailing, 8)
+                    }
+                }.id(node.id).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading))
             }
             return AnyView(EmptyView())
         }
@@ -327,7 +335,7 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
         let outline = ConsoleNativeOutlineView()
         outline.showsDisclosure = { item in
             guard let node = item as? Node else { return true }
-            if let row = node.row, let visibility = node.owner?.group?.rowDisclosureIndicator { return visibility(row) }
+            if let row = node.row, node.owner?.group?.rowTrailingDisclosureIndicator?(row) == true { return false }
             return node.group?.showsDisclosureIndicator ?? node.owner?.group?.showsRowDisclosureIndicator ?? true
         }
         let column = NSTableColumn(identifier: .init("content"))
@@ -362,5 +370,28 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
         context.coordinator.parent = self
         guard let outline = nsView.documentView as? NSOutlineView else { return }
         context.coordinator.update(outline)
+    }
+}
+
+/// One disclosure control for task children and session children.
+struct ConsoleRowDisclosureButton: View {
+    let isExpanded: Bool
+    var summary: String? = nil
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 3) {
+                if let summary {
+                    Text(summary).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                Image(systemName: "chevron.right").rotationEffect(.degrees(isExpanded ? 90 : 0))
+            }
+            .frame(minWidth: 24, minHeight: 24)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .consoleHoverFeedback()
+        .accessibilityLabel(L10n(isExpanded ? "收起" : "展开"))
     }
 }

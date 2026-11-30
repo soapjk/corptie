@@ -132,6 +132,7 @@ struct ConversationNativeRowBuilder {
             copyText = item.type == "userInput" && item.userInput?.schemaVersion == 1
                 ? item.userInput.map(userInputCopyText) ?? ChatTimelineRowRouting.copyText(for: item)
                 : collaboration?.messageText ?? specialEvent?.messageText
+                    ?? AssistantIntroductionPresentation.localizedText(for: item)
                     ?? ChatTimelineRowRouting.copyText(for: item)
             let supplementalText = nativeTimelineSupplementalText(for: item)
             let displayedText = nativeTimelineText(for: item)
@@ -428,7 +429,7 @@ struct ConversationNativeRowBuilder {
     }
 
     private func nativeTimelineText(for item: CodexThreadItem) -> String {
-        ChatTimelineRowRouting.displayText(for: item)
+        AssistantIntroductionPresentation.localizedText(for: item) ?? ChatTimelineRowRouting.displayText(for: item)
     }
 
     private func nativeTimelineSupplementalText(for item: CodexThreadItem) -> String {

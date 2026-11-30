@@ -7,6 +7,15 @@ import CorptieConversation
 
 @MainActor
 final class AppKitChatTimelineControlTests: XCTestCase {
+    func testUserMessageWidthIsLimitedToTwoThirdsOfContentLane() {
+        let message = AppKitChatTimelineRow(id: "user-width", contentRevision: 0,
+            nativeText: String(repeating: "长消息内容 ", count: 200), copyText: "", nativeStyle: .user,
+            title: "", metadata: "", expandableTurnId: nil, isExpanded: false)
+        for width: CGFloat in [320, 600, 960] {
+            XCTAssertLessThanOrEqual(ChatBubbleWidthPolicy.cardWidth(for: message, availableWidth: width), width * 2 / 3)
+        }
+    }
+
     func testProcessToProseGeometryAndSelectionAcrossStreamingCollapseAndBoundaryChanges() async throws {
         for skin in ConversationSkin.allCases {
             for shared in [true, false] {

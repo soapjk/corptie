@@ -6,6 +6,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct ConversationWelcomeView: View {
+    @ObservedObject private var appLanguage = AppLanguageController.shared
     let isAssistant: Bool
 
     var body: some View {
@@ -27,6 +28,7 @@ struct ConversationWelcomeView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .multilineTextAlignment(.center)
+        .environment(\.locale, appLanguage.locale)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("conversation.welcome")
     }
