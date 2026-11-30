@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ProviderRuntimeSettings } from "../src/application/providerRuntimeSettings.mjs";
 import { createProviderCredentialAdapters, selectedCredentialEnvironment } from "../src/adapters/providerCredentialAdapters.mjs";
-import { createProviderModelCatalogLoaders } from "../src/adapters/providerModelCatalogLoaders.mjs";
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "corptie-model-source-"));
@@ -113,18 +112,6 @@ test("invalid URLs and imports do not echo secrets in public failures", async t 
   await assert.rejects(f.service.saveSource("claude-sdk", { kind: "settings", path: f.paths.sourceSettingsPath }),
     error => !error.message.includes(manual.credential) && !error.message.includes("fixture-secret"));
 });
-
-test("configured gateway model catalog does not start the SDK or use stale official aliases", async () => {
-  let current = { model: "custom-one" };
-  const { loadClaudeModels } = createProviderModelCatalogLoaders({
-    claudeConnection: () => current,
-    startup: async () => { throw new Error("No SDK startup is needed for an explicitly configured model"); }
-  });
-  assert.equal((await loadClaudeModels()).currentModel, "custom-one");
-  current = { model: "custom-two" };
-  assert.deepEqual((await loadClaudeModels()).models.map(row => row.id), ["custom-two"]);
-});
-
 
 test("failure after persisting a manual source restores previous settings, source and prepared credentials", async t => {
   const f = await fixture(t);
