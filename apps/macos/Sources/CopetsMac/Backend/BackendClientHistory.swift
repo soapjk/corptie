@@ -54,23 +54,16 @@ extension BackendClient {
     }
 
     func fetchDetail(for session: TaskSession, reportsErrors: Bool = true) async -> SessionTimelineSnapshot? {
-        let snapshot: (detail: SessionTimelineSnapshot, timelineRevision: Int)
-        switch await fetchStoredDetail(for: session) {
-        case .success(let loaded):
-            snapshot = loaded
-        case .failure(let error):
-            ClientFailureDiagnostics.log(error, operation: "BackendClientHistory.fetchDetail")
-            if reportsErrors { lastError = error.localizedDescription }
-            return nil
+        let state = SessionTimelineRepository.shared.state(for: session.id)
+        if state.syncRevision != nil, !state.historyHandles.isEmpty { return state.detail }
+        let reader = Task { await observeSessionPage(session, firstPageOnly: true) }
+        let deadline = Task {
+            try await Task.sleep(for: .seconds(5))
+            reader.cancel()
         }
-        let detail = applyingHandledChoices(to: detailByMergingPendingMessages(snapshot.detail))
-        storeCachedDetail(
-            detail,
-            for: session.id,
-            timelineRevision: snapshot.timelineRevision
-        )
-        if reportsErrors, lastError != nil { lastError = nil }
-        return detail
+        defer { deadline.cancel() }
+        await withTaskCancellationHandler { await reader.value } onCancel: { reader.cancel() }
+        return state.detail
     }
 
     /// Persist a read receipt only through the exact agent-message cursor from

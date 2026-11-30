@@ -6,21 +6,9 @@ struct SessionMessageLoadFailureInteractionTests {
     @Test
     func failedColdHistoryLoadPublishesAnActionableErrorAndEndsLoading() throws {
         let sync = try source("Backend/SessionTimelineSyncController.swift")
-        let backend = try source("BackendClient.swift")
-        let readAPI = try source("Backend/SessionTimelineReadAPI.swift")
-        let failureStart = try #require(sync.range(of: "case .failure(let error):"))
-        let failureEnd = try #require(sync.range(
-            of: "return false",
-            range: failureStart.upperBound..<sync.endIndex
-        ))
-        let failureBody = sync[failureStart.lowerBound..<failureEnd.upperBound]
-
-        #expect(failureBody.contains("reportSelectedLoadError(L10nFormat("))
-        #expect(failureBody.contains("Could not load session messages: %@"))
-        #expect(backend.contains("self?.selectedTimelineLoadError = message"))
-        #expect(backend.contains("self?.isLoadingDetail = false"))
-        #expect(readAPI.contains("async -> Result<(detail: SessionTimelineSnapshot, timelineRevision: Int), Error>"))
-        #expect(readAPI.contains("let serverMessage = errorMessage(data)"))
+        #expect(sync.contains("case .failed, .protocolUnsupported:"))
+        #expect(sync.contains("selectedTimelineLoadError = page.activity"))
+        #expect(sync.contains("isLoadingDetail = false"))
     }
 
     @Test

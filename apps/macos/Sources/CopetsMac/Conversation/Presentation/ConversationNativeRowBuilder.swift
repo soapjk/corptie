@@ -91,7 +91,7 @@ struct ConversationNativeRowBuilder {
         case .message(let item):
             let presentationKind = ConversationPresentationKind.resolve(type: item.type, presentationRole: item.presentationRole)
             let isCollaborationMessage = presentationKind == .collaborationMessage || presentationKind == .collaborationConfirmation
-            messageStatus = presentationKind == .userMessage && item.withdrawnMessage == nil ? UserMessageStatusPresentation(
+            messageStatus = presentationKind == .userMessage && !item.timelineIsWithdrawn ? UserMessageStatusPresentation(
                 authoritativeStatus: item.userMessageStatus,
                 legacyStatus: item.status,
                 queuePosition: item.queuePosition,
@@ -184,7 +184,7 @@ struct ConversationNativeRowBuilder {
             processDuration = nil
             processStartedAt = nil
             if presentationKind == .agentMessage,
-               let reply = ConversationMessageReply(rawMetadataJSON: item.rawMetadataJSON) {
+               let reply = item.renderedReplyAssociation {
                 actions = [.init(id: item.id + ":original-question",
                     label: reply.label(question: replyQuestions[reply.replyToMessageId]),
                     isDestructive: false, kind: .locateMessage(messageID: reply.replyToMessageId))]
@@ -347,7 +347,7 @@ struct ConversationNativeRowBuilder {
         }
         if row.nativeStyle == .process { row.processLanguageCode = AppLanguageController.shared.languageCode }
         if case .message(let item) = entry.kind, item.type == "userMessage" {
-            if item.withdrawnMessage != nil {
+            if item.timelineIsWithdrawn {
                 row.withdrawnMessageID = item.id
                 row.nativeText = L10n("已撤回")
                 row.forkItemID = nil
@@ -360,7 +360,7 @@ struct ConversationNativeRowBuilder {
         row.forkUnavailableReason = forkUnavailableReason(for: entry)
         if case .message(let item) = entry.kind {
             if item.coordinationEvent == nil, item.coordinationProgress == nil,
-               item.withdrawnMessage == nil, !item.id.isEmpty, !isCollaboration, scheduledTrigger == nil,
+               !item.timelineIsWithdrawn, !item.id.isEmpty, !isCollaboration, scheduledTrigger == nil,
                item.type == "userMessage" || item.type == "agentMessage" {
                 row.memorySourceItemIDs = [item.id]
             }
@@ -533,7 +533,7 @@ struct ConversationNativeRowBuilder {
     ) -> Int {
         var hasher = Hasher()
         if case .message(let item) = entry.kind,
-           let reply = ConversationMessageReply(rawMetadataJSON: item.rawMetadataJSON) {
+           let reply = item.renderedReplyAssociation {
             hasher.combine(reply.requestId)
             hasher.combine(reply.replyToMessageId)
             hasher.combine(reply.sourceSessionId)
@@ -607,7 +607,7 @@ struct ConversationNativeRowBuilder {
         signatureParts.append(item.executionBlock?.code ?? "")
         signatureParts.append(item.executionBlock?.message ?? "")
         signatureParts.append(item.withdrawalAvailable == true ? "withdrawable" : "")
-        signatureParts.append(item.withdrawnMessage != nil ? "withdrawn" : "")
+        signatureParts.append(item.timelineIsWithdrawn ? "withdrawn" : "")
         signatureParts.append(item.messageOrigin ?? "")
         signatureParts.append(item.automationName ?? "")
         signatureParts.append(item.automationRunStatus ?? "")

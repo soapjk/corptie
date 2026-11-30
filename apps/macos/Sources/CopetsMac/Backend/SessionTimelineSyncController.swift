@@ -1,269 +1,207 @@
 import CorptieClientCore
 import Foundation
 
-private struct SessionTimelineRevisionIndex: Decodable {
-    let sessions: [Entry]
-    struct Entry: Decodable {
-        let sessionId: String
-        let timelineRevision: Int
+@MainActor
+enum DesktopSessionSync {
+    private static var transport: BackendTransport?
+    private static var credential: String?
+    private static var root: String?
+
+    static func authenticatedTransport(expectedRoot: String? = nil) async throws -> BackendTransport {
+        guard let dataRoot = BackendClient.shared.settings?.dataRoot,
+              (expectedRoot == nil || expectedRoot == dataRoot), CorptieAppEnvironment.backendEndpoint.isLoopback else { throw ClientConnectionError.invalidCredential }
+        let token = try await LocalDeviceAdminClient.adminToken(dataRoot: dataRoot)
+        guard BackendClient.shared.settings?.dataRoot == dataRoot else { throw CancellationError() }
+        if root == dataRoot, credential == token, let transport { return transport }
+        let next = try BackendTransport(endpoint: CorptieAppEnvironment.backendEndpoint, bearerToken: token)
+        transport = next
+        credential = token
+        root = dataRoot
+        return next
+    }
+
+    private static var cachedClient: SessionSyncClient?
+    private static var clientScope: String?
+
+    static func client() async -> SessionSyncClient {
+        if BackendClient.shared.settings == nil { await BackendClient.shared.loadSettings() }
+        guard let dataRoot = BackendClient.shared.settings?.dataRoot else {
+            return SessionSyncClient(connect: { throw ClientConnectionError.invalidCredential },
+                                     history: { _, _ in throw ClientConnectionError.invalidCredential })
+        }
+        let scope = CorptieAppEnvironment.backendBaseURL.absoluteString + "|" + dataRoot
+        if let cachedClient, scope == clientScope { return cachedClient }
+        let cache = try? await SessionSyncCache(scope: scope, key: MacCredentialServices.store.cacheKey(
+            purpose: "timeline-cache", legacyDirectories: MacCredentialServices.legacyRecoveryDirectories))
+        guard BackendClient.shared.settings?.dataRoot == dataRoot else { return await Self.client() }
+        if let cachedClient, scope == clientScope { return cachedClient }
+        if let old = cachedClient { Task { await old.shutdown() } }
+        let client = SessionSyncClient(connect: {
+            try await authenticatedTransport(expectedRoot: dataRoot).openSessionSyncSocket()
+        }, history: { id, cursor in
+            try await ClientSessionAPI(transport: authenticatedTransport(expectedRoot: dataRoot)).messages(sessionId: id, before: cursor)
+        }, cache: cache)
+        cachedClient = client
+        clientScope = scope
+        return client
     }
 }
 
-/// Owns revision wakes, route-scoped sync tasks, and the single active Timeline transport.
 @MainActor
-final class SessionTimelineSyncController {
-    private var routeTimelineSyncTasks: [String: Task<Void, Never>] = [:]
-    private var knownTimelineRevisionBySessionID: [String: Int] = [:]
-    /// Sessions with an in-flight background display projection. Parallel
-    /// streams otherwise stack one detached full projection per delta, and the
-    /// revision check below discards every superseded result after it has
-    /// already paid for the work.
-    private let baseURL: URL
-    private let appState: AppStateStore
-    private let timelineDeltaProcessor: SessionTimelineDeltaProcessor
-    private let timelineReadAPI: SessionTimelineReadAPI
-    private let activeSessions: () -> [TaskSession]
-    private let currentSession: (String) -> TaskSession?
-    private let currentSelectedSession: () -> TaskSession?
-    private let mergePending: (SessionTimelineSnapshot) -> SessionTimelineSnapshot
-    private let storeDetail: (SessionTimelineSnapshot, String, Int) -> Void
-    private let reportSelectedLoadError: (String) -> Void
-    private let clearSelectedLoadError: () -> Void
-
-    private var sessions: [TaskSession] { activeSessions() }
-    private var selectedSession: TaskSession? { currentSelectedSession() }
-    private lazy var activeTimelineSyncEngine = ActiveTimelineSyncEngine(
-        foregroundSessionID: { [weak self] in self?.selectedSession?.id },
-        localRevision: {
-            SessionTimelineRepository.shared.detail(for: $0) == nil
-                ? -1
-                : SessionTimelineRepository.shared.timelineRevision(for: $0)
-        },
-        synchronize: { [weak self] session, revision, probe in
-            await self?.readTimelinePage(for: session, localRevision: revision, foregroundProbe: probe)
-        }
-    )
-
-    init(baseURL: URL, appState: AppStateStore,
-         timelineDeltaProcessor: SessionTimelineDeltaProcessor,
-         timelineReadAPI: SessionTimelineReadAPI,
-         activeSessions: @escaping () -> [TaskSession],
-         currentSession: @escaping (String) -> TaskSession?,
-         currentSelectedSession: @escaping () -> TaskSession?,
-         mergePending: @escaping (SessionTimelineSnapshot) -> SessionTimelineSnapshot,
-         storeDetail: @escaping (SessionTimelineSnapshot, String, Int) -> Void,
-         reportSelectedLoadError: @escaping (String) -> Void,
-         clearSelectedLoadError: @escaping () -> Void) {
-        self.baseURL = baseURL
-        self.appState = appState
-        self.timelineDeltaProcessor = timelineDeltaProcessor
-        self.timelineReadAPI = timelineReadAPI
-        self.activeSessions = activeSessions
-        self.currentSession = currentSession
-        self.currentSelectedSession = currentSelectedSession
-        self.mergePending = mergePending
-        self.storeDetail = storeDetail
-        self.reportSelectedLoadError = reportSelectedLoadError
-        self.clearSelectedLoadError = clearSelectedLoadError
-    }
-
-    func probeVisibleSession(_ session: TaskSession) {
-        activeTimelineSyncEngine.schedule(session, desiredRevision: session.timelineRevision ?? 0, foregroundProbe: true)
-    }
-
-    func foregroundDidChange() async {
-        await activeTimelineSyncEngine.foregroundDidChange()
-    }
-
-    func resetRouteTasks() {
-        routeTimelineSyncTasks.values.forEach { $0.cancel() }
-        routeTimelineSyncTasks.removeAll()
-    }
-    func stop() {
-        resetRouteTasks()
-        activeTimelineSyncEngine.stop()
-        knownTimelineRevisionBySessionID.removeAll()
-    }
-    func retainActiveSessions(_ ids: Set<String>) {
-        activeTimelineSyncEngine.retainActiveSessions(ids)
-    }
-    func pruneKnownRevisions(keeping ids: Set<String>) -> [String] {
-        let removed = knownTimelineRevisionBySessionID.keys.filter { !ids.contains($0) }
-        for id in removed { knownTimelineRevisionBySessionID[id] = nil }
-        return removed
-    }
-    func noteSessionRevision(_ session: TaskSession) {
-        let revision = session.timelineRevision ?? 0
-        knownTimelineRevisionBySessionID[session.id] = max(
-            knownTimelineRevisionBySessionID[session.id] ?? 0, revision
-        )
-    }
-
-    func reconcileTimelineRevisionIndex() async {
-        do {
-            let (data, response) = try await URLSession.shared.data(
-                from: baseURL.appending(path: "session-timelines/revisions")
-            )
-            guard let http = response as? HTTPURLResponse,
-                  http.statusCode == 200 else { return }
-            let index = try JSONDecoder().decode(SessionTimelineRevisionIndex.self, from: data)
-            for entry in index.sessions {
-                applyTimelineRevisionAdvance(
-                    sessionId: entry.sessionId,
-                    revision: entry.timelineRevision
-                )
-            }
-        } catch {
-            ClientFailureDiagnostics.log(error, operation: "SessionTimelineSyncController.reconcileTimelineRevisionIndex")
-            // The state stream remains independently authoritative for Session
-            // lifecycle. A future timeline event or reconnect retries this
-            // lightweight index without marking the whole backend offline.
-        }
-    }
-
-    func applyTimelineRevisionAdvance(sessionId: String, revision: Int) {
-        guard revision > 0 else { return }
-        ChatPerformanceTrace.timelineStage("wake-received", sessionID: sessionId, revision: revision)
-        let previous = knownTimelineRevisionBySessionID[sessionId] ?? 0
-        knownTimelineRevisionBySessionID[sessionId] = max(previous, revision)
-        // State patches and Timeline wake events race. Always let the sync
-        // engine compare this desired revision with resident authority instead
-        // of dropping a wake because another channel observed it first.
-        guard let session = sessions.first(where: { $0.id == sessionId }) else { return }
-        scheduleBackgroundTimelineSync(for: session, desiredRevision: revision)
-    }
-
-    func scheduleBackgroundTimelineSync(
-        for session: TaskSession,
-        desiredRevision: Int
-    ) {
-        guard session.id == selectedSession?.id || SessionTimelineRepository.shared.hasResidentDetail(for: session.id) else { return }
-        activeTimelineSyncEngine.schedule(session, desiredRevision: desiredRevision)
-    }
-
-    func synchronizeStoredTimeline(
-        for session: TaskSession,
-        localRevision: Int,
-        forceSnapshot: Bool = false
-    ) async -> Bool {
-        await readTimelinePage(for: session, localRevision: localRevision, forceSnapshot: forceSnapshot) != nil
-    }
-
-    /// Returns the server head, which can be ahead of the last change in this page.
-    private func readTimelinePage(
-        for session: TaskSession,
-        localRevision: Int,
-        forceSnapshot: Bool = false,
-        foregroundProbe: Bool = false
-    ) async -> Int? {
-        guard !Task.isCancelled, sessionRouteIsCurrent(session) else { return nil }
-        let cursorBehind = foregroundProbe && SessionMessageCursorReconciliation.requiresSnapshot(
-            serverSequence: currentSession(session.id)?.lastAgentMessageSequence,
-            cachedSequence: SessionTimelineRepository.shared.detail(for: session.id)?.lastAgentMessageSequence
-        )
-        if !forceSnapshot, !cursorBehind,
-           localRevision >= 0,
-           SessionTimelineRepository.shared.detail(for: session.id) != nil {
-            guard let envelope = await fetchTimelineChanges(for: session, after: localRevision),
-                  sessionRouteIsCurrent(session) else { return nil }
-            let state = SessionTimelineRepository.shared.state(for: session.id)
-            let windowRevision = state.presentationRevision
-            let mergeResult = await timelineDeltaProcessor.merge(
-                envelope,
-                into: state.detail,
-                localRevision: localRevision
-            )
-            switch mergeResult {
-            case .applied(let detail, let revision):
-                guard !Task.isCancelled, sessionRouteIsCurrent(session) else { return nil }
-                // History can be prepended while the detached merge is running.
-                // Reconcile the snapshot against the live window below in that case.
-                guard state.presentationRevision == windowRevision else { break }
-                let reconciledDetail = mergePending(detail)
-                SessionTimelineRepository.shared.state(for: session.id).discardRetainedContext(
-                    for: (envelope.changes ?? []).filter { $0.operation == "delete" }.map(\.itemId))
-                storeDetail(reconciledDetail, session.id, revision)
-                ChatPerformanceTrace.timelineStage("published", sessionID: session.id, revision: revision)
-                return envelope.currentRevision
-            case .duplicate:
-                // The delta described no applicable change, but the server may
-                // already be ahead. Fall through to the stored snapshot in that
-                // case; otherwise the final model reply would never arrive and
-                // the scheduler would keep retrying the same empty delta.
-                if !SessionTimelineDuplicateRecovery.requiresSnapshot(
-                    serverRevision: envelope.currentRevision,
-                    localRevision: localRevision
-                ) { return envelope.currentRevision }
-                break
-            case .requiresSnapshot:
+extension BackendClient {
+    /// The task belongs to the page, including detached windows. Each handle
+    /// closes independently and the transport multiplexes concurrent windows.
+    func observeSessionPage(_ session: TaskSession, client: SessionSyncClient? = nil, firstPageOnly: Bool = false) async {
+        guard ChatTimelineFeatureFlags.current.fixtureMode != .standard else { return }
+        let source: SessionSyncClient
+        if let client { source = client } else { source = await DesktopSessionSync.client() }
+        let handle = await source.openSession(session.id)
+        let state = SessionTimelineRepository.shared.state(for: session.id)
+        let observerID = UUID()
+        state.historyHandles[observerID] = handle
+        defer { state.historyHandles[observerID] = nil }
+        for await update in handle.updates {
+            guard !Task.isCancelled, update.sessionID == session.id else { break }
+            if update.status == .removed || update.status == .authenticationRequired {
+                state.clearSyncPage()
+                if selectedSession?.id == session.id {
+                    selectedTimelineLoadError = state.syncActivity
+                    isLoadingDetail = false
+                }
                 break
             }
-        }
-        guard !Task.isCancelled, sessionRouteIsCurrent(session) else { return nil }
-        let snapshot: (detail: SessionTimelineSnapshot, timelineRevision: Int)
-        switch await fetchStoredDetail(for: session) {
-        case .success(let loaded):
-            snapshot = loaded
-        case .failure(let error):
-            ClientFailureDiagnostics.log(error, operation: "SessionTimelineSyncController.synchronize")
-            if selectedSession?.id == session.id,
-               SessionTimelineRepository.shared.detail(for: session.id) == nil {
-                reportSelectedLoadError(L10nFormat(
-                    "Could not load session messages: %@",
-                    error.localizedDescription
-                ))
+            do {
+                let (page, items) = try await Task.detached(priority: .userInitiated) {
+                    let page = try SessionSyncPagePresentation(update)
+                    return (page, page.messages.map(CodexThreadItem.init(syncMessage:)))
+                }.value
+                guard !Task.isCancelled, let current = appState.session(session.id)
+                    ?? archivedSessions.first(where: { $0.id == session.id }),
+                      SessionTimelineBindingReconciler.sameRoute(session, current) else { break }
+                guard state.acceptSyncPage(page, revision: update.revision) else { continue }
+                if selectedSession?.id == session.id {
+                    switch update.status {
+                    case .failed, .protocolUnsupported:
+                        selectedTimelineLoadError = page.activity
+                        isLoadingDetail = false
+                    default: break
+                    }
+                }
+                guard let revision = update.revision else {
+                    if firstPageOnly {
+                        switch update.status {
+                        case .failed, .protocolUnsupported: break
+                        default: continue
+                        }
+                        break
+                    }
+                    continue
+                }
+                var detail = SessionTimelineSnapshot(id: current.external?.threadId ?? current.id,
+                    title: current.title, source: current.external?.source, cwd: current.external?.workspace?.path ?? current.external?.cwd,
+                    createdAt: state.detail?.createdAt ?? current.updatedAt, updatedAt: current.updatedAt,
+                    turnCount: update.turns.count, items: items, lastAgentMessageSequence: current.lastAgentMessageSequence,
+                    hasMoreHistory: update.before != nil)
+                state.syncBefore = update.before
+                let ids = Set(items.map(\.id))
+                let deleted = state.syncedItemIDs.subtracting(ids)
+                state.syncedItemIDs = ids
+                state.discardRetainedContext(for: Array(deleted))
+                detail = SessionTimelineSnapshotHistoryMerge.preservingLoadedHistory(snapshot: detail, resident: state.detail)
+                if !deleted.isEmpty { detail.items.removeAll { deleted.contains($0.id) } }
+                storeCachedDetail(detailByMergingPendingMessages(detail), for: session.id,
+                    timelineRevision: state.timelineRevision)
+                if selectedSession?.id == session.id, update.status == .live { selectedTimelineLoadError = nil }
+                if let value = Int(revision) {
+                    ChatPerformanceTrace.timelineStage("page-applied", sessionID: session.id, revision: value)
+                }
+                if firstPageOnly { break }
+            } catch {
+                if !Task.isCancelled, selectedSession?.id == session.id {
+                    selectedTimelineLoadError = error.localizedDescription
+                    isLoadingDetail = false
+                }
             }
-            return nil
         }
-        guard !Task.isCancelled, sessionRouteIsCurrent(session) else { return nil }
-        // A snapshot is only a tail window. Keep earlier pages the user has
-        // already loaded instead of replacing the whole resident Timeline.
-        let reconciledDetail = mergePending(
-            SessionTimelineSnapshotHistoryMerge.preservingLoadedHistory(
-                snapshot: snapshot.detail,
-                resident: SessionTimelineRepository.shared.detail(for: session.id)
-            )
-        )
-        storeDetail(reconciledDetail, session.id, snapshot.timelineRevision)
-        ChatPerformanceTrace.timelineStage("published", sessionID: session.id, revision: snapshot.timelineRevision)
-        if selectedSession?.id == session.id {
-            clearSelectedLoadError()
-        }
-        return snapshot.timelineRevision
+        await handle.close()
     }
+}
 
-    private func sessionRouteIsCurrent(_ requested: TaskSession) -> Bool {
-        let current = currentSession(requested.id)
-        guard let current else { return false }
-        return SessionTimelineBindingReconciler.sameRoute(requested, current)
-    }
-
-    func acceptCommittedSessionRoute(_ committed: TaskSession) {
-        let session = appState.acceptSessionWorkspaceTransition(committed) ?? committed
-        SessionTimelineRepository.shared.rebindProviderIdentity(for: session)
-        routeTimelineSyncTasks[session.id]?.cancel()
-        let localRevision = SessionTimelineRepository.shared.timelineRevision(for: session.id)
-        routeTimelineSyncTasks[session.id] = Task { @MainActor [weak self] in
-            guard let self else { return }
-            _ = await self.synchronizeStoredTimeline(
-                for: session,
-                localRevision: localRevision,
-                forceSnapshot: true
-            )
-            guard self.sessionRouteIsCurrent(session) else { return }
-            self.routeTimelineSyncTasks[session.id] = nil
-        }
-    }
-
-    private func fetchTimelineChanges(
-        for session: TaskSession, after revision: Int
-    ) async -> SessionTimelineChangeEnvelope? {
-        await timelineReadAPI.fetchTimelineChanges(for: session, after: revision)
-    }
-
-    func fetchStoredDetail(
-        for session: TaskSession
-    ) async -> Result<(detail: SessionTimelineSnapshot, timelineRevision: Int), Error> {
-        await timelineReadAPI.fetchStoredDetail(for: session)
+extension CodexThreadItem {
+    init(syncMessage m: ClientMessage) {
+        self.init(id: m.id, turnId: m.turnId ?? m.id, turnStatus: m.executionTurn?.status ?? m.turnStatus ?? "",
+            type: m.type, title: m.title ?? "", text: m.text,
+            options: m.options?.map { .init(id: $0.id, label: $0.label, role: $0.role, index: nil, selected: $0.selected) },
+            status: m.status, createdAt: m.createdAt)
+        images = m.images.map { .init(managedPath: $0.managedPath, originalPath: nil, pixelWidth: $0.pixelWidth, pixelHeight: $0.pixelHeight) }
+        clientMessageId = m.clientMessageId
+        rawMetadataJSON = m.rawMetadataJSON
+        syncCoordinationEvent = m.coordinationEvent
+        syncReplyAssociation = m.replyAssociation
+        syncWithdrawn = m.withdrawn
+        withdrawalAvailable = m.withdrawalAvailable
+        taskId = m.queuedMessageTaskId ?? m.receiptWaitTaskId
+        coordinationProgress = m.coordinationProgress
+        executionPlan = m.executionPlan
+        subagentActivity = m.subagentActivity
+        toolExecution = m.toolExecution
+        changeSet = m.changeSet
+        userInput = m.userInput
+        executionTurn = m.executionTurn
+        processStartedAt = m.processStartedAt
+        processEndedAt = m.processEndedAt
+        executionBlock = m.executionBlock
+        userMessageStatus = m.userMessageStatus
+        deletionAvailable = m.deletionAvailable
+        queuePosition = m.queuePosition
+        processingError = m.processingError
+        sourceType = m.sourceType
+        localVisibility = m.localVisibility
+        presentationRole = m.presentationRole
+        presentationText = m.presentationText
+        collaborationDirection = m.collaborationDirection
+        collaborationSenderAgentId = m.collaborationSenderAgentId
+        collaborationSenderName = m.collaborationSenderName
+        collaborationRecipientAgentId = m.collaborationRecipientAgentId
+        collaborationRecipientName = m.collaborationRecipientName
+        collaborationInitiatorSessionId = m.collaborationInitiatorSessionId
+        collaborationInitiatorSessionTitle = m.collaborationInitiatorSessionTitle
+        collaborationInitiatorSessionKind = m.collaborationInitiatorSessionKind
+        collaborationRecipientSessionId = m.collaborationRecipientSessionId
+        collaborationRecipientSessionTitle = m.collaborationRecipientSessionTitle
+        collaborationRecipientSessionKind = m.collaborationRecipientSessionKind
+        collaborationSourceProjectId = m.collaborationSourceProjectId
+        collaborationSourceProjectName = m.collaborationSourceProjectName
+        collaborationTargetProjectId = m.collaborationTargetProjectId
+        collaborationTargetProjectName = m.collaborationTargetProjectName
+        collaborationRelation = m.collaborationRelation
+        collaborationRouteStatus = m.collaborationRouteStatus
+        collaborationRoutingVersion = m.collaborationRoutingVersion
+        collaborationMessageKind = m.collaborationMessageKind
+        collaborationProcessingStatus = m.collaborationProcessingStatus
+        collaborationConfirmationId = m.collaborationConfirmationId
+        collaborationConfirmationStatus = m.collaborationConfirmationStatus
+        collaborationAuthorizationKind = m.collaborationAuthorizationKind
+        collaborationChannelId = m.collaborationChannelId
+        automationName = m.automationName
+        messageOrigin = m.messageOrigin
+        automationRunStatus = m.automationRunStatus
+        automationRunError = m.automationRunError
+        automationTriggerType = m.automationTriggerType
+        automationEventType = m.automationEventType
+        automationRunId = m.automationRunId
+        automationEventOccurredAt = m.automationEventOccurredAt
+        automationScheduleType = m.automationScheduleType
+        automationRunAt = m.automationRunAt
+        automationNextRunAt = m.automationNextRunAt
+        automationIntervalSeconds = m.automationIntervalSeconds
+        automationConditionCheckIntervalSeconds = m.automationConditionCheckIntervalSeconds
+        automationProcessPollIntervalSeconds = m.automationProcessPollIntervalSeconds
+        automationExpiresAt = m.automationExpiresAt
+        systemEventKind = m.systemEventKind
+        systemEventReason = m.systemEventReason
+        systemEventSource = m.systemEventSource
+        collaborationSourceCorptieTaskId = m.collaborationSourceTaskId
+        collaborationTargetCorptieTaskId = m.collaborationTargetTaskId
     }
 }

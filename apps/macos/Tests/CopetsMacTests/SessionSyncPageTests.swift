@@ -1,0 +1,1 @@
+../../../ipad/Tests/SessionSyncPageTests.swift

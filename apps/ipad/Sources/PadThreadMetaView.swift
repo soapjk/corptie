@@ -6,7 +6,8 @@ import CorptieConversation
 /// execution state, activity text, then context / quota usage at the trailing
 /// edge. All values come from the capabilities projection and the usage read.
 struct PadThreadMetaView: View {
-    let session: ClientSession?
+    let executionStatus: String?
+    let activity: String?
     let capabilities: ClientSessionCapabilities?
     let usage: ClientSessionUsage?
     let refreshAccount: () async -> ClientSessionUsage?
@@ -24,8 +25,8 @@ struct PadThreadMetaView: View {
             readinessTitle: SessionReadinessPresentation.title(code: reason?.code),
             readinessMessage: SessionReadinessPresentation.message(code: reason?.code, fallback: reason?.message),
             readinessCode: reason?.code,
-            executionState: SessionExecutionState(executionStatus: session?.executionStatus),
-            activity: capabilities?.executionWait?.message ?? session?.activityStatus
+            executionState: SessionExecutionState(executionStatus: executionStatus),
+            activity: activity
         ) {
             if let usage {
                 PadUsageBar(usage: usage, compact: compactUsage, refreshAccount: refreshAccount)

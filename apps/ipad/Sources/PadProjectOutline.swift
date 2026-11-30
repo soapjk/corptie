@@ -8,6 +8,7 @@ import CorptieConversation
 /// shapes) differ. Rows read pre-indexed sets from `PadWorkspace` so a render never
 /// scans the inventory.
 struct PadProjectOutline: View {
+    @State private var syncSummaries = SessionSyncProjectSummaries()
     let connection: PadConnection
     @Bindable var workspace: PadWorkspace
     let projectAvatars: PadProjectAvatarStore
@@ -116,6 +117,11 @@ struct PadProjectOutline: View {
         .contentMargins(.bottom, isPhone ? 82 : 0, for: .scrollContent)
         .environment(\.layoutDirection, .rightToLeft)
         .scrollIndicators(.automatic)
+        .task(id: [selectedProjectID ?? "", connection.automationNotificationScope, connection.address,
+                   String(connection.connected), String(isActive)]) {
+            guard isActive, connection.connected, let project = selectedProjectID else { return }
+            await syncSummaries.observe(project: project, client: connection.sessionSyncClient(outbox: workspace.messageOutbox))
+        }
         .safeAreaInset(edge: .top, spacing: 0) { outlineToolbar }
         .background(WorkbenchCanvasSurface.color)
         .sheet(item: $processingTarget) { target in
@@ -356,12 +362,12 @@ struct PadProjectOutline: View {
             onOpenSession(session.id)
         } label: {
             HStack(spacing: ProjectOutlineMetrics.rowSpacing) {
-                SessionExecutionDot(state: SessionExecutionState(executionStatus: session.executionStatus))
-                Text(session.title)
+                SessionExecutionDot(state: SessionExecutionState(executionStatus: syncSummaries.summary(for: session.id)?.executionStatus ?? session.executionStatus))
+                Text(syncSummaries.summary(for: session.id)?.title ?? session.title)
                     .font(rowFont)
                     .lineLimit(1)
                 Spacer(minLength: 0)
-                if workspace.unreadSessionIDs.contains(session.id) {
+                if (syncSummaries.summary(for: session.id)?.unread ?? workspace.unreadSessionIDs.contains(session.id)) {
                     UnreadSessionDot()
                 }
             }
@@ -452,7 +458,7 @@ struct PadProjectOutline: View {
                     ForEach(discussions) { discussion in
                         let states = [showsPersistentSelection && workspace.selection == discussion.id ? "已选中" : "",
                             workspace.unreadSessionIDs.contains(discussion.id) ? "未读" : "",
-                            SessionExecutionState(executionStatus: discussion.executionStatus) == .running ? "运行中" : ""]
+                            SessionExecutionState(executionStatus: syncSummaries.summary(for: discussion.id)?.executionStatus ?? discussion.executionStatus) == .running ? "运行中" : ""]
                             .filter { !$0.isEmpty }.joined(separator: " · ")
                         Button { onOpenSession(discussion.id) } label: {
                             Label(states.isEmpty ? discussion.title : "\(discussion.title) · \(states)", systemImage: "bubble.left")
@@ -504,7 +510,7 @@ struct PadProjectOutline: View {
 
     private func projectDiscussionButton(_ discussion: ClientSession) -> some View {
         ProjectDiscussionButton(isSelected: showsPersistentSelection && workspace.selection == discussion.id,
-            isRunning: SessionExecutionState(executionStatus: discussion.executionStatus) == .running,
+            isRunning: SessionExecutionState(executionStatus: syncSummaries.summary(for: discussion.id)?.executionStatus ?? discussion.executionStatus) == .running,
             isActive: isActive, hasUnread: workspace.unreadSessionIDs.contains(discussion.id),
             accessibilityState: showsPersistentSelection && workspace.selection == discussion.id ? "已选中"
                 : workspace.unreadSessionIDs.contains(discussion.id) ? "未读会话" : "",
@@ -633,7 +639,9 @@ struct PadProjectOutline: View {
         }
     }
     private func taskRow(_ task: ClientTask, sessionID: String?) -> some View {
-        let activity = workspace.activityByTaskID[task.id]
+        let activity = syncSummaries.summary(for: sessionID).map {
+            TaskSessionActivity.resolve(hasBinding: true, sessionExecutionStatus: $0.executionStatus, taskExecutionStatus: task.executionStatus)
+        } ?? workspace.activityByTaskID[task.id]
             ?? .resolve(hasBinding: sessionID != nil, sessionExecutionStatus: workspace.executionByTaskID[task.id],
                         taskExecutionStatus: task.executionStatus)
         let isDeleting = task.deletionStatus == "deleting"
@@ -665,7 +673,7 @@ struct PadProjectOutline: View {
                     Label(LocalizedStringKey(reclamation.title), systemImage: reclamation.symbol)
                         .font(.caption2).fixedSize()
                 }
-                if let sessionID, workspace.unreadSessionIDs.contains(sessionID) {
+                if let sessionID, (syncSummaries.summary(for: sessionID)?.unread ?? workspace.unreadSessionIDs.contains(sessionID)) {
                     UnreadSessionDot()
                 }
             }

@@ -186,6 +186,8 @@ enum ConsoleSessionItemLayout {
 /// Shared interactive row in grouped and flat navigation. The container owns
 /// hierarchy disclosure, selection routing and resource-specific menus.
 struct ConsoleSessionListItem: View {
+    @Environment(SessionSyncProjectSummaries.self) private var summaries: SessionSyncProjectSummaries?
+    private var summary: SessionSyncProjectSummaries.Summary? { summaries?.summary(for: session?.id) }
     var showsHoverFeedback = true
     var inProjectOutline = false
     let title: String
@@ -200,7 +202,10 @@ struct ConsoleSessionListItem: View {
     let onOpen: () -> Void
 
     private var sessionActivity: TaskSessionActivity {
-        activity ?? .resolve(hasBinding: session != nil,
+        if let summary {
+            return .resolve(hasBinding: true, sessionExecutionStatus: summary.executionStatus, taskExecutionStatus: task?.executionStatus)
+        }
+        return activity ?? .resolve(hasBinding: session != nil,
             sessionExecutionStatus: session?.executionTaskStatus.rawValue,
             taskExecutionStatus: task?.executionStatus)
     }
@@ -224,7 +229,7 @@ struct ConsoleSessionListItem: View {
     }
 
     private var titleLabel: some View {
-        Text(title)
+        Text(task == nil && session?.resolvedSessionKind != .projectChat ? summary?.title ?? title : title)
             .font(WorkbenchTypography.font(for: .navigation))
             .fontWeight(.semibold)
             .layoutPriority(1)
@@ -294,7 +299,7 @@ struct ConsoleSessionListItem: View {
                 .help(description)
                 .accessibilityLabel(description)
         }
-        if isUnread {
+        if summary?.unread ?? isUnread {
             Circle()
                 .fill(Color.green)
                 .frame(width: 8, height: 8)

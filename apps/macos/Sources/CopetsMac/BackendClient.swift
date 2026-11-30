@@ -349,26 +349,6 @@ final class BackendClient: ObservableObject {
         reportError: { [weak self] in self?.lastError = $0 },
         errorMessage: { Self.errorMessage(from: $0) }
     )
-    private lazy var timelineSyncController = SessionTimelineSyncController(
-        baseURL: baseURL, appState: appState,
-        timelineDeltaProcessor: timelineDeltaProcessor, timelineReadAPI: timelineReadAPI,
-        activeSessions: { [weak self] in self?.sessions ?? [] },
-        currentSession: { [weak self] id in
-            self?.appState.session(id) ?? self?.archivedSessions.first(where: { $0.id == id })
-        },
-        currentSelectedSession: { [weak self] in self?.selectedSession },
-        mergePending: { [weak self] detail in
-            self?.detailByMergingPendingMessages(detail) ?? detail
-        },
-        storeDetail: { [weak self] detail, sessionID, revision in
-            self?.storeCachedDetail(detail, for: sessionID, timelineRevision: revision)
-        },
-        reportSelectedLoadError: { [weak self] message in
-            self?.selectedTimelineLoadError = message
-            self?.isLoadingDetail = false
-        },
-        clearSelectedLoadError: { [weak self] in self?.selectedTimelineLoadError = nil }
-    )
     lazy var timelineHistoryController = SessionTimelineHistoryController(
         baseURL: baseURL, selection: sessionSelectionController,
         sessionForID: { [weak self] id in
@@ -423,21 +403,12 @@ final class BackendClient: ObservableObject {
         loadProviders: { [weak self] in
             if let self { await self.loadProviders() }
         },
-        reconcileTimelineRevisions: { [weak self] in
-            if let self { await self.reconcileTimelineRevisionIndex() }
-        },
         loadAutomations: { [weak self] in
             if let self { await self.loadAutomations() }
         },
         selectedSession: { [weak self] in self?.selectedSession },
         loadScheduledTasks: { [weak self] session in
             if let self { await self.scheduledTaskController.refreshVisibleDetail(for: session) }
-        },
-        scheduleTimelineSync: { [weak self] session, revision in
-            self?.scheduleBackgroundTimelineSync(for: session, desiredRevision: revision)
-        },
-        timelineRevision: { [weak self] sessionID, revision in
-            self?.applyTimelineRevisionAdvance(sessionId: sessionID, revision: revision)
         },
         repositoryStatus: { [weak self] data in
             self?.scheduleSelectedRepositoryStatusEventRefresh(data: data)
@@ -552,9 +523,7 @@ final class BackendClient: ObservableObject {
     }
 
     func start() {
-        visibleTimelineRecovery?.cancel()
         eventStream.stop()
-        timelineSyncController.resetRouteTasks()
         performanceFixtureStreamTask?.cancel()
         let chatFeatures = ChatTimelineFeatureFlags.current
         if chatFeatures.fixtureMode == .standard {
@@ -572,24 +541,10 @@ final class BackendClient: ObservableObject {
             reconcileConnectedPresentation()
         }
         startEventStream()
-        visibleTimelineRecovery = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(15)) } catch { return }
-                guard let self else { return }
-                guard NSApp.isActive, self.viewingHistoricalThreadId == nil,
-                      let session = self.selectedSession else { continue }
-                self.timelineSyncController.probeVisibleSession(session)
-            }
-        }
         AppStateSyncController.shared.start()
-        // ActiveTimelineSyncEngine is the only live Timeline transport. Row
-        // selection binds resident local state and never creates a second,
-        // selected-only detail subscription.
     }
 
     func stop() {
-        visibleTimelineRecovery?.cancel()
-        visibleTimelineRecovery = nil
         eventStream.stop()
         eventRouter.stop()
         AppStateSyncController.shared.stop()
@@ -600,7 +555,6 @@ final class BackendClient: ObservableObject {
         scheduledTaskController.cancelEventRefresh()
         pendingVisibleTimelineCheck?.cancel()
         pendingVisibleTimelineCheck = nil
-        timelineSyncController.stop()
     }
 
     func reportNavigationError(sessionId: String) {
@@ -619,7 +573,6 @@ final class BackendClient: ObservableObject {
                 Self.quickMessageCache.connectionRecovered()
                 OperationNotificationManager.shared.recoverJobs()
                 if self.appState.isReachable {
-                    await self.reconcileTimelineRevisionIndex()
                     if let selectedSession = self.selectedSession {
                         async let automationLoad: Void = self.loadAutomations()
                         async let scheduledTaskLoad: Void = self.scheduledTaskController.refreshVisibleDetail(for: selectedSession)
@@ -762,70 +715,16 @@ final class BackendClient: ObservableObject {
         let activeSessionIDs = Set(nextSessions.map(\.id))
         var residentSessionIDs = activeSessionIDs
         if let selectedSession { residentSessionIDs.insert(selectedSession.id) }
-        timelineSyncController.retainActiveSessions(residentSessionIDs)
         retainResidentSessionCaches(activeSessionIDs: activeSessionIDs)
-        for sessionID in timelineSyncController.pruneKnownRevisions(keeping: residentSessionIDs) {
-            SessionTimelineRepository.shared.remove(sessionID)
-            collaborationConfirmationController.removePendingConfirmation(for: sessionID)
+        for id in Set((previousSessions ?? []).map(\.id)).subtracting(residentSessionIDs) {
+            SessionTimelineRepository.shared.remove(id)
+            collaborationConfirmationController.removePendingConfirmation(for: id)
         }
 
         let previous = sessionIndexStore.sessions
         let patch = SessionCollectionDiffer.patch(from: previous, to: nextSessions, revision: UInt64(max(0, appState.revision)))
         sessionIndexStore.apply(patch, authoritativeSessions: nextSessions)
         sessionsDidChange.send(nextSessions)
-        let previousByID = Dictionary(uniqueKeysWithValues: (previousSessions ?? []).map { ($0.id, $0) })
-        for session in nextSessions {
-            let desiredRevision = session.timelineRevision ?? 0
-            timelineSyncController.noteSessionRevision(session)
-            let resident = SessionTimelineRepository.shared.hasResidentDetail(for: session.id)
-            guard resident || session.id == selectedID else { continue }
-            let localRevision = resident
-                ? SessionTimelineRepository.shared.timelineRevision(for: session.id)
-                : -1
-            if SessionTimelineBackgroundSyncPolicy.shouldSchedule(
-                previousServerRevision: previousSessions == nil
-                    ? nil
-                    : previousByID[session.id]?.timelineRevision ?? 0,
-                desiredServerRevision: desiredRevision,
-                localRevision: localRevision
-            ) {
-                scheduleBackgroundTimelineSync(for: session, desiredRevision: desiredRevision)
-            }
-            // The state patch is unconditional, but the Timeline wake is not.
-            // Reconcile the selected Session once when execution terminates so
-            // a coalesced or missing wake cannot hide the final model reply.
-            if SessionTerminalTimelineReconciliation.shouldReconcile(
-                wasRunning: previousSessions == nil
-                    ? false
-                    : previousByID[session.id]?.executionTaskStatus == .running,
-                isRunning: session.executionTaskStatus == .running,
-                isSelected: session.id == selectedID,
-                messageCursorAdvanced: previousByID[session.id]?.lastAgentMessageSequence != session.lastAgentMessageSequence
-                    && SessionMessageCursorReconciliation.requiresSnapshot(
-                        serverSequence: session.lastAgentMessageSequence,
-                        cachedSequence: SessionTimelineRepository.shared.detail(for: session.id)?.lastAgentMessageSequence
-                    )
-            ) {
-                reconcileTerminalSessionTimeline(session)
-            }
-        }
-    }
-
-    private func reconcileTerminalSessionTimeline(_ session: TaskSession) {
-        let localRevision = SessionTimelineRepository.shared.timelineRevision(for: session.id)
-        Task { [weak self] in
-            guard let self else { return }
-            // A full snapshot is the only authority that also recovers the
-            // case where the resident revision already equals the server's but
-            // the stored items contain a newer terminal reply.
-            await SessionTerminalTimelineReconciliation.readSnapshot(isCurrent: {
-                self.sessionSelectionController.selectedSessionID == session.id
-            }, read: {
-                await self.synchronizeStoredTimeline(
-                    for: session, localRevision: localRevision, forceSnapshot: true
-                )
-            })
-        }
     }
 
     func retainResidentSessionCaches(activeSessionIDs: Set<String>? = nil) {
@@ -971,7 +870,6 @@ final class BackendClient: ObservableObject {
         CollaborationConfirmationController.pendingCollaborationConfirmation(in: detail)
     }
 
-    private var visibleTimelineRecovery: Task<Void, Never>?
     private var pendingVisibleTimelineCheck: Task<Void, Never>?
 
     func reconcileVisibleConversation(_ session: TaskSession) {
@@ -984,42 +882,18 @@ final class BackendClient: ObservableObject {
                   let selected = self.selectedSession, selected.id == session.id else { return }
             self.pendingVisibleTimelineCheck = nil
             NotificationCenter.default.post(name: .sessionTimelineBecameVisible, object: selected.id)
-            self.timelineSyncController.probeVisibleSession(selected)
         }
     }
 
-    func prioritizeVisibleTimeline() async {
-        await timelineSyncController.foregroundDidChange()
-    }
-
-    private func reconcileTimelineRevisionIndex() async {
-        await timelineSyncController.reconcileTimelineRevisionIndex()
-    }
-
-    private func applyTimelineRevisionAdvance(sessionId: String, revision: Int) {
-        timelineSyncController.applyTimelineRevisionAdvance(sessionId: sessionId, revision: revision)
-    }
-
-    private func scheduleBackgroundTimelineSync(for session: TaskSession, desiredRevision: Int) {
-        timelineSyncController.scheduleBackgroundTimelineSync(for: session, desiredRevision: desiredRevision)
-    }
-
-    func synchronizeStoredTimeline(
-        for session: TaskSession, localRevision: Int, forceSnapshot: Bool = false
-    ) async -> Bool {
-        await timelineSyncController.synchronizeStoredTimeline(
-            for: session, localRevision: localRevision, forceSnapshot: forceSnapshot
-        )
-    }
-
     private func acceptCommittedSessionRoute(_ committed: TaskSession) {
-        timelineSyncController.acceptCommittedSessionRoute(committed)
+        let session = appState.acceptSessionWorkspaceTransition(committed) ?? committed
+        SessionTimelineRepository.shared.rebindProviderIdentity(for: session)
     }
 
     func fetchStoredDetail(
         for session: TaskSession
     ) async -> Result<(detail: SessionTimelineSnapshot, timelineRevision: Int), Error> {
-        await timelineSyncController.fetchStoredDetail(for: session)
+        await timelineReadAPI.fetchStoredDetail(for: session)
     }
 
     var stopRequests: SessionStopRequests { sessionLifecycleController.stopRequests }
