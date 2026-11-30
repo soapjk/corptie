@@ -226,7 +226,8 @@ export const projectWorkspaceDataHandlers={
   const transitions={awaiting_confirmation:['queued','completed','canceled'],queued:['running','paused','cancellation_requested','canceled','replanning','completed'],running:['queued','paused','cancellation_requested','completed','failed','canceled','replanning'],paused:['queued','running','cancellation_requested','canceled','replanning','completed'],cancellation_requested:['paused','canceled','completed'],replanning:['queued','paused','canceled','completed'],failed:['queued','paused','replanning','canceled'],completed:[],canceled:[]};
   if(patch.status&&patch.status!==current.status&&!transitions[current.status]?.includes(patch.status))fail('INTEGRATION_JOB_TRANSITION_INVALID');
   const canceling = stopping || reviewingRollback || patch.auditEvent === 'rollback_confirmed' || current.status === 'cancellation_requested' || patch.status === 'canceled'
-    || patch.auditEvent === 'execution_canceled' || patch.phase === 'cancellation_cleanup_failed';
+    || patch.auditEvent === 'execution_canceled' || patch.auditEvent === 'sync_source_cancellation_verified'
+    || patch.phase === 'cancellation_cleanup_failed';
   const plan=canceling ? null : (patch.details?.plan??current.details?.plan);
   if(plan?.orchestration)projectWorkspaceDataHandlers.assertTaskIntegrationGraphFresh(store,plan.orchestration);
   if(plan?.taskScope){const root=store.getTask(plan.taskScope.rootTaskId),binding=root&&store.getTaskDeliveryBinding(root.id);

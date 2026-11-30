@@ -1375,6 +1375,25 @@ export class GitWorkspaceManager {
     };
   }
 
+  async abortSyncSource(input) {
+    const { item, repositoryId } = input;
+    return withWorktreeOperationLock(item.path, async () => {
+      const current = await this.inspectSyncWorktree(input);
+      if (!current.operationState) return;
+      const operation = input.syncStrategy === "merge" ? "merge" : "rebase";
+      if (current.isLocked || current.branchName !== item.branchName || current.operationState !== operation) {
+        throw integrationGitError("WORKTREE_RECHECK_UNSAFE", "当前 Git 操作与本轮同步不符，已保留现场。");
+      }
+      await this.store.assertStandaloneWorktreeMutation?.({ paths: [item.path], jobId: input.jobId });
+      const result = await this.recoverGitOperationLocked({
+        path: item.path, repositoryId, action: "abort", expectedOperation: operation, expectedHead: current.headOid
+      });
+      if (result.remainingOperation || result.headAfter !== (item.commitHead ?? item.sourceHeadBefore)) {
+        throw integrationGitError("SYNC_ABORT_INCOMPLETE", "撤销后仍有 Git 状态需要检查，请查看该 Worktree。");
+      }
+    });
+  }
+
   async rebaseIntegrationSource(input) {
     return withWorktreeOperationLock(input.path, async () => (await this.rebaseIntegrationSourceLocked(input)));
   }
