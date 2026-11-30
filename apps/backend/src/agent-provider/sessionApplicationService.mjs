@@ -75,6 +75,8 @@ export class SessionApplicationService {
       providerId: reference.providerId,
       providerName: this.registry.get(reference.providerId).descriptor.displayName,
       models: Array.isArray(catalog?.models) ? catalog.models : [],
+      defaultModel: catalog?.currentModel ?? null,
+      defaultReasoningLevel: catalog?.currentReasoningLevel ?? null,
       currentModel: session?.external?.currentModel ?? catalog?.currentModel ?? null,
       currentReasoningLevel: session?.external?.currentReasoningLevel
         ?? catalog?.currentReasoningLevel
@@ -1057,6 +1059,21 @@ export class SessionApplicationService {
       permissions,
       context
     );
+  }
+
+  async draftAccountUsageScope(providerId) {
+    const capability = AGENT_PROVIDER_CAPABILITIES.ACCOUNT_USAGE_SCOPE;
+    const canonical = this.registry.resolveId(providerId);
+    if (!canonical || !this.registry.supports(canonical, capability)) return null;
+    return this.registry.invoke(canonical, capability, { providerId: canonical, providerSessionId: null });
+  }
+
+  async accountUsageScope(sessionId, providerHint) {
+    const capability = AGENT_PROVIDER_CAPABILITIES.ACCOUNT_USAGE_SCOPE;
+    if (providerHint && (!this.registry.resolveId(providerHint) || !this.registry.supports(providerHint, capability))) return null;
+    const reference = await this.referenceFor(sessionId);
+    if (!this.registry.supports(reference.providerId, capability)) return null;
+    return this.registry.invoke(reference.providerId, capability, reference);
   }
 
   async readAccountUsage(sessionId, context = {}) {

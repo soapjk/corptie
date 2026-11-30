@@ -67,6 +67,9 @@ export function createProviderRuntimeRegistryComposition({
         return updateCodexProviderConfiguration(reference, { currentServiceTier: serviceTier });
       },
       updatePermissions: updateCodexProviderPermissions,
+      ...(typeof codexRuntime.accountUsageScope === "function" ? {
+        accountUsageScope: reference => codexRuntime.accountUsageScope(reference.providerSessionId)
+      } : {}),
       readAccountUsage: readCodexProviderAccountUsage,
       readSessionUsage: readCodexProviderSessionUsage,
       prepareWorkspaceTransition: switchCodexProviderWorkspace,

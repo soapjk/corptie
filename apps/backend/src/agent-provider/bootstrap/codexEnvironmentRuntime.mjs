@@ -1,4 +1,5 @@
 import { measureCurrentStartup as measure } from "../../utils/startupTiming.mjs";
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { stageNativeCodexThread } from "../../runtime/codexNativeThreadStorage.mjs";
 import { CodexProviderRuntime } from "./codexProviderRuntime.mjs";
@@ -20,6 +21,8 @@ export function createCodexEnvironmentRuntime({ registry, environment, prepare, 
   createRuntime = (options) => new CodexProviderRuntime(options), maxEnvironments = 4,
   canRelease = () => true, assertProfileReady = async () => {}, accountAuthentication, resolveSourceThread = () => null, ...options }) {
   const runtimes = new Map();
+  const quotaScopes = new Map();
+  const quotaProfile = threadId => accountAuthentication || !threadId ? registry.current : registry.forThread(threadId);
   const activity = new Map();
   const prepared = new Map();
   const accountTransitions = new Map();
@@ -243,6 +246,7 @@ export function createCodexEnvironmentRuntime({ registry, environment, prepare, 
       return !runtime || recyclable(profile.profileId, runtime);
     },
     async refreshAuthentication(profile) {
+      quotaScopes.delete(profile.profileId);
       const runtime = runtimes.get(profile.profileId);
       if (runtime && await recyclable(profile.profileId, runtime)) await release(profile.profileId);
     },
@@ -250,6 +254,7 @@ export function createCodexEnvironmentRuntime({ registry, environment, prepare, 
       return allRecyclable([...runtimes].filter(([id]) => activity.get(id)?.accountId === profile.profileId));
     },
     async recycleExecutionAccount(profile) {
+      quotaScopes.delete(profile.profileId);
       const matches = [...runtimes].filter(([id]) => activity.get(id)?.accountId === profile.profileId);
       if (!await allRecyclable(matches)) {
         throw switchError("CODEX_ACCOUNT_SWITCH_BUSY", "此账号仍有请求正在执行，请等待后重试。");
@@ -294,8 +299,13 @@ export function createCodexEnvironmentRuntime({ registry, environment, prepare, 
         return runtime.runEphemeralPrompt(input.executionPolicy === "no-tools" ? input : await attach(profile, input));
       });
     },
+    accountUsageScope(threadId) {
+      const id = quotaProfile(threadId).profileId;
+      if (!quotaScopes.has(id)) quotaScopes.set(id, randomUUID());
+      return quotaScopes.get(id);
+    },
     async readAccountRateLimits(threadId) {
-      const profile = accountAuthentication ? registry.current : threadId ? registry.forThread(threadId) : registry.current;
+      const profile = quotaProfile(threadId);
       return withExecutionRuntime(profile, runtime => runtime.readAccountRateLimits());
     },
     async close() {

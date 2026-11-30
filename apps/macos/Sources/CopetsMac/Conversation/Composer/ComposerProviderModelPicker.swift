@@ -139,8 +139,7 @@ struct ComposerProviderModelPicker<Options: View>: View {
                 return
             }
             do {
-                let response = try await ProviderCatalogAPI(baseURL: backend.baseURL, urlSession: .shared)
-                    .models(for: id, forceRefresh: reload > 0)
+                let response = try await catalog.api.models(for: id, forceRefresh: reload > 0)
                 guard !Task.isCancelled else { return }
                 downloaded = response
                 if case .draft = context, current { catalog.acceptModels(response, for: id) }
@@ -172,7 +171,7 @@ struct ComposerProviderModelPicker<Options: View>: View {
             }
             guard let model, changesProvider || model.id != activeModelID else { return }
             do {
-                _ = try await backend.configureComposer(session: session, route: "model", values: ["model": model.id])
+                _ = try await backend.configureComposer(session: session, setting: .model(model.id))
             } catch { note = error.localizedDescription }
         }
     }

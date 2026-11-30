@@ -218,10 +218,7 @@ extension PadWorkspace {
                     guard !Task.isCancelled, deliveryKey(connection) == generation else { return }
                     let identityScope = "\(serverID)|\(deviceID)|\(connection.deliveryTransportGeneration)"
                     if validatedDeliveryIdentityScope != identityScope {
-                        let request = try transport.endpoint.request(path: ["client", "v1", "me"])
-                        let (data, _) = try await transport.data(for: request)
-                        struct Identity: Decodable { let deviceId: String; let serverId: String }
-                        let identity = try JSONDecoder().decode(Identity.self, from: data)
+                        let identity = try await ClientDeviceConnectionAPI(transport: transport).identity()
                         guard identity.deviceId == deviceID, identity.serverId == serverID else {
                             throw ClientServiceFailure(statusCode: 409, code: "MESSAGE_IDENTITY_UNAVAILABLE")
                         }

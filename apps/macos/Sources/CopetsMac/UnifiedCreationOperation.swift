@@ -47,7 +47,7 @@ enum UnifiedCreationStage: String {
 protocol UnifiedCreationServing {
     var sendsLocalImages: Bool { get }
     func create(_ input: UnifiedCreationSubmission, progress: @escaping (UnifiedCreationStage) -> Void) async throws -> TaskSession
-    func configure(_ session: TaskSession, route: String, values: [String: String]) async throws -> TaskSession
+    func configure(_ session: TaskSession, setting: ClientHostSessionSetting) async throws -> TaskSession
     func importImage(_ url: URL, session: TaskSession) async throws -> ChatImageReference
     func send(_ input: UnifiedCreationSubmission, session: TaskSession, images: [ChatImageReference]) async throws
 }
@@ -81,9 +81,8 @@ extension UnifiedCreationDraft {
                 if !permissionsApplied {
                     if submission.supportsPermissions {
                         stage = .permissions
-                        session = try await service.configure(session, route: "permissions", values: [
-                            "sandbox": submission.permission.sandbox, "approvalPolicy": submission.permission.approval
-                        ])
+                        session = try await service.configure(session, setting: .permissions(
+                            sandbox: submission.permission.sandbox, approvalPolicy: submission.permission.approval))
                         createdSession = session
                     }
                     permissionsApplied = true
@@ -91,7 +90,7 @@ extension UnifiedCreationDraft {
                 if !serviceTierApplied {
                     if submission.supportsServiceTier {
                         stage = .serviceTier
-                        session = try await service.configure(session, route: "service-tier", values: ["serviceTier": submission.serviceTier])
+                        session = try await service.configure(session, setting: .serviceTier(submission.serviceTier))
                         createdSession = session
                     }
                     serviceTierApplied = true
@@ -169,8 +168,8 @@ final class UnifiedCreationService: UnifiedCreationServing {
         return session
     }
 
-    func configure(_ session: TaskSession, route: String, values: [String: String]) async throws -> TaskSession {
-        try await backend.configureComposer(session: session, route: route, values: values)
+    func configure(_ session: TaskSession, setting: ClientHostSessionSetting) async throws -> TaskSession {
+        try await backend.configureComposer(session: session, setting: setting)
     }
 
     func importImage(_ url: URL, session: TaskSession) async throws -> ChatImageReference {
@@ -186,15 +185,10 @@ final class UnifiedCreationService: UnifiedCreationServing {
                 return ClientDraftImage(fileName: url.lastPathComponent, data: data)
             }
         }.value
-        var request = URLRequest(url: backend.baseURL.appending(path: "sessions/\(session.id)/messages"))
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "content-type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: ["text": input.text,
-            "messageId": input.messageID, "deliveryId": input.deliveryID,
-            "images": images.map { ["managedPath": $0.managedPath] }, "mentions": [], "isChoiceSelection": false])
         do {
-            let (data, response) = try await MacCredentialServices.loopbackMessageSender.send(request,
-                baseURL: backend.baseURL, sessionID: session.id, messageID: input.messageID, images: localImages)
+            let (data, response) = try await MacCredentialServices.loopbackMessageSender.sendInitialMessage(
+                baseURL: backend.baseURL, sessionID: session.id, messageID: input.messageID,
+                deliveryID: input.deliveryID, text: input.text, managedPaths: images.map(\.managedPath), images: localImages)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                 throw BackendError.message(BackendClient.errorMessage(from: data) ?? L10n("发送失败，草稿已保留。"))
             }

@@ -13,7 +13,7 @@ final class ProviderCatalogStore: ObservableObject {
     @Published private(set) var loadedModelProvider: String?
     @Published private(set) var isLoadingCodexModels = false
 
-    private let api: ProviderCatalogAPI
+    let api: ClientProviderCatalogAPI
     private let publishError: (String?) -> Void
 
     /// Historic storage names are kept for existing callers. Detail never
@@ -35,7 +35,7 @@ final class ProviderCatalogStore: ObservableObject {
     }
 
     init(baseURL: URL, urlSession: URLSession = .shared, publishError: @escaping (String?) -> Void) {
-        self.api = ProviderCatalogAPI(baseURL: baseURL, urlSession: urlSession)
+        self.api = ClientProviderCatalogAPI(baseURL: baseURL, urlSession: urlSession)
         self.publishError = publishError
     }
 

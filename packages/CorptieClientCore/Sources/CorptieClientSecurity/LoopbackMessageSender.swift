@@ -13,9 +13,9 @@ public actor LoopbackMessageSender {
     private var loadedOutbox: ReliableMessageOutbox?
     private let transport: @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
-    public init(outbox: ReliableMessageOutbox,
+    public init(outbox: ReliableMessageOutbox, synchronizedSend: SynchronizedSend? = nil,
                 transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = { try await URLSession.shared.data(for: $0) }) {
-        self.synchronizedSend = nil
+        self.synchronizedSend = synchronizedSend
         self.makeOutbox = { outbox }
         self.loadedOutbox = outbox
         self.transport = transport
@@ -69,6 +69,24 @@ public actor LoopbackMessageSender {
             }
             throw LoopbackSubmissionError.awaitingConfirmation
         }
+    }
+
+    public func sendInitialMessage(baseURL: URL, sessionID: String, messageID: String,
+                                   deliveryID: String, text: String, managedPaths: [String],
+                                   images: [ClientDraftImage]) async throws -> (Data, URLResponse) {
+        let endpoint = try BackendEndpoint(baseURL)
+        guard endpoint.isLoopback else { throw ClientConnectionError.outsideEndpoint }
+        var request = try endpoint.request(path: ["sessions", sessionID, "messages"])
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if managedPaths.isEmpty && !text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/") {
+            request.setValue("1", forHTTPHeaderField: "X-Corptie-Session-Sync")
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "text": text, "messageId": messageID, "deliveryId": deliveryID,
+            "images": managedPaths.map { ["managedPath": $0] }, "mentions": [], "isChoiceSelection": false
+        ])
+        return try await send(request, baseURL: baseURL, sessionID: sessionID, messageID: messageID, images: images)
     }
 
     public func resume(baseURL: URL) { scheduleRecovery(baseURL) }

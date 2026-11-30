@@ -326,10 +326,7 @@ struct CorptieTaskCreateView: View {
         guard selectedProvider?.supports("configuration.model.list") == true else { return }
         modelLoading = true
         do {
-            let url = CorptieAppEnvironment.backendBaseURL.appending(path: "providers/\(provider)/models")
-            let (data, response) = try await URLSession.shared.data(from: url)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-            let result = try JSONDecoder().decode(CodexModelsResponse.self, from: data)
+            let result = try await modelCatalog.api.models(for: provider, forceRefresh: false)
             guard !Task.isCancelled, selectedProviderId == provider else { return }
             models = result.models
             modelProviderId = provider

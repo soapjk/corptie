@@ -916,7 +916,7 @@ async function codexEnvironmentHasActiveSession(profile) {
   const threads = await domainStore.listProviderActiveThreads("codex-app-server");
   return threads.some(id => codexEnvironmentRegistry.forThread(id).profileId === profile.profileId);
 }
-const { loadCodexModels, loadClaudeModels, invalidateProviderModels } = createProviderModelCatalogLoaders({
+const { loadCodexModels, loadClaudeModels, invalidateProviderModels, modelCatalogScope } = createProviderModelCatalogLoaders({
   store: domainStore, codexAppServerCommand, corptieCodexRuntimePaths, environmentForCommand,
   codexHome: () => codexEnvironmentRegistry.current.home,
   execFileAsync, readCodexDefaultConfig: () => readCodexDefaultConfig(codexEnvironmentRegistry.current.home), defaultWorkspacePath,
@@ -1260,6 +1260,7 @@ const codexAccounts = new CodexAccountManager({
   recycle: (profile) => codexRuntime.recycleExecutionAccount(profile),
   onSelected: async (profile) => {
     process.env.CODEX_HOME = profile.home;
+    invalidateProviderModels("codex-app-server");
     await firstRunSetup.invalidateConnectionTest("codex-app-server");
     sessionBindingReadinessProbe.invalidateProvider("codex-app-server");
     await domainStore.invalidateProviderSessionProjections("codex-app-server");
@@ -3145,6 +3146,7 @@ function startBackendRuntime() {
   firstScreenMaintenance.run(() => trackStartupMaintenance(taskSummaryService.start()));
   firstScreenMaintenance.run(() => worktreeAutoFollowService.start());
   startClientDeviceGateway({
+    modelCatalogScope,
     verificationBudgetService,executionChecklistService,
     sessionAbilityPreferences,
     projectInitializationService,

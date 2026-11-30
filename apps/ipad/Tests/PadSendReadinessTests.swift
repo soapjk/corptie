@@ -55,7 +55,8 @@ struct PadSendReadinessTests {
         let probe = SendReadinessProbe()
         let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1:19301")!)
         let transport = BackendTransport(endpoint: endpoint, data: { try await probe.respond($0) },
-            bytes: { _ in throw URLError(.cancelled) })
+            bytes: { _ in throw URLError(.cancelled) },
+            sessionSyncSocket: { SendReadinessSocket(probe: probe) })
         let connection = PadConnection(transportOverride: transport, credentials: .init(
             serverId: "server", deviceId: "device", accessToken: "fixture", refreshToken: "fixture",
             accessExpiresAt: .greatestFiniteMagnitude, refreshExpiresAt: .greatestFiniteMagnitude))
@@ -136,6 +137,7 @@ private actor SendReadinessProbe {
         {"schemaVersion":1,"sessionId":"session","readMessages":true,"composer":true,"send":{"available":\(available)},"stop":{"available":false},"reliableMessages":{"version":1,"maximumAgeSeconds":604800,"messageIdentityVersion":2}}
         """.utf8)
     }
+    func recordSend(_ text: String) { sentTexts.append(text) }
     func waitUntilHeld(_ count: Int) async {
         if gates.count >= count { return }
         await withCheckedContinuation { watchers.append((count, $0)) }
@@ -164,14 +166,7 @@ private actor SendReadinessProbe {
         let data: Data
         if path.hasSuffix("/capabilities") { data = Self.capabilitiesData(true) }
         else if path.hasSuffix("/me") { data = Data(#"{"deviceId":"device","serverId":"server"}"#.utf8) }
-        else if path.hasSuffix("/message-deliveries") {
-            let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
-            sentTexts.append(body["text"] as! String)
-            let id = body["requestId"] as! String
-            data = try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "sessionId": "session",
-                "requestId": id, "kind": "send", "status": "accepted", "updatedAt": "now",
-                "messageId": ClientSessionAPI.messageID(deviceID: "device", requestID: id)])
-        } else if path.hasSuffix("/messages") {
+        else if path.hasSuffix("/messages") {
             data = Data(#"{"schemaVersion":1,"sessionId":"session","items":[],"hasEarlier":false,"revision":1}"#.utf8)
         } else if path.hasSuffix("/usage") {
             data = Data(#"{"schemaVersion":1,"sessionId":"session"}"#.utf8)
@@ -180,6 +175,37 @@ private actor SendReadinessProbe {
         } else { data = Data(#"{"schemaVersion":1,"items":[],"hasMore":false}"#.utf8) }
         return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
     }
+}
+
+private final class SendReadinessSocket: SessionSyncSocket {
+    private let frames = AsyncStream<Data>.makeStream()
+    private let probe: SendReadinessProbe
+    init(probe: SendReadinessProbe) { self.probe = probe }
+
+    func send(_ text: String) async throws {
+        let frame = try JSONDecoder().decode(ClientInspectorValue.self, from: Data(text.utf8))
+        let reply: [String: ClientInspectorValue]
+        switch frame["type"].text {
+        case "hello":
+            reply = ["type": .string("ready"), "connectionId": .string("readiness-test"),
+                     "heartbeatMs": .number(15000), "maxFrameBytes": .number(262144)]
+        case "command":
+            await probe.recordSend(try #require(frame["params"]["text"].text))
+            reply = ["type": .string("receipt"), "status": .string("accepted"),
+                     "commandId": frame["commandId"], "sessionId": frame["sessionId"],
+                     "messageId": frame["params"]["clientMessageId"]]
+        default: return
+        }
+        frames.continuation.yield(try JSONEncoder().encode(reply))
+    }
+
+    func receive() async throws -> Data {
+        var iterator = frames.stream.makeAsyncIterator()
+        guard let frame = await iterator.next() else { throw CancellationError() }
+        return frame
+    }
+
+    func close() { frames.continuation.finish() }
 }
 
 /// The first response ignores cancellation until explicitly released. This

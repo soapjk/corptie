@@ -97,8 +97,13 @@ export function handleSessionTimelineHttpRequest({
     if (!provider) {
       sendJson(response, 400, { error: "Provider is required." });
     } else {
-      Promise.resolve().then(() => store.getProviderModelUsage(provider, model))
-        .then(usage => sendJson(response, 200, { account: usage?.account ?? { available: null, provider, model }, context: null, accountFresh: false }))
+      Promise.resolve().then(async () => {
+        const usage = await store.getProviderModelUsage(provider, model);
+        const scope = usage?.account?.accountScope;
+        const matches = typeof scope === "string" && scope.length > 0
+          && scope === await sessionApplicationService.draftAccountUsageScope(provider);
+        sendJson(response, 200, { account: matches ? usage.account : { available: null, provider, model }, context: null, accountFresh: false });
+      })
         .catch(error => sendJson(response, unifiedErrorStatus(error), {code: error.code, error: error.message}));
     }
     return true;

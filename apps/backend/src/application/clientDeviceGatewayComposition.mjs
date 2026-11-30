@@ -13,6 +13,7 @@ import { pairedDeviceActor } from "./clientDeviceAuthority.mjs";
 import { TaskCreationSettingsService } from "./taskCreationSettingsService.mjs";
 
 export function startClientDeviceGateway({
+  modelCatalogScope,
   store, storeSettings = store, messageStore, verificationBudgetService, executionChecklistService, environmentName, developmentPreview, worktreeIntegrationJobService, repositoryApplicationService, emitEvent,
   readSessionTimelineWindow, getTimelineReadPool, requireAsyncSessionReference, sessionContextReferenceService,
   artifactService, scheduledSessionTaskService, turnObservability, agentProviderRegistry,
@@ -164,6 +165,7 @@ export function startClientDeviceGateway({
         readResource: async (id, itemId, path) => chatResourceService.readMessageResource(await requireAsyncSessionReference(id), itemId, path)
       },
       composer: {
+        scope: provider => modelCatalogScope?.(agentProviderRegistry.resolveId(provider)) ?? null,
         read: id => sessionApplicationService.listModelsForSession(id),
         update: async (id, key, value) => {
           const reference = await requireAsyncSessionReference(id);
@@ -180,6 +182,7 @@ export function startClientDeviceGateway({
         return { actions: presented.actions ?? {}, readiness: presented.readiness ?? null, notReadyReason: presented.notReadyReason ?? null,
           executionWait: presented.executionWait ?? null };
       },
+      accountScope: developmentPreview ? null : (id, provider) => sessionApplicationService.accountUsageScope(id, provider),
       usage: (sessionId, { requireFreshAccount = false } = {}) =>
         readSessionUsage(sessionId, undefined, { requireFreshAccount }),
       // Same services the desktop entity routes call; the device layer adds permission, DTO and receipt boundaries.

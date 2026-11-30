@@ -859,14 +859,7 @@ struct SessionCapabilities: Codable, Equatable, Sendable {
     let canPrepareExecution: Bool?
 }
 
-struct ChatImageReference: Codable, Equatable, Hashable, Identifiable, Sendable {
-    let managedPath: String
-    let originalPath: String?
-    var pixelWidth: Int? = nil
-    var pixelHeight: Int? = nil
-
-    var id: String { managedPath }
-}
+typealias ChatImageReference = ClientImportedImage
 
 struct SessionActionAvailability: Codable, Equatable, Sendable {
     let available: Bool
@@ -1338,35 +1331,11 @@ struct SessionTimelineWindowResponse: Decodable, Sendable {
     let hasLater: Bool
 }
 
-struct SessionUsageResponse: Decodable, Equatable {
-    let account: CodexAccountUsage
-    let context: CodexContextUsage?
-    func matching(provider: String?, model: String?) -> Self? {
-        guard account.provider == provider, account.model == model else { return nil }
-        return self
-    }
-    var accountFresh: Bool? = nil
-    var accountLoadFailed: Bool? = nil
-    var contextLoadFailed: Bool? = nil
-    var resetForecast: CodexResetForecastSnapshot? = nil
-}
+typealias SessionUsageResponse = ClientHostSessionUsage
 
-struct CodexResetForecastSnapshot: Decodable, Equatable {
-    let forecast: CodexResetForecast?
-    let checkedAt: String?
-    let sourceHealthy: Bool?
-    let sourceError: String?
-    let sourceUrl: String?
-}
+typealias CodexResetForecastSnapshot = ClientHostForecastSnapshot
 
-struct CodexResetForecast: Decodable, Equatable {
-    let postId: String
-    let text: String
-    let url: String?
-    let publishedAt: String
-    let estimateLabel: String
-    let expiresAt: String
-}
+typealias CodexResetForecast = ClientHostResetForecast
 
 struct SessionUsageEventEnvelope: Decodable {
     let payload: SessionUsageEventPayload
@@ -1395,68 +1364,17 @@ struct SessionTransitionEventPayload: Decodable {
     let sessionId: String?
 }
 
-struct CodexAccountUsage: Decodable, Equatable {
-    let available: Bool?
-    let provider: String?
-    let model: String?
-    let rateLimits: CodexRateLimitSnapshot?
-    let rateLimitsByLimitId: [String: CodexRateLimitSnapshot]?
-    var rateLimitResetCredits: CodexRateLimitResetCredits? = nil
-}
+typealias CodexAccountUsage = ClientHostAccountUsage
 
-struct CodexRateLimitResetCredits: Decodable, Equatable {
-    let availableCount: Int
-    let credits: [CodexRateLimitResetCredit]?
+typealias CodexRateLimitResetCredits = ClientHostResetCredits
 
-    func availableExpirationDates(now: Date = .now) -> [Date] {
-        (credits ?? [])
-            .filter { $0.status == "available" }
-            .compactMap(\.expiresAt)
-            .filter { $0.isFinite && $0 > now.timeIntervalSince1970 }
-            .map(Date.init(timeIntervalSince1970:))
-            .sorted()
-    }
-}
+typealias CodexRateLimitResetCredit = ClientHostResetCredit
 
-struct CodexRateLimitResetCredit: Decodable, Equatable {
-    let id: String
-    let status: String
-    let expiresAt: Double?
-}
+typealias CodexRateLimitSnapshot = ClientHostRateLimit
 
-struct CodexRateLimitSnapshot: Decodable, Equatable {
-    let limitId: String?
-    let limitName: String?
-    let primary: CodexRateLimitWindow?
-    let secondary: CodexRateLimitWindow?
-}
+typealias CodexRateLimitWindow = ClientHostRateWindow
 
-struct CodexRateLimitWindow: Decodable, Equatable {
-    let usedPercent: Double?
-    let windowDurationMins: Int?
-    let resetsAt: Double?
-}
-
-struct CodexContextUsage: Decodable, Equatable {
-    /// Missing counters are unknown, while an explicitly reported zero is valid.
-    var displayValues: (used: Double, window: Double, percent: Double)? {
-        guard let window = contextWindow, window.isFinite, window > 0 else { return nil }
-        let used: Double
-        if let tokens = usedTokens, tokens.isFinite, tokens >= 0 {
-            used = min(tokens, window)
-        } else if let remaining = remainingTokens, remaining.isFinite, remaining >= 0, remaining <= window {
-            used = window - remaining
-        } else { return nil }
-        let percent = usedPercent.flatMap { $0.isFinite && $0 >= 0 && $0 <= 100 ? $0 : nil }
-            ?? used / window * 100
-        return (used, window, percent)
-    }
-
-    let usedTokens: Double?
-    let contextWindow: Double?
-    let remainingTokens: Double?
-    let usedPercent: Double?
-}
+typealias CodexContextUsage = ClientHostContextUsage
 
 struct SessionTimelineSnapshot: Decodable, Equatable, Sendable {
     let id: String
@@ -1492,35 +1410,9 @@ struct SessionTimelineSnapshot: Decodable, Equatable, Sendable {
     }
 }
 
-struct CodexModelsResponse: Decodable {
-    let currentModel: String?
-    let currentReasoningLevel: String?
-    let models: [CodexModel]
-}
+typealias CodexModelsResponse = ClientProviderModels
 
-struct AgentProviderDescriptor: Identifiable, Decodable, Equatable, Sendable {
-    var executionEnabled: Bool? = nil
-    var isExecutionEnabled: Bool { executionEnabled != false }
-    let id: String
-    let displayName: String
-    let transport: String
-    let aliases: [String]
-    let capabilities: [String]
-    let runtime: AgentProviderRuntimeDescriptor
-    let configuration: AgentProviderConfigurationDescriptor
-
-    func supports(_ capability: String) -> Bool {
-        capabilities.contains(capability)
-    }
-
-    func matches(_ providerIdentity: String?) -> Bool {
-        guard let providerIdentity else { return false }
-        let normalized = providerIdentity.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !normalized.isEmpty else { return false }
-        return id.lowercased() == normalized
-            || aliases.contains(where: { $0.lowercased() == normalized })
-    }
-}
+typealias AgentProviderDescriptor = ClientCatalogProvider
 
 extension Collection where Element == AgentProviderDescriptor {
     func descriptor(matching providerIdentity: String?) -> AgentProviderDescriptor? {
@@ -1546,26 +1438,13 @@ extension Collection where Element == AgentProviderDescriptor {
     }
 }
 
-struct AgentProviderRuntimeDescriptor: Decodable, Equatable, Sendable {
-    let lifecycle: String
-}
+typealias AgentProviderRuntimeDescriptor = ClientCatalogRuntime
 
-struct AgentProviderConfigurationDescriptor: Decodable, Equatable, Sendable {
-    let fields: [AgentProviderConfigurationField]
-}
+typealias AgentProviderConfigurationDescriptor = ClientCatalogConfiguration
 
-struct AgentProviderConfigurationField: Identifiable, Decodable, Equatable, Sendable {
-    let id: String
-    let type: String
-    let label: String?
-    let required: Bool?
-    let defaultValue: String?
-}
+typealias AgentProviderConfigurationField = ClientCatalogField
 
-struct AgentProvidersResponse: Decodable, Sendable {
-    let defaultProviderId: String?
-    let providers: [AgentProviderDescriptor]
-}
+typealias AgentProvidersResponse = ClientProviderDirectory
 
 enum SessionConnectionPresentation {
     static func isConnected(status: String?, usesManualConnection: Bool) -> Bool {
@@ -1591,19 +1470,9 @@ struct CodexSessionLookupResponse: Decodable, Equatable {
     let error: String?
 }
 
-struct CodexModel: Identifiable, Decodable, Equatable {
-    let id: String
-    let name: String
-    let description: String?
-    let defaultReasoningLevel: String?
-    let reasoningLevels: [String]?
-    let serviceTiers: [CodexServiceTier]?
-}
+typealias CodexModel = ClientCatalogModel
 
-struct CodexServiceTier: Decodable, Equatable {
-    let id: String
-    let name: String
-}
+typealias CodexServiceTier = ClientModelServiceTier
 
 struct SessionConfigurationCommandResponse: Decodable {
     let session: TaskSession

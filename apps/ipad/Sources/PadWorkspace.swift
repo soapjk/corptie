@@ -1145,50 +1145,10 @@ final class PadWorkspace {
     /// Account quota belongs to the provider/model, not to a Session timeline.
     /// Context remains Session-scoped. Keep this small and outside observation;
     /// only the selected usage projection invalidates the status row.
-    @ObservationIgnored private var accountUsageByProviderModel: [String: ClientSessionUsage.Account] = [:]
-    @ObservationIgnored private var accountUsageKeyOrder: [String] = []
-    private static let accountUsageCacheCapacity = 24
+    @ObservationIgnored private var accountUsageCache = ClientAccountUsageCache()
 
-    private func cacheAccount(_ account: ClientSessionUsage.Account, for key: String) {
-        accountUsageByProviderModel[key] = account
-        accountUsageKeyOrder.removeAll { $0 == key }
-        accountUsageKeyOrder.append(key)
-        while accountUsageKeyOrder.count > Self.accountUsageCacheCapacity {
-            accountUsageByProviderModel.removeValue(forKey: accountUsageKeyOrder.removeFirst())
-        }
-    }
-
-    private func accountKey(_ usage: ClientSessionUsage) -> String? {
-        if let route = usage.route {
-            guard !route.providerId.isEmpty else { return nil }
-            return route.providerId + "\u{1f}" + (route.modelId ?? "")
-        }
-        guard let provider = usage.account?.provider, !provider.isEmpty else { return nil }
-        return provider + "\u{1f}" + (usage.account?.model ?? "")
-    }
-
-    /// A direct usage read is authoritative. Resident timeline snapshots may
-    /// carry older account data, so they only seed an empty shared cache.
     func applyUsage(_ incoming: ClientSessionUsage?, authoritative: Bool = false) {
-        guard let incoming else { selectedSessionUsage = nil; return }
-        guard let key = accountKey(incoming) else { selectedSessionUsage = incoming; return }
-        let matchingAccount: ClientSessionUsage.Account?
-        if let route = incoming.route, let account = incoming.account,
-           account.provider != route.providerId || account.model != route.modelId {
-            matchingAccount = nil
-        } else {
-            matchingAccount = incoming.account
-        }
-        if let account = matchingAccount,
-           (authoritative && incoming.accountFresh != false)
-            || (account.available == true && accountUsageByProviderModel[key] == nil) {
-            cacheAccount(account, for: key)
-        }
-        let sharedAccount = accountUsageByProviderModel[key] ?? matchingAccount
-        let projected = ClientSessionUsage(
-            schemaVersion: incoming.schemaVersion, sessionId: incoming.sessionId,
-            route: incoming.route,
-            context: incoming.context, account: sharedAccount, accountFresh: incoming.accountFresh)
+        let projected = accountUsageCache.project(incoming, authoritative: authoritative)
         if selectedSessionUsage != projected { selectedSessionUsage = projected }
     }
     var composerConfiguration: ClientComposerConfiguration?
@@ -1385,6 +1345,7 @@ final class PadWorkspace {
         let scope = authorityScope(connection)
         guard timelineAuthorityScope != scope else { return }
         authoritativeTimelineSessionIDs.removeAll(keepingCapacity: true)
+        accountUsageCache = ClientAccountUsageCache()
         timelineAuthorityScope = scope
     }
 
@@ -2113,7 +2074,8 @@ final class PadWorkspace {
     }
 
     func presentationReadKey(_ connection: PadConnection) -> String {
-        "\(selection ?? "")|\(presentationScope(connection))|\(timelineGeneration)|\(messageRevision)|\(capabilities?.composer == true)|\(capabilities?.currentModel ?? "")|\(capabilities?.currentReasoningLevel ?? "")"
+        let switches = "\(capabilities?.switchModel?.available == true)|\(capabilities?.switchReasoning?.available == true)"
+        return "\(capabilities?.modelCatalogScope ?? "")|\(switches)|\(selection ?? "")|\(presentationScope(connection))|\(timelineGeneration)|\(messageRevision)|\(capabilities?.composer == true)|\(capabilities?.currentModel ?? "")|\(capabilities?.currentReasoningLevel ?? "")"
     }
 
     /// View-owned, cancellable presentation reads. No inventory traversal or
@@ -2141,9 +2103,12 @@ final class PadWorkspace {
     private func loadComposerPresentation(_ connection: PadConnection) async {
         guard capabilities?.composer == true,
               composerConfiguration == nil
+                || capabilities?.modelCatalogScope != composerConfiguration?.modelCatalogScope
+                || capabilities?.switchModel.map({ $0.available != composerConfiguration?.switchModel.available }) == true
+                || capabilities?.switchReasoning.map({ $0.available != composerConfiguration?.switchReasoning.available }) == true
                 || capabilities?.currentModel != composerConfiguration?.currentModel
                 || capabilities?.currentReasoningLevel != composerConfiguration?.currentReasoningLevel else { return }
-        await configureComposer(connection)
+        await configureComposer(connection, useSharedCatalog: true)
     }
 
     func sendControlEnabled(_ connection: PadConnection, sessionID: String) -> Bool {
@@ -2249,7 +2214,7 @@ final class PadWorkspace {
         }
     }
 
-    func configureComposer(_ connection: PadConnection, update: [String: String]? = nil) async {
+    func configureComposer(_ connection: PadConnection, update: [String: String]? = nil, useSharedCatalog: Bool = false) async {
         guard let id = selection, capabilities?.composer == true else { return }
         let scope = presentationScope(connection)
         // Keep explicit mutation submissions single-flight. Only presentation
@@ -2272,7 +2237,12 @@ final class PadWorkspace {
         }
         do {
             let api = ClientSessionAPI(transport: try await connection.transport())
-            let result = try await api.composer(sessionId: routedID, update: update)
+            let result: ClientComposerConfiguration
+            if useSharedCatalog, update == nil, let capabilities, capabilities.sessionId == routedID {
+                result = try await api.presentationComposer(capabilities)
+            } else {
+                result = try await api.composer(sessionId: routedID, update: update)
+            }
             guard presentationScope(connection) == scope, selection == id, generation == composerGeneration, !Task.isCancelled else { return }
             composerConfiguration = result
             clearConversationReadNotice(update == nil ? .composer : .updateComposer)

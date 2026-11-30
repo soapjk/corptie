@@ -66,7 +66,7 @@ struct PadSessionUsageTests {
                 account: .init(available: true, provider: "codex", model: model,
                     rateLimits: .init(limitId: "codex", limitName: "Codex",
                         primary: .init(usedPercent: quotaUsed, windowDurationMins: 300, resetsAt: nil),
-                        secondary: nil), rateLimitsByLimitId: nil))
+                        secondary: nil), rateLimitsByLimitId: nil, accountScope: "test-account"))
         }
         let oldA = snapshot("session:a", used: 10, quotaUsed: 20)
         let oldB = snapshot("session:b", used: 40, quotaUsed: 35)
