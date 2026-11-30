@@ -23,6 +23,7 @@ import { migrateTaskCreationState } from "./taskCreationStateMigrations.mjs";
 import { migrateSessionEventStorage } from "./sessionEventEvolutionMigrations.mjs";
 import { ensureMemoryFoundationTables, migrateMemoryMessageSources, quarantineLegacyExtractionNoise,
   quarantinePreModelExtractionCandidates, migrateLegacyMemoryTopics } from "./memoryFoundationMigrations.mjs";
+import { installDispatchMemoryAudit } from "../dispatchMemoryAudit.mjs";
 import { migrateMemoryRecallVersions } from "./memoryRecallVersionMigrations.mjs";
 import { ensureCollaborationDirectoryTables, migrateServiceRoleReference } from "./collaborationDirectoryMigrations.mjs";
 import { ensureHubFoundationTables } from "./hubFoundationMigrations.mjs";
@@ -291,6 +292,16 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     steps.ensureSkillTables();
     steps.ensureStateSyncTables();
     steps.ensureProviderEventPipelineTables();
+    ensureColumn("memory_recall_audit", "entry_set_id", "TEXT");
+    installDispatchMemoryAudit(db);
+    db.run(`CREATE TRIGGER IF NOT EXISTS memory_dispatch_accepted AFTER UPDATE OF provider_acknowledged_at ON message_deliveries
+      WHEN NEW.provider_acknowledged_at IS NOT NULL AND OLD.provider_acknowledged_at IS NULL BEGIN
+      UPDATE memory_dispatch_audits SET status='provider_accepted',pending=1
+        WHERE delivery_id=NEW.delivery_id AND attempt=NEW.attempt_count AND status IN ('context_included','dispatch_failed'); END;
+      CREATE TRIGGER IF NOT EXISTS memory_dispatch_failed AFTER UPDATE OF status ON message_deliveries
+      WHEN OLD.status='dispatching' AND NEW.status IN ('queued','failed','cancelled') AND NEW.provider_acknowledged_at IS NULL BEGIN
+      UPDATE memory_dispatch_audits SET status='dispatch_failed',pending=1
+        WHERE delivery_id=NEW.delivery_id AND attempt=OLD.attempt_count AND status='context_included'; END`);
     report(5); // pipeline
     migrateAutomationTimelineV2({ db, selectAll, selectOne, runDataMigrationOnce });
     runDataMigrationOnce("unreceived-message-delete-capability-v1", () => {

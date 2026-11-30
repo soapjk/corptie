@@ -22,7 +22,7 @@ export function createSessionMessageOperation({
   onTurnAccepted = () => {},
   ensureCollaborationAgentForSession, registerRuntimeQueuedWork,
   runtimeQueuePosition, publishProviderEventOutbox, scheduleAgentWorkDrain,
-  scheduleMemoryExtraction = null, memoryTopicService = null, stopChildren = null
+  scheduleMemoryExtraction = null, stopChildren = null
 }) {
 async function recordDispatchError(error, sessionId, deliveryId, status, taskId) {
   const context = { sessionId, taskId, messageId: deliveryId, stage: error.stage ?? "provider_dispatch" };
@@ -240,32 +240,40 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   // Recheck the live route, execution and delivery under the writer's transaction.
   // Only its committed dispatch claim permits the external Provider effect.
   let claim;
-  try {
-    claim = await store.beginMessageDispatch({ sessionId: routedSessionId, deliveryId,
-      reference: databaseReference(reference), startedAt: now() });
-  } catch (error) {
-    if (error.outcome === "not_submitted" || error.outcome === "unknown" || error.committed === true) {
-      Object.assign(error, { stage: "message_dispatch_claim", dispatchState: "not_sent", deliveryId });
+  const claimDispatch = async auditRecords => {
+    try {
+      claim = await store.beginMessageDispatch({ sessionId: routedSessionId, deliveryId,
+        reference: databaseReference(reference), startedAt: now(), auditRecords });
+    } catch (error) {
+      if (error.outcome === "not_submitted" || error.outcome === "unknown" || error.committed === true) {
+        Object.assign(error, { stage: "message_dispatch_claim", dispatchState: "not_sent", deliveryId });
+      }
+      throw error;
     }
-    throw error;
-  }
-  if (!claim.allowed) throw Object.assign(new Error("Queued message cannot enter Provider dispatch."), {
-    code: claim.code, statusCode: 409,
-    ...(claim.code === "MESSAGE_DELIVERY_ALREADY_CLAIMED" ? { dispatchState: "unknown", deliveryStatus: claim.delivery?.status } : { dispatchState: "not_sent" })
-  });
-  logSessionMessageLatency(latencyTrace, "provider_dispatch_started", { providerId: reference.providerId });
+    if (!claim.allowed) throw Object.assign(new Error("Queued message cannot enter Provider dispatch."), {
+      code: claim.code, statusCode: 409,
+      ...(claim.code === "MESSAGE_DELIVERY_ALREADY_CLAIMED" ? { dispatchState: "unknown", deliveryStatus: claim.delivery?.status } : { dispatchState: "not_sent" })
+    });
+    logSessionMessageLatency(latencyTrace, "provider_dispatch_started", { providerId: reference.providerId });
+  };
+  const deferClaim = deliveryId && sessionApplicationService.sendMessageWithClaim;
+  if (!deferClaim) await claimDispatch();
   let result;
   let receipt;
   try {
-    result = validateConversationSendReceipt(await sessionApplicationService.sendMessage(
-      sessionId,
-      await resolvedConversationMessage(reference, message, latencyTrace),
-      { before, latencyTrace, options, source, submit: options.submit, idempotencyKey: deliveryId }
-    ));
+    const resolved = await resolvedConversationMessage(reference, message, latencyTrace);
+    const context = { before, latencyTrace, options, source, submit: options.submit, idempotencyKey: deliveryId };
+    result = validateConversationSendReceipt(deferClaim
+      ? await sessionApplicationService.sendMessageWithClaim(sessionId, resolved, context, claimDispatch)
+      : await sessionApplicationService.sendMessage(sessionId, resolved, context));
     receipt = await store.recordMessageDispatchReceipt({ sessionId: routedSessionId, deliveryId,
       reference: databaseReference(reference), result: databaseSendReceipt(result), timestamp: now(),
       operation: options.agentTask ? { taskId: options.agentTask.taskId, startedAt: options.agentTask.startedAt ?? null } : null });
   } catch (error) {
+    if (!claim?.allowed) {
+      if (!error.dispatchState) error.dispatchState = "not_sent";
+      throw error;
+    }
     // A database acknowledgement can be lost after commit. Neither a retry nor
     // a compensating failure write is justified without a new durable proof.
     if ((result && error.outcome === "not_submitted") || (error.dispatchState !== "not_sent" && (error.outcome === "unknown" || error.committed === true))) {
@@ -446,10 +454,6 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
     createdAt: now()
   });
   logSessionMessageLatency(latencyTrace, "admission_committed");
-  // In-memory only: a newly admitted message supersedes optional work even
-  // before its turn reaches context assembly. Never compromise durable admission.
-  try { Promise.resolve(memoryTopicService?.requestUpdate(session, message.text, messageId)).catch(() => console.warn("[memory-topic] optional scheduling unavailable")); }
-  catch { console.warn("[memory-topic] optional scheduling unavailable"); }
   delete persistedSource.clientReceipt;
   const task = created.task;
   const stop = await parentStopCommand(session, message, task);

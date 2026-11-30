@@ -77,6 +77,9 @@ export class AsyncCorptieStore {
   get configPath() { return this.metadata?.configPath; }
   get dataRoot() { return this.metadata?.dataRoot; }
   get config() { return this.metadata?.config; }
+  get writerIdle() {
+    return Boolean(this.#writes && !this.#writes.queue.length && this.#writes.slots.every(slot => slot?.ready && !slot.current));
+  }
   get closed() { return this.#closed; }
 
   async initialize(paths = null) {

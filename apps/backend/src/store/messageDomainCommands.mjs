@@ -1,3 +1,4 @@
+import { stageDispatchAudits } from "./dispatchMemoryAudit.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import { parseJson } from "./storedJson.mjs";
@@ -106,7 +107,7 @@ export const messageDomainHandlers = Object.freeze({
         || (route?.transitionState && !recoveryAdmission)) fail("STALE_WORKSPACE_ROUTE");
     return store.createUserMessageDelivery(input);
   },
-  beginMessageDispatch(store, { sessionId, deliveryId, reference, startedAt }) {
+  beginMessageDispatch(store, { sessionId, deliveryId, reference, startedAt, auditRecords }) {
     const session = store.getSession(sessionId);
     if (!session || session.deletedAt || session.archived) return { allowed: false, code: "SESSION_UNAVAILABLE" };
     const route = store.getLogicalSessionByLegacySessionId(sessionId);
@@ -136,6 +137,7 @@ export const messageDomainHandlers = Object.freeze({
       }
       const updated = store.updateMessageDelivery(deliveryId, { status: "dispatching",
         attemptCount: delivery.attemptCount + 1, lastAttemptAt: startedAt, lastError: null });
+      stageDispatchAudits(store, auditRecords, session, updated, startedAt);
       return { allowed: true, delivery: updated };
     }
     return { allowed: true, delivery: null };

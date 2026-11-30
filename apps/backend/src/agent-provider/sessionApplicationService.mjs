@@ -33,6 +33,7 @@ export class SessionApplicationService {
     this.persistRenamedSession = options.persistRenamedSession ?? null;
     this.persistModelSelection = options.persistModelSelection ?? null;
     this.resolveMessageContext = options.resolveMessageContext ?? null;
+    this.standaloneMemoryAudit = options.standaloneMemoryAudit;
     this.observeMemoryDispatch = options.observeMemoryDispatch ?? null;
     this.assertMessageDispatchAllowed = options.assertMessageDispatchAllowed ?? null;
     this.recoverUnavailableSession = options.recoverUnavailableSession ?? null;
@@ -689,7 +690,11 @@ export class SessionApplicationService {
     }
   }
 
-  async sendMessage(sessionId, message, context = {}) {
+  sendMessageWithClaim(sessionId, message, context, claim) {
+    return this.sendMessage(sessionId, message, context, claim);
+  }
+
+  async sendMessage(sessionId, message, context = {}, claim = null) {
     let reference;
     try {
       reference = await this.referenceFor(sessionId);
@@ -713,7 +718,17 @@ export class SessionApplicationService {
     } catch (error) {
       throw withDispatchStateNotSent(error);
     }
-    if (coordinated) return this.coordinationTurns.send(reference, message, context);
+    if (coordinated) {
+      await claim?.([]);
+      return this.coordinationTurns.send(reference, message, context);
+    }
+    const dispatchAuditRecords = claim || this.standaloneMemoryAudit ? [] : null;
+    let stagedIds = [];
+    const settleAudit = async status => {
+      if (!stagedIds.length) return;
+      try { await this.standaloneMemoryAudit.settle(reference.sessionId, stagedIds, status); }
+      catch (error) { console.warn("[session-memory] standalone audit settlement failed", error.code ?? error.name); }
+    };
     try {
     let sessionContext;
     let dispatchReference;
@@ -725,7 +740,7 @@ export class SessionApplicationService {
       const assemblyStartedAt = Date.now();
       logSessionMessageLatency(context.latencyTrace, "context_assembly_started");
       sessionContext = this.resolveMessageContext
-        ? await Promise.resolve().then(() => this.resolveMessageContext(prepared, { ...context, message })).catch((error) => {
+        ? await Promise.resolve().then(() => this.resolveMessageContext(prepared, { ...context, message, dispatchAuditRecords })).catch((error) => {
           // Context assembly is local; its failure says nothing about Provider health.
           const failure = withDispatchStateNotSent(error);
           failure.stage = "context_assembly";
@@ -773,9 +788,15 @@ export class SessionApplicationService {
       // admit one last unrestricted execution.
       if (await this.coordinationTurns?.enabled(dispatchReference, context.options?.agentTask?.source ?? context.source)) {
         contextReceipt.reject();
+        await claim?.([]);
         return this.coordinationTurns.send(dispatchReference, message, context);
       }
       context.signal?.throwIfAborted();
+      if (claim) await claim(dispatchAuditRecords);
+      else if (dispatchAuditRecords?.length) {
+        await this.standaloneMemoryAudit.stage(reference.sessionId, dispatchAuditRecords);
+        stagedIds = dispatchAuditRecords.map(record => record.id);
+      }
       const range = dispatchReference.metadata?.providerMetadata?.historyHandoff;
       if (range) {
         const delivery = context.idempotencyKey ?? randomUUID();
@@ -804,14 +825,16 @@ export class SessionApplicationService {
         await this.updateHistoryDelivery(dispatchReference.bindingId, historyDelivery, "unsent");
       }
       contextReceipt.reject();
-      await this.#recordMemoryDispatch(sessionContext, "provider_rejected");
+      await settleAudit(error.dispatchState === "not_sent" ? "provider_rejected" : "dispatch_failed");
+      if (!dispatchAuditRecords?.length) await this.#recordMemoryDispatch(sessionContext, "provider_rejected");
       throw error;
     }
     // The Provider has returned from dispatch. Keep context admission committed
     // even when its receipt is malformed; rejecting it as unsent can replay work.
     contextReceipt.commit();
-    await this.#recordMemoryDispatch(sessionContext, "provider_accepted");
+    if (!dispatchAuditRecords?.length) await this.#recordMemoryDispatch(sessionContext, "provider_accepted");
     const receipt = validateConversationSendReceipt(result);
+    if (receipt.delivery === "accepted") await settleAudit("provider_accepted");
     if (historyDelivery && receipt.delivery === "accepted") {
       await this.updateHistoryDelivery(dispatchReference.bindingId, historyDelivery, "accepted");
     }

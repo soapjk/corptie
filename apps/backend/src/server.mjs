@@ -652,14 +652,13 @@ function publishMemorySourceChanges(rows) {
   }
 }
 const taskSessionProjection = createTaskSessionProjection({
-  store: domainStore, memoryScheduler: memoryExtractionScheduler, memoryTopicService,
+  store: domainStore, memoryScheduler: memoryExtractionScheduler,
   emitEvent, sessionWithLogicalWorkspace
 });
 const { settleEntityTaskFromSession, settleTaskForWorkspaceContinuation, reconcileEntityTasksAtStartup } = taskSessionProjection;
 let settleMcpTurn = () => {};
 const handleCommittedProviderTerminalLifecycle = createProviderTerminalLifecycle({
   store: domainStore,
-  flushMemoryTopics: sessionId => memoryTopicService?.flushPending(sessionId),
   continuePendingWorkspaceTransition: (...args) => continuePendingWorkspaceTransition(...args),
   continuePendingProviderSwitch: (...args) => continuePendingProviderSwitch(...args),
   resumeWorkAfterTransition, scheduleAgentWorkDrain,
@@ -2475,7 +2474,6 @@ const sessionMessageOperation = createSessionMessageOperation({
   runtimeQueuePosition, publishProviderEventOutbox, scheduleAgentWorkDrain,
   stopChildren: createParentChildStop({store:domainStore, readOnly:developmentPreview, interrupt:interruptUnifiedSession,
     notifyChild: child => emitEvent("TaskChanged",{action:"child-paused-by-user",entity:child})}),
-  memoryTopicService,
   scheduleMemoryExtraction: (sessionId, reason) => memoryExtractionScheduler.request(sessionId, reason)
 });
 
@@ -2977,6 +2975,20 @@ domainStore.setStateDirtyListener(() => {
   if (!developmentPreview && backendStoreReady) void drainCoordinationEffects().catch(error => logError("coordination.effects", error));
 });
 domainStore.setTimelineDirtyListener(scheduleTimelineChangePublish);
+if (!developmentPreview) {
+  // Yield the single writer between batches. The durable cursor survives restarts.
+  const drainAudit = async () => {
+    let delay = 1000;
+    try {
+      if (backendStoreReady && domainStore.writerIdle && await domainStore.hasDispatchAuditWork() && domainStore.writerIdle) {
+        await domainStore.projectDispatchAudit();
+        delay = 25;
+      }
+    } catch (error) { logError("memory.dispatch-audit", error); }
+    setTimeout(drainAudit, delay).unref();
+  };
+  setTimeout(drainAudit, 1000).unref();
+}
 // Resource registration is independent of desktop dependencies and never starts
 // an input service. Read-only Development snapshots retain their existing data.
 if (!developmentPreview && process.platform === "darwin") {

@@ -1,3 +1,4 @@
+import { hasDispatchAuditWork, projectDispatchAudit, stageDispatchAudits } from "./dispatchMemoryAudit.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { MemoryExtractor } from "../application/memoryExtractor.mjs";
 import { MemoryOperationService } from "../application/memoryOperationService.mjs";
@@ -36,8 +37,33 @@ export function createMemoryDomain(store) {
     readMemoryExtractionCandidates: input => { extractor.resolveExecutionScope(input.sessionId, input); return store.readExtractionCandidates(input); },
     readMemoryExtractionProgress: (sessionId, backfill) => { extractor.resolveExecutionScope(sessionId); return extractor.extractionProgress(sessionId, backfill); },
     readLegacyMemoryClassificationPage: () => extractor.readLegacyClassificationPage(),
+    readDispatchPreferences: (scope, profile) => {
+      assertScope(store, scope);
+      const now = Date.now();
+      const rows = store.selectAll(`SELECT id,snapshot_revision,owner_type,content,created_at,kind,delivery_mode,
+        promotion_status,trust_level,source_type,applies_to_json,expires_at FROM memories
+        WHERE kind='preference' AND delivery_mode='applicable_preference' AND revoked_at IS NULL
+          AND ((owner_type='global' AND owner_id='user:local') OR (owner_type='project' AND owner_id=?)
+            OR (owner_type='task' AND owner_id=?))`, [scope.projectId ?? null, scope.taskId ?? null]);
+      const visible = rows.filter(row => !row.expires_at || Date.parse(row.expires_at) > now);
+      return recall.selectApplicablePreferences(scope, profile, visible).map(({id, snapshot_revision, owner_type, content}) =>
+        ({id, snapshot_revision, owner_type, content}));
+    },
+    stageStandaloneMemoryAudit: (sessionId, records) => {
+      stageDispatchAudits(store, records, requireSession(store, sessionId), null, new Date().toISOString());
+      return true;
+    },
+    settleStandaloneMemoryAudit: (sessionId, ids, status) => {
+      if (!["provider_accepted","provider_rejected","dispatch_failed"].includes(status)) fail("MEMORY_INJECTION_STATUS_INVALID");
+      store.db.run(`UPDATE memory_dispatch_audits SET status=?,pending=1 WHERE session_id=? AND delivery_id IS NULL
+        AND status='context_included' AND id IN (SELECT value FROM json_each(?))`, [status,sessionId,JSON.stringify(ids)]);
+      return true;
+    },
+    hasDispatchAuditWork: () => hasDispatchAuditWork(store),
+    projectDispatchAudit: () => { projectDispatchAudit(store); return true; },
     readMemoryRecallSnapshot: scope => recallSnapshot(store, scope),
-    readMemoryStartupRecall: sessionId => store.hasMemoryStartupRecall(sessionId),
+    readMemoryStartupRecall: sessionId => store.hasMemoryStartupRecall(sessionId) || Boolean(store.selectOne(
+      "SELECT 1 FROM memory_dispatch_audits WHERE session_id=? AND phase='startup' AND status IN ('not_selected','provider_accepted') LIMIT 1", [sessionId])),
     readMemoryEmbeddingSnapshot: stamp => matchingMemory(store, stamp) ? store.getMemoryEmbedding(stamp.id) : null,
     readMemoryToolContext: input => operations.readToolContext(input),
     readMemoryToolOperation: input => {

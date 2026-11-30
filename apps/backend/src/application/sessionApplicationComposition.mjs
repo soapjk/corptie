@@ -1,3 +1,4 @@
+import { logSessionMessageLatency } from "../utils/sessionMessageLatency.mjs";
 import { createSessionErasure } from "./sessionErasureService.mjs";
 import { renderProviderSwitchHistory } from "./sessionRecovery.mjs";
 import { DEVELOPMENT_WORKFLOW_INSTRUCTIONS } from "./executionChecklistInstructions.mjs";
@@ -98,8 +99,32 @@ export function createSessionApplicationComposition({
       return { reference: recoveredReference, attempt };
     },
     resolveMessageContext: async (reference, messageContext = {}) => {
-      const snapshot = await store.readSessionDispatchContext({ reference: referenceIdentity(reference),
-        messageContext: { message: normalizeConversationMessage(messageContext.message), source: messageContext.source ?? null } });
+      const recallService = messageContext.dispatchAuditRecords && memoryRecallService?.forDispatch
+        ? memoryRecallService.forDispatch(messageContext.dispatchAuditRecords) : memoryRecallService;
+      const trace = messageContext.latencyTrace;
+      const durationsMs = {};
+      const parallelFinishes = [];
+      const measure = (name, read, parallel = false) => {
+        if (!trace?.traceId) return read();
+        const start = performance.now();
+        return Promise.resolve(read()).finally(() => {
+          const end = performance.now();
+          durationsMs[name] = Math.round(end - start);
+          if (parallel) parallelFinishes.push({ name, end });
+        });
+      };
+      function reportTiming() {
+        if (!trace?.traceId) return;
+        const last = parallelFinishes.at(-1);
+        const previous = parallelFinishes.at(-2);
+        logSessionMessageLatency(trace, "context_assembly_breakdown", {
+          durationsMs, lastParallelRead: last?.name ?? null,
+          parallelTailMs: previous ? Math.round(last.end - previous.end) : null
+        });
+      }
+      const snapshot = await measure("dispatchSnapshot", () => store.readSessionDispatchContext({ reference: referenceIdentity(reference),
+        includeTopicProfile: Boolean(memoryTopicService && !memoryTopicService.cachedProfile?.(reference.sessionId)),
+        messageContext: { message: normalizeConversationMessage(messageContext.message), source: messageContext.source ?? null } }));
       const { session, mentionContext, directUserIntentContext, discussion } = snapshot;
       let memoryContext = null;
       let recallDecision = null;
@@ -113,21 +138,22 @@ export function createSessionApplicationComposition({
       const currentMessage = conversationMessageText(messageContext.message);
       const needsReferences = snapshot.hasEnabledReferences !== false && (session?.sessionKind === "worker"
         || session?.sessionKind === "assistantChat" || (session?.sessionKind === "projectChat" && session.projectId));
-      const [referenceContext, topicProfile, discoveryContext, assignedCapabilities, assignmentRevision, verificationContext] = await Promise.all([
-        needsReferences ? resolveContextReferences(reference.sessionId) : null,
-        session && memoryTopicService ? memoryTopicService.profileForMessage(session, currentMessage) : { topics: [], contexts: [], keywords: [] },
-        toolHostService?.discoveryContext({
+      const topicProfile = memoryTopicService?.cachedProfile?.(reference.sessionId)
+        ?? memoryTopicService?.rememberProfile?.(reference.sessionId, snapshot.topicProfile)
+        ?? { topics: [], contexts: [], keywords: [] };
+      memoryTopicService?.noteMessage?.(session, currentMessage);
+      const [referenceContext, discoveryContext, assignedCapabilities, assignmentRevision, verificationContext] = await Promise.all([
+        measure("references", () => needsReferences ? resolveContextReferences(reference.sessionId) : null, true),
+        measure("toolDiscovery", () => toolHostService?.discoveryContext({
           actorId: session?.agentId,
           metadata: { purpose: "session", sessionKind: session?.sessionKind ?? "legacy",
             sessionId: session?.id, projectId: session?.projectId ?? null, taskId: session?.taskId ?? null,
             logicalSessionId: reference.logicalSessionId, providerId: reference.providerId,
             providerBindingId: reference.bindingId }
-        }),
-        session?.agentId ? resolveAssignedCapabilities(session.agentId, reference.logicalSessionId ?? reference.sessionId) : [],
-        mcpAssignmentRevisionForAgent(session?.agentId),
-        readVerificationContext(reference.logicalSessionId ?? reference.sessionId),
-        memoryTopicService?.requestUpdate(session, currentMessage,
-          messageContext.source?.messageId ?? messageContext.source?.deliveryId ?? messageContext.idempotencyKey ?? null)
+        }), true),
+        measure("assignedCapabilities", () => session?.agentId ? resolveAssignedCapabilities(session.agentId, reference.logicalSessionId ?? reference.sessionId) : [], true),
+        measure("assignmentRevision", () => mcpAssignmentRevisionForAgent(session?.agentId), true),
+        measure("verification", () => readVerificationContext(reference.logicalSessionId ?? reference.sessionId), true),
       ]);
       let baseContext = snapshot.baseContext;
       if (session?.sessionKind === "projectChat" && session.projectId) {
@@ -146,7 +172,7 @@ export function createSessionApplicationComposition({
 
       }
       const globalPreferences = recallScope
-        ? await memoryRecallService?.applicablePreferences?.(recallScope, topicProfile) : null;
+        ? await measure("preferences", () => recallService?.applicablePreferences?.(recallScope, topicProfile)) : null;
       if (globalPreferences?.memories.length) {
         const lines = globalPreferences.memories.map((memory) => `- [${memory.owner_type ?? "global"}] ${memory.content}`);
         globalPreferenceContext = {
@@ -156,11 +182,11 @@ export function createSessionApplicationComposition({
       }
       if (session?.agentId) {
         const excludeIds = new Set(globalPreferences?.memories.map((memory) => memory.id) ?? []);
-        const recall = await memoryRecallService.hasStartupRecall?.(session.id) === false
-          ? await memoryRecallService.startup(recallScope, { excludeIds, intent: currentMessage,
-            profile: topicProfile, deepRecall: messageContext.deepRecall === true })
-          : await memoryRecallService.turn(currentMessage, recallScope,
-            { deepRecall: messageContext.deepRecall === true, excludeIds, profile: topicProfile });
+        const recall = await measure("recallState", () => recallService.hasStartupRecall?.(session.id)) === false
+          ? await measure("startupRecall", () => recallService.startup(recallScope, { excludeIds, intent: currentMessage,
+            profile: topicProfile, deepRecall: messageContext.deepRecall === true }))
+          : await measure("turnRecall", () => recallService.turn(currentMessage, recallScope,
+            { deepRecall: messageContext.deepRecall === true, excludeIds, profile: topicProfile }));
         recallDecision = recall;
         if (recall.memories.length > 0) {
           const lines = recall.memories.map((memory) => `- [${memory.kind}] ${memory.content}`);
@@ -185,14 +211,15 @@ export function createSessionApplicationComposition({
         presentationContext, mentionContext, memoryContext, discussion]
         .filter((item) => item?.prompt);
       const recordInjection = async (globalIncluded, recallIncluded) => {
-        if (globalPreferences && globalIncluded) await memoryRecallService.markInjection?.(globalPreferences, "context_included");
+        if (globalPreferences && globalIncluded) await recallService.markInjection?.(globalPreferences, "context_included");
         if (!recallDecision) return;
         const status = recallDecision.memories.length === 0 ? "not_selected"
           : recallIncluded ? "context_included" : "not_selected";
-        await memoryRecallService.markInjection?.(recallDecision, status);
+        await recallService.markInjection?.(recallDecision, status);
       };
       if (contexts.length === 0) {
-        await recordInjection(false, false);
+        await measure("recordInjection", () => recordInjection(false, false));
+        reportTiming();
         return null;
       }
       if (session?.sessionKind === "worker") {
@@ -203,12 +230,14 @@ export function createSessionApplicationComposition({
           mentionContext,
           referenceContext,
           requiredContexts: [verificationContext, globalPreferenceContext, discoveryContext, skillRoutingContext, presentationContext, discussion,
-            await sessionApplicationService.coordinationTurns?.handoffContext(reference)].filter(Boolean)
+            await measure("handoff", () => sessionApplicationService.coordinationTurns?.handoffContext(reference))].filter(Boolean)
         });
-        await recordInjection(Boolean(result), Boolean(result.memoryRecall));
+        await measure("recordInjection", () => recordInjection(Boolean(result), Boolean(result.memoryRecall)));
+        reportTiming();
         return { ...result, globalPreferenceRecall: globalPreferences };
       }
-      await recordInjection(true, Boolean(memoryContext));
+      await measure("recordInjection", () => recordInjection(true, Boolean(memoryContext)));
+      reportTiming();
       if (contexts.length === 1) return { ...contexts[0], globalPreferenceRecall: globalPreferences };
       return {
         ...baseContext,
@@ -230,6 +259,10 @@ export function createSessionApplicationComposition({
         globalPreferenceRecall: globalPreferences
       };
     },
+    standaloneMemoryAudit: memoryRecallService?.forDispatch ? {
+      stage: (sessionId, records) => store.stageStandaloneMemoryAudit(sessionId, records),
+      settle: (sessionId, ids, status) => store.settleStandaloneMemoryAudit(sessionId, ids, status)
+    } : null,
     observeMemoryDispatch: async (recall, status) => await memoryRecallService.markInjection?.(recall, status),
     bindCreatedSession: async ({ providerId, session, input, context }) => {
       const created = await store.persistCreatedProviderSession({ providerId, session,

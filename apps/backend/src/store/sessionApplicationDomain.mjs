@@ -77,7 +77,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     }
     return coordinationCreationPolicy(store, input.context);
   }
-  function readSessionDispatchContext({ reference, messageContext }) {
+  function readSessionDispatchContext({ reference, messageContext, includeTopicProfile }) {
     currentRoute(reference);
     const session = store.getSession(reference.sessionId);
     if (!session || session.deletedAt) fail("SESSION_NOT_FOUND");
@@ -121,6 +121,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     const hasEnabledReferences = Boolean(store.selectOne(
       "SELECT 1 FROM session_context_references WHERE owner_session_id=? AND enabled=1 LIMIT 1", [session.id]));
     return { session, baseContext, mentionContext, hasEnabledReferences,
+      ...(includeTopicProfile ? { topicProfile: store.getSessionMemoryTopics(session.id)?.profile ?? null } : {}),
       discussion: readWorkspaceDiscussionHandoff(store, session, messageContext.source?.messageId),
       directUserIntentContext: buildDirectUserMessageEvidence(store, reference, messageContext) };
   }
