@@ -10,16 +10,19 @@ import CorptieConversation
 /// the console controls so the row centers on the traffic lights.
 struct MainWindowPageHeader<Actions: View>: View {
     let title: String
-    let systemImage: String
+    let systemImage: String?
+    let titleFont: Font
     let titleIdentifier: String?
     @ViewBuilder let actions: Actions
 
     init(
         title: String,
-        systemImage: String,
+        systemImage: String? = nil,
+        titleFont: Font = WorkbenchTypography.font(for: .conversationTitle),
         titleIdentifier: String? = nil,
         @ViewBuilder actions: () -> Actions = { EmptyView() }
     ) {
+        self.titleFont = titleFont
         self.title = title
         self.systemImage = systemImage
         self.titleIdentifier = titleIdentifier
@@ -28,12 +31,14 @@ struct MainWindowPageHeader<Actions: View>: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: systemImage)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.secondary)
-                .frame(width: 20)
+            if let systemImage {
+                Image(systemName: systemImage)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 20)
+            }
             Text(title)
-                .font(WorkbenchTypography.font(for: .conversationTitle))
+                .font(titleFont)
                 .lineLimit(1)
                 .accessibilityIdentifier(titleIdentifier ?? "main-window.page-header.title")
                 .accessibilityAddTraits(.isHeader)

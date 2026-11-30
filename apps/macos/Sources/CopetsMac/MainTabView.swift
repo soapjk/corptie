@@ -110,7 +110,7 @@ enum AppTab: String, CaseIterable, Identifiable {
     }
 
     var extendsUnderTransparentTitlebar: Bool {
-        self == .console || self == .worktrees
+        self == .worktrees || self == .settings
     }
 
     // Tab 在栏中的顺序，用于判断页面切换的滑动方向（前进/后退）。

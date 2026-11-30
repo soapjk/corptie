@@ -84,10 +84,8 @@ public struct ConversationServerDetail: View {
                                 runtime.perform(cardID: cardID, action: action, fields: fields, store: store, selected: selected, api: api)
                             })
                     } else if !displayRetired {
-                        ConversationDetailResidentPreview(value: adapters.resident)
-                        if displayStore.loadPhase == .loading || displayStore.loadPhase == .idle {
-                            ProgressView("正在同步其余详情…").font(.caption)
-                        }
+                        ConversationDetailResidentPreview(value: adapters.resident,
+                            isSyncing: isPresentationActive && (displayStore.loadPhase == .loading || displayStore.loadPhase == .idle))
                     }
                     if displayStore.error != nil || runtime.error != nil || runtime.needsRecovery {
                         ConversationDetailModuleCard(title: "详情状态", systemImage: "exclamationmark.triangle") {

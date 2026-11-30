@@ -22,7 +22,7 @@ struct ConsoleWindowSplitViewTests {
     }
 
     @Test
-    func embeddedWindowShellPreservesFullHeightSidebar() throws {
+    func embeddedConsoleControlsStayInsideTheNativeContentArea() throws {
         _ = NSApplication.shared
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
                               styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
@@ -43,11 +43,19 @@ struct ConsoleWindowSplitViewTests {
             let content = try #require(descendants(split).first { $0.identifier?.rawValue == identifier })
             let contentFrame = content.convert(content.bounds, to: surface)
             #expect(contentFrame.height >= window.contentLayoutRect.height - 1)
-            #expect(contentFrame.maxY > unobscuredRect.maxY)
+            #expect(abs(contentFrame.maxY - unobscuredRect.maxY) < 1)
         }
         let sidebar = try #require(split.arrangedSubviews.first)
-        #expect(abs(sidebar.convert(sidebar.bounds, to: surface).maxY - surface.bounds.maxY) < 1)
-        #expect(abs(rect.maxY - surface.bounds.maxY) < 1)
+        #expect(abs(sidebar.convert(sidebar.bounds, to: surface).maxY - unobscuredRect.maxY) < 1)
+        #expect(abs(rect.maxY - unobscuredRect.maxY) < 1)
+        let button = try #require(descendants(sidebar).compactMap { $0 as? NSButton }.first {
+            $0.accessibilityIdentifier() == "project-outline-collapse"
+        })
+        let frameView = try #require(surface.superview)
+        for point in [NSPoint(x: 3, y: 3), NSPoint(x: button.bounds.maxX - 3, y: button.bounds.maxY - 3)] {
+            let hit = frameView.hitTest(button.convert(point, to: frameView.superview))
+            #expect(hit === button || hit?.isDescendant(of: button) == true)
+        }
         #expect(window.titlebarAppearsTransparent)
         #expect(window.toolbar == nil)
         #expect(window.titlebarAccessoryViewControllers.isEmpty)

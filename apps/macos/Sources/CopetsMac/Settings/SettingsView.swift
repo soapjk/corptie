@@ -129,17 +129,15 @@ struct SettingsView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        // Match the console: column canvases reach the window edges while
-        // each column's controls reserve their own titlebar clearance.
-        .ignoresSafeArea(.container, edges: .top)
         .background(WorkbenchStyle.canvas.ignoresSafeArea(.container, edges: .vertical))
         .overlay(alignment: .top) {
             MainWindowPageHeader(
-                title: L10n(selectedTab.titleKey),
-                systemImage: selectedTab.systemImage,
+                title: L10n("Settings"),
+                titleFont: .title2.weight(.semibold),
                 titleIdentifier: "settings.page.title"
             )
         }
+        .ignoresSafeArea(.container, edges: .top)
         .accessibilityIdentifier("settings.page")
         .environmentObject(backendClient)
         .task { if loadsSettings { await loadSettings() } }
@@ -499,7 +497,6 @@ struct SettingsView: View {
     private var settingsCategories: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 4) {
-                Text(L10n("Settings")).font(WorkbenchTypography.font(for: .navigationHeading)).padding(.bottom, 12)
                 ForEach(SettingsTab.allCases, id: \.self) { tab in
                     if tab == .general || tab == .devices || tab == .roles {
                         Text(tab.groupTitle)
