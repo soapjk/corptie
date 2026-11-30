@@ -1219,7 +1219,7 @@ test("startup rechecks a missing code receipt against the original parent after 
   assert.equal((await settled(f,id)).state,"completed");
 });
 
-test("nested reclamation parks the parent until the child's final receipt", async t => {
+for (const missedNotification of [false,true]) test(`nested reclamation resumes the parent (missed notification: ${missedNotification})`, async t => {
   const f = await fixture(t, "codex-app-server", true);
   const {operationId} = await f.service.store.command("requestNativeChildReclamation", [f.parent.id,actor]);
   const operation = await f.service.getOperation(operationId);
@@ -1235,7 +1235,17 @@ test("nested reclamation parks the parent until the child's final receipt", asyn
   const {ChildTaskReclamationService} = await import("../src/application/childTaskReclamationService.mjs");
   const purge = new ChildTaskReclamationService({store:f.service.store,resources:{reclaimDeletedTask:async()=>{}}});
   assert.equal((await settled(f,receipt.operation_id)).state,"completed");
+  if (missedNotification) {
+    await f.service.recover();
+    assert.equal((await f.service.store.readCoordinationEffect(slot.effectId)).phase, "waiting");
+    f.store.db.run("DROP TRIGGER coordination_child_reclaimed");
+  }
   await purge.reclaim(f.child.id);
+  if (missedNotification) {
+    assert.equal((await f.service.store.readCoordinationEffect(slot.effectId)).phase, "waiting");
+    await f.service.recover();
+    await f.service.recover();
+  }
   assert.equal((await f.service.store.readCoordinationEffect(slot.effectId)).phase, "pending");
   const delivered = await settled(f,operationId);
   assert.equal(delivered.state,"completed",delivered.errorMessage);

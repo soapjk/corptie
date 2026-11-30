@@ -72,6 +72,15 @@ export class ChildTaskDeliveryDatabaseService {
           ? "宿主恢复时发现该作业已有执行记录，尚无完成回执" : receipt.last_error)});
       return null;
     }
+    if (op.state === "waiting" && op.errorCode === "CHILD_DELIVERY_WAITING_DESCENDANTS") {
+      // A completion notification can predate recovery. The durable receipt
+      // is authoritative; removing the subscription wakes the original slot.
+      this.store.db.run(`DELETE FROM coordination_waits
+        WHERE owner=? AND condition='child_reclaimed' AND EXISTS (
+          SELECT 1 FROM child_reclamation_receipts r
+          WHERE r.task_id=coordination_waits.subject AND r.completed_at IS NOT NULL
+        )`, [operationId]);
+    }
     return wakeChildDelivery(this.store,operationId);
   }
   resumeInterruptedCode(operation) {
@@ -298,7 +307,8 @@ export class ChildTaskDeliveryDatabaseService {
     const git = next.snapshot.git;
     let subject;
     if (wait.condition === "child_reclaimed") {
-      subject = wait.taskId;
+      const receipt = this.store.selectOne("SELECT completed_at FROM child_reclamation_receipts WHERE task_id=?", [wait.taskId]);
+      if (!receipt?.completed_at) subject = wait.taskId;
     } else if (wait.condition === "session_idle") {
       const blocked = this.cleanupBlocker(next);
       subject = blocked?.id;
