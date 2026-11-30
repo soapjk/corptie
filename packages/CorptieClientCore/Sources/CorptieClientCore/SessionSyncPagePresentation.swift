@@ -54,15 +54,20 @@ public struct SessionSyncPagePresentation: Sendable {
 
         // Place an outcome next to its own turn, even if a newer turn is active.
         var outcomes: [(Int, ClientMessage)] = []
+        var standaloneOutcome: ClientMessage?
         for turn in update.turns.values {
             guard !errors.contains(turn.turnID), let text = turn.error?.message ?? turn.outcomeSummary else { continue }
+            // The snapshot's recent turns can reach much further back than its message window.
+            // Only the current outcome may stand alone without an on-screen turn anchor.
+            guard lastIndex[turn.turnID] != nil || turn.turnID == currentID else { continue }
             let fields = ["id": "session-sync:outcome:" + turn.turnID, "turnId": turn.turnID,
                           "type": turn.error == nil ? "systemMessage" : "error", "text": text,
                           "turnStatus": Self.status(turn)]
             let data = try JSONEncoder().encode(fields)
             var row = try JSONDecoder().decode(ClientMessage.self, from: data)
             row.executionTurn = Self.turn(turn, template: nil)
-            outcomes.append((lastIndex[turn.turnID].map { $0 + 1 } ?? rows.endIndex, row))
+            if let index = lastIndex[turn.turnID] { outcomes.append((index + 1, row)) }
+            else { standaloneOutcome = row }
         }
         for (commandID, error) in update.rejectedCommands {
             guard let messageID = update.rejectedMessageIDs[commandID] else { continue }
@@ -78,6 +83,7 @@ public struct SessionSyncPagePresentation: Sendable {
         for (index, row) in outcomes.sorted(by: { ($0.0, $0.1.id) > ($1.0, $1.1.id) }) {
             rows.insert(row, at: index)
         }
+        if let standaloneOutcome { rows.append(standaloneOutcome) }
         messages = rows
     }
 

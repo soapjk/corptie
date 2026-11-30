@@ -47,6 +47,21 @@ struct SessionSyncTests {
         }
     }
 
+    @Test func historicalOutcomesRequireAnAnchorButCurrentFailuresRemainVisible() throws {
+        var update = SessionViewUpdate(sessionID: "session")
+        let failure = SessionSyncFailure(code: "FAILED", message: "failed", retryable: true)
+        for id in ["old", "visible", "latest"] {
+            update.turns[id] = SessionSyncTurn(turnID: id, status: "failed", outcomeSummary: nil,
+                                               error: failure, finalMessageIDs: [])
+        }
+        update.turns["old-empty"] = SessionSyncTurn(turnID: "old-empty", status: "succeeded",
+            outcomeSummary: "No final reply", error: nil, finalMessageIDs: [])
+        update.latestFinishedTurnID = "latest"
+        update.messages = [try json(#"{"id":"u","type":"userMessage","text":"hello","turnId":"visible"}"#).decode(ClientMessage.self)]
+        let page = try SessionSyncPagePresentation(update)
+        #expect(page.messages.map(\.id) == ["u", "session-sync:outcome:visible", "session-sync:outcome:latest"])
+    }
+
     @Test func mandatoryUnknownOpRollsBackWholeFrame() throws {
         var projection = SessionSyncProjection(id: "a")
         projection.view.revision = "999999999999999999999"

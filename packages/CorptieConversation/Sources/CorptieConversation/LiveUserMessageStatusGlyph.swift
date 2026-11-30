@@ -6,36 +6,24 @@ public struct LiveUserMessageStatusGlyph: View {
     public let status: UserMessageStatusPresentation
     public init(status: UserMessageStatusPresentation) { self.status = status }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
     @State private var visible = false
 
     public static func hasMotion(_ status: UserMessageStatusPresentation) -> Bool {
         [.queued, .preparing, .processing].contains(status.kind)
     }
 
-    private var allowsMotion: Bool {
-        #if os(macOS)
-        // Standalone AppKit hosting views have no SwiftUI Scene.
-        return visible && !reduceMotion
-        #else
-        return visible && !reduceMotion && scenePhase == .active
-        #endif
-    }
-
     public var body: some View {
-        Group {
-            if Self.hasMotion(status) {
-                Group {
-                    if allowsMotion { MotionGlyph(status: status) }
-                    else { UserMessageStatusGlyph(status: status) }
-                }
-                .onAppear { visible = true }
-                .onDisappear { visible = false }
-            } else {
-                UserMessageStatusGlyph(status: status)
+        if Self.hasMotion(status) {
+            ZStack {
+                if visible && !reduceMotion { MotionGlyph(status: status) }
+                else { UserMessageStatusGlyph(status: status) }
             }
+            .frame(width: UserMessageStatusIcon.symbolSize, height: UserMessageStatusIcon.symbolSize)
+            .onAppear { visible = true }
+            .onDisappear { visible = false }
+        } else {
+            UserMessageStatusGlyph(status: status)
         }
-        .frame(width: UserMessageStatusIcon.symbolSize, height: UserMessageStatusIcon.symbolSize)
     }
 }
 
@@ -80,12 +68,36 @@ private struct MotionGlyph: UIViewRepresentable {
     func makeUIView(context: Context) -> MotionHost { MotionHost(frame: .zero) }
     func updateUIView(_ view: MotionHost, context: Context) {
         if view.artwork.container.superlayer == nil { view.layer.addSublayer(view.artwork.container) }
-        view.artwork.update(status, attached: view.window != nil)
+        view.artwork.update(status, attached: view.isSceneActive)
     }
 }
 private final class MotionHost: UIView {
     let artwork = MotionArtwork()
-    override func didMoveToWindow() { super.didMoveToWindow(); artwork.setAttached(window != nil) }
+    // UIKit-hosted timeline cells can have a different SwiftUI environment
+    // from their enclosing scene. The glyph belongs to its actual window.
+    var isSceneActive: Bool { window?.windowScene?.activationState == .foregroundActive }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        if let scene = window?.windowScene {
+            NotificationCenter.default.removeObserver(self, name: UIScene.didActivateNotification, object: scene)
+            NotificationCenter.default.removeObserver(self, name: UIScene.willDeactivateNotification, object: scene)
+        }
+        super.willMove(toWindow: newWindow)
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if let scene = window?.windowScene {
+            NotificationCenter.default.addObserver(self, selector: #selector(activate),
+                name: UIScene.didActivateNotification, object: scene)
+            NotificationCenter.default.addObserver(self, selector: #selector(deactivate),
+                name: UIScene.willDeactivateNotification, object: scene)
+        }
+        artwork.setAttached(isSceneActive)
+    }
+
+    @objc private func activate() { artwork.setAttached(isSceneActive) }
+    @objc private func deactivate() { artwork.setAttached(false) }
 }
 #endif
 
