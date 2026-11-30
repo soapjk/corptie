@@ -9,6 +9,11 @@ public struct ClientChildDelivery: Decodable, Sendable, Identifiable {
         public var id: String { "\(artifactId)@\(version)" }
         public var focus: ClientResourceFocus { .init(id: artifactId, version: version, hash: contentHash) }
     }
+    public struct GitReceipt: Decodable, Sendable {
+        public let headOid: String
+        public let targetBranch: String?
+    }
+    public var deliveredGit: GitReceipt? = nil
     public let operationId: String
     public let taskId: String
     public let parentTaskId: String

@@ -56,6 +56,7 @@ export class VerificationBudgetService extends AsyncCoordinationPort {
     }
     if (!receipt.launch) return { ...receipt, admission: receipt.budget.admission,
       instruction: "这是原执行的回执，不会重新运行；验证输出沿用原工具结果。" };
+    console.info("[verification.start]", JSON.stringify({ executionId, taskId: scope.executorTaskId, sessionId: scope.executorSessionId, cwd }));
     const controller = new AbortController();
     this.active.set(scope.instructionId, { controller, sessionId: scope.executorSessionId });
     const results = [];

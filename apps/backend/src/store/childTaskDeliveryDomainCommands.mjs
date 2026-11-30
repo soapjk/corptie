@@ -26,6 +26,7 @@ export function presentChildDelivery(store, operation) {
     errorCode: operation.errorCode, errorMessage: operation.errorMessage,
     createdAt: operation.createdAt, updatedAt: operation.updatedAt, cleanupPending,
     preservableStartupId: operation.errorCode === "STARTUP_ALLOCATION_PATH_MISSING" ? unboundStartupId(store,store.getTask(operation.taskId)) : null,
+    deliveredGit: operation.progress.codeDelivered && operation.snapshot.git ? operation.progress.deliveredGit ?? { headOid: operation.snapshot.git.headOid } : null,
     gitJobId: operation.progress.gitJobId ?? null,
     acceptedHeadOid: store.getTaskCompletionOperation(operation.approvalOperationId)?.details?.childDelivery?.git?.headOid ?? null,
     artifacts: operation.snapshot.artifacts.filter(pin => pin.disposition !== "legacy").flatMap(pin =>

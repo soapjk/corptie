@@ -198,7 +198,8 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     const git=operation.snapshot.git;
     const parent=(await this.store.getGitWorktree(git.parentWorktreeId)), path=parent?.canonicalPath || parent?.path;
     if(!path) throw failure("TASK_DELIVERY_BINDING_CHANGED","父工作区不可用。");
-    if (await this.sourceDelivered(git, path)) return true;
+    const receipt = { headOid: git.headOid, targetBranch: parent.branchName ?? null };
+    if (await this.sourceDelivered(git, path)) return receipt;
 
     let job=operation.progress.gitJobId && await this.readDeliveryJob(operation.progress.gitJobId);
     if(job && ["running","cancellation_requested","replanning"].includes(job.status)) throw waitForJob(job);
@@ -303,7 +304,7 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     }
     if(job.status==="completed") {
       if(!await this.sourceDelivered(git,path)) throw failure("CHILD_DELIVERY_GIT_UNPROVEN","Git 作业未证明子版本已进入父分支。");
-      return true;
+      return receipt;
     }
     throw waitForJob(job);
   }
@@ -325,12 +326,13 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     if (operation.snapshot.version !== 3) await this.assertChildIdle(operation.taskId);
     if (!operation.progress.codeDelivered) {
       operation = (await this.advance(operation, { phase: "code" }));
-      if (!await this.ensureCodeDelivered(operation)) {
+      const deliveredGit = await this.ensureCodeDelivered(operation);
+      if (!deliveredGit) {
         operation = (await this.repository.getOperation(id));
         return (await this.advance(operation, { state: "waiting" }));
       }
       operation = (await this.repository.getOperation(id));
-      operation = (await this.advance(operation, { progress: { ...operation.progress, codeDelivered: true } }));
+      operation = (await this.advance(operation, { progress: { ...operation.progress, codeDelivered: true, deliveredGit: operation.snapshot.git ? deliveredGit : null } }));
     }
     if (!operation.progress.artifactsDelivered) {
       operation = (await this.advance(operation, { phase: "artifacts" }));
@@ -416,14 +418,16 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
       (await this.assertAuthority(id));
       if (operation.snapshot.version !== 3) await this.assertDeliveryIdle(operation);
       if(operation.phase==="code") {
-        if(!await this.ensureCodeDelivered(operation)) {
+        const deliveredGit = await this.ensureCodeDelivered(operation);
+        if(!deliveredGit) {
           operation=(await this.repository.getOperation(id));
           return (await this.advance(operation,{state:"waiting"}));
         }
         operation=(await this.repository.getOperation(id));
+        const progress = { ...operation.progress, codeDelivered: true, deliveredGit: operation.snapshot.git ? deliveredGit : null };
         operation=operation.snapshot.version === 3
-          ? await this.advance(operation,{phase:"cleanup",progress:{...operation.progress,codeDelivered:true,artifactsDelivered:true}})
-          : await this.advance(operation,{phase:"artifacts",progress:{...operation.progress,codeDelivered:true}});
+          ? await this.advance(operation,{phase:"cleanup",progress:{...progress,artifactsDelivered:true}})
+          : await this.advance(operation,{phase:"artifacts",progress});
       }
       if(operation.phase==="artifacts") {
         if (operation.snapshot.version !== 3) await this.assertChildIdle(operation.taskId);

@@ -498,7 +498,7 @@ test("a snapshot child merged independently can finish its paused delivery", asy
   const operation = {snapshot:{git},progress:{gitJobId:"job:original"}};
   f.service.store = {getGitWorktree:async id => {
     assert.equal(id, git.parentWorktreeId);
-    return {path:f.directory};
+    return {path:f.directory, branchName:"task/parent"};
   }};
   let merged = false;
   f.service.gitWorkspaces = {gitOutput:async () => "changed-tree",gitSucceeds:async (path,args) => {
@@ -509,7 +509,7 @@ test("a snapshot child merged independently can finish its paused delivery", asy
   f.service.jobs = {get:async () => ({status:"paused",phase:"conflict"})};
   await assert.rejects(f.service.ensureCodeDelivered(operation), {code:"CHILD_DELIVERY_GIT_PAUSED"});
   merged = true;
-  assert.equal(await f.service.ensureCodeDelivered(operation), true);
+  assert.deepEqual(await f.service.ensureCodeDelivered(operation), {headOid:"accepted", targetBranch:"task/parent"});
 });
 
 test("only the accepted parent worktree change wakes the original paused delivery", async t => {

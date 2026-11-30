@@ -44,6 +44,13 @@ struct ChildDeliveryTests {
             #expect(first.id == retry.id)
         }
     }
+    @Test func deliveredGitIdentifiesCommitAndParentBranch() throws {
+        let record = try JSONDecoder().decode(ClientChildDelivery.self, from: Data(
+            #"{"operationId":"d","taskId":"c","parentTaskId":"p","title":"Child","state":"completed","phase":"completed","canRetry":false,"artifacts":[],"deliveredGit":{"headOid":"abc123","targetBranch":"task/parent"}}"#.utf8))
+        #expect(record.deliveredGit?.headOid == "abc123")
+        #expect(record.deliveredGit?.targetBranch == "task/parent")
+    }
+
     @Test func recordsDecodeWithoutInternalPathsOrProviderDependencies() throws {
         let page=try JSONDecoder().decode(ClientChildDeliveryPage.self,from:Data(#"{"items":[{"operationId":"d","taskId":"c","parentTaskId":"p","title":"Child","state":"completed","phase":"completed","errorMessage":null,"canRetry":false,"artifacts":[{"artifactId":"a","title":"Result","version":2}]}],"nextCursor":"5"}"#.utf8))
         #expect(page.items.first?.artifacts.first?.version == 2)

@@ -34,6 +34,9 @@ public struct ConversationChildDelivery: View {
                         }
                     }
                 }
+                if status.operation == nil {
+                    Text("尚未交付", bundle: .module).font(.caption).foregroundStyle(.secondary)
+                }
                 if let operation=status.operation {
                     record(operation)
                     if operation.state == "blocked" {
@@ -154,6 +157,13 @@ public struct ConversationChildDelivery: View {
     private func record(_ value: ClientChildDelivery) -> some View {
         VStack(alignment:.leading,spacing:3) {
             Text("\(value.title) · \(label(value))").font(.caption)
+            if let git = value.deliveredGit {
+                HStack {
+                    Text("已合入", bundle: .module)
+                    Text(verbatim: [String(git.headOid.prefix(12)), git.targetBranch].compactMap { $0 }.joined(separator: " → "))
+                        .textSelection(.enabled)
+                }.font(.caption)
+            }
             if let message=value.errorMessage { Text(message).font(.caption).foregroundStyle(.orange).textSelection(.enabled) }
             if !value.artifacts.isEmpty {
                 DeliveryArtifactLinks(files: value.artifacts, openArtifact: openArtifact)
