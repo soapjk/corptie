@@ -1,4 +1,5 @@
 import { resolveExternalCommand, externalCommandCandidates } from "./externalCommand.mjs";
+import { bundledProviderCommand } from "./bundledProviderCommands.mjs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -32,7 +33,8 @@ export function controlledCodexCommand() {
 // and discovery marks the bundled prerelease build in the setup UI. `roots` is
 // injectable so the layout can be tested without writing into /Applications.
 export function codexExecutableCandidates({ roots = defaultAppBundleRoots() } = {}) {
-  return [...externalCommandCandidates("codex").map(path => ({ path, source: "cli" })),
+  const bundled = bundledProviderCommand("codex-app-server");
+  return [...(bundled ? [{ path: bundled, source: "bundled" }] : []), ...externalCommandCandidates("codex").map(path => ({ path, source: "cli" })),
     ...managedCodexCandidates().map(path => ({ path, source: "cli" })),
     ...appBundleCandidates(roots)];
 }
@@ -41,6 +43,6 @@ export function resolveCodexCommand(requestedCommand = "") {
   return resolveExternalCommand("codex", {
     requested: requestedCommand,
     environmentVariables: ["CORPTIE_CODEX_PATH", "CORPTIE_CODEX_REAL_PATH"],
-    extraCandidates: [...managedCodexCandidates(), ...appBundleCandidates(defaultAppBundleRoots()).map(entry => entry.path)]
+    extraCandidates: [bundledProviderCommand("codex-app-server"), ...managedCodexCandidates(), ...appBundleCandidates(defaultAppBundleRoots()).map(entry => entry.path)]
   });
 }

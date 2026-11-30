@@ -17,7 +17,6 @@ function fixture() {
       migrate: async (target) => { calls.push(["migrate", target]); return { ...operation, phase: "restartRequired" }; }
     },
     onSettingsSaved: async (before, after) => calls.push(["saved", before, after]),
-    configureChoiceParserRuntime: (input) => calls.push(["parser", input]),
     readJson: async (request) => request.body,
     sendJson: (response, status, body) => response.resolve({ status, body }),
     errorStatus: (error, fallback) => error.statusCode ?? fallback
@@ -75,12 +74,11 @@ test("settings persist under the active root before runtime invalidation and mig
   const f = fixture();
   const result = await f.dispatch("/settings", "PATCH", { dataRoot: " /new ", expectedSourceDataRoot: "/old", setting: "value" }).result;
   assert.equal(result.status, 200);
-  assert.deepEqual(f.calls.map(([name]) => name), ["save", "saved", "migrate", "parser"]);
+  assert.deepEqual(f.calls.map(([name]) => name), ["save", "saved", "migrate"]);
   assert.deepEqual(f.calls[0], ["save", { dataRoot: "/old", setting: "value" }]);
   assert.deepEqual(f.calls[2], ["migrate", "/new"]);
   assert.equal(result.body.dataRoot, "/old");
   assert.equal(result.body.dataRootMigration.phase, "restartRequired");
-  assert.deepEqual(f.calls[3][1], { ...f.settings.choiceParser, agentProxy: f.settings.agentProxy });
 });
 
 test("equivalent paths do not migrate; migration and runtime failures preserve operation context", async () => {
@@ -93,7 +91,6 @@ test("equivalent paths do not migrate; migration and runtime failures preserve o
   assert.equal(failure.status, 409);
   assert.equal(failure.body.code, "MIGRATION_BLOCKED");
   assert.equal(failure.body.operation, f.operation);
-  assert.ok(!f.calls.some(([name]) => name === "parser"));
   f.calls.length = 0;
   f.dependencies.onSettingsSaved = async () => { throw new Error("runtime failed"); };
   assert.equal((await f.dispatch().result).body.code, "SETTINGS_UPDATE_FAILED");

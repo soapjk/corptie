@@ -26,7 +26,7 @@ export function handleFoundationModelUpdateHttpRequest({
 }
 
 export function handleChoiceParserTestHttpRequest({
-  request, response, url, store, configureChoiceParserRuntime,
+  request, response, url, store,
   parseChoiceStageWithConfiguredParser, readJson, sendJson
 }) {
   if (request.method === "POST" && url.pathname === "/settings/choice-parser/test") {
@@ -37,7 +37,6 @@ export function handleChoiceParserTestHttpRequest({
           ...(input?.choiceParser ?? {}),
           agentProxy: input?.agentProxy ?? store.settings().agentProxy
         };
-        configureChoiceParserRuntime(choiceParser);
         const sample = [
           "The agent is waiting for your choice:",
           "",

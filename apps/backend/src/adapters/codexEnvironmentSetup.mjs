@@ -1,13 +1,13 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CodexAppServerClient } from "./codexAppServer.mjs";
+import { CodexProviderRuntime } from "../agent-provider/bootstrap/codexProviderRuntime.mjs";
 import { importCorptieCodexAuthentication } from "../runtime/corptieCodexRuntime.mjs";
 import { logError, safeErrorMessage } from "../utils/errorDiagnostics.mjs";
 import { PROVIDER_PROBE_PROMPT, replyIsValid } from "../agent-provider/providers/providerReplyProbe.mjs";
 
 export function createCodexEnvironmentSetup({ registry, environment, prepare, runtimeOptions,
-  canImport = () => true, createClient = (options) => new CodexAppServerClient(options),
+  canImport = () => true, createRuntime = options => new CodexProviderRuntime(options),
   prepareSelection = () => {},
   afterAuthentication = async () => {},
   onEnvironmentChanged = () => {},
@@ -25,19 +25,16 @@ export function createCodexEnvironmentSetup({ registry, environment, prepare, ru
     const profile = await registry.validate(selected ?? registry.current);
     await prepare(profile);
     const fingerprint = await registry.fingerprint(profile);
-    const client = createClient({ command: path, env: environment(profile, path), initializationTimeoutMs: 5000 });
-    const abort = () => { void client.close(); };
+    const client = createRuntime({ command: () => path, env: () => environment(profile, path),
+      storageEnvironment: () => ({ CODEX_HOME: profile.home }) });
+    const abort = () => { void client.close().catch(() => {}); };
     const cwd = await mkdtemp(join(tmpdir(), "corptie-codex-check-"));
     let stage = "启动程序";
     try {
       signal?.throwIfAborted();
       signal?.addEventListener("abort", abort, { once: true });
       await client.initialize();
-      stage = "读取登录状态";
-      const account = await client.request("account/read", { refreshToken: false });
-      if (account?.requiresOpenaiAuth === true && !account.account) {
-        throw Object.assign(new Error("此 Codex 环境尚未登录，请在 Codex 官方 CLI 或 App 中登录后重新检测。"), { code: "PROVIDER_LOGIN_REQUIRED" });
-      }
+      signal?.throwIfAborted();
       stage = "等待模型回复";
       const reply = await client.runEphemeralPrompt({ prompt: PROVIDER_PROBE_PROMPT, cwd,
         executionPolicy: "no-tools", permissionProfile: "read-only", model: model || undefined,
@@ -68,6 +65,7 @@ export function createCodexEnvironmentSetup({ registry, environment, prepare, ru
       if (["responsestreamconnectionfailed", "responsestreamdisconnected", "responsetoomanyfailedattempts"].includes(variant) || status >= 500) {
         throw Object.assign(new Error("Codex 网络或服务异常，请稍后重试。"), { code: "PROVIDER_NETWORK_FAILED" });
       }
+      if (error.code === -32000) throw Object.assign(new Error("请重新登录 Codex。"), { code: "PROVIDER_LOGIN_REQUIRED" });
       if (error.rpcCode === -32601 || ["BACKGROUND_NO_TOOLS_RUNTIME_UNVERIFIED", "CAPABILITY_UNSUPPORTED", "METHOD_NOT_FOUND"].includes(error.code)) {
         throw Object.assign(new Error("此 Codex 程序不支持安全回复检测，请选择较新的兼容版本。"), { code: "PROVIDER_PROTOCOL_UNSUPPORTED" });
       }
@@ -77,8 +75,7 @@ export function createCodexEnvironmentSetup({ registry, environment, prepare, ru
       throw Object.assign(new Error(`${stage}失败：${safeErrorMessage(error) || "未提供错误原因"}`), { code: "PROVIDER_CONNECTION_FAILED" });
     } finally {
       signal?.removeEventListener("abort", abort);
-      await client.close();
-      await rm(cwd, { recursive: true, force: true });
+      try { await client.close(); } finally { await rm(cwd, { recursive: true, force: true }); }
     }
   }
 

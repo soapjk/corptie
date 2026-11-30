@@ -6,7 +6,7 @@ import { createCodexAppServerProvider } from "../src/agent-provider/providers/co
 import { createClaudeAgentSdkProvider } from "../src/agent-provider/providers/claudeAgentSdkProvider.mjs";
 import { createOpenClackyProvider } from "../src/agent-provider/providers/openClackyProvider.mjs";
 import { computerUseAvailability } from "../src/application/computerUseRuntime.mjs";
-import { CodexAppServerClient } from "../src/adapters/codexAppServer.mjs";
+import { SkillMcpGateway } from "../src/application/skillMcpGateway.mjs";
 
 function providers() {
   return [
@@ -54,20 +54,11 @@ test("native image Providers use the shared MCP route without native model Turn 
   }
 });
 
-test("Codex call correlation comes from native invocation fields, never model arguments", async () => {
-  const calls = [];
-  const client = new CodexAppServerClient({ onDynamicToolCall: async input => { calls.push(input); return { ok: true }; } });
-  client.dynamicToolAgentsByThread.set("native-thread", "bound-role");
-  client.dynamicToolMetadataByThread.set("native-thread", { logicalSessionId: "logical:session", providerBindingId: "binding:current" });
-  client.respondToServerRequest = async () => {};
-  await client.handleDynamicToolCall({ id: 1, params: {
-    threadId: "native-thread", turnId: "native-turn", callId: "native-call", tool: "corptie_tool_call",
-    arguments: { threadId: "spoof-thread", turnId: "spoof-turn", callId: "spoof-call",
-      _meta: { "x-codex-turn-metadata": { thread_id: "spoof-thread", turn_id: "spoof-turn", call_id: "spoof-call" } } }
-  } });
-  assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0].providerRequestMeta, {
-    "x-codex-turn-metadata": { thread_id: "native-thread", turn_id: "native-turn", call_id: "native-call" }
-  });
-  assert.equal(calls[0].metadata.providerBindingId, "binding:current");
+test("raw native Computer Use config cannot open a private provider thread", async () => {
+  const gateway = new SkillMcpGateway({ resolveServers: async () => ({}) });
+  try {
+    assert.throws(() => gateway.connectServer("desktop", { command: "/local/node_repl",
+      env: { NODE_REPL_TRUSTED_SERVICES: JSON.stringify({ sky: "@oai/sky/service" }) } }),
+    { code: "COMPUTER_USE_PROVIDER_UNSUPPORTED" });
+  } finally { await gateway.close(); }
 });

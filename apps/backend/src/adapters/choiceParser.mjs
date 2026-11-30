@@ -1,190 +1,6 @@
-// choiceParser.mjs — 终端交互式 choice 选项解析（从 ptyAgentManager.mjs 抽离）。
-//
-// 用 LLM（OpenAI-compatible 或 local codex app-server）解析 Codex 输出的 approve/deny/选择提示，
-// 供 codex-app-server 会话在 UI 中渲染可点击选项。独立于已删除的 pty/codex-pty provider。
-//
-// 导出：choiceParserShouldUseModel / parseChoiceStageWithConfiguredParser / configureChoiceParserRuntime
-
-import { mkdirSync } from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { CodexAppServerClient } from "./codexAppServer.mjs";
-import { resolveCodexCommand } from "../utils/codexCommand.mjs";
-
-export class LocalChoiceParserRuntime {
-  constructor(options = {}) {
-    this.process = null;
-    this.output = "";
-    this.signature = "";
-    this.settings = null;
-    this.ready = false;
-    this.startPromise = null;
-    this.queue = Promise.resolve();
-    this.client = null;
-    this.createClient = options.createClient
-      ?? ((clientOptions) => new CodexAppServerClient(clientOptions));
-  }
-
-  configure(settings = {}) {
-    if (!settings || settings.provider !== "local-agent") {
-      this.stop("provider-disabled");
-      return;
-    }
-    const signature = localChoiceParserSettingsSignature(settings);
-    if (this.client && this.signature === signature) {
-      return;
-    }
-    this.stop("reconfigure");
-    this.signature = signature;
-    this.settings = settings;
-    const startPromise = this.start(settings);
-    this.startPromise = startPromise;
-    // configure() is intentionally fire-and-forget during Backend startup.
-    // Preserve the rejected Promise for a later parse() caller, but observe it
-    // here as well so a slow/unavailable local Provider cannot terminate Node
-    // through an unhandled rejection.
-    startPromise.catch((error) => {
-      if (this.startPromise !== startPromise) return;
-      this.ready = false;
-      logChoiceParser("local-agent-start-failed", { id: "choice-parser-runtime", provider: "local-agent" }, {
-        error: error?.message ?? String(error)
-      });
-    });
-  }
-
-  stop(reason = "stop") {
-    if (this.process) {
-      logChoiceParser("local-agent-stop", { id: "choice-parser-runtime", provider: "local-agent" }, { reason });
-      this.process.kill();
-    }
-    this.client?.close().catch(() => {});
-    this.client = null;
-    this.process = null;
-    this.output = "";
-    this.ready = false;
-    this.startPromise = null;
-  }
-
-  async start(settings = {}) {
-    const command = settings.localCommand || defaultCodexCommand();
-    const args = localChoiceParserAppServerArgs(settings);
-    const cwd = localChoiceParserWorkspace();
-    mkdirSync(cwd, { recursive: true });
-    logChoiceParser("local-agent-start", { id: "choice-parser-runtime", provider: "local-agent" }, {
-      command,
-      args: redactLocalAgentArgs(args),
-      model: settings.localModel || "",
-      cwd
-    });
-    const startedAt = Date.now();
-    this.client = this.createClient({
-      command,
-      args,
-      requestTimeoutMs: Math.max(30000, settings.timeoutMs ?? 12000),
-      env: {
-        ...sanitizeEnv(process.env, "codex-app-server"),
-        ...proxyEnvForAgent(settings.agentProxy, "choiceParser"),
-        CORPTIE_CHOICE_PARSER: "1"
-      }
-    });
-    await this.client.initialize();
-    this.ready = true;
-    logChoiceParser("local-agent-ready", { id: "choice-parser-runtime", provider: "local-agent" }, {
-      ready: this.ready,
-      durationMs: Date.now() - startedAt
-    });
-  }
-
-  async parse(screenText = "", settings = {}, session = null) {
-    this.configure(settings);
-    this.queue = this.queue
-      .catch(() => {})
-      .then(() => this.parseNow(screenText, settings, session));
-    return this.queue;
-  }
-
-  async parseNow(screenText = "", settings = {}, session = null) {
-    if (this.startPromise) {
-      await this.startPromise;
-    }
-    if (!this.client) {
-      throw new Error("Local choice parser app-server is not running.");
-    }
-    const prompt = localChoiceParserPrompt(screenText);
-    const startedAt = Date.now();
-    logChoiceParser("local-agent-request", session, {
-      chars: screenText.length,
-      model: settings.localModel || "",
-      promptChars: prompt.length
-    });
-    const timeoutMs = settings.timeoutMs ?? 12000;
-    const result = await this.client.runChoiceParser({
-      prompt,
-      cwd: localChoiceParserWorkspace(),
-      model: settings.localModel || undefined,
-      timeoutMs
-    });
-    const json = extractChoiceParserJsonObject(result.text);
-    if (json) {
-      const normalized = normalizeChoiceParserJson(JSON.parse(json), screenText, "local-agent");
-      logChoiceParser("local-agent-response", session, {
-        ok: true,
-        durationMs: Date.now() - startedAt,
-        appServerDurationMs: result.durationMs,
-        accepted: Boolean(normalized),
-        options: normalized?.options?.length ?? 0,
-        confidence: normalized?.confidence ?? 0,
-        raw: normalized ? undefined : previewLogText(json)
-      });
-      return normalized;
-    }
-    logChoiceParser("local-agent-response", session, {
-      ok: false,
-      durationMs: Date.now() - startedAt,
-      reason: "timeout-missing-json",
-      timedOut: result.timedOut === true,
-      output: previewLogText(result.text)
-    });
-    return null;
-  }
-}
-
-
-
-const localChoiceParserRuntime = new LocalChoiceParserRuntime();
-
-function sanitizeEnv(env, provider) {
-  const next = { ...env };
-  if (provider === "codex-app-server") {
-    delete next.npm_config_prefix;
-    delete next.npm_config_global;
-    delete next.npm_config_user_agent;
-    next.CORPTIE_MANAGED_CODEX = "1";
-  }
-  return next;
-}
-
-function proxyEnvForAgent(agentProxy = {}, agentKey = "") {
-  const profile = agentProxy?.[agentKey];
-  if (!profile?.enabled) {
-    return {};
-  }
-
-  const env = {};
-  setProxyEnvPair(env, "HTTP_PROXY", profile.httpProxy);
-  setProxyEnvPair(env, "HTTPS_PROXY", profile.httpsProxy);
-  setProxyEnvPair(env, "ALL_PROXY", profile.allProxy);
-  setProxyEnvPair(env, "NO_PROXY", profile.noProxy);
-  return env;
-}
-
-function setProxyEnvPair(env, key, value) {
-  if (typeof value !== "string" || !value.trim()) {
-    return;
-  }
-  env[key] = value.trim();
-  env[key.toLowerCase()] = value.trim();
-}
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 export function choiceParserShouldUseModel(screenText = "") {
   const text = trimChoiceScreen(screenText);
@@ -346,7 +162,7 @@ function parseChoiceStageWithRules(screenText = "") {
   };
 }
 
-export async function parseChoiceStageWithConfiguredParser(screenText = "", settings = {}, session = null) {
+export async function parseChoiceStageWithConfiguredParser(screenText = "", settings = {}, session = null, runPrompt) {
   if (!settings || settings.provider === "disabled" || process.env.CORPTIE_DISABLE_LLM_CHOICE_PARSER === "1") {
     return null;
   }
@@ -355,13 +171,17 @@ export async function parseChoiceStageWithConfiguredParser(screenText = "", sett
     return null;
   }
   if (settings.provider === "local-agent") {
-    return parseChoiceStageWithLocalAgent(screenText, settings, session);
+    if (!runPrompt) throw new Error("Codex choice parser runtime unavailable");
+    const cwd = await mkdtemp(join(tmpdir(), "corptie-choice-"));
+    try {
+      const result = await runPrompt({ prompt: localChoiceParserPrompt(screenText), cwd,
+        model: settings.localModel || undefined, timeoutMs: settings.timeoutMs ?? 12000,
+        executionPolicy: "no-tools", permissionProfile: "read-only" });
+      const json = extractChoiceParserJsonObject(result.text);
+      return json ? normalizeChoiceParserJson(JSON.parse(json), screenText, "local-agent") : null;
+    } finally { await rm(cwd, { recursive: true, force: true }); }
   }
   return parseChoiceStageWithOpenAi(screenText, settings, session);
-}
-
-export function configureChoiceParserRuntime(settings = {}) {
-  localChoiceParserRuntime.configure(settings);
 }
 
 async function parseChoiceStageWithOpenAi(screenText = "", settings = {}, session = null) {
@@ -481,10 +301,6 @@ function choiceParserHttpErrorMessage(status, body = "") {
   return `${fallback} ${body.replace(/\s+/g, " ").trim().slice(0, 500)}`;
 }
 
-async function parseChoiceStageWithLocalAgent(screenText = "", settings = {}, session = null) {
-  return localChoiceParserRuntime.parse(screenText, settings, session);
-}
-
 function localChoiceParserPrompt(screenText = "") {
   const compactScreenText = screenText.replace(/\s*\n\s*/g, " \\n ").trim();
   return [
@@ -494,57 +310,6 @@ function localChoiceParserPrompt(screenText = "") {
     "Use only visible option labels. If no choice: kind none, options empty, selectedIndex -1, confidence 0.",
     `Terminal candidate choice region: ${compactScreenText}`
   ].join(" ");
-}
-
-function localChoiceParserAppServerArgs(settings = {}) {
-  const configuredArgs = splitShellArgs(settings.localArgs || "");
-  return [
-    "app-server",
-    "--listen",
-    "stdio://",
-    "--disable",
-    "hooks",
-    "-c",
-    "model_reasoning_effort=\"low\"",
-    "-c",
-    "mcp_servers={}",
-    "-c",
-    "features.rmcp_client=false",
-    "-c",
-    "web_search=\"disabled\"",
-    ...configuredArgs
-  ].filter(Boolean);
-}
-
-function localChoiceParserWorkspace() {
-  return path.join(os.tmpdir(), "corptie-choice-parser-workspace");
-}
-
-function localChoiceParserSettingsSignature(settings = {}) {
-  return JSON.stringify({
-    command: settings.localCommand || defaultCodexCommand(),
-    args: settings.localArgs || "",
-    model: settings.localModel || "",
-    codexHome: process.env.CODEX_HOME ?? null,
-    proxy: settings.agentProxy?.choiceParser ?? null
-  });
-}
-
-function redactLocalAgentArgs(args = []) {
-  return args.map((arg) => {
-    if (typeof arg !== "string") {
-      return arg;
-    }
-    if (arg.length > 120 || arg.includes("\n")) {
-      return `<prompt:${arg.length} chars>`;
-    }
-    return arg;
-  });
-}
-
-function previewLogText(value = "") {
-  const text = String(value || "").replace(/\s+/g, " ").trim();
-  return text.length > 500 ? `${text.slice(0, 500)}...` : text;
 }
 
 function normalizeChoiceParserJson(parsed, screenText, source) {
@@ -689,16 +454,6 @@ function extractJsonObjects(text = "") {
     }
   }
   return results;
-}
-
-function splitShellArgs(value = "") {
-  const args = [];
-  const pattern = /"([^"]*)"|'([^']*)'|[^\s]+/g;
-  let match;
-  while ((match = pattern.exec(value))) {
-    args.push(match[1] ?? match[2] ?? match[0]);
-  }
-  return args;
 }
 
 function inferChoicePrompt(screenText = "") {
@@ -958,8 +713,4 @@ function redactURL(value = "") {
   } catch {
     return String(value).replace(/\?.*$/, "");
   }
-}
-
-function defaultCodexCommand() {
-  return resolveCodexCommand();
 }

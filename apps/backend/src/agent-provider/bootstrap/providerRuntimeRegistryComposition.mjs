@@ -1,4 +1,3 @@
-import { connectCodexComputerUseRuntime } from "../../adapters/codexComputerUseRuntime.mjs";
 import { createAgentProviderRuntimeRegistry } from "./agentProviderBootstrap.mjs";
 import { createOpenClackyProvider } from "../providers/openClackyProvider.mjs";
 import { confirmOrRestoreCodexToolPlan } from "../../application/codexToolPlanConfirmation.mjs";
@@ -6,7 +5,7 @@ import { appliedToolMaterializationReceipt } from "../toolSchemaCapabilities.mjs
 
 export function createProviderRuntimeRegistryComposition({
   readProviderWorkspaceProof,
-  store, claudeProviderRuntime, codexRuntime, openClackyManager, codexCommand,
+  store, claudeProviderRuntime, codexRuntime, openClackyManager,
   openClackyToolHostAttachment, applyOpenClackyToolPlanAtTurnBoundary,
   switchOpenClackyProviderWorkspace, prepareCodexProviderSessionInput,
   createCodexProviderSession, forkCodexSession, resumeCodexProviderSession,
@@ -32,8 +31,6 @@ export function createProviderRuntimeRegistryComposition({
   return createAgentProviderRuntimeRegistry({
     claudeProvider: claudeProviderRuntime,
     codexOperations: {
-      connectComputerUseRuntime: (config, options) => connectCodexComputerUseRuntime(config,
-        { ...options, ...(codexCommand ? { command: codexCommand } : {}) }),
       prepareSessionInput: prepareCodexProviderSessionInput,
       createSession: createCodexProviderSession,
       forkSession: forkCodexSession,

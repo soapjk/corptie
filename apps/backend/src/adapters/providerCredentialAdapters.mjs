@@ -91,7 +91,7 @@ export function selectedCredentialEnvironment(environment, providerId, selected)
   const result = { ...environment };
   const keys = providerId === "claude-sdk"
     ? [...CLAUDE_CONNECTION_CONFLICT_ENV, "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"]
-    : ["OPENAI_API_KEY", "CODEX_API_KEY"];
+    : ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "DEFAULT_AUTH_REQUEST", "CODEX_CONFIG", "MODEL_PROVIDER", "CODEX_SQLITE_HOME"];
   for (const key of keys) delete result[key];
   return result;
 }
