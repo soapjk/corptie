@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { ClaudeAgentManager } from "../src/adapters/claudeAgentManager.mjs";
 import { buildToolChoice } from "../src/adapters/claudeChoiceProtocol.mjs";
-import { mapServerRequestToItem } from "../src/adapters/codexApprovalProtocol.mjs";
+import { acpPermissionItem } from "../src/adapters/codexApprovalProtocol.mjs";
 import { claudeAssistantContentItems } from "../src/adapters/claudeMessageProjection.mjs";
 import { mapThreadItem } from "../src/adapters/codexThreadProjection.mjs";
 import { ProviderEventProjector } from "../src/application/providerEventProjector.mjs";
@@ -249,10 +249,8 @@ test("an unregistered message type is reported instead of silently degraded", ()
 });
 
 test("a decision request is one message type for every Provider", () => {
-  const codexApproval = mapServerRequestToItem("thread", {
-    method: "item/approval/request",
-    requestId: "r1",
-    params: { command: "rm -rf build", cwd: "/tmp/repo", reason: "cleanup" }
+  const codexApproval = acpPermissionItem("thread", "turn", "/tmp/repo", "r1", {
+    toolCall: { title: "cleanup", rawInput: { command: "rm -rf build" } }, options: []
   });
   const claudeApproval = buildToolChoice("Bash", { command: "rm -rf build" }, { toolUseID: "t1" });
   const claudeQuestion = buildToolChoice("AskUserQuestion", {

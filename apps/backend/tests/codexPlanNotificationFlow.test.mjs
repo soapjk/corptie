@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { CodexAppServerClient } from "../src/adapters/codexAppServer.mjs";
+import { CodexProviderRuntime } from "../src/agent-provider/bootstrap/codexProviderRuntime.mjs";
 import { mapCodexProviderNotification } from "../src/application/providerEventEnvelope.mjs";
 import { ProviderEventIngestionService } from "../src/application/providerEventIngestionService.mjs";
 import { ProviderEventProjector } from "../src/application/providerEventProjector.mjs";
@@ -22,13 +22,12 @@ test("Codex A→B→A plan notifications remain three physical events but one ti
     const ingestion = new ProviderEventIngestionService({ store, resolveBinding: () => binding,
       project: ({ event }) => projector.project({ event, binding }) });
     const results = [];
-    const client = new CodexAppServerClient({ onNotification: (message) => {
+    const client = new CodexProviderRuntime({ onNotification: (message) => {
       const event = mapCodexProviderNotification({ message, binding, receivedAt: new Date().toISOString() });
       if (event) results.push(ingestion.ingest(event));
     } });
-    const emit = (status) => client.handleLine(JSON.stringify({ method: "turn/plan/updated", params: {
-      threadId: "thread:one", turnId: "turn:one", plan: [{ step: "Inspect", status }]
-    } }));
+    const record = { id: "thread:one", turn: { id: "turn:one", items: new Map() } };
+    const emit = status => client.update(record, { sessionUpdate: "plan", entries: [{ content: "Inspect", status }] });
     emit("pending"); emit("completed"); emit("pending");
     assert.deepEqual(results.map((result) => result.status), ["applied", "applied", "applied"]);
     assert.equal(new Set(results.map((result) => result.event.providerEventId)).size, 3);
@@ -48,13 +47,8 @@ test("Codex A→B→A plan notifications remain three physical events but one ti
     assert.equal(devicePlan.id, plans[0].id);
     assert.deepEqual(devicePlan.executionPlan, plans[0].executionPlan);
     assert.equal(devicePage.items.filter((item) => item.type === "executionPlan").length, 1);
-    const tool = (method, aggregatedOutput = null) => client.handleLine(JSON.stringify({
-      method,
-      params: { threadId: "thread:one", turnId: "turn:one", item: {
-        id: "tool:one", type: "commandExecution", command: "pwd",
-        ...(aggregatedOutput ? { aggregatedOutput } : {})
-      } }
-    }));
+    const tool = (method, aggregatedOutput = null) => client.emit(record, method, { item: {
+      id: "tool:one", type: "commandExecution", command: "pwd", ...(aggregatedOutput ? { aggregatedOutput } : {}) } });
     tool("item/started");
     assert.equal(store.getSessionItem("session:one", "tool:one").toolExecution.status, "running");
     tool("item/completed", "/tmp/project");
@@ -63,16 +57,12 @@ test("Codex A→B→A plan notifications remain three physical events but one ti
       schemaVersion: 1, toolId: "tool:one", name: "commandExecution", status: "completed",
       input: "pwd", result: "/tmp/project"
     });
-    assert.equal(JSON.parse(client.liveItemsByThread.get("thread:one").get("tool:one").rawMetadataJSON)
+    assert.equal(JSON.parse(client.cache.liveItemsByThread.get("thread:one").get("tool:one").rawMetadataJSON)
       .toolExecution.status, "completed", "the Adapter cache must agree with the persisted projection");
     assert.equal(store.listSessionEvents("session:one").length, 5);
-    client.handleLine(JSON.stringify({ method: "item/completed", params: {
-      threadId: "thread:one", turnId: "turn:one", item: {
-        id: "files:one", type: "fileChange", changes: [
-          { path: "Sources/App.swift", kind: { type: "update" }, diff: "+ changed" }
-        ]
-      }
-    } }));
+    client.emit(record, "item/completed", { item: { id: "files:one", type: "fileChange", changes: [
+      { path: "Sources/App.swift", kind: { type: "update" }, diff: "+ changed" }
+    ] } });
     assert.deepEqual(store.getSessionItem("session:one", "files:one").changeSet.changes, [
       { path: "Sources/App.swift", kind: "modify", diffPreview: "+ changed", diffTruncated: false }
     ]);

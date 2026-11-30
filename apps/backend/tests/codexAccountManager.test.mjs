@@ -62,22 +62,15 @@ test("official login writes to a staging Home and verifies identity before repla
   const { manager, registry, original } = await fixture(t, {
     command: () => "mock-codex",
     environment: profile => ({ CODEX_HOME: profile.home }),
-    createClient: ({ env, onNotification }) => {
-      notify = onNotification;
-      return {
-        initialize: async () => {},
-        close: async () => {},
-        async request(method) {
-          assert.equal(method, "account/login/start");
-          await writeFile(join(env.CODEX_HOME, "auth.json"), credential("wrong-account"));
-          return { loginId: "mock-login", authUrl: "https://auth.openai.com/authorize" };
-        }
-      };
+    loginProcess: ({ env, onExit }) => {
+      notify = onExit;
+      return { close: async () => {}, url: writeFile(join(env.CODEX_HOME, "auth.json"), credential("wrong-account"))
+        .then(() => "https://auth.openai.com/authorize") };
     }
   });
   const result = await manager.operation({ action: "login", accountId: registry.current.profileId });
   assert.equal(result.flow.state, "pending");
-  notify({ method: "account/login/completed", params: { loginId: "mock-login", success: true } });
+  notify(true);
   const status = await manager.operation({ action: "loginStatus", loginId: result.flow.id });
   assert.equal(status.flow.state, "failed");
   assert.equal(await readFile(join(registry.current.home, "auth.json"), "utf8"), original);
@@ -114,40 +107,6 @@ test("selecting the same local login twice is idempotent and reuses the register
   assert.equal(second.accounts.accounts.filter(row => row.origin === "imported").length, 1);
 });
 
-test("refreshes one account through its managed Home and coalesces simultaneous refresh requests", async t => {
-  let refreshCount = 0;
-  let managedHome;
-  const { manager, registry } = await fixture(t, {
-    command: () => "mock-codex",
-    environment: profile => ({ CODEX_HOME: profile.home }),
-    createClient: ({ env }) => {
-      managedHome = env.CODEX_HOME;
-      return {
-        initialize: async () => {},
-        close: async () => {},
-        async request(method, params) {
-          assert.equal(method, "account/read");
-          assert.deepEqual(params, { refreshToken: true });
-          refreshCount++;
-          await writeFile(join(managedHome, "auth.json"), credential("old", "refreshed"));
-        }
-      };
-    }
-  });
-  const profile = registry.current;
-  const before = await manager.executionAuthentication(profile);
-  assert.equal(before.chatgptAccountId, "old");
-  const results = await Promise.all([
-    manager.executionAuthentication(profile, { previousAccountId: "old" }),
-    manager.executionAuthentication(profile, { previousAccountId: "old" })
-  ]);
-  assert.equal(refreshCount, 1);
-  assert.equal(managedHome, profile.home);
-  assert.ok(results.every(result => result.accessToken === "refreshed"));
-  await assert.rejects(manager.executionAuthentication(profile, { previousAccountId: "other" }),
-    { code: "CODEX_ACCOUNT_MISMATCH" });
-});
-
 test("removing a native listing preserves its credentials and existing thread binding after restart", async t => {
   const { manager, registry, options } = await fixture(t);
   const native = registry.selection({ mode: "native" });
@@ -170,4 +129,29 @@ test("removing a native listing preserves its credentials and existing thread bi
   assert.equal(registry.forThread("native-thread").profileId, native.profileId);
   await restored.assertProfileReady(registry.forThread("native-thread"));
   assert.equal(await readFile(authPath, "utf8"), auth);
+});
+
+test("CLI login reads the trusted URL from stderr and writes only the staging account", async t => {
+  const { manager, registry, root, original } = await fixture(t);
+  const cli = join(root, "login-cli");
+  await writeFile(cli, [
+    "#!/bin/sh",
+    'test "$1" = "-c" && test "$2" = \'cli_auth_credentials_store="file"\' && test "$3" = login || exit 2',
+    'echo "https://example.invalid/not-auth" >&2',
+    'echo "https://auth.openai.com/authorize" >&2',
+    `echo '${credential("new-cli-user")}' > "$CODEX_HOME/auth.json"`
+  ].join("\n"), { mode: 0o700 });
+  manager.command = () => cli;
+  manager.environment = profile => ({ CODEX_HOME: profile.home });
+  const { flow } = await manager.operation({ action: "login" });
+  if (flow.authUrl) assert.equal(flow.authUrl, "https://auth.openai.com/authorize");
+  const login = manager.logins.get(flow.id);
+  // Await the same process close/finish path as the settings status endpoint.
+  for (let i = 0; i < 200 && login.outcome === undefined; i++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.equal(login.outcome, true);
+  const status = await manager.operation({ action: "loginStatus", loginId: flow.id });
+  assert.equal(status.flow.state, "completed");
+  assert.equal(await readFile(join(registry.current.home, "auth.json"), "utf8"), original);
 });

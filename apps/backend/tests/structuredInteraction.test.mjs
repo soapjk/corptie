@@ -3,7 +3,6 @@ import test from "node:test";
 import { asyncQuestionInput, elicitationInput, elicitationResponse, permissionInput, permissionResponse } from "../src/application/structuredInteraction.mjs";
 import { validateInteractionAnswers, publicUserInput } from "../src/application/interactionInput.mjs";
 import { ClaudeAgentManager } from "../src/adapters/claudeAgentManager.mjs";
-import { CodexAppServerClient } from "../src/adapters/codexAppServer.mjs";
 
 test("async questions carry independent lifetime and single/custom answer semantics", () => {
   const model = asyncQuestionInput({ type: "agentMessage", delivery: "async", questions: [
@@ -39,20 +38,6 @@ test("permission approval grants only individually selected requested resources"
   assert.throws(() => permissionResponse(request, { answers: { permissions: ["写入：/"], scope: ["当前会话"] } }));
 });
 
-test("Codex permissions and elicitation return native results, not generic decisions", async () => {
-  const client = new CodexAppServerClient();
-  const replies = [];
-  client.respondToServerRequest = async (id, result) => { replies.push({ id, result }); };
-  client.handleServerRequest({ id: "p", method: "item/permissions/requestApproval", params: {
-    threadId: "thread", turnId: "turn", permissions: { network: { enabled: true } }
-  } });
-  await client.respondToUserInput("thread", { itemId: "thread:app-server-user-input:p", action: "cancel" });
-  client.handleServerRequest({ id: "e", method: "mcpServer/elicitation/request", params: {
-    threadId: "thread", turnId: "turn", mode: "url", url: "https://example.com/auth", message: "登录"
-  } });
-  await client.respondToUserInput("thread", { itemId: "thread:app-server-user-input:e", action: "cancel" });
-  assert.deepEqual(replies, [{ id: "p", result: { permissions: {}, scope: "turn" } }, { id: "e", result: { action: "cancel", content: null } }]);
-});
 
 test("Claude supports multiple selections and custom answers and rejects repeated replies", async () => {
   const manager = new ClaudeAgentManager();

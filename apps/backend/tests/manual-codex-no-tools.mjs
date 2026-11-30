@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
-import { CodexAppServerClient } from "../src/adapters/codexAppServer.mjs";
+import { codexAcpLoopback } from "./helpers/codexAcpLoopback.mjs";
 import { TASK_SUMMARY_OUTPUT_SCHEMA, validateTaskSummaryOutput } from "../src/application/taskSummaryContract.mjs";
 
 const summary = { focus: "Synthetic task", progress: "Synthetic progress", intervention: "unknown",
@@ -19,7 +19,7 @@ await mkdir(scratch);
 await mkdir(runtime);
 const requests = [];
 const cancellation = new AbortController();
-const methods = [];
+
 const server = createServer(async (req, res) => {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
@@ -55,40 +55,15 @@ await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const port = server.address().port;
 // Only synthetic provider selection belongs to the test. The tool policy is
 // supplied by the production runEphemeralPrompt path, not duplicated here.
-const flags = ["-c", 'model_provider="offline_probe"', "-c", 'model="gpt-5.4"',
-  "-c", `model_providers.offline_probe={name="Offline probe",base_url="http://127.0.0.1:${port}/v1",wire_api="responses",requires_openai_auth=false}`];
-if (process.env.CORPTIE_PROBE_INHERIT === "1") flags.push(
-  "-c", "features.shell_tool=true", "-c", "tools.update_plan.enabled=true",
-  "-c", "orchestrator.skills.enabled=true", "-c", "orchestrator.mcp.enabled=true",
-  "-c", `mcp_servers.synthetic={url="http://127.0.0.1:${port}/mcp"}`
-);
-const client = new CodexAppServerClient({
-  command: "/usr/bin/sandbox-exec",
-  args: ["-p", '(version 1)(allow default)(deny network*)(allow network-outbound (remote ip "localhost:*"))',
-    process.env.CORPTIE_PROBE_CODEX ?? "codex",
-    ...flags, "app-server", "--listen", "stdio://"],
-  env: { PATH: process.env.PATH, TMPDIR: root, CODEX_HOME: runtime, RUST_LOG: "error" },
-  requestTimeoutMs: 15_000
-});
-const rpc = client.request.bind(client);
-client.request = async (...args) => {
-  methods.push(args[0]);
-  const response = await rpc(...args);
-  if (args[0] === "initialize") console.log(JSON.stringify({ initialize: response }));
-  return response;
-};
+const client = await codexAcpLoopback(root, runtime, port, "gpt-5.4");
 try {
-  await client.initialize();
-  const originalConfig = (await client.request("config/read", { includeLayers: false })).config;
   const operation = client.runEphemeralPrompt({ cwd: scratch, executionPolicy: "no-tools",
     permissionProfile: "read-only", prompt: "Return synthetic JSON.", timeoutMs: 15_000,
     outputSchema: TASK_SUMMARY_OUTPUT_SCHEMA,
     signal: cancellation.signal, model: process.env.CORPTIE_PROBE_MODEL ?? "gpt-5.4" });
   if (process.env.CORPTIE_PROBE_CANCEL === "1") {
     await assert.rejects(operation, { code: "BACKGROUND_CANCELLED" });
-    assert.ok(methods.includes("turn/interrupt"));
-    assert.ok(methods.includes("thread/unsubscribe"));
-    assert.equal(client.liveItemsByThread.size, 0);
+    assert.equal(client.sessions.size, 0);
     console.log(JSON.stringify({ passed: true, cancelled: true, threadStateReleased: true }));
   } else {
   const result = await operation;
@@ -99,23 +74,18 @@ try {
     assert.equal(path, "/v1/responses", "No inherited MCP may initialize");
     assert.deepEqual(body.tools ?? [], []);
     assert.deepEqual(body.toolkits ?? [], []);
-    assert.deepEqual(body.text?.format?.schema, TASK_SUMMARY_OUTPUT_SCHEMA);
+    assert.ok(JSON.stringify(body.input).includes("sourceRefs"));
   }
   if (process.env.CORPTIE_PROBE_TOOL) {
     assert.ok(requests.some(({ body }) => body.input?.some((item) =>
       item.type === "function_call_output" && String(item.output).includes("unsupported call"))));
   }
-  assert.equal(client.liveItemsByThread.has(result.threadId), false);
-  if (process.env.CORPTIE_PROBE_INHERIT === "1") {
-    const after = await client.request("config/read", { includeLayers: false });
-    assert.deepEqual(after.config, originalConfig, "Temporary thread must not mutate shared config");
-  }
-  console.log(JSON.stringify({ passed: true, requestCount: requests.length, runtime: client.runtimeUserAgent,
+  assert.equal(client.sessions.has(result.threadId), false);
+  console.log(JSON.stringify({ passed: true, requestCount: requests.length, runtime: "codex-acp",
     threadStateReleased: true }));
   }
 } catch (error) {
   console.error(error.message);
-  console.error(JSON.stringify(client.notifications.filter((event) => event.method === "stderr").slice(-8)));
   process.exitCode = 1;
 } finally {
   await client.close();

@@ -14,13 +14,8 @@ function fixture(options = {}) {
     prepare: async input => calls.push(["prepare", input.mode]),
     environment: input => ({ CODEX_HOME: input.home }), runtimeOptions: {},
     importAuthentication: async input => { calls.push(["import", input]); return true; },
-    createClient: config => {
+    createRuntime: config => {
       const client = { config, initialize: async () => {}, closed: false,
-        request: async (method, params) => {
-          calls.push([method, params]);
-          if (method === "account/read") return { requiresOpenaiAuth: true, account: { type: "chatgpt" } };
-          return { loginId: "login", authUrl: "https://auth.openai.com/test" };
-        },
         runEphemeralPrompt: async input => { calls.push(["reply", input]); return { text: "CORPTIE_OK" }; },
         close: async () => { client.closed = true; } };
       clients.push(client); return client;
@@ -28,29 +23,16 @@ function fixture(options = {}) {
   return { setup, calls, clients, registry, setFingerprint: value => { fingerprint = value; } };
 }
 
-test("native probe queries account and proves a no-tools reply without importing secrets", async () => {
+test("native probe proves a no-tools reply without importing secrets", async () => {
   const f = fixture(); const result = await f.setup.probe("codex");
   assert.equal(result.ok, true); assert.equal(result.environment.mode, "native");
-  assert.equal(f.clients[0].config.env.CODEX_HOME, "/native");
+  assert.equal(f.clients[0].config.env().CODEX_HOME, "/native");
+  assert.equal(f.clients[0].config.command(), "codex");
+  assert.deepEqual(f.clients[0].config.storageEnvironment(), { CODEX_HOME: "/native" });
   assert.ok(!f.calls.some(call => call[0] === "import"));
   const reply = f.calls.find(call => call[0] === "reply")[1];
   assert.equal(reply.executionPolicy, "no-tools");
   assert.equal(f.clients[0].closed, true);
-});
-
-test("missing login is actionable; custom model providers do not require ChatGPT login", async () => {
-  for (const requiresOpenaiAuth of [true, false]) {
-    const f = fixture();
-    const original = f.setup.probe;
-    // Inject at factory construction, not by accessing actual credentials.
-    const setup = createCodexEnvironmentSetup({ registry: f.registry, environment: () => ({}), prepare: async () => {},
-      createClient: () => ({ initialize: async () => {}, close: async () => {},
-        request: async () => ({ requiresOpenaiAuth, account: null }),
-        runEphemeralPrompt: async () => ({ text: "CORPTIE_OK" }) }) });
-    if (requiresOpenaiAuth) await assert.rejects(setup.probe("codex"), { code: "PROVIDER_LOGIN_REQUIRED" });
-    else assert.equal((await setup.probe("codex")).ok, true);
-    assert.ok(original);
-  }
 });
 
 test("credential import requires isolated mode, explicit confirmation and an idle environment", async () => {
@@ -79,7 +61,7 @@ test("official tools own login; all legacy login actions are rejected without st
 test("configuration changed during probe is rejected and never selected", async () => {
   const f = fixture();
   const setup = createCodexEnvironmentSetup({ registry: f.registry, environment: () => ({}), prepare: async () => {},
-    createClient: () => ({ initialize: async () => {}, close: async () => {}, request: async () => ({}),
+    createRuntime: () => ({ initialize: async () => {}, close: async () => {},
       runEphemeralPrompt: async () => { f.setFingerprint("config-v2"); return { text: "CORPTIE_OK" }; } }) });
   await assert.rejects(setup.probe("codex"), { code: "PROVIDER_CONFIGURATION_CHANGED" });
 });
@@ -93,7 +75,7 @@ test("explicit model reaches the no-tools reply and structured errors retain saf
     ["UsageLimitExceeded", "PROVIDER_USAGE_LIMIT"], ["BadRequest", "PROVIDER_REQUEST_REJECTED"],
     [{ type: "HttpConnectionFailed", httpStatusCode: 503 }, "PROVIDER_NETWORK_FAILED"]]) {
     const setup = createCodexEnvironmentSetup({ registry: f.registry, environment: () => ({}), prepare: async () => {},
-      createClient: () => ({ initialize: async () => {}, close: async () => {}, request: async () => ({}),
+      createRuntime: () => ({ initialize: async () => {}, close: async () => {},
         runEphemeralPrompt: async () => { throw Object.assign(new Error("secret diagnostic"), { providerErrorInfo }); } }) });
     await assert.rejects(setup.probe("/chosen/codex"), error => error.code === code && !error.message.includes("secret"));
   }
@@ -102,7 +84,7 @@ test("explicit model reaches the no-tools reply and structured errors retain saf
 test("normal reply passes and initialization failures show stage and redacted cause", async () => {
   const f = fixture();
   const make = (initialize, text) => createCodexEnvironmentSetup({ registry: f.registry, environment: () => ({}), prepare: async () => {},
-    createClient: () => ({ initialize, close: async () => {}, request: async () => ({}), runEphemeralPrompt: async () => ({ text }) }) });
+    createRuntime: () => ({ initialize, close: async () => {}, runEphemeralPrompt: async () => ({ text }) }) });
   assert.equal((await make(async () => {}, "你好，连接成功").probe("codex")).ok, true);
   await assert.rejects(make(async () => {}, "  ").probe("codex"), { code: "PROVIDER_REPLY_INVALID" });
   await assert.rejects(make(async () => { throw new Error("connection refused Bearer private-token"); }).probe("codex"), error =>

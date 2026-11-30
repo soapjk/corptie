@@ -204,6 +204,7 @@ export class ForkingWorkspaceTransitionManager {
       const globalInstructionSources = await this.globalInstructionSources();
       const permission = logical.activeBinding.permissionSnapshot ?? {};
       const threadOptions = {
+        instructionSources: requiredTargetSources,
         sourceThreadId: transition.sourceThreadId,
         model: input.model,
         cwd: targetCwd,
@@ -465,6 +466,7 @@ export class ForkingWorkspaceTransitionManager {
     try {
       const threadOptions = {
         cwd: targetCwd,
+        instructionSources: await this.requiredInstructionSources({ cwd: targetCwd, repositoryId: target.repositoryId, worktreeId: target.worktreeId }),
         runtimeWorkspaceRoots: [targetCwd],
         dynamicTools: input.dynamicTools,
         dynamicToolConfirmation: transition.toolConfirmation ?? input.dynamicToolConfirmation,
@@ -648,6 +650,7 @@ export class ForkingWorkspaceTransitionManager {
     );
     const threadOptions = {
       cwd: targetCwd,
+      instructionSources: await this.requiredInstructionSources({ cwd: targetCwd, repositoryId: target.repositoryId, worktreeId: target.worktreeId }),
       runtimeWorkspaceRoots: [targetCwd],
       approvalPolicy: input.approvalPolicy ?? permission.approvalPolicy,
       sandbox: coarseSandboxMode(sandboxPolicy),
@@ -909,6 +912,7 @@ export function isForkUnsupported(error) {
   if (code === -32601 || [
     "METHOD_NOT_FOUND",
     "UNSUPPORTED_METHOD",
+    "CAPABILITY_UNSUPPORTED",
     "NOT_IMPLEMENTED",
     "PROVIDER_TOOL_SCHEMA_FORK_UNSUPPORTED",
     // A missing source Session cannot be forked, but this operation is still

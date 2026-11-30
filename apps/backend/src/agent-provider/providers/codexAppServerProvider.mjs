@@ -1,4 +1,3 @@
-import { connectCodexComputerUseRuntime } from "../../adapters/codexComputerUseRuntime.mjs";
 import { CallbackAgentProvider } from "../callbackAgentProvider.mjs";
 import {
   AGENT_PROVIDER_CAPABILITIES,
@@ -7,23 +6,21 @@ import {
 
 export const CODEX_APP_SERVER_PROVIDER_ID = "codex-app-server";
 export const CODEX_TOOL_SCHEMA_CAPABILITIES = Object.freeze({
-  bootstrapAttach: true,
+  bootstrapAttach: false,
   appendInPlace: false,
   replaceAtTurnBoundary: false,
-  generatedMcpRefresh: false,
+  generatedMcpRefresh: true,
   restrictedGateway: true,
-  bindingReplacement: true,
-  definitionMetadataRefresh: "none",
-  // Revision 5 invalidates receipts issued before Corptie distinguished
-  // thread/start schema acceptance from thread/fork schema inheritance.
-  capabilityRevision: "codex-app-server:tool-schema:5"
+  bindingReplacement: false,
+  definitionMetadataRefresh: "runtime",
+  capabilityRevision: "codex-acp:generated-mcp:1"
 });
 
 export function createCodexAppServerProvider(operations, options = {}) {
   return new CallbackAgentProvider({
     id: CODEX_APP_SERVER_PROVIDER_ID,
     displayName: "Codex",
-    transport: "app-server",
+    transport: "acp",
     aliases: ["codex"],
     runtime: { lifecycle: "managed" },
     metadata: {
@@ -32,18 +29,18 @@ export function createCodexAppServerProvider(operations, options = {}) {
       sessionContextDelivery: { mode: "append", maxDeltaTurns: 32 },
       bindingReadiness: { version: 1, reconciliation: typeof operations.readinessEpoch === "function"
         ? "local-proof" : "unsupported", runtimeEpoch: typeof operations.readinessEpoch === "function" },
-      conversationCommands: ["goal", "compact", "review", "ps", "stop", "clean"],
+      conversationCommands: ["goal", "compact", "review"],
       backgroundExecutionPolicies: ["no-tools"],
       backgroundImages: true, backgroundTextUpdates: true,
       turnLiveness: {
         heartbeat: AGENT_PROVIDER_HEARTBEAT_RELIABILITY.UNAVAILABLE,
         supportsStatusProbe: typeof operations.probeTurnExecution === "function",
-        // App Server owns model retries, including transport fallback.
+        // The ACP agent owns upstream model retries.
         managesConnectionRetries: true
       },
       toolSchemaCapabilities: CODEX_TOOL_SCHEMA_CAPABILITIES,
       sessionRecovery: {
-        revision: "codex-app-server:session-recovery:1",
+        revision: "codex-acp:session-recovery:1",
         capabilities: [
           "explicit_replay", "system_context_injection", "tool_result_history", "max_context_estimation"
         ],
@@ -90,14 +87,12 @@ export function createCodexAppServerProvider(operations, options = {}) {
       AGENT_PROVIDER_CAPABILITIES.ACCOUNT_USAGE_READ,
       AGENT_PROVIDER_CAPABILITIES.SESSION_USAGE_READ,
       AGENT_PROVIDER_CAPABILITIES.TOOL_HOST_ATTACH,
-      AGENT_PROVIDER_CAPABILITIES.COMPUTER_USE_RUNTIME,
       AGENT_PROVIDER_CAPABILITIES.SKILL_LAZY_LOAD,
       AGENT_PROVIDER_CAPABILITIES.SKILL_MCP_DEPENDENCIES,
       AGENT_PROVIDER_CAPABILITIES.TURN_CHANGES_MANAGE
     ]
   }, {
     ...operations,
-    connectComputerUseRuntime: operations.connectComputerUseRuntime ?? connectCodexComputerUseRuntime,
     probeToolSchemaCapabilities: operations.probeToolSchemaCapabilities
       ?? (() => CODEX_TOOL_SCHEMA_CAPABILITIES)
   });
@@ -119,7 +114,6 @@ export function codexToolHostAttachment(attachment, providerOptions = {}) {
       ...(providerOptions.config ?? {}),
       mcp_servers: { ...configuredMcpServers, ...skillMcpServers }
     },
-    dynamicTools: attachment.tools.map((tool) => ({ ...tool })),
     dynamicToolAgentId: attachment.actorId,
     dynamicToolMetadata: attachment.metadata ?? null
   };
@@ -127,7 +121,7 @@ export function codexToolHostAttachment(attachment, providerOptions = {}) {
 
 function codexMcpServer(server = {}) {
   const result = { ...server };
-  delete result.type;
+  result.type ??= server.url ? "http" : "stdio";
   return result;
 }
 

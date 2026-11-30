@@ -3,6 +3,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import os from "node:os";
 import test from "node:test";
+import { CODEX_TOOL_SCHEMA_CAPABILITIES } from "../src/agent-provider/providers/codexAppServerProvider.mjs";
+import { codexAppliedToolProofIsCurrent } from "../src/application/codexToolPlanConfirmation.mjs";
 import { HostToolCatalog } from "../src/application/hostToolCatalog.mjs";
 import {
   RegistryToolMaterializationPort,
@@ -21,7 +23,7 @@ async function fixture(overrides = {}) {
   await store.initialize();
   store.createLogicalSessionRoute({
     logicalSessionId: "logical:worker", providerThreadId: "thread:worker", providerSessionId: "thread:worker",
-    bindingId: "binding:worker", providerId: "fake", boundCwd: directory, sessionName: "Tool Worker"
+    bindingId: "binding:worker", providerId: overrides.providerId ?? "fake", boundCwd: directory, sessionName: "Tool Worker"
   });
   const catalog = overrides.catalog ?? new HostToolCatalog([
     {
@@ -40,7 +42,7 @@ async function fixture(overrides = {}) {
   ]);
   const binding = {
     logicalSessionId: "logical:worker", providerBindingId: "binding:worker",
-    providerId: "fake", routingVersion: 1, state: "active", isCurrent: true,
+    providerId: overrides.providerId ?? "fake", routingVersion: 1, state: "active", isCurrent: true,
     sessionId: "session:worker", sessionKind: "worker", projectId: "work:one",
     taskId: "task:one", currentTaskSessionId: "session:worker",
     agentId: "agent:shared", authorizationRevision: 1
@@ -1002,10 +1004,9 @@ test("an active Turn records desired state but never mutates Provider tool schem
 
 for (const gatewayOnly of [false, true]) test(`generated MCP ${gatewayOnly ? "fixed gateway" : "direct"} stays applying until the Provider performs tools/list for the exact generation`, async () => {
   const value = await fixture({
-    capability: {
-      bootstrapAttach: false, appendInPlace: false, replaceAtTurnBoundary: false,
-      generatedMcpRefresh: true, restrictedGateway: gatewayOnly, bindingReplacement: false,
-      capabilityRevision: "fake:mcp:1"
+    providerId: gatewayOnly ? "codex-app-server" : "fake",
+    capability: gatewayOnly ? CODEX_TOOL_SCHEMA_CAPABILITIES : {
+      generatedMcpRefresh: true, capabilityRevision: "fake:mcp:1"
     },
     apply: async () => ({
       status: "awaiting_provider_observation",
@@ -1037,6 +1038,7 @@ for (const gatewayOnly of [false, true]) test(`generated MCP ${gatewayOnly ? "fi
     assert.equal(applied.status, "applied");
     assert.equal(applied.appliedVersion, pending.record.desiredVersion);
     assert.match(applied.providerReceipt.providerRevision, /^mcp-tools-list:/);
+    if (gatewayOnly) assert.equal(codexAppliedToolProofIsCurrent(value.binding, applied, CODEX_TOOL_SCHEMA_CAPABILITIES.capabilityRevision), true);
 
     const duplicate = await value.coordinator.observeGeneratedMcpToolsList({
       logicalSessionId: "logical:worker", providerBindingId: "binding:worker",

@@ -738,14 +738,14 @@ test("Host Tool Catalog exposes contracts independently of resource operation au
   );
 });
 
-test("Codex Provider maps the common attachment to its native dynamic-tool options", () => {
+test("Codex Provider attaches the authenticated MCP without a second tool catalog", () => {
   const mapped = codexToolHostAttachment({
     actorId: "agent-one",
     tools: [{ name: "corptie_agents_discover" }]
   }, { developerInstructions: "Provider runtime instructions" });
 
   assert.equal(mapped.dynamicToolAgentId, "agent-one");
-  assert.equal(mapped.dynamicTools[0].name, "corptie_agents_discover");
+  assert.equal(mapped.dynamicTools, undefined);
   assert.equal(mapped.developerInstructions, "Provider runtime instructions");
 });
 
@@ -766,7 +766,7 @@ test("Codex and Claude Provider adapters configure assigned Skill MCP dependenci
     config: { mcp_servers: { corptie: { command: "corptie-mcp" } } }
   });
   assert.equal(codex.config.mcp_servers.compound_tools.command, "node");
-  assert.equal(codex.config.mcp_servers.compound_tools.type, undefined);
+  assert.equal(codex.config.mcp_servers.compound_tools.type, "stdio");
   assert.equal(codex.config.mcp_servers.corptie.command, "corptie-mcp");
 
   const claude = claudeToolHostAttachment(attachment, {

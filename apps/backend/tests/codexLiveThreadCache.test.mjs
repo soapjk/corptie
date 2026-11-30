@@ -112,3 +112,97 @@ test("Codex retry notifications update one Timeline item per Turn", () => {
   });
   assert.equal(envelope.payload.items, undefined);
 });
+
+import { mapCodexThreadToSession } from "../src/adapters/codexThreadProjection.mjs";
+test("thread mapping retains permission fields returned by Codex", () => {
+  const session = mapCodexThreadToSession({
+    id: "thread-a",
+    status: "idle",
+    sandboxPolicy: { type: "dangerFullAccess" },
+    approvalPolicy: "never"
+  });
+
+  assert.equal(session.external.sandbox, "danger-full-access");
+  assert.equal(session.external.approvalPolicy, "never");
+});
+
+test("a completed item does not prematurely complete its active turn", () => {
+  const client = new CodexLiveThreadCache({ expireTurnRequests() {} });
+  client.captureLiveItem({
+    method: "item/completed",
+    params: {
+      threadId: "thread-a",
+      turnId: "turn-a",
+      item: {
+        id: "message-a",
+        type: "agentMessage",
+        text: "Final response",
+        phase: "final_answer"
+      }
+    }
+  });
+
+  const liveItems = client.itemsForThread("thread-a");
+  assert.equal(JSON.parse(liveItems[0].rawMetadataJSON).provider, "codex-app-server");
+  assert.deepEqual(liveItems.map(({ rawMetadataJSON: _, ...item }) => item), [{
+    id: "message-a",
+    turnId: "turn-a",
+    turnStatus: "inProgress",
+    type: "agentMessage",
+    title: "Codex",
+    text: "Final response",
+    status: "completed",
+    presentationRole: "final_answer",
+    createdAt: null
+  }]);
+});
+
+test("turn completion settles every live item in that turn without touching another turn", () => {
+  const client = new CodexLiveThreadCache({ expireTurnRequests() {} });
+  for (const [turnId, id, phase] of [
+    ["turn-a", "commentary-a", "commentary"],
+    ["turn-a", "answer-a", "final_answer"],
+    ["turn-b", "commentary-b", "commentary"]
+  ]) {
+    client.captureLiveItem({
+      method: "item/completed",
+      params: {
+        threadId: "thread-a",
+        turnId,
+        item: { id, type: "agentMessage", text: id, phase }
+      }
+    });
+  }
+
+  client.captureLiveItem({
+    method: "turn/completed",
+    params: {
+      threadId: "thread-a",
+      turn: { id: "turn-a", status: "completed" }
+    }
+  });
+
+  const byId = new Map(client.itemsForThread("thread-a").map((item) => [item.id, item]));
+  assert.equal(byId.get("commentary-a").turnStatus, "completed");
+  assert.equal(byId.get("answer-a").turnStatus, "completed");
+  assert.equal(byId.get("answer-a").presentationRole, "final_answer");
+  assert.equal(byId.get("commentary-b").turnStatus, "inProgress");
+});
+
+test("managed Provider images remain in durable live-item metadata", () => {
+  const client = new CodexLiveThreadCache({ expireTurnRequests() {} });
+  client.captureLiveItem({
+    method: "item/completed",
+    params: {
+      threadId: "thread-image",
+      turnId: "turn-image",
+      item: { id: "image-one", type: "imageView", path: "/tmp/generated.png" }
+    }
+  });
+  const images = [{ managedPath: "chat-resources/sessions/one/images/generated.png", originalPath: null }];
+  assert.equal(client.attachManagedImagesToLiveItem("thread-image", "image-one", images), true);
+  const item = client.itemsForThread("thread-image")[0];
+  assert.deepEqual(item.images, images);
+  assert.deepEqual(JSON.parse(item.rawMetadataJSON).images, images);
+});
+

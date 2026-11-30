@@ -14,7 +14,7 @@ export function normalizeCodexTokenUsage(rawUsage, fallback = {}) {
     ?? rawUsage.lastTokenUsage ?? rawUsage.last_token_usage
     ?? rawUsage.total ?? rawUsage.totalUsage ?? rawUsage.total_usage
     ?? rawUsage.totalTokenUsage ?? rawUsage.total_token_usage ?? rawUsage;
-  const usedTokens = finiteNumber(active.totalTokens ?? active.total_tokens ?? rawUsage.totalTokens);
+  const usedTokens = finiteNumber(active.usedTokens ?? active.totalTokens ?? active.total_tokens ?? rawUsage.totalTokens);
   const contextWindow = finiteNumber(
     rawUsage.modelContextWindow
       ?? rawUsage.model_context_window

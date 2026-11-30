@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { readdir, realpath } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+import { readdir, realpath, access } from 'node:fs/promises';
 import { resolve, join, sep } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
@@ -10,6 +11,15 @@ const app = await realpath(resolve(process.argv[2]));
 assert.equal(process.execPath, join(app, 'Contents/Helpers/node'));
 const backend = join(app, 'Contents/Resources/backend');
 const require = createRequire(join(backend, 'package.json'));
+const { bundledProviderCommand } = await import(pathToFileURL(join(backend, 'src/utils/bundledProviderCommands.mjs')));
+for (const [provider, adapter] of [['codex-app-server', 'codex-acp'], ['claude-sdk', 'claude-agent-acp']]) {
+  const manifest = require.resolve(`@agentclientprotocol/${adapter}/package.json`);
+  const entry = require(manifest).bin[adapter];
+  await access(resolve(manifest, '..', entry));
+  const cli = bundledProviderCommand(provider);
+  assert.ok(cli && (await realpath(cli)).startsWith(backend + sep), `Missing packaged ${provider} CLI`);
+  execFileSync(cli, ['--version'], { timeout: 10_000, stdio: 'pipe' });
+}
 const db = new DatabaseSync(':memory:');
 assert.equal(db.prepare('SELECT 42 AS answer').get().answer, 42);
 db.close();

@@ -6,6 +6,15 @@ import { isAbsolute, normalize, relative, resolve, sep } from "node:path";
 
 const SESSION_PATH_MARKER = `${sep}sessions${sep}`;
 
+export async function readRolloutPath({ statePath, threadId }) {
+  requireWorker();
+  if (!await exists(statePath)) return { path: null };
+  const database = open(statePath, true);
+  try {
+    return { path: missingSchema(database) ? null : database.prepare("SELECT rollout_path FROM threads WHERE id=?").get(threadId)?.rollout_path ?? null };
+  } finally { database.close(); }
+}
+
 export async function repairRelocatedRollouts({statePath,runtimeHome}) {
   requireWorker();
   if (!await exists(statePath)) return emptyResult(statePath,"state_database_missing");

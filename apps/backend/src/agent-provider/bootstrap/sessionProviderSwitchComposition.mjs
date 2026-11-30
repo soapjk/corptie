@@ -104,21 +104,14 @@ export function createSessionProviderSwitchComposition({
         }
       };
       const preparedToolHost = input.context?.preparedToolHost ?? null;
-      const providerAttachment = input.dynamicToolConfirmation && preparedToolHost?.providerAttachment
-        ? {
-            ...preparedToolHost.providerAttachment,
-            dynamicToolConfirmation: input.dynamicToolConfirmation
-          }
-        : preparedToolHost?.providerAttachment;
+      const providerAttachment = preparedToolHost?.providerAttachment;
       if (input.providerId === "codex-app-server") {
         if (input.reusedBinding) {
-          const previous = await store.getSessionToolCatalogMaterialization(input.logicalSessionId, input.reusedBinding.bindingId);
           await codexRuntime.ensureThreadResumed(input.providerThreadId, {
             ...input.reusedBinding.permissionSnapshot,
             cwd: input.reusedBinding.boundCwd,
             runtimeWorkspaceRoots: [input.reusedBinding.boundCwd],
-            ...providerAttachment,
-            dynamicToolConfirmation: previous?.providerReceipt ?? input.dynamicToolConfirmation
+            ...providerAttachment
           });
           return { providerThreadId: input.providerThreadId, providerSessionId: input.providerSessionId,
             sessionProjection: targetProjection };
@@ -196,9 +189,6 @@ export function createSessionProviderSwitchComposition({
         sessionProjection: resumed ?? targetProjection
       };
     },
-    confirmToolSchema: ({ providerThreadId, dynamicTools }) => (
-      codexRuntime.confirmThreadToolPlan(providerThreadId, dynamicTools)
-    ),
     prepareToolMaterialization: async (input) => {
       const session = input.sessionId ? await store.getSession(input.sessionId) : null;
       const source = input.sourceBinding?.bindingId

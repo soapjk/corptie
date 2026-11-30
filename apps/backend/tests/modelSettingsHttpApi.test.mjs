@@ -14,7 +14,6 @@ function fixture() {
       running: new Map([["task", {}]]), request: (id) => calls.push(["request", id]),
       onProviderChanged: () => calls.push(["changed"])
     },
-    configureChoiceParserRuntime: (input) => calls.push(["configure", input]),
     parseChoiceStageWithConfiguredParser: async (...args) => { calls.push(["parse", ...args]); return { options: ["one", "two"] }; },
     readJson: async (request) => request.body,
     sendJson: (response, status, body) => response.resolve({ status, body })
@@ -59,9 +58,9 @@ test("choice parser test merges only supplied overrides and keeps sample identit
   assert.equal(response.body.source, "fixture");
   assert.equal(response.body.confidence, 0);
   assert.ok(response.body.durationMs >= 0);
-  assert.deepEqual(f.calls[0], ["configure", { provider: "fixture", enabled: true, model: "test", agentProxy: { enabled: false } }]);
-  assert.match(f.calls[1][1], /Please choose one option/);
-  assert.deepEqual(f.calls[1][3], { id: "settings-test", provider: "settings" });
+  assert.deepEqual(f.calls[0][2], { provider: "fixture", enabled: true, model: "test", agentProxy: { enabled: false } });
+  assert.match(f.calls[0][1], /Please choose one option/);
+  assert.deepEqual(f.calls[0][3], { id: "settings-test", provider: "settings" });
 });
 
 test("insufficient parser output and parser errors remain distinct", async () => {

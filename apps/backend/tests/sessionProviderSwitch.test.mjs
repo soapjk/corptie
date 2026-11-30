@@ -7,7 +7,6 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { renderProviderSwitchHistory } from "../src/application/sessionRecovery.mjs";
 import { ProviderEventProjector } from "../src/application/providerEventProjector.mjs";
-import { CodexAppServerClient } from "../src/adapters/codexAppServer.mjs";
 import { SessionProviderSwitchCoordinator } from "../src/application/sessionProviderSwitchCoordinator.mjs";
 import { SessionApplicationService } from "../src/agent-provider/sessionApplicationService.mjs";
 import { SessionBindingRepository } from "../src/agent-provider/sessionBindingRepository.mjs";
@@ -819,108 +818,6 @@ test("switchProvider committed retries reject mismatched identity and stale bind
   }
 });
 
-test("Claude to Codex provider switch commits the exact thread proof and applied Tool materialization atomically", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "corptie-provider-switch-codex-tools-"));
-  const store = new CorptieStore({
-    dbPath: join(directory, "corptie.sqlite"),
-    configPath: join(directory, "config.json")
-  });
-  try {
-    await store.initialize();
-    const logical = providerSession(store, {
-      providerId: "claude-sdk",
-      providerThreadId: "thread:claude-source",
-      agent: "Claude"
-    });
-    const reference = {
-      sessionId: "codex:provider-switch",
-      logicalSessionId: logical.logicalSessionId,
-      providerId: "claude-sdk",
-      providerSessionId: "thread:claude-source",
-      metadata: { session: { sessionKind: "assistantChat" } }
-    };
-    let createdInput = null;
-    let preparedInput = null;
-    const codexClient = new CodexAppServerClient();
-    codexClient.initialize = async () => {};
-    codexClient.request = async (method) => {
-      assert.equal(method, "thread/start");
-      return { thread: { id: "thread:codex-target", createdAt: "confirmed" } };
-    };
-    const coordinator = new SessionProviderSwitchCoordinator({
-      store,
-      registry: codexRegistry("claude-sdk"),
-      resolveSessionReference: async () => reference,
-      resolveTargetContext: async () => ({
-        agentId: "agent:developer",
-        sessionKind: "assistantChat",
-        dynamicTools: PROVIDER_SWITCH_TOOLS,
-        dynamicToolAgentId: "agent:developer",
-        dynamicToolMetadata: { catalogVersion: "catalog:provider-switch" }
-      }),
-      createTargetSession: async (input) => {
-        createdInput = input;
-        await codexClient.startThread({ cwd: "/repo/main", dynamicTools: input.dynamicTools });
-        return {
-          providerThreadId: "thread:codex-target",
-          providerSessionId: "thread:codex-target",
-          sessionProjection: {
-            status: "complete",
-            external: {
-              provider: "codex-app-server",
-              threadId: "thread:codex-target",
-              sessionId: "thread:codex-target"
-            }
-          }
-        };
-      },
-      confirmToolSchema: async (input) => {
-        assert.equal(input.providerThreadId, "thread:codex-target");
-        assert.deepEqual(input.dynamicTools, PROVIDER_SWITCH_TOOLS);
-        return codexClient.confirmThreadToolPlan(input.providerThreadId, input.dynamicTools);
-      },
-      prepareToolMaterialization: async (input) => {
-        preparedInput = input;
-        return appliedToolMaterialization({
-          logicalSessionId: input.logicalSessionId,
-          binding: input.binding,
-          confirmation: input.dynamicToolConfirmation
-        });
-      }
-    });
-
-    const result = await coordinator.switchProvider(reference.sessionId, {
-      providerId: "codex-app-server",
-      expectedRoutingVersion: logical.routingVersion,
-      transitionId: "transition:claude-to-codex-tools"
-    });
-
-    assert.equal(result.status, "committed");
-    assert.equal(result.logicalSession.activeBinding.providerId, "codex-app-server");
-    assert.equal(result.logicalSession.activeBinding.providerSessionId, "thread:codex-target");
-    assert.deepEqual(createdInput.dynamicTools, PROVIDER_SWITCH_TOOLS);
-    assert.equal(preparedInput.binding.providerSessionId, "thread:codex-target");
-    assert.equal(preparedInput.binding.routingVersion, logical.routingVersion + 1);
-    assert.equal(preparedInput.binding.bindingGeneration,
-      Number(logical.activeBinding.bindingGeneration) + 1);
-    assert.deepEqual(
-      store.getWorkspaceTransition("transition:claude-to-codex-tools").toolConfirmation,
-      exactToolProof("thread:codex-target")
-    );
-    const materialization = store.getSessionToolCatalogMaterialization(
-      logical.logicalSessionId,
-      result.logicalSession.activeBinding.bindingId
-    );
-    assert.equal(materialization.status, "applied");
-    assert.equal(materialization.providerReceipt.providerRevision,
-      "thread-start:thread:codex-target:confirmed");
-    assert.equal(materialization.providerReceipt.providerDefinitionsHash,
-      toolDefinitionsHash(PROVIDER_SWITCH_TOOLS));
-  } finally {
-    await store.close();
-    await rm(directory, { recursive: true, force: true });
-  }
-});
 
 test("crash recovery reuses the journaled Codex target and proof instead of creating another session", async () => {
   const directory = await mkdtemp(join(tmpdir(), "corptie-provider-switch-codex-recovery-"));
