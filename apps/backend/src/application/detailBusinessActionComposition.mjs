@@ -1,3 +1,4 @@
+import { coordinationSettingAction } from "./detailNativeBusinessProjection.mjs";
 import { withDetailScope } from "./detailRequestScope.mjs";
 import { DetailActionService, createDetailActionRegistry } from "./detailActionService.mjs";
 import { createDetailBusinessActionPorts } from "./detailBusinessActionPorts.mjs";
@@ -56,6 +57,14 @@ export function createDetailBusinessActionService({ commandAPI, inspector, docum
       if (!native && !documentService.acceptsDeliveryCatalog(profile.catalog)) throw deviceError("DETAIL_CATALOG_UNSUPPORTED", 409);
       return { sessionId: canonical, ...profile, capabilityDigest: detailV2Hash(profile.clientCapabilities) };
     },
+    resolveCommand: (scope, input) => {
+      if (!native || input.cardId !== "task-information" || input.actionId !== "task-coordination-setting") return null;
+      if (documentService.nativeTaskSettingsEnabled !== true) throw deviceError("DETAIL_ACTION_UNAVAILABLE", 409);
+      if (input.documentId !== `detail:${scope.sessionId}`) throw deviceError("DETAIL_DOCUMENT_CHANGED", 409);
+      const current = inspector.scope(scope.sessionId, scope.identity);
+      if (!current.task || current.session?.sessionKind !== "worker") throw deviceError("DETAIL_RESOURCE_FORBIDDEN", 403);
+      return coordinationSettingAction(current.task.id);
+    },
     documentFor: async (scope, { refresh = false } = {}) => {
       if (native) {
         const prepared = await documentService[refresh ? "prepareNativeBusiness" : "nativeActionDocument"](scope.sessionId, scope.revalidateSync);
@@ -77,7 +86,8 @@ export function createDetailBusinessActionService({ commandAPI, inspector, docum
       prepared.revalidate(); scope.readGuard = prepared.revalidate; return prepared.state;
     }
   });
-  service.withScope = (id, perform) => withDetailScope(inspector.store, id, documentService.coordinationState, perform);
+  service.withScope = (id, perform, { receipt, command } = {}) => withDetailScope(inspector.store, id,
+    documentService.coordinationState, perform, Boolean(receipt || (native && command?.cardId === "task-information" && command?.actionId === "task-coordination-setting")));
   service.forProfile = next => createDetailBusinessActionService({ commandAPI, inspector, documentService, ...next });
   return service;
 }

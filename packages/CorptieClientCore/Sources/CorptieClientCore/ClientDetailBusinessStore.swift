@@ -146,13 +146,22 @@ import Observation
         sessionID = document.sessionId; documentID = document.documentId; generation = document.generation; selected = true; isCurrent = true; error = nil
         loadPhase = .ready
         let incoming = Set(document.order)
-        cards = cards.filter { incoming.contains($0.key) }
+        if cards.keys.contains(where: { !incoming.contains($0) }) { cards = cards.filter { incoming.contains($0.key) } }
         for card in document.cards {
             if let existing = cards[card.id] {
                 if resetPages || existing.card.revision != card.revision { existing.replace(card) }
             } else { cards[card.id] = ClientDetailBusinessCardState(card) }
         }
         if order != document.order { order = document.order }
+        contentChanged?()
+    }
+    public func confirmCoordination(_ enabled: Bool, cardID: String, from revision: String, requestID: String) {
+        guard let state = cards[cardID], state.card.revision == revision,
+              case .task(var task) = state.card.payload, task.coordinationEnabled != enabled else { return }
+        task.coordinationEnabled = enabled
+        let card = state.card
+        state.card = .init(id: card.id, kind: card.kind, version: card.version, revision: "receipt-" + requestID,
+                           loadState: card.loadState, payload: .task(task), actions: card.actions, nextCursor: card.nextCursor)
         contentChanged?()
     }
     public func loadMore(cardID: String, api: ClientDetailAPI, retry: Bool = false) async {

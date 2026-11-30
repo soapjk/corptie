@@ -91,16 +91,15 @@ export function createDetailBusinessActionPorts({ inspector, schedules }) {
     "task.coordination.update": {
       capability: () => typeof inspector.perform === "function" && typeof inspector.updateTask === "function",
       resource: (scope, target) => { const value = bound(scope); return value.task?.id === target.id ? value.task : null; },
-      revision: row => String(row.resource_version),
       authorize: (scope, target, row) => !row.archived && !row.deletion_status && bound(scope).task?.id === target.id,
       validateFields: async (_scope, _target, fields, resource) => {
-        if (fields.coordinationEnabled === true) await inspector.assertCoordinationCanEnable?.(resource);
+        if (fields.coordinationEnabled === true && !resource.coordination_enabled) await inspector.assertCoordinationCanEnable?.(resource);
         return typeof fields.coordinationEnabled === "boolean";
       },
-      execute: (scope, target, fields, { resource, fingerprint }) => {
-        scope.revalidateSync?.(); scope.readGuard?.();
+      execute: (scope, target, fields, { fingerprint }) => {
+        scope.revalidateSync?.();
         const value = bound(scope);
-        if (value.task?.id !== target.id || value.task.resource_version !== resource.resource_version) deny("DETAIL_REVISION_CONFLICT");
+        if (value.task?.id !== target.id) deny("DETAIL_SCOPE_FORBIDDEN", 403);
         if (value.task.archived || value.task.deletion_status) deny("DETAIL_SCOPE_FORBIDDEN", 403);
         return inspector.perform(value, "task.update", fields, fingerprint);
       }

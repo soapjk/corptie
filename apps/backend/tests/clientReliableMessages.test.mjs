@@ -4,6 +4,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { WebSocket } from "ws";
 import { Readable } from "node:stream";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
@@ -51,6 +54,56 @@ test("image chunks resume after restart, reject cross-device access and commit o
     await assert.rejects(api.reliableMessage(identity, "session:reliable", { ...body, text: "changed" }), { code: "IDEMPOTENCY_CONFLICT" });
     assert.equal(f.store.listQueuedAgentTasksForSession("session:reliable").length, 1);
   } finally { await f.close(); }
+});
+
+test("desktop HTTP image upload and WebSocket send share ownership and a durable receipt", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const imported = [];
+  const api = makeAPI(f.store, { images: { available: () => true, import: async (_session, image) => {
+    imported.push(Buffer.from(image.dataBase64, "base64"));
+    return { managedPath: "managed:test.png", fileName: image.fileName };
+  } } });
+  const admin = "a".repeat(43);
+  const gateway = new ClientDeviceGateway({
+    state: { serverId: "test" }, checkAdmin: token => token === admin,
+    authenticate: () => identity
+  }, { sessionAPI: api });
+  const server = createServer((req, res) => void gateway.handle(req, res));
+  server.on("upgrade", (req, socket, head) => gateway.sessionSync.upgrade(req, socket, head));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const host = `127.0.0.1:${server.address().port}`;
+  const headers = { authorization: `Bearer ${admin}`, "x-corptie-local-client": "desktop", "content-type": "application/json" };
+  const path = `http://${host}/client/v1/sessions/session%3Areliable/image-uploads`;
+  const uploadId = "desktop_image_1";
+  const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64");
+  const metadata = { schemaVersion: 1, uploadId, fileName: "test.png", byteLength: bytes.length, sha256: digest(bytes) };
+  assert.equal((await fetch(path, { method: "POST", headers, body: JSON.stringify(metadata) })).status, 200);
+  const chunk = { schemaVersion: 1, offset: 0, dataBase64: bytes.toString("base64"), sha256: digest(bytes) };
+  assert.equal((await fetch(path + "/" + uploadId, { method: "PUT", headers, body: JSON.stringify(chunk) })).status, 200);
+  const other = await fetch(path + "/" + uploadId, { headers: { ...headers, authorization: "Bearer " + "b".repeat(43) } });
+  assert.equal(other.status, 404);
+  const ws = new WebSocket(`ws://${host}/api/session-sync`, "corptie.session.v1", { headers });
+  try {
+    await once(ws, "open");
+    async function exchange(frame) {
+      const response = once(ws, "message");
+      ws.send(JSON.stringify(frame));
+      return JSON.parse((await response)[0]);
+    }
+    assert.equal((await exchange({ type: "hello", version: 1 })).type, "ready");
+    const frame = { type: "command", operation: "send", commandId: "desktop-image-send", sessionId: "session:reliable",
+      params: { clientMessageId: "local-image", createdAt: new Date().toISOString(), text: "", imageUploadIds: [uploadId] } };
+    const receipt = await exchange(frame);
+    assert.equal(receipt.status, "accepted", JSON.stringify(receipt));
+    assert.equal((await exchange(frame)).messageId, receipt.messageId);
+    assert.deepEqual(imported, [bytes]);
+    assert.equal(f.store.listQueuedAgentTasksForSession(frame.sessionId).length, 1);
+  } finally {
+    ws.terminate();
+  }
 });
 
 test("image upload rejects corrupt chunks, oversized inputs and altered immutable metadata", async () => {

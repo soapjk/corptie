@@ -51,14 +51,15 @@ export class ProjectApplicationService {
     return result;
   }
   async updateTask(...args) {
-    const before=await this.getTask(args[0]);
-    if(args[1]?.coordinationEnabled===true) await this.assertCoordinationCanEnable?.(before);
-    let result=await this.#call("projectTaskUpdateTask",...args);
-    if(result.refusal) throw Object.assign(new Error(result.refusal.message),result.refusal);
-    result=result.value;
-    if(args[1] && Object.hasOwn(args[1],"coordinationEnabled") && result.coordination_enabled!==before.coordination_enabled) await this.onCoordinationChanged?.(result.id);
-    this.emit("TaskChanged",result,"updated");
-    return result;
+    if (args[1]?.coordinationEnabled === true && this.assertCoordinationCanEnable) {
+      const current = await this.getTask(args[0]);
+      if (!current.coordination_enabled) await this.assertCoordinationCanEnable(current);
+    }
+    const result = await this.#call("projectTaskUpdateTask", ...args);
+    if (result.refusal) throw Object.assign(new Error(result.refusal.message), result.refusal);
+    if (result.coordinationChanged) await this.onCoordinationChanged?.(result.value.id);
+    if (!result.unchanged) this.emit("TaskChanged", result.value, "updated");
+    return result.value;
   }
   async reviseTask(...args) {
     let result=await this.#call("projectTaskReviseTask",...args);

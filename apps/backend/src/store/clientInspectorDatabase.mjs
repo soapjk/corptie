@@ -31,7 +31,7 @@ export function createClientInspectorDatabase(store, coordinationState) {
     return { session, task, project: projectId ? { id: projectId } : null };
   }
   return {
-    readDetailDocumentScope: id => readDetailDocumentScope(store, id, coordinationState),
+    readDetailDocumentScope: (id, bindingOnly) => readDetailDocumentScope(store, id, coordinationState, bindingOnly),
     readClientInspectorMemory: (input, id) => ownedMemory(store, currentScope(store, input), id),
     pollAutomationNotifications: (environment, cursor) => readAutomationNotifications(store, environment, cursor),
     readDetailFocusTasks: input => focusTasks(store, detailScope(input)),

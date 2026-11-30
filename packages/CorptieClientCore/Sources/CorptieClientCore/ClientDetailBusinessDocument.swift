@@ -11,6 +11,29 @@ public struct ClientDetailBusinessDocument: Decodable, Equatable, Sendable {
     public let cards: [ClientDetailBusinessCard]
     public let order: [String]
     public var orderedCards: [ClientDetailBusinessCard] { order.compactMap { id in cards.first { $0.id == id } } }
+    func applyingCardUpdates(_ data: Data) throws -> Self {
+        struct Base: Decodable { let baseRevision: String }
+        guard data.count <= ClientDetailProtocol.maxDocumentBytes else { throw ClientDetailFailure.limit }
+        _ = try ClientDetailV2JSON.decode(data)
+        let decoder = JSONDecoder()
+        let update = try decoder.decode(Self.self, from: data)
+        guard try decoder.decode(Base.self, from: data).baseRevision == revision,
+              update.protocolVersion == protocolVersion, update.catalog == catalog, update.documentId == documentId,
+              update.sessionId == sessionId, update.generation == generation, update.order.count <= 32,
+              Set(update.order).count == update.order.count, Set(update.cards.map(\.id)).count == update.cards.count
+        else { throw ClientDetailFailure.invalidGraph }
+        var byID = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0) })
+        for card in update.cards {
+            guard update.order.contains(card.id) else { throw ClientDetailFailure.invalidGraph }
+            try card.validate(sessionID: sessionId)
+            byID[card.id] = card
+        }
+        let next = update.order.compactMap { byID[$0] }
+        guard next.count == update.order.count else { throw ClientDetailFailure.invalidGraph }
+        return Self(protocolVersion: protocolVersion, catalog: catalog, documentId: documentId, sessionId: sessionId,
+                    generation: generation, revision: update.revision, cards: next, order: update.order)
+    }
+
     public static func decode(_ data: Data) throws -> Self {
         guard data.count <= ClientDetailProtocol.maxDocumentBytes else { throw ClientDetailFailure.limit }
         _ = try ClientDetailV2JSON.decode(data)

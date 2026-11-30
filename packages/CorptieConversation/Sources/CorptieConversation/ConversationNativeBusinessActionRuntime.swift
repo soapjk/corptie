@@ -46,7 +46,7 @@ import CorptieClientCore
     func perform(cardID: String, action: ClientDetailAction, fields: [String: ClientInspectorValue],
                  store: ClientDetailBusinessStore, selected: ClientDetailAPI, api: @escaping @Sendable () async throws -> ClientDetailAPI) {
         guard store.isCurrent, let coordinator, let documentID = store.documentID, canPerform(cardID: cardID, action: action), busy.count < 16,
-              store.orderedCards.first(where: { $0.id == cardID })?.card.actions.contains(action) == true else { return }
+              let card = store.orderedCards.first(where: { $0.id == cardID })?.card, card.actions.contains(action) else { return }
         let key = cardID + ":" + action.id, current = token
         busy.insert(key)
         Task {
@@ -58,7 +58,12 @@ import CorptieClientCore
                 switch outcome {
                 case .receipt(let receipt):
                     needsRecovery = ["unknown", "pending", "dispatching"].contains(receipt.status)
-                    if receipt.status == "completed" { error = nil; try await refresh(store, selected: selected, api: api, token: current) }
+                    if receipt.status == "completed" {
+                        error = nil
+                        if action.operation == "task.coordination.update", case .bool(let enabled) = fields["coordinationEnabled"] {
+                            store.confirmCoordination(enabled, cardID: cardID, from: card.revision, requestID: receipt.requestId)
+                        } else { try await refresh(store, selected: selected, api: api, token: current) }
+                    }
                     else { error = needsRecovery ? "结果未知，请核对回执，不会自动重发" : "操作被拒绝" }
                 case .cancelled: break
                 case .read, .navigation: break
@@ -66,7 +71,7 @@ import CorptieClientCore
             } catch {
                 guard token == current else { return }
                 needsRecovery = error is ClientDetailActionUncertain
-                self.error = needsRecovery ? "结果未知，请核对回执" : "操作未完成；如内容已变化，请刷新后重新确认"
+                self.error = (error as? ClientServiceFailure)?.code ?? (needsRecovery ? "暂时无法核对回执" : error.localizedDescription)
             }
         }
     }

@@ -3,7 +3,7 @@ import { presentTaskSummary } from "./taskSummaryContract.mjs";
 import { eligibleNativeBusinessModules } from "./detailNativeBusinessEligibility.mjs";
 export { NATIVE_BUSINESS_MODULES } from "./detailNativeBusinessEligibility.mjs";
 export const nativeModuleKind = Object.freeze({ focusTasks: "focusTasks", references: "contextReferences", artifacts: "artifacts", memories: "memoryResources", memoryHits: "memoryHits", schedules: "schedules", provider: "provider", turn: "turnMetrics", worktree: "worktree" });
-const card = (id, kind, data, actions = [], loadState = "ready", nextCursor = null) => ({ id, kind, version: 1, revision: nativeBusinessHash({ data, actions, loadState }), loadState, data, actions, nextCursor });
+const card = (id, kind, data, actions = [], loadState = "ready", nextCursor = null) => ({ id, kind, version: 1, revision: nativeBusinessHash({ data, actions, loadState, nextCursor }), loadState, data, actions, nextCursor });
 const nav = (operation, resourceType, id, title, extra = {}) => ({ id: `nav-${nativeBusinessHash({ operation, resourceType, id }).slice(0, 24)}`, kind: "navigation", operation, label: { fallback: title }, available: true, target: { resourceType, id }, ...extra });
 const summary = task => {
   const value = presentTaskSummary(task), content = value?.content;
@@ -51,6 +51,11 @@ export function nativeBusinessModuleCard(name, result, { editors = false, page =
 }
 
 /** Business data only. No nodes, templates, layout options or renderer hints. */
+export function coordinationSettingAction(taskId) {
+  return { id: "task-coordination-setting", kind: "command", operation: "task.coordination.update",
+    label: { fallback: "Super Agent 模式" }, available: true, target: { resourceType: "task", id: taskId } };
+}
+
 export function projectNativeBusinessDocument(scope, results, generation, { editors = false, pages = {}, operations = {}, moduleCards = {} } = {}) {
   const cards = [card("session-info", "sessionInfo", { sessionId: scope.logicalSessionId, projectName: scope.project?.name ?? "" })];
   if (scope.session.sessionKind === "assistantChat" && scope.session.summary?.trim()) cards.push(card("session-summary", "chatSummary", { text: scope.session.summary }));
@@ -66,8 +71,7 @@ export function projectNativeBusinessDocument(scope, results, generation, { edit
     const actions = editors ? [nav("editor.open", "task", task.id, "编辑 Task", { expectedResourceRevision: data.resourceRevision })] : [];
     // Keep legacy uncertain commands recoverable without blocking a new explicit
     // user action after the desktop updateTask wiring was repaired.
-    if (editors) actions.push({ id: "task-coordination-setting", kind: "command", operation: "task.coordination.update",
-      label: { fallback: "Super Agent 模式" }, available: true, target: { resourceType: "task", id: task.id }, expectedResourceRevision: String(task.resource_version) });
+    if (editors) actions.push(coordinationSettingAction(task.id));
     if (editors && data.coordinationExecution?.requests?.length) actions.push({ id: "task-request-control", kind: "command", operation: "task.request.control",
       label: { fallback: "管理请求" }, available: true, target: { resourceType: "task", id: task.id }, expectedResourceRevision: String(task.resource_version) });
     if (editors && data.coordinationExecution?.shadow?.canRecover) actions.push({ id: "task-shadow-recover", kind: "command", operation: "task.shadow.recover",
@@ -84,5 +88,5 @@ export function projectNativeBusinessDocument(scope, results, generation, { edit
   return nativeBusinessEnvelope(scope.logicalSessionId, generation, cards);
 }
 export function nativeBusinessEnvelope(sessionId, generation, cards) {
-  return validateNativeBusinessDocument({ protocolVersion: 1, catalog: DETAIL_NATIVE_BUSINESS_PROFILE, documentId: `detail:${sessionId}`, sessionId, generation, revision: nativeBusinessHash(cards), cards, order: cards.map(card => card.id) });
+  return validateNativeBusinessDocument({ protocolVersion: 1, catalog: DETAIL_NATIVE_BUSINESS_PROFILE, documentId: `detail:${sessionId}`, sessionId, generation, revision: nativeBusinessHash(cards.map(card => [card.id, card.revision])), cards, order: cards.map(card => card.id) });
 }
