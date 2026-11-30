@@ -1,5 +1,5 @@
 import Foundation
-import CorptieClientCore
+@_spi(AuthenticatedRelay) import CorptieClientCore
 import OSLog
 
 /// Deliberately excludes localized descriptions, URLs, bodies and credentials.
@@ -83,7 +83,9 @@ struct CloudRelayClosedConnectionWindow {
 }
 
 public struct CloudRelayApplicationMessage: Codable, Equatable, Sendable {
-    public enum Kind: String, Codable, Sendable { case request, response, chunk, cancel }
+    public enum Kind: String, Codable, Sendable {
+        case request, response, chunk, cancel, syncOpen, syncData, syncClose
+    }
     public let kind: Kind
     public let id: UUID
     public let method: String?
@@ -107,6 +109,48 @@ public struct CloudRelayApplicationMessage: Codable, Equatable, Sendable {
 
     public static func cancel(id: UUID) -> Self {
         .init(kind: .cancel, id: id, method: nil, path: nil, headers: nil, status: nil, body: nil, final: nil)
+    }
+
+    static func sync(_ kind: Kind, _ id: UUID, body: Data? = nil, final: Bool? = nil) -> Self {
+        .init(kind: kind, id: id, method: nil, path: nil, headers: nil, status: nil, body: body, final: final)
+    }
+}
+
+/// Exactly one JSON message per logical WebSocket frame. Relay chunks retain
+/// frame boundaries, so a disconnect never delivers a partial transaction.
+private struct RelaySyncBuffer {
+    var bytes = Data()
+    mutating func append(_ chunk: CloudRelayApplicationMessage) throws -> Data? {
+        guard let body = chunk.body, !body.isEmpty, body.count <= CloudRelayHTTPClient.maximumChunkBytes,
+              let final = chunk.final, bytes.count <= SessionSyncClient.maximumBytes - body.count else {
+            throw CloudRelayTransportError.invalidApplicationMessage
+        }
+        bytes.append(body)
+        guard final else { return nil }
+        defer { bytes = Data() }
+        return bytes
+    }
+}
+
+private struct RelaySyncSocket: SessionSyncSocket {
+    let id: UUID
+    let client: CloudRelayHTTPClient
+    let stream: AsyncThrowingStream<Data, Error>
+    func send(_ text: String) async throws { try await client.sendSync(Data(text.utf8), id: id) }
+    func receive() async throws -> Data {
+        var iterator = stream.makeAsyncIterator()
+        guard let bytes = try await iterator.next() else { throw CloudRelayTransportError.disconnected }
+        return bytes
+    }
+    func close() { Task { await client.closeSync(id) } }
+}
+
+private func relaySyncChunks(_ bytes: Data, id: UUID, send: @Sendable (CloudRelayApplicationMessage) async throws -> Void) async throws {
+    guard !bytes.isEmpty, bytes.count <= SessionSyncClient.maximumBytes else { throw CloudRelayTransportError.responseTooLarge }
+    for start in stride(from: 0, to: bytes.count, by: CloudRelayHTTPClient.maximumChunkBytes) {
+        try Task.checkCancellation()
+        let end = min(bytes.count, start + CloudRelayHTTPClient.maximumChunkBytes)
+        try await send(.sync(.syncData, id, body: bytes.subdata(in: start..<end), final: end == bytes.count))
     }
 }
 
@@ -143,6 +187,11 @@ public actor CloudRelayHTTPClient {
     private var receiver: Task<Void, Never>?
     private var terminalError: Error?
     private var deadlines: [UUID: Task<Void, Never>] = [:]
+    private struct SyncStream {
+        let stream: AsyncThrowingStream<Data, Error>.Continuation
+        var buffer = RelaySyncBuffer()
+    }
+    private var syncStreams: [UUID: SyncStream] = [:]
 
     public init(endpoint: BackendEndpoint, channel: any CloudRelaySecureChannel) {
         self.endpoint = endpoint
@@ -153,14 +202,44 @@ public actor CloudRelayHTTPClient {
 
     public func isUsable() -> Bool { terminalError == nil }
 
-    public nonisolated func transport() -> BackendTransport {
+    public nonisolated func transport(sessionSyncCache: SessionSyncCache? = nil) -> BackendTransport {
         BackendTransport(endpoint: endpoint, data: { [weak self] request in
             guard let self else { throw CloudRelayTransportError.disconnected }
             return try await self.data(for: request)
         }, bytes: { [weak self] request in
             guard let self else { throw CloudRelayTransportError.disconnected }
             return try await self.bytes(for: request)
-        })
+        }, sessionSyncSocket: { [weak self] in
+            guard let self else { throw CloudRelayTransportError.disconnected }
+            return try await self.openSync()
+        }, sessionSyncCache: sessionSyncCache)
+    }
+
+    private func openSync() async throws -> any SessionSyncSocket {
+        try startReceiver()
+        let id = UUID()
+        let pair = AsyncThrowingStream<Data, Error>.makeStream(bufferingPolicy: .bufferingOldest(4))
+        syncStreams[id] = SyncStream(stream: pair.continuation)
+        do {
+            try await channel.send(JSONEncoder().encode(CloudRelayApplicationMessage.sync(.syncOpen, id)))
+            return RelaySyncSocket(id: id, client: self, stream: pair.stream)
+        } catch {
+            syncStreams.removeValue(forKey: id)?.stream.finish(throwing: error)
+            throw error
+        }
+    }
+
+    fileprivate func sendSync(_ bytes: Data, id: UUID) async throws {
+        guard syncStreams[id] != nil else { throw CloudRelayTransportError.disconnected }
+        try await relaySyncChunks(bytes, id: id) { [channel] chunk in
+            try await channel.send(JSONEncoder().encode(chunk))
+        }
+    }
+
+    fileprivate func closeSync(_ id: UUID) async {
+        guard let slot = syncStreams.removeValue(forKey: id) else { return }
+        slot.stream.finish()
+        try? await channel.send(JSONEncoder().encode(CloudRelayApplicationMessage.sync(.syncClose, id)))
     }
 
     public func close() async {
@@ -247,6 +326,18 @@ public actor CloudRelayHTTPClient {
 
     private func consume(_ payload: Data) throws {
         let message = try JSONDecoder().decode(CloudRelayApplicationMessage.self, from: payload)
+        if message.kind == .syncClose {
+            syncStreams.removeValue(forKey: message.id)?.stream.finish(throwing: CloudRelayTransportError.disconnected)
+            return
+        }
+        if message.kind == .syncData {
+            if let bytes = try syncStreams[message.id]?.buffer.append(message),
+               case .dropped = syncStreams[message.id]?.stream.yield(bytes) {
+                syncStreams[message.id]?.stream.finish(throwing: CloudRelayTransportError.responseTooLarge)
+                Task { await closeSync(message.id) }
+            }
+            return
+        }
         guard var current = pending[message.id] else { return }
         switch (message.kind, current) {
         case (.response, .data(var value)):
@@ -373,6 +464,8 @@ public actor CloudRelayHTTPClient {
     private func failAll(_ error: Error) {
         Self.log.info("Channel ended: channel=\(self.diagnosticID, privacy: .public) pending=\(self.pending.count) reason=\(ConnectionDiagnostic.failure(error), privacy: .public)")
         terminalError = error
+        for slot in syncStreams.values { slot.stream.finish(throwing: error) }
+        syncStreams.removeAll()
         let ids = Array(pending.keys)
         for id in ids { fail(id, error) }
     }
@@ -562,6 +655,8 @@ public actor CloudRelayMacAgent {
         var requests: [UUID: Task<Void, Never>] = [:]
         var uploads: [UUID: Upload] = [:]
         var registration: Task<Void, Error>?
+        var syncSockets: [UUID: any SessionSyncSocket] = [:]
+        var syncBuffers: [UUID: RelaySyncBuffer] = [:]
     }
 
     private let session: URLSession
@@ -697,8 +792,36 @@ public actor CloudRelayMacAgent {
             return
         }
         let plaintext = try await connection.cipher!.open(frame)
+        // A request can finish or a peer can be revoked while the cipher
+        // actor is opening the frame. Mutate the current connection record.
+        guard let live = connections[connectionID] else { return }
+        connection = live
         let message = try JSONDecoder().decode(CloudRelayApplicationMessage.self, from: plaintext)
         switch message.kind {
+        case .syncOpen:
+            guard connection.syncSockets.count < 4, connection.syncSockets[message.id] == nil,
+                  connection.requests[message.id] == nil else { throw CloudRelayTransportError.invalidApplicationMessage }
+            do {
+                try await registerPeer(connectionID: connectionID)
+                let channel = try await localTransport.openSessionSyncSocket(relayPeerID: connection.peer.id)
+                guard connections[connectionID] != nil else { channel.close(); return }
+                connections[connectionID]?.syncSockets[message.id] = channel
+                connections[connectionID]?.syncBuffers[message.id] = RelaySyncBuffer()
+                connections[connectionID]?.requests[message.id] = Task { [weak self] in
+                    await self?.forwardSync(channel, id: message.id, connectionID: connectionID)
+                }
+            } catch {
+                try? await send(.sync(.syncClose, message.id), on: connectionID)
+            }
+        case .syncData:
+            guard let channel = connection.syncSockets[message.id] else { return }
+            if let bytes = try connections[connectionID]?.syncBuffers[message.id]?.append(message) {
+                guard let text = String(data: bytes, encoding: .utf8) else { throw CloudRelayTransportError.invalidApplicationMessage }
+                do { try await channel.send(text) }
+                catch { endSync(message.id, on: connectionID); try? await send(.sync(.syncClose, message.id), on: connectionID) }
+            }
+        case .syncClose:
+            endSync(message.id, on: connectionID)
         case .request:
             guard connection.requests[message.id] == nil, connection.uploads[message.id] == nil,
                   let final = message.final else { throw CloudRelayTransportError.invalidApplicationMessage }
@@ -733,6 +856,28 @@ public actor CloudRelayMacAgent {
             connection.uploads.removeValue(forKey: message.id)
             connections[connectionID] = connection
         case .response: throw CloudRelayTransportError.invalidApplicationMessage
+        }
+    }
+
+    private func endSync(_ id: UUID, on connectionID: UUID) {
+        guard let channel = connections[connectionID]?.syncSockets.removeValue(forKey: id) else { return }
+        connections[connectionID]?.syncBuffers.removeValue(forKey: id)
+        connections[connectionID]?.requests.removeValue(forKey: id)?.cancel()
+        channel.close()
+    }
+
+    private func forwardSync(_ channel: any SessionSyncSocket, id: UUID, connectionID: UUID) async {
+        do {
+            while !Task.isCancelled {
+                let bytes = try await channel.receive()
+                try await relaySyncChunks(bytes, id: id) { chunk in
+                    try await self.send(chunk, on: connectionID, priority: .interactive)
+                }
+            }
+        } catch { }
+        if connections[connectionID]?.syncSockets[id] != nil {
+            try? await send(.sync(.syncClose, id), on: connectionID)
+            endSync(id, on: connectionID)
         }
     }
 
@@ -941,6 +1086,7 @@ public actor CloudRelayMacAgent {
         closedConnections.record(id)
         Self.log.info("Peer removed: connection=\(id, privacy: .public) requests=\(removed.requests.count) uploads=\(removed.uploads.count)")
         removed.registration?.cancel()
+        for channel in removed.syncSockets.values { channel.close() }
         for task in removed.requests.values { task.cancel() }
     }
 

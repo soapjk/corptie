@@ -1,0 +1,529 @@
+import Foundation
+
+public actor SessionSyncClient {
+    public typealias SocketFactory = @Sendable () async throws -> any SessionSyncSocket
+    public typealias HistoryLoader = @Sendable (String, String) async throws -> ClientMessagePage
+    public static let maximumBytes = 8 * 1024 * 1024
+
+    private final class Subscription {
+        var id = UUID().uuidString
+        var projection: SessionSyncProjection
+        var observers: [UUID: AsyncStream<SessionViewUpdate>.Continuation] = [:]
+        var retiredAt = ContinuousClock.now
+        var subscribed = false
+        var recovering = false
+        var frozen = false
+        init(_ key: SessionSubscriptionKey) { projection = .init(id: key.id) }
+        func publish() { for observer in observers.values { observer.yield(projection.view) } }
+    }
+
+    private struct Pending {
+        let sessionID: String
+        let frame: SyncValue
+        var sentOn: UUID?
+        let continuation: CheckedContinuation<SessionSyncReceipt, Error>
+        let timeout: Task<Void, Never>
+    }
+
+    private let connect: SocketFactory
+    private let history: HistoryLoader
+    private let cache: SessionSyncCache?
+    private var dirty = Set<SessionSubscriptionKey>()
+    private var checkpointTask: Task<Void, Never>?
+    private var slots: [SessionSubscriptionKey: Subscription] = [:]
+    private var routes: [String: SessionSubscriptionKey] = [:]
+    private var pending: [String: Pending] = [:]
+    private var commandOrder: [String] = []
+    private var generation = UUID()
+    private var socket: (any SessionSyncSocket)?
+    private var receiver: Task<Void, Never>?
+    private var writer: Task<Void, Never>?
+    private var queuedWrites = 0
+    private var retry: Task<Void, Never>?
+    private var watchdog: Task<Void, Never>?
+    private var lastFrame = ContinuousClock.now
+    private var backoff = 0
+    private var ready = false
+    private var stopped = false
+    private var stoppedStatus: SessionSyncStatus = .authenticationRequired
+    private var frameLimit = SessionSyncClient.maximumBytes
+    private var connectionID: String?
+    private var log: [SessionSyncDiagnostic] = []
+    private var framesReceived = 0
+    private struct Batch {
+        let id: String
+        let count: Int
+        var next = 0
+        var data = Data()
+    }
+    private var batches: [String: Batch] = [:]
+    private var bufferedBytes = 0
+
+    public init(connect: @escaping SocketFactory, history: @escaping HistoryLoader, cache: SessionSyncCache? = nil) {
+        self.connect = connect
+        self.history = history
+        self.cache = cache
+    }
+
+    public func openSession(_ id: String) -> SessionHandle { observe(.init(scope: "session", id: id)) }
+    public func observeSessions(in project: String) -> SessionHandle { observe(.init(scope: "summaries", id: project)) }
+    public func diagnostics() -> [SessionSyncDiagnostic] { log }
+
+    private func observe(_ key: SessionSubscriptionKey) -> SessionHandle {
+        let slot = slots[key] ?? Subscription(key)
+        let id = UUID()
+        let pair = AsyncStream<SessionViewUpdate>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        if !stopped {
+            if slots[key] == nil, key.scope == "session", let cache {
+                do {
+                    if let cached = try cache.load(key.id) { slot.projection = cached }
+                } catch { record("checkpointUnavailable", slot) }
+            }
+            slots[key] = slot
+            slot.observers[id] = pair.continuation
+            pair.continuation.onTermination = { [weak self] _ in Task { await self?.close(key, id) } }
+            pair.continuation.yield(slot.projection.view)
+            start()
+            subscribe(key, slot)
+        } else {
+            slot.projection.view.status = stoppedStatus
+            pair.continuation.yield(slot.projection.view)
+            pair.continuation.finish()
+        }
+        return SessionHandle(updates: pair.stream, client: self, key: key, observerID: id)
+    }
+
+    func close(_ key: SessionSubscriptionKey, _ observer: UUID) {
+        guard let slot = slots[key], let continuation = slot.observers.removeValue(forKey: observer) else { return }
+        continuation.finish()
+        guard slot.observers.isEmpty else { return }
+        unsubscribe(slot)
+        slot.retiredAt = .now
+        slot.projection.view.status = .synchronizing
+        let inactive = slots.filter { $0.value.observers.isEmpty }
+        if inactive.count > 12, let oldest = inactive.min(by: { $0.value.retiredAt < $1.value.retiredAt }) {
+            saveCheckpoint(oldest.key)
+            slots[oldest.key] = nil
+        }
+        stopIfIdle()
+    }
+
+    func loadEarlier(_ key: SessionSubscriptionKey, _ observer: UUID, _ cursor: String) async throws -> ClientMessagePage {
+        guard key.scope == "session", let slot = slots[key], slot.observers[observer] != nil,
+              slot.projection.view.before == cursor else { throw CancellationError() }
+        let subscription = slot.id
+        let page = try await history(key.id, cursor)
+        guard page.sessionId == key.id, slots[key] === slot, slot.id == subscription,
+              slot.observers[observer] != nil, slot.projection.view.before == cursor else { throw CancellationError() }
+        slot.projection.prepend(page)
+        scheduleCheckpoint(key)
+        slot.publish()
+        return page
+    }
+
+    public func send(_ draft: SessionSyncDraft, to id: String, commandID: String) async throws -> SessionSyncReceipt {
+        var params = draft.parameters
+        params["text"] = .string(draft.text)
+        params["clientMessageId"] = .string(draft.clientMessageID)
+        return try await command("send", id, commandID, params)
+    }
+
+    public func interrupt(_ turn: String, in id: String, commandID: String) async throws -> SessionSyncReceipt {
+        try await command("interrupt", id, commandID, ["turnId": .string(turn)])
+    }
+
+    private func command(_ op: String, _ session: String, _ id: String, _ params: [String: SyncValue]) async throws -> SessionSyncReceipt {
+        try Task.checkCancellation()
+        guard !stopped, !id.isEmpty, !session.isEmpty else { throw ClientConnectionError.invalidCredential }
+        guard pending[id] == nil, pending.count < 64 else { throw ClientConnectionError.invalidResponse }
+        let slot = slots[.init(scope: "session", id: session)]
+        if op == "interrupt", let turn = params["turnId"]?.text {
+            guard slot?.projection.view.stoppingTurnID != turn else { throw ClientConnectionError.invalidResponse }
+            slot?.projection.view.stoppingTurnID = turn
+            slot?.publish()
+        }
+        let frame: SyncValue = .object(["type": .string("command"), "operation": .string(op), "commandId": .string(id),
+                                        "sessionId": .string(session), "params": .object(params)])
+        return try await withTaskCancellationHandler {
+            return try await withCheckedThrowingContinuation { continuation in
+                let timeout = Task {
+                    try? await Task.sleep(for: .seconds(60))
+                    guard !Task.isCancelled else { return }
+                    self.fail(id, URLError(.timedOut))
+                }
+                pending[id] = Pending(sessionID: session, frame: frame, continuation: continuation, timeout: timeout)
+                commandOrder.append(id)
+                start()
+                sendPending(id)
+            }
+        } onCancel: { Task { await self.fail(id, CancellationError()) } }
+    }
+
+    private func sendPending(_ id: String) {
+        guard ready, let p = pending[id], p.sentOn != generation else { return }
+        pending[id]?.sentOn = generation
+        enqueue(p.frame)
+    }
+
+    private func fail(_ id: String, _ error: Error) {
+        guard let p = pending.removeValue(forKey: id) else { return }
+        commandOrder.removeAll { $0 == id }
+        p.timeout.cancel()
+        clearStopping(p)
+        p.continuation.resume(throwing: error)
+        stopIfIdle()
+    }
+
+    private func clearStopping(_ p: Pending) {
+        let slot = slots[.init(scope: "session", id: p.sessionID)]
+        if let turn = p.frame["params"]["turnId"].text, slot?.projection.view.stoppingTurnID == turn {
+            slot?.projection.view.stoppingTurnID = nil
+            slot?.publish()
+        }
+    }
+
+    public func resume() {
+        retry?.cancel()
+        retry = nil
+        start()
+    }
+
+    public func shutdown() {
+        stopped = true
+        disconnect()
+        flushCheckpoints()
+        for id in Array(pending.keys) { fail(id, CancellationError()) }
+        for slot in slots.values { for observer in slot.observers.values { observer.finish() } }
+        slots.removeAll()
+        log.removeAll()
+    }
+
+    private var demanded: Bool { !pending.isEmpty || slots.values.contains { !$0.observers.isEmpty && !$0.frozen } }
+    private func stopIfIdle() { if !demanded { disconnect() } }
+
+    private func disconnect() {
+        generation = UUID()
+        receiver?.cancel()
+        writer?.cancel()
+        retry?.cancel()
+        watchdog?.cancel()
+        socket?.close()
+        receiver = nil
+        writer = nil
+        queuedWrites = 0
+        retry = nil
+        watchdog = nil
+        socket = nil
+        connectionID = nil
+        ready = false
+        frameLimit = Self.maximumBytes
+        batches.removeAll()
+        bufferedBytes = 0
+        routes.removeAll()
+        for slot in slots.values { slot.subscribed = false; slot.recovering = false }
+    }
+
+    private func start() {
+        guard demanded, !stopped, receiver == nil, retry == nil else { return }
+        let token = generation
+        lastFrame = .now
+        watch(seconds: 20)
+        receiver = Task {
+            do {
+                let channel = try await connect()
+                guard generation == token else { channel.close(); return }
+                socket = channel
+                enqueue(.object(["type": .string("hello"), "version": .number(1)]))
+                while !Task.isCancelled {
+                    let bytes = try await channel.receive()
+                    guard generation == token else { return }
+                    guard bytes.count <= frameLimit else { throw URLError(.dataLengthExceedsMaximum) }
+                    lastFrame = .now
+                    try consume(JSONDecoder().decode(SyncValue.self, from: bytes))
+                }
+            } catch ClientConnectionError.invalidCredential {
+                if generation == token { terminate(.authenticationRequired) }
+            } catch SyncMergeError.unsupported {
+                if generation == token { terminate(.protocolUnsupported) }
+            } catch {
+                if generation == token { lost() }
+            }
+        }
+    }
+
+    private func watch(seconds: Double) {
+        watchdog?.cancel()
+        let token = generation
+        watchdog = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(seconds))
+                guard !Task.isCancelled, generation == token else { return }
+                if lastFrame.duration(to: .now) >= .seconds(seconds) { lost(); return }
+            }
+        }
+    }
+
+    private func lost() {
+        record("disconnect")
+        disconnect()
+        guard demanded, !stopped else { return }
+        for slot in slots.values where !slot.frozen && !slot.observers.isEmpty {
+            slot.projection.view.status = .reconnecting
+            slot.publish()
+        }
+        let cap = min(30.0, pow(2.0, Double(backoff)))
+        backoff = min(backoff + 1, 5)
+        retry = Task {
+            try? await Task.sleep(for: .seconds(Double.random(in: cap / 2...cap)))
+            guard !Task.isCancelled else { return }
+            retry = nil
+            start()
+        }
+    }
+
+    private func enqueue(_ frame: SyncValue) {
+        guard let socket else { return }
+        guard queuedWrites < 128 else { lost(); return }
+        queuedWrites += 1
+        let token = generation
+        let previous = writer
+        writer = Task {
+            await previous?.value
+            guard token == generation, !Task.isCancelled else { return }
+            defer { if token == generation { queuedWrites -= 1 } }
+            do {
+                let bytes = try JSONEncoder().encode(frame)
+                guard bytes.count <= frameLimit else {
+                    if let id = frame["commandId"].text { fail(id, URLError(.dataLengthExceedsMaximum)); return }
+                    throw URLError(.dataLengthExceedsMaximum)
+                }
+                try await socket.send(String(decoding: bytes, as: UTF8.self))
+            } catch { if generation == token { lost() } }
+        }
+    }
+
+    private func subscribe(_ key: SessionSubscriptionKey, _ slot: Subscription, snapshot: Bool = false) {
+        guard ready, !slot.subscribed, !slot.frozen, !slot.observers.isEmpty else { return }
+        slot.id = UUID().uuidString
+        slot.subscribed = true
+        routes[slot.id] = key
+        let field = key.scope == "session" ? "sessionId" : "projectId"
+        var frame: [String: SyncValue] = ["type": .string("subscribe"), "subscriptionId": .string(slot.id),
+                                         "scope": .string(key.scope), field: .string(key.id)]
+        if !snapshot, let revision = slot.projection.view.revision { frame["afterRevision"] = .string(revision) }
+        enqueue(.object(frame))
+    }
+
+    private func unsubscribe(_ slot: Subscription) {
+        bufferedBytes -= batches.removeValue(forKey: slot.id)?.data.count ?? 0
+        routes.removeValue(forKey: slot.id)
+        if ready && slot.subscribed {
+            enqueue(.object(["type": .string("unsubscribe"), "subscriptionId": .string(slot.id)]))
+        }
+        slot.subscribed = false
+    }
+
+    private func recover(_ key: SessionSubscriptionKey, _ slot: Subscription, snapshot: Bool) {
+        record("resync", slot)
+        unsubscribe(slot)
+        slot.recovering = true
+        slot.projection.view.status = .synchronizing
+        slot.publish()
+        subscribe(key, slot, snapshot: snapshot)
+    }
+
+    private func finish(_ key: SessionSubscriptionKey, _ slot: Subscription, _ status: SessionSyncStatus) {
+        unsubscribe(slot)
+        slot.frozen = true
+        if status == .removed || status == .authenticationRequired {
+            dirty.remove(key)
+            if key.scope == "session" {
+                do { try cache?.remove(key.id) } catch { record("checkpointRemovalFailed", slot) }
+            }
+            slot.projection = .init(id: key.id)
+        }
+        slot.projection.view.status = status
+        slot.publish()
+        for observer in slot.observers.values { observer.finish() }
+        slot.observers.removeAll()
+        slots.removeValue(forKey: key)
+        for (id, p) in pending where p.sessionID == key.id { fail(id, ClientConnectionError.invalidResponse) }
+        stopIfIdle()
+    }
+
+    private func consume(_ frame: SyncValue) throws {
+        let type = try frame.required("type")
+        if type == "ready" {
+            guard !ready, let maxBytes = frame["maxFrameBytes"].number, maxBytes >= 1,
+                  let ms = frame["heartbeatMs"].number, ms >= 1 else { throw SyncMergeError.invalid }
+            connectionID = try frame.required("connectionId")
+            frameLimit = Int(min(Double(Self.maximumBytes), maxBytes))
+            ready = true
+            backoff = 0
+            watch(seconds: min(3600, max(3, ms / 1000 * 3)))
+            for (key, slot) in slots { subscribe(key, slot) }
+            for id in commandOrder { sendPending(id) }
+            return
+        }
+        if type == "error", frame["subscriptionId"] == .null {
+            let status = errorStatus(frame["error"])
+            if case .failed = status { throw SyncMergeError.invalid }
+            terminate(status)
+            return
+        }
+        guard ready else { throw SyncMergeError.invalid }
+        if type == "receipt" { try receiveReceipt(frame); return }
+        if type == "heartbeat" {
+            for head in try frame.list("subscriptions") {
+                guard let id = head["subscriptionId"].text, let key = routes[id], let slot = slots[key],
+                      !slot.recovering, let revision = slot.projection.view.revision else { continue }
+                if try SyncRevision(head["revision"]) > SyncRevision(.string(revision)) { recover(key, slot, snapshot: false) }
+            }
+            return
+        }
+        guard let id = frame["subscriptionId"].text, let key = routes[id], let slot = slots[key] else { return }
+        guard key.scope != "session" || frame["sessionId"].text.map({ $0 == key.id }) != false else { return }
+        do {
+            switch type {
+            case "batchPart":
+                try part(frame, subscription: id)
+            case "snapshot", "delta":
+                guard batches[id] == nil else { throw SyncMergeError.gap }
+                framesReceived &+= 1
+                if framesReceived % 32 == 1 { record("receive", slot) }
+                if try slot.projection.apply(frame, scope: key.scope) {
+                    scheduleCheckpoint(key)
+                    slot.publish()
+                    if let terminal = frame["changes"].items.lazy.flatMap({ $0["ops"].items }).first(where: { $0["op"].text == "turn.finish" }) {
+                        record("terminalCommit", slot, turn: terminal["turnId"].text, message: terminal["finalMessageIds"].items.first?.text)
+                    } else if framesReceived % 32 == 1 { record("commit", slot) }
+                }
+            case "caughtUp":
+                guard try SyncRevision(frame["revision"]).raw == slot.projection.view.revision else { throw SyncMergeError.gap }
+                slot.recovering = false
+                slot.projection.view.status = .live
+                slot.publish()
+            case "resyncRequired": recover(key, slot, snapshot: true)
+            case "error":
+                let error = frame["error"]
+                if error["retryable"].flag {
+                    // Keep other subscriptions live. The server has retired
+                    // this one, so use a fresh ID after bounded backoff.
+                    unsubscribe(slot)
+                    slot.projection.view.status = .reconnecting
+                    slot.publish()
+                    let previousID = slot.id
+                    Task { [weak self] in
+                        try? await Task.sleep(for: .seconds(Double.random(in: 1...3)))
+                        await self?.retrySubscription(key, id: previousID)
+                    }
+                } else { finish(key, slot, errorStatus(error)) }
+            default: throw SyncMergeError.unsupported
+            }
+        } catch SyncMergeError.unsupported {
+            record("protocolUnsupported", slot)
+            finish(key, slot, .protocolUnsupported)
+        } catch {
+            if slot.recovering && type == "snapshot" { finish(key, slot, .failed("INVALID_SNAPSHOT")) }
+            else { recover(key, slot, snapshot: slot.recovering || type == "snapshot") }
+        }
+    }
+
+    private func retrySubscription(_ key: SessionSubscriptionKey, id: String) {
+        guard let slot = slots[key], slot.id == id else { return }
+        subscribe(key, slot)
+    }
+
+    private func terminate(_ status: SessionSyncStatus) {
+        stopped = true
+        stoppedStatus = status
+        for (key, slot) in slots { finish(key, slot, status) }
+        if status == .authenticationRequired {
+            do { try cache?.removeScope() } catch { record("checkpointRemovalFailed") }
+        }
+        for id in Array(pending.keys) { fail(id, ClientConnectionError.invalidCredential) }
+        disconnect()
+    }
+
+    private func part(_ frame: SyncValue, subscription: String) throws {
+        let id = try frame.required("batchId")
+        guard let count = frame["partCount"].number, (1...1024).contains(count), count.rounded() == count,
+              let index = frame["partIndex"].number, let encoded = frame["data"].text,
+              let data = Data(base64Encoded: encoded), !data.isEmpty else { throw SyncMergeError.invalid }
+        if batches[subscription] == nil {
+            batches[subscription] = Batch(id: id, count: Int(count))
+        }
+        guard batches[subscription]?.id == id, batches[subscription]?.count == Int(count),
+              Double(batches[subscription]!.next) == index,
+              bufferedBytes <= Self.maximumBytes - data.count else { throw SyncMergeError.gap }
+        batches[subscription]!.data.append(data)
+        bufferedBytes += data.count
+        batches[subscription]!.next += 1
+        if batches[subscription]!.next == Int(count), let batch = batches.removeValue(forKey: subscription) {
+            bufferedBytes -= batch.data.count
+            let logical = try JSONDecoder().decode(SyncValue.self, from: batch.data)
+            guard logical["subscriptionId"].text == subscription,
+                  ["snapshot", "delta"].contains(logical["type"].text ?? "") else { throw SyncMergeError.invalid }
+            try consume(logical)
+        }
+    }
+
+    private func errorStatus(_ error: SyncValue) -> SessionSyncStatus {
+        switch error["code"].text?.lowercased() {
+        case "protocolunsupported", "protocol_unsupported", "unsupported_version": return .protocolUnsupported
+        case "session_deleted", "session_not_found", "session_not_available", "access_revoked", "forbidden": return .removed
+        case "unauthorized", "invalid_credential", "device_revoked", "auth_expired": return .authenticationRequired
+        default: return .failed(error["message"].text ?? error["code"].text ?? "同步失败")
+        }
+    }
+
+    private func receiveReceipt(_ frame: SyncValue) throws {
+        let id = try frame.required("commandId")
+        guard let p = pending[id], frame["sessionId"].text.map({ $0 == p.sessionID }) != false else { return }
+        let status = try frame.required("status")
+        guard status == "accepted" || status == "rejected" else { throw SyncMergeError.invalid }
+        let error = try status == "rejected" ? frame["error"].decode(SessionSyncFailure.self) : nil
+        pending[id] = nil
+        commandOrder.removeAll { $0 == id }
+        p.timeout.cancel()
+        if let error {
+            clearStopping(p)
+            let slot = slots[.init(scope: "session", id: p.sessionID)]
+            slot?.projection.view.rejectedCommands[id] = error
+            slot?.projection.view.rejectedMessageIDs[id] = p.frame["params"]["clientMessageId"].text
+            slot?.publish()
+        }
+        p.continuation.resume(returning: .init(commandID: id, sessionID: p.sessionID, status: status,
+                                              messageID: frame["messageId"].text, turnID: frame["turnId"].text, error: error))
+        stopIfIdle()
+    }
+
+    private func scheduleCheckpoint(_ key: SessionSubscriptionKey) {
+        guard cache != nil, key.scope == "session" else { return }
+        dirty.insert(key)
+        guard checkpointTask == nil else { return }
+        checkpointTask = Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            flushCheckpoints()
+        }
+    }
+
+    private func saveCheckpoint(_ key: SessionSubscriptionKey) {
+        guard dirty.remove(key) != nil, let cache, let slot = slots[key], let record = slot.projection.checkpoint else { return }
+        do { try cache.save(record) } catch { self.record("checkpointUnavailable", slot) }
+    }
+
+    public func flushCheckpoints() {
+        checkpointTask?.cancel()
+        checkpointTask = nil
+        for key in dirty { saveCheckpoint(key) }
+    }
+
+    private func record(_ event: String, _ slot: Subscription? = nil, turn: String? = nil, message: String? = nil) {
+        if log.count >= 256 { log.removeFirst(32) }
+        log.append(.init(instant: .now, event: event, connectionID: connectionID, subscriptionID: slot?.id,
+                         sessionID: slot?.projection.view.sessionID, revision: slot?.projection.view.revision,
+                         turnID: turn, messageID: message))
+    }
+}
