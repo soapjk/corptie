@@ -89,16 +89,25 @@ export class MemoryRecallService {
   }
 
   applicablePreferences(scope = {}, profile = {}) {
+    const selected = this.selectApplicablePreferences(scope, profile);
+    if (!selected.length) return null;
+    return this.preferenceDecision(scope, selected);
+  }
+
+  selectApplicablePreferences(scope, profile, visible = this.#visible(scope)) {
     const contexts = new Set(profile.contexts ?? []);
-    const selected = this.#visible(scope).filter((memory) =>
+    const selected = visible.filter((memory) =>
       ["global", "project", "task"].includes(memory.owner_type) && memory.kind === "preference"
       && memory.delivery_mode === "applicable_preference" && isRecallableMemory(memory)
       && safeArray(memory.applies_to_json).some((context) => context === "all" || contexts.has(context)));
-    if (!selected.length) return null;
     const precedence = { global: 0, project: 1, task: 2 };
     selected.sort((left, right) => precedence[left.owner_type] - precedence[right.owner_type]
       || String(left.created_at).localeCompare(String(right.created_at))
       || left.id.localeCompare(right.id));
+    return selected;
+  }
+
+  preferenceDecision(scope, selected) {
     return this.recordDecision({
       sessionId: scope.sessionId,
       phase: "applicable_preference",

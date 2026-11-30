@@ -11,8 +11,9 @@ const schemaSql = `
     reason TEXT NOT NULL, scope_json TEXT NOT NULL DEFAULT '{}',
     candidate_ids_json TEXT NOT NULL DEFAULT '[]', selected_ids_json TEXT NOT NULL DEFAULT '[]',
     diagnostics_json TEXT NOT NULL DEFAULT '{}', injection_status TEXT,
-    created_at TEXT NOT NULL
+    entry_set_id TEXT, created_at TEXT NOT NULL
   );
+  CREATE TABLE memory_dispatch_snapshots(id TEXT PRIMARY KEY,manifest TEXT);
   ${versionTables("memory_versions", "memory_recall_audit_entries")}
 `;
 

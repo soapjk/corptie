@@ -384,7 +384,8 @@ for (const providerId of ['codex-app-server', 'claude-code', 'openclacky']) {
   }
 }
 
-test('required references and skill capability reads overlap without dropping either result', async () => {
+test('required references and skill capability reads overlap without dropping either result', async (t) => {
+  const log = t.mock.method(console, 'info', () => {});
   let releaseReferences, releaseCapabilities, referenceStarted = false, capabilityStarted = false;
   const session = { id: 'parallel', sessionKind: 'assistantChat', agentId: 'agent:one' };
   const service = createSessionApplicationComposition({
@@ -396,11 +397,20 @@ test('required references and skill capability reads overlap without dropping ei
     mcpAssignmentRevisionForAgent: () => 'assignment:one',
     memoryRecallService: { turn: async () => ({ memories: [] }) }
   });
-  const pending = service.resolveMessageContext({ sessionId: session.id }, { message: 'Use reference' });
+  const pending = service.resolveMessageContext({ sessionId: session.id }, { message: 'Use reference', latencyTrace: { traceId: 'test:parallel-context' } });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(referenceStarted, true); assert.equal(capabilityStarted, true);
   releaseCapabilities(); releaseReferences();
   const context = await pending;
+  const entry = log.mock.calls.map(call => call.arguments[0]).find(line => line.includes('context_assembly_breakdown'));
+  const timing = JSON.parse(entry.slice(entry.indexOf('{')));
+  assert.equal(timing.traceId, 'test:parallel-context');
+  assert.equal(timing.lastParallelRead, 'references');
+  assert.ok(timing.parallelTailMs >= 0);
+  for (const part of ['dispatchSnapshot', 'references', 'assignedCapabilities', 'recordInjection']) {
+    assert.ok(Number.isFinite(timing.durationsMs[part]), part);
+  }
+  assert.ok(!entry.includes('Use reference'));
   assert.match(context.prompt, /Required reference survives/);
   assert.match(context.prompt, /parallel-skill/);
 });

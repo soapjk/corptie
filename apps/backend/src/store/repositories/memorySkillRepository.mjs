@@ -656,20 +656,22 @@ export class MemorySkillRepository {
     const params = [];
     if (sessionId) { conditions.push("session_id = ?"); params.push(sessionId); }
     if (memoryId) {
-      conditions.push(`id IN (SELECT audit_id FROM memory_recall_audit_entries WHERE memory_id = ? AND role='selected')`);
+      conditions.push(`coalesce(entry_set_id,a.id) IN (SELECT audit_id FROM memory_recall_audit_entries WHERE memory_id = ? AND role='selected')`);
       params.push(memoryId);
     }
-    const rows = this.selectAll(`SELECT * FROM memory_recall_audit
+    const rows = this.selectAll(`SELECT a.*, s.manifest FROM memory_recall_audit a
+      LEFT JOIN memory_dispatch_snapshots s ON s.id=a.entry_set_id
       ${conditions.length ? `WHERE ${conditions.join(" AND ")}` : ""}
-      ORDER BY created_at DESC, rowid DESC LIMIT ?`, [...params, limit]);
-    const snapshots = this.#recallSnapshots(rows.map((row) => row.id));
+      ORDER BY a.created_at DESC, a.rowid DESC LIMIT ?`, [...params, limit]);
+    const snapshots = this.#recallSnapshots(rows.map((row) => row.entry_set_id ?? row.id));
     return rows.map((row) => {
       const diagnostics = safeJsonValue(row.diagnostics_json, {});
-      const entries = snapshots.get(row.id) ?? {};
+      const entries = snapshots.get(row.entry_set_id ?? row.id) ?? {};
+      const manifest = row.manifest ? JSON.parse(row.manifest) : null;
       return {
         id: row.id, sessionId: row.session_id, phase: row.phase, mode: row.mode, reason: row.reason,
-        scope: safeJsonValue(row.scope_json, {}), candidateIds: safeJsonValue(row.candidate_ids_json, []),
-        selectedIds: safeJsonValue(row.selected_ids_json, []),
+        scope: safeJsonValue(row.scope_json, {}), candidateIds: manifest ? (manifest.candidates ?? manifest.selected).map(([id]) => id) : safeJsonValue(row.candidate_ids_json, []),
+        selectedIds: manifest ? manifest.selected.map(([id]) => id) : safeJsonValue(row.selected_ids_json, []),
         diagnostics: { ...diagnostics, ...entries },
         createdAt: row.created_at
       };
@@ -716,12 +718,12 @@ export class MemorySkillRepository {
     if (position) params.push(position[0], position[0], position[1]);
     if (limit !== null) params.push(limit);
     return this.selectAll(`WITH ranked AS (
-      SELECT entries.memory_id AS memory_id, audit.id AS audit_id,
+      SELECT entries.memory_id AS memory_id, coalesce(audit.entry_set_id,audit.id) AS audit_id,
         audit.rowid AS audit_rowid, audit.created_at AS created_at,
         ROW_NUMBER() OVER (PARTITION BY entries.memory_id
           ORDER BY audit.created_at DESC, audit.rowid DESC) AS rank
       FROM memory_recall_audit AS audit
-      JOIN memory_recall_audit_entries AS entries ON entries.audit_id = audit.id AND entries.role = 'selected'
+      JOIN memory_recall_audit_entries AS entries ON entries.audit_id = coalesce(audit.entry_set_id,audit.id) AND entries.role = 'selected'
       WHERE audit.session_id = ? AND audit.injection_status = 'provider_accepted'
     ), winners AS MATERIALIZED (
       SELECT memory_id, audit_id, audit_rowid, created_at FROM ranked WHERE rank = 1

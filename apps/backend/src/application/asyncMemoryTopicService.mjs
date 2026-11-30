@@ -12,6 +12,46 @@ export class AsyncMemoryTopicService {
     this.reservations = new Map();
     this.pending = new Map(); this.inFlight = new Map(); this.generations = new Map(); this.closed = false;
     this.paused=false;this.pauseFlight=null;this.requestFlights=new Set();
+    this.profiles = new Map();
+    this.changedSessions = new Map();
+    this.refreshTimer = setInterval(() => this.refreshChangedSessions(), 60_000);
+    this.refreshTimer.unref();
+  }
+
+  cachedProfile(sessionId) { return this.profiles.get(sessionId); }
+
+  rememberProfile(sessionId, profile) {
+    this.profiles.delete(sessionId);
+    this.profiles.set(sessionId, {
+      topics: profile?.topics ?? [], contexts: profile?.contexts ?? [], keywords: profile?.keywords ?? []
+    });
+    if (this.profiles.size > 512) this.profiles.delete(this.profiles.keys().next().value);
+    return this.profiles.get(sessionId);
+  }
+
+  noteMessage(session, message) {
+    if (this.closed || !session?.id || !message) return;
+    const recent = this.changedSessions.get(session.id) ?? [];
+    recent.push(String(message).slice(0, 2048));
+    this.changedSessions.delete(session.id);
+    this.changedSessions.set(session.id, recent.slice(-4));
+    if (this.changedSessions.size > this.pendingLimit) this.changedSessions.delete(this.changedSessions.keys().next().value);
+  }
+
+  refreshChangedSessions() {
+    if (this.closed || this.paused) return;
+    for (const [id, messages] of this.changedSessions) {
+      if (this.inFlight.has(id) || this.reservations.has(id)) continue;
+      this.changedSessions.delete(id);
+      void this.requestUpdate({ id }, messages.join("\n")).then(() => this.flushPending(id)).catch(error => {
+        if (!this.closed && error?.code !== "SESSION_NOT_FOUND" && !this.changedSessions.has(id) && this.changedSessions.size < this.pendingLimit) {
+          this.changedSessions.set(id, messages);
+        }
+      });
+    }
+    for (const [id, job] of this.pending) {
+      if (!job.ready && !this.inFlight.has(id)) void this.flushPending(id);
+    }
   }
   async profileForMessage(session, message) {
     const snapshot = await this.store.readMemoryTopicSnapshot(session.id);
@@ -101,13 +141,16 @@ export class AsyncMemoryTopicService {
     const previous = snapshot.profile, plan = decision(job.text, previous, this.clock());
     const classify = !plan.same && plan.count < 6 && typeof this.classify === "function"
       && (!previous || job.turns >= 12 || plan.changed);
-    const profile = { ...plan.profile, lastMessage: job.text.slice(0, 500),
+    // Keep serving the last completed classification while the optional model
+    // runs, including across restart or a failed enrichment attempt.
+    const profile = { topics: previous?.topics ?? [], contexts: previous?.contexts ?? [],
+      keywords: previous?.keywords ?? [], lastMessage: job.text.slice(0, 500),
       lastClassifiedMessage: previous?.lastClassifiedMessage ?? null, turnsSinceClassification: job.turns,
       classificationDay: plan.day, classificationCount: plan.count + Number(classify), updatedAt: this.clock() };
     const prepared = await knowledgeCommand(this.store, "commitMemoryTopicProfile", [{ sessionId: job.session.id,
       requestId: job.generation, scopeProof: job.scopeProof, expectedProfileHash: snapshot.profileHash, profile }]);
     if (!prepared) return;
-    if (!classify) { job.resolve(profile); return; }
+    if (!classify) { this.rememberProfile(job.session.id, profile); job.resolve(profile); return; }
     let classification;
     try { classification = await this.classify({ message: job.text, previous,
       taskTitle: snapshot.taskTitle, projectName: snapshot.project?.name ?? "" }, { signal: job.controller.signal }); }
@@ -122,6 +165,7 @@ export class AsyncMemoryTopicService {
       const committed = await knowledgeCommand(this.store, "commitMemoryTopicProfile", [{ sessionId: job.session.id,
         requestId: job.generation, scopeProof: job.scopeProof, expectedProfileHash: prepared.profileHash, profile }]);
       if (!committed) return;
+      this.rememberProfile(job.session.id, profile);
     }
     job.resolve(profile);
   }
@@ -136,6 +180,8 @@ export class AsyncMemoryTopicService {
   async resume(){await this.pauseFlight;if(!this.closed){this.paused=false;this.schedule();}}
   async close() {
     this.closed = true;
+    clearInterval(this.refreshTimer);
+    this.changedSessions.clear(); this.profiles.clear();
     for (const job of [...this.pending.values(), ...this.inFlight.values()]) { job.controller.abort(); job.resolve(null); }
     this.pending.clear(); this.generations.clear();
     await Promise.allSettled([...this.requestFlights]);

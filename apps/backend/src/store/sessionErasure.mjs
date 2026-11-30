@@ -70,6 +70,14 @@ export function eraseSessionRows(store, reference) {
   store.deleteSession(reference.sessionId);
   db.run(`DELETE FROM memory_recall_audit_entries WHERE audit_id IN
     (SELECT id FROM memory_recall_audit WHERE session_id ${matches})`,arg);
+  // Collect only snapshots owned by this session before removing its references.
+  const snapshots = store.selectAll(`SELECT DISTINCT snapshot_id FROM memory_dispatch_audits WHERE session_id ${matches}`, arg);
+  db.run(`DELETE FROM memory_dispatch_audits WHERE session_id ${matches}`, arg);
+  for (const {snapshot_id} of snapshots) {
+    if (store.selectOne("SELECT 1 FROM memory_dispatch_audits WHERE snapshot_id=? LIMIT 1",[snapshot_id])) continue;
+    db.run("DELETE FROM memory_recall_audit_entries WHERE audit_id=?",[snapshot_id]);
+    db.run("DELETE FROM memory_dispatch_snapshots WHERE id=?",[snapshot_id]);
+  }
   db.run(`DELETE FROM session_context_references WHERE target_type='session' AND target_id ${matches}`,arg);
   const operations = `SELECT task_id FROM agent_operations WHERE session_id ${matches}`;
   const batches = `SELECT batch_id FROM session_collaboration_batches WHERE operation_id IN (${operations})`;

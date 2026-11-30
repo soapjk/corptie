@@ -70,7 +70,7 @@ test('topic pause waits for admission and model flights while retaining pending 
 test('persistent runtime suspends the database only after every host resource pause has drained',async()=>{
  const entered=deferred(),release=deferred(),calls=[];
  const lifecycle=createPersistentRuntimeLifecycle({
-  turnObservability:{flush(){}},runtimeActivity:{stopTimers(){},closeTimelinePublisher(){},waitForMaintenance:async()=>{}},
+  turnObservability:{flush(){},close(){}},runtimeActivity:{stopTimers(){},closeTimelinePublisher(){},waitForMaintenance:async()=>{}},
   stateSyncPublisher:{cancelPendingPublish(){}},scheduledSessionTaskService:{stop(){}},getResetForecastMonitor:()=>null,
   openClackyManager:{stop:async()=>{}},feishuGateway:{close:async()=>{}},codexRuntime:{close:async()=>{}},claudeManager:{close:async()=>{}},
   pauseDomainEffects:async()=>calls.push('effects'),
@@ -80,4 +80,39 @@ test('persistent runtime suspends the database only after every host resource pa
  const pausing=lifecycle.quiescePersistentRuntime();await entered.promise;
  assert.equal(calls.includes('database'),false);release.resolve();await pausing;
  assert.ok(calls.indexOf('files')<calls.indexOf('database'));assert.ok(calls.indexOf('extraction')<calls.indexOf('database'));assert.ok(calls.indexOf('topics')<calls.indexOf('database'));
+});
+
+test('interval refresh coalesces messages while sends read the last completed topic', async () => {
+  const session = { id: 'topic-interval' };
+  let reads = 0, profile = { topics: ['programming'], contexts: ['development'], keywords: ['prior'] };
+  const classified = deferred(), release = deferred();
+  const store = { query() {}, async readMemoryTopicSnapshot() {
+    reads++;
+    return { session, scopeProof: 'scope', profile, profileHash: 'version', idle: true };
+  }, async command(method, [{ args: [input] }]) {
+    if (method === 'reserveMemoryTopicRequest') return true;
+    profile = input.profile;
+    return { profileHash: 'version' };
+  } };
+  const topics = new AsyncMemoryTopicService({ store, classify: async ({ message }) => {
+    classified.resolve(message);
+    await release.promise;
+    return { topics: ['programming'], contexts: ['development'], keywords: ['updated'] };
+  } });
+  try {
+    topics.rememberProfile(session.id, profile);
+    topics.noteMessage(session, 'first message');
+    topics.noteMessage(session, 'second message');
+    assert.equal(reads, 0);
+    topics.refreshChangedSessions();
+    assert.equal(await classified.promise, 'first message\nsecond message');
+    assert.deepEqual(topics.cachedProfile(session.id).keywords, ['prior']);
+    const job = topics.pending.get(session.id);
+    release.resolve();
+    await job.completion;
+    assert.deepEqual(topics.cachedProfile(session.id).keywords, ['updated']);
+    const before = reads;
+    topics.refreshChangedSessions();
+    assert.equal(reads, before);
+  } finally { release.resolve(); await topics.close(); }
 });

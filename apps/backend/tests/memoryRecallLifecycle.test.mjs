@@ -319,6 +319,13 @@ function recallDispatchPorts(seed) {
   return { store, hubService, recallService, sessionBindingRepository };
 }
 
+async function drainDispatchAudits(store) {
+  for (let count = 0; await store.hasDispatchAuditWork(); count++) {
+    assert.ok(count < 1000, "audit worker made no progress");
+    await store.projectDispatchAudit();
+  }
+}
+
 test("automatically applied Memory reaches a Provider turn and its Session Detail audit", async () => {
   const f = await fixture();
   try {
@@ -369,6 +376,8 @@ test("automatically applied Memory reaches a Provider turn and its Session Detai
       emitEvent: () => {}
     });
     await service.sendMessage(sessionId, { text: "提交之前怎么验证？" });
+    assert.deepEqual(f.store.listMemoryRecallAudit({ sessionId }), []);
+    await drainDispatchAudits(store);
     assert.match(providerContext.prompt, /以后提交代码前先运行本地测试/);
     const audit = f.store.listMemoryRecallAudit({ sessionId })[0];
     const presented = presentMemoryRecallAudit(f.store, audit);
@@ -376,6 +385,7 @@ test("automatically applied Memory reaches a Provider turn and its Session Detai
     assert.equal(presented.injectionStatus, "provider_accepted");
     assert.equal(presented.selectedEntries[0].content, "以后提交代码前先运行本地测试");
     await service.sendMessage(sessionId, { text: "提交之前怎么验证？" });
+    await drainDispatchAudits(store);
     const nextAudit = f.store.listMemoryRecallAudit({ sessionId })[0];
     assert.equal(nextAudit.phase, "turn");
     assert.equal(presentMemoryRecallAudit(f.store, nextAudit).injectionStatus, "provider_accepted");
@@ -419,12 +429,12 @@ test("user-saved Global preferences reach existing Sessions across Projects on u
         agentProviderRegistry: registry, sessionBindingRepository,
         assertForkDispatchAllowed: () => {}, assertSessionRecoveryMessageBoundary: () => {},
         memoryRecallService: recallService,
-        memoryTopicService: { profileForMessage: () => ({ topics: ["programming"], contexts: ["development"] }),
-          requestUpdate() {} },
+        memoryTopicService: { cachedProfile: () => ({ topics: ["programming"], contexts: ["development"] }) },
         resolveContextReferences: async () => null,
         mcpAssignmentRevisionForAgent: () => null, emitEvent: () => {} });
       await service.sendMessage(session.id, { text: "hi" });
       await service.sendMessage(session.id, { text: "ok" });
+      await drainDispatchAudits(store);
       const audits = f.store.listMemoryRecallAudit({ sessionId: session.id });
       const pinned = audits.filter((audit) => audit.phase === "applicable_preference");
       assert.equal(pinned.length, 2);
@@ -532,6 +542,68 @@ test("recall pins the selected revision across edits and repeated references", a
     const [audit] = f.store.listMemoryRecallAudit({sessionId:f.scope.sessionId});
     assert.equal(audit.diagnostics.selectedEntries[0].primaryTopic,"planning");
     assert.equal(audit.diagnostics.candidateEntries[0].content,"Revised text");
+  } finally {
+    await f.store.close();
+    await rm(f.directory,{recursive:true,force:true});
+  }
+});
+
+test("reliable sends share immutable preference versions while audit projection is suspended, then resume after reopening", async () => {
+  const f = await fixture();
+  const id = "session:reliable";
+  try {
+    createRecallProjectChat(f, id, f.scope.projectId);
+    f.store.db.run("UPDATE sessions SET status='complete' WHERE id=?", [id]);
+    const preferences = Array.from({length: 40}, (_, i) => memory(f.store, {
+      ownerType: "global", ownerId: "user:local", kind: "preference", content: `dispatch preference ${i}`,
+      appliesTo: ["all"], deliveryMode: "applicable_preference"
+    }));
+    const { store, recallService, sessionBindingRepository } = recallDispatchPorts(f.store);
+    const reference = await sessionBindingRepository.resolve(id);
+    const binding = f.store.getLogicalSessionByLegacySessionId(id).activeBinding;
+    let sends = 0;
+    const registry = new AgentProviderRegistry([new CallbackAgentProvider({
+      id: "test-provider", displayName: "Test", transport: "test", capabilities: [AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND]
+    }, {send: async (_ref, _input, context) => {
+      assert.ok(context.sessionContext.prompt.includes(sends === 2 ? "revised preference" : preferences[0].content));
+      assert.deepEqual(f.store.listMemoryRecallAudit({ sessionId: id }), []);
+      return { delivery: "accepted", turnId: `turn:${++sends}` };
+    }})]);
+    const service = createSessionApplicationComposition({store, agentProviderRegistry: registry, sessionBindingRepository,
+      assertForkDispatchAllowed: () => {}, assertSessionRecoveryMessageBoundary: () => {},
+      memoryRecallService: recallService, resolveContextReferences: async () => null, mcpAssignmentRevisionForAgent: () => null,
+      emitEvent: () => {}});
+    for (let i = 0; i < 3; i++) {
+      if (i === 2) f.store.db.run("UPDATE memories SET content=? WHERE id=?", ["revised preference", preferences[0].id]);
+      const deliveryId = `delivery:${i}`;
+      f.store.createUserMessageDelivery({deliveryId, messageId: `message:${i}`, sessionId: id, binding,
+        agentId: f.scope.agentId, text: "hi", content: {text:"hi", images:[]}, source:{type:"desktop"}});
+      const receipt = await service.sendMessageWithClaim(id, {text:"hi"}, {idempotencyKey:deliveryId}, async auditRecords => {
+        const claimed = await store.beginMessageDispatch({sessionId:id, deliveryId, reference:{bindingId:reference.bindingId},
+          startedAt:new Date().toISOString(), auditRecords});
+        assert.equal(claimed.allowed,true,claimed.code);
+      });
+      assert.equal(receipt.delivery,"accepted");
+      f.store.updateMessageDelivery(deliveryId, {status:"completed",providerAcknowledgedAt:new Date().toISOString()});
+    }
+    assert.equal(sends,3);
+    const sets = f.store.selectAll("SELECT snapshot_id FROM memory_dispatch_audits WHERE phase='applicable_preference' ORDER BY rowid");
+    assert.equal(sets[0].snapshot_id, sets[1].snapshot_id);
+    assert.notEqual(sets[1].snapshot_id, sets[2].snapshot_id);
+    await store.projectDispatchAudit();
+    await f.store.close();
+    f.store = new CorptieStore({ dbPath:f.dbPath, configPath:f.configPath });
+    await f.store.initialize();
+    const reopened = projectWorkspaceTestStore(f.store);
+    await drainDispatchAudits(reopened);
+    const audits = f.store.listMemoryRecallAudit({sessionId:id,memoryId:preferences[0].id});
+    assert.equal(audits.length,3);
+    assert.deepEqual(audits.map(a => a.diagnostics.selectedEntries.find(e => e.id===preferences[0].id).content),
+      ["revised preference",preferences[0].content,preferences[0].content]);
+    assert.ok(audits.every(a=>a.diagnostics.injection.status==="provider_accepted"));
+    assert.equal(f.store.getMemory(preferences[0].id).usage_count,3);
+    assert.equal(f.store.selectOne("SELECT COUNT(*) AS n FROM memory_recall_audit_entries WHERE audit_id=? AND role='selected'",[sets[0].snapshot_id]).n,40);
+    assert.equal(await reopened.hasDispatchAuditWork(),false);
   } finally {
     await f.store.close();
     await rm(f.directory,{recursive:true,force:true});

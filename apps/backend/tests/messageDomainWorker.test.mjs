@@ -150,7 +150,11 @@ test("reliable admission survives recovery and replay reconciles identical inten
     await assert.rejects(f.store.admitUserMessage({ ...input, source: { ...input.source,
       clientReceipt: { ...input.source.clientReceipt, payloadHash: "different-content" } } }), { code: "IDEMPOTENCY_CONFLICT" });
     assert.equal((await claim(f, input)).allowed, false, "recovery admission cannot dispatch before readiness");
-    await assert.rejects(f.store.admitUserMessage(f.input("ordinary-during-recovery")), { code: "STALE_WORKSPACE_ROUTE" });
+    const desktop = f.input("ordinary-during-recovery");
+    assert.equal((await f.store.admitUserMessage(desktop)).inserted, true);
+    assert.equal((await claim(f, desktop)).allowed, false);
+    const scheduled = { ...f.input("scheduled-during-recovery"), source: {type:"scheduled_session_task", scheduledTaskId:"schedule"} };
+    await assert.rejects(f.store.admitUserMessage(scheduled), { code: "STALE_WORKSPACE_ROUTE" });
   } finally { await f.close(); }
 });
 
