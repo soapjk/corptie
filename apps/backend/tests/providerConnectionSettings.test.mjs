@@ -169,3 +169,12 @@ test("native apiKeyHelper imports without execution or disclosure and survives r
   assert.deepEqual(restarted.executionOptions("claude-sdk"), {});
   assert.equal(JSON.parse(await readFile(f.paths.settingsPath, "utf8")).apiKeyHelper, undefined);
 });
+
+test("isolated Codex execution cannot inherit ACP authentication, model or history overrides", () => {
+  const inherited = { OPENAI_API_KEY: "old", CODEX_API_KEY: "old", CODEX_ACCESS_TOKEN: "old",
+    DEFAULT_AUTH_REQUEST: "other-account", CODEX_CONFIG: "other-config", MODEL_PROVIDER: "other-service",
+    CODEX_SQLITE_HOME: "/other-history", CODEX_HOME: "/selected", PATH: "/bin" };
+  assert.deepEqual(selectedCredentialEnvironment(inherited, "codex-app-server", {}),
+    { CODEX_HOME: "/selected", PATH: "/bin" });
+  assert.equal(inherited.CODEX_ACCESS_TOKEN, "old");
+});

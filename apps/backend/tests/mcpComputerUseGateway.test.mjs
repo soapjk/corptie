@@ -2,8 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { SkillMcpGateway } from "../src/application/skillMcpGateway.mjs";
 
-const desktopConfig = { type: "stdio", command: "/official/bin/node_repl",
-  env: { NODE_REPL_TRUSTED_SERVICES: JSON.stringify({ sky: "@oai/sky/service" }) } };
+const desktopConfig = { type: "stdio", command: "/test/desktop", runtimeProfile: "corptie-computer-use/v1" };
 const textResult = text => ({ content: [{ type: "text", text }] });
 const tool = { name: "js", inputSchema: { type: "object", properties: { code: { type: "string" } } } };
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { resolve, promise }; };
@@ -229,7 +228,7 @@ test("model arguments and raw metadata cannot overwrite transport identity metad
   } finally { await gateway.close(); }
 });
 
-test("endTurn uses a real bound provider Session identity and closes the desktop host", async () => {
+test("endTurn closes the Session MCP host without sending another tool call", async () => {
   const messages = [];
   let closes = 0;
   const gateway = new SkillMcpGateway({ resolveServers: async () => ({ desktop: desktopConfig }),
@@ -239,9 +238,7 @@ test("endTurn uses a real bound provider Session identity and closes the desktop
   try {
     await gateway.execute(scope());
     await gateway.endTurn("logical:one", "turn:one", "Interrupt");
-    assert.deepEqual(messages.at(-1), { name: "turn_ended", arguments: {
-      hook_event_name: "Interrupt", session_id: "thread:one", turn_id: "turn:one"
-    } });
+    assert.deepEqual(messages.map(request => request.name), ["js"]);
     assert.equal(closes, 1);
   } finally { await gateway.close(); }
 });

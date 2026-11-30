@@ -1,3 +1,4 @@
+import { runClaudeBackgroundPrompt } from "../../adapters/claudeBackgroundOperation.mjs";
 import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,22 +10,19 @@ export const replyIsValid = (text) => typeof text === "string" && text.trim().le
 
 // These adapters use the selected CLI in a fresh empty directory. They never
 // create a product Session or attach the user's Project, messages or tools.
-export const createCodexReplyProbe = (options = {}) => createProbe({
-  args: () => ["exec", "--json", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never", PROVIDER_PROBE_PROMPT],
-  validate: (events) => events.some((event) => event.type === "turn.completed")
-    && !events.some((event) => ["error", "turn.failed"].includes(event.type))
-    && events.some((event) => event.type === "item.completed"
-      && event.item?.type === "agent_message" && replyIsValid(event.item.text)),
-  ...options
-});
-
-export const createClaudeReplyProbe = (options = {}) => createProbe({
-  args: () => ["-p", PROVIDER_PROBE_PROMPT, "--output-format", "json", "--no-session-persistence",
-    "--tools", "", "--strict-mcp-config", "--disable-slash-commands"],
-  validate: (events) => events.some((event) => event.type === "result"
-    && event.subtype === "success" && event.is_error !== true && replyIsValid(event.result)),
-  ...options
-});
+export function createClaudeReplyProbe({ environment, runPrompt = runClaudeBackgroundPrompt }) {
+  return async (path, { signal, model } = {}) => {
+    const cwd = await mkdtemp(join(tmpdir(), "corptie-claude-check-"));
+    try {
+      const env = environmentForCommand(path, await environment());
+      const reply = await runPrompt({ cwd, model, signal, prompt: PROVIDER_PROBE_PROMPT,
+        executionPolicy: "no-tools", permissionProfile: "read-only", timeoutMs: 30_000 },
+      { environment: () => env, executable: () => path });
+      if (!replyIsValid(reply.text)) throw new Error("未收到有效回复，请重新检测。");
+      return { ok: true, effectiveModel: reply.model ?? model ?? null };
+    } finally { await rm(cwd, { recursive: true, force: true }); }
+  };
+}
 
 export const createOpenClackyReplyProbe = (options = {}) => createProbe({
   args: () => ["agent", "--json", "--mode", "confirm_safes", "-m", PROVIDER_PROBE_PROMPT],
