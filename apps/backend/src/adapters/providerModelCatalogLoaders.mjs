@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { startup as startClaudeRuntime } from "@anthropic-ai/claude-agent-sdk";
 
 // Provider-specific discovery caches. The registry exposes their common model
@@ -9,6 +10,14 @@ export function createProviderModelCatalogLoaders({
   codexHome = () => corptieCodexRuntimePaths.codexHome,
   claudeConnection = () => null, claudeEnvironment = () => process.env
 }) {
+  // Sent to paired clients as an opaque key. Rotation also isolates server restarts.
+  const revisions = new Map();
+  function modelCatalogScope(providerId) {
+    if (!providerId) return null;
+    if (!revisions.has(providerId)) revisions.set(providerId, randomUUID());
+    return revisions.get(providerId);
+  }
+
   let codexModelsCache = null;
   let claudeModelsCache = null;
 
@@ -16,6 +25,7 @@ export function createProviderModelCatalogLoaders({
     const nowMs = Date.now();
     const refresh = options.refresh === true;
     const home = codexHome();
+    const scope = modelCatalogScope("codex-app-server");
     if (!refresh && codexModelsCache?.home === home && nowMs - codexModelsCache.loadedAt < 5 * 60 * 1000) {
       return codexModelsCache.payload;
     }
@@ -57,12 +67,13 @@ export function createProviderModelCatalogLoaders({
         }))
         .filter((model) => model.id)
     };
-    codexModelsCache = { loadedAt: nowMs, home, payload };
+    if (modelCatalogScope("codex-app-server") === scope) codexModelsCache = { loadedAt: nowMs, home, payload };
     return payload;
   }
 
   async function loadClaudeModels(options = {}) {
     const configured = claudeConnection();
+    const scope = modelCatalogScope("claude-sdk");
     const nowMs = Date.now();
     const refresh = options.refresh === true;
     if (!refresh && claudeModelsCache && nowMs - claudeModelsCache.loadedAt < 5 * 60 * 1000) {
@@ -123,15 +134,16 @@ export function createProviderModelCatalogLoaders({
         currentReasoningLevel: null,
         models: available
       };
-      claudeModelsCache = { loadedAt: nowMs, payload };
+      if (modelCatalogScope("claude-sdk") === scope) claudeModelsCache = { loadedAt: nowMs, payload };
       return payload;
     } finally {
       warm.close();
     }
   }
 
-  return { loadCodexModels, loadClaudeModels,
+  return { loadCodexModels, loadClaudeModels, modelCatalogScope,
     invalidateProviderModels: id => {
+      revisions.delete(id);
       if (id === "claude-sdk") claudeModelsCache = null;
       if (id === "codex-app-server") codexModelsCache = null;
     }

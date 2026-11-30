@@ -1,15 +1,7 @@
+import CorptieClientCore
 import SwiftUI
 import Observation
 import CorptieConversation
-
-struct FoundationModelConfiguration: Codable, Equatable {
-    var mode = "default"
-    var providerId = ""
-    var model = ""
-    var reasoning = ""
-    var baseURL = ""
-    var hasApiKey = false
-}
 
 @MainActor @Observable
 final class FoundationModelDraft {
@@ -25,12 +17,16 @@ final class FoundationModelDraft {
     var showValidation = false
     private(set) var savedValue = FoundationModelConfiguration()
     private var modelGeneration = 0
-    private let baseURL: URL
-    private let session: URLSession
+    private let api: ClientFoundationModelAPI
+    private let catalog: ClientProviderCatalogAPI
 
-    init(baseURL: URL = CorptieAppEnvironment.backendBaseURL, session: URLSession = .shared) {
-        self.baseURL = baseURL
-        self.session = session
+    convenience init() {
+        self.init(baseURL: CorptieAppEnvironment.backendBaseURL, catalog: BackendClient.shared.modelCatalog.api)
+    }
+
+    init(baseURL: URL, session: URLSession = .shared, catalog: ClientProviderCatalogAPI? = nil) {
+        api = ClientFoundationModelAPI(baseURL: baseURL, session: session)
+        self.catalog = catalog ?? ClientProviderCatalogAPI(baseURL: baseURL, urlSession: session)
     }
 
     var isDirty: Bool { loaded && (value != savedValue || !apiKey.isEmpty || clearKey) }
@@ -58,16 +54,12 @@ final class FoundationModelDraft {
         showValidation = false
     }
 
-    private var endpoint: URL { baseURL.appending(path: "settings/foundation-model") }
-
     func load() async {
         guard !loaded, !busy else { return }
         busy = true
         defer { busy = false }
         do {
-            let (data, response) = try await session.data(from: endpoint)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-            value = try JSONDecoder().decode(FoundationModelConfiguration.self, from: data)
+            value = try await api.configuration()
             savedValue = value
             loaded = true
         } catch { status = "读取模型设置失败"; failed = true }
@@ -79,10 +71,7 @@ final class FoundationModelDraft {
         guard value.mode == "provider", !value.providerId.isEmpty else { models = []; return }
         let provider = value.providerId
         do {
-            let url = baseURL.appending(path: "providers/\(provider)/models")
-            let (data, response) = try await session.data(from: url)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-            let result = try JSONDecoder().decode(CodexModelsResponse.self, from: data)
+            let result = try await catalog.models(for: provider, forceRefresh: false)
             guard !Task.isCancelled, modelGeneration == generation, value.providerId == provider else { return }
             models = result.models
         } catch {
@@ -98,23 +87,13 @@ final class FoundationModelDraft {
         failed = false
         defer { busy = false }
         do {
-            var body = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as! [String: Any]
-            if clearKey { body["apiKey"] = "" }
-            else if !apiKey.isEmpty { body["apiKey"] = apiKey }
-            var request = URLRequest(url: endpoint)
-            request.httpMethod = "PUT"
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONSerialization.data(withJSONObject: body)
-            let (data, response) = try await session.data(for: request)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-                failed = true
-                readOnly = (response as? HTTPURLResponse)?.statusCode == 403
-                status = readOnly ? "只浏览预览模式不能保存设置" : "保存失败，请检查配置"
-                return
-            }
-            value = try JSONDecoder().decode(FoundationModelConfiguration.self, from: data)
+            value = try await api.save(value, apiKey: clearKey ? "" : (apiKey.isEmpty ? nil : apiKey))
             savedValue = value
             apiKey = ""; clearKey = false; status = "已保存，仅对后台文本能力生效"
+        } catch ClientConnectionError.httpStatus(let statusCode) {
+            failed = true
+            readOnly = statusCode == 403
+            status = readOnly ? "只浏览预览模式不能保存设置" : "保存失败，请检查配置"
         } catch { status = "保存失败"; failed = true }
     }
 }

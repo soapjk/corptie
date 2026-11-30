@@ -103,3 +103,33 @@ test("model switches hide the previous context until a matching measurement arri
   f.stored.contextModel = "model";
   assert.deepEqual((await f.reader.readSessionUsage("one")).context, f.stored.context);
 });
+
+test("ten sessions share one quota read, while scope changes and explicit refresh fetch again", async () => {
+  let scope = "account-a";
+  let loads = 0;
+  const session = { external: { provider: "p", currentModel: "m" } };
+  const reader = createSessionUsageReader({
+    store: {
+      getSession: () => session,
+      getSessionContextUsage: id => ({ providerId: "p", model: "m", context: { id } }),
+      getProviderModelUsage: () => null,
+      upsertProviderModelUsage: () => {}
+    },
+    sessionApplicationService: {
+      accountUsageScope: () => scope,
+      readAccountUsage: async () => { loads++; await new Promise(resolve => setImmediate(resolve)); return { available: true }; }
+    },
+    publishTimeline() {}, resetForecastForSession: () => null
+  });
+  const results = await Promise.all(Array.from({ length: 10 }, (_, i) => reader.readSessionUsage(String(i))));
+  assert.equal(loads, 1);
+  assert.deepEqual(results.map(r => r.context.id), Array.from({ length: 10 }, (_, i) => String(i)));
+  assert.equal(results[0].account.accountScope, "account-a");
+  assert.equal((await reader.readSessionUsage("again")).accountFresh, false);
+  assert.equal(loads, 1);
+  scope = "account-b";
+  assert.equal((await reader.readSessionUsage("next")).account.accountScope, "account-b");
+  assert.equal(loads, 2);
+  assert.equal((await reader.readSessionUsage("next", undefined, { requireFreshAccount: true })).accountFresh, true);
+  assert.equal(loads, 3);
+});

@@ -83,6 +83,43 @@ final class LoopbackImageDeliveryTests: XCTestCase {
         let pending = try await outbox.all()
         XCTAssertTrue(pending.isEmpty)
     }
+    func testInitialImageMessageResumesWithSameCommandAfterLostReceipt() async throws {
+        actor Receiver {
+            var ids: [String] = []
+            var received: [Data] = []
+            func accept(_ record: ReliableOutgoingMessage, _ messageID: String) throws -> String {
+                ids.append(record.id)
+                received.append(contentsOf: record.images.map(\.data))
+                if ids.count == 1 { throw URLError(.networkConnectionLost) }
+                return messageID
+            }
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = UUID().uuidString
+        let bytes = Data([1, 2, 3])
+        let outbox = ReliableMessageOutbox(directory: root, key: SymmetricKey(size: .bits256))
+        let receiver = Receiver()
+        let sender = LoopbackMessageSender(outbox: outbox, synchronizedSend: { try await receiver.accept($0, $1) },
+                                           transport: { _ in throw URLError(.unsupportedURL) })
+        do {
+            _ = try await sender.sendInitialMessage(baseURL: base, sessionID: "session", messageID: "message:" + id,
+                deliveryID: "delivery:" + id, text: "hello", managedPaths: [], images: [.init(fileName: "image.png", data: bytes)])
+            XCTFail("First receipt should be lost")
+        } catch LoopbackSubmissionError.awaitingConfirmation {}
+        for _ in 0..<100 {
+            if try await outbox.record(id: id) == nil { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        await sender.stopRecovery()
+        let ids = await receiver.ids
+        let images = await receiver.received
+        XCTAssertEqual(ids, [id, id])
+        XCTAssertEqual(images, [bytes, bytes])
+        let record = try await outbox.record(id: id)
+        XCTAssertNil(record)
+    }
+
     func testCancellationAfterPersistenceNeverReturnsOwnershipToEditableDraft() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

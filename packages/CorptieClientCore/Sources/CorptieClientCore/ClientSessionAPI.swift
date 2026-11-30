@@ -354,6 +354,9 @@ public struct ClientSessionCapabilities: Decodable, Sendable {
     public let readMessages: Bool
     public let send: Action
     public let stop: Action
+    public let modelCatalogScope: String?
+    public let switchModel: Action?
+    public let switchReasoning: Action?
     public let composer: Bool?
     public let sendImages: Bool?
     public let imageUploads: ImageUploads?
@@ -423,13 +426,15 @@ public struct ClientSessionUsage: Decodable, Equatable, Sendable {
         }
     }
     public struct Account: Decodable, Equatable, Sendable {
+        public let accountScope: String?
         public let available: Bool?
         public let provider: String?
         public let model: String?
         public let rateLimits: RateLimit?
         public let rateLimitsByLimitId: [String: RateLimit]?
         public let rateLimitResetCredits: RateLimitResetCredits?
-        public init(available: Bool?, provider: String?, model: String?, rateLimits: RateLimit?, rateLimitsByLimitId: [String: RateLimit]?, rateLimitResetCredits: RateLimitResetCredits? = nil) {
+        public init(available: Bool?, provider: String?, model: String?, rateLimits: RateLimit?, rateLimitsByLimitId: [String: RateLimit]?, rateLimitResetCredits: RateLimitResetCredits? = nil, accountScope: String? = nil) {
+            self.accountScope = accountScope
             self.available = available; self.provider = provider; self.model = model
             self.rateLimits = rateLimits; self.rateLimitsByLimitId = rateLimitsByLimitId
             self.rateLimitResetCredits = rateLimitResetCredits
@@ -510,6 +515,9 @@ public struct ClientComposerConfiguration: Decodable, Sendable {
         public let reasoningLevels: [String]
         public let defaultReasoningLevel: String?
     }
+    public let modelCatalogScope: String?
+    public let defaultModel: String?
+    public let defaultReasoningLevel: String?
     public let schemaVersion: Int
     public let sessionId: String
     public let currentModel: String?
@@ -517,6 +525,11 @@ public struct ClientComposerConfiguration: Decodable, Sendable {
     public let models: [Model]
     public let switchModel: ClientSessionCapabilities.Action
     public let switchReasoning: ClientSessionCapabilities.Action
+}
+
+struct UsageReadKey: Hashable, Sendable {
+    let sessionID: String
+    let freshAccount: Bool
 }
 
 /// No automatic retry. Persist requestId before sending and reuse it to query/retry the same intent.
@@ -584,9 +597,36 @@ public struct ClientSessionAPI: Sendable {
     /// Usage snapshot behind `messages.read`; hosts without a usage reader answer 409 `CAPABILITY_UNSUPPORTED`.
     public func usage(sessionId: String, freshAccount: Bool = false) async throws -> ClientSessionUsage {
         let query = freshAccount ? [URLQueryItem(name: "freshAccount", value: "1")] : []
-        return try await read(transport.endpoint.request(path: ["client", "v1", "sessions", sessionId, "usage"], query: query))
+        let key = UsageReadKey(sessionID: sessionId, freshAccount: freshAccount)
+        return try await transport.usageReads.value(for: key) {
+            try await read(transport.endpoint.request(path: ["client", "v1", "sessions", sessionId, "usage"], query: query))
+        }
     }
+    /// Session permissions and selections come from the current capabilities response.
+    /// Only the provider catalog is reusable across sessions on this transport.
+    public func presentationComposer(_ capabilities: ClientSessionCapabilities) async throws -> ClientComposerConfiguration {
+        guard capabilities.composer == true, let scope = capabilities.modelCatalogScope,
+              let switchModel = capabilities.switchModel, let switchReasoning = capabilities.switchReasoning else {
+            return try await fetchComposer(sessionId: capabilities.sessionId)
+        }
+        let catalog = try await transport.modelCatalogs.catalog(scope: scope) {
+            try await fetchComposer(sessionId: capabilities.sessionId)
+        }
+        guard let catalog else { return try await fetchComposer(sessionId: capabilities.sessionId) }
+        return ClientComposerConfiguration(modelCatalogScope: scope, defaultModel: catalog.defaultModel,
+            defaultReasoningLevel: catalog.defaultReasoningLevel, schemaVersion: 1, sessionId: capabilities.sessionId,
+            currentModel: capabilities.currentModel ?? catalog.defaultModel,
+            currentReasoningLevel: capabilities.currentReasoningLevel ?? catalog.defaultReasoningLevel,
+            models: catalog.models, switchModel: switchModel, switchReasoning: switchReasoning)
+    }
+
     public func composer(sessionId: String, update: [String: String]? = nil) async throws -> ClientComposerConfiguration {
+        let result = try await fetchComposer(sessionId: sessionId, update: update)
+        await transport.modelCatalogs.remember(result)
+        return result
+    }
+
+    private func fetchComposer(sessionId: String, update: [String: String]? = nil) async throws -> ClientComposerConfiguration {
         var request = try transport.endpoint.request(path: ["client", "v1", "sessions", sessionId, "composer"])
         if let update {
             request.httpMethod = "POST"

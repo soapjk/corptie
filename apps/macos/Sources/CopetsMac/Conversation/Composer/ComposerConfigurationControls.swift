@@ -75,7 +75,7 @@ struct SessionComposerPermissionControl: View {
                         defer { saving = false }
                         do {
                             _ = try await backend.configureComposer(session: session,
-                                route: "permissions", values: ["sandbox": choice.sandbox, "approvalPolicy": choice.approval])
+                                setting: .permissions(sandbox: choice.sandbox, approvalPolicy: choice.approval))
                         } catch { self.error = error.localizedDescription }
                     }
                 }

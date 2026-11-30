@@ -39,7 +39,7 @@ export function approvalRequestIsCurrent(item, bindingId, input, source) {
 
 /** v1 text messaging + stop commands. Provider-neutral callbacks, durable at-most-once dispatch. */
 export class ClientSessionAPI {
-  constructor({ preparations = null, providerSettings = null, chatCreation = null, searchPage = null, deleteUserMessage = null, cancelQueuedMessage = null, quickMessages = null, userMessageNavigation = null, messageStore, imageUploads = null, store, readWindow, send, stop, actions, resolveSession = id => id, readSession = null, composer = null, images = null, schedule = null, conversationCommands = null, taskCreation = null, projectDiscussion = null, markRead = null, readiness = null, usage = null, entityCommands = null, respondToApproval = null, respondToUserInput = null, respondToSessionChannelRequest = null, onReceiptChanged = null, inspector = null, admitReliableMessage = null }) {
+  constructor({ preparations = null, providerSettings = null, chatCreation = null, searchPage = null, deleteUserMessage = null, cancelQueuedMessage = null, quickMessages = null, userMessageNavigation = null, messageStore, imageUploads = null, store, readWindow, send, stop, actions, resolveSession = id => id, readSession = null, composer = null, images = null, schedule = null, conversationCommands = null, taskCreation = null, projectDiscussion = null, markRead = null, readiness = null, usage = null, accountScope = null, entityCommands = null, respondToApproval = null, respondToUserInput = null, respondToSessionChannelRequest = null, onReceiptChanged = null, inspector = null, admitReliableMessage = null }) {
     this.providerSettings = providerSettings;
     this.preparations = preparations;
     this.chatCreation = chatCreation;
@@ -60,6 +60,7 @@ export class ClientSessionAPI {
     // Optional host projections: Session readiness (desktop ThreadMetaView light) and usage (context / quota).
     this.readiness = readiness;
     this.usageReader = usage;
+    this.accountScope = accountScope;
     // Host callback so read receipts publish through the same state-sync path as the desktop route.
     this.markRead = markRead ?? ((sessionId, throughSequence) => store.markSessionMessagesRead(sessionId, throughSequence));
     this.taskCreation = taskCreation;
@@ -488,6 +489,9 @@ export class ClientSessionAPI {
         worktreeId: readiness.executionWait.worktreeId, message: readiness.executionWait.message
       } : null,
       composer: Boolean(this.composer),
+      modelCatalogScope: this.composer?.scope?.(resolved.session.external?.provider) ?? null,
+      switchModel: actions.switchModel ?? { available: false },
+      switchReasoning: actions.switchReasoning ?? { available: false },
       cancelQueuedMessage: Boolean(this.cancelQueuedMessageHandler),
       deleteUnreceivedMessage: Boolean(this.deleteUserMessage),
       sendImages: sendImages,
@@ -545,13 +549,15 @@ export class ClientSessionAPI {
     const providerId = binding?.providerId ?? session.external?.provider ?? "unknown";
     const modelId = session.external?.currentModel ?? null;
     const storedContext = await this.store.getSessionContextUsage?.(sessionId);
+    const cachedScope = cached ? await this.accountScope?.(sessionId, providerId) : null;
+    const storedAccount = cached ? (await this.store.getProviderModelUsage?.(providerId, modelId))?.account : null;
     const cachedSnapshot = {
       route: { providerId, model: modelId, bindingId: binding?.bindingId ?? null,
         routingVersion: binding?.routingVersion ?? logical?.routingVersion ?? null },
       context: storedContext?.providerId === providerId
         && (!storedContext.bindingId || !binding?.bindingId || storedContext.bindingId === binding.bindingId)
         ? storedContext.context : null,
-      account: (await this.store.getProviderModelUsage?.(providerId, modelId))?.account ?? null
+      account: (!cachedScope || storedAccount?.accountScope === cachedScope) ? storedAccount ?? null : null
     };
     const snapshot = cached ? cachedSnapshot
       : await this.usageReader(sessionId, { requireFreshAccount: freshAccount });
@@ -584,7 +590,7 @@ export class ClientSessionAPI {
       accountFresh: cached ? false : snapshot?.accountFresh ?? null,
       context: context ? { usedTokens: number(context.usedTokens), contextWindow: number(context.contextWindow),
         remainingTokens: number(context.remainingTokens), usedPercent: number(context.usedPercent) } : null,
-      account: account ? { available: account.available === true, provider: account.provider == null ? null : String(account.provider),
+      account: account ? { available: account.available === true, ...(typeof account.accountScope === "string" ? { accountScope: account.accountScope } : {}), provider: account.provider == null ? null : String(account.provider),
         model: account.model == null ? null : String(account.model), rateLimits: limit(account.rateLimits),
         rateLimitResetCredits: resetCredits(account.rateLimitResetCredits),
         rateLimitsByLimitId: account.rateLimitsByLimitId && typeof account.rateLimitsByLimitId === "object"
@@ -605,9 +611,14 @@ export class ClientSessionAPI {
       if (action?.available !== true) throw deviceError(action?.reason ?? "CAPABILITY_UNSUPPORTED", 409);
       await this.composer.update(sessionId, key, input[key]);
     }
+    const initialScope = this.composer.scope?.(session.external?.provider);
     const catalog = await this.composer.read(sessionId);
+    const scope = this.composer.scope?.(catalog.providerId);
+
     const actions = await this.actions((await this.session(sessionId)).session);
-    return { schemaVersion: 1, sessionId, currentModel: catalog.currentModel ?? null,
+    return { schemaVersion: 1, sessionId, modelCatalogScope: initialScope === scope ? scope ?? null : null,
+      defaultModel: catalog.defaultModel ?? null, defaultReasoningLevel: catalog.defaultReasoningLevel ?? null,
+      currentModel: catalog.currentModel ?? null,
       currentReasoningLevel: catalog.currentReasoningLevel ?? null,
       models: (catalog.models ?? []).map(model => ({ id: model.id, name: model.name,
         reasoningLevels: model.reasoningLevels ?? [], defaultReasoningLevel: model.defaultReasoningLevel ?? null })),

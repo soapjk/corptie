@@ -92,23 +92,14 @@ extension BackendClient {
         to session: TaskSession,
         preserveOriginal: Bool
     ) async throws -> ChatImageReference {
-        var request = URLRequest(url: baseURL.appending(path: "sessions/\(session.id)/images"))
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "content-type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "sourcePath": fileURL.path,
-            "preserveOriginal": preserveOriginal
-        ])
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw ClientConnectionError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else {
-            let failure = try? JSONDecoder().decode(ChatImageImportFailureBody.self, from: data)
-            throw ChatImageImportFailure(statusCode: http.statusCode, code: failure?.code)
+        do {
+            return try await ClientLocalImageAPI(baseURL: baseURL).importFile(
+                fileURL, sessionID: session.id, preserveOriginal: preserveOriginal)
+        } catch let failure as ClientServiceFailure {
+            throw ChatImageImportFailure(statusCode: failure.statusCode, code: failure.code)
+        } catch ClientConnectionError.httpStatus(let status) {
+            throw ChatImageImportFailure(statusCode: status, code: nil)
         }
-        if let direct = try? JSONDecoder().decode(ChatImageReference.self, from: data) {
-            return direct
-        }
-        return try JSONDecoder().decode(ChatImageImportResponse.self, from: data).image
     }
 
     func presentChatImageError(_ error: Error) {
@@ -116,20 +107,11 @@ extension BackendClient {
     }
 
     func removeUnsentChatImage(_ image: ChatImageReference, from session: TaskSession) async {
-        var request = URLRequest(url: baseURL.appending(path: "sessions/\(session.id)/images"))
-        request.httpMethod = "DELETE"
-        request.setValue("application/json", forHTTPHeaderField: "content-type")
-        request.httpBody = try? JSONSerialization.data(withJSONObject: ["managedPath": image.managedPath])
-        _ = try? await URLSession.shared.data(for: request)
+        try? await ClientLocalImageAPI(baseURL: baseURL).removeUnsent(sessionID: session.id, managedPath: image.managedPath)
     }
 
     func chatImageURL(sessionID: String, managedPath: String) -> URL? {
-        var components = URLComponents(
-            url: baseURL.appending(path: "sessions/\(sessionID)/images"),
-            resolvingAgainstBaseURL: false
-        )
-        components?.queryItems = [URLQueryItem(name: "path", value: managedPath)]
-        return components?.url
+        try? ClientLocalImageAPI(baseURL: baseURL).resourceURL(sessionID: sessionID, managedPath: managedPath)
     }
 
     func respondToCollaborationConfirmation(confirmationId: String, approve: Bool, in session: TaskSession? = nil) {
@@ -230,10 +212,6 @@ extension BackendClient {
         )
         sessionReplacements.send(replacement)
     }
-}
-
-private struct ChatImageImportFailureBody: Decodable {
-    let code: String?
 }
 
 /// Do not echo server-supplied filesystem paths or collapse attachment failures into network errors.

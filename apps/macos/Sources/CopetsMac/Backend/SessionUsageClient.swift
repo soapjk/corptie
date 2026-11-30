@@ -1,3 +1,4 @@
+import CorptieClientCore
 import Foundation
 
 @MainActor
@@ -12,13 +13,11 @@ protocol SessionUsageServing: AnyObject {
 /// Usage transport and per-Session cache; refresh coordination is separate.
 @MainActor
 final class SessionUsageClient: SessionUsageServing {
-    private let baseURL: URL
-    private let urlSession: URLSession
+    private let api: ClientHostUsageAPI
     private var cachedUsage: [String: SessionUsageResponse] = [:]
 
     init(baseURL: URL, urlSession: URLSession = .shared) {
-        self.baseURL = baseURL
-        self.urlSession = urlSession
+        api = ClientHostUsageAPI(baseURL: baseURL, urlSession: urlSession)
     }
 
     func cached(for sessionID: String) -> SessionUsageResponse? {
@@ -38,17 +37,7 @@ final class SessionUsageClient: SessionUsageServing {
     }
 
     private func fetch(for sessionID: String, requireFreshAccount: Bool) async throws -> SessionUsageResponse? {
-        let url = baseURL.appending(path: "sessions/\(sessionID)/usage")
-        let requestURL = requireFreshAccount
-            ? url.appending(queryItems: [URLQueryItem(name: "freshAccount", value: "1")])
-            : url
-        var request = URLRequest(url: requestURL)
-        if requireFreshAccount {
-            request.cachePolicy = .reloadIgnoringLocalCacheData
-        }
-        let (data, response) = try await urlSession.data(for: request)
-        guard let response = response as? HTTPURLResponse, response.statusCode == 200 else { return nil }
-        return try JSONDecoder().decode(SessionUsageResponse.self, from: data)
+        try await api.usage(sessionID: sessionID, requireFreshAccount: requireFreshAccount)
     }
 
     func applyingEvent(

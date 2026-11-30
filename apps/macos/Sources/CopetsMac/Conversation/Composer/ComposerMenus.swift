@@ -165,7 +165,7 @@ struct SessionModelMenuSurface: View {
                     defer { switchingTier = false }
                     do {
                         _ = try await backendClient.configureComposer(session: session,
-                            route: "service-tier", values: ["serviceTier": enabled ? fastID : "default"])
+                            setting: .serviceTier(enabled ? fastID : "default"))
                     } catch { tierError = error.localizedDescription }
                 }
             }))

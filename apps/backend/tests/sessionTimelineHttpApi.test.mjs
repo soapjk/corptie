@@ -115,10 +115,11 @@ test("usage failures and unmatched methods preserve existing contracts", async (
 test("draft usage reads only the exact stored provider/model and never invents context", async () => {
   const f = fixture();
   const reads = [];
+  f.dependencies.sessionApplicationService.draftAccountUsageScope = () => "active";
   f.dependencies.store.getProviderModelUsage = (provider, model) => {
     reads.push([provider, model]);
     return provider === "fixture" && model === "model-a"
-      ? { account: { provider, model, available: true, rateLimits: { primary: { usedPercent: 35 } } } } : null;
+      ? { account: { provider, model, accountScope: "active", available: true, rateLimits: { primary: { usedPercent: 35 } } } } : null;
   };
   const first = await f.dispatch("/provider-model-usage?provider=fixture&model=model-a").result;
   assert.equal(first.body.account.rateLimits.primary.usedPercent, 35);
@@ -127,6 +128,17 @@ test("draft usage reads only the exact stored provider/model and never invents c
   assert.deepEqual(switched.body, { account: { available: null, provider: "other", model: "model-b" }, context: null, accountFresh: false });
   assert.deepEqual(reads, [["fixture", "model-a"], ["other", "model-b"]]);
   assert.equal((await f.dispatch("/provider-model-usage").result).status, 400);
+});
+
+test("draft quota requires a matching current account even when provider and model stay the same", async () => {
+  const f = fixture();
+  let scope = "old";
+  f.dependencies.sessionApplicationService.draftAccountUsageScope = () => "active";
+  f.dependencies.store.getProviderModelUsage = () => ({ account: { accountScope: scope, available: true } });
+  for (scope of ["old", null, undefined]) {
+    const result = await f.dispatch("/provider-model-usage?provider=fixture&model=m").result;
+    assert.deepEqual(result.body.account, { available: null, provider: "fixture", model: "m" });
+  }
 });
 
 test("message memory markers use a single bounded worker read for the displayed page", async () => {

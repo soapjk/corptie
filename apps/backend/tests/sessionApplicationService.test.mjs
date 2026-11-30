@@ -1651,6 +1651,8 @@ test("Session application service resolves model catalogs through the Session Pr
     providerId: "fake.provider",
     providerName: "Fake Provider",
     models: [{ id: "fake-model" }],
+    defaultModel: null,
+    defaultReasoningLevel: null,
     currentModel: null,
     currentReasoningLevel: null
   });

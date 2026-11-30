@@ -41,7 +41,7 @@ export function handleProviderSetupHttpRequest({
         logError("provider-setup.accounts", error, { requestId, operation: "accountOperation", stage, method: request.method });
         sendJson(response, error.statusCode ?? 400, {
           error: error.code && !error.statusCode ? "无法完成账号操作，请检查本地运行目录和权限。" : error.message,
-          code: error.code ?? null, requestId
+          code: error.code ?? "PROVIDER_ACCOUNT_OPERATION_FAILED", requestId
         });
       });
     return true;
@@ -112,5 +112,5 @@ export function handleProviderSetupHttpRequest({
 
 function firstRunFailure(error, request, response, operation, requestId, sendJson) {
   logError("first-run.http", error, { operation, requestId, method: request.method, stage: "request" });
-  sendJson(response, 400, { error: error.message, requestId });
+  sendJson(response, 400, { error: error.message, code: error.code ?? "PROVIDER_SETUP_FAILED", requestId });
 }

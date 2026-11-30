@@ -270,9 +270,8 @@ struct ProviderRuntimeSettingsView: View {
         editor.error = nil
         defer { editor.saving = false }
         do {
-            let row: FirstRunProvider = try await FirstRunSetupAPI.request("first-run/credentials", body: [
-                "providerId": providerId, "kind": source.kind, "path": source.path
-            ])
+            let row: FirstRunProvider = try await FirstRunSetupAPI.request(
+                .credentials(provider: providerId, kind: source.kind, path: source.path))
             updated(row)
         } catch { editor.error = error.localizedDescription }
     }

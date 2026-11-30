@@ -341,13 +341,12 @@ final class BackendClient: ObservableObject {
         errorMessage: { Self.errorMessage(from: $0) }
     )
     private lazy var sessionConfigurationController = SessionConfigurationController(
-        baseURL: baseURL, commands: sessionCommandController,
+        transport: CorptieAppEnvironment.backendTransport, commands: sessionCommandController,
         appState: appState, modelCatalog: modelCatalog,
         currentSession: { [weak self] in self?.selectedSession },
         currentModel: { [weak self] in self?.selectedCurrentModel },
         currentError: { [weak self] in self?.lastError },
-        reportError: { [weak self] in self?.lastError = $0 },
-        errorMessage: { Self.errorMessage(from: $0) }
+        reportError: { [weak self] in self?.lastError = $0 }
     )
     lazy var timelineHistoryController = SessionTimelineHistoryController(
         baseURL: baseURL, selection: sessionSelectionController,
@@ -978,8 +977,8 @@ final class BackendClient: ObservableObject {
         try await sessionConfigurationController.configureReasoning(session: session, level: level)
     }
 
-    func configureComposer(session: TaskSession, route: String, values: [String: String]) async throws -> TaskSession {
-        try await sessionConfigurationController.configureComposer(session: session, route: route, values: values)
+    func configureComposer(session: TaskSession, setting: ClientHostSessionSetting) async throws -> TaskSession {
+        try await sessionConfigurationController.configureComposer(session: session, setting: setting)
     }
 
     func updateSessionPermissions(
@@ -1091,10 +1090,6 @@ final class BackendClient: ObservableObject {
         }
         return (nil, String(data: data, encoding: .utf8))
     }
-}
-
-struct ChatImageImportResponse: Decodable {
-    let image: ChatImageReference
 }
 
 enum SuggestedOptionRouting {

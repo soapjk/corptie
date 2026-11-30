@@ -129,6 +129,8 @@ public final class BackendTransport: Sendable {
     private let byteHandler: ByteHandler?
     private let syncSocketFactory: SessionSyncClient.SocketFactory?
     private let sessionSyncCache: SessionSyncCache?
+    let modelCatalogs = ClientComposerCatalogs()
+    let usageReads = ClientSharedRead<UsageReadKey, ClientSessionUsage>()
     private let syncClient = OSAllocatedUnfairLock<SessionSyncClient?>(initialState: nil)
 
     /// A transport belongs to one authenticated origin. All its windows share

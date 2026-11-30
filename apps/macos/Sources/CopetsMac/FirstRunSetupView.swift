@@ -1,3 +1,4 @@
+import CorptieClientCore
 import AppKit
 import Combine
 import Foundation
@@ -5,7 +6,6 @@ import os
 import SwiftUI
 import CorptieConversation
 
-private struct FirstRunFailure: Decodable { let error: String; var requestId: String? }
 private let firstRunLogger = Logger(subsystem: "com.corptie.mac", category: "FirstRunSetup")
 
 // Progress of the rare on-startup schema upgrade, read from /health while the
@@ -185,7 +185,7 @@ struct FirstRunSetupRoot<Content: View>: View {
         self.content = content
         self.onSetupRequired = onSetupRequired
         self.storeReadiness = storeReadiness ?? AppStateStore.shared.$isReachable.eraseToAnyPublisher()
-        self.loadStatus = loadStatus ?? { try await FirstRunSetupAPI.request("first-run", launchStatus: true) }
+        self.loadStatus = loadStatus ?? { try await FirstRunSetupAPI.request(.status(launch: true)) }
         _status = State(initialValue: initialStatus)
         let draft = ProviderSettingsDraft()
         if let initialStatus { draft.receive(initialStatus) }
@@ -233,7 +233,7 @@ struct FirstRunSetupRoot<Content: View>: View {
     private func pollMigrationProgress() async {
         while !Task.isCancelled, status == nil, error == nil, !storeReady {
             do {
-                let health: BackendHealthSnapshot = try await FirstRunSetupAPI.request("health")
+                let health: BackendHealthSnapshot = try await FirstRunSetupAPI.request(.health)
                 migration = health.schemaMigration
             } catch {
                 // health may not be up yet; the readiness signal still drives
@@ -340,7 +340,7 @@ struct FirstRunSetupRoot<Content: View>: View {
             perform {
                 let started = ContinuousClock.now
                 try await providerDraft.save()
-                self.status = try await FirstRunSetupAPI.request("first-run/complete", body: [:])
+                self.status = try await FirstRunSetupAPI.request(.complete)
                 firstRunLogger.info("Setup saved; presenting main interface duration=\(String(describing: started.duration(to: .now)), privacy: .public)")
             }
         } label: {
@@ -376,13 +376,11 @@ struct FirstRunSetupRoot<Content: View>: View {
         }
         var failures = 0
         for provider in accountProviders {
-            let endpoint = "providers/\(provider.id)/accounts"
             do {
-                let detected: ProviderAccountResponse = try await FirstRunSetupAPI.request(
-                    endpoint, body: ["action": "discover"])
+                let detected = try await FirstRunSetupAPI.account(provider.id, .discover)
                 failures += await FirstRunAccountImport.importAll(detected.discovered ?? []) { source in
-                    let _: ProviderAccountResponse = try await FirstRunSetupAPI.request(endpoint,
-                        body: ["action": "import", "source": ["kind": source.kind, "path": source.path]])
+                    _ = try await FirstRunSetupAPI.account(provider.id,
+                        .importSource(kind: source.kind, path: source.path, accountID: nil))
                 }
             } catch { failures += 1 }
         }
@@ -485,43 +483,16 @@ struct FirstRunProviderSummary {
 
 @MainActor
 enum FirstRunSetupAPI {
-    static func request<T: Decodable>(_ path: String, body: [String: Any]? = nil, launchStatus: Bool = false) async throws -> T {
-        let url = CorptieAppEnvironment.backendBaseURL.appending(path: path)
-        var request = URLRequest(url: launchStatus ? url.appending(queryItems: [.init(name: "view", value: "launch")]) : url)
-        request.timeoutInterval = 60
-        if let body {
-            request.httpMethod = "POST"
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        }
-        let data: Data
-        let response: URLResponse
-        do { (data, response) = try await URLSession.shared.data(for: request) }
-        catch {
-            let failure = error as NSError
-            firstRunLogger.error("Transport failure operation=\(path, privacy: .public) domain=\(failure.domain, privacy: .public) code=\(failure.code)")
-            // A restarting local backend surfaces as NSURLErrorNetworkConnectionLost.
-            // Show an actionable message instead of leaking the raw system text.
-            let transportCodes: [Int] = [
-                URLError.Code.networkConnectionLost.rawValue,
-                URLError.Code.cannotConnectToHost.rawValue,
-                URLError.Code.timedOut.rawValue
-            ]
-            let message = failure.domain == NSURLErrorDomain && transportCodes.contains(failure.code)
-                ? L10n("无法连接本地服务，请重试。") : failure.localizedDescription
-            throw NSError(domain: "FirstRunSetupTransport", code: failure.code,
-                userInfo: [NSLocalizedDescriptionKey: message, NSUnderlyingErrorKey: error])
-        }
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            let failure = try? JSONDecoder().decode(FirstRunFailure.self, from: data)
-            let message = failure?.error ?? L10n("无法连接本地服务，请重试。")
-            firstRunLogger.error("HTTP failure operation=\(path, privacy: .public) status=\((response as? HTTPURLResponse)?.statusCode ?? 0) requestId=\(failure?.requestId ?? "unavailable", privacy: .public)")
-            throw NSError(domain: "FirstRunSetup", code: 1, userInfo: [NSLocalizedDescriptionKey: L10n(message)])
-        }
-        do { return try JSONDecoder().decode(T.self, from: data) }
-        catch {
-            firstRunLogger.error("Response decoding failed operation=\(path, privacy: .public)")
-            throw error
+    static func account(_ provider: String, _ action: ClientProviderAccountAction) async throws -> ProviderAccountResponse {
+        try await ClientHostProviderAccounts.perform(transport: CorptieAppEnvironment.backendTransport,
+                                                     provider: provider, action: action)
+    }
+
+    static func request<T: Decodable & Sendable>(_ operation: ClientHostSetupRequest) async throws -> T {
+        do { return try await operation.perform(using: CorptieAppEnvironment.backendTransport) }
+        catch let error as URLError where [.networkConnectionLost, .cannotConnectToHost, .timedOut].contains(error.code) {
+            throw NSError(domain: "FirstRunSetupTransport", code: error.errorCode,
+                          userInfo: [NSLocalizedDescriptionKey: L10n("无法连接本地服务，请重试。"), NSUnderlyingErrorKey: error])
         }
     }
 }
@@ -963,7 +934,7 @@ struct FirstRunProviderCard: View {
         let requested = selectionKey
         defer { scanning = false }
         do {
-            let row: FirstRunProvider = try await FirstRunSetupAPI.request("first-run/programs", body: ["providerId": provider.id])
+            let row: FirstRunProvider = try await FirstRunSetupAPI.request(.programs(provider: provider.id))
             guard !Task.isCancelled, requested == selectionKey else { return }
             result = row
             if selectionMode == "auto" { path = row.program?.recommendedPath ?? "" }
@@ -998,12 +969,10 @@ struct FirstRunProviderCard: View {
         // "checking": the next trigger swaps in a new task id.
         defer { if activeCheckID == checkID { activeCheckID = nil; testing = false } }
         do {
-            var body: [String: Any] = ["providerId": provider.id, "path": requestedPath, "checkId": checkID]
-            if result.program != nil {
-                body["selectionMode"] = selectionMode; body["model"] = checkModel; body["checkId"] = checkID
-            }
-            if provider.environment != nil { body["environment"] = environmentBody }
-            let row: FirstRunProvider = try await FirstRunSetupAPI.request("first-run/check", body: body)
+            let row: FirstRunProvider = try await FirstRunSetupAPI.request(.check(
+                provider: provider.id, path: requestedPath, id: checkID,
+                selectionMode: result.program == nil ? nil : selectionMode, model: result.program == nil ? nil : checkModel,
+                environment: provider.environment == nil ? nil : environmentBody))
             guard !Task.isCancelled, requestedSelection == selectionKey, activeCheckID == checkID else { return }
             result = row
             if row.checkState == "available", let environment = row.environment { environmentHome = environment.home }
@@ -1018,8 +987,7 @@ struct FirstRunProviderCard: View {
         guard let id = activeCheckID else { return }
         activeCheckID = nil
         testing = false
-        let body: [String: Any] = ["providerId": provider.id, "checkId": id]
-        Task { let _: FirstRunProvider? = try? await FirstRunSetupAPI.request("first-run/check/cancel", body: body) }
+        Task { let _: FirstRunProvider? = try? await FirstRunSetupAPI.request(.cancelCheck(provider: provider.id, id: id)) }
     }
 
     private func chooseBinary() {

@@ -1,3 +1,4 @@
+import CorptieClientCore
 import AppKit
 import Combine
 import SwiftUI
@@ -289,10 +290,16 @@ private final class CreationServiceStub: UnifiedCreationServing {
         try await Task.sleep(for: createDelay)
         return session
     }
-    func configure(_ session: TaskSession, route: String, values: [String: String]) async throws -> TaskSession {
-        try check(route)
-        if route == "permissions" { XCTAssertEqual(values["sandbox"], "read-only") }
-        if route == "service-tier" { XCTAssertEqual(values["serviceTier"], "priority") }
+    func configure(_ session: TaskSession, setting: ClientHostSessionSetting) async throws -> TaskSession {
+        switch setting {
+        case .permissions(let sandbox, _):
+            try check("permissions")
+            XCTAssertEqual(sandbox, "read-only")
+        case .serviceTier(let tier):
+            try check("service-tier")
+            XCTAssertEqual(tier, "priority")
+        default: XCTFail("Unexpected setting during session creation")
+        }
         return session
     }
     func importImage(_ url: URL, session: TaskSession) async throws -> ChatImageReference { fatalError("No fixture images") }

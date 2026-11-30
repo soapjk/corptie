@@ -218,15 +218,7 @@ struct DraftComposerUsageSurface: View {
             .task {
                 guard !provider.isEmpty else { loadState = .ready; return }
                 do {
-                    let url = baseURL.appending(path: "provider-model-usage").appending(queryItems: [
-                        URLQueryItem(name: "provider", value: provider),
-                        URLQueryItem(name: "model", value: model)
-                    ])
-                    let (data, response) = try await URLSession.shared.data(from: url)
-                    guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-                        throw URLError(.badServerResponse)
-                    }
-                    let snapshot = try JSONDecoder().decode(SessionUsageResponse.self, from: data)
+                    let snapshot = try await ClientHostUsageAPI(baseURL: baseURL).providerUsage(provider: provider, model: model)
                     guard !Task.isCancelled else { return }
                     usage = snapshot.matching(provider: provider, model: model)
                     loadState = .ready

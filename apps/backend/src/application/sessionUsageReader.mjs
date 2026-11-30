@@ -5,6 +5,29 @@ import { loadSessionUsageSnapshot } from "./sessionUsageSnapshot.mjs";
 export function createSessionUsageReader({
   store, sessionApplicationService, publishTimeline, resetForecastForSession, readOnly = false
 }) {
+  const recent = new Map();
+  const pending = new Map();
+  const currentScope = (sessionId, providerId) => sessionApplicationService.accountUsageScope?.(sessionId, providerId);
+
+  async function refreshAccount(sessionId, providerId, key, scope) {
+    if (!key) return sessionApplicationService.readAccountUsage(sessionId);
+    let load = pending.get(key);
+    if (!load) {
+      load = Promise.resolve().then(async () => {
+        const value = await sessionApplicationService.readAccountUsage(sessionId);
+        if (!value || await currentScope(sessionId, providerId) !== scope) return null;
+        if (value.available !== false) {
+          recent.delete(key);
+          if (recent.size >= 64) recent.delete(recent.keys().next().value);
+          recent.set(key, { value, expires: performance.now() + 15_000 });
+        }
+        return value;
+      }).finally(() => pending.delete(key));
+      pending.set(key, load);
+    }
+    return load;
+  }
+
   /** Account quota + context usage of one Session; shared by the desktop route and the paired-device gateway. */
   async function readSessionUsage(sessionId, session = undefined, { requireFreshAccount = false } = {}) {
     if (session === undefined) session = await store.getSession(sessionId);
@@ -24,20 +47,25 @@ export function createSessionUsageReader({
       && (storedContext.model ?? null) === model
       && (!storedContext.bindingId || !route?.bindingId || storedContext.bindingId === route.bindingId);
     const storedProviderModel = await store.getProviderModelUsage(providerId, model);
-    const fallbackAccount = storedProviderModel?.account ?? {
+    const scope = readOnly ? null : await currentScope(sessionId, providerId);
+    const key = scope ? JSON.stringify([providerId, scope, model]) : null;
+    const previous = key ? recent.get(key) : null;
+    const cached = !requireFreshAccount && previous && previous.expires > performance.now() ? previous.value : null;
+    const storedAccount = storedProviderModel?.account;
+    const fallbackAccount = cached ?? ((!scope || storedAccount?.accountScope === scope) ? storedAccount : null) ?? {
       available: false, provider: providerId, model
     };
-    return loadSessionUsageSnapshot({
+    const snapshot = await loadSessionUsageSnapshot({
       // A quota read can resume a Provider runtime. Preview must use only
       // stored values, including when the UI polls this GET endpoint.
-      loadAccount: async () => readOnly ? null : sessionApplicationService.readAccountUsage(sessionId),
+      loadAccount: async () => readOnly || cached ? null : refreshAccount(sessionId, providerId, key, scope),
       loadContext: async () => contextMatchesRoute ? storedContext.context : null,
       fallbackAccount,
       requireFreshAccount,
       persistAccount: async (account) => {
         // Adapter payload names are presentation details; ownership comes only
         // from the active route and current Session model.
-        const authoritativeAccount = { ...account, provider: providerId, model };
+        const authoritativeAccount = { ...account, provider: providerId, model, ...(scope ? { accountScope: scope } : {}) };
         const result = await store.upsertProviderModelUsage({
           providerId, model, account: authoritativeAccount
         });
@@ -47,13 +75,17 @@ export function createSessionUsageReader({
         return result;
       },
       resetForecast: resetForecastForSession(session)
-    }).then(snapshot => ({ ...snapshot,
-      account: snapshot.account ? { ...snapshot.account, provider: providerId, model } : null,
+    });
+    if (scope && scope !== await currentScope(sessionId, providerId)) {
+      throw Object.assign(new Error("Execution account changed during usage read."), { code: "ACCOUNT_CHANGED", status: 409 });
+    }
+    return { ...snapshot,
+      account: snapshot.account ? { ...snapshot.account, provider: providerId, model, ...(scope ? { accountScope: scope } : {}) } : null,
       route: {
         providerId, model, bindingId: route?.bindingId ?? null,
         routingVersion: route?.routingVersion ?? logical?.routingVersion ?? null
       }
-    }));
+    };
   }
 
   async function getGatewayUsage(sessionId = null) {
@@ -63,8 +95,9 @@ export function createSessionUsageReader({
     const logical = await store.getLogicalSessionByLegacySessionId?.(sessionId);
     const providerId = logical?.activeBinding?.providerId ?? session.external?.provider ?? "unknown";
     const model = session.external?.currentModel ?? null;
-    return (await store.getProviderModelUsage(providerId, model))?.account
-      ?? { available: false, provider: providerId, model };
+    const account = (await store.getProviderModelUsage(providerId, model))?.account;
+    const scope = readOnly ? null : await currentScope(sessionId, providerId);
+    return account && (!scope || account.accountScope === scope) ? account : { available: false, provider: providerId, model };
   }
 
   return { readSessionUsage, getGatewayUsage };

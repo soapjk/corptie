@@ -137,6 +137,10 @@ final class SessionUsageControllerTests: XCTestCase {
             for snapshot in [populated, sampleUsage()] {
                 let content = ChatUsageBar(sessionID: "fixture", usage: snapshot).frame(width: width).background(Color.white)
                 let renderer = ImageRenderer(content: content)
+                if snapshot.context == nil && snapshot.account.rateLimits == nil {
+                    XCTAssertNil(renderer.nsImage, "An empty usage snapshot should occupy no space")
+                    continue
+                }
                 let image = try XCTUnwrap(renderer.nsImage)
                 XCTAssertEqual(image.size.width, width, accuracy: 1)
                 XCTAssertGreaterThan(image.size.height, 0)

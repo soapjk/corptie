@@ -158,7 +158,7 @@ final class ProviderSettingsDraft {
         guard !isLoading else { return }
         isLoading = true
         defer { isLoading = false }
-        do { receive(try await FirstRunSetupAPI.request("first-run")) }
+        do { receive(try await FirstRunSetupAPI.request(.status())) }
         catch { loadError = error.localizedDescription }
     }
 
@@ -182,7 +182,7 @@ final class ProviderSettingsDraft {
         defer { isSaving = false }
         let status: FirstRunStatus
         if let operation { status = try await operation(body) }
-        else { status = try await FirstRunSetupAPI.request("first-run/settings", body: ["providers": body]) }
+        else { status = try await FirstRunSetupAPI.request(.settings(body)) }
         providers = status.providers
         for provider in status.providers {
             let saved = ProviderConfigurationDraft(provider)

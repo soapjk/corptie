@@ -4,7 +4,7 @@ import CorptieClientCore
 /// Model, reasoning, and permission commands commit authoritative Session projections.
 @MainActor
 final class SessionConfigurationController {
-    private let baseURL: URL
+    private let transport: BackendTransport
     private let commands: SessionCommandController
     private let appState: AppStateStore
     private let modelCatalog: ProviderCatalogStore
@@ -12,7 +12,6 @@ final class SessionConfigurationController {
     private let currentModel: () -> String?
     private let currentError: () -> String?
     private let reportError: (String?) -> Void
-    private let errorMessage: (Data) -> String?
 
     private var selectedSession: TaskSession? { currentSession() }
     private var selectedCurrentModel: String? { currentModel() }
@@ -33,11 +32,11 @@ final class SessionConfigurationController {
         set { reportError(newValue) }
     }
 
-    init(baseURL: URL, commands: SessionCommandController, appState: AppStateStore,
+    init(transport: BackendTransport, commands: SessionCommandController, appState: AppStateStore,
          modelCatalog: ProviderCatalogStore, currentSession: @escaping () -> TaskSession?,
          currentModel: @escaping () -> String?, currentError: @escaping () -> String?,
-         reportError: @escaping (String?) -> Void, errorMessage: @escaping (Data) -> String?) {
-        self.baseURL = baseURL
+         reportError: @escaping (String?) -> Void) {
+        self.transport = transport
         self.commands = commands
         self.appState = appState
         self.modelCatalog = modelCatalog
@@ -45,7 +44,6 @@ final class SessionConfigurationController {
         self.currentModel = currentModel
         self.currentError = currentError
         self.reportError = reportError
-        self.errorMessage = errorMessage
     }
 
     func switchSelectedCodexModel(to model: CodexModel) {
@@ -60,19 +58,7 @@ final class SessionConfigurationController {
             defer { isSwitchingModel = false }
 
             do {
-                var request = URLRequest(url: baseURL.appending(path: "sessions/\(selectedSession.id)/model"))
-                request.httpMethod = "POST"
-                request.setValue("application/json", forHTTPHeaderField: "content-type")
-                request.httpBody = try JSONSerialization.data(withJSONObject: ["model": model.id])
-                let (data, response) = try await URLSession.shared.data(for: request)
-                guard let httpResponse = response as? HTTPURLResponse else {
-                    throw URLError(.badServerResponse)
-                }
-                if !(200..<300).contains(httpResponse.statusCode) {
-                    let text = String(data: data, encoding: .utf8) ?? "Bad server response"
-                    throw BackendError.message(text)
-                }
-                let command = try JSONDecoder().decode(SessionConfigurationCommandResponse.self, from: data)
+                let command: SessionConfigurationCommandResponse = try await ClientHostSessionSetting.model(model.id).apply(to: selectedSession.id, using: transport)
                 guard appState.acceptSessionConfiguration(
                     command.session,
                     requestedSessionID: selectedSession.id
@@ -98,7 +84,7 @@ final class SessionConfigurationController {
         }
         isSwitchingModel = true
         defer { isSwitchingModel = false }
-        try await configure(session: session, path: "model", fields: ["model": model.id])
+        try await configure(session: session, setting: .model(model.id))
         sendStatusMessage = L10nFormat("Switching model to %@", model.name)
     }
 
@@ -113,18 +99,12 @@ final class SessionConfigurationController {
         guard levels.contains(level) else { throw ClientDetailConfigurationFailure.unavailable }
         isSwitchingReasoning = true
         defer { isSwitchingReasoning = false }
-        try await configure(session: session, path: "reasoning", fields: ["reasoningLevel": level])
+        try await configure(session: session, setting: .reasoning(level))
         sendStatusMessage = L10nFormat("Switching reasoning to %@", reasoningLabel(level))
     }
 
-    private func configure(session: TaskSession, path: String, fields: [String: String]) async throws {
-        var request = URLRequest(url: baseURL.appending(path: "sessions/\(session.id)/\(path)"))
-        request.httpMethod = "POST"; request.setValue("application/json", forHTTPHeaderField: "content-type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: fields)
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        guard (200..<300).contains(http.statusCode) else { throw BackendError.message(errorMessage(data) ?? L10n("配置更新被拒绝")) }
-        let command = try JSONDecoder().decode(SessionConfigurationCommandResponse.self, from: data)
+    private func configure(session: TaskSession, setting: ClientHostSessionSetting) async throws {
+        let command: SessionConfigurationCommandResponse = try await setting.apply(to: session.id, using: transport)
         guard selectedSession?.id == session.id, selectedSession?.external?.provider == session.external?.provider,
               appState.acceptSessionConfiguration(command.session, requestedSessionID: session.id) else {
             throw ClientDetailConfigurationFailure.unconfirmed("会话绑定已变化，请核对当前配置；未重发操作")
@@ -156,19 +136,7 @@ final class SessionConfigurationController {
             defer { isSwitchingReasoning = false }
 
             do {
-                var request = URLRequest(url: baseURL.appending(path: "sessions/\(selectedSession.id)/reasoning"))
-                request.httpMethod = "POST"
-                request.setValue("application/json", forHTTPHeaderField: "content-type")
-                request.httpBody = try JSONSerialization.data(withJSONObject: ["reasoningLevel": trimmedReasoningLevel])
-                let (data, response) = try await URLSession.shared.data(for: request)
-                guard let httpResponse = response as? HTTPURLResponse else {
-                    throw URLError(.badServerResponse)
-                }
-                if !(200..<300).contains(httpResponse.statusCode) {
-                    let text = String(data: data, encoding: .utf8) ?? "Bad server response"
-                    throw BackendError.message(text)
-                }
-                let command = try JSONDecoder().decode(SessionConfigurationCommandResponse.self, from: data)
+                let command: SessionConfigurationCommandResponse = try await ClientHostSessionSetting.reasoning(trimmedReasoningLevel).apply(to: selectedSession.id, using: transport)
                 guard appState.acceptSessionConfiguration(
                     command.session,
                     requestedSessionID: selectedSession.id
@@ -185,16 +153,9 @@ final class SessionConfigurationController {
     }
 
     /// Also used before a newly created Session is selected; no navigation side effect.
-    func configureComposer(session: TaskSession, route: String, values: [String: String]) async throws -> TaskSession {
-        var request = URLRequest(url: baseURL.appending(path: "sessions/\(session.id)/\(route)"))
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: values)
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else {
-            throw BackendError.message(errorMessage(data) ?? L10n("Configuration update failed."))
-        }
-        let result = try JSONDecoder().decode(SessionConfigurationCommandResponse.self, from: data).session
+    func configureComposer(session: TaskSession, setting: ClientHostSessionSetting) async throws -> TaskSession {
+        let command: SessionConfigurationCommandResponse = try await setting.apply(to: session.id, using: transport)
+        let result = command.session
         guard result.id == session.id else { throw BackendError.message(L10n("Session configuration mismatch.")) }
         _ = appState.acceptSessionConfiguration(result, requestedSessionID: session.id)
         return result
@@ -206,24 +167,8 @@ final class SessionConfigurationController {
         approvalPolicy: String
     ) async -> Bool {
         do {
-            var request = URLRequest(url: baseURL.appending(path: "sessions/\(session.id)/permissions"))
-            request.httpMethod = "POST"
-            request.setValue("application/json", forHTTPHeaderField: "content-type")
-            request.httpBody = try JSONSerialization.data(withJSONObject: [
-                "sandbox": sandbox,
-                "approvalPolicy": approvalPolicy
-            ])
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let httpResponse = response as? HTTPURLResponse else {
-                throw URLError(.badServerResponse)
-            }
-            guard (200..<300).contains(httpResponse.statusCode) else {
-                let message = errorMessage(data)
-                    ?? String(data: data, encoding: .utf8)
-                    ?? "Bad server response"
-                throw BackendError.message(message)
-            }
-            let result = try JSONDecoder().decode(SessionConfigurationCommandResponse.self, from: data)
+            let result: SessionConfigurationCommandResponse = try await ClientHostSessionSetting.permissions(
+                sandbox: sandbox, approvalPolicy: approvalPolicy).apply(to: session.id, using: transport)
             _ = appState.acceptSessionConfiguration(result.session, requestedSessionID: session.id)
             sendStatusMessage = L10n("Session permissions updated.")
             return true

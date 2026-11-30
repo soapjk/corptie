@@ -1,3 +1,4 @@
+import CorptieClientCore
 import AppKit
 import SwiftUI
 
@@ -132,7 +133,6 @@ struct ProviderAccountsView: View {
     @State private var showDelete = false
     @State private var showCustomSource = false
 
-    private var endpoint: String { "providers/\(provider.id)/accounts" }
     private var selection: String { draft.values[provider.id]?.accountId ?? projection.selectedAccountId ?? "" }
 
     /// Locally detected logins that have not been registered as accounts yet.
@@ -160,7 +160,7 @@ struct ProviderAccountsView: View {
         .task(id: projection.activeLogin?.id) { await pollLogin() }
         .confirmationDialog(L10n("删除此账号？"), isPresented: $showDelete, presenting: deletion) { account in
             Button(L10n(account.removesListingOnly == true ? "从列表移除" : "删除账号"), role: .destructive) {
-                perform("delete", fields: ["accountId": account.id])
+                perform(.delete(account.id))
             }
         } message: { account in
             Text(L10n(account.removesListingOnly == true
@@ -312,13 +312,13 @@ struct ProviderAccountsView: View {
             case .method:
                 HStack(spacing: 12) {
                     Button(L10n("使用本机已有登录")) {
-                        perform("discover") { result in
+                        perform(.discover) { result in
                             sources = result.discovered ?? []
                             addPage = .local
                         }
                     }
                     Button(L10n("登录 Codex")) {
-                        perform("login", fields: targetFields) { _ in
+                        perform(.login(accountID: target?.id)) { _ in
                             addPage = .hidden
                             target = nil
                         }
@@ -357,7 +357,7 @@ struct ProviderAccountsView: View {
         HStack {
             ProgressView().controlSize(.small)
             Text(L10n("等待浏览器完成登录…"))
-            Button(L10n("取消登录")) { perform("cancelLogin", fields: ["loginId": login.id]) }
+            Button(L10n("取消登录")) { perform(.cancelLogin(login.id)) }
         }
         .font(.caption)
     }
@@ -371,8 +371,6 @@ struct ProviderAccountsView: View {
         }
     }
 
-    private var targetFields: [String: Any] { target.map { ["accountId": $0.id] } ?? [:] }
-
     private func select(_ id: String) {
         guard id != selection, projection.accounts.contains(where: { $0.id == id && $0.canSelect }) else { return }
         // Both onboarding and settings stage the change in the same draft;
@@ -383,7 +381,7 @@ struct ProviderAccountsView: View {
 
     private func rename(_ account: ProviderAccount) {
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        perform("rename", fields: ["accountId": account.id, "name": name]) { _ in editing = nil }
+        perform(.rename(accountID: account.id, name: name)) { _ in editing = nil }
     }
 
     private func chooseSource(kind: String) {
@@ -395,9 +393,7 @@ struct ProviderAccountsView: View {
     }
 
     private func importSource(kind: String, path: String) {
-        var fields = targetFields
-        fields["source"] = ["kind": kind, "path": path]
-        perform("import", fields: fields) { _ in
+        perform(.importSource(kind: kind, path: path, accountID: target?.id)) { _ in
             addPage = .hidden
             target = nil
             editing = nil
@@ -428,8 +424,7 @@ struct ProviderAccountsView: View {
     /// every provider card; the plus button remains the explicit fallback.
     private func detectLocalAccounts() async {
         do {
-            let result: ProviderAccountResponse = try await FirstRunSetupAPI.request(endpoint,
-                body: ["action": "discover"])
+            let result: ProviderAccountResponse = try await FirstRunSetupAPI.account(provider.id, .discover)
             sources = result.discovered ?? []
         } catch {
             sources = []
@@ -442,8 +437,7 @@ struct ProviderAccountsView: View {
             do {
                 try await Task.sleep(for: .seconds(2))
                 if busy { continue }
-                let result: ProviderAccountResponse = try await FirstRunSetupAPI.request(endpoint,
-                    body: ["action": "loginStatus", "loginId": id])
+                let result: ProviderAccountResponse = try await FirstRunSetupAPI.account(provider.id, .loginStatus(id))
                 guard !Task.isCancelled else { return }
                 apply(result)
                 if result.flow?.state != "pending" { return }
@@ -454,19 +448,17 @@ struct ProviderAccountsView: View {
         }
     }
 
-    private func perform(_ action: String, fields: [String: Any] = [:],
+    private func perform(_ action: ClientProviderAccountAction,
                          completed: @escaping (ProviderAccountResponse) -> Void = { _ in }) {
         busy = true
         error = nil
-        var body = fields
-        body["action"] = action
         Task {
             defer { busy = false }
             do {
-                let result: ProviderAccountResponse = try await FirstRunSetupAPI.request(endpoint, body: body)
+                let result: ProviderAccountResponse = try await FirstRunSetupAPI.account(provider.id, action)
                 apply(result)
                 completed(result)
-                if action == "login", let url = result.flow?.authUrl, url.scheme == "https",
+                if case .login = action, let url = result.flow?.authUrl, url.scheme == "https",
                    let host = url.host, host == "chatgpt.com" || host.hasSuffix(".openai.com"),
                    url.user == nil, url.password == nil {
                     if !NSWorkspace.shared.open(url) { error = L10n("无法打开官方登录页面，请取消后重试。") }

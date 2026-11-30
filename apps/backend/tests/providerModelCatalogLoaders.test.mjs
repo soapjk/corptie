@@ -102,3 +102,15 @@ test("Claude catalog without a custom connection keeps built-in aliases", async 
   assert.equal(result.models.length, 3);
   assert.equal(result.currentModel, "claude-model");
 });
+
+test("paired catalog identities rotate on invalidation and server replacement", () => {
+  const { loaders } = fixture();
+  const first = loaders.modelCatalogScope("first");
+  const second = loaders.modelCatalogScope("second");
+  assert.notEqual(first, second);
+  assert.equal(loaders.modelCatalogScope("first"), first);
+  loaders.invalidateProviderModels("first");
+  assert.notEqual(loaders.modelCatalogScope("first"), first);
+  assert.equal(loaders.modelCatalogScope("second"), second);
+  assert.notEqual(fixture().loaders.modelCatalogScope("second"), second);
+});

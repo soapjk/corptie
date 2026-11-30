@@ -91,17 +91,6 @@ final class PadConnection {
     @ObservationIgnored private let relayFactory: RelayFactory?
     private var cloudTargetMacID: UUID? { didSet { if oldValue != cloudTargetMacID { retireDetailBusinessOwner() } } }
     private static let recoveryLog = Logger(subsystem: "com.corptie.mobile", category: "ConnectionRecovery")
-    private struct CloudOfflineLANGrant: Decodable {
-        let address: String
-        let certificate: String
-        let serverId: String
-        let deviceId: String
-        let accessToken: String
-        let refreshToken: String
-        let accessExpiresAt: Double
-        let refreshExpiresAt: Double
-        let cloudValidatedAt: Double
-    }
     var address = UserDefaults.standard.string(forKey: "serverAddress") ?? "" {
         didSet { if oldValue != address { retireDetailBusinessOwner() } }
     }
@@ -497,19 +486,7 @@ final class PadConnection {
             Self.recoveryLog.info("Cloud login probe completed: duration=\(elapsed, privacy: .public)")
         }
         let configuration = try Self.cloudConfiguration()
-        var request = try configuration.endpoint.request(path: ["healthz"])
-        request.timeoutInterval = 5
-        let settings = URLSessionConfiguration.ephemeral
-        settings.timeoutIntervalForResource = 5
-        let probe = session ?? URLSession(configuration: settings)
-        defer { if session == nil { probe.invalidateAndCancel() } }
-        let (_, response) = try await probe.data(for: request)
-        try Task.checkCancellation()
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            Self.recoveryLog.error("Cloud login probe failed: status=\(status)")
-            throw ClientConnectionError.httpStatus(status)
-        }
+        try await configuration.probeHealth(session: session)
         Self.recoveryLog.info("Cloud login probe succeeded")
         return try beginCloudSignIn()
     }
@@ -709,12 +686,9 @@ final class PadConnection {
         )
         do {
             let transport = relay.transport()
-            let request = try transport.endpoint.request(path: ["client", "v1", "me"])
-            _ = try await transport.data(for: request)
-            var grantRequest = try transport.endpoint.request(path: ["client", "v1", "cloud", "offline-lan-grant"])
-            grantRequest.httpMethod = "POST"
-            let (grantData, _) = try await transport.data(for: grantRequest)
-            let grant = try JSONDecoder().decode(CloudOfflineLANGrant.self, from: grantData)
+            let api = ClientDeviceConnectionAPI(transport: transport)
+            try await api.probeIdentity()
+            let grant = try await api.offlineLANGrant()
             try Task.checkCancellation()
             guard authGeneration == cloudAuthGeneration, expectedConnectionGeneration == connectionGeneration,
                   !removedCloudDeviceIDs.contains(mac.id) else { throw CancellationError() }
@@ -1056,11 +1030,7 @@ final class PadConnection {
     }
 
     private func verifyLANIdentity(_ transport: BackendTransport, credentials: DeviceCredentials, attempt: UUID) async throws {
-        var request = try transport.endpoint.request(path: ["client", "v1", "me"])
-        request.setValue(attempt.uuidString, forHTTPHeaderField: "X-Corptie-Connection-ID")
-        let (data, _) = try await transport.data(for: request)
-        struct Identity: Decodable { let serverId: String; let deviceId: String }
-        let identity = try JSONDecoder().decode(Identity.self, from: data)
+        let identity = try await ClientDeviceConnectionAPI(transport: transport).identity(connectionID: attempt)
         guard identity.serverId == credentials.serverId, identity.deviceId == credentials.deviceId else {
             throw ClientServiceFailure(statusCode: 409, code: "LAN_IDENTITY_MISMATCH")
         }
@@ -1150,9 +1120,7 @@ final class PadConnection {
                 }
                 do {
                     let transport = relay.transport()
-                    var request = try transport.endpoint.request(path: ["client", "v1", "me"])
-                    request.timeoutInterval = 10
-                    _ = try await transport.data(for: request)
+                    try await ClientDeviceConnectionAPI(transport: transport).probeIdentity(timeout: 10)
                     try Task.checkCancellation()
                     guard connectionGeneration == generation, connected, cloudTargetMacID == target else { throw CancellationError() }
                     cloudClient = relay
