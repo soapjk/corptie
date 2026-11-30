@@ -121,6 +121,41 @@ struct SessionSyncTests {
         await client.shutdown()
     }
 
+    @Test(arguments: ["system", "warning", "error"])
+    func historicalProviderFailureStaysWithItsTurn(noticeType: String) throws {
+        let failure = SessionSyncFailure(code: "PROVIDER_TURN_FAILED", message: "执行失败", retryable: false)
+        var view = SessionViewUpdate(sessionID: "s")
+        view.turns["old"] = .init(turnID: "old", status: "failed", outcomeSummary: nil,
+                                  error: failure, finalMessageIDs: [])
+        let notice = ["id": "notice", "turnId": "old", "type": noticeType, "text": failure.message]
+        let latest = ["id": "latest", "turnId": "new", "type": "agentMessage", "text": "最新回复"]
+        view.messages = try JSONDecoder().decode([ClientMessage].self, from: JSONEncoder().encode([notice, latest]))
+        #expect(try SessionSyncPagePresentation(view).messages.map(\.id) == ["notice", "latest"])
+        view.messages.removeFirst()
+        #expect(try SessionSyncPagePresentation(view).messages.map(\.id) == ["latest"])
+    }
+
+    @Test func failedSendKeepsItsPositionAsTheTimelineAdvances() throws {
+        let error = SessionSyncFailure(code: "IMAGE_UPLOAD_NOT_FOUND", message: "图片发送失败", retryable: false)
+        var view = SessionViewUpdate(sessionID: "s")
+        view.rejectedCommands["command"] = error
+        view.rejectedMessageIDs["command"] = "local"
+        view.rejectedSendDates["command"] = "2026-11-30T10:00:01Z"
+        view.turns["older"] = .init(turnID: "older", status: "failed", outcomeSummary: nil,
+                                    error: error, finalMessageIDs: [])
+        func row(_ jsonText: String) throws -> ClientMessage {
+            try JSONDecoder().decode(ClientMessage.self, from: Data(jsonText.utf8))
+        }
+        view.messages = [try row(#"{"id":"first","type":"userMessage","text":"test","createdAt":"2026-11-30T10:00:00Z"}"#)]
+        #expect(try SessionSyncPagePresentation(view).messages.map(\.id) == ["first", "local"])
+        view.messages.append(try row(#"{"id":"new","type":"userMessage","text":"test","createdAt":"2026-11-30T10:00:01.500Z"}"#))
+        #expect(try SessionSyncPagePresentation(view).messages.map(\.id) == ["first", "local", "new"])
+        view.messages.insert(try row(#"{"id":"server","type":"userMessage","text":"test","clientMessageId":"local"}"#), at: 1)
+        let page = try SessionSyncPagePresentation(view)
+        #expect(page.messages.map(\.id) == ["first", "server", "new"])
+        #expect(page.messages[1].processingError == error.message)
+    }
+
     @Test func observersShareConnectionAndReconnectDiscardsPartialBatch() async throws {
         let first = TestSessionSocket(), second = TestSessionSocket()
         let pool = SocketPool([first, second])
