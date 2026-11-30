@@ -35,7 +35,12 @@ public struct SessionSyncPagePresentation: Sendable {
         for index in rows.indices {
             guard let id = rows[index].turnId, let turn = update.turns[id] else { continue }
             lastIndex[id] = index
-            if rows[index].type == "error", rows[index].text == turn.error?.message { errors.insert(id) }
+            if let failure = turn.error, rows[index].text == failure.message {
+                switch rows[index].type {
+                case "error", "system", "warning": errors.insert(id)
+                default: break
+                }
+            }
             rows[index].executionTurn = Self.turn(turn, template: rows[index].executionTurn)
             rows[index].turnStatus = Self.status(turn)
             if rows[index].type == "userMessage", rows[index].withdrawn != true {
@@ -66,21 +71,29 @@ public struct SessionSyncPagePresentation: Sendable {
             let data = try JSONEncoder().encode(fields)
             var row = try JSONDecoder().decode(ClientMessage.self, from: data)
             row.executionTurn = Self.turn(turn, template: nil)
-            if let index = lastIndex[turn.turnID] { outcomes.append((index + 1, row)) }
-            else { standaloneOutcome = row }
+            if let last = lastIndex[turn.turnID] {
+                outcomes.append((last + 1, row))
+            } else {
+                standaloneOutcome = row
+            }
         }
         for (commandID, error) in update.rejectedCommands {
             guard let messageID = update.rejectedMessageIDs[commandID] else { continue }
-            if let index = rows.firstIndex(where: { $0.id == messageID }) {
+            if let index = rows.firstIndex(where: { $0.type == "userMessage" && ($0.id == messageID || $0.clientMessageId == messageID) }) {
                 rows[index].userMessageStatus = "failed"
                 rows[index].processingError = error.message
-            } else {
-                let fields = ["id": messageID, "turnId": "command:" + commandID, "type": "error",
+            } else if let sentAt = update.rejectedSendDates[commandID],
+                      let date = ConversationTimestampText.date(from: sentAt) {
+                let position = rows.firstIndex { row in
+                    row.createdAt.flatMap(ConversationTimestampText.date).map { $0 > date } ?? false
+                } ?? rows.endIndex
+                if position == 0, update.before != nil { continue }
+                let fields = ["createdAt": sentAt, "id": messageID, "turnId": "command:" + commandID, "type": "error",
                               "turnStatus": "failed", "text": error.message]
-                outcomes.append((rows.endIndex, try JSONDecoder().decode(ClientMessage.self, from: JSONEncoder().encode(fields))))
+                outcomes.append((position, try JSONDecoder().decode(ClientMessage.self, from: JSONEncoder().encode(fields))))
             }
         }
-        for (index, row) in outcomes.sorted(by: { ($0.0, $0.1.id) > ($1.0, $1.1.id) }) {
+        for (index, row) in outcomes.sorted(by: { ($0.0, $0.1.createdAt ?? "", $0.1.id) > ($1.0, $1.1.createdAt ?? "", $1.1.id) }) {
             rows.insert(row, at: index)
         }
         if let standaloneOutcome { rows.append(standaloneOutcome) }
