@@ -10,7 +10,7 @@
 // RULE: bump this number whenever a step is added, removed or changed inside
 // migrateStoreDatabase (or any function it calls). Otherwise existing databases
 // will be treated as current and will never receive the new schema.
-export const EXPECTED_SCHEMA_VERSION = 16;
+export const EXPECTED_SCHEMA_VERSION = 17;
 
 export function readSchemaVersion(db) {
   const row = db.get("PRAGMA user_version");

@@ -22,6 +22,30 @@ function turn(store, turnId, executionStatus, extra = {}) {
   store.upsertSessionTurn({ sessionId, bindingId: "b", routingVersion: 1, turnId, executionStatus, ...extra });
 }
 
+test("upgrading an existing version 16 database installs the sync journal without losing history", async t => {
+  const store = await database(t);
+  store.upsertTimelineItemProjection(sessionId, {
+    id: "before-upgrade", turnId: "legacy", type: "userMessage",
+    status: "completed", turnStatus: "completed", text: "existing history"
+  });
+  for (const { name } of store.selectAll("SELECT name FROM sqlite_schema WHERE type='trigger' AND name GLOB 'session_sync_*'")) {
+    store.db.run(`DROP TRIGGER "${name}"`);
+  }
+  store.db.run("DROP TABLE session_sync_changes; DROP TABLE session_sync_summary_changes; PRAGMA user_version=16");
+  assert.throws(() => readSessionSync(store, sessionId, null), /no such table: session_sync_changes/);
+
+  assert.equal(store.migrate(), true);
+  assert.equal(store.selectOne("PRAGMA user_version").user_version, 17);
+  assert.equal(store.migrate(), false);
+  const initial = readSessionSync(store, sessionId, null);
+  assert.ok(JSON.stringify(initial.snapshot).includes("existing history"));
+
+  turn(store, "after-upgrade", "running");
+  const next = readSessionSync(store, sessionId, initial.revision);
+  assert.equal(next.baseRevision, initial.revision);
+  assert.equal(next.changes.at(-1).ops[0].op, "turn.start");
+});
+
 test("body and terminal are delivered together and the committed cursor resumes without another body read", async t => {
   const store = await database(t);
   turn(store, "t7", "running");
