@@ -13,7 +13,10 @@ enum DesktopSessionSync {
         let token = try await LocalDeviceAdminClient.adminToken(dataRoot: dataRoot)
         guard BackendClient.shared.settings?.dataRoot == dataRoot else { throw CancellationError() }
         if root == dataRoot, credential == token, let transport { return transport }
-        let next = try BackendTransport(endpoint: CorptieAppEnvironment.backendEndpoint, bearerToken: token)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpAdditionalHeaders = ["X-Corptie-Local-Client": "desktop"]
+        let next = try BackendTransport(endpoint: CorptieAppEnvironment.backendEndpoint, bearerToken: token,
+                                        configuration: configuration)
         transport = next
         credential = token
         root = dataRoot

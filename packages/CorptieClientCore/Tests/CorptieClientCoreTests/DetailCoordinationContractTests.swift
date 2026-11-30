@@ -53,6 +53,13 @@ struct DetailCoordinationContractTests {
     }
     @Test func bothRoutesDecodeTheSameSnapshotAndStream() async throws {
         let data = try Self.document()
+        var delta = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        delta["baseRevision"] = "1"
+        delta["revision"] = "2"
+        delta["order"] = ["task-information", "session-info"]
+        delta["cards"] = [["id": "session-info", "kind": "sessionInfo", "version": 1, "revision": "2",
+                           "loadState": "ready", "actions": [], "data": ["sessionId": "logical:current", "projectName": "Updated"]]]
+        let update = try JSONSerialization.data(withJSONObject: delta)
         let url = URL(string: "http://127.0.0.1:1234")!
         for route in [ClientDetailAPI.Route.desktop, .pairedDevice] {
             let transport = BackendTransport(endpoint: try BackendEndpoint(url), data: { request in
@@ -61,6 +68,7 @@ struct DetailCoordinationContractTests {
             }, bytes: { _ in
                 let (stream, continuation) = AsyncThrowingStream<Data, Error>.makeStream()
                 continuation.yield(Data("event: detail-snapshot\ndata: \(String(decoding: data, as: UTF8.self))\n\n".utf8))
+                continuation.yield(Data("event: detail-cards\ndata: \(String(decoding: update, as: UTF8.self))\n\n".utf8))
                 continuation.finish()
                 return (BackendByteStream(chunks: stream), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!)
             })
@@ -68,9 +76,15 @@ struct DetailCoordinationContractTests {
             let snapshot = try await api.businessSnapshot(sessionID: "logical:current")
             var received = 0
             for try await document in api.businessSubscribe(sessionID: "logical:current") {
-                #expect(document == snapshot); received += 1
+                if received == 0 { #expect(document == snapshot) }
+                else {
+                    #expect(document.revision == "2")
+                    #expect(document.cards.first == snapshot.cards.first)
+                    #expect(document.cards.last?.id == "session-info")
+                }
+                received += 1
             }
-            #expect(received == 1)
+            #expect(received == 2)
         }
     }
     @Test @MainActor func terminalFailureResumesOneFeedAndReleaseCancelsIt() async throws {

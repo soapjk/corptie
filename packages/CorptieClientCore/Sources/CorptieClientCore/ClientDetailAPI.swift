@@ -96,6 +96,7 @@ public struct ClientDetailAPI: Sendable {
                 do {
                     let (bytes, response) = try await transport.bytes(for: businessRequest(sessionID: sessionID, events: true))
                     guard response.value(forHTTPHeaderField: "Content-Type")?.contains("text/event-stream") == true else { throw ClientConnectionError.invalidResponse }
+                    var previous: ClientDetailBusinessDocument?
                     var parser = ServerSentEventParser(), count = 0
                     for try await byte in bytes {
                         try Task.checkCancellation(); count += 1
@@ -107,8 +108,16 @@ public struct ClientDetailAPI: Sendable {
                                 let failure = try JSONDecoder().decode([String: String].self, from: Data(event.data.utf8))
                                 throw ClientServiceFailure(statusCode: Int(failure["status"] ?? "503") ?? 503, code: failure["code"] ?? "DETAIL_FAILED")
                             }
-                            guard event.name == "detail-snapshot" else { throw ClientConnectionError.invalidResponse }
-                            let document = try ClientDetailBusinessDocument.decode(Data(event.data.utf8))
+                            let data = Data(event.data.utf8)
+                            let document: ClientDetailBusinessDocument
+                            switch event.name {
+                            case "detail-snapshot": document = try ClientDetailBusinessDocument.decode(data)
+                            case "detail-cards":
+                                guard let previous else { throw ClientDetailFailure.invalidGraph }
+                                document = try previous.applyingCardUpdates(data)
+                            default: throw ClientConnectionError.invalidResponse
+                            }
+                            previous = document
                             switch continuation.yield(document) {
                             case .enqueued: break
                             case .dropped: throw ClientDetailFailure.bufferOverflow

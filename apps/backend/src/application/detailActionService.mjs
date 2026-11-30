@@ -21,8 +21,8 @@ export function createDetailActionRegistry(ports = {}) {
  * This service never receives a Provider adapter or an arbitrary endpoint.
  */
 export class DetailActionService {
-  constructor({ commandAPI, registry, authorizeScope, documentFor }) {
-    Object.assign(this, { commandAPI, registry, authorizeScope, documentFor });
+  constructor({ commandAPI, registry, authorizeScope, documentFor, resolveCommand }) {
+    Object.assign(this, { commandAPI, registry, authorizeScope, documentFor, resolveCommand });
   }
   async scope(identity, sessionId, authenticate, documentId = undefined) {
     await refreshDetailScope();
@@ -54,6 +54,11 @@ export class DetailActionService {
     return Object.freeze({ value: await this.commandAPI.receipt(scope.identity, requestId), revalidate: scope.revalidateSync });
   }
   async resolve(scope, input, kind) {
+    const direct = kind === "command" && this.resolveCommand?.(scope, input);
+    if (direct) {
+      const prepared = await this.registry.prepare({ action: direct, fields: input.fields, scope });
+      return { ...prepared, action: direct };
+    }
     const document = await this.documentFor(scope);
     if (document.sessionId !== scope.sessionId || document.documentId !== input.documentId) throw deviceError("DETAIL_DOCUMENT_CHANGED", 409);
     let action;

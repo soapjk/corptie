@@ -1,4 +1,4 @@
-import { SessionSyncSocketServer } from "./sessionSyncSocket.mjs";
+import { sessionSyncPath, SessionSyncSocketServer } from "./sessionSyncSocket.mjs";
 import { hasSessionRequestHeaders } from "../utils/sessionRequestHeaders.mjs";
 import { withDetailScope, refreshDetailScope } from "./detailRequestScope.mjs";
 import { messageImageResponse } from "./messageImageResponse.mjs";
@@ -123,6 +123,9 @@ export class ClientDeviceGateway {
         && this.authority.checkAdmin(value)) {
       const peer = request.headers["x-corptie-relay-cloud-device-id"];
       if (peer !== undefined) return this.authority.authenticateCloudRelayPeer(peer);
+      if (request.headers["x-corptie-local-client"] === "desktop" || request.url === sessionSyncPath) {
+        return { deviceId: "desktop-session-sync", name: "Corptie Desktop", serverId: this.authority.state.serverId };
+      }
       // Compatibility for old Mac relays. Never accept a peer header from TLS
       // or a paired-device credential; only the local admin is a relay authority.
       return { deviceId: "cloud-relay-connector", name: "Corptie Cloud Relay", serverId: this.authority.state.serverId };
@@ -268,7 +271,7 @@ export class ClientDeviceGateway {
         const store = this.sessionAPI.inspector.store;
         const id = decode(detailRoute[1], "INVALID_SESSION_ID");
         return await withDetailScope(store, id, store && detailServiceFor(store).coordinationState,
-          () => this.handleSessionDetail(request, response, url, identity));
+          () => this.handleSessionDetail(request, response, url, identity), /\/detail\/(actions|receipts\/[^/]+)$/.test(path));
       }
       const checklist=/^\/client\/v1\/tasks\/([^/]+)\/execution-checklist$/.exec(path);
       if(checklist&&this.executionChecklists){

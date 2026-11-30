@@ -47,6 +47,7 @@ export class DetailActionRegistry {
       // service's authority. This preflight must perform no network/file reads
       // selected by locator and no mutations.
       if (await port.validateFields(scope, target, fields, resource) !== true) throw deviceError("DETAIL_FIELDS_INVALID", 400);
+      if (action.operation === "task.coordination.update") return { definition, target, port, resource };
       const revision = port.revision?.(resource);
       if (typeof revision !== "string" || !revision || !action.expectedResourceRevision) throw deviceError("DETAIL_REVISION_UNSUPPORTED", 409);
       if (expectedResourceRevision !== revision || action.expectedResourceRevision !== revision) throw deviceError("DETAIL_REVISION_CONFLICT", 409);

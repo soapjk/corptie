@@ -352,7 +352,17 @@ export const projectTaskDomainHandlers=Object.freeze({
   projectTaskListTasksByProject(store,...args) { return new ProjectTaskDatabaseService({store}).listTasksByProject(...args); },
   projectTaskGetTask(store,...args) { return new ProjectTaskDatabaseService({store}).getTask(...args); },
   projectTaskUpdateTask(store,...args) {
-    try { return {value:new ProjectTaskDatabaseService({store}).updateTask(...args)}; }
+    try {
+      const service = new ProjectTaskDatabaseService({store});
+      const [id, patch] = args;
+      const hasSetting = typeof patch?.coordinationEnabled === "boolean";
+      const before = hasSetting ? service.getTask(id) : null;
+      if (hasSetting && Object.keys(patch).length === 1 && before.coordination_enabled === Number(patch.coordinationEnabled)) {
+        return { value: before, unchanged: true };
+      }
+      const value = service.updateTask(...args);
+      return { value, coordinationChanged: hasSetting && before.coordination_enabled !== value.coordination_enabled };
+    }
     catch(error) { if(error.code!=="TASK_COMPLETION_INTENT_REQUIRED") throw error;
       return {refusal:{code:error.code,message:error.message,statusCode:error.statusCode??403}}; }
   },

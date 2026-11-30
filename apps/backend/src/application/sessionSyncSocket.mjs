@@ -89,13 +89,7 @@ export class SessionSyncSocketServer {
     if (request.url !== sessionSyncPath || request.headers.origin || hasSessionRequestHeaders(request)) return reject("403 Forbidden");
     if (!(request.headers["sec-websocket-protocol"] ?? "").split(",").some(p => p.trim() === protocol)) return reject("426 Upgrade Required");
     const gateway = this.gateway;
-    const authenticate = () => {
-      const identity = gateway.authenticateRequest(request);
-      // The gateway historically names an unlabelled admin HTTP request as a relay.
-      // Session sync uses an isolated durable local principal for a native Mac.
-      return identity.deviceId === "cloud-relay-connector"
-        ? {...identity, deviceId: "desktop-session-sync"} : identity;
-    };
+    const authenticate = () => gateway.authenticateRequest(request);
     try {
       gateway.limit(request);
       const identity = authenticate();

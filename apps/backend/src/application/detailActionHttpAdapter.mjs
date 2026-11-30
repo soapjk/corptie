@@ -25,6 +25,9 @@ export function handleDetailActionHttp({ request, response, url, service, authen
   const match = new RegExp(`^${prefix}/sessions/([^/]+)/detail/(read|actions|receipts/([A-Za-z0-9_-]{8,128}))$`).exec(url.pathname);
   if (!match) return false;
   void (async () => {
+    const diagnostic = { route, sessionId: match[1], requestId: match[3], operation: match[3] ? "receipt" : match[2] };
+    let logResult = Boolean(match[3]);
+    let outcome;
     try {
       if (url.search || (match[3] ? request.method !== "GET" : request.method !== "POST")) throw deviceError("DETAIL_REQUEST_NOT_ALLOWED", 405);
       if (request.headers.accept !== "application/json; corptie-detail=native-v1") {
@@ -35,19 +38,28 @@ export function handleDetailActionHttp({ request, response, url, service, authen
       }
       const identity = await authenticate(request);
       const sessionId = decodeURIComponent(match[1]);
+      if (match[2] === "actions" && !writesAllowed) throw deviceError("DETAIL_WRITES_UNAVAILABLE", 403);
+      const input = match[3] ? null : await body(request);
       const perform = async () => {
         const revalidate = () => authenticate(request);
         if (match[3]) {
           if (typeof service.prepareReceipt === "function") {
             const prepared = await service.prepareReceipt(identity, sessionId, match[3], revalidate);
             await refreshDetailScope();
-          prepared.revalidate();
+            prepared.revalidate();
             if (!response.destroyed) sendJson(response, 200, prepared.value);
           } else sendJson(response, 200, await service.receipt(identity, sessionId, match[3], revalidate));
           return;
         }
-        if (match[2] === "actions" && !writesAllowed) throw deviceError("DETAIL_WRITES_UNAVAILABLE", 403);
-        const input = await body(request);
+        if (match[2] === "actions") {
+          diagnostic.requestId = typeof input?.requestId === "string" ? input.requestId.slice(0, 128) : undefined;
+          diagnostic.actionId = typeof input?.actionId === "string" ? input.actionId.slice(0, 128) : undefined;
+          if (diagnostic.actionId === "task-coordination-setting") {
+            logResult = true;
+            diagnostic.enabled = typeof input.fields?.coordinationEnabled === "boolean" ? input.fields.coordinationEnabled : undefined;
+            diagnostic.expectedRevision = String(input.expectedResourceRevision ?? "").slice(0, 64);
+          }
+        }
         if (match[2] === "read" && typeof service.prepareRead === "function") {
           const prepared = await service.prepareRead(identity, sessionId, input, revalidate);
           // No await from this synchronous final scope/retirement guard to write.
@@ -56,22 +68,26 @@ export function handleDetailActionHttp({ request, response, url, service, authen
           if (!response.destroyed) sendJson(response, 200, prepared.value);
         } else {
           const value = await service[match[2] === "read" ? "read" : "command"](identity, sessionId, input, revalidate);
+          if (logResult) outcome = value?.status;
           if (match[2] === "actions" && typeof service.prepareReceipt === "function") {
             // Dispatch may have completed while credentials were revoked. Keep
             // the durable outcome, but never publish it to a retired HTTP scope.
             const prepared = await service.prepareReceipt(identity, sessionId, input.requestId, revalidate);
             await refreshDetailScope();
-          prepared.revalidate();
+            prepared.revalidate();
             if (!response.destroyed) sendJson(response, 200, prepared.value);
           } else if (!response.destroyed) sendJson(response, 200, value);
         }
       };
-      if (service.withScope) await service.withScope(sessionId, perform);
+      if (service.withScope) await service.withScope(sessionId, perform, { receipt: Boolean(match[3]), command: match[2] === "actions" ? input : null });
       else await perform();
     } catch (error) {
+      if (match[2] !== "read") console.warn("[detail-action]", JSON.stringify({ ...diagnostic, at: new Date().toISOString(), status: error.status ?? 400, code: error.code ?? "DETAIL_ACTION_FAILED" }));
       if (!response.headersSent) sendJson(response, error.status ?? 400, { code: error.code ?? "DETAIL_ACTION_FAILED" });
       else response.destroy();
+      return;
     }
+    if (logResult) console.info("[detail-action]", JSON.stringify({ ...diagnostic, at: new Date().toISOString(), status: response.statusCode, outcome }));
   })();
   return true;
 }

@@ -90,6 +90,7 @@ struct ClientDetailActionTests {
         }
         func receipt(sessionID: String, requestID: String) throws -> ClientCommandReceipt {
             lookups.append(requestID)
+            if mode == "missing" { throw ClientServiceFailure(statusCode: 404, code: "COMMAND_NOT_FOUND") }
             return try receiptValue(requestID, status: mode == "unknown" ? "unknown" : "completed")
         }
         private func receiptValue(_ id: String, status: String) throws -> ClientCommandReceipt {
@@ -113,6 +114,22 @@ struct ClientDetailActionTests {
     func coordinator(_ journal: Journal, _ probe: Probe) -> ClientDetailActionCoordinator {
         ClientDetailActionCoordinator(scope: Self.scope, transport: probe, journal: journal,
             phaseChanged: { _, phase in await probe.phase(phase) })
+    }
+    @Test func explicitCoordinationSettingRecoversMissingReceiptAndWritesDesiredValue() async throws {
+        let journal = Journal(), probe = Probe(journal)
+        let coordinator = coordinator(journal, probe)
+        var setting = try action("task.coordination.update", id: "task-coordination-setting")
+        setting.expectedResourceRevision = nil
+        try await journal.save(.init(scope: Self.scope, requestID: "previous-request", documentID: "doc",
+                                     cardID: "task-information", actionID: setting.id, operation: setting.operation))
+        await probe.setMode("missing")
+        await probe.setReceiptOperation(setting.operation)
+        _ = try await coordinator.perform(documentID: "doc", cardID: "task-information", action: setting,
+                                          fields: ["coordinationEnabled": .bool(false)], confirm: { _ in true })
+        #expect(await probe.lookups == ["previous-request"])
+        #expect(await probe.commands.count == 1)
+        #expect(await probe.commands.first?.fields["coordinationEnabled"] == .bool(false))
+        #expect(await journal.records.isEmpty)
     }
     @Test func verificationSwitchSubmitsTheSelectedInstructionThroughDetailActions() async throws {
         let documentData = Data("""

@@ -16,16 +16,16 @@ export function currentDetailScope(store, id) {
   return request.value;
 }
 
-async function read(store, id, coordinationState) {
-  const value = await store.readDetailDocumentScope(id);
-  if (value.task && coordinationState) value.task.coordinationExecution = coordinationState(value, value.task.coordinationExecution);
+async function read(store, id, coordinationState, bindingOnly) {
+  const value = await store.readDetailDocumentScope(id, bindingOnly);
+  if (!bindingOnly && value.task && coordinationState) value.task.coordinationExecution = coordinationState(value, value.task.coordinationExecution);
   return value;
 }
 
-export async function withDetailScope(store, id, coordinationState, perform) {
+export async function withDetailScope(store, id, coordinationState, perform, bindingOnly = false) {
   if (!store?.readDetailDocumentScope) return perform();
-  const value = await read(store, id, coordinationState);
-  return requests.run({ store, id, value, binding: binding(value), coordinationState, retired: false }, perform);
+  const value = await read(store, id, coordinationState, bindingOnly);
+  return requests.run({ store, id, value, binding: binding(value), bindingOnly, coordinationState, retired: false }, perform);
 }
 
 export function refreshDetailScope() {
@@ -36,7 +36,7 @@ export function refreshDetailScope() {
 async function refresh(request) {
   if (request.retired) throw deviceError("DETAIL_BINDING_CHANGED", 409);
   let next;
-  try { next = await read(request.store, request.id, request.coordinationState); }
+  try { next = await read(request.store, request.id, request.coordinationState, request.bindingOnly); }
   catch (error) {
     if (error.code === "SESSION_NOT_FOUND") request.retired = true;
     throw error;

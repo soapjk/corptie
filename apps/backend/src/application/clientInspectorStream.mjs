@@ -93,7 +93,7 @@ export class ClientInspectorStream {
       // Projection may await I/O. Revalidate before event generation as well
       // as write, so revoked results cannot affect a service journal/baseline.
       client.authenticate();
-      const hash = createHash("sha256").update(JSON.stringify(value)).digest("hex");
+      const hash = this.eventPrefix === "detail" && value.catalog === "native-business-v1" ? value.generation + ":" + value.revision : createHash("sha256").update(JSON.stringify(value)).digest("hex");
       if (hash !== client.hash) {
         const event = client.eventForSnapshot?.(client.previous, value) ?? { name: `${this.eventPrefix}-snapshot`, value };
         const wrote = this.write(client, event.name, event.value);

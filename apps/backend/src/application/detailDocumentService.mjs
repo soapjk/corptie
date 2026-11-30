@@ -119,7 +119,7 @@ export class DetailDocumentService {
     this.nativeWriteGuards = new WeakMap(); this.nativeRetireEpoch = 0; this.nativeEntries = new Map();
     const nativeWrite = this.nativeEvents.write.bind(this.nativeEvents);
     this.nativeEvents.write = (client, event, value) => {
-      if (event === "detail-snapshot") {
+      if (event === "detail-snapshot" || event === "detail-cards") {
         try { this.nativeWriteGuards.get(client.response)?.(); } catch { client.close(); return; }
       }
       return nativeWrite(client, event, value);
@@ -132,11 +132,11 @@ export class DetailDocumentService {
       };
     }
   }
+  get nativeTaskSettingsEnabled() { return this.#richNativeEditorsEnabled; }
   async prepareNativeBusiness(id, authenticate, { invalidatedOnly = false } = {}) {
     if (!this.#richReadEnabled) throw failure("DETAIL_CATALOG_UNSUPPORTED", 409);
     const identity = trustedIdentity(authenticate(), true), scope = this.scope(id), reader = this.businessReader,
       epoch = this.businessPortsEpoch, retired = this.nativeRetireEpoch,
-      bound = digest({ task: scope.task, taskHierarchy: scope.taskHierarchy, parentSessionId: scope.parentSessionId, project: scope.project, session: scope.logicalSessionId }),
       authority = cacheScope(identity, scope.logicalSessionId, DETAIL_NATIVE_BUSINESS_PROFILE, []);
     const names = eligibleNativeBusinessModules(scope);
     if (!names.length || !reader) throw failure("DETAIL_CATALOG_UNSUPPORTED", 409);
@@ -144,11 +144,10 @@ export class DetailDocumentService {
     let entry = this.nativeEntries.get(key);
     if (!entry || entry.binding !== resourceBinding || entry.reader !== reader || entry.epoch !== epoch) {
       if (entry) entry.retired = true;
-      entry = { authority, resources: resourceScope(scope), binding: resourceBinding, reader, epoch, generation: randomUUID(), mutationEpoch: 0, contexts: new Map(), pageActions: new Map(), revisions: new Map() };
+      entry = { authority, resources: resourceScope(scope), binding: resourceBinding, reader, epoch, generation: randomUUID(), contexts: new Map(), pageActions: new Map(), revisions: new Map() };
       this.nativeEntries.set(key, entry);
       while (this.nativeEntries.size > 64) { const oldest = this.nativeEntries.keys().next().value; this.nativeEntries.get(oldest).retired = true; this.nativeEntries.delete(oldest); }
     }
-    const mutationEpoch = entry.mutationEpoch;
     const revalidate = () => {
       const current = trustedIdentity(authenticate(), true), next = this.scope(id);
       if (!matchesScope(cacheScope(current, next.logicalSessionId, DETAIL_NATIVE_BUSINESS_PROFILE, []), authority)) {
@@ -158,8 +157,6 @@ export class DetailDocumentService {
       if (reader !== this.businessReader || epoch !== this.businessPortsEpoch || retired !== this.nativeRetireEpoch || entry.retired || this.nativeEntries.get(key) !== entry) throw failure("DETAIL_SCOPE_RETIRED", 409);
       if (entry.resources.task?.id !== next.task?.id || entry.resources.project?.id !== next.project?.id
         || entry.resources.session.id !== next.session.id || entry.resources.logicalSessionId !== next.logicalSessionId) throw failure("DETAIL_BINDING_CHANGED", 409);
-      if (bound !== digest({ task: next.task, taskHierarchy: next.taskHierarchy, parentSessionId: next.parentSessionId, project: next.project, session: next.logicalSessionId })) throw failure("DETAIL_READ_SUPERSEDED", 409);
-      if (mutationEpoch !== entry.mutationEpoch) throw failure("DETAIL_READ_SUPERSEDED", 409);
       return current;
     };
     revalidate();
@@ -170,7 +167,11 @@ export class DetailDocumentService {
         try { results[name] = await reader.read(scope, name, authority, { force: !invalidatedOnly,
           ...(port?.readPage ? { selector: "native-business:first", sourceRead: () => port.readPage(scope, identity, null,
             ["memories", "memoryHits"].includes(name) ? 1 : 20, { fullContent: true }) } : {}) }); }
-        catch (error) { if (error.code === "DETAIL_READ_INVALIDATED") revalidate(); throw error; }
+        catch (error) {
+          if (error.code !== "DETAIL_READ_INVALIDATED") throw error;
+          revalidate();
+          results[name] = { state: "error", code: error.code };
+        }
         revalidate();
       }
     }));
@@ -183,7 +184,7 @@ export class DetailDocumentService {
     }
     await refreshDetailScope();
     revalidate(); entry.revalidate = revalidate;
-    const state = projectNativeBusinessDocument(scope, results, entry.generation, { editors: this.#richNativeEditorsEnabled, moduleCards });
+    const state = projectNativeBusinessDocument(this.scope(id), results, entry.generation, { editors: this.#richNativeEditorsEnabled, moduleCards });
     entry.revisions.clear();
     for (const card of state.cards) entry.revisions.set(card.id, card.revision);
     entry.state = state;
@@ -311,6 +312,12 @@ export class DetailDocumentService {
   attachNativeBusiness(response, authenticate, id, request) {
     if (!this.#richReadEnabled) throw failure("DETAIL_CATALOG_UNSUPPORTED", 409);
     return this.nativeEvents.attach(response, authenticate, id, request, {
+      eventForSnapshot: (previous, current) => {
+        if (!previous || previous.generation !== current.generation) return { name: "detail-snapshot", value: current };
+        const revisions = new Map(previous.cards.map(card => [card.id, card.revision]));
+        return { name: "detail-cards", value: { ...current, baseRevision: previous.revision,
+          cards: current.cards.filter(card => revisions.get(card.id) !== card.revision) } };
+      },
       snapshot: async () => {
         const prepared = await this.prepareNativeBusiness(id, authenticate, { invalidatedOnly: true });
         this.nativeWriteGuards.set(response, prepared.revalidate); return prepared.state;
@@ -500,10 +507,15 @@ export class DetailDocumentService {
   }
   markDirty(change) {
     for (const entry of this.nativeEntries?.values() ?? []) {
-      if (change?.sessionId && entry.authority.sessionId !== change.sessionId) continue;
+      if (change?.sessionId && ![entry.authority.sessionId, entry.resources.session.id].includes(change.sessionId)) continue;
       if (change?.taskId && entry.resources?.task?.id !== change.taskId) continue;
       if (change?.projectId && entry.resources?.project?.id !== change.projectId) continue;
-      entry.mutationEpoch++;
+      entry.state = null;
+      for (const name of [...entry.contexts.keys()]) {
+        if (!knownDependencies.has(change?.resourceType) || entry.reader.ports[name]?.dependencies.includes(change.resourceType)) {
+          this.#clearNativeModule(entry, name);
+        }
+      }
     }
     this.businessReader?.invalidate(change);
     for (const journal of this.v2Journals.values()) {

@@ -30,15 +30,15 @@ for (const provider of ['codex-app-server', 'claude-sdk', 'openclacky']) {
       assert.equal(writes, 1);
       const old = task;
       task = { ...task, resource_version: 5 };
-      assert.throws(() => port.execute(scope, action.target, { coordinationEnabled: false }, { resource: old }), { code: 'DETAIL_REVISION_CONFLICT' });
+      await port.execute(scope, action.target, { coordinationEnabled: false }, { resource: old });
       for (const state of [{ archived: true }, { deletion_status: 'pending' }]) {
         task = { ...old, ...state };
         assert.equal(port.authorize(scope, action.target, task), false);
         assert.throws(() => port.execute(scope, action.target, { coordinationEnabled: false }, { resource: task }), { code: 'DETAIL_SCOPE_FORBIDDEN' });
       }
       task = { ...old, id: 'task:rebound' };
-      assert.throws(() => port.execute(scope, action.target, { coordinationEnabled: false }, { resource: old }), { code: 'DETAIL_REVISION_CONFLICT' });
-      assert.equal(writes, 1);
+      assert.throws(() => port.execute(scope, action.target, { coordinationEnabled: false }, { resource: old }), { code: 'DETAIL_SCOPE_FORBIDDEN' });
+      assert.equal(writes, 2);
     });
   }
 }

@@ -110,9 +110,15 @@ public actor ClientDetailActionCoordinator {
             if action.kind == "command" {
                 if let pending = try await journal.pending(scope: scope).first(where: { $0.documentID == key.document && $0.cardID == key.card && $0.actionID == key.action }) {
                     dispatched.insert(key)
-                    return .receipt(try await reconcile(pending))
+                    if action.operation != "task.coordination.update" { return .receipt(try await reconcile(pending)) }
+                    do {
+                        let previous = try await reconcile(pending)
+                        if !["completed", "rejected"].contains(previous.status) { return .receipt(previous) }
+                    } catch let error as ClientDetailActionUncertain where (error.cause as? ClientServiceFailure)?.code == "COMMAND_NOT_FOUND" {
+                        try await journal.remove(scope: scope, requestID: pending.requestID)
+                    }
                 }
-                guard action.expectedResourceRevision?.isEmpty == false else { throw ClientServiceFailure(statusCode: 409, code: "DETAIL_REVISION_UNSUPPORTED") }
+                guard action.operation == "task.coordination.update" || action.expectedResourceRevision?.isEmpty == false else { throw ClientServiceFailure(statusCode: 409, code: "DETAIL_REVISION_UNSUPPORTED") }
                 // Never accept a caller-supplied confirmation boolean.
                 fields.removeValue(forKey: "confirmed")
                 if Self.destructive.contains(action.operation) || ["required", "destructive"].contains(action.confirmation ?? "none") {
@@ -165,7 +171,7 @@ public actor ClientDetailActionCoordinator {
             do { receipt = try await transport.command(sessionID: scope.sessionID, request: request) }
             catch {
                 if let failure = error as? ClientServiceFailure,
-                   ["DETAIL_FIELDS_INVALID", "CONFIRMATION_REQUIRED", "DETAIL_REVISION_CONFLICT", "DETAIL_REVISION_UNSUPPORTED", "DETAIL_TARGET_INVALID", "DETAIL_ACTION_NOT_FOUND", "DETAIL_ACTION_UNAVAILABLE", "DETAIL_DOCUMENT_CHANGED", "DETAIL_OPERATION_UNSUPPORTED", "CAPABILITY_UNSUPPORTED", "DETAIL_WRITES_UNAVAILABLE"].contains(failure.code) {
+                   ["DETAIL_READ_SUPERSEDED", "DETAIL_FIELDS_INVALID", "CONFIRMATION_REQUIRED", "DETAIL_REVISION_CONFLICT", "DETAIL_REVISION_UNSUPPORTED", "DETAIL_TARGET_INVALID", "DETAIL_ACTION_NOT_FOUND", "DETAIL_ACTION_UNAVAILABLE", "DETAIL_DOCUMENT_CHANGED", "DETAIL_OPERATION_UNSUPPORTED", "CAPABILITY_UNSUPPORTED", "DETAIL_WRITES_UNAVAILABLE"].contains(failure.code) {
                     try await journal.remove(scope: scope, requestID: pending.requestID)
                     throw error
                 }

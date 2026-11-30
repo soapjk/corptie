@@ -784,7 +784,7 @@ test("MCP schemas and HTTP dispatch share authenticated Session context", async 
   assert.equal(accepted.source_role_id, f.role.agentId);
 });
 
-test("native Detail toggle is user-command scoped, revision checked and available to child controls", async t => {
+test("native Detail toggle is session scoped, independent of task revision and available to child controls", async t => {
   const f = await fixture(t);
   const identity = { kind: "local_user", principalId: "owner" };
   const bound = () => ({ sessionId: "logical:parent", logicalSessionId: "logical:parent", task: f.store.getTask(f.parent.id) });
@@ -800,7 +800,7 @@ test("native Detail toggle is user-command scoped, revision checked and availabl
   const prepared = await registry.prepare({ action, fields: { coordinationEnabled: true }, expectedResourceRevision: action.expectedResourceRevision, scope });
   await prepared.port.execute(scope, action.target, { coordinationEnabled: true }, { resource: prepared.resource, fingerprint: "toggle-mode" });
   assert.equal(f.store.getTask(f.parent.id).coordination_enabled, 1);
-  await assert.rejects(registry.prepare({ action, fields: { coordinationEnabled: false }, expectedResourceRevision: action.expectedResourceRevision, scope }), { code: "DETAIL_REVISION_CONFLICT" });
+  await registry.prepare({ action, fields: { coordinationEnabled: false }, expectedResourceRevision: "older-task-version", scope });
   const child = f.child("Child_view");
   f.open("child", child.id);
   const childDoc = projectNativeBusinessDocument({ logicalSessionId: "logical:child", session: { sessionKind: "worker" }, task: child, project: f.project }, {}, "test-generation", { editors: true });
@@ -829,7 +829,7 @@ test("desktop production composition saves enable and disable through real inspe
   const snapshot = () => projectNativeBusinessDocument({ logicalSessionId: "logical:parent",
     session: f.store.getSession(f.source.sessionId), task: f.store.getTask(f.parent.id), project: f.project }, {}, "desktop-integration", { editors: true });
   const options = { store: f.store, commandAPI: new ClientSessionAPI({ store: f.store }), projectService: f.projectService,
-    documentService: { nativeActionDocument: () => ({ state: snapshot(), revalidate: authenticate }) },
+    documentService: { nativeTaskSettingsEnabled: true, nativeActionDocument: () => assert.fail("field write read the detail document") },
     resolveSession: () => ({ sessionId: f.source.sessionId, logicalSessionId: "logical:parent" }) };
   assert.throws(() => createLocalDetailBusinessActionService({ ...options, projectService: {} }), /updateTask/);
   const actions = createLocalDetailBusinessActionService(options).forProfile({ catalog: "native-business-v1" });
@@ -837,7 +837,7 @@ test("desktop production composition saves enable and disable through real inspe
     const document = snapshot(), card = document.cards.find(card => card.kind === "taskInfo");
     const action = card.actions.find(action => action.operation === "task.coordination.update");
     return { schemaVersion: 1, documentId: document.documentId, cardId: card.id, actionId: action.id,
-      requestId, expectedResourceRevision: action.expectedResourceRevision, fields: { coordinationEnabled: enabled } };
+      requestId, fields: { coordinationEnabled: enabled } };
   };
   const enable = request(true, "desktop_enable_coordination");
   assert.equal(enable.actionId, "task-coordination-setting", "new user actions must not reconcile the broken legacy action identity");
@@ -866,7 +866,7 @@ test("paired mobile HTTP toggle uses the injected shared Detail service, persist
   const resolveSession = () => ({ sessionId: f.source.sessionId, logicalSessionId: "logical:parent" });
   const detailActionService = createLocalDetailBusinessActionService({ store: f.store, projectService: f.projectService,
     commandAPI: new ClientSessionAPI({ store: projectWorkspaceTestStore(f.store), messageStore:projectWorkspaceTestStore(f.store) }), databaseStore:projectWorkspaceTestStore(f.store), resolveSession,
-    documentService: { nativeActionDocument: () => ({ state: snapshot(), revalidate: authenticate }) } });
+    documentService: { nativeTaskSettingsEnabled: true, nativeActionDocument: () => assert.fail("field write read the detail document") } });
   const gateway = new ClientDeviceGateway(authority, { detailActionService, detailWritesAllowed: true,
     sessionAPI: { inspector: new ClientInspectorAPI({ store: f.store, databaseStore:projectWorkspaceTestStore(f.store), resolveSession,
       updateTask: () => { throw new Error("Mobile fallback inspector must not shadow the shared Detail service"); } }) } });
