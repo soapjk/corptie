@@ -865,7 +865,7 @@ struct ThreadItemView: View {
     }
 
     private var outgoingStatus: UserMessageStatusPresentation? {
-        guard isUserMessage, item.withdrawnMessage == nil else { return nil }
+        guard isUserMessage, !item.timelineIsWithdrawn else { return nil }
         return UserMessageStatusPresentation(authoritativeStatus:item.userMessageStatus, legacyStatus:item.status,
             queuePosition:item.queuePosition, processingError:item.processingError, executionBlock:item.executionBlock)
     }

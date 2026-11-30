@@ -15,7 +15,7 @@ export async function reliableReceipt(store, identity, requestId) {
 }
 
 /** Only ordinary chat: no schedule, slash command, or implicit authorization reply. */
-export async function acceptReliableMessage(api, identity, targetId, input, authenticate = () => identity) {
+export async function acceptReliableMessage(api, identity, targetId, input, authenticate = () => identity, syncIntent = null) {
   if (!api.admitReliableMessage) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
   if (!input || Array.isArray(input) || input.schemaVersion !== 1
       || Object.keys(input).some(key => !["schemaVersion", "requestId", "createdAt", "text", "images", "imageUploadIds", "mentions"].includes(key))
@@ -29,8 +29,9 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
       || (uploadIds.length && (input.images?.length ?? 0))) throw deviceError("INVALID_MESSAGE", 400);
   // Accepted requests reconcile before staging is read: clients can release
   // uploads after the durable receipt without making a lost-ACK retry fail.
+  const intentTime = syncIntent ? [syncIntent.clientMessageId, syncIntent.createdAt ?? null] : input.createdAt;
   const referenceFingerprint = uploadIds.length && Array.isArray(input.mentions ?? [])
-    ? createHash("sha256").update(JSON.stringify([targetId, input.createdAt, input.text,
+    ? createHash("sha256").update(JSON.stringify([targetId, intentTime, input.text,
       ["uploads", uploadIds], (input.mentions ?? []).map(mention => [mention?.targetType, mention?.targetId, mention?.displayName])])).digest("hex") : null;
   if (referenceFingerprint) {
     const { record: committed } = await api.messageStore.readReliableMessageIntent(identity.deviceId, input.requestId);
@@ -55,7 +56,7 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
   }
   // JSON object key order is not intent. Swift encoders may reorder keys on a
   // retry, so fingerprint ordered field tuples rather than raw decoded objects.
-  const fingerprint = referenceFingerprint ?? createHash("sha256").update(JSON.stringify([targetId, input.createdAt, input.text,
+  const fingerprint = referenceFingerprint ?? createHash("sha256").update(JSON.stringify([targetId, intentTime, input.text,
     images.map(image => [image.fileName, image.dataBase64]),
     mentions.map(mention => [mention.targetType, mention.targetId, mention.displayName])])).digest("hex");
   const { record: existing, commandConflict } = await api.messageStore.readReliableMessageIntent(identity.deviceId, input.requestId);
@@ -102,7 +103,8 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
       await api.admitReliableMessage(resolved.sessionId, { text: input.text,
         ...(attachments.length ? { images: attachments } : {}), ...(mentions.length ? { mentions } : {}) },
       { type: "remote-client", deviceId: identity.deviceId,
-        messageId: `client:${createHash("sha256").update(key).digest("hex")}`, clientReceipt: receipt });
+        messageId: `client:${createHash("sha256").update(key).digest("hex")}`, clientReceipt: receipt,
+        ...(syncIntent && {syncCommandId: syncIntent.commandId, syncClientMessageId: syncIntent.clientMessageId}) });
       const result = await reliableReceipt(api.messageStore, identity, input.requestId);
       if (!result) throw new Error("Reliable admission did not commit its receipt");
       console.info(`[client-message] request=${input.requestId} phase=accepted`);

@@ -7,20 +7,24 @@ public enum LoopbackSubmissionError: Error { case awaitingConfirmation }
 /// Desktop transport adapter for the same durable, encrypted outbox used by
 /// remote clients. A transport failure never creates a new message identity.
 public actor LoopbackMessageSender {
+    public typealias SynchronizedSend = @Sendable (ReliableOutgoingMessage, String) async throws -> String
+    private let synchronizedSend: SynchronizedSend?
     private let makeOutbox: @Sendable () async throws -> ReliableMessageOutbox
     private var loadedOutbox: ReliableMessageOutbox?
     private let transport: @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
     public init(outbox: ReliableMessageOutbox,
                 transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = { try await URLSession.shared.data(for: $0) }) {
+        self.synchronizedSend = nil
         self.makeOutbox = { outbox }
         self.loadedOutbox = outbox
         self.transport = transport
     }
 
     #if os(macOS)
-    public init(directory: URL, credentialStore: MacAppCredentialStore,
+    public init(directory: URL, credentialStore: MacAppCredentialStore, synchronizedSend: SynchronizedSend? = nil,
                 transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = { try await URLSession.shared.data(for: $0) }) {
+        self.synchronizedSend = synchronizedSend
         self.makeOutbox = {
             let key = try await credentialStore.cacheKey(purpose: "message-outbox", legacyDirectories: [directory])
             return ReliableMessageOutbox(directory: directory, key: key)
@@ -37,8 +41,11 @@ public actor LoopbackMessageSender {
                      onPersisted: @escaping @Sendable () async -> Void = {}) async throws -> (Data, URLResponse) {
         guard let body = request.httpBody, let text = String(data: body, encoding: .utf8),
               let id = messageID.split(separator: ":").last, UUID(uuidString: String(id)) != nil else { throw ReliableOutboxError.invalidIdentity }
-        let candidate = ReliableOutgoingMessage(serverID: baseURL.absoluteString, deviceID: identity,
+        var candidate = ReliableOutgoingMessage(serverID: baseURL.absoluteString, deviceID: identity,
             sessionID: sessionID, displaySessionID: sessionID, text: text, images: images, id: String(id))
+        if synchronizedSend != nil, request.value(forHTTPHeaderField: "X-Corptie-Session-Sync") == "1" {
+            candidate.sessionSyncVersion = 1
+        }
         let outbox = try await resolveOutbox()
         let record: ReliableOutgoingMessage
         let previous = try await outbox.record(id: candidate.id)
@@ -115,6 +122,20 @@ public actor LoopbackMessageSender {
         defer { active.remove(record.id) }
         let payload = try JSONSerialization.jsonObject(with: Data(record.text.utf8)) as? [String: Any]
         guard let messageID = payload?["messageId"] as? String else { throw ReliableOutboxError.invalidIdentity }
+        if record.sessionSyncVersion == 1 {
+            guard let synchronizedSend else { throw LoopbackSubmissionError.awaitingConfirmation }
+            do {
+                let acceptedID = try await synchronizedSend(record, messageID)
+                let data = try JSONEncoder().encode(["messageId": acceptedID])
+                try await outbox.remove(record.id)
+                return (data, HTTPURLResponse(url: baseURL, statusCode: 202, httpVersion: nil, headerFields: nil)!)
+            } catch let error as ClientServiceFailure where (400..<500).contains(error.statusCode) {
+                var rejected = record
+                rejected.state = .rejected
+                try await outbox.save(rejected)
+                throw error
+            }
+        }
         for attempt in 0..<3 {
             do {
                 if !fresh || attempt > 0 {

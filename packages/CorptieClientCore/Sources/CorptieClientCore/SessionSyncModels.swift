@@ -1,0 +1,127 @@
+import Foundation
+
+public struct SessionSyncDraft: Sendable {
+    public let text: String
+    public let clientMessageID: String
+    public let parameters: [String: ClientInspectorValue]
+
+    public init(text: String, clientMessageID: String, parameters: [String: ClientInspectorValue] = [:]) {
+        self.text = text
+        self.clientMessageID = clientMessageID
+        self.parameters = parameters
+    }
+}
+
+public struct SessionSyncFailure: Codable, Error, Sendable, Equatable {
+    public let code: String
+    public let message: String
+    public let retryable: Bool
+}
+
+public struct SessionSyncReceipt: Sendable {
+    public let commandID: String
+    public let sessionID: String
+    public let status: String
+    public let messageID: String?
+    public let turnID: String?
+    public let error: SessionSyncFailure?
+}
+
+public enum SessionSyncStatus: Sendable, Equatable {
+    case synchronizing, live, reconnecting, protocolUnsupported, removed, authenticationRequired
+    case failed(String)
+}
+
+public struct SessionSyncTurn: Codable, Sendable, Equatable {
+    public let turnID: String
+    public let status: String
+    public let outcomeSummary: String?
+    public let error: SessionSyncFailure?
+    public let finalMessageIDs: [String]
+}
+
+public struct SessionViewUpdate: Sendable {
+    public let sessionID: String
+    public internal(set) var revision: String?
+    public internal(set) var messages: [ClientMessage] = []
+    public internal(set) var turns: [String: SessionSyncTurn] = [:]
+    public internal(set) var activeTurnID: String?
+    public internal(set) var latestFinishedTurnID: String?
+    public internal(set) var before: String?
+    public internal(set) var status: SessionSyncStatus = .synchronizing
+    public internal(set) var stoppingTurnID: String?
+    public internal(set) var rejectedCommands: [String: SessionSyncFailure] = [:]
+    /// Original optimistic bubble for a rejection that predates turn assignment.
+    public internal(set) var rejectedMessageIDs: [String: String] = [:]
+    public internal(set) var summaries: [String: ClientInspectorValue] = [:]
+}
+
+public struct SessionSyncDiagnostic: Sendable {
+    public let instant: ContinuousClock.Instant
+    public let event: String
+    public let connectionID: String?
+    public let subscriptionID: String?
+    public let sessionID: String?
+    public let revision: String?
+    public let turnID: String?
+    public let messageID: String?
+}
+
+public final class SessionHandle: Sendable {
+    public let updates: AsyncStream<SessionViewUpdate>
+    let client: SessionSyncClient
+    let key: SessionSubscriptionKey
+    let observerID: UUID
+
+    init(updates: AsyncStream<SessionViewUpdate>, client: SessionSyncClient, key: SessionSubscriptionKey, observerID: UUID) {
+        self.updates = updates
+        self.client = client
+        self.key = key
+        self.observerID = observerID
+    }
+
+    public func close() async { await client.close(key, observerID) }
+    public func loadEarlier(before cursor: String) async throws -> ClientMessagePage {
+        try await client.loadEarlier(key, observerID, cursor)
+    }
+
+    deinit {
+        let (client, key, id) = (client, key, observerID)
+        Task { await client.close(key, id) }
+    }
+}
+
+struct SessionSubscriptionKey: Hashable, Sendable {
+    let scope: String
+    let id: String
+}
+
+public protocol SessionSyncSocket: Sendable {
+    func send(_ text: String) async throws
+    func receive() async throws -> Data
+    func close()
+}
+
+struct NativeSessionSyncSocket: SessionSyncSocket {
+    let task: URLSessionWebSocketTask
+    func send(_ text: String) async throws { try await task.send(.string(text)) }
+    func receive() async throws -> Data {
+        let message: URLSessionWebSocketTask.Message
+        do { message = try await task.receive() }
+        catch {
+            let http = (task.response as? HTTPURLResponse)?.statusCode
+            let reason = task.closeReason.flatMap { String(data: $0, encoding: .utf8) }
+            if http == 401 || http == 403 || reason == "AUTH_REQUIRED" { throw ClientConnectionError.invalidCredential }
+            if http == 426 || reason == "PROTOCOL_UNSUPPORTED" { throw SyncMergeError.unsupported }
+            throw error
+        }
+        switch message {
+        case .data(let data): return data
+        case .string(let text): return Data(text.utf8)
+        @unknown default: throw ClientConnectionError.invalidResponse
+        }
+    }
+    func close() { task.cancel(with: .goingAway, reason: nil) }
+}
+
+enum SyncMergeError: Error { case gap, unsupported, invalid }

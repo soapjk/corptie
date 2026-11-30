@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { publicClientMessage } from "../src/application/publicClientMessage.mjs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1053,4 +1054,17 @@ test("paired clients receive the bounded structured pause reason without private
     assert.equal(page.items[0].userMessageStatus,'paused');assert.equal(page.items[0].executionBlock.code,'VERIFICATION_BUDGET_EXHAUSTED');
     assert.equal(page.items[0].queuedMessageTaskId,'m');assert.equal(page.items[0].executionBlock.secret,undefined);
   }finally{await f.close();}
+});
+
+
+test("shared sync message projection preserves handlers alongside reliable message identity", () => {
+  const messageHandlers = [{ id: "child", title: "Worker", state: "running" }];
+  const input = { id: "message", type: "userMessage", text: "work", messageHandlers,
+    rawMetadataJSON: JSON.stringify({ commandId: "command", clientMessageId: "client" }) };
+  const projected = publicClientMessage(input);
+  assert.deepEqual(projected.messageHandlers, messageHandlers);
+  assert.equal(projected.commandId, "command");
+  assert.equal(projected.clientMessageId, "client");
+  assert.equal(publicClientMessage({ ...input, type: "agentMessage" }).messageHandlers, undefined);
+  assert.equal(publicClientMessage({ ...input, messageHandlers: [] }).messageHandlers, undefined);
 });

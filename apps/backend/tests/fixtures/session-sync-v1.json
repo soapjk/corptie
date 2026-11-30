@@ -1,0 +1,134 @@
+[
+  {
+    "name": "final-body-and-terminal",
+    "initial": {
+      "sessionId": "s-final-body-and-terminal",
+      "revision": "81",
+      "activeTurnId": "t7"
+    },
+    "frames": [
+      {
+        "type": "delta",
+        "subscriptionId": "sub1",
+        "sessionId": "s-final-body-and-terminal",
+        "baseRevision": "81",
+        "revision": "82",
+        "changes": [
+          {
+            "revision": "82",
+            "ops": [
+              {
+                "op": "message.upsert",
+                "turnId": "t7",
+                "messageId": "m9",
+                "role": "assistant",
+                "phase": "final",
+                "text": "完成"
+              },
+              {
+                "op": "turn.finish",
+                "turnId": "t7",
+                "outcome": "succeeded",
+                "finalMessageIds": [
+                  "m9"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "expect": {
+      "revision": "82",
+      "activeTurnId": null,
+      "finalMessageIds": [
+        "m9"
+      ],
+      "outcomeByTurn": {
+        "t7": "succeeded"
+      }
+    }
+  },
+  {
+    "name": "old-terminal-preserves-active-turn",
+    "initial": {
+      "sessionId": "s-old-terminal-preserves-active-turn",
+      "revision": "81",
+      "activeTurnId": "t8"
+    },
+    "frames": [
+      {
+        "type": "delta",
+        "subscriptionId": "sub1",
+        "sessionId": "s-old-terminal-preserves-active-turn",
+        "baseRevision": "81",
+        "revision": "82",
+        "changes": [
+          {
+            "revision": "82",
+            "ops": [
+              {
+                "op": "turn.finish",
+                "turnId": "t7",
+                "outcome": "stopped"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "expect": {
+      "revision": "82",
+      "activeTurnId": "t8",
+      "outcomeByTurn": {
+        "t7": "stopped"
+      }
+    }
+  },
+  {
+    "name": "quota-error-without-text",
+    "initial": {
+      "sessionId": "s-quota-error-without-text",
+      "revision": "81",
+      "activeTurnId": "t7"
+    },
+    "frames": [
+      {
+        "type": "delta",
+        "subscriptionId": "sub1",
+        "sessionId": "s-quota-error-without-text",
+        "baseRevision": "81",
+        "revision": "82",
+        "changes": [
+          {
+            "revision": "82",
+            "ops": [
+              {
+                "op": "turn.finish",
+                "turnId": "t7",
+                "outcome": "failed",
+                "error": {
+                  "code": "PROVIDER_QUOTA_EXHAUSTED",
+                  "message": "账户额度已用尽",
+                  "retryable": false
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "expect": {
+      "revision": "82",
+      "activeTurnId": null,
+      "outcomeByTurn": {
+        "t7": "failed"
+      },
+      "visibleError": {
+        "code": "PROVIDER_QUOTA_EXHAUSTED",
+        "message": "账户额度已用尽",
+        "retryable": false
+      }
+    }
+  }
+]

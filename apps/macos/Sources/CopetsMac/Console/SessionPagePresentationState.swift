@@ -53,6 +53,7 @@ final class SessionPageRenderInputs {
     let scope: ClientDetailBusinessScope
     let activity = ConversationDetailPresentationActivity()
     private(set) var session: TaskSession
+    private(set) var syncActivity: String?
     private(set) var timelineSnapshot: SessionTimelineSnapshot?
     private(set) var detailPresentationRevision: UInt64 = 0
     private(set) var detailTailContentRevision = "none"
@@ -267,7 +268,7 @@ final class SessionPageRenderInputs {
         return current
     }
     private func latestSession() -> TaskSession? {
-        sourceState.session(scope.sessionID) ?? backend.archivedSessions.first { $0.id == scope.sessionID }
+        (sourceState.session(scope.sessionID) ?? backend.archivedSessions.first { $0.id == scope.sessionID }).map(timeline.presenting)
     }
     private func validBinding() -> Bool {
         guard !businessHandle.retired, let current = latestSession(), current.hasValidProductClassification else { return false }
@@ -305,13 +306,14 @@ final class SessionPageRenderInputs {
         defer { SessionSwitchTrace.shared.finish(trace) }
         refreshCount += 1
         if changes.contains(.metadata) { mentionSessions = sourceState.sessions }
-        if changes.contains(.metadata), let value = latestSession(), session != value {
+        if !changes.intersection([.metadata, .timeline]).isEmpty, let value = latestSession(), session != value {
             if session.external?.provider != value.external?.provider { changes.insert(.catalog) }
             session = value
         }
         // A shared projection may be published while this page is resuming or
         // from another window. Reconcile the source before exposing that cache
         // so its revision gate never compares against stale page inputs.
+        if changes.contains(.timeline), syncActivity != timeline.syncActivity { syncActivity = timeline.syncActivity }
         let timelineChanged = changes.contains(.timeline)
             && (detailPresentationRevision != timeline.presentationRevision || timelineSnapshot != timeline.presentationDetail)
         let projectionSourceAdvanced = changes.contains(.projection)

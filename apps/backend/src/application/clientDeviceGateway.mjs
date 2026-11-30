@@ -1,3 +1,4 @@
+import { SessionSyncSocketServer } from "./sessionSyncSocket.mjs";
 import { hasSessionRequestHeaders } from "../utils/sessionRequestHeaders.mjs";
 import { withDetailScope, refreshDetailScope } from "./detailRequestScope.mjs";
 import { messageImageResponse } from "./messageImageResponse.mjs";
@@ -81,7 +82,9 @@ export class ClientDeviceGateway {
     this.resourceAPI = sessionAPI?.inspector?.artifacts ? new ClientResourceAPI({ store: sessionAPI.inspector.artifacts.store,
       artifacts: sessionAPI.inspector.artifacts, writesAllowed: resourceWritesAllowed }) : null;
     this.inspectorEvents = new ClientInspectorStream({ snapshot: (identity, id) => this.sessionAPI.inspector.snapshot(identity, id) });
+    this.sessionSync = new SessionSyncSocketServer(this);
     this.events = new ClientEventStream({
+      onSessionChange: (ids, summaries) => this.sessionSync.wake(ids, summaries),
       automationNotifications, operationNotices:()=>verificationBudgetService?.pendingNotices() ?? [],
       userDecisionNotices,
       stateSnapshot: async () => this.readAPI?.realtimeSnapshot?.() ?? null,
@@ -605,7 +608,6 @@ export class ClientDeviceGateway {
         if (request.method === "GET" && conversation[2] === "messages") {
           const result = await this.sessionAPI.messages(identity, sessionId, url.searchParams);
           this.authenticateRequest(request);
-          if (!url.searchParams.has("before")) this.events.observeTimeline(identity.deviceId, result.sessionId, result.revision);
           return reply(response, 200, result);
         }
         if (conversation[2] === "resources") {
@@ -719,6 +721,7 @@ export class ClientDeviceGateway {
     this.server = https.createServer({ key, cert, minVersion: "TLSv1.2", maxHeaderSize: 8192,
       requestTimeout: 10_000, headersTimeout: 5000, keepAliveTimeout: 5000 },
     (request, response) => void this.handle(request, response));
+    this.server.on("upgrade", (request, socket, head) => this.sessionSync.upgrade(request, socket, head));
     this.server.on("secureConnection", socket => {
       this.sockets.set(socket, null);
       socket.once("close", () => this.sockets.delete(socket));
@@ -737,8 +740,8 @@ export class ClientDeviceGateway {
     if (this.sessionAPI?.inspector?.store) detailServiceFor(this.sessionAPI.inspector.store)
       .clearCache({ serverId: this.authority.state.serverId });
     this.authority.listeners.delete(this.onRevoke);
-    if (!this.server?.listening) return;
     for (const socket of this.sockets.keys()) socket.destroy();
+    if (!this.server?.listening) return;
     this.server.closeAllConnections();
     await new Promise(resolve => this.server.close(resolve));
   }

@@ -195,6 +195,14 @@ final class SessionTimelineHistoryController: ObservableObject {
         defer { earlierHistoryLoadSessionIDs.remove(session.id) }
 
         do {
+            let state = SessionTimelineRepository.shared.state(for: session.id)
+            if let handle = state.historyHandles.values.first, let cursor = state.syncBefore,
+               state.detail?.items.first?.id == current.items.first?.id {
+                let page = try await handle.loadEarlier(before: cursor)
+                let next: EarlierHistoryLoadState = page.nextBefore == nil ? .exhausted : .idle
+                setEarlierHistoryLoadState(next, for: session.id)
+                return next
+            }
             var components = URLComponents(
                 url: baseURL.appending(path: "sessions/\(session.id)/history"),
                 resolvingAgainstBaseURL: false

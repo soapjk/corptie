@@ -1,3 +1,4 @@
+import { readSessionSync, turnOperation } from "./sessionSyncRead.mjs";
 import {ClientResourceDatabase} from "./clientResourceDatabase.mjs";
 import {isMainThread} from 'node:worker_threads';
 import {createClientControlPlaneDatabase} from './clientControlPlaneDatabase.mjs';
@@ -78,6 +79,45 @@ export function createClientProjectionDomain(store) {
   return {all,facts,projection,view};
  }
  return {
+  readSessionSyncSummaries(projectId, after) {
+    const revision = store.selectOne(`SELECT CAST(COALESCE(MAX(revision),0) AS TEXT) AS revision
+      FROM session_sync_summary_changes WHERE project_id=?`, [projectId]).revision;
+    if (revision === after) return {revision};
+    const log = after != null && BigInt(after) < BigInt(revision) && BigInt(revision)-BigInt(after) <= 128n
+      ? store.selectAll(`SELECT session_id,CAST(revision AS TEXT) AS cursor FROM session_sync_summary_changes
+          WHERE project_id=? AND revision>CAST(? AS INTEGER) ORDER BY revision`, [projectId, after]) : [];
+    const changedIds = [...new Set(log.map(row => row.session_id))];
+    const rows = store.selectAll(`SELECT s.id AS sessionId, s.title, s.project_id AS projectId,
+      COALESCE(t.execution_status, s.status) AS executionStatus,
+      CASE WHEN t.execution_status IN ('running','blocked') THEN t.turn_id END AS activeTurnId,
+      CAST(COALESCE(
+      (SELECT MAX(revision) FROM session_sync_changes c WHERE c.session_id=s.id), 0) AS TEXT) AS revision
+      FROM sessions s LEFT JOIN session_turns t ON t.rowid=(
+        SELECT turn.rowid FROM session_turns turn WHERE turn.session_id=s.id ORDER BY turn.updated_at DESC LIMIT 1
+      ) WHERE s.project_id=? AND s.deleted_at IS NULL AND s.archived=0
+        ${changedIds.length ? `AND s.id IN (${placeholders(changedIds)})` : ""} ORDER BY s.id`, [projectId, ...changedIds]);
+    const ids = rows.map(row => row.sessionId);
+    const byId = new Map(rows.map(row => [row.sessionId, row]));
+    for (const group of chunks(ids)) {
+      const cursors = store.listSessionMessageCursors(group);
+      for (const id of group) {
+        const row = byId.get(id);
+        const cursor = cursors.get(id);
+        Object.assign(row, {lastAgentMessageSequence: cursor?.lastAgentMessageSequence ?? 0, lastReadMessageSequence: cursor?.lastReadMessageSequence ?? 0});
+      }
+    }
+    if (log.length) return {revision, baseRevision: after, changes: log.map(entry => {
+      const id = entry.session_id, summary = byId.get(id);
+      return {revision: entry.cursor, ops: [summary ? {op: "summary.upsert", sessionId: id, summary} : {op: "summary.delete", sessionId: id}]};
+    })};
+    return {revision, snapshot: {summaries: rows}};
+  },
+  readSessionSyncTerminal(sessionId, turnId) {
+    const turn = store.selectOne(`SELECT * FROM session_turns WHERE session_id=? AND turn_id=?
+      AND execution_status IN ('completed','failed','cancelled') ORDER BY updated_at DESC LIMIT 1`, [sessionId, turnId]);
+    return turn ? turnOperation(turn) : null;
+  },
+  readSessionSync: (sessionId, after) => readSessionSync(store, sessionId, after),
   readClientResourceProjects(params) { return new ClientResourceDatabase(store, false).projects(new URLSearchParams(params)); },
   readClientResourceList(params, writesAllowed) { return new ClientResourceDatabase(store, writesAllowed).list(new URLSearchParams(params)); },
   readClientResourceDetail(id, version, writesAllowed) { return new ClientResourceDatabase(store, writesAllowed).detail(id, version); },

@@ -5,6 +5,7 @@ import OSLog
 
 extension PadWorkspace {
     var selectedSessionIsRunning: Bool {
+        if let syncExecutionStatus { return syncExecutionStatus == "running" }
         guard let selection else { return false }
         let session = sessionsByID[selection] ?? sessions.first { isSelectedTimeline($0.id) }
         if let state = SessionExecutionState(executionStatus: session?.executionStatus) {
@@ -51,8 +52,22 @@ extension PadWorkspace {
         }
     }
 
+    func interruptPage(_ connection: PadConnection, sessionID: String, turnID: String) async {
+        guard selection == sessionID, syncActiveTurnID == turnID, stopControlEnabled(connection) else { return }
+        stopSubmissionInFlight = true
+        defer { stopSubmissionInFlight = false }
+        do {
+            let receipt = try await connection.sessionSyncClient(outbox: messageOutbox).interrupt(turnID, in: sessionID, commandID: UUID().uuidString)
+            if receipt.status != "accepted", selection == sessionID {
+                status = receipt.error?.message ?? "停止请求失败"
+            }
+        } catch {
+            if selection == sessionID { status = error.localizedDescription }
+        }
+    }
+
     func stopControlEnabled(_ connection: PadConnection) -> Bool {
-        selectedSessionIsRunning && connection.connected && !stopSubmissionInFlight
+        selectedSessionIsRunning && syncStoppingTurnID == nil && connection.connected && !stopSubmissionInFlight
             && pending == nil && !refreshingCapabilities
             && verifiedCapabilityKey == selectedCapabilityKey(connection)
             && capabilities?.stop.available == true
@@ -60,7 +75,7 @@ extension PadWorkspace {
 
     func stopControlReason(_ connection: PadConnection) -> String? {
         guard selectedSessionIsRunning else { return nil }
-        if stopSubmissionInFlight || pending?.kind == "stop" { return "正在提交停止请求" }
+        if syncStoppingTurnID != nil || stopSubmissionInFlight || pending?.kind == "stop" { return "正在提交停止请求" }
         if !connection.connected { return "连接恢复后才能停止" }
         if let capabilityRefreshError { return capabilityRefreshError }
         // Routine capability verification is background work, not a notice.
@@ -88,27 +103,14 @@ extension PadWorkspace {
         after revision: Int? = nil,
         graceAttempts: Int = 30
     ) async {
-        // A cold selection is no longer necessarily in the small bootstrap
-        // window. Load it on demand instead of waiting for an unrelated update.
-        if revision == nil && !selectedTimelineIsAuthoritative(connection) && hasReceivedRealtimeState {
-            guard !Task.isCancelled else { return }
-            await ensureSelectedTimelineAuthoritative(connection)
-            return
-        }
+        // The subscription owns recovery. Give a saved scroll anchor a chance
+        // to resolve without fetching another copy of the current page.
         for _ in 0..<graceAttempts {
             if Task.isCancelled { return }
             if let revision {
                 if (lastTimelineRevision ?? 0) > revision { return }
-            } else if selectedTimelineIsAuthoritative(connection) {
-                return
-            }
-            try? await Task.sleep(for: .milliseconds(100))
-        }
-        guard !Task.isCancelled else { return }
-        if revision == nil {
-            await ensureSelectedTimelineAuthoritative(connection)
-        } else {
-            await load(connection)
+            } else if syncPageRevision != nil || !messages.isEmpty { return }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
         }
     }
 
@@ -161,10 +163,8 @@ extension PadWorkspace {
                 automationCursor = PadNotificationManager.shared.automationCursor
                 #endif
                 for try await update in api.subscribeRealtime(
-                    sessionId: selection,
+                    sessionId: nil,
                     stateRevision: realtimeStateRevision,
-                    timelineRevision: lastTimelineRevision ?? 0,
-                    timelineRevisions: realtimeResumeRevisions,
                     backgroundTimelineLimit: 0,
                     timelineCoalescing: true,
                     automationCursor: automationCursor
@@ -212,24 +212,9 @@ extension PadWorkspace {
                     case .control(let snapshot):
                         directControlSnapshot = snapshot
                         controlRevision += 1
-                    case .timelineSnapshot(let snapshot):
-                        applyRealtimeTimeline(snapshot, connection: connection)
-                    case .timelineDelta(let delta):
-                        let deleted = Set(delta.changes.filter { $0.operation == "delete" }.map(\.itemId))
-                        if !deleted.isEmpty, let deviceID = connection.deviceID {
-                            try await messageOutbox.removeDeletedMessages(serverID: connection.serverID,
-                                deviceID: deviceID, sessionID: delta.sessionId, messageIDs: deleted)
-                        }
-                        if !applyRealtimeTimeline(delta) {
-                            // A verified revision gap is one of the few allowed
-                            // fallback reads; normal updates never reach this path.
-                            if isSelectedTimeline(delta.sessionId) {
-                                messagesDirty = true
-                                scheduleRefresh(connection)
-                            } else {
-                                await repairBackgroundTimeline(connection, sessionID: delta.sessionId)
-                            }
-                        }
+                    case .timelineSnapshot, .timelineDelta:
+                        // The visible page subscribes through Session Sync.
+                        break
                     case .receipt(let receipt):
                         pushedReceipt = receipt
                         pushedReceiptRevision += 1
@@ -306,7 +291,6 @@ extension PadWorkspace {
                     realtimePausedAt = nil
                     if update.control == true { controlRevision += 1 }
                     inventoryDirty = inventoryDirty || update.inventory
-                    messagesDirty = messagesDirty || sessionMatchesUpdate(update)
                     scheduleRefresh(connection)
                 }
             } catch {
@@ -338,70 +322,21 @@ extension PadWorkspace {
         return false
     }
 
-    private func sessionMatchesUpdate(_ update: ClientInvalidation) -> Bool {
-        if update.allSessions { return true }
-        guard !update.sessions.isEmpty else { return false }
-
-        var targetSet: Set<String> = []
-        func addCandidate(_ id: String?) {
-            guard let raw = id?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return }
-            targetSet.insert(raw)
-            let stripped = stripSessionPrefix(raw)
-            targetSet.insert(stripped)
-            targetSet.insert("session:\(stripped)")
-            targetSet.insert("codex:\(stripped)")
-            targetSet.insert("logical:\(stripped)")
-        }
-
-        addCandidate(selection)
-        addCandidate(capabilities?.sessionId)
-        guard !targetSet.isEmpty else { return false }
-
-        for eventSession in update.sessions {
-            if targetSet.contains(eventSession) { return true }
-            let strippedEvent = stripSessionPrefix(eventSession)
-            if targetSet.contains(strippedEvent) { return true }
-        }
-        return false
-    }
-
-    private func stripSessionPrefix(_ id: String) -> String {
-        for prefix in ["codex:", "logical:", "session:", "pty:", "task:"] {
-            if id.hasPrefix(prefix) {
-                return String(id.dropFirst(prefix.count))
-            }
-        }
-        return id
-    }
-
     func scheduleRefresh(_ connection: PadConnection) {
-        guard refreshWorker == nil, inventoryDirty || messagesDirty else { return }
+        guard refreshWorker == nil, inventoryDirty else { return }
         let generation = realtimeGeneration
         refreshWorker = Task { @MainActor in
             defer { if realtimeGeneration == generation { refreshWorker = nil } }
-            while !Task.isCancelled && connection.connected && (inventoryDirty || messagesDirty) {
+            while !Task.isCancelled && connection.connected && inventoryDirty {
                 do {
-                    // Collapse event bursts; inventory pages wait for pagination, timeline-only refreshes respond promptly.
-                    let delayMs: Int
-                    if inventoryDirty {
-                        let pages = max(1, (projects.count + 49) / 50) + max(1, (tasks.count + 49) / 50) + max(1, (sessions.count + 49) / 50)
-                        delayMs = max(500, (pages + 2) * 150)
-                    } else {
-                        delayMs = 60
-                    }
-                    try await Task.sleep(for: .milliseconds(delayMs))
+                    let pages = max(1, (projects.count + 49) / 50) + max(1, (tasks.count + 49) / 50) + max(1, (sessions.count + 49) / 50)
+                    try await Task.sleep(for: .milliseconds(max(500, (pages + 2) * 150)))
                     if connection.busy { continue }
-                    let inventory = inventoryDirty, timeline = messagesDirty
-                    inventoryDirty = false; messagesDirty = false
-                    do {
-                        try await refreshRealtime(connection, inventory: inventory, timeline: timeline || inventory)
-                    } catch {
-                        inventoryDirty = inventoryDirty || inventory
-                        messagesDirty = messagesDirty || timeline || inventory
-                        throw error
-                    }
+                    inventoryDirty = false
+                    try await refreshInventory(connection)
                 } catch {
                     if Task.isCancelled { return }
+                    inventoryDirty = true
                     ClientFailureDiagnostics.log(error, operation: "PadRealtime.refresh")
                     liveStatus = "同步暂未完成，正在自动重试"
                     do { try await Task.sleep(for: .seconds(3)) } catch { return }
@@ -410,85 +345,42 @@ extension PadWorkspace {
         }
     }
 
-    func refreshRealtime(_ connection: PadConnection, inventory: Bool, timeline: Bool) async throws {
+    private func refreshInventory(_ connection: PadConnection) async throws {
         let transport = try await connection.transport()
-        if inventory {
-            inventoryGeneration += 1
-            let generation = inventoryGeneration
-            let api = ClientInventory(transport: transport)
-            // Re-read the loaded prefix, preserving pagination coverage and applying deletions.
-            var newProjects: [ClientProject] = [], newTasks: [ClientTask] = [], newSessions: [ClientSession] = []
-            var nextProjectCursor: String?, tc: String?, sc: String?
-            var requests = 0
-            let projectBudget = max(1, (projects.count + 49) / 50) + 2
-            let taskBudget = max(1, (tasks.count + 49) / 50) + 2
-            let sessionBudget = max(1, (sessions.count + 49) / 50) + 2
-            repeat {
-                requests += 1; guard requests <= projectBudget else { throw ClientConnectionError.invalidResponse }
-                let page = try await api.projects(cursor: nextProjectCursor); newProjects = Self.merge(newProjects, page.items); nextProjectCursor = page.nextCursor
-            }
-            while nextProjectCursor != nil && newProjects.count < max(50, projects.count)
-            requests = 0
-            repeat {
-                requests += 1; guard requests <= taskBudget else { throw ClientConnectionError.invalidResponse }
-                let page = try await api.tasks(cursor: tc); newTasks = Self.merge(newTasks, page.items); tc = page.nextCursor
-            }
-            while tc != nil && newTasks.count < max(50, tasks.count)
-            requests = 0
-            repeat {
-                requests += 1; guard requests <= sessionBudget else { throw ClientConnectionError.invalidResponse }
-                let page = try await api.sessions(cursor: sc); newSessions = Self.merge(newSessions, page.items); sc = page.nextCursor
-            }
-            while sc != nil && newSessions.count < max(50, sessions.count)
-            try Task.checkCancellation()
-            guard generation == inventoryGeneration else { inventoryDirty = true; messagesDirty = true; return }
-            let changed = projects != newProjects || tasks != newTasks || sessions != newSessions
-            if projects != newProjects { projects = newProjects }
-            if tasks != newTasks { tasks = newTasks }
-            if sessions != newSessions { sessions = newSessions }
-            projectCursor = nextProjectCursor; taskCursor = tc; sessionCursor = sc
-            if changed { rebuildGroups() }
-            // Never change selection in response to another Session's events.
+        inventoryGeneration += 1
+        let generation = inventoryGeneration
+        let api = ClientInventory(transport: transport)
+        // Re-read the loaded prefix, preserving pagination coverage and applying deletions.
+        var newProjects: [ClientProject] = [], newTasks: [ClientTask] = [], newSessions: [ClientSession] = []
+        var nextProjectCursor: String?, tc: String?, sc: String?
+        var requests = 0
+        let projectBudget = max(1, (projects.count + 49) / 50) + 2
+        let taskBudget = max(1, (tasks.count + 49) / 50) + 2
+        let sessionBudget = max(1, (sessions.count + 49) / 50) + 2
+        repeat {
+            requests += 1; guard requests <= projectBudget else { throw ClientConnectionError.invalidResponse }
+            let page = try await api.projects(cursor: nextProjectCursor); newProjects = Self.merge(newProjects, page.items); nextProjectCursor = page.nextCursor
         }
-        guard timeline, let id = selection else { return }
-        timelineGeneration += 1
-        let generation = timelineGeneration
-        let api = ClientSessionAPI(transport: transport)
-        do {
-            let caps = try await api.capabilities(sessionId: id)
-            guard !Task.isCancelled, selection == id, generation == timelineGeneration else { return }
-            capabilities = caps
-            guard caps.readMessages else { messages = []; return }
-            let page = try await api.messages(sessionId: caps.sessionId)
-            var latest = page.items, cursor = page.nextBefore
-            var authoritativeItemIDs = page.authoritativeItemIds
-            let supplementalItemIDs = page.supplementalItemIds
-            let previousTail = messages.last?.id
-            // Recover a disconnected gap; do not splice unrelated history onto the newest page.
-            var pages = 1
-            while let old = previousTail, !latest.contains(where: { $0.id == old }), let next = cursor, pages < 25 {
-                let earlier = try await api.messages(sessionId: caps.sessionId, before: next)
-                latest = Self.merge(earlier.items, latest)
-                if authoritativeItemIDs != nil {
-                    authoritativeItemIDs = earlier.items.map(\.id) + (authoritativeItemIDs ?? [])
-                }
-                cursor = earlier.nextBefore
-                pages += 1
-            }
-            guard !Task.isCancelled, selection == id, generation == timelineGeneration else { return }
-            applyLatestWindow(latest, cursor: cursor, revision: page.revision,
-                authoritativeItemIDs: authoritativeItemIDs,
-                supplementalItemIDs: supplementalItemIDs)
-            markTimelineAuthoritative(connection, sessionIDs: [id, caps.sessionId, page.sessionId])
-
-        } catch ClientConnectionError.httpStatus(404) {
-            guard selection == id, generation == timelineGeneration else { return }
-            clearSelectionState()
-            conversationNotice = "无法同步这个会话。列表可能已过期，请刷新后重试。"
-        } catch let error as ClientServiceFailure where error.code == "SESSION_NOT_AVAILABLE" {
-            guard selection == id, generation == timelineGeneration else { return }
-            clearSelectionState()
-            conversationNotice = "无法同步这个会话。列表可能已过期，请刷新后重试。"
+        while nextProjectCursor != nil && newProjects.count < max(50, projects.count)
+        requests = 0
+        repeat {
+            requests += 1; guard requests <= taskBudget else { throw ClientConnectionError.invalidResponse }
+            let page = try await api.tasks(cursor: tc); newTasks = Self.merge(newTasks, page.items); tc = page.nextCursor
         }
+        while tc != nil && newTasks.count < max(50, tasks.count)
+        requests = 0
+        repeat {
+            requests += 1; guard requests <= sessionBudget else { throw ClientConnectionError.invalidResponse }
+            let page = try await api.sessions(cursor: sc); newSessions = Self.merge(newSessions, page.items); sc = page.nextCursor
+        }
+        while sc != nil && newSessions.count < max(50, sessions.count)
+        try Task.checkCancellation()
+        guard generation == inventoryGeneration else { inventoryDirty = true; return }
+        let changed = projects != newProjects || tasks != newTasks || sessions != newSessions
+        if projects != newProjects { projects = newProjects }
+        if tasks != newTasks { tasks = newTasks }
+        if sessions != newSessions { sessions = newSessions }
+        projectCursor = nextProjectCursor; taskCursor = tc; sessionCursor = sc
+        if changed { rebuildGroups() }
     }
 }

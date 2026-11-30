@@ -16,14 +16,6 @@ private struct AutomationClientActionEnvelope: Decodable {
     }
 }
 
-private struct SessionTimelineChangedEventEnvelope: Decodable {
-    let payload: Payload
-    struct Payload: Decodable {
-        let sessionId: String
-        let timelineRevision: Int
-    }
-}
-
 /// Decodes the single Backend event stream and routes wakes to their domain owners.
 @MainActor
 final class BackendEventRouter {
@@ -32,12 +24,9 @@ final class BackendEventRouter {
         let loadSettings: () async -> Void
         let syncNewSessionDefaults: () async -> Void
         let loadProviders: () async -> Void
-        let reconcileTimelineRevisions: () async -> Void
         let loadAutomations: () async -> Void
         let selectedSession: () -> TaskSession?
         let loadScheduledTasks: (TaskSession) async -> Void
-        let scheduleTimelineSync: (TaskSession, Int) -> Void
-        let timelineRevision: (String, Int) -> Void
         let repositoryStatus: (String) -> Void
         let terminalAutomation: (AutomationTerminalNotificationEvent) -> Void
         let automationRefresh: (String?) -> Void
@@ -79,7 +68,6 @@ final class BackendEventRouter {
                 self.pendingRecovery.removeAll()
                 await AppStateSyncController.shared.refreshSnapshot()
                 guard !Task.isCancelled else { return }
-                await self.ports.reconcileTimelineRevisions()
                 if events.contains("BackendStoreReady") {
                     await self.ports.loadSettings()
                     await self.ports.syncNewSessionDefaults()
@@ -89,7 +77,6 @@ final class BackendEventRouter {
                 await self.ports.loadAutomations()
                 if let selected = self.ports.selectedSession() {
                     await self.ports.loadScheduledTasks(selected)
-                    self.ports.scheduleTimelineSync(selected, selected.timelineRevision ?? 0)
                 }
             }
         }
@@ -156,15 +143,6 @@ final class BackendEventRouter {
         }
         if eventName == "BackendStoreReady" || eventName == "EventReplayRequired" {
             scheduleRecovery(eventName)
-            return
-        }
-        if eventName == "SessionTimelineChanged" {
-            guard let payload = data.data(using: .utf8),
-                  let event = try? JSONDecoder().decode(
-                    SessionTimelineChangedEventEnvelope.self,
-                    from: payload
-                  ) else { return }
-            ports.timelineRevision(event.payload.sessionId, event.payload.timelineRevision)
             return
         }
         if eventName == "RepositoryWorkspaceChanged"

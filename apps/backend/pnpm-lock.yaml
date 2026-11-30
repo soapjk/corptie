@@ -26,6 +26,9 @@ importers:
       node-pty:
         specifier: ^1.1.0
         version: 1.1.0
+      ws:
+        specifier: 8.22.0
+        version: 8.22.0
       yauzl:
         specifier: 3.4.0
         version: 3.4.0
@@ -34,6 +37,16 @@ importers:
         version: 4.6.5
 
 packages:
+
+  ws@8.22.0:
+    resolution: {integrity: sha512-Ydggc987+RO0AnWtZ/7Wq9FtNvcrL1b/RO0ud9mWjUPgDrsAAwQSF51sm2hm1XofbU/4jkpGEsLFsZZxU+1DOg==}
+    engines: {node: ">=10.0.0"}
+    peerDependencies:
+      bufferutil: ^4.0.1
+      utf-8-validate: ">=5.0.2"
+    peerDependenciesMeta:
+      bufferutil: {optional: true}
+      utf-8-validate: {optional: true}
 
   '@anthropic-ai/claude-agent-sdk-darwin-arm64@0.3.285':
     resolution: {integrity: sha512-2h6iCTH5uPYKA9jBXB7Of0dXZ5hUdu88VnXq9u50AFfMnusy+w83dKgpu+TD+mWiO+mbvMdi1ZsGaoI8HPFTXQ==}
@@ -500,6 +513,8 @@ packages:
     resolution: {integrity: sha512-v5l/aFXZQeai4awLbOpSoHecE9UiMrnfx75tEXLjNonXVARxQ5mOeipTjROUchszUNCqnE+hqAMujRsRHsut2Q==}
 
 snapshots:
+
+  ws@8.22.0: {}
 
   '@anthropic-ai/claude-agent-sdk-darwin-arm64@0.3.285':
     optional: true

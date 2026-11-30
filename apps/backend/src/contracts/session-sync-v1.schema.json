@@ -1,0 +1,591 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Corptie Session Sync v1 core frames",
+  "$defs": {
+    "error": {
+      "type": "object",
+      "required": [
+        "code",
+        "message",
+        "retryable"
+      ],
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "retryable": {
+          "type": "boolean"
+        }
+      }
+    },
+    "operation": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "turnId",
+            "messageId",
+            "role",
+            "phase",
+            "text"
+          ],
+          "properties": {
+            "op": {
+              "const": "message.upsert"
+            },
+            "turnId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "messageId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "role": {
+              "enum": [
+                "user",
+                "assistant",
+                "system",
+                "tool"
+              ]
+            },
+            "phase": {
+              "enum": [
+                "partial",
+                "final"
+              ]
+            },
+            "text": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "turnId"
+          ],
+          "properties": {
+            "op": {
+              "const": "turn.start"
+            },
+            "turnId": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "turnId",
+            "outcome"
+          ],
+          "properties": {
+            "op": {
+              "const": "turn.finish"
+            },
+            "turnId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "outcome": {
+              "enum": [
+                "succeeded",
+                "failed",
+                "stopped"
+              ]
+            },
+            "finalMessageIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "error": {
+              "$ref": "#/$defs/error"
+            },
+            "outcomeSummary": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "outcome": {
+                    "const": "failed"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "error"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "itemId",
+            "item"
+          ],
+          "properties": {
+            "op": {
+              "const": "timeline.upsert"
+            },
+            "itemId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "item": {
+              "type": "object"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "itemId"
+          ],
+          "properties": {
+            "op": {
+              "const": "timeline.delete"
+            },
+            "itemId": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "turnId"
+          ],
+          "properties": {
+            "op": {
+              "const": "turn.wait"
+            },
+            "turnId": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "sessionId",
+            "summary"
+          ],
+          "properties": {
+            "op": {
+              "const": "summary.upsert"
+            },
+            "sessionId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "summary": {
+              "type": "object"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "sessionId"
+          ],
+          "properties": {
+            "op": {
+              "const": "summary.delete"
+            },
+            "sessionId": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      ]
+    },
+    "change": {
+      "type": "object",
+      "required": [
+        "revision",
+        "ops"
+      ],
+      "properties": {
+        "revision": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "ops": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/operation"
+          },
+          "minItems": 1
+        }
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "hello"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "connectionId",
+        "heartbeatMs",
+        "maxFrameBytes"
+      ],
+      "properties": {
+        "type": {
+          "const": "ready"
+        },
+        "connectionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "heartbeatMs": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "maxFrameBytes": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "subscriptionId",
+        "scope"
+      ],
+      "properties": {
+        "type": {
+          "const": "subscribe"
+        },
+        "subscriptionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "enum": [
+            "session",
+            "summaries"
+          ]
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "afterRevision": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "scope": {
+                "const": "session"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "sessionId"
+            ]
+          },
+          "else": {
+            "required": [
+              "projectId"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "subscriptionId"
+      ],
+      "properties": {
+        "type": {
+          "const": "unsubscribe"
+        },
+        "subscriptionId": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "subscriptionId",
+        "revision",
+        "snapshot"
+      ],
+      "properties": {
+        "type": {
+          "const": "snapshot"
+        },
+        "subscriptionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "snapshot": {
+          "type": "object"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "subscriptionId",
+        "baseRevision",
+        "revision",
+        "changes"
+      ],
+      "properties": {
+        "type": {
+          "const": "delta"
+        },
+        "subscriptionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "baseRevision": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/change"
+          },
+          "minItems": 1
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "subscriptionId",
+        "revision"
+      ],
+      "properties": {
+        "type": {
+          "const": "caughtUp"
+        },
+        "subscriptionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "commandId",
+        "sessionId",
+        "operation",
+        "params"
+      ],
+      "properties": {
+        "type": {
+          "const": "command"
+        },
+        "commandId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "operation": {
+          "enum": [
+            "send",
+            "interrupt"
+          ]
+        },
+        "params": {
+          "type": "object"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "commandId",
+        "status"
+      ],
+      "properties": {
+        "type": {
+          "const": "receipt"
+        },
+        "commandId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "accepted",
+            "rejected"
+          ]
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "rejected"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "error"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "subscriptionId",
+        "reason"
+      ],
+      "properties": {
+        "type": {
+          "const": "resyncRequired"
+        },
+        "subscriptionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "error"
+      ],
+      "properties": {
+        "type": {
+          "const": "error"
+        },
+        "subscriptionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "subscriptions"
+      ],
+      "properties": {
+        "type": {
+          "const": "heartbeat"
+        },
+        "subscriptions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "subscriptionId",
+              "revision"
+            ],
+            "properties": {
+              "subscriptionId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "revision": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]*)$"
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

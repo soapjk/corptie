@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import os
 
 public struct DevicePairingFailure: Error, Sendable {
     public let code: String
@@ -126,9 +127,54 @@ public final class BackendTransport: Sendable {
     private let pairingOnly: Bool
     private let dataHandler: DataHandler?
     private let byteHandler: ByteHandler?
+    private let syncSocketFactory: SessionSyncClient.SocketFactory?
+    private let sessionSyncCache: SessionSyncCache?
+    private let syncClient = OSAllocatedUnfairLock<SessionSyncClient?>(initialState: nil)
+
+    /// A transport belongs to one authenticated origin. All its windows share
+    /// the connection, including the certificate pin and redirect policy.
+    public var sessionSync: SessionSyncClient {
+        syncClient.withLock { stored in
+            if let stored { return stored }
+            let client = SessionSyncClient(connect: { [weak self] in
+                guard let self else { throw CancellationError() }
+                return try await self.openSessionSyncSocket()
+            }, history: { [weak self] id, before in
+                guard let self else { throw CancellationError() }
+                return try await ClientSessionAPI(transport: self).messages(sessionId: id, before: before)
+            }, cache: sessionSyncCache)
+            stored = client
+            return client
+        }
+    }
+
+    public func openSessionSyncSocket() async throws -> any SessionSyncSocket {
+        try await openSessionSyncSocket(relayPeerID: nil)
+    }
+
+    @_spi(AuthenticatedRelay) public func openSessionSyncSocket(relayPeerID: UUID?) async throws -> any SessionSyncSocket {
+        var request = try prepare(endpoint.request(path: ["api", "session-sync"]))
+        if let relayPeerID {
+            guard endpoint.isLoopback else { throw ClientConnectionError.outsideEndpoint }
+            request.setValue(relayPeerID.uuidString.lowercased(), forHTTPHeaderField: "X-Corptie-Relay-Cloud-Device-Id")
+        }
+        if let syncSocketFactory { return try await syncSocketFactory() }
+        guard let session, var url = request.url.flatMap({ URLComponents(url: $0, resolvingAgainstBaseURL: false) }) else {
+            throw ClientConnectionError.invalidResponse
+        }
+        url.scheme = url.scheme == "https" ? "wss" : "ws"
+        var upgrade = request
+        upgrade.url = url.url
+        upgrade.setValue("corptie.session.v1", forHTTPHeaderField: "Sec-WebSocket-Protocol")
+        let task = session.webSocketTask(with: upgrade)
+        task.maximumMessageSize = SessionSyncClient.maximumBytes
+        task.resume()
+        return NativeSessionSyncSocket(task: task)
+    }
 
     public init(endpoint: BackendEndpoint, bearerToken: String? = nil, pairingOnly: Bool = false,
-                configuration: URLSessionConfiguration = .ephemeral, certificate: String? = nil) throws {
+                configuration: URLSessionConfiguration = .ephemeral, certificate: String? = nil,
+                sessionSyncCache: SessionSyncCache? = nil) throws {
         if let bearerToken {
             guard !bearerToken.isEmpty,
                   bearerToken.unicodeScalars.allSatisfy({ $0.value >= 33 && $0.value <= 126 }) else {
@@ -154,20 +200,28 @@ public final class BackendTransport: Sendable {
             delegate: NoRedirects(host: endpoint.baseURL.host!, certificate: pin), delegateQueue: nil)
         dataHandler = nil
         byteHandler = nil
+        syncSocketFactory = nil
+        self.sessionSyncCache = sessionSyncCache
     }
 
     /// Provider-neutral request seam used by a secure relay. The caller still
     /// receives a normal BackendTransport and every URL remains origin-bound.
-    public init(endpoint: BackendEndpoint, data: @escaping DataHandler, bytes: @escaping ByteHandler) {
+    public init(endpoint: BackendEndpoint, data: @escaping DataHandler, bytes: @escaping ByteHandler,
+                sessionSyncSocket: SessionSyncClient.SocketFactory? = nil, sessionSyncCache: SessionSyncCache? = nil) {
         self.endpoint = endpoint
         self.session = nil
         self.bearerToken = nil
         self.pairingOnly = false
         self.dataHandler = data
         self.byteHandler = bytes
+        self.syncSocketFactory = sessionSyncSocket
+        self.sessionSyncCache = sessionSyncCache
     }
 
-    deinit { session?.invalidateAndCancel() }
+    deinit {
+        session?.invalidateAndCancel()
+        if let client = syncClient.withLock({ $0 }) { Task { await client.shutdown() } }
+    }
 
     public func prepare(_ request: URLRequest) throws -> URLRequest {
         guard let url = request.url, endpoint.contains(url) else { throw ClientConnectionError.outsideEndpoint }

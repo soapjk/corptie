@@ -1,0 +1,147 @@
+import { coordinationMessageMetadata, coordinationEventForMessage } from "../utils/coordinationMessageMetadata.mjs";
+import { boundedUnicodeText } from "../utils/unicodeText.mjs";
+import { normalizedImageGeometry } from "./messageImageGeometry.mjs";
+import { publicSubagentActivity } from "../adapters/subagentActivityProjection.mjs";
+import { publicToolExecution } from "../utils/toolExecutionProjection.mjs";
+import { publicChangeSet } from "../utils/changeSetProjection.mjs";
+import { isDecisionItemType } from "../domain/timelineItemContract.mjs";
+import { publicUserInput } from "./interactionInput.mjs";
+
+function publicExecutionPlan(value) {
+  if (!value || value.schemaVersion !== 1 || typeof value.planId !== "string"
+    || !Number.isSafeInteger(value.revision) || !Array.isArray(value.steps)
+    || value.steps.length > 200) return null;
+  return {
+    schemaVersion: 1,
+    planId: value.planId,
+    ...(typeof value.taskId === "string" ? {
+      taskId: value.taskId,
+      closed: value.closed === true,
+      executionAvailable: value.executionAvailable === true,
+      stopReason: typeof value.stopReason === "string" ? value.stopReason : null,
+      completedCount: Number.isInteger(value.completedCount) ? value.completedCount : 0
+    } : {}),
+    revision: value.revision,
+    lifecycle: typeof value.lifecycle === "string" ? value.lifecycle : "unknown",
+    explanation: typeof value.explanation === "string" ? boundedUnicodeText(value.explanation, 2_000) : null,
+    updatedAt: typeof value.updatedAt === "string" ? value.updatedAt : "",
+    ...(value.continuation ? {continuation:{enabled:value.continuation.enabled===true,state:value.continuation.state,generation:value.continuation.generation,
+      pauseReason:value.continuation.pauseReason??null,reason:value.continuation.reason??null,nextStepIds:value.continuation.nextStepIds??[],
+      canPause:value.continuation.canPause===true,canResume:value.continuation.canResume===true}}:{}),
+    steps: value.steps.map((step, ordinal) => ({
+      stepId: boundedUnicodeText(step?.stepId ?? "", 200),
+      ordinal,
+      text: boundedUnicodeText(step?.text ?? "", 2_000),
+      status: typeof step?.status === "string" ? step.status : "unknown",
+      ...(step.phase?{phase:step.phase}:{}),...(Array.isArray(step.dependsOnStepIds)?{dependsOnStepIds:step.dependsOnStepIds}:{}),
+      ...(typeof value.taskId === "string" ? {
+        condition: typeof step?.condition === "string" ? boundedUnicodeText(step.condition, 2000) : null,
+        reason: typeof step?.reason === "string" ? boundedUnicodeText(step.reason, 2000) : null,
+        ...(step?.assignment && typeof step.assignment === "object" ? { assignment: Object.fromEntries(
+          ["taskId", "dispatchId", "title", "status", "sessionId", "reason"].map(key =>
+            [key, typeof step.assignment[key] === "string" ? boundedUnicodeText(step.assignment[key], key === "reason" ? 2000 : 400) : null])) } : {})
+      } : {})
+    }))
+  };
+}
+
+const PUBLIC_PRESENTATION_STRING_FIELDS = [
+  "turnStatus", "title", "presentationRole", "presentationText",
+  "sourceType", "localVisibility", "processingError",
+  "processStartedAt", "processEndedAt",
+  "collaborationDirection", "collaborationSenderAgentId", "collaborationSenderName",
+  "collaborationRecipientAgentId", "collaborationRecipientName",
+  "collaborationInitiatorSessionId", "collaborationInitiatorSessionTitle",
+  "collaborationInitiatorSessionKind", "collaborationRecipientSessionId",
+  "collaborationRecipientSessionTitle", "collaborationRecipientSessionKind",
+  "collaborationSourceProjectId", "collaborationSourceProjectName",
+  "collaborationTargetProjectId", "collaborationTargetProjectName",
+  "collaborationSourceTaskId", "collaborationTargetTaskId",
+  "collaborationRelation", "collaborationRouteStatus", "collaborationRequestTitle",
+  "collaborationMessageKind", "collaborationProcessingStatus",
+  "collaborationConfirmationId", "collaborationConfirmationStatus",
+  "collaborationAuthorizationKind", "collaborationChannelId",
+  "automationId", "automationName", "automationTriggerType", "automationEventType",
+  "automationEventSource", "automationRunId", "automationEventOccurredAt",
+  "automationRunStatus", "automationRunError", "messageOrigin",
+  "automationScheduleType", "automationRunAt", "automationNextRunAt", "automationExpiresAt",
+  "systemEventKind", "systemEventReason", "systemEventSource"
+];
+
+function publicPresentationString(value, maximumLength = 4_000) {
+  return typeof value === "string" ? boundedUnicodeText(value, maximumLength) : null;
+}
+
+export function publicClientMessage(item) {
+  let replyAssociation, coordinationEvent, commandId, clientMessageId;
+  try {
+    const metadata = coordinationMessageMetadata(item.rawMetadataJSON);
+    if (item.type === "userMessage" && item.rawMetadataJSON?.includes('"clientMessageId"')) {
+      const intent = JSON.parse(item.rawMetadataJSON);
+      if (typeof intent.commandId === "string" && typeof intent.clientMessageId === "string") {
+        commandId = intent.commandId.slice(0, 512);
+        clientMessageId = intent.clientMessageId.slice(0, 512);
+      }
+    }
+    const event = coordinationEventForMessage(item, metadata);
+    if (["summary","delivery","receipt","failure","decision","verification_budget"].includes(event?.kind))
+      coordinationEvent = {kind:event.kind,batchId:typeof event.batchId === "string" ? event.batchId.slice(0,512) : null,
+        ...Object.fromEntries(["requestId","sessionId","phase","errorCode","instructionId"].filter(key=>typeof event[key]==="string").map(key=>[key,event[key].slice(0,512)])),
+        ...(event.retryable===true?{retryable:true}:{})};
+    if (typeof metadata?.replyToMessageId === "string" && metadata.replyToMessageId.trim()) {
+      replyAssociation = { replyToMessageId: metadata.replyToMessageId.slice(0, 1024),
+        requestId: typeof metadata.requestId === "string" ? metadata.requestId.slice(0, 512) : null,
+        sourceSessionId: typeof metadata.sourceSessionId === "string" ? metadata.sourceSessionId.slice(0, 512) : null };
+    }
+  } catch { /* Legacy/provider metadata is not a public message contract. */ }
+  const message = {
+    id: item.id, turnId: item.turnId ?? null, type: item.type, replyAssociation, coordinationEvent, commandId, clientMessageId,
+    text: typeof item.text === "string" ? item.text : "", status: item.status ?? null,
+    createdAt: item.createdAt ?? null,
+    executionTurn: item.executionTurn?.turnId === item.turnId && typeof item.executionTurn?.bindingId === "string"
+      && typeof item.executionTurn.status === "string" ? {
+        turnId: item.turnId, bindingId: item.executionTurn.bindingId, status: item.executionTurn.status,
+        startedAt: publicPresentationString(item.executionTurn.startedAt), endedAt: publicPresentationString(item.executionTurn.endedAt)
+      } : null,
+    executionBlock:item.executionBlock && typeof item.executionBlock.code==='string'?Object.fromEntries(['code','kind','message','instructionId','sessionId'].map(key=>[key,typeof item.executionBlock[key]==='string'?item.executionBlock[key].slice(0,key==='message'?1200:512):null])):null,
+    ...(item.type === "userMessage" && item.messageHandlers?.length ? {messageHandlers:item.messageHandlers} : {}),
+    userMessageStatus: item.userMessageStatus ?? null, queuePosition: item.queuePosition ?? null,
+    deletionAvailable: item.deletionAvailable === true,
+    withdrawalAvailable: item.withdrawalAvailable === true,
+    withdrawn: Boolean(item.withdrawnMessage),
+    receiptWaitTaskId: item.type === "userMessage" && ["preparing", "unknown"].includes(item.userMessageStatus)
+      && ["PROVIDER_RECEIPT_PENDING", "PROVIDER_RECEIPT_PENDING_AFTER_RESTART"].includes(item.executionBlock?.code)
+      ? item.taskId ?? item.id : null,
+    queuedMessageTaskId: item.type === "userMessage" && ["queued","paused"].includes(item.userMessageStatus)
+      && typeof item.taskId === "string" ? item.taskId : null,
+    ...Object.fromEntries(PUBLIC_PRESENTATION_STRING_FIELDS.map(key => [key,
+      publicPresentationString(item[key], key === "presentationText" ? 200_000 : 4_000)])),
+    collaborationRoutingVersion: Number.isSafeInteger(item.collaborationRoutingVersion)
+      ? item.collaborationRoutingVersion : null,
+    ...Object.fromEntries([
+      "automationIntervalSeconds", "automationConditionCheckIntervalSeconds",
+      "automationProcessPollIntervalSeconds"
+    ].map(key => [key, typeof item[key] === "number" && Number.isFinite(item[key]) ? item[key] : null])),
+    images: Array.isArray(item.images) ? item.images
+      .filter(image => image && typeof image.managedPath === "string" && image.managedPath)
+      .slice(0, 8)
+      .map(image => ({ managedPath: image.managedPath,
+        fileName: typeof image.fileName === "string" ? image.fileName : null,
+        mimeType: typeof image.mimeType === "string" ? image.mimeType : null,
+        byteLength: Number.isSafeInteger(image.byteLength) ? image.byteLength : null,
+        ...normalizedImageGeometry(image.pixelWidth, image.pixelHeight) })) : [],
+    coordinationProgress: item.type === "coordinationProgress" ? item.coordinationProgress ?? null : null,
+    executionPlan: ["executionPlan", "executionChecklist"].includes(item.type) ? publicExecutionPlan(item.executionPlan) : null,
+    subagentActivity: publicSubagentActivity(item.subagentActivity),
+    toolExecution: publicToolExecution(item.toolExecution),
+    changeSet: publicChangeSet(item.changeSet),
+    userInput: item.type === "userInput" ? publicUserInput(item.userInput) : null,
+    options: isDecisionItemType(item.type) && Array.isArray(item.options)
+      ? item.options.slice(0, 12).filter(option => option && typeof option.id === "string" && typeof option.label === "string")
+        .map(option => ({ id: option.id.slice(0, 200), label: option.label.slice(0, 200),
+          role: typeof option.role === "string" ? option.role.slice(0, 40) : null,
+          selected: option.selected === true })) : null,
+  };
+  // Optional fields decode identically when absent. Keep all populated data.
+  return Object.fromEntries(Object.entries(message).filter(([, value]) => value != null));
+}

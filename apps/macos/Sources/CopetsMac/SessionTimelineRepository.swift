@@ -16,6 +16,50 @@ final class SessionTimelineState: ObservableObject {
     private(set) var protectsHistoryWindow = false
     private(set) var tailContentRevision: String
 
+    private(set) var syncRevision: String?
+    var syncedItemIDs = Set<String>()
+    private(set) var syncStatus: String?
+    var historyHandles: [UUID: SessionHandle] = [:]
+    var syncBefore: String?
+    private(set) var syncTurn: ConversationExecutionTurn?
+    private(set) var syncActivity: String?
+
+    func acceptSyncPage(_ page: SessionSyncPagePresentation, revision: String?) -> Bool {
+        if let old = syncRevision, let revision,
+           (revision.count, revision) < (old.count, old) { return false }
+        if let revision {
+            if syncStatus != page.executionStatus || syncTurn != page.currentTurn { objectWillChange.send() }
+            syncRevision = revision
+            syncStatus = page.executionStatus
+            syncTurn = page.currentTurn
+        }
+        if syncActivity != page.activity {
+            objectWillChange.send()
+            syncActivity = page.activity
+        }
+        return true
+    }
+
+    func clearSyncPage() {
+        syncRevision = nil
+        syncStatus = nil
+        syncTurn = nil
+        syncActivity = "无法访问该会话"
+        syncedItemIDs.removeAll()
+        retainedTurnContext.removeAll()
+        presentationDetail = nil
+        presentationRevision &+= 1
+        detail = nil
+    }
+
+    func presenting(_ session: TaskSession) -> TaskSession {
+        guard let syncStatus else { return session }
+        var value = session
+        value.executionStatus = syncStatus
+        value.executionTurn = syncTurn
+        return value
+    }
+
     init(sessionID: String, detail: SessionTimelineSnapshot? = nil, timelineRevision: Int = 0) {
         self.sessionID = sessionID
         self.detail = detail

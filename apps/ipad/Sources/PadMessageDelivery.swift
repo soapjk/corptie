@@ -41,8 +41,9 @@ extension PadWorkspace {
         defer { messageDeliveryLifetime.release(lease) }
         outboxSaving = true
         defer { outboxSaving = false }
-        let message = ReliableOutgoingMessage(serverID: connection.serverID, deviceID: deviceID,
+        var message = ReliableOutgoingMessage(serverID: connection.serverID, deviceID: deviceID,
             sessionID: sessionID, displaySessionID: displaySessionID, text: text, images: images, mentions: mentions)
+        message.sessionSyncVersion = 1
         do {
             try await messageOutbox.save(message)
             #if canImport(UIKit)
@@ -231,7 +232,11 @@ extension PadWorkspace {
                     // safe to retry directly. An extra capabilities read adds
                     // an RTT and can hide an accepted receipt after Session deletion.
                     let receipt: ClientCommandReceipt
-                    if message.messageIdentityVersion != 2 {
+                    if message.sessionSyncVersion == 1 {
+                        receipt = try await api.sendSynchronized(using: connection.sessionSyncClient(outbox: messageOutbox), sessionID: message.sessionID,
+                            commandID: message.id, messageID: message.messageID, createdAt: message.createdAt,
+                            text: message.text, images: message.images, mentions: message.mentions)
+                    } else if message.messageIdentityVersion != 2 {
                         // No blind replay across the old shared relay identity.
                         // Query only; absence cannot prove a previous request failed.
                         do {
@@ -277,7 +282,7 @@ extension PadWorkspace {
                     blockedSessions.remove(message.sessionID)
                     do { try await messageOutbox.remove(message.id) }
                     catch { Self.deliveryLog.error("Accepted message cleanup deferred: request=\(message.id, privacy: .public)") }
-                    inventoryDirty = true; messagesDirty = true
+                    inventoryDirty = true
                     if messageDeliveryLifetime.isActive { scheduleRefresh(connection) }
                     Self.deliveryLog.info("Message accepted: request=\(message.id, privacy: .public)")
                 } catch is CancellationError { return }
@@ -288,7 +293,6 @@ extension PadWorkspace {
                         let removedID = message.authoritativeMessageID ?? message.messageID
                         outgoingMessages[message.displaySessionID]?.removeAll { $0.id == removedID }
                         outgoingStates.removeValue(forKey: removedID)
-                        messagesDirty = true
                         continue
                     }
                     if message.state == .accepted {
@@ -316,7 +320,7 @@ extension PadWorkspace {
                             : (error as? CloudRelayTransportError) == .responseTooLarge
                                 || (error as? CloudRelayTransportError) == .unsupportedRequest
                             ? "远程请求不受支持或附件超过大小限制"
-                            : (error as? ClientServiceFailure)?.code ?? "请求被拒绝"
+                            : (error as? ClientServiceFailure)?.message ?? (error as? ClientServiceFailure)?.code ?? "请求被拒绝"
                     } else {
                         message.state = .waiting; message.attempts += 1
                         retryScheduled = true

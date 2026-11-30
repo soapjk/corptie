@@ -182,7 +182,7 @@ final class SessionTimelineLocalOverlay {
             !matchedIndexes.contains(index)
                 && serverItems[index].type == "userMessage"
                 && !isLocalOverlay(serverItems[index])
-                && serverItems[index].id == pendingItem.id
+                && (serverItems[index].id == pendingItem.id || serverItems[index].clientMessageId == pendingItem.id)
         }
     }
 
