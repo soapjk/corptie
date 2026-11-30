@@ -8,7 +8,7 @@ import { ChildTaskDeliveryRepository } from "./repositories/childTaskDeliveryRep
 // transaction. They never call a Provider, Git, or a filesystem service.
 export function recordChildDeliveryApproval(store, approval, snapshot, actor) {
   const operation=new ChildTaskDeliveryRepository(store).createFromApproval(approval,snapshot,actor);
-  enqueueCoordinationEffect(store,"child.delivery",{operationId:operation.operationId},{operationId:operation.operationId,phase:operation.phase,progress:operation.progress});
+  enqueueCoordinationEffect(store,"child.delivery",{operationId:operation.operationId});
   return operation;
 }
 
@@ -32,7 +32,7 @@ export function presentChildDelivery(store, operation) {
       (pin.deliveryVersions ?? [{ version: pin.currentVersion,
         contentHash: pin.versions?.find(item => item.version === pin.currentVersion)?.contentHash }])
         .map(version => ({ artifactId: pin.artifactId, title: pin.title, ...version }))),
-    canRetry: operation.errorCode !== DELIVERY_RECEIPT_MISSING && ["blocked","waiting"].includes(operation.state) };
+    canRetry: (operation.errorCode !== DELIVERY_RECEIPT_MISSING || (operation.phase === "code" && Boolean(operation.snapshot.git?.headOid && operation.snapshot.git.parentWorktreeId && operation.progress.gitJobId))) && ["blocked","waiting"].includes(operation.state) };
 }
 
 // Reused by Artifact ownership commits and delivery execution in the same

@@ -54,7 +54,7 @@ export class CoordinationEffectDispatcher {
         if(effect.kind==="child.delivery") this.cleanupClaims.set(effect.effectId,{effectId:effect.effectId,claimId:effect.claimId});
         const flight=this.execute(effect).finally(()=>{
           active.delete(flight);
-          this.cleanupClaims.delete(effect.effectId);
+          if (this.cleanupClaims.get(effect.effectId)?.claimId === effect.claimId) this.cleanupClaims.delete(effect.effectId);
           if (!this.closed) this.onCapacity();
         });
         active.add(flight);processed++;

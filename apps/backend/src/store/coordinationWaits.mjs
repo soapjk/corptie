@@ -57,8 +57,8 @@ export function initializeCoordinationWaits(db) {
       json_extract(payload_json,'$.hostId'),json_extract(payload_json,'$.leaseUntil'))
       WHERE status='pending' AND event_type='child.delivery' AND json_extract(payload_json,'$.phase')='executing';
     DROP TRIGGER IF EXISTS coordination_wait_delivery_revision;
-    CREATE TRIGGER coordination_wait_delivery_revision AFTER UPDATE OF revision ON child_task_delivery_operations
-    WHEN NEW.revision<>OLD.revision BEGIN
+    CREATE TRIGGER coordination_wait_delivery_revision AFTER UPDATE OF state ON child_task_delivery_operations
+    WHEN NEW.state <> OLD.state AND NEW.state <> 'waiting' BEGIN
       UPDATE event_outbox SET status='published',published_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),
         payload_json=json_set(payload_json,'$.phase','completed')
         WHERE outbox_id IN(SELECT effect_id FROM coordination_waits WHERE owner=OLD.operation_id);

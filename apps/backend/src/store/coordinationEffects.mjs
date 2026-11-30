@@ -43,6 +43,24 @@ export function enqueueCoordinationEffect(store, kind, input, identity = null) {
     createdAt: new Date().toISOString() }));
 }
 
+// A delivery wake schedules inspection of one durable operation. Its identity
+// survives parking, notifications and host restarts.
+export function wakeChildDelivery(store, operationId) {
+  const effect = enqueueCoordinationEffect(store, "child.delivery", {operationId});
+  if (effect.phase === "executing") {
+    store.db.run("UPDATE event_outbox SET payload_json=json_set(payload_json,'$.wakePending',1) WHERE outbox_id=?", [effect.effectId]);
+  } else if (["completed", "rejected"].includes(effect.phase)) {
+    resetDeliveryWake(store, effect.effectId);
+  }
+  return coordinationEffectHandlers.readCoordinationEffect(store, effect.effectId);
+}
+
+export function resetDeliveryWake(store, effectId) {
+  store.db.run(`UPDATE event_outbox SET status='pending',published_at=NULL,last_error=NULL,
+    payload_json=json_set(json_remove(payload_json,'$.readyAt','$.wakePending','$.hostId','$.leaseUntil'),
+      '$.phase','pending','$.claimId',NULL) WHERE outbox_id=?`, [effectId]);
+}
+
 export const coordinationEffectHandlers = {
   readPendingCoordinationEffects(store, { limit = 50, kinds = null } = {}) {
     if(kinds!=null&&(!Array.isArray(kinds)||!kinds.length||kinds.some(kind=>!Object.hasOwn(COORDINATION_EFFECT_KINDS,kind))))fail("COORDINATION_EFFECT_KIND_INVALID");
@@ -67,6 +85,12 @@ export const coordinationEffectHandlers = {
   claimCoordinationEffect(store, effectId, hostId = null) {
     const effect = this.readCoordinationEffect(store, effectId);
     if (!effect || effect.status !== "pending" || effect.phase !== "pending" || effect.readyAt > new Date().toISOString()) return null;
+    if (effect.kind === "child.delivery" && effectId !== coordinationEffectId(effect.kind, {operationId:effect.input.operationId})) {
+      // Older hosts persisted a separate continuation for each wait revision.
+      store.db.run("UPDATE event_outbox SET status='published',payload_json=json_set(payload_json,'$.phase','completed') WHERE outbox_id=?", [effectId]);
+      wakeChildDelivery(store, effect.input.operationId);
+      return null;
+    }
     checkedKind(effect.kind);
     const claimId = randomUUID();
     store.db.run(`UPDATE event_outbox SET payload_json=json_set(payload_json,'$.phase','executing','$.claimId',?,'$.hostId',?,'$.leaseUntil',?),
@@ -79,6 +103,16 @@ export const coordinationEffectHandlers = {
     const effect = this.readCoordinationEffect(store, effectId);
     if (!effect) fail("COORDINATION_EFFECT_NOT_FOUND", undefined, 404);
     if (effect.phase === outcome && effect.claimId === claimId) return effect;
+    if (effect.kind === "child.delivery" && claimId) {
+      // Parking releases this claim atomically. A late acknowledgement may
+      // arrive after the resource has already released the next pass.
+      if (effect.claimId !== claimId || effect.phase !== "executing") return effect;
+      if (outcome === "completed" && effect.wakePending && store.selectOne(
+        "SELECT 1 FROM child_task_delivery_operations WHERE operation_id=? AND state IN ('queued','running','waiting')", [effect.input.operationId])) {
+        resetDeliveryWake(store, effectId);
+        return this.readCoordinationEffect(store, effectId);
+      }
+    }
     if (!claimId || effect.claimId !== claimId || effect.phase !== "executing") fail("COORDINATION_EFFECT_CLAIM_CHANGED");
     store.db.run(`UPDATE event_outbox SET payload_json=json_set(payload_json,'$.phase',?),status=?,last_error=?,published_at=?
       WHERE topic=? AND outbox_id=? AND json_extract(payload_json,'$.claimId')=?`,
@@ -153,8 +187,7 @@ function reconcileCleanupClaim(store,row, startup = false) {
   store.db.run(`UPDATE event_outbox SET status='published',published_at=?,last_error=NULL,
     payload_json=json_set(payload_json,'$.phase','completed') WHERE outbox_id=?`,[new Date().toISOString(),row.outbox_id]);
   store.db.run(`UPDATE child_task_delivery_operations SET state='waiting',error_code=NULL,error_message=NULL,
-    revision=revision+1,updated_at=? WHERE operation_id=?`,[new Date().toISOString(),op.operation_id]);
-  const continuation={operationId:op.operation_id,expectedRevision:op.revision+1};
-  enqueueCoordinationEffect(store,"child.delivery",continuation,continuation);
+    updated_at=? WHERE operation_id=?`,[new Date().toISOString(),op.operation_id]);
+  wakeChildDelivery(store,op.operation_id);
   return true;
 }
