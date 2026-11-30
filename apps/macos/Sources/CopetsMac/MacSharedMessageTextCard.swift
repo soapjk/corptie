@@ -271,7 +271,7 @@ struct MacSharedMessageTextCard: View {
     }
 
     static func supports(_ row: AppKitChatTimelineRow) -> Bool {
-        row.withdrawnMessageID == nil && (row.phaseButtonTitle != nil || row.processStep != nil || row.coordinationEvent != nil || row.coordinationProgress != nil || row.scheduledTrigger != nil || row.userInput != nil || row.executionPlan != nil || supportsProcess(row) || (row.nativeStyle != .process && (!row.showsHeader || row.scheduledMessageSource != nil) && !row.isCollaboration
+        row.withdrawnMessageID == nil && (row.messageHandlers?.isEmpty == false || row.phaseButtonTitle != nil || row.processStep != nil || row.coordinationEvent != nil || row.coordinationProgress != nil || row.scheduledTrigger != nil || row.userInput != nil || row.executionPlan != nil || supportsProcess(row) || (row.nativeStyle != .process && (!row.showsHeader || row.scheduledMessageSource != nil) && !row.isCollaboration
             && row.collaborationRoute == nil && row.processCount == nil && row.expandableTurnId == nil
             && (row.actions.allSatisfy { if case .locateMessage = $0.kind { return true }; return false } || (row.nativeStyle == .agent
                 && (row.nativeText.contains("```corptie-chart") || row.nativeText.contains("|"))))
@@ -355,7 +355,7 @@ struct MacSharedMessageTextCard: View {
                         cardWidth: layout.cardWidth, text: layout.attributedText, blocks: layout.richBlocks,
                         imageLayout: layout.imageLayout, images: row.images, actions: row.actions,
                         memoryMarkers: row.showsReplyActions && row.nativeStyle == .agent ? [] : row.memoryMarkers,
-                        source: row.scheduledMessageSource,
+                        source: row.scheduledMessageSource, handlers: row.messageHandlers,
                         canCopy: row.canCopyMessage,
                         forkItemID: row.forkItemID, scrollsUserContent: layout.scrollsUserContent,
                         presentedMessageStatus: presentedMessageStatus, baseDirectory: baseDirectory,
@@ -399,6 +399,7 @@ private struct MacOrdinaryMessageCardRegion: View {
     let actions: [AppKitChatTimelineRow.Action]
     let memoryMarkers: [AppKitChatTimelineRow.MessageMemoryBadge]
     let source: String?
+    let handlers: [MessageHandler]?
     let canCopy: Bool
     let forkItemID: String?
     let scrollsUserContent: Bool
@@ -440,6 +441,15 @@ private struct MacOrdinaryMessageCardRegion: View {
                 MacMessageProseRegion(text: text, blocks: blocks,
                     width: cardWidth - 20,
                     baseDirectory: baseDirectory, contextMenu: contextMenu)
+                if style == .user, let handlers, !handlers.isEmpty {
+                    MessageHandlerControl(handlers: handlers) { handler in
+                        guard let id = handler.sessionId else { return }
+                        if let job = handler.decisionJobId {
+                            AppDelegate.shared?.openProcessing(session: id, message: handler.decisionMessageId,
+                                title: handler.title, reason: handler.reason ?? "", jobID: job)
+                        } else { AppTabRouter.shared.openSession(id, source: .userSelection) }
+                    }
+                }
                 if style != .user && !images.isEmpty {
                     MacMessageAttachmentStrip(images: images, layout: imageLayout,
                         geometryChanged: onImageGeometryChanged).padding(.top, (text.length > 0 || !blocks.isEmpty) ? MessageCardMetrics.contentSpacing : 0)

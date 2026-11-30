@@ -132,6 +132,7 @@ function publicClientMessage(item) {
         startedAt: publicPresentationString(item.executionTurn.startedAt), endedAt: publicPresentationString(item.executionTurn.endedAt)
       } : null,
     executionBlock:item.executionBlock && typeof item.executionBlock.code==='string'?Object.fromEntries(['code','kind','message','instructionId','sessionId'].map(key=>[key,typeof item.executionBlock[key]==='string'?item.executionBlock[key].slice(0,key==='message'?1200:512):null])):null,
+    ...(item.type === "userMessage" && item.messageHandlers?.length ? {messageHandlers:item.messageHandlers} : {}),
     userMessageStatus: item.userMessageStatus ?? null, queuePosition: item.queuePosition ?? null,
     deletionAvailable: item.deletionAvailable === true,
     withdrawalAvailable: item.withdrawalAvailable === true,

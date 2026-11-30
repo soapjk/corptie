@@ -1,5 +1,29 @@
 import Foundation
 
+public struct MessageHandler: Codable, Hashable, Sendable, Identifiable {
+    public let id: String
+    public let title: String
+    public let sessionId: String?
+    public let state: String
+    public let phase: String?
+    public let reason: String?
+    public let decisionMessageId: String?
+    public let decisionJobId: String?
+
+    public var statusTitle: String {
+        if id == "shadow" {
+            switch state {
+            case "running": return "协调中"
+            case "waiting": return "等待关联请求"
+            case "failed": return "协调失败"
+            default: return "准备协调"
+            }
+        }
+        if state == "accepted" || state == "preparing" { return "准备中" }
+        return ChildOutlineActivity(phase: phase ?? "execution", state: state, reason: reason ?? "").title
+    }
+}
+
 /// Provider-neutral presentation facts. A completed model turn is never acceptance.
 public struct ClientCoordinationProgress: Codable, Equatable, Sendable {
     public var reclamationRequested: Bool? = nil

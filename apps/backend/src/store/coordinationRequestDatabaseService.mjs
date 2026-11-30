@@ -318,6 +318,7 @@ export class CoordinationRequestDatabaseService {
     if (!row) return;
     let main; try { main = this.resolveReference(row.main_session_id); } catch { return; }
     this.emitEvent("TaskChanged", { taskId: row.parent_task_id, action: "coordination-request" });
+    this.turns.dispatch.progress?.invalidateRequestMessage(main.sessionId, row.main_session_id, id);
     this.emitEvent("SessionCoordinationRequestChanged", { requestId: id, messageId: row.message_id,
       status: row.status, errorCode: row.error_code, errorMessage: row.error_message }, { sessionId: main.sessionId });
   }

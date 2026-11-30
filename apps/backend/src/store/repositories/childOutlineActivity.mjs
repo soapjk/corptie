@@ -8,7 +8,7 @@ export function readChildOutlineActivity(selectAll, ids) {
     placeholders.get(parent).push({id, title, activity});
   }
   const rows = selectAll(`SELECT t.id,t.title,t.parent_task_id,t.creation_state,t.creation_error_code,t.lifecycle_state,
-      t.deletion_status,t.deletion_error,CASE WHEN cr.task_id IS NOT NULL THEN NULLIF(cr.phase,'completed') ELSE r.phase END AS recovery_phase,
+      t.deletion_status,t.deletion_error,s.status session_status,CASE WHEN cr.task_id IS NOT NULL THEN NULLIF(cr.phase,'completed') ELSE r.phase END AS recovery_phase,
       CASE WHEN cr.task_id IS NOT NULL THEN cr.error_message ELSE r.last_error END AS last_error,
       j.id job_id,j.status job_status,j.phase job_phase,j.error job_error,
       json_extract(j.details_json,'$.conflictResolution.sessionId') conflict_session,
@@ -19,14 +19,14 @@ export function readChildOutlineActivity(selectAll, ids) {
       json_extract(op.progress_json,'$.preserveStartup.startupId') retained_startup,op.phase AS delivery_phase,op.state AS delivery_state,op.error_code AS delivery_error_code,COALESCE(op.error_message,op.error_code) AS delivery_error,
       json_extract(a.state_json,'$.phase') AS assignment_phase,json_extract(a.state_json,'$.state') AS assignment_state,
       json_extract(a.state_json,'$.reclamationRequested') AS reclaim_requested,substr(json_extract(a.state_json,'$.reason'),1,512) AS assignment_reason
-    FROM tasks t LEFT JOIN child_reclamation_receipts cr ON cr.task_id=t.id LEFT JOIN coordination_shadow_reclamation r ON r.task_id=t.id
+    FROM tasks t LEFT JOIN sessions s ON s.id=t.current_session_id LEFT JOIN child_reclamation_receipts cr ON cr.task_id=t.id LEFT JOIN coordination_shadow_reclamation r ON r.task_id=t.id
     LEFT JOIN child_task_delivery_operations op ON op.rowid=(SELECT rowid FROM child_task_delivery_operations
       WHERE child_task_id=t.id AND state<>'superseded' ORDER BY created_at DESC,rowid DESC LIMIT 1)
     LEFT JOIN worktree_integration_jobs j ON op.phase='code' AND j.id=json_extract(op.progress_json,'$.gitJobId')
     LEFT JOIN coordination_progress_assignments a ON a.rowid=(SELECT rowid FROM coordination_progress_assignments
       WHERE task_id=t.id AND state_json IS NOT NULL ORDER BY created_at DESC,rowid DESC LIMIT 1)
     WHERE t.parent_task_id IS NOT NULL AND (t.id IN (${params}) OR
-      (t.parent_task_id IN (${params}) AND (t.creation_state<>'ready' OR t.lifecycle_state='done' OR t.deletion_status IS NOT NULL)))
+      t.parent_task_id IN (${params}))
       AND (t.deletion_status IS NOT 'deleted' OR r.task_id IS NOT NULL OR cr.phase='purge')`,
     [...ids,...ids]);
   for (const row of rows) {
@@ -62,6 +62,8 @@ export function readChildOutlineActivity(selectAll, ids) {
       state = row.assignment_state;
       reason = row.assignment_reason;
       if (row.reclaim_requested && !["delivery","reclamation"].includes(phase)) phase = "reclamation_request";
+    } else if (row.session_status === "running") {
+      phase = "execution"; state = "running";
     } else continue;
     const activity = {phase:phase || "execution",state,reason:String(reason || "").slice(0,512)};
     if (phase === "code_delivery" || phase === "conflict_resolution") {

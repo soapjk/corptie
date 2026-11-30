@@ -111,6 +111,15 @@ export class CoordinationProgressService {
     if (request) repairDispatchResponse(this.store,sessionId,request,batch.batch_id,JSON.parse(request.dispatch_json));
     return true;
   }
+  invalidateRequestMessage(sessionId, ownerId, requestId) {
+    if (!requestId) return;
+    // The session_items update trigger adds this exact message to the incremental
+    // timeline feed. Its displayed handlers are projected on read.
+    this.store.db.run(`UPDATE session_items SET status=status WHERE session_id=? AND type='userMessage'
+      AND id=(SELECT message_id FROM coordination_requests WHERE main_session_id=? AND request_id=?)`,
+    [sessionId, ownerId, requestId]);
+    if (this.store.db.getRowsModified()) this.store.notifyTimelineDirty(sessionId);
+  }
   replyAnchor(sessionId, ownerId, requestId, turnId, bindingId=null) {
     if (requestId) return this.store.selectOne(`SELECT i.id,i.turn_id,i.created_at,i.binding_id
       FROM coordination_requests r JOIN session_items i ON i.session_id=? AND i.id=r.response_item_id
@@ -169,6 +178,7 @@ export class CoordinationProgressService {
       return snapshot;
     }
     snapshot.revision++;
+    this.invalidateRequestMessage(session.id,batch.source_session_id,requestId);
     this.store.runInTransaction(()=>{
       this.store.db.run('UPDATE coordination_progress_batches SET revision=?,snapshot_json=? WHERE batch_id=?',[snapshot.revision,JSON.stringify(snapshot),batchId]);
       const text=['子任务进展',...snapshot.items.map(item=>`${item.title} · ${item.state}${item.summary?'：'+item.summary:''}`),snapshot.focus,snapshot.decision].filter(Boolean).join('\n');

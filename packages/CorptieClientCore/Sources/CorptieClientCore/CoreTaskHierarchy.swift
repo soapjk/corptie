@@ -127,6 +127,15 @@ public struct TaskHierarchySummary: Codable, Sendable, Hashable {
         public let total: Int
     }
     public var reclamationBatch: ReclamationBatch? = nil
+    public var runningChildCount: Int? = nil
+    public var decisionChildCount: Int? = nil
+    public func disclosureSummary(fallbackRunning: Int = 0) -> String {
+        let progress = "\(reclamationBatch?.completed ?? completedChildCount)/\(reclamationBatch?.total ?? childCount)"
+        let running = runningChildCount ?? fallbackRunning
+        if let decisions = decisionChildCount, decisions > 0 { return "\(decisions) 待决定 · " + progress }
+        if running > 0 { return "\(running) 运行中 · " + progress }
+        return progress
+    }
     public let completedChildCount: Int
     public let activeChildCount: Int
     public let deliveryWorktreeId: String?

@@ -1,3 +1,4 @@
+import { readChildOutlineActivity } from "./childOutlineActivity.mjs";
 import { parseJson } from "../storedJson.mjs";
 import { sessionEventFromRow } from "../sessionEventRow.mjs";
 import { ACTIVE_USER_MESSAGE_STATUSES, isAgentNoise, normalizeStoredItem, normalizeStoredText } from "../storedTimelinePresentation.mjs";
@@ -82,6 +83,48 @@ export class TimelineReadRepository {
         FROM agent_operations op WHERE op.task_id=? AND op.session_id=?`,[taskId,sessionId]);
       return row?{status:row.status,lastError:[...new Set([row.last_error,row.delivery_error].filter(Boolean))].join('; ')||null,source:parseJson(row.source_json,{})}:null;
     });
+  }
+
+  messageHandlers(rows, sessionId) {
+    const ids = rows.filter(row => row.type === "userMessage").map(row => row.id);
+    const handlers = new Map();
+    if (!ids.length) return handlers;
+    // The origin request owns these dispatch IDs. A later assignment to the
+    // same child must never become the handler of an older message.
+    const records = this.selectAll(`SELECT r.message_id,r.status,r.phase,r.error_message,
+        d.dispatch_id,d.status dispatch_status,t.id task_id,t.title,t.current_session_id,t.deletion_status,
+        json_extract(a.state_json,'$.state') state,json_extract(a.state_json,'$.phase') child_phase,
+        json_extract(a.state_json,'$.reason') reason,json_extract(d.request_json,'$.creation.title') requested_title
+      FROM coordination_requests r LEFT JOIN json_each(r.dispatch_json) receipt ON true
+      LEFT JOIN task_coordination_dispatches d ON d.dispatch_id=json_extract(receipt.value,'$.dispatchId')
+        AND d.parent_task_id=r.parent_task_id AND d.source_session_id=r.main_session_id
+      LEFT JOIN coordination_progress_assignments a ON a.batch_id=d.progress_batch_id AND a.dispatch_id=d.dispatch_id
+      LEFT JOIN tasks t ON t.id=d.target_task_id
+      WHERE r.main_session_id=(SELECT logical_session_id FROM logical_sessions WHERE legacy_session_id=?)
+        AND r.message_id IN (SELECT value FROM json_each(?)) ORDER BY r.message_id,receipt.key`,
+    [sessionId, JSON.stringify(ids)]);
+    const deliveryIds = [...new Set(records.filter(row => row.child_phase === "delivery" &&
+      ["blocked", "waiting_dependency", "waiting_input"].includes(row.state)).map(row => row.task_id).filter(Boolean))];
+    const activities = deliveryIds.length ? readChildOutlineActivity(this.selectAll, deliveryIds).byTask : new Map();
+    for (const row of records) {
+      const child = Boolean(row.dispatch_id);
+      const state = child ? row.state ?? row.dispatch_status : row.status;
+      if (["idle","completed","cancelled","delivered","needs_review"].includes(state)
+          && !(state === "needs_review" && ["delivery","reclamation"].includes(row.child_phase))) continue;
+      if (row.deletion_status === "deleted" || (child && row.state === "accepted")) continue;
+      const list = handlers.get(row.message_id) ?? [];
+      list.push({ id: row.dispatch_id ?? "shadow", title: child ? row.title ?? row.requested_title ?? "子任务" : "影子会话",
+        sessionId: child ? row.current_session_id : null, state, phase: child ? row.child_phase : row.phase,
+        reason: child ? row.reason : row.error_message });
+      const activity = row.child_phase === "delivery" && activities.get(row.task_id);
+      if (activity?.phase === "conflict_resolution" && activity.state === "waiting_input" && activity.sessionId) {
+        Object.assign(list.at(-1), {state: activity.state, phase: activity.phase, sessionId: activity.sessionId,
+          decisionMessageId: activity.messageId, decisionJobId: activity.jobId, reason: activity.reason});
+      }
+      handlers.set(row.message_id, list);
+    }
+    for (const list of handlers.values()) list.sort((a, b) => Number(b.state === "waiting_input") - Number(a.state === "waiting_input"));
+    return handlers;
   }
 
   legacyTerminalOperations(rows,sessionId) {
@@ -173,9 +216,10 @@ export class TimelineReadRepository {
       ? Math.floor(Number(limit))
       : 240));
     const rows = this.latestTimelineRowsWithConversationBoundaries(sessionId, pageLimit);
+    const handlers = this.messageHandlers(rows, sessionId);
     const items = rows
       .map((row) => ({
-        id: row.id,
+        id: row.id, messageHandlers: handlers.get(row.id),
         turnId: row.turn_id,
         turnStatus: row.turn_status,
         type: row.type,
@@ -449,10 +493,11 @@ export class TimelineReadRepository {
        AND (created_at > ? OR (created_at = ? AND id > ?)) LIMIT 1`,
       [sessionId, last.created_at, last.created_at, last.id]
     ));
+    const handlers = this.messageHandlers(rows, sessionId);
     const operations=this.legacyTerminalOperations(rows,sessionId);
     return {
       items: rows.map((row) => this.normalizeItem({
-        id: row.id,
+        id: row.id, messageHandlers: handlers.get(row.id),
         turnId: row.turn_id,
         turnStatus: row.turn_status,
         type: row.type,
@@ -500,10 +545,11 @@ export class TimelineReadRepository {
     if (rows.length === 0) {
       return { items: [], hasMoreHistory: false, historyItemsCount: 0, cursorStatus: "exhausted" };
     }
+    const handlers = this.messageHandlers(rows, sessionId);
     const operations=this.legacyTerminalOperations(rows,sessionId);
     return {
       items: rows.map((row) => this.normalizeItem({
-        id: row.id,
+        id: row.id, messageHandlers: handlers.get(row.id),
         turnId: row.turn_id,
         turnStatus: row.turn_status,
         type: row.type,
@@ -546,10 +592,11 @@ export class TimelineReadRepository {
        LIMIT 1`,
       [sessionId, first.created_at, first.created_at, first.id]
     ));
+    const handlers = this.messageHandlers(rows, sessionId);
     const operations=this.legacyTerminalOperations(rows,sessionId);
     return {
       items: rows.map((row) => this.normalizeItem({
-        id: row.id,
+        id: row.id, messageHandlers: handlers.get(row.id),
         turnId: row.turn_id,
         turnStatus: row.turn_status,
         type: row.type,
@@ -606,7 +653,7 @@ export class TimelineReadRepository {
     if (!row) return null;
     const provider = this.getSession(sessionId)?.external?.provider ?? "";
     return this.normalizeItem({
-      id: row.id,
+      id: row.id, messageHandlers: this.messageHandlers([row], sessionId).get(row.id),
       turnId: row.turn_id,
       turnStatus: row.turn_status,
       type: row.type,
