@@ -75,16 +75,15 @@ export function handleProviderSetupHttpRequest({
   if (url.pathname === "/first-run" && request.method === "GET") {
     const requestId = randomUUID();
     const status = url.searchParams.get("view") === "launch" && firstRunSetup.state?.completed === true
-      ? firstRunSetup.hasProjects().then(hasProjects => ({ completed: true, hasProjects, providers: [] }))
+      ? Promise.resolve({ completed: true, hasProjects: false, providers: [] })
       : firstRunSetup.status();
     status.then((result) => sendJson(response, 200, result))
       .catch((error) => firstRunFailure(error, request, response, url.pathname, requestId, sendJson));
     return true;
   }
-  if (request.method === "POST" && ["/first-run/settings", "/first-run/provider", "/first-run/credentials", "/first-run/program", "/first-run/check", "/first-run/check/cancel", "/first-run/programs", "/first-run/authentication", "/first-run/assistant", "/first-run/complete", "/first-run/check-and-complete"].includes(url.pathname)) {
+  if (request.method === "POST" && ["/first-run/settings", "/first-run/provider", "/first-run/credentials", "/first-run/program", "/first-run/check", "/first-run/check/cancel", "/first-run/programs", "/first-run/authentication", "/first-run/assistant", "/first-run/complete"].includes(url.pathname)) {
     const requestId = randomUUID();
     readJson(request).then(async (input) => {
-      if (url.pathname === "/first-run/check-and-complete") return firstRunSetup.checkAndComplete(input);
       if (url.pathname === "/first-run/settings") return firstRunSetup.saveSettings(input);
       if (url.pathname === "/first-run/program") return firstRunSetup.setProgram(input);
       if (url.pathname === "/first-run/credentials") return firstRunSetup.saveCredentialSource(input);

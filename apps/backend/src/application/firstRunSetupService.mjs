@@ -394,35 +394,19 @@ export class FirstRunSetupService {
     return { sessionId: session.id };
   }
 
-  checkAndComplete(input = {}) {
-    if (this.entryCheck) return this.entryCheck;
-    const operation = async () => {
-      if (this.state.completed) return this.status();
-      // Entering the client is no longer gated by a real-message reply probe.
-      // An enabled provider with a usable executable and its configured
-      // account/credential is enough; execution reports provider errors at
-      // send time instead of blocking onboarding here.
-      const enabled = (await this.status()).providers.filter(p => p.enabled && p.executable);
-      if (!enabled.length) throw new Error("请先启用至少一个可用 Provider。");
-      return this.complete(input);
-    };
-    this.entryCheck = operation().finally(() => { this.entryCheck = null; });
-    return this.entryCheck;
-  }
-
-  complete(input = {}) {
+  complete() {
     return this.serialize(async () => {
-      // Replaying a completed request must not recreate a deleted assistant.
-      if (this.state.completed) return this.status();
-      await this.prepareAssistantWithinOperation(typeof input.language === "string" ? input.language : undefined);
-      // Revalidate after initialization: the binary or enabled choice may have
-      // changed while the Provider was preparing its Session.
-      const status = await this.status();
-      if (!status.providers.some((p) => p.enabled && p.executable)) {
-        throw new Error("请先启用至少一个可用 Provider。");
+      const started = Date.now();
+      if (!this.state.completed) {
+        const configured = this.providers.some(provider => {
+          const saved = this.state.providers[provider.id];
+          return this.isEnabled(provider.id) && Boolean(saved?.configuredPath || saved?.path);
+        });
+        if (!configured) throw new Error("请先启用至少一个已配置的 Provider。");
+        await this.save({ ...this.state, completed: true });
       }
-      await this.save({ ...this.state, completed: true });
-      return this.status();
+      console.info("[first-run.complete]", JSON.stringify({ durationMs: Date.now() - started }));
+      return { completed: true, providers: [], hasProjects: false };
     });
   }
 

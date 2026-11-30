@@ -77,7 +77,7 @@ struct FirstRunSetupTests {
         #expect(source.contains("FirstRunAccountImport.importAll"))
         #expect(source.contains("automaticallyChecksChanges: false"))
         #expect(source.contains("guard automaticallyChecksChanges else { return }"))
-        #expect(source.contains("first-run/check-and-complete"))
+        #expect(source.contains("first-run/complete"))
         #expect(source.contains("进入客户端"))
         #expect(source.contains("请指定账号"))
         #expect(source.contains("添加指定二进制文件路径"))
@@ -172,7 +172,7 @@ struct FirstRunSetupTests {
     }
 
     @Test @MainActor
-    func explicitEntryRequiresEveryEnabledConfigurationButNotPriorReplyProof() {
+    func explicitEntryRequiresOneReadyEngineWithoutPriorReplyProof() {
         let codex = FirstRunProvider(id: "codex", name: "Codex", path: "/fixture/codex",
             executable: true, enabled: true, checkState: "unknown", message: nil)
         let missing = FirstRunProvider(id: "other", name: "Other", path: "",
@@ -180,7 +180,7 @@ struct FirstRunSetupTests {
         let form = draft(for: [codex, missing])
         #expect(form.canEnterFirstRun)
         form.edit("other", enabled: true)
-        #expect(!form.canEnterFirstRun)
+        #expect(form.canEnterFirstRun)
         form.edit("other", path: "/fixture/other")
         #expect(form.canEnterFirstRun)
         form.edit("codex", enabled: false)

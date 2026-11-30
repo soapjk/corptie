@@ -63,7 +63,11 @@ export function createUserMessageDelivery(store, {
         type: "userMessage",
         title,
         text,
-        rawMetadataJSON: images.length > 0 ? JSON.stringify({ images }) : null,
+        rawMetadataJSON: source.syncCommandId || images.length ? JSON.stringify({
+          ...(images.length && {images}), ...(source.syncCommandId && {
+            commandId: source.syncCommandId, clientMessageId: source.syncClientMessageId
+          })
+        }) : null,
         status: "queued",
         createdAt
       });

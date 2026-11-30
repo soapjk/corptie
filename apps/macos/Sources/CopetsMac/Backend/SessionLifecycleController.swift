@@ -115,16 +115,12 @@ final class SessionLifecycleController {
         let source = SessionInterruptSource.userAction(surface: surface)
         Task {
             do {
-                var request = URLRequest(url: baseURL.appending(path: "sessions/\(session.id)/interrupt"))
-                request.httpMethod = "POST"
-                request.setValue("application/json", forHTTPHeaderField: "content-type")
-                let turn = session.executionTurn.flatMap { ["running", "blocked"].contains($0.status) ? $0 : nil }
-                request.httpBody = try JSONEncoder().encode(SessionInterruptRequest(
-                    source: source, expectedTurnId: turn?.turnId, expectedBindingId: turn?.bindingId))
-                let (data, response) = try await URLSession.shared.data(for: request)
-                guard let httpResponse = response as? HTTPURLResponse,
-                      (200..<300).contains(httpResponse.statusCode) else {
-                    throw BackendError.message(errorMessage(data) ?? "Interrupt failed")
+                guard let turn = session.executionTurn?.turnId else {
+                    throw BackendError.message(L10n("No active turn"))
+                }
+                let receipt = try await DesktopSessionSync.client().interrupt(turn, in: session.id, commandID: source.interactionId)
+                guard receipt.status == "accepted" else {
+                    throw BackendError.message(receipt.error?.message ?? L10n("Interrupt failed"))
                 }
                 guard stopRequests.contains(session) else { return }
                 stopRequests.acknowledge(session)

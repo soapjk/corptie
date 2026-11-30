@@ -39,7 +39,6 @@ extension BackendClient {
         workspaceStatusController.stopRefreshing()
         reconcileVisibleConversation(session)
         Task { [weak self] in
-            await self?.prioritizeVisibleTimeline()
             await Task.yield()
             guard let self,
                   self.sessionSelectionController.generation == generation,
@@ -105,16 +104,10 @@ extension BackendClient {
         guard let session = selectedSession else { return }
         selectedTimelineLoadError = nil
         isLoadingDetail = cachedDetail(for: session.id) == nil
-        let localRevision = SessionTimelineRepository.shared.detail(for: session.id) == nil
-            ? 0
-            : SessionTimelineRepository.shared.timelineRevision(for: session.id)
-        _ = await synchronizeStoredTimeline(for: session, localRevision: localRevision, forceSnapshot: true)
+        await loadSessionMessages(session)
     }
 
     func loadSessionMessages(_ session: TaskSession) async {
-        let localRevision = SessionTimelineRepository.shared.detail(for: session.id) == nil
-            ? 0
-            : SessionTimelineRepository.shared.timelineRevision(for: session.id)
-        _ = await synchronizeStoredTimeline(for: session, localRevision: localRevision)
+        await DesktopSessionSync.client().resume()
     }
 }

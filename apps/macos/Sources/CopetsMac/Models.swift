@@ -1628,9 +1628,17 @@ struct CodexThreadItem: Identifiable, Decodable, Equatable, Sendable {
     var supplementalHistoryContext: Bool? = nil
     /// Local presentation only, never submitted as backend attachment references.
     var localDraftImages: [ComposerDraftImage]? = nil
+    var clientMessageId: String? = nil
     var rawMetadataJSON: String? = nil
-    var coordinationEvent: ConversationCoordinationEvent? { ConversationCoordinationEvent(rawMetadataJSON: rawMetadataJSON) }
     var messageHandlers: [MessageHandler]? = nil
+    var syncCoordinationEvent: ConversationCoordinationEvent? = nil
+    var syncReplyAssociation: ConversationMessageReply? = nil
+    var coordinationEvent: ConversationCoordinationEvent? {
+        syncCoordinationEvent ?? ConversationCoordinationEvent(rawMetadataJSON: rawMetadataJSON)
+    }
+    var renderedReplyAssociation: ConversationMessageReply? {
+        syncReplyAssociation ?? ConversationMessageReply(rawMetadataJSON: rawMetadataJSON)
+    }
     var coordinationProgress: ClientCoordinationProgress? = nil
     var executionPlan: ConversationExecutionPlan? = nil
     var subagentActivity: ConversationSubagentActivity? = nil
@@ -1647,6 +1655,7 @@ struct CodexThreadItem: Identifiable, Decodable, Equatable, Sendable {
     var userMessageStatus: String? = nil
     var deletionAvailable: Bool? = nil
     var withdrawalAvailable: Bool? = nil
+    var syncWithdrawn: Bool? = nil
     var withdrawnMessage: WithdrawnUserMessage? = nil
     var queuePosition: Int? = nil
     var processingError: String? = nil
@@ -1721,7 +1730,7 @@ typealias UserMessageProcessingState = CorptieClientCore.UserMessageProcessingSt
 extension CodexThreadItem: CorptieClientCore.ConversationExecutionItem {
     var timelineLegacyMessageStatus: String? { status }
     var timelineIsLocalSubmission: Bool { sourceType == "local_submission" }
-    var timelineIsWithdrawn: Bool { withdrawnMessage != nil }
+    var timelineIsWithdrawn: Bool { syncWithdrawn == true || withdrawnMessage != nil }
     var timelineHasImages: Bool { !(images ?? []).isEmpty || !(localDraftImages ?? []).isEmpty }
     var timelineMessageOrigin: String? { messageOrigin }
     var executionTitle: String { title }
@@ -1749,6 +1758,7 @@ struct CodexApprovalOption: Identifiable, Codable, Equatable, Sendable {
 }
 
 struct SendMessageResponse: Decodable {
+    var messageId: String? = nil
     let mode: String?
     let cleared: Bool?
     let sessionId: String?

@@ -191,18 +191,23 @@ struct SessionMessageComposerSurface: View {
                let activity = session.activityStatus, activity.hasPrefix("模型容量已满") {
                 HStack {
                     Text(activity).font(.callout)
-                    if allowsModelSwitch && session.canInterruptNow &&
+                    if let turn = session.executionTurn?.turnId, allowsModelSwitch && session.canInterruptNow &&
                         (session.capabilities?.canSwitchModel == true || session.canSwitchModelNow) {
                         Button("停止等待并切换模型") {
                             guard allowsActions, !stoppingCapacityWait else { return }
                             stoppingCapacityWait = true
                             Task { @MainActor in
                                 defer { stoppingCapacityWait = false }
-                                let client = EntityAPIClient.shared
-                                let stopped = await client.interruptSession(sessionId: session.id, surface: .sessionDetailComposerControl)
-                                guard acceptsPresentationUpdates, allowsActions, backendClient.selectedSession?.id == session.id else { return }
-                                if stopped { capacityPickerSessionID = session.id }
-                                else { capacityStopError = client.errorMessage }
+                                do {
+                                    let source = SessionInterruptSource.userAction(surface: .sessionDetailComposerControl)
+                                    let receipt = try await DesktopSessionSync.client().interrupt(turn, in: session.id,
+                                        commandID: source.interactionId)
+                                    guard acceptsPresentationUpdates, allowsActions, backendClient.selectedSession?.id == session.id else { return }
+                                    if receipt.status == "accepted" { capacityPickerSessionID = session.id }
+                                    else { capacityStopError = receipt.error?.message ?? L10n("Interrupt failed") }
+                                } catch {
+                                    if acceptsPresentationUpdates { capacityStopError = error.localizedDescription }
+                                }
                             }
                         }
                         .disabled(!online || stoppingCapacityWait)
@@ -336,10 +341,12 @@ struct SessionMessageComposerSurface: View {
     }
 
     private func stopButton(compact: Bool) -> some View {
-        SessionComposerStopSurface(session: session, online: online, compact: compact, stopRequests: backendClient.stopRequests) {
+        let displayed = session
+        return SessionComposerStopSurface(session: displayed, online: online, compact: compact, stopRequests: backendClient.stopRequests) {
             guard allowsActions, !viewsHistoricalThread else { return }
             let target = renderInputs?.actionSession(generation: renderInputs?.activity.generation ?? 0) ?? session
-            guard let target, target.executionTaskStatus == .running, target.canInterruptNow else { return }
+            guard let target, target.executionTurn?.turnId == displayed?.executionTurn?.turnId,
+                  target.executionTaskStatus == .running, target.canInterruptNow else { return }
             backendClient.interrupt(session: target, surface: .sessionDetailComposerControl)
         }
     }
@@ -727,8 +734,8 @@ struct SessionMessageComposerSurface: View {
 
     private var session: TaskSession? {
         if let renderInputs { return renderInputs.session }
-        return backendClient.appState.session(sessionId)
-            ?? backendClient.archivedSessions.first(where: { $0.id == sessionId })
+        return (backendClient.appState.session(sessionId)
+            ?? backendClient.archivedSessions.first(where: { $0.id == sessionId })).map(SessionTimelineRepository.shared.state(for: sessionId).presenting)
     }
 
     private var canSend: Bool {

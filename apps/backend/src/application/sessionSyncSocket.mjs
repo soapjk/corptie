@@ -1,0 +1,253 @@
+import { supportsBatchParts } from "../contracts/sessionSyncWire.mjs";
+import { compactSyncChanges } from "../store/sessionSyncRead.mjs";
+import { createHash, randomUUID } from "node:crypto";
+import { WebSocketServer, WebSocket } from "ws";
+import { hasSessionRequestHeaders } from "../utils/sessionRequestHeaders.mjs";
+
+export const sessionSyncPath = "/api/session-sync";
+const protocol = "corptie.session.v1";
+const fragmentSize = 256 * 1024;
+const batchLimit = 8 * 1024 * 1024;
+const frameLimit = supportsBatchParts ? fragmentSize : batchLimit;
+const heartbeatMs = 15_000;
+const isId = id => typeof id === "string" && id.length > 0 && id.length <= 512;
+const validRevision = value => typeof value === "string" && /^(0|[1-9][0-9]{0,31})$/.test(value);
+const fail = code => { throw Object.assign(new Error(code), { code }); };
+function publicError(error) {
+  if (error?.code === "SESSION_NOT_AVAILABLE") return {code: "SESSION_NOT_FOUND", message: "会话已删除或不可访问。", retryable: false};
+  const code = /^[A-Z][A-Z_0-9]{0,79}$/.test(error?.code) ? error.code : "SYNC_UNAVAILABLE";
+  const messages = {
+    SESSION_NOT_AVAILABLE: "会话已删除或不可访问。", PROTOCOL_UNSUPPORTED: "请升级客户端。",
+    IDEMPOTENCY_CONFLICT: "此命令 ID 已用于另一项操作。", SESSION_INTERRUPT_TARGET_CHANGED: "目标轮次已结束。",
+    CAPABILITY_UNSUPPORTED: "当前会话不支持此操作。", INVALID_COMMAND: "命令参数无效。",
+    COMMAND_OUTCOME_UNCERTAIN: "命令结果待确认。", SYNC_UNAVAILABLE: "同步暂时不可用，请重新连接。"
+  };
+  return { code, message: messages[code] ?? `操作未完成（${code}）。`, retryable: ["SYNC_UNAVAILABLE","RATE_LIMITED"].includes(code) };
+}
+
+async function runCommand(gateway, identity, frame, authenticate, stopping) {
+  const {commandId, sessionId, operation, params} = frame;
+  if (!isId(commandId) || !isId(sessionId) || !params || typeof params !== "object" || Array.isArray(params)) fail("INVALID_COMMAND");
+  if (!gateway.resourceWritesAllowed) fail("CAPABILITY_UNSUPPORTED");
+  const api = gateway.sessionAPI;
+  // The domain receipt identifiers have a narrower grammar than protocol IDs.
+  const requestId = createHash("sha256").update(JSON.stringify(["session-sync-v1", commandId])).digest("hex");
+  const resolved = await api.session(sessionId);
+  if (operation === "send") {
+    const {clientMessageId, createdAt, text, mentions, imageUploadIds} = params;
+    if (!isId(clientMessageId) || Object.keys(params).some(key => !["clientMessageId","createdAt","text","mentions","imageUploadIds"].includes(key))) fail("INVALID_COMMAND");
+    const result = await api.reliableMessage(identity, resolved.sessionId, {
+      schemaVersion: 1, requestId, createdAt: createdAt ?? new Date().toISOString(), text, mentions, imageUploadIds
+    }, authenticate, { clientMessageId, createdAt, commandId });
+    return { messageId: result.messageId, clientMessageId };
+  }
+  if (operation !== "interrupt" || !isId(params.turnId) || Object.keys(params).length !== 1) fail("INVALID_COMMAND");
+  const turnId = params.turnId;
+  const fingerprint = createHash("sha256").update(JSON.stringify([resolved.sessionId, turnId])).digest("hex");
+  const principal = identity.deviceId;
+  await api.schemaReady;
+  const claim = await api.messageStore.claimClientCommandReceipt({principal, requestId, sessionId: resolved.sessionId, kind: "stop", fingerprint});
+  const key = JSON.stringify([principal, requestId]);
+  if (claim.inserted) {
+    const dispatch = async () => {
+      try {
+        const action = (await api.actions(resolved.session)).interrupt;
+        if (!action?.available) fail("SESSION_INTERRUPT_TARGET_CHANGED");
+        authenticate();
+        await api.stop(resolved.sessionId, {type: "remote-client", deviceId: principal}, {expectedTurnId: turnId, ackOnly: true});
+        await api.update(principal, requestId, "stop_requested", null);
+      } catch (error) {
+        if (["SESSION_INTERRUPT_TARGET_CHANGED", "NO_ACTIVE_RUN"].includes(error.code)) {
+          const terminal = await api.store.readSessionSyncTerminal(resolved.sessionId, turnId);
+          if (terminal) {
+            await api.update(principal, requestId, "completed", null, {turn: terminal});
+            return;
+          }
+        }
+        await api.update(principal, requestId, "rejected", publicError(error).code);
+      }
+    };
+    stopping.set(key, dispatch().finally(() => stopping.delete(key)));
+  }
+  await stopping.get(key);
+  const result = await api.messageStore.readClientCommandReceipt(principal, requestId);
+  if (!["completed", "stop_requested"].includes(result?.status)) fail(result?.error_code ?? "COMMAND_OUTCOME_UNCERTAIN");
+  return { turnId, ...(result.result_json ? JSON.parse(result.result_json) : {}) };
+}
+
+export class SessionSyncSocketServer {
+  constructor(gateway) {
+    this.gateway = gateway;
+    this.listeners = new Set();
+    this.stopping = new Map();
+    this.wss = new WebSocketServer({noServer: true, perMessageDeflate: false, maxPayload: frameLimit,
+      clientTracking: false, handleProtocols: protocols => protocols.has(protocol) && protocol});
+  }
+
+  upgrade(request, socket, head) {
+    const reject = status => socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+    if (request.url !== sessionSyncPath || request.headers.origin || hasSessionRequestHeaders(request)) return reject("403 Forbidden");
+    if (!(request.headers["sec-websocket-protocol"] ?? "").split(",").some(p => p.trim() === protocol)) return reject("426 Upgrade Required");
+    const gateway = this.gateway;
+    const authenticate = () => {
+      const identity = gateway.authenticateRequest(request);
+      // The gateway historically names an unlabelled admin HTTP request as a relay.
+      // Session sync uses an isolated durable local principal for a native Mac.
+      return identity.deviceId === "cloud-relay-connector"
+        ? {...identity, deviceId: "desktop-session-sync"} : identity;
+    };
+    try {
+      gateway.limit(request);
+      const identity = authenticate();
+      if (!gateway.sessionAPI || this.listeners.size >= 128) return reject("503 Service Unavailable");
+      this.wss.handleUpgrade(request, socket, head, ws => {
+        gateway.sockets.set(socket, identity.deviceId);
+        socket.once("close", () => gateway.sockets.delete(socket));
+        this.attach(ws, identity, () => {
+          if (authenticate().deviceId !== identity.deviceId) fail("INVALID_CREDENTIAL");
+          return identity;
+        });
+      });
+    } catch { reject("401 Unauthorized"); }
+  }
+
+  wake(ids, summaries = false) {
+    for (const listener of this.listeners) listener(ids, summaries);
+  }
+
+  attach(ws, identity, authenticate) {
+    const gateway = this.gateway;
+    const subscriptions = new Map();
+    const connectionId = randomUUID();
+    let ready = false, pending = 0, heartbeatBusy = false;
+    const authExpired = () => {
+      if (ws.readyState !== WebSocket.OPEN) return;
+      ws.send(JSON.stringify({type: "error", error: {code: "AUTH_EXPIRED", message: "请重新连接账户。", retryable: false}}));
+      ws.close(1008, "AUTH_REQUIRED");
+    };
+    const send = frame => {
+      if (ws.readyState !== WebSocket.OPEN) return;
+      try { authenticate(); } catch { authExpired(); return; }
+      const body = JSON.stringify(frame);
+      const bytes = Buffer.byteLength(body);
+      if (bytes > batchLimit || ws.bufferedAmount + bytes * 1.4 > batchLimit * 2) { ws.close(1013, "SYNC_BACKPRESSURE"); return; }
+      if (bytes <= fragmentSize) { ws.send(body); return; }
+      if (!supportsBatchParts) {
+        // RFC 6455 continuations are one UTF-8 JSON message to the receiver.
+        // A connection lost mid-message never exposes a partially applied batch.
+        const payload = Buffer.from(body);
+        for (let offset = 0; offset < bytes; offset += fragmentSize) {
+          ws.send(payload.subarray(offset, offset + fragmentSize), {binary: false, fin: offset + fragmentSize >= bytes});
+        }
+        return;
+      }
+      const data = Buffer.from(body), batchId = randomUUID(), size = 160 * 1024;
+      const partCount = Math.ceil(bytes / size);
+      for (let partIndex = 0; partIndex < partCount; partIndex++) {
+        ws.send(JSON.stringify({ type: "batchPart", subscriptionId: frame.subscriptionId, batchId, partIndex, partCount,
+          data: data.subarray(size * partIndex, size * (partIndex + 1)).toString("base64") }));
+      }
+    };
+    const current = sub => subscriptions.get(sub.subscriptionId) === sub && ws.readyState === WebSocket.OPEN;
+    const read = async sub => {
+      if (sub.scope === "summaries") {
+        return gateway.sessionAPI.store.readSessionSyncSummaries(sub.projectId, sub.revision);
+      }
+      sub.canonicalId ??= (await gateway.sessionAPI.session(sub.sessionId)).sessionId;
+      return gateway.sessionAPI.store.readSessionSync(sub.canonicalId, sub.revision);
+    };
+    const pump = async sub => {
+      sub.dirty = true;
+      if (sub.running) return;
+      sub.running = true;
+      const address = { subscriptionId: sub.subscriptionId, ...(sub.sessionId && {sessionId: sub.sessionId}) };
+      try {
+        while (current(sub) && sub.dirty) {
+          sub.dirty = false;
+          const result = await read(sub);
+          if (!current(sub)) return;
+          if (sub.revision != null && BigInt(result.revision) < BigInt(sub.revision)) {
+            subscriptions.delete(sub.subscriptionId);
+            send({type: "resyncRequired", ...address, reason: "CURSOR_AHEAD"});
+            return;
+          }
+          if (result.snapshot) sub.baseline = {};
+          if (result.changes) compactSyncChanges(result.changes, sub.baseline ??= {});
+          if (result.snapshot || result.changes) send({ type: result.snapshot ? "snapshot" : "delta", ...address, ...result });
+          sub.revision = result.revision;
+          if (!sub.caughtUp) { send({ type: "caughtUp", ...address, revision: sub.revision }); sub.caughtUp = true; }
+        }
+      } catch (error) {
+        if (current(sub)) {
+          subscriptions.delete(sub.subscriptionId);
+          send({ type: "error", ...address, error: publicError(error) });
+        }
+      } finally { sub.running = false; }
+    };
+    const wake = (ids, summaries) => {
+      for (const sub of subscriptions.values()) {
+        if (!(sub.scope === "summaries" ? summaries : ids?.includes(sub.sessionId) || ids?.includes(sub.canonicalId))) continue;
+        if (!sub.timer) sub.timer = setTimeout(() => { sub.timer = null; void pump(sub); }, 40);
+      }
+    };
+    this.listeners.add(wake);
+    const timer = setInterval(async () => {
+      if (!ready) { ws.close(1008, "HELLO_REQUIRED"); return; }
+      if (heartbeatBusy) return;
+      heartbeatBusy = true;
+      try {
+        authenticate();
+        await Promise.all([...subscriptions.values()].map(pump));
+        send({ type: "heartbeat", subscriptions: [...subscriptions.values()].filter(s => s.caughtUp)
+          .map(({subscriptionId, revision}) => ({subscriptionId, revision})) });
+      } catch { authExpired(); }
+      finally { heartbeatBusy = false; }
+    }, heartbeatMs);
+    timer.unref();
+    ws.on("error", () => ws.terminate());
+    ws.on("close", () => {
+      clearInterval(timer);
+      this.listeners.delete(wake);
+      for (const sub of subscriptions.values()) clearTimeout(sub.timer);
+      subscriptions.clear();
+    });
+    ws.on("message", async (data, binary) => {
+      let frame;
+      if (++pending > 16) { ws.close(1008, "RATE_LIMITED"); return; }
+      try {
+        authenticate();
+        if (binary) fail("PROTOCOL_UNSUPPORTED");
+        frame = JSON.parse(data.toString());
+        if (!ready) {
+          if (frame.type !== "hello" || (frame.version != null && frame.version !== 1)) fail("PROTOCOL_UNSUPPORTED");
+          ready = true;
+          return send({ type: "ready", connectionId, heartbeatMs, maxFrameBytes: frameLimit, version: 1 });
+        }
+        if (frame.type === "command") {
+          const result = await runCommand(gateway, identity, frame, authenticate, this.stopping);
+          return send({ type: "receipt", commandId: frame.commandId, sessionId: frame.sessionId, status: "accepted", ...result });
+        }
+        const id = frame.subscriptionId;
+        if (!isId(id)) fail("INVALID_SUBSCRIPTION");
+        if (frame.type === "unsubscribe") {
+          clearTimeout(subscriptions.get(id)?.timer);
+          subscriptions.delete(id);
+          return;
+        }
+        if (frame.type !== "subscribe") fail("PROTOCOL_UNSUPPORTED");
+        if (frame.scope === "session" ? !isId(frame.sessionId) : frame.scope !== "summaries" || !isId(frame.projectId)) fail("INVALID_SUBSCRIPTION");
+        if (frame.afterRevision != null && !validRevision(frame.afterRevision)) fail("INVALID_REVISION");
+        if (!subscriptions.has(id) && subscriptions.size >= 32) fail("SUBSCRIPTION_LIMIT");
+        clearTimeout(subscriptions.get(id)?.timer);
+        const sub = {subscriptionId: id, sessionId: frame.sessionId, projectId: frame.projectId, scope: frame.scope, revision: frame.afterRevision ?? null};
+        subscriptions.set(id, sub);
+        await pump(sub);
+      } catch (error) {
+        send(frame?.type === "command" && isId(frame.commandId)
+          ? {type: "receipt", commandId: frame.commandId, sessionId: frame.sessionId, status: "rejected", error: publicError(error)}
+          : {type: "error", ...(isId(frame?.subscriptionId) && {subscriptionId: frame.subscriptionId}), error: publicError(error)});
+        if (!ready) ws.close(1002, "PROTOCOL_UNSUPPORTED");
+      } finally { pending--; }
+    });
+  }
+}

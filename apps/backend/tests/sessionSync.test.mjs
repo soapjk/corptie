@@ -1,0 +1,265 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import Ajv2020 from "ajv/dist/2020.js";
+import schema from "../src/contracts/session-sync-v1.schema.json" with {type: "json"};
+import scenarios from "./fixtures/session-sync-v1.json" with {type: "json"};
+import { once, EventEmitter } from "node:events";
+import { createServer } from "node:http";
+import { WebSocket } from "ws";
+import { CorptieStore } from "../src/store/corptieStore.mjs";
+import { readSessionSync } from "../src/store/sessionSyncRead.mjs";
+import { SessionSyncSocketServer } from "../src/application/sessionSyncSocket.mjs";
+
+const sessionId = "session:sync";
+async function database(t, id = sessionId) {
+  const store = new CorptieStore({ dbPath: ":memory:", configPath: "/unused-sync-test-config", manageProcessEnvironment: false });
+  await store.initialize({ resolveDataPath: false });
+  t.after(() => store.close());
+  store.upsertSession({ id, title: "Session Sync", agent: "Agent", provider: "test", status: "running" });
+  return store;
+}
+function turn(store, turnId, executionStatus, extra = {}) {
+  store.upsertSessionTurn({ sessionId, bindingId: "b", routingVersion: 1, turnId, executionStatus, ...extra });
+}
+
+test("body and terminal are delivered together and the committed cursor resumes without another body read", async t => {
+  const store = await database(t);
+  turn(store, "t7", "running");
+  const before = readSessionSync(store, sessionId, null);
+  store.runInTransaction(() => {
+    store.upsertTimelineItemProjection(sessionId, { id: "m9", bindingId: "b", turnId: "t7", type: "agentMessage",
+      presentationRole: "final_answer", status: "completed", turnStatus: "completed", text: "完成" });
+    turn(store, "t7", "completed", { finalItemId: "m9" });
+  });
+  const result = readSessionSync(store, sessionId, before.revision);
+  assert.equal(result.baseRevision, before.revision);
+  const final = result.changes.at(-1).ops;
+  assert.equal(final[0].op, "message.upsert");
+  assert.equal(final[0].text, "完成");
+  assert.deepEqual(final[1], {op: "turn.finish", turnId: "t7", outcome: "succeeded", finalMessageIds: ["m9"]});
+  assert.deepEqual(readSessionSync(store, sessionId, result.revision), { revision: result.revision });
+  assert.ok(readSessionSync(store, sessionId, "99999999999999999999").snapshot);
+});
+
+test("settling an older turn updates only that turn while the newer turn is active", async t => {
+  const store = await database(t);
+  turn(store, "old", "running");
+  turn(store, "new", "running");
+  const before = readSessionSync(store, sessionId, null);
+  turn(store, "old", "cancelled");
+  const result = readSessionSync(store, sessionId, before.revision);
+  assert.deepEqual(result.changes.flatMap(change => change.ops), [{op: "turn.finish", turnId: "old", outcome: "stopped"}]);
+  assert.equal(store.getSessionTurn(sessionId, "b", "new").execution_status, "running");
+});
+
+test("Provider quota failure without any assistant text produces a safe, visible result on replay and snapshot", async t => {
+  const store = await database(t);
+  const before = readSessionSync(store, sessionId, null);
+  turn(store, "quota", "failed", { failure: {code: "PROVIDER_QUOTA_EXHAUSTED", message: "upstream secret token"} });
+  const {changes} = readSessionSync(store, sessionId, before.revision);
+  const result = changes.at(-1).ops.at(-1);
+  assert.equal(result.outcome, "failed");
+  assert.equal(result.error.code, "PROVIDER_QUOTA_EXHAUSTED");
+  assert.match(result.error.message, /额度/);
+  assert.equal(result.error.retryable, false);
+  assert.doesNotMatch(JSON.stringify(result), /secret/);
+  assert.deepEqual(readSessionSync(store, sessionId, null).snapshot.execution.turns.at(-1).error, result.error);
+});
+
+test("legacy final timeline write is replayed with a turn-scoped outcome", async t => {
+  const store = await database(t);
+  const before = readSessionSync(store, sessionId, null);
+  store.upsertTimelineItemProjection(sessionId, {id: "legacy-final", type: "agentMessage", presentationRole: "final_answer",
+    turnId: "legacy", turnStatus: "completed", status: "completed", text: "历史正文"});
+  const result = readSessionSync(store, sessionId, before.revision);
+  assert.deepEqual(result.changes.at(-1).ops.map(op => op.op), ["message.upsert","turn.finish"]);
+});
+
+test("upgrade binds the principal and subprotocol before sending any session frames", async t => {
+  const gateway = {limit() {}, sockets: new Map(), sessionAPI: {}, authenticateRequest(req) {
+    if (req.headers.authorization !== "Bearer test") throw new Error();
+    return {deviceId: "paired"};
+  }};
+  const hub = new SessionSyncSocketServer(gateway);
+  const server = createServer();
+  server.on("upgrade", (req, socket, head) => hub.upgrade(req, socket, head));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const url = `ws://127.0.0.1:${server.address().port}/api/session-sync`;
+  const denied = new WebSocket(url, "corptie.session.v1");
+  const [error] = await once(denied, "error");
+  assert.match(error.message, /401/);
+  const client = new WebSocket(url, "corptie.session.v1", {headers: {authorization: "Bearer test"}});
+  await once(client, "open");
+  assert.equal(client.protocol, "corptie.session.v1");
+  client.send(JSON.stringify({type: "hello", version: 1}));
+  const [ready] = await once(client, "message");
+  assert.equal(JSON.parse(ready).type, "ready");
+  client.close();
+  await once(client, "close");
+});
+
+test("a committed wake racing the first read follows the snapshot and caughtUp even without further input", async () => {
+  const ws = new EventEmitter();
+  ws.readyState = WebSocket.OPEN;
+  ws.bufferedAmount = 0;
+  const frames = [];
+  ws.send = value => frames.push(JSON.parse(value));
+  let release;
+  const blocked = new Promise(resolve => { release = resolve; });
+  const hub = new SessionSyncSocketServer({sessionAPI: {
+    session: async () => ({sessionId}),
+    store: {readSessionSync: async (_id, after) => after === null ? blocked :
+      {revision: "2", baseRevision: "1", changes: [{revision: "2", ops: [{op: "timeline.delete", itemId: "gone"}]}]}}
+  }});
+  hub.attach(ws, {deviceId: "paired"}, () => ({deviceId: "paired"}));
+  try {
+    ws.emit("message", '{"type":"hello"}', false);
+    ws.emit("message", JSON.stringify({type: "subscribe", scope: "session", subscriptionId: "s", sessionId}), false);
+    hub.wake([sessionId]);
+    await new Promise(resolve => setTimeout(resolve, 60));
+    release({revision: "1", snapshot: {items: [], execution: {turns: []}}});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(frames.map(f => f.type), ["ready", "snapshot", "caughtUp", "delta"]);
+    assert.equal(frames.at(-1).baseRevision, "1");
+  } finally { ws.emit("close"); }
+});
+
+function commandConnection(sessionAPI) {
+  const ws = new EventEmitter();
+  ws.readyState = WebSocket.OPEN;
+  ws.bufferedAmount = 0;
+  ws.send = value => ws.emit("frame", JSON.parse(value));
+  const identity = {deviceId: "paired"};
+  new SessionSyncSocketServer({sessionAPI, resourceWritesAllowed: true}).attach(ws, identity, () => identity);
+  ws.emit("message", '{"type":"hello"}', false);
+  return {
+    async request(commandId, operation, params) {
+      const response = once(ws, "frame");
+      ws.emit("message", JSON.stringify({type: "command", commandId, sessionId, operation, params}), false);
+      const [receipt] = await response;
+      return receipt;
+    },
+    close() { ws.emit("close"); }
+  };
+}
+
+test("lost interrupt receipt can be requested again without stopping a newer turn", async () => {
+  const rows = new Map();
+  let stops = 0;
+  const messageStore = {
+    async claimClientCommandReceipt({requestId, fingerprint}) {
+      if (rows.has(requestId)) {
+        if (rows.get(requestId).fingerprint !== fingerprint) throw Object.assign(new Error(), {code: "IDEMPOTENCY_CONFLICT"});
+        return {inserted: false};
+      }
+      rows.set(requestId, {fingerprint, status: "dispatching"});
+      return {inserted: true};
+    },
+    readClientCommandReceipt: async (_, requestId) => rows.get(requestId)
+  };
+  const connection = commandConnection({
+    messageStore, session: async () => ({sessionId, session: {}}),
+    actions: async () => ({interrupt: {available: true}}),
+    stop: async (id, source, options) => {
+      stops++;
+      assert.equal(id, sessionId);
+      assert.equal(source.deviceId, "paired");
+      assert.equal(options.expectedTurnId, "old");
+      throw Object.assign(new Error(), {code: "SESSION_INTERRUPT_TARGET_CHANGED"});
+    },
+    store: { readSessionSyncTerminal: async () => ({op: "turn.finish", turnId: "old", outcome: "succeeded"}) },
+    update: async (_, requestId, status, error_code, result) =>
+      Object.assign(rows.get(requestId), {status, error_code, result_json: JSON.stringify(result)})
+  });
+  try {
+    const accepted = await connection.request("cmd", "interrupt", {turnId: "old"});
+    assert.equal(accepted.status, "accepted");
+    assert.equal(accepted.turn.outcome, "succeeded");
+    assert.deepEqual(await connection.request("cmd", "interrupt", {turnId: "old"}), accepted);
+    const conflict = await connection.request("cmd", "interrupt", {turnId: "new"});
+    assert.equal(conflict.error.code, "IDEMPOTENCY_CONFLICT");
+    assert.equal(stops, 1);
+  } finally { connection.close(); }
+});
+
+test("send maps its command and draft to the authenticated durable message receipt", async () => {
+  const connection = commandConnection({
+    session: async () => ({sessionId}),
+    reliableMessage: async (principal, id, input, authenticate, intent) => {
+      assert.equal(authenticate().deviceId, principal.deviceId);
+      assert.equal(id, sessionId);
+      assert.match(input.requestId, /^[a-f0-9]{64}$/);
+      assert.equal(input.text, "消息");
+      assert.equal(intent.commandId, "command");
+      return {messageId: "server-message"};
+    }
+  });
+  try {
+    assert.deepEqual(await connection.request("command", "send", {text: "消息", clientMessageId: "draft"}), {
+      type: "receipt", commandId: "command", sessionId, status: "accepted", messageId: "server-message", clientMessageId: "draft"
+    });
+    const invalid = await connection.request("other", "send", {text: "消息"});
+    assert.equal(invalid.status, "rejected");
+    assert.equal(invalid.error.code, "INVALID_COMMAND");
+  } finally { connection.close(); }
+});
+
+const validateWireFrame = new Ajv2020({allErrors: true}).compile(schema);
+
+for (const scenario of scenarios) {
+  test(`server frames match the shared scenario: ${scenario.name}`, async t => {
+    const {initial, expect: projection, frames: [expected]} = scenario;
+    const id = initial.sessionId;
+    const store = await database(t, id);
+    const writeTurn = (turnId, executionStatus, details = {}) => store.upsertSessionTurn({
+      sessionId: id, bindingId: "b", routingVersion: 1, turnId, executionStatus, ...details
+    });
+    writeTurn("t7", "running");
+    if (initial.activeTurnId !== "t7") writeTurn(initial.activeTurnId, "running");
+    if (scenario.name === "final-body-and-terminal") {
+      store.upsertTimelineItemProjection(id, {id: "m9", turnId: "t7", bindingId: "b", type: "agentMessage",
+        status: "completed", turnStatus: "completed", presentationRole: "final_answer", text: "完成"});
+    }
+    // This synthetic baseline represents the initial state specified by the fixture.
+    store.db.run("INSERT INTO session_sync_changes(session_id,revision,kind,object_id) VALUES(?,CAST(? AS INTEGER),'item','baseline')",
+      [id, initial.revision]);
+    switch (scenario.name) {
+      case "final-body-and-terminal": writeTurn("t7", "completed", {finalItemId: "m9"}); break;
+      case "old-terminal-preserves-active-turn": writeTurn("t7", "cancelled"); break;
+      case "quota-error-without-text": writeTurn("t7", "failed", {failure: {code: "PROVIDER_QUOTA_EXHAUSTED"}}); break;
+      default: assert.fail(`Missing producer setup for ${scenario.name}`);
+    }
+
+    const frames = [];
+    const socket = new EventEmitter();
+    socket.readyState = WebSocket.OPEN;
+    socket.bufferedAmount = 0;
+    socket.send = json => frames.push(JSON.parse(json));
+    const api = {session: async () => ({sessionId: id}), store: {
+      readSessionSync: (target, cursor) => readSessionSync(store, target, cursor)
+    }};
+    new SessionSyncSocketServer({sessionAPI: api}).attach(socket, {deviceId: "device"}, () => ({deviceId: "device"}));
+    try {
+      socket.emit("message", '{"type":"hello"}', false);
+      socket.emit("message", JSON.stringify({type: "subscribe", scope: "session", sessionId: id,
+        subscriptionId: expected.subscriptionId, afterRevision: initial.revision}), false);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(frames.map(frame => frame.type), ["ready", "delta", "caughtUp"]);
+      for (const frame of frames) assert.equal(validateWireFrame(frame), true, JSON.stringify(validateWireFrame.errors));
+      const actual = structuredClone(frames[1]);
+      // Fixtures specify core fields. Rich message data stays on the actual wire.
+      for (const change of actual.changes) {
+        for (const op of change.ops) if (op.op === "message.upsert") {
+          assert.equal(op.item.type, "agentMessage");
+          delete op.item;
+        }
+      }
+      assert.deepEqual(actual, expected);
+      assert.equal(frames[2].revision, projection.revision);
+      const {snapshot} = readSessionSync(store, id, null);
+      assert.equal(snapshot.execution.activeTurnId, projection.activeTurnId);
+    } finally { socket.emit("close"); }
+  });
+}

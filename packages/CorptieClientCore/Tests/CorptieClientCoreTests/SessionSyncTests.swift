@@ -1,0 +1,183 @@
+import Foundation
+import CryptoKit
+import Testing
+@testable import CorptieClientCore
+
+@Suite(.timeLimit(.minutes(1)))
+struct SessionSyncTests {
+    private func json(_ string: String) throws -> SyncValue {
+        try JSONDecoder().decode(SyncValue.self, from: Data(string.utf8))
+    }
+
+    @Test func crossLanguageExamples() throws {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { root.deleteLastPathComponent() }
+        let url = root.appendingPathComponent("apps/backend/tests/fixtures/session-sync-v1.json")
+        let examples = try JSONDecoder().decode([SyncValue].self, from: Data(contentsOf: url))
+        let names = Set(examples.compactMap { $0["name"].text })
+        #expect(names.isSuperset(of: ["final-body-and-terminal", "old-terminal-preserves-active-turn", "quota-error-without-text"]))
+        for example in examples {
+            let initial = example["initial"]
+            let expect = example["expect"]
+            var projection = SessionSyncProjection(id: try initial.required("sessionId"))
+            projection.view.activeTurnID = initial["activeTurnId"].text
+            projection.view.revision = try initial.required("revision")
+            for frame in try example.list("frames") {
+                let changed = try projection.apply(frame, scope: "session")
+                #expect(changed)
+                let duplicate = try projection.apply(frame, scope: "session")
+                #expect(!duplicate)
+            }
+            let view = projection.view
+            #expect(view.activeTurnID == expect["activeTurnId"].text)
+            #expect(view.revision == expect["revision"].text)
+            for (id, status) in expect["outcomeByTurn"].fields {
+                #expect(view.turns[id]?.status == status.text)
+            }
+            if let terminal = view.latestFinishedTurnID, let turn = view.turns[terminal] {
+                for id in expect["finalMessageIds"].items.compactMap(\.text) {
+                    #expect(turn.finalMessageIDs.contains(id))
+                    #expect(view.messages.contains { $0.id == id && !$0.text.isEmpty && $0.presentationRole == "final_answer" })
+                }
+                if expect["visibleError"] != .null {
+                    let error = try expect["visibleError"].decode(SessionSyncFailure.self)
+                    #expect(turn.error == error)
+                }
+            } else { Issue.record("Missing committed terminal turn") }
+        }
+    }
+
+    @Test func mandatoryUnknownOpRollsBackWholeFrame() throws {
+        var projection = SessionSyncProjection(id: "a")
+        projection.view.revision = "999999999999999999999"
+        let delta = try json(#"{"type":"delta","baseRevision":"999999999999999999999","revision":"1000000000000000000000","changes":[{"revision":"1000000000000000000000","ops":[{"op":"turn.start","turnId":"wrong"},{"op":"future.operation"}]}]}"#)
+        #expect(throws: SyncMergeError.self) { try projection.apply(delta, scope: "session") }
+        #expect(projection.view.revision == "999999999999999999999")
+        #expect(projection.view.activeTurnID == nil)
+        let successor = try SyncRevision(.string("999999999999999999999")).successor()
+        #expect(successor == "1000000000000000000000")
+        #expect(throws: SyncMergeError.self) { try SyncRevision(.number(1)) }
+    }
+
+    @Test func encryptedCheckpointRetainsWholeBaselineInItsScope() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let key = SymmetricKey(size: .bits256)
+        let cache = try SessionSyncCache(scope: "server/user-a", key: key, directory: directory)
+        let other = try SessionSyncCache(scope: "server/user-b", key: key, directory: directory)
+        var original = SessionSyncProjection(id: "s")
+        let snapshot = try json(#"{"type":"snapshot","revision":"9007199254740993","snapshot":{"items":[{"id":"m","text":"正文","type":"agentMessage"}],"execution":{"activeTurnId":"t","turns":[{"turnId":"t","status":"running"}]}}}"#)
+        _ = try original.apply(snapshot, scope: "session")
+        try cache.save(#require(original.checkpoint))
+        let cached = try cache.load("s")
+        let restored = try #require(cached)
+        #expect(restored.view.revision == original.view.revision)
+        #expect(restored.view.activeTurnID == "t")
+        #expect(restored.view.messages.first?.text == "正文")
+        #expect(try other.load("s") == nil)
+        try cache.remove("s")
+        #expect(try cache.load("s") == nil)
+    }
+
+    @Test func lostReceiptResendsSameCommandAndRejectionNamesOriginalBubble() async throws {
+        let first = TestSessionSocket(), second = TestSessionSocket()
+        let pool = SocketPool([first, second])
+        let client = SessionSyncClient(connect: { try await pool.open() }, history: { _, _ in throw CancellationError() })
+        let handle = await client.openSession("s1")
+        _ = try await first.handshake()
+        let sending = Task { try await client.send(.init(text: "hello", clientMessageID: "m"), to: "s1", commandID: "stable") }
+        var initial = first.outgoing.stream.makeAsyncIterator()
+        let original = await initial.next()
+        #expect(original?["commandId"].text == "stable")
+        first.close()
+        _ = try await second.handshake()
+        var resumed = second.outgoing.stream.makeAsyncIterator()
+        let replayed = await resumed.next()
+        #expect(replayed == original)
+        second.push(["type": .string("receipt"), "commandId": .string("stable"), "status": .string("rejected"),
+                     "error": .object(["code": .string("QUOTA"), "message": .string("无额度"), "retryable": .bool(false)])])
+        let receipt = try await sending.value
+        #expect(receipt.error?.code == "QUOTA")
+        for await view in handle.updates where view.rejectedCommands["stable"] != nil {
+            #expect(view.rejectedMessageIDs["stable"] == "m")
+            break
+        }
+        await handle.close()
+        await client.shutdown()
+    }
+
+    @Test func observersShareConnectionAndReconnectDiscardsPartialBatch() async throws {
+        let first = TestSessionSocket(), second = TestSessionSocket()
+        let pool = SocketPool([first, second])
+        let client = SessionSyncClient(connect: { try await pool.open() }, history: { _, _ in throw CancellationError() })
+        let window = await client.openSession("s1")
+        let other = await client.openSession("s1")
+        let original = try await first.handshake()
+        first.push(["type": .string("snapshot"), "subscriptionId": .string(original),
+                    "revision": .string("81"), "snapshot": .object(["items": .array([])])])
+        first.push(["type": .string("caughtUp"), "subscriptionId": .string(original), "revision": .string("81")])
+        for await update in window.updates where update.status == .live { break }
+        await window.close()
+        let logical = Data(#"{"type":"delta","subscriptionId":"SUB","revision":"82","baseRevision":"81","changes":[{"revision":"82","ops":[{"op":"turn.start","turnId":"t"}]}]}"#.replacingOccurrences(of: "SUB", with: original).utf8)
+        first.pushPart(logical.prefix(20), subscription: original, index: 0)
+        first.close()
+        let restored = try await second.handshake(after: "81")
+        let replacement = Data(String(decoding: logical, as: UTF8.self).replacingOccurrences(of: original, with: restored).utf8)
+        second.pushPart(replacement.prefix(20), subscription: restored, index: 0)
+        second.pushPart(replacement.dropFirst(20), subscription: restored, index: 1)
+        var sawCommit = false
+        for await update in other.updates where update.revision == "82" {
+            #expect(update.activeTurnID == "t")
+            sawCommit = true
+            break
+        }
+        #expect(sawCommit)
+        #expect(original != restored)
+        await other.close()
+        await client.shutdown()
+    }
+}
+
+private actor SocketPool {
+    var sockets: [TestSessionSocket]
+    init(_ sockets: [TestSessionSocket]) { self.sockets = sockets }
+    func open() throws -> any SessionSyncSocket {
+        guard !sockets.isEmpty else { throw CancellationError() }
+        return sockets.removeFirst()
+    }
+}
+
+private final class TestSessionSocket: SessionSyncSocket {
+    let incoming = AsyncStream<Data>.makeStream()
+    let outgoing = AsyncStream<SyncValue>.makeStream()
+    func send(_ text: String) async throws {
+        outgoing.continuation.yield(try JSONDecoder().decode(SyncValue.self, from: Data(text.utf8)))
+    }
+    func receive() async throws -> Data {
+        var iterator = incoming.stream.makeAsyncIterator()
+        guard let data = await iterator.next() else { throw URLError(.networkConnectionLost) }
+        return data
+    }
+    func close() {
+        incoming.continuation.finish()
+        outgoing.continuation.finish()
+    }
+    func push(_ fields: [String: SyncValue]) {
+        if let data = try? JSONEncoder().encode(fields) { incoming.continuation.yield(data) }
+    }
+    func pushPart(_ bytes: Data, subscription: String, index: Int) {
+        push(["type": .string("batchPart"), "subscriptionId": .string(subscription), "batchId": .string("batch"),
+              "partIndex": .number(Double(index)), "partCount": .number(2), "data": .string(bytes.base64EncodedString())])
+    }
+    func handshake(after: String? = nil) async throws -> String {
+        var iterator = outgoing.stream.makeAsyncIterator()
+        let hello = await iterator.next()
+        #expect(hello?["type"].text == "hello")
+        push(["type": .string("ready"), "connectionId": .string("c"), "heartbeatMs": .number(15000), "maxFrameBytes": .number(262144)])
+        let sub = await iterator.next()
+        #expect(sub?["type"].text == "subscribe")
+        #expect(sub?["scope"].text == "session")
+        #expect(sub?["afterRevision"].text == after)
+        return try #require(sub?["subscriptionId"].text)
+    }
+}

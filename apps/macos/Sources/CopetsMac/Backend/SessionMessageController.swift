@@ -125,6 +125,9 @@ final class SessionMessageController {
                 let requestStartedAtMs = SessionMessageLatencyTrace.nowMs
                 var request = URLRequest(url: baseURL.appending(path: "sessions/\(session.id)/messages"))
                 request.httpMethod = "POST"
+                if images.isEmpty, !isChoiceSelection, presentsAcknowledgedUserMessage, !trimmed.hasPrefix("/") {
+                    request.setValue("1", forHTTPHeaderField: "X-Corptie-Session-Sync")
+                }
                 request.setValue("application/json", forHTTPHeaderField: "content-type")
                 request.setValue(latencyTrace.traceId, forHTTPHeaderField: "x-corptie-message-trace-id")
                 request.setValue(String(latencyTrace.clickedAtMs), forHTTPHeaderField: "x-corptie-message-clicked-at-ms")
@@ -176,11 +179,17 @@ final class SessionMessageController {
                 // projection atomically; a server echo replaces the local row.
                 if presentsAcknowledgedUserMessage,
                    !["session-command", "collaboration-confirmation", "session-channel-authorization"].contains(decoded?.mode ?? "") {
+                    let acknowledgedID = decoded?.messageId ?? messageID
+                    if acknowledgedID != messageID,
+                       let detail = timelineLocalOverlay.removeSubmission(messageID: messageID, sessionID: session.id,
+                                                                          from: cachedDetail(session.id)) {
+                        storeDetail(detail, session.id)
+                    }
                     appendAcknowledgedUserMessage(
                         trimmed,
                         images: images,
                         localImages: localImages,
-                        messageID: messageID,
+                        messageID: acknowledgedID,
                         deliveryID: deliveryID,
                         to: session
                     )

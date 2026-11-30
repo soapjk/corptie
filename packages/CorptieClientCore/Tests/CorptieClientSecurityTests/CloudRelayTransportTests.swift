@@ -4,6 +4,21 @@ import CorptieClientCore
 @testable import CorptieClientSecurity
 
 struct CloudRelayTransportTests {
+    @Test(.timeLimit(.minutes(1))) func sessionSocketPreservesFrameBoundariesAcrossRelayChunks() async throws {
+        let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1")!)
+        let channel = RelayLoopbackChannel()
+        let client = CloudRelayHTTPClient(endpoint: endpoint, channel: channel)
+        let socket = try await client.transport().openSessionSyncSocket()
+        let body = String(repeating: "正文", count: 9000)
+        try await socket.send(body)
+        try await socket.send("next")
+        let first = try await socket.receive()
+        let second = try await socket.receive()
+        #expect(first == Data(body.utf8))
+        #expect(second == Data("next".utf8))
+        socket.close()
+        await client.close()
+    }
     @Test func imageVariantSurvivesRelayResponseHeaderAllowlist() throws {
         let response = try #require(HTTPURLResponse(url: URL(string: "http://localhost/image")!, statusCode: 200,
             httpVersion: nil, headerFields: ["X-Corptie-Image-Variant":"preview", "Content-Length":"100"])!)
@@ -208,6 +223,10 @@ private actor RelayLoopbackChannel: CloudRelaySecureChannel {
                 )
                 try respond(to: complete)
             } else { uploads[message.id] = upload }
+            return
+        }
+        if message.kind == .syncData {
+            enqueue(plaintext)
             return
         }
         guard message.kind == .request else { return }
