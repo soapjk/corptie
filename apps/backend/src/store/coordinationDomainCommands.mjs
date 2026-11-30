@@ -338,7 +338,7 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
       retryReviewId:["CHILD_REVIEW_FAILED","CHILD_REVIEW_NEEDS_ACTION"].includes(lastDispatch?.error_code)?lastDispatch.dispatch_id:null,
       canPreviewArtifacts:Boolean(task.parent_task_id&&!task.deletion_status),operation:latest?childDelivery.read(latest.operation_id):null};
   };
-  handlers.childDeliveryNotifyShadowBlocked=(id,revision)=>{const operation=childDelivery.getOperation(id);if(operation?.state==='blocked'&&operation.revision===revision)return childDelivery.onShadowBlocked(operation);return null;};
+  handlers.childDeliveryNotifyShadowBlocked=(id,updatedAt)=>{const operation=childDelivery.getOperation(id);if(operation?.state==='blocked'&&operation.updatedAt===updatedAt)return childDelivery.onShadowBlocked(operation);return null;};
   handlers.readExecutionChecklistTool=input=>{if(input.arguments?.action!=='get')fail('CHECKLIST_READ_ONLY');return executeChecklistTool(checklists,input);};
   handlers.mutateExecutionChecklistTool=input=>{if(input.arguments?.action==='get')fail('CHECKLIST_ACTION_REQUIRED');return executeChecklistTool(checklists,input);};
   handlers.readVerificationBudgetTool=(context,args)=>{budget.statusIndex=null;return {...budget.inspect(context,args),defaultLimit:budget.defaultLimit(),defaultEnabled:budget.defaultEnabled(),workflow:'整条指令及其子任务的开发代码与测试代码全部完成后，统一提交 run；不要逐模块运行验证。原生 Shell 未受强制限制。'};};

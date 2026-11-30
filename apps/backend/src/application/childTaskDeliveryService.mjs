@@ -147,13 +147,8 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
       throw error;
     }
   }
-  async executeDeliveryEffect({operationId,expectedRevision},claim = null) {
-    if (expectedRevision != null) {
-      await this.inFlight.get(operationId);
-      const current = await this.repository.getOperation(operationId);
-      if (current?.revision !== expectedRevision || current.state !== "waiting") return;
-    }
-    if(this.inFlight.has(operationId))return this.inFlight.get(operationId);
+  async executeDeliveryEffect({operationId},claim = null) {
+    while (this.inFlight.has(operationId)) await this.inFlight.get(operationId);
     const flight=this.drive(operationId,claim).finally(async()=>{this.inFlight.delete(operationId);if(this.pending.delete(operationId))await this.wake(operationId);});
     this.inFlight.set(operationId,flight);return flight;
   }
@@ -181,8 +176,15 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     const current=await this.prepareVersion(operation.taskId,{operationId:operation.operationId,preserveStartup:operation.progress.preserveStartup,revalidate:async()=>(await this.assertAuthority(operation.operationId)),policyVersion:operation.snapshot.version});
     return this.refreshInputs(operation,current);
   }
-  sourceDelivered(git, path) {
-    return this.gitWorkspaces.gitSucceeds(path, ["merge-base", "--is-ancestor", git.headOid, "HEAD"]);
+  async sourceDelivered(git, path) {
+    try {
+      await this.gitWorkspaces.runGit(path, ["merge-base", "--is-ancestor", git.headOid, "HEAD"]);
+      return true;
+    } catch (error) {
+      if (error.code === 1) return false;
+      throw failure("CHILD_DELIVERY_GIT_INSPECTION_FAILED",
+        `无法核对父工作树 ${git.parentWorktreeId} 与子提交 ${git.headOid}：${redactInlineSecrets(String(error.stderr || error.message)).slice(0,500)}`);
+    }
   }
 
   async readDeliveryJob(id) {
@@ -411,7 +413,7 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     let operation=(await this.repository.getOperation(id));
     if(!operation || ["completed","blocked","superseded"].includes(operation.state)) return operation;
     operation=await this.repository.claimOperation(operation,claim);
-    if (operation.state === "waiting") return operation;
+    if (!operation || operation.state !== "running") return operation;
     try {
       if(operation.phase!=="cleanup" || !operation.progress.deletionOperationId) await this.assertVersion(operation);
       operation=(await this.repository.getOperation(id));
@@ -465,7 +467,11 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
         throw error;
       }
       operation=(await this.repository.getOperation(id));
-      if (operation?.state === "superseded") return operation;
+      if (!operation || ["superseded","completed"].includes(operation.state)) return operation;
+      if (error.code === "CHILD_DELIVERY_CHANGED" && ["queued","running","waiting"].includes(operation.state)) {
+        await this.wake(id);
+        return operation;
+      }
       const errorCode = error.waitingForDirectCommit ? COMMIT_WAIT : error.code ?? "CHILD_DELIVERY_FAILED";
       if (errorCode === "SESSION_BUSY" && operation.phase === "cleanup") error.wait ??= {condition:"session_idle"};
       if (error.wait) return this.park(operation,{errorCode,errorMessage:String(error.message).slice(0,1000),
@@ -481,7 +487,7 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
       return failed;
     }
   }
-  async notifyShadowBlocked(operation){return (await this.store.command('childDeliveryNotifyShadowBlocked',[operation.operationId,operation.revision]));}
+  async notifyShadowBlocked(operation){return (await this.store.command('childDeliveryNotifyShadowBlocked',[operation.operationId,operation.updatedAt]));}
 }
 installCoordinationMethods(ChildTaskDeliveryService,'childDelivery');
 function failure(code,message){return Object.assign(new Error(message),{code,statusCode:409});}

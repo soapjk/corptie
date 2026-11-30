@@ -11,7 +11,7 @@ export class ChildTaskDeliveryRepository {
     if (active) throw failure("CHILD_DELIVERY_ACTIVE", "该子任务已有收尾作业。");
     const id = `child-delivery:${randomUUID()}`, now = new Date().toISOString();
     this.store.runInTransaction(() => {
-      this.store.db.run("UPDATE child_task_delivery_operations SET state='superseded',progress_json=json_set(progress_json,'$.supersededByOperationId',?),updated_at=?,revision=revision+1 WHERE child_task_id=? AND state='blocked'",[id,now,snapshot.taskId]);
+      this.store.db.run("UPDATE child_task_delivery_operations SET state='superseded',progress_json=json_set(progress_json,'$.supersededByOperationId',?),updated_at=? WHERE child_task_id=? AND state='blocked'",[id,now,snapshot.taskId]);
       this.store.db.run(`INSERT INTO child_task_delivery_operations
       (operation_id,child_task_id,parent_task_id,project_id,approval_operation_id,snapshot_json,actor_json,created_at,updated_at)
       VALUES (?,?,?,?,?,?,?,?,?)`, [id,snapshot.taskId,snapshot.parentTaskId,snapshot.projectId,approval.operationId,
@@ -29,13 +29,20 @@ export class ChildTaskDeliveryRepository {
       createdAt: row.created_at, updatedAt: row.updated_at } : null;
   }
   advanceOperation(operation, patch) {
-    const next = { ...operation, ...patch };
+    const current = this.getOperation(operation.operationId);
+    if (!current || current.phase !== operation.phase || current.state !== operation.state ||
+        current.revision !== operation.revision ||
+        (patch.progress && JSON.stringify(current.progress) !== JSON.stringify(operation.progress))) {
+      throw failure("CHILD_DELIVERY_CHANGED", "交付步骤已更新。");
+    }
+    const next = {...current,...patch};
+    const sourceChanged = next.snapshot.git?.headOid !== current.snapshot.git?.headOid ||
+      JSON.stringify(next.snapshot.artifacts) !== JSON.stringify(current.snapshot.artifacts);
     this.store.runInTransaction(()=>{
     this.store.db.run(`UPDATE child_task_delivery_operations SET state=?,phase=?,snapshot_json=?,progress_json=?,error_code=?,error_message=?,
-      revision=revision+1,updated_at=? WHERE operation_id=? AND revision=?`,
+      revision=revision+?,updated_at=? WHERE operation_id=?`,
     [next.state,next.phase,JSON.stringify(next.snapshot),JSON.stringify(next.progress),next.errorCode ?? null,next.errorMessage ?? null,
-      new Date().toISOString(),operation.operationId,operation.revision]);
-    if (Number(this.store.selectOne("SELECT changes() AS count").count) !== 1) throw failure("CHILD_DELIVERY_CHANGED", "收尾状态已变化。");
+      Number(sourceChanged),new Date().toISOString(),operation.operationId]);
     // Make the bounded parent record visible through the existing state stream.
     this.store.db.run("UPDATE tasks SET resource_version=resource_version+1 WHERE id IN (?,?)",[operation.parentTaskId,operation.taskId]);
     });

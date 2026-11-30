@@ -4,6 +4,7 @@ import {CoordinationEffectDispatcher} from "../src/application/coordinationEffec
 import { CoordinationProgressService } from "../src/application/coordinationProgressService.mjs";
 import { ClientResourceAPI } from "../src/application/clientResourceAPI.mjs";
 import assert from "node:assert/strict";
+import {execFileSync} from "node:child_process";
 import { access, mkdir, mkdtemp, readFile, rename, rmdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -501,10 +502,10 @@ test("a snapshot child merged independently can finish its paused delivery", asy
     return {path:f.directory, branchName:"task/parent"};
   }};
   let merged = false;
-  f.service.gitWorkspaces = {gitOutput:async () => "changed-tree",gitSucceeds:async (path,args) => {
+  f.service.gitWorkspaces = {gitOutput:async () => "changed-tree",runGit:async (path,args) => {
     assert.equal(path, f.directory);
     assert.deepEqual(args, ["merge-base","--is-ancestor",git.headOid,"HEAD"]);
-    return merged;
+    if (!merged) throw Object.assign(Error("not merged"),{code:1});
   }};
   f.service.jobs = {get:async () => ({status:"paused",phase:"conflict"})};
   await assert.rejects(f.service.ensureCodeDelivered(operation), {code:"CHILD_DELIVERY_GIT_PAUSED"});
@@ -539,7 +540,7 @@ test("resource release resumes only the bound Git job; queued child input surviv
   f.service.jobs = {get:() => job,retry:id => attempts.push(id),createAcceptedChildDelivery:() => assert.fail("duplicate Git job")};
   const actualPort=f.service.store;
   f.service.store=new Proxy(actualPort,{get(target,key){if(key==='getGitWorktree')return async()=>({path:f.directory});const value=Reflect.get(target,key);return typeof value==='function'?value.bind(target):value;}});
-  f.service.gitWorkspaces.gitSucceeds = async () => false;
+  f.service.gitWorkspaces.runGit = async () => {throw Object.assign(Error("not merged"),{code:1});};
   override(f.service, "assertAuthority", id => assert.equal(id, operation.operationId));
   f.store.createWorkspace({workspaceId:"workspace:merge",kind:"linkedLocal",ownership:"userManaged",rootPath:f.directory});
   f.store.db.run("INSERT INTO git_repositories(repository_id,workspace_id,common_git_dir,discovered_at,last_validated_at) VALUES (?,?,?,?,?)",
@@ -1019,7 +1020,7 @@ test("a release commits exactly one continuation for the parked delivery across 
   t.after(()=>restored.close());
   const phase = () => restored.selectOne(`SELECT json_extract(payload_json,'$.phase') AS phase FROM event_outbox
     WHERE event_type='child.delivery' AND json_extract(payload_json,'$.input.operationId')=?
-      AND json_extract(payload_json,'$.input.expectedRevision')=?`,[id,parked.revision]).phase;
+`,[id]).phase;
   assert.equal(phase(),"waiting");
   restored.updateWorktreeIntegrationJob(owner.id,{phase:"still_merging"});
   assert.equal(phase(),"waiting");
@@ -1108,7 +1109,7 @@ test("session release commits the original cleanup continuation, including relea
   assert.equal(subscription(),null);
   current=await f.service.park(current,{errorCode:"SESSION_BUSY"},wait);
   assert.equal(subscription(),null);
-  const row=f.store.selectOne("SELECT payload_json FROM event_outbox WHERE event_type='child.delivery' AND json_extract(payload_json,'$.input.expectedRevision')=? AND json_extract(payload_json,'$.input.operationId')=?",[current.revision,id]);
+  const row=f.store.selectOne("SELECT payload_json FROM event_outbox WHERE event_type='child.delivery' AND json_extract(payload_json,'$.input.operationId')=?",[id]);
   assert.equal(JSON.parse(row.payload_json).phase,"pending");
   const final = await settled(f,id);
   assert.equal(final.state,"completed",final.errorMessage);
@@ -1131,9 +1132,9 @@ for (const legacy of [false,true]) test(`startup reconciles a cleanup claim with
   await f.service.store.recoverCoordinationEffects({});
   const next=await f.service.getOperation(id);
   assert.equal(next.state,"waiting");
-  assert.equal(next.revision,op.revision+1);
+  assert.equal(next.revision,op.revision);
   assert.equal(next.progress.deletionOperationId,deletion.operationId);
-  assert.equal((await f.service.store.readCoordinationEffect(effect.outbox_id)).phase,"completed");
+  assert.equal((await f.service.store.readCoordinationEffect(effect.outbox_id)).phase,"pending");
 });
 
 for (const afterLocalErase of [false,true]) test(`startup resumes nested deletion (local erase complete: ${afterLocalErase})`,async t=>{
@@ -1160,4 +1161,60 @@ for (const afterLocalErase of [false,true]) test(`startup resumes nested deletio
   assert.equal((await f.service.getOperation(id)).state,'waiting');
   assert.equal(f.store.selectOne("SELECT json_extract(payload_json,'$.outcome') outcome FROM event_outbox WHERE outbox_id=?",[pass.effectId]).outcome,'interrupted');
   assert.ok((await f.service.store.claimTaskDeletionPass(deletion.operationId)).claimId);
+});
+
+test("resource notifications coalesce during a claim and preserve the product revision", async t => {
+  const f = await fixture(t);
+  const {childDelivery:{operationId:id}} = await f.accept(await f.issue("coalesced"));
+  const port = f.service.store;
+  const [slot] = await port.readPendingCoordinationEffects({kinds:["child.delivery"]});
+  const first = await port.claimCoordinationEffect(slot.effectId);
+  const original = await f.service.getOperation(id);
+  const running = await f.service.claimOperation(original,first);
+  await Promise.all([f.service.wake(id),f.service.wake(id)]);
+  assert.deepEqual(await port.readPendingCoordinationEffects({kinds:["child.delivery"]}),[]);
+  await f.service.advance(running,{state:"waiting"});
+  await port.settleCoordinationEffect(slot.effectId,{claimId:first.claimId,outcome:"completed"});
+  const second = await port.claimCoordinationEffect(slot.effectId);
+  assert.ok(second.claimId);
+  await port.settleCoordinationEffect(slot.effectId,{claimId:first.claimId,outcome:"completed"});
+  assert.equal((await port.readCoordinationEffect(slot.effectId)).claimId,second.claimId);
+  assert.equal((await f.service.getOperation(id)).revision,original.revision);
+});
+
+test("startup rechecks a missing code receipt against the original parent after job retirement", async t => {
+  const f = await fixture(t);
+  const {childDelivery:{operationId:id}} = await f.accept(await f.issue("retired-merge"));
+  const op = await f.service.getOperation(id);
+  const runGit = (...args) => execFileSync("git",["-C",f.directory,...args],{encoding:"utf8"});
+  runGit("init","--quiet");
+  runGit("-c","user.name=Fixture","-c","user.email=test@localhost","-c","commit.gpgsign=false",
+    "commit","--quiet","--allow-empty","-m","accepted child");
+  const git = {repositoryId:"repo",worktreeId:"child",parentWorktreeId:"parent",headOid:runGit("rev-parse","HEAD").trim()};
+  await f.service.advance(op,{state:"blocked",errorCode:"CHILD_DELIVERY_RECEIPT_MISSING",
+    snapshot:{...op.snapshot,version:3,git},progress:{executionStopped:true,gitJobId:"retired"}});
+  const [slot] = await f.service.store.readPendingCoordinationEffects({kinds:["child.delivery"]});
+  const claim = await f.service.store.claimCoordinationEffect(slot.effectId);
+  await f.service.store.settleCoordinationEffect(slot.effectId,{claimId:claim.claimId,outcome:"unknown",errorCode:"CHILD_DELIVERY_CHANGED"});
+  await f.service.recover();
+  const resumed = await f.service.getOperation(id);
+  assert.equal(resumed.state,"queued");
+  assert.equal(resumed.approvalOperationId,op.approvalOperationId);
+  const port = f.service.store;
+  f.service.store = new Proxy(port,{get(target,key){
+    if (key === "getGitWorktree") return async worktree => {assert.equal(worktree,"parent");return {path:f.directory};};
+    return Reflect.get(target,key);
+  }});
+  f.service.gitWorkspaces.runGit = async (path,args) => {
+    assert.equal(path,f.directory);
+    return runGit(...args);
+  };
+  f.service.jobs.get = () => assert.fail("Git ancestry already proves delivery");
+  f.service.assertVersion = async operation => operation;
+  f.service.ensureCleanup = async operation => {
+    assert.equal(operation.phase,"cleanup");
+    assert.equal(operation.progress.codeDelivered,true);
+    return operation;
+  };
+  assert.equal((await settled(f,id)).state,"completed");
 });

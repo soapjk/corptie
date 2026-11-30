@@ -2015,9 +2015,9 @@ function makeCoordinationEffectDispatcher() {
       "verification.resume": ({ instructionId }) => verificationBudgetService.resumeBudget(instructionId),
       "child.delivery": (input, claim) => childTaskDeliveryService.executeDeliveryEffect(input, claim),
       "integration.answer": input => worktreeIntegrationJobService.resumeConflictAnswer(input),
-      "child.shadow_blocked": async ({ operationId, revision }) => {
+      "child.shadow_blocked": async ({ operationId, revision, updatedAt }) => {
         const operation = await childTaskDeliveryService.repository.getOperation(operationId);
-        if (operation?.state === "blocked" && operation.revision === revision) await shadowSessionService.deliveryBlocked(operation, sessionMailbox);
+        if (operation?.state === "blocked" && (updatedAt ? operation.updatedAt === updatedAt : operation.revision === revision)) await shadowSessionService.deliveryBlocked(operation, sessionMailbox);
       },
       "child.reclaim": input => childTaskReclamationService.executeEffect(input),
       "child.purge_page": ({ taskId }) => childTaskReclamationService.purgePage(taskId)

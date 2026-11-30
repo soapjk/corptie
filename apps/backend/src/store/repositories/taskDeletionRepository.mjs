@@ -91,7 +91,7 @@ export class TaskDeletionRepository {
         [operationId, id, key, JSON.stringify(input), timestamp, timestamp]
       );
       if (input.actor?.type !== "child_delivery") this.db.run(
-        "UPDATE child_task_delivery_operations SET state='superseded',revision=revision+1 WHERE child_task_id=? AND state IN ('queued','running','waiting','blocked')", [id]);
+        "UPDATE child_task_delivery_operations SET state='superseded' WHERE child_task_id=? AND state IN ('queued','running','waiting','blocked')", [id]);
       operation = this.selectOne(
         "SELECT * FROM task_deletion_operations WHERE operation_id=?", [operationId]
       );
