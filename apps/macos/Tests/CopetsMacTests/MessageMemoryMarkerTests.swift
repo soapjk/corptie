@@ -159,9 +159,8 @@ struct MessageMemoryMarkerTests {
 
     @Test func backendRoutesSourceEventWithExactIDs() async {
         let router = BackendEventRouter(ports: .init(channelMessage: { _ in }, loadSettings: {},
-            syncNewSessionDefaults: {}, loadProviders: {}, reconcileTimelineRevisions: {}, loadAutomations: {},
-            selectedSession: { nil }, loadScheduledTasks: { _ in }, scheduleTimelineSync: { _, _ in },
-            timelineRevision: { _, _ in }, repositoryStatus: { _ in }, terminalAutomation: { _ in },
+            syncNewSessionDefaults: {}, loadProviders: {}, loadAutomations: {},
+            selectedSession: { nil }, loadScheduledTasks: { _ in }, repositoryStatus: { _ in }, terminalAutomation: { _ in },
             automationRefresh: { _ in }, workspaceSwitched: { _ in }, workspaceSwitchFailed: { _ in },
             usageEvent: { _ in }, inventoryEvent: { _ in }, sessionCleared: { _ in }))
         var received: MessageMemorySourcesChanged?

@@ -4,14 +4,16 @@ import CryptoKit
 public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
     public let id: String
     public let turnId: String?
+    public var clientMessageId: String? = nil
     public let type: String
     public let text: String
     public let status: String?
     public let createdAt: String?
     public var executionBlock: ClientExecutionBlock? = nil
-    public let userMessageStatus: String?
+    public internal(set) var userMessageStatus: String?
     public let queuePosition: Int?
     public let deletionAvailable: Bool?
+    public var withdrawalAvailable: Bool? = nil
     public var withdrawn: Bool? = nil
     public var receiptWaitTaskId: String? = nil
     public let queuedMessageTaskId: String?
@@ -21,13 +23,13 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         return queuedMessageTaskId
     }
     /// Additive timeline presentation fields. Older backends may omit them.
-    public let turnStatus: String?
+    public internal(set) var turnStatus: String?
     public let title: String?
     public let presentationRole: String?
     public let presentationText: String?
     public let sourceType: String?
     public let localVisibility: String?
-    public let processingError: String?
+    public internal(set) var processingError: String?
     public let collaborationDirection: String?
     public let collaborationSenderAgentId: String?
     public let collaborationSenderName: String?
@@ -90,8 +92,8 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
     public let options: [ClientApprovalOption]?
 
     enum CodingKeys: String, CodingKey {
-        case withdrawn, executionBlock
-        case id, turnId, type, text, status, createdAt, userMessageStatus, queuePosition, receiptWaitTaskId, queuedMessageTaskId, deletionAvailable
+        case clientMessageId, withdrawn, executionBlock
+        case id, turnId, type, text, status, createdAt, userMessageStatus, queuePosition, receiptWaitTaskId, queuedMessageTaskId, deletionAvailable, withdrawalAvailable
         case turnStatus, title, presentationRole, presentationText, sourceType, localVisibility, processingError
         case collaborationDirection, collaborationSenderAgentId, collaborationSenderName
         case collaborationRecipientAgentId, collaborationRecipientName
@@ -117,6 +119,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
             ?? (try? container.decodeIfPresent(ConversationMessageReply.self, forKey: .replyAssociation))
         id = try container.decode(String.self, forKey: .id)
         turnId = try container.decodeIfPresent(String.self, forKey: .turnId)
+        clientMessageId = try container.decodeIfPresent(String.self, forKey: .clientMessageId)
         type = try container.decode(String.self, forKey: .type)
         text = try container.decode(String.self, forKey: .text)
         status = try container.decodeIfPresent(String.self, forKey: .status)
@@ -124,6 +127,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         executionBlock = try container.decodeIfPresent(ClientExecutionBlock.self, forKey: .executionBlock)
         userMessageStatus = try container.decodeIfPresent(String.self, forKey: .userMessageStatus)
         queuePosition = try container.decodeIfPresent(Int.self, forKey: .queuePosition)
+        withdrawalAvailable = try container.decodeIfPresent(Bool.self, forKey: .withdrawalAvailable)
         deletionAvailable = try container.decodeIfPresent(Bool.self, forKey: .deletionAvailable)
         withdrawn = try container.decodeIfPresent(Bool.self, forKey: .withdrawn)
         receiptWaitTaskId = try container.decodeIfPresent(String.self, forKey: .receiptWaitTaskId)
@@ -673,6 +677,37 @@ public struct ClientSessionAPI: Sendable {
     private func uploadAndDeliver(sessionId: String, requestId: String, createdAt: String, text: String,
         images: [ClientDraftImage], mentions: [ClientDraftMention],
         onProgress: (@Sendable (String) async -> Void)?) async throws -> ClientCommandReceipt {
+        let ids = try await uploadImages(sessionId: sessionId, requestId: requestId, images: images, onProgress: onProgress)
+        return try await deliver(sessionId: sessionId, requestId: requestId, createdAt: createdAt,
+            text: text, mentions: mentions, imageUploadIds: ids)
+    }
+
+    public func sendSynchronized(using client: SessionSyncClient, sessionID: String, commandID: String,
+                                 messageID: String, createdAt: String, text: String, images: [ClientDraftImage],
+                                 mentions: [ClientDraftMention], onProgress: (@Sendable (String) async -> Void)? = nil)
+        async throws -> ClientCommandReceipt {
+        let ids = images.isEmpty ? [] : try await uploadImages(sessionId: sessionID, requestId: commandID,
+                                                               images: images, onProgress: onProgress)
+        var params: [String: ClientInspectorValue] = ["createdAt": .string(createdAt)]
+        if !mentions.isEmpty {
+            params["mentions"] = .array(mentions.map { .object(["targetType": .string($0.targetType),
+                "targetId": .string($0.targetId), "displayName": .string($0.displayName)]) })
+        }
+        if !ids.isEmpty { params["imageUploadIds"] = .array(ids.map(ClientInspectorValue.string)) }
+        let receipt = try await client.send(.init(text: text, clientMessageID: messageID, parameters: params),
+                                            to: sessionID, commandID: commandID)
+        guard receipt.status == "accepted" else {
+            let error = receipt.error
+            throw ClientServiceFailure(statusCode: error?.retryable == true ? 503 : 409,
+                                       code: error?.code ?? "COMMAND_REJECTED", message: error?.message)
+        }
+        return ClientCommandReceipt(schemaVersion: 1, requestId: commandID, sessionId: sessionID, kind: "send",
+                                    status: receipt.status, errorCode: nil, updatedAt: createdAt,
+                                    messageId: receipt.messageID, commandResult: nil, taskResult: nil, entityResult: nil)
+    }
+
+    private func uploadImages(sessionId: String, requestId: String, images: [ClientDraftImage],
+                              onProgress: (@Sendable (String) async -> Void)?) async throws -> [String] {
         let capability = try await capabilities(sessionId: sessionId)
         guard capability.sendImages == true else {
             throw ClientServiceFailure(statusCode: 409, code: "IMAGE_CAPABILITY_UNSUPPORTED")
@@ -716,8 +751,7 @@ public struct ClientSessionAPI: Sendable {
             ids.append(id)
         }
         await onProgress?("图片已上传，正在提交")
-        return try await deliver(sessionId: sessionId, requestId: requestId, createdAt: createdAt,
-            text: text, mentions: mentions, imageUploadIds: ids)
+        return ids
     }
     private func uploadRequest<Body: Encodable>(path: [String], method: String, body: Body) async throws -> ImageUploadStatus {
         var request = try transport.endpoint.request(path: path)

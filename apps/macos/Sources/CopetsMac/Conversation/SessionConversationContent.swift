@@ -262,8 +262,8 @@ struct SessionConversationSurface: View {
 
     private var selectedSession: TaskSession? {
         if let renderInputs { return renderInputs.session }
-        return backendClient.appState.session(sessionId)
-            ?? backendClient.archivedSessions.first(where: { $0.id == sessionId })
+        return (backendClient.appState.session(sessionId)
+            ?? backendClient.archivedSessions.first(where: { $0.id == sessionId })).map(SessionTimelineRepository.shared.state(for: sessionId).presenting)
     }
 
     private var displayedOnline: Bool { renderInputs?.online ?? backendClient.isOnline }
@@ -339,7 +339,7 @@ struct SessionConversationSurface: View {
                     allowsModelSwitch: allowsModelSwitch, compact: compactComposer,
                     isReady: selectedSession?.isReady ?? false,
                     notReadyReason: selectedSession?.notReadyReason,
-                    activityStatus: selectedSession?.activityStatus.map { L10n($0) },
+                    activityStatus: renderInputs?.syncActivity ?? timelineState.syncActivity,
                     onSubmissionStarted: { if acceptsPresentationUpdates { hasSubmittedMessage = true } },
                     onJumpToLatest: composerJumpToLatestAction, hasUnreadMessagesBelow: viewportState.hasNewMessagesBelow,
                     quickMessagePresentation: quickMessagePresentation, renderInputs: renderInputs)
@@ -353,7 +353,7 @@ struct SessionConversationSurface: View {
                 compact: compactComposer,
                 isReady: selectedSession?.isReady ?? false,
                 notReadyReason: selectedSession?.notReadyReason,
-                activityStatus: selectedSession?.activityStatus.map { L10n($0) },
+                activityStatus: renderInputs?.syncActivity ?? timelineState.syncActivity,
                 onSubmissionStarted: { hasSubmittedMessage = true },
                 onJumpToLatest: composerJumpToLatestAction, hasUnreadMessagesBelow: viewportState.hasNewMessagesBelow,
                 quickMessagePresentation: quickMessagePresentation
@@ -377,6 +377,11 @@ struct SessionConversationSurface: View {
         }
     }
 
+    private var pageSubscriptionKey: String? {
+        guard renderInputs?.activity.isActive != false, let session = selectedSession else { return nil }
+        return session.id + "|" + SessionTimelineBindingReconciler.routeIdentity(of: session)
+    }
+
     private var accountPreparationKey: String? {
         selectedSession?.notReadyReason?.code == "CODEX_ACCOUNT_RESUME_REQUIRED" ? sessionId : nil
     }
@@ -387,6 +392,10 @@ struct SessionConversationSurface: View {
                 Text(L10n("This conversation no longer exists."))
                     .foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else { conversationLayout }
+        }
+        .task(id: pageSubscriptionKey) {
+            guard pageSubscriptionKey != nil, let session = selectedSession else { return }
+            await backendClient.observeSessionPage(session)
         }
         .task(id: accountPreparationKey) { await prepareCurrentExecutionAccount() }
     }
@@ -1177,22 +1186,37 @@ struct SessionConversationSurface: View {
         case .dismissDeliveryNotice:
             break
         case .withdrawMessage(let messageID):
-            guard let session = selectedSession, withdrawingMessageIDs.insert(messageID).inserted else { return }
+            guard selectedSession != nil, withdrawingMessageIDs.insert(messageID).inserted else { return }
             Task {
                 defer { withdrawingMessageIDs.remove(messageID) }
                 do {
                     try await backendClient.withdrawMessage(sessionID: sessionId, messageID: messageID)
-                    _ = await backendClient.fetchDetail(for: session)
                 } catch { backendClient.presentChatImageError(error) }
             }
         case .editWithdrawnMessage(let messageID):
-            guard let message = detailForTimelineAction()?.items.first(where: { $0.id == messageID })?.withdrawnMessage else { return }
-            let draft = composerDraftRepository.draft(for: sessionId)
-            guard draft.restoreWithdrawnMessage(id: messageID, message: message) else {
-                backendClient.presentChatImageError(BackendError.message("图片总数超过 8 张，请先处理当前草稿的图片，再编辑已撤回消息。"))
-                return
+            guard let target = selectedSession else { return }
+            let existing = detailForTimelineAction()?.items.first { $0.id == messageID }?.withdrawnMessage
+            Task {
+                do {
+                    let message: WithdrawnUserMessage
+                    if let existing { message = existing }
+                    else {
+                        // The public timeline only exposes the withdrawal marker.
+                        // Read editable content locally on explicit user action.
+                        let result = try await backendClient.fetchStoredDetail(for: target).get()
+                        guard let original = result.detail.items.first(where: { $0.id == messageID })?.withdrawnMessage else {
+                            throw BackendError.message("无法读取已撤回消息的原文。")
+                        }
+                        message = original
+                    }
+                    guard acceptsPresentationUpdates, selectedSession?.id == target.id else { return }
+                    let draft = composerDraftRepository.draft(for: target.id)
+                    guard draft.restoreWithdrawnMessage(id: messageID, message: message) else {
+                        throw BackendError.message("图片总数超过 8 张，请先处理当前草稿的图片，再编辑已撤回消息。")
+                    }
+                    composerDraftRepository.requestFocus(for: target.id)
+                } catch { backendClient.presentChatImageError(error) }
             }
-            composerDraftRepository.requestFocus(for: sessionId)
         case .deleteUnreceivedMessage(let messageID):
             let alert = NSAlert()
             alert.messageText = "删除这条消息？"

@@ -669,6 +669,14 @@ final class PadWorkspace {
     var projectCursor: String?
     var taskCursor: String?
     var sessionCursor: String?
+    var syncTurn: ConversationExecutionTurn?
+    var syncExecutionStatus: String?
+    var syncActivity: String?
+    var syncActiveTurnID: String?
+    var syncStoppingTurnID: String?
+    var syncPageRevision: String?
+    @ObservationIgnored var syncHandle: SessionHandle?
+
     var selection: String? {
         didSet { if oldValue != selection { selectSession(from: oldValue, to: selection) } }
     }
@@ -882,7 +890,8 @@ final class PadWorkspace {
 
     func reconcileAuthoritativeOutgoing() {
         guard let selection else { return }
-        let received = Set(messages.map(\.id))
+        guard !(outgoingMessages[selection] ?? []).isEmpty else { return }
+        let received = Set(messages.map(\.id)).union(messages.compactMap(\.clientMessageId))
         let removed = (outgoingMessages[selection] ?? []).filter {
             received.contains($0.id)
         }
@@ -1260,7 +1269,7 @@ final class PadWorkspace {
                 revision: record.revision, capabilities: nil, usage: nil, composer: nil), for: record.sessionID)
         }
         timelineRepository.pinSessions(Set([selection].compactMap { $0 }))
-        if let selection, let state = timelineRepository.peek(sessionID: selection),
+        if syncPageRevision == nil, let selection, let state = timelineRepository.peek(sessionID: selection),
            (lastTimelineRevision ?? -1) < (state.revision ?? -1) {
             applyLatestWindow(state.messages, cursor: state.before, revision: state.revision)
         }
@@ -1375,10 +1384,6 @@ final class PadWorkspace {
     func synchronizeTimelineAuthorityScope(_ connection: PadConnection) {
         let scope = authorityScope(connection)
         guard timelineAuthorityScope != scope else { return }
-        timelineBootstrapWorker?.cancel()
-        timelineBootstrapWorker = nil
-        timelineBootstrapKey = nil
-        timelineBootstrapToken = nil
         authoritativeTimelineSessionIDs.removeAll(keepingCapacity: true)
         timelineAuthorityScope = scope
     }
@@ -1397,33 +1402,6 @@ final class PadWorkspace {
             authoritativeTimelineSessionIDs.removeAll(keepingCapacity: true)
         }
         authoritativeTimelineSessionIDs.formUnion(normalized)
-    }
-
-    /// Coalesces repeated SwiftUI appearance/recalculation requests into one
-    /// bounded latest-window read for the selected Session and connection.
-    func ensureSelectedTimelineAuthoritative(_ connection: PadConnection) async {
-        synchronizeTimelineAuthorityScope(connection)
-        guard let selection, !selectedTimelineIsAuthoritative(connection) else { return }
-        let key = timelineAuthorityScope + "|" + normalizedSessionID(selection)
-        if timelineBootstrapKey == key, let worker = timelineBootstrapWorker {
-            await worker.value
-            return
-        }
-        timelineBootstrapWorker?.cancel()
-        let token = UUID()
-        let worker = Task { @MainActor [weak self] in
-            guard let self else { return }
-            await self.load(connection)
-        }
-        timelineBootstrapKey = key
-        timelineBootstrapToken = token
-        timelineBootstrapWorker = worker
-        await worker.value
-        if timelineBootstrapToken == token {
-            timelineBootstrapWorker = nil
-            timelineBootstrapKey = nil
-            timelineBootstrapToken = nil
-        }
     }
 
     func applyBackgroundTimeline(_ snapshot: ClientTimelineSnapshot) {
@@ -1470,7 +1448,71 @@ final class PadWorkspace {
         }
     }
 
+    func observeSessionPage(_ connection: PadConnection, id: String, client injected: SessionSyncClient? = nil) async {
+        guard connection.connected, selection == id else { return }
+        let scope = connection.automationNotificationScope
+        let client: SessionSyncClient
+        if let injected { client = injected } else { client = await connection.sessionSyncClient(outbox: messageOutbox) }
+        await client.resume()
+        let handle = await client.openSession(id)
+        guard !Task.isCancelled, selection == id, scope == connection.automationNotificationScope else {
+            await handle.close()
+            return
+        }
+        syncHandle = handle
+        for await update in handle.updates {
+            guard !Task.isCancelled, syncHandle === handle, selection == id,
+                  scope == connection.automationNotificationScope else { break }
+            if update.status == .removed || update.status == .authenticationRequired {
+                if let scope = persistentTimelineScope { removeCachedTimelines([id], scope: scope) }
+                clearSelectionState()
+                conversationNotice = update.status == .removed ? "无法访问该会话" : "请重新连接账户"
+                break
+            }
+            do {
+                let page = try await Task.detached(priority: .userInitiated) {
+                    try SessionSyncPagePresentation(update)
+                }.value
+                guard !Task.isCancelled, syncHandle === handle, selection == id,
+                      scope == connection.automationNotificationScope else { break }
+                applySyncPage(page, update: update, connection: connection)
+            } catch {
+                reportConversationReadFailure(error, operation: .messages)
+            }
+        }
+        if syncHandle === handle { syncHandle = nil }
+        await handle.close()
+    }
+
+    func applySyncPage(_ page: SessionSyncPagePresentation, update: SessionViewUpdate, connection: PadConnection) {
+        guard let id = selection, update.sessionID == id else { return }
+        syncActivity = page.activity
+        guard let revision = update.revision else { return }
+        syncTurn = page.currentTurn
+        syncActiveTurnID = page.activeTurnID
+        syncStoppingTurnID = update.stoppingTurnID
+        syncExecutionStatus = page.executionStatus
+        syncPageRevision = revision
+        if messages != page.messages {
+            messages = page.messages
+            messageRevision += 1
+            recordFormalMessageActivity(sessionID: id, messages: messages)
+        }
+        before = update.before
+        lastTimelineRevision = Int(revision)
+        isLoadingDetail = false
+        markTimelineAuthoritative(connection, sessionIDs: [id])
+        saveResidentState(for: id)
+    }
+
     func selectSession(from oldID: String?, to newID: String?) {
+        syncTurn = nil
+        syncExecutionStatus = nil
+        syncActivity = nil
+        syncActiveTurnID = nil
+        syncStoppingTurnID = nil
+        syncPageRevision = nil
+        syncHandle = nil
         capabilityRequestToken = nil
         capabilityRequestKey = nil
         verifiedCapabilityKey = nil
@@ -1589,7 +1631,6 @@ final class PadWorkspace {
     var inventoryGeneration = 0
     var realtimeGeneration: UUID?
     var inventoryDirty = false
-    var messagesDirty = false
     var refreshWorker: Task<Void, Never>?
     @ObservationIgnored var initialStateRecoveryWorker: Task<Void, Never>?
     var pending: PendingCommand?
@@ -1608,9 +1649,6 @@ final class PadWorkspace {
     /// server connection supplied a complete latest window.
     @ObservationIgnored private var timelineAuthorityScope = ""
     @ObservationIgnored private var authoritativeTimelineSessionIDs: Set<String> = []
-    @ObservationIgnored private var timelineBootstrapWorker: Task<Void, Never>?
-    @ObservationIgnored private var timelineBootstrapKey: String?
-    @ObservationIgnored private var timelineBootstrapToken: UUID?
     var outboxSaving = false
     var cancellingQueuedMessages: Set<String> = []
     var deliveryRevision = 0
@@ -1991,6 +2029,12 @@ final class PadWorkspace {
                 if !older { markTimelineAuthoritative(connection, sessionIDs: [id, caps.sessionId]) }
                 return
             }
+            if older, !historyWindow, let handle = syncHandle, let cursor = before {
+                let anchor = messages.first?.id
+                _ = try await handle.loadEarlier(before: cursor)
+                if syncHandle === handle { historyRestorationAnchor = anchor }
+                return
+            }
             let page = try await api.messages(sessionId: caps.sessionId, before: older ? (historyWindow ? navigationBefore : before) : nil)
             guard !Task.isCancelled, selection == id, generation == timelineGeneration,
                   (!older || navigationEpoch == historyEpoch),
@@ -2033,6 +2077,13 @@ final class PadWorkspace {
     }
 
     func clearSelectionState() {
+        syncTurn = nil
+        syncExecutionStatus = nil
+        syncActivity = nil
+        syncActiveTurnID = nil
+        syncStoppingTurnID = nil
+        syncPageRevision = nil
+        syncHandle = nil
         if let id = selection {
             timelineRepository.remove(id)
             inspectorStores.removeValue(forKey: id)
@@ -2340,7 +2391,7 @@ final class PadWorkspace {
             outgoingStates[messageID] = "送达状态未确认"
         }
         if pending == nil {
-            inventoryDirty = true; messagesDirty = true
+            inventoryDirty = true
             scheduleRefresh(connection)
         }
     }
@@ -2408,7 +2459,7 @@ final class PadWorkspace {
             guard !Task.isCancelled, reconciliationKey(connection) == key else { return false }
             settle(receipt)
             if pending == nil {
-                inventoryDirty = true; messagesDirty = true
+                inventoryDirty = true
                 scheduleRefresh(connection)
                 return false
             }
@@ -2460,7 +2511,7 @@ final class PadWorkspace {
                 if selection == draftSessionID { scrollRequest += 1 }
             }
             status = ""
-            inventoryDirty = true; messagesDirty = true
+            inventoryDirty = true
             forgetPending()
         } else if receipt.status == "accepted" || receipt.status == "stop_requested" {
             if receipt.kind == "send" {

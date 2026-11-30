@@ -767,6 +767,11 @@ struct ConversationView: View {
         }
         .background(WorkbenchCanvasSurface.color)
         .toolbar(.hidden, for: .navigationBar)
+        .task(id: [connection.automationNotificationScope, connection.address, sessionID,
+                   String(connection.recoveryRevision), String(connection.connected), String(scenePhase == .active)]) {
+            guard scenePhase == .active else { return }
+            await workspace.observeSessionPage(connection, id: sessionID)
+        }
         .task(id: [connection.serverID, connection.deviceID ?? "", sessionID]) {
             await prepareNativeTimeline()
             guard !Task.isCancelled else { return }
@@ -843,7 +848,7 @@ struct ConversationView: View {
     @ViewBuilder
     private func processCard(entry: ConversationEntry<ClientMessage>, laneWidth: CGFloat) -> some View {
         let entryID = entry.id
-        let turn = ConversationExecutionTurn.resolve(entry, current: workspace.sessions.first { $0.id == sessionID }?.executionTurn)
+        let turn = ConversationExecutionTurn.resolve(entry, current: workspace.syncTurn)
         if let cached = workspace.processPresentations[entryID] {
             let state = turn?.processState ?? cached.state
             let start = ConversationProcessPresentation.executionDate(turn?.startedAt) ?? workspace.processReplyBounds[entryID]?.startedAt
@@ -860,7 +865,7 @@ struct ConversationView: View {
                            canAdvance: PadProcessClockPolicy.canAdvance(
                                isActiveProcess: entryID == workspace.activeProcessEntryID,
                                clientIsOnline: connection.connected,
-                               sessionExecutionStatus: workspace.sessions.first(where: { $0.id == sessionID })?.executionStatus,
+                               sessionExecutionStatus: workspace.syncExecutionStatus,
                                sceneIsActive: scenePhase == .active),
                            phaseState: phaseStates[entryID], changePhases: { state in
                                phaseStates[entryID] = state
@@ -885,7 +890,7 @@ struct ConversationView: View {
         var result: [String: PadNativeTimelineRowVersion] = [
             "__history__": .init(decoration: "\(workspace.isLoadingEarlier):\(workspace.historyRequestCursor ?? "")")
         ]
-        let currentTurn = workspace.sessions.first { $0.id == sessionID }?.executionTurn
+        let currentTurn = workspace.syncTurn
         for entry in workspace.displayEntries where !dismissedDeliveryNoticeIDs.contains(entry.id) {
             let messages: [ClientMessage]
             switch entry.kind {
@@ -1253,7 +1258,7 @@ struct ConversationView: View {
                 })
             }
         HStack(spacing: 8) {
-            PadThreadMetaView(session: workspace.sessionsByID[sessionID],
+            PadThreadMetaView(executionStatus: workspace.syncExecutionStatus, activity: workspace.syncActivity,
                               capabilities: workspace.capabilities, usage: workspace.selectedSessionUsage,
                               refreshAccount: { await workspace.refreshFreshAccountUsage(connection, sessionID: sessionID) },
                               compactUsage: UIDevice.current.userInterfaceIdiom == .phone)
@@ -1292,11 +1297,12 @@ struct ConversationView: View {
     }
 
     private var canStopCurrentSession: Bool {
-        workspace.selectedSessionIsRunning
+        workspace.syncActiveTurnID != nil && workspace.selectedSessionIsRunning
     }
 
     private func stopCurrentSession() {
-        Task { await workspace.command(connection, stop: true) }
+        guard let turn = workspace.syncActiveTurnID else { return }
+        Task { await workspace.interruptPage(connection, sessionID: sessionID, turnID: turn) }
     }
 
     private var composer: some View {

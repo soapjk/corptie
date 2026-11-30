@@ -164,23 +164,6 @@ final class SessionTimelineBackgroundSyncTests: XCTestCase {
             wasRunning: true, isRunning: false, isSelected: false))
     }
 
-    func testDuplicateRecoveryAndTerminalReconciliationStayWiredIntoProductionPaths() throws {
-        let packageRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let sources = packageRoot.appendingPathComponent("Sources/CopetsMac")
-        let sync = try String(contentsOf: sources.appendingPathComponent(
-            "Backend/SessionTimelineSyncController.swift"), encoding: .utf8)
-        let client = try String(contentsOf: sources.appendingPathComponent(
-            "BackendClient.swift"), encoding: .utf8)
-        XCTAssertTrue(sync.contains("SessionTimelineDuplicateRecovery.requiresSnapshot("))
-        XCTAssertFalse(sync.contains("case .duplicate:\n                return true"),
-            "A duplicate delta must not report success while the server is ahead")
-        XCTAssertTrue(client.contains("SessionTerminalTimelineReconciliation.shouldReconcile("))
-        XCTAssertTrue(client.contains("forceSnapshot: true"))
-    }
-
     func testStoredSnapshotTailKeepsEarlierHistoryPagesTheUserLoaded() {
         let resident = detail(items: [
             item("older-user", type: "userMessage", at: "2026-10-29T06:37:32Z"),

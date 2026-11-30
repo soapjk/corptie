@@ -23,6 +23,7 @@ final class ConsoleNavigationSelectionState {
 }
 
 struct UnifiedConsoleView: View {
+    @State private var syncSummaries = SessionSyncProjectSummaries()
     @State private var detailPresentation = ConversationDetailPresentationRepository(defaults: CorptieAppEnvironment.userDefaults)
     let modelCatalog = BackendClient.shared.modelCatalog
     let backendClient = BackendClient.shared
@@ -170,6 +171,11 @@ struct UnifiedConsoleView: View {
         .environmentObject(layoutState)
         .environment(\.isLiquidGlass, false)
         .modifier(ConversationSkinHost())
+        .environment(syncSummaries)
+        .task(id: sidebarState.isSelected ? selectedProjectId : nil) {
+            guard sidebarState.isSelected, let project = selectedProjectId else { return }
+            await syncSummaries.observe(project: project, client: DesktopSessionSync.client())
+        }
         .task(id: outlinePreparationKey) { await prepareOutline() }
         .onAppear {
             sessionIndexStore.updateProjectTasks(entityClient.tasks)

@@ -43,6 +43,7 @@ final class PadConnection {
     let detailBusinessRepository = ClientDetailBusinessRepository()
     private var detailBusinessOwnerID = UUID().uuidString
     private func retireDetailBusinessOwner() {
+        retireSessionSyncClient()
         detailBusinessRepository.invalidateAll(); detailBusinessOwnerID = UUID().uuidString
         messageImageRepository.invalidate(); messageImageOwnerID = UUID().uuidString
     }
@@ -668,6 +669,7 @@ final class PadConnection {
         guard cloudTargetMacID == macID || connectedCloudMacID == macID else { return }
         UserDefaults.standard.removeObject(forKey: "connectionMode")
         connected = false
+        retireSessionSyncClient()
         networkRecoveryTask?.cancel(); networkRecoveryTask = nil
         invalidateRealtimeTransport()
         cloudTargetMacID = nil
@@ -1168,9 +1170,49 @@ final class PadConnection {
         return transport
     }
 
+    @ObservationIgnored private var pageClient: SessionSyncClient?
+    @ObservationIgnored private var pageClientScope: String?
+
+    private func pageTransport(scope: String) async throws -> BackendTransport {
+        guard connected, automationNotificationScope + "|" + address == scope else { throw CancellationError() }
+        let value = try await transport()
+        guard connected, automationNotificationScope + "|" + address == scope else { throw CancellationError() }
+        return value
+    }
+
+    func sessionSyncClient(outbox: ReliableMessageOutbox) async -> SessionSyncClient {
+        let scope = automationNotificationScope + "|" + address
+        if let pageClient, pageClientScope == scope { return pageClient }
+        let cache = try? await SessionSyncCache(scope: scope, key: outbox.timelinePersistenceKey())
+        if let pageClient, pageClientScope == scope { return pageClient }
+        guard scope == automationNotificationScope + "|" + address else {
+            let cancelled = SessionSyncClient(connect: { throw CancellationError() }, history: { _, _ in throw CancellationError() })
+            await cancelled.shutdown()
+            return cancelled
+        }
+        retireSessionSyncClient()
+        let client = SessionSyncClient(connect: { [weak self] in
+            guard let self else { throw CancellationError() }
+            return try await self.pageTransport(scope: scope).openSessionSyncSocket()
+        }, history: { [weak self] id, cursor in
+            guard let self else { throw CancellationError() }
+            return try await ClientSessionAPI(transport: self.pageTransport(scope: scope)).messages(sessionId: id, before: cursor)
+        }, cache: cache)
+        pageClient = client
+        pageClientScope = scope
+        return client
+    }
+
+    private func retireSessionSyncClient() {
+        if let pageClient { Task { await pageClient.shutdown() } }
+        pageClient = nil
+        pageClientScope = nil
+    }
+
     func disconnect() {
         guard !busy else { return }
         connected = false
+        retireSessionSyncClient()
         networkRecoveryTask?.cancel(); networkRecoveryTask = nil
         invalidateRealtimeTransport()
         cloudTargetMacID = nil

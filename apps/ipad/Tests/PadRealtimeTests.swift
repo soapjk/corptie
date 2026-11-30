@@ -74,28 +74,28 @@ struct PadRealtimeTests {
         return (connection, workspace)
     }
 
-    @Test func v2PushPopulatesWorkspaceWithoutFallbackReads() async throws {
+    @Test func managementStreamKeepsControlAndInventoryWithoutApplyingTimeline() async throws {
         let (connection, workspace) = try pushFixture()
         let live = Task { await workspace.runRealtime(connection) }
         defer { live.cancel(); PushRealtimeProtocol.stream = nil }
 
         for _ in 0..<40 {
-            if workspace.messages.first?.text == "pushed response", !workspace.sessions.isEmpty { break }
+            if workspace.directControlSnapshot != nil, !workspace.sessions.isEmpty { break }
             try await Task.sleep(for: .milliseconds(50))
         }
 
-        #expect(workspace.messages.first?.text == "pushed response")
+        #expect(workspace.messages.isEmpty)
         #expect(workspace.sessions.first?.executionStatus == "running")
         #expect(workspace.realtimeConnected)
         #expect(workspace.lastRealtimePulseAt != nil)
         #expect(workspace.realtimeStateRevision == 7)
         #expect(workspace.hasReceivedRealtimeState)
-        #expect(workspace.lastTimelineRevision == 3)
-        #expect(workspace.before == "item:1")
+        #expect(workspace.lastTimelineRevision == nil)
+        #expect(workspace.before == nil)
         #expect(workspace.directControlSnapshot != nil)
         #expect(PushRealtimeProtocol.requests.count == 1)
         #expect(PushRealtimeProtocol.requests.first?.hasPrefix("/client/v2/events") == true)
-        #expect(PushRealtimeProtocol.requests.first?.contains("sessionId=") == true)
+        #expect(PushRealtimeProtocol.requests.first?.contains("sessionId=") == false)
         #expect(PushRealtimeProtocol.requests.first?.contains("backgroundTimelineLimit=0") == true)
         #expect(PushRealtimeProtocol.requests.first?.contains("timelineCoalescing=true") == true)
 
@@ -135,148 +135,12 @@ struct PadRealtimeTests {
         #expect(workspace.realtimePausedAt != nil)
     }
 
-    @Test func v2PushCursorLoadsAndPrependsEarlierHistory() async throws {
-        let (connection, workspace) = try pushFixture()
-        let live = Task { await workspace.runRealtime(connection) }
-        defer { live.cancel(); PushRealtimeProtocol.stream = nil }
-
-        for _ in 0..<40 {
-            if workspace.before == "item:1" { break }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        await workspace.loadEarlierMessagesIfNeeded(connection)
-
-        #expect(workspace.messages.map(\.id) == ["item:0", "item:1"])
-        #expect(workspace.before == nil)
-        #expect(PushRealtimeProtocol.requests.contains {
-            $0.contains("/client/v1/sessions/session:test/messages")
-                && $0.contains("before=item:1")
-        })
-
-        live.cancel()
-        await live.value
-    }
-
-    @Test func v2PushCachesUnselectedConversationBeforeItIsOpened() async throws {
-        let (connection, workspace) = try pushFixture()
-        let live = Task { await workspace.runRealtime(connection) }
-        defer { live.cancel(); PushRealtimeProtocol.stream = nil }
-
-        for _ in 0..<40 {
-            if workspace.messages.first?.text == "pushed response" { break }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        let visibleRevision = workspace.messageRevision
-        PushRealtimeProtocol.stream?.sendBackgroundSnapshot()
-        PushRealtimeProtocol.stream?.sendBackgroundDelta()
-        try await Task.sleep(for: .milliseconds(100))
-
-        #expect(workspace.messageRevision == visibleRevision)
-        #expect(workspace.messages.last?.text == "pushed response")
-        workspace.selection = "session:background"
-        #expect(workspace.messages.last?.text == "completed background response")
-        #expect(workspace.lastTimelineRevision == 10)
-        #expect(PushRealtimeProtocol.requests.count == 1)
-
-        live.cancel()
-        await live.value
-    }
-
-    @Test func subscriptionUpdatesTextAndStatusWithoutManualRefreshAndDoesNotNavigate() async throws {
+    @Test func cachedPageRemainsReadableWhileSessionSyncConnects() async throws {
         let (connection, workspace) = try fixture()
-        let live = Task { await workspace.runRealtime(connection) }
-        defer { live.cancel(); RealtimeProtocol.stream = nil }
-        for _ in 0..<40 {
-            if workspace.messages.first?.text == "partial" { break }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        #expect(workspace.messages.first?.text == "partial")
-        #expect(workspace.sessions.first?.executionStatus == "running")
-        #expect(workspace.controlRevision > 0)
-        RealtimeProtocol.phase = 1
-        RealtimeProtocol.stream?.invalidate()
-        for _ in 0..<40 {
-            if workspace.messages.first?.text == "completed response" { break }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        #expect(workspace.messages.first?.text == "completed response")
-        #expect(workspace.sessions.first?.executionStatus == "complete")
-        #expect(workspace.selection == "session:test")
-        #expect(workspace.capabilities?.stop.available == false)
-        live.cancel()
-        await live.value
-        #expect(workspace.refreshWorker == nil)
-    }
-
-    @Test func cachedCapabilitiesWithoutTimelineStillBootstrapsMessages() async throws {
-        let (connection, workspace) = try fixture()
-        workspace.capabilities = try JSONDecoder().decode(ClientSessionCapabilities.self, from: Data(
-            #"{"schemaVersion":1,"sessionId":"session:test","readMessages":true,"send":{"available":true},"stop":{"available":false}}"#.utf8))
-        #expect(!workspace.selectedTimelineReady)
-        await workspace.waitForRealtimeTimelineOrFallback(connection, graceAttempts: 0)
-        #expect(workspace.messages.first?.text == "partial")
-        #expect(workspace.selectedTimelineReady)
-    }
-
-    @Test func incompleteCachedTimelineStillPerformsOneAuthoritativeBootstrap() async throws {
-        let (connection, workspace) = try fixture()
-        workspace.messages = [ClientMessage(id: "cached-user", text: "latest cached user message")]
-        workspace.lastTimelineRevision = 99
-        RealtimeProtocol.cachedWindowMode = true
-        #expect(workspace.messages.map(\.text) == ["latest cached user message"])
-
+        workspace.messages = [ClientMessage(id: "cached-user", text: "cached")]
         await workspace.waitForRealtimeTimelineOrFallback(connection, graceAttempts: 1)
-        await workspace.waitForRealtimeTimelineOrFallback(connection, graceAttempts: 1)
-
-        #expect(workspace.messages.contains { $0.text == "earlier history" })
-        #expect(workspace.messages.contains { $0.text == "completed response" })
-        #expect(RealtimeProtocol.requests.filter { $0.hasSuffix("/messages") }.count == 1)
-    }
-
-    @Test func unchangedSnapshotDoesNotInvalidateMessageLayoutAndHistorySurvives() async throws {
-        let (connection, workspace) = try fixture()
-        workspace.messages = try JSONDecoder().decode([ClientMessage].self, from: Data(#"[{"id":"history","type":"userMessage","text":"old"},{"id":"item:1","type":"agentMessage","text":"partial"}]"#.utf8))
-        workspace.before = "older-history"
-        try await workspace.refreshRealtime(connection, inventory: false, timeline: true)
-        #expect(workspace.messageRevision == 0)
-        #expect(workspace.messages.first?.id == "history")
-        #expect(workspace.before == "older-history")
-        RealtimeProtocol.phase = 1
-        try await workspace.refreshRealtime(connection, inventory: false, timeline: true)
-        #expect(workspace.messageRevision == 1)
-        #expect(workspace.messages.map(\.id) == ["history", "item:1"])
-    }
-
-    @Test func interruptedStreamAutomaticallyReconnectsAndRepairsMissedUpdate() async throws {
-        let (connection, workspace) = try fixture()
-        let live = Task { await workspace.runRealtime(connection) }
-        defer { live.cancel(); RealtimeProtocol.stream = nil }
-        for _ in 0..<50 {
-            if workspace.messages.first?.text == "partial" { break }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        #expect(workspace.messages.first?.text == "partial")
-        let original = RealtimeProtocol.stream
-        original?.finishFromServer()
-        RealtimeProtocol.phase = 1 // no invalidation sent: reset must repair this gap
-        for _ in 0..<25 {
-            if !workspace.realtimeConnected && workspace.realtimePausedAt != nil { break }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        #expect(PadServerConnectionStatus.resolve(hasPairing: connection.connected,
-            realtimeConnected: workspace.realtimeConnected,
-            reconnectFailed: workspace.realtimeReconnectFailed) == .connecting)
-        for _ in 0..<100 {
-            if workspace.messages.first?.text == "completed response" { break }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        #expect(RealtimeProtocol.stream !== original)
-        #expect(workspace.messages.first?.text == "completed response")
-        #expect(workspace.selection == "session:test")
-        #expect(PadServerConnectionStatus.resolve(hasPairing: connection.connected,
-            realtimeConnected: workspace.realtimeConnected,
-            reconnectFailed: workspace.realtimeReconnectFailed) == .connected)
-        live.cancel(); await live.value
+        #expect(workspace.messages.map(\.id) == ["cached-user"])
+        #expect(!RealtimeProtocol.requests.contains { $0.hasSuffix("/messages") })
     }
 
     @Test(arguments: [false, true])
@@ -322,29 +186,22 @@ struct PadRealtimeTests {
         live.cancel(); await live.value
     }
 
-    @Test func polymorphicSessionIDMatchesRealtimeNotification() async throws {
+    @Test func legacyInvalidationDoesNotReadOrReplaceSelectedMessages() async throws {
         let (connection, workspace) = try fixture()
         workspace.selection = "codex:test-session-uuid"
+        workspace.messages = [ClientMessage(id: "resident", text: "last committed")]
         let live = Task { await workspace.runRealtime(connection) }
         defer { live.cancel(); RealtimeProtocol.stream = nil }
-
         for _ in 0..<50 {
-            if workspace.messages.first?.text == "partial" { break }
+            if workspace.realtimeConnected { break }
             try await Task.sleep(for: .milliseconds(50))
         }
-        #expect(workspace.messages.first?.text == "partial")
-
-        // Server sends unprefixed session UUID or alternate alias
-        RealtimeProtocol.phase = 1
         RealtimeProtocol.stream?.invalidateSession(sessionID: "test-session-uuid")
-
-        for _ in 0..<50 {
-            if workspace.messages.first?.text == "completed response" { break }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        #expect(workspace.messages.first?.text == "completed response")
-        live.cancel(); await live.value
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(workspace.messages.map(\.id) == ["resident"])
+        #expect(!RealtimeProtocol.requests.contains { $0.hasSuffix("/messages") })
     }
+
 }
 
 private final class PushRealtimeProtocol: URLProtocol, @unchecked Sendable {
