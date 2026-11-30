@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
-import { buildDirectUserMessageEvidence } from "../src/application/directUserMessageEvidence.mjs";
+import { buildDirectUserMessageEvidence, readCurrentDirectUserEvidence } from "../src/application/directUserMessageEvidence.mjs";
 import {
   authorizeDirectUserTaskCreation,
   directUserTaskCreationRejection,
@@ -151,3 +151,16 @@ test("unauthorized sources including dsh are rejected from Task creation authori
   }
 });
 
+
+test("on-demand evidence is restricted to the active binding, turn and direct message", async () => {
+  const metadata = { sessionId: "s", logicalSessionId: "logical:s", providerBindingId: "b", turnId: "t" };
+  const event = { eventId: "user-message:m", sessionId: "s", producer: "user", surface: true,
+    type: "SessionUserMessageCreated", source: { type: "desktop" }, sequence: 3,
+    payload: { deliveryId: "d", message: { id: "m" } } };
+  const store = { getMessageDeliveryForProviderTurn: (s,b,t) => s === "s" && b === "b" && t === "t"
+    ? { deliveryId: "d", messageId: "m" } : null, getSessionEvent: () => event };
+  assert.equal((await readCurrentDirectUserEvidence(store, metadata)).user_message_event_id, event.eventId);
+  assert.equal(await readCurrentDirectUserEvidence(store, { ...metadata, turnId: "old" }), null);
+  event.source = { type: "collaboration" };
+  assert.equal(await readCurrentDirectUserEvidence(store, metadata), null);
+});

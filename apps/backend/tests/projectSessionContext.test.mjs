@@ -332,20 +332,24 @@ test("essential checklist instructions remain in the leading context when a Prov
     < context.corePrompt.indexOf("Handle requests within the bound Task scope normally"));
 });
 
-test("critical workflow and full preferences are resent while unchanged Task and protocol are reused", () => {
+test("unchanged workflow, coordination and preferences are omitted on the next accepted turn", () => {
   const preference = "用户原始完整偏好".repeat(100);
   const build = () => mergeWorkerSessionContexts({ baseContext: workerContext(),
     directUserIntentContext: { prompt: "user-source-evidence" },
-    requiredContexts: [{ contextKey: "global-preferences", prompt: preference }] });
+    requiredContexts: [{ contextKey: "global-preferences", contextReusable: true, prompt: preference }] });
   const reference = { sessionId: "s", providerId: "p", bindingId: "b" };
   const delivery = new SessionContextDelivery();
   delivery.prepare(reference, build(), { mode: "append" }).commit();
   const next = delivery.prepare(reference, build(), { mode: "append" }).context;
-  assert.match(next.prompt, /finish all authorized changes/);
-  assert.ok(next.prompt.includes(preference));
+  assert.doesNotMatch(next.prompt, /finish all authorized changes/);
+  assert.equal(next.prompt, "user-source-evidence");
+  const ordinary = mergeWorkerSessionContexts({ baseContext: workerContext() });
+  const cache = new SessionContextDelivery();
+  cache.prepare(reference, ordinary, { mode: "append" }).commit();
+  assert.equal(cache.prepare(reference, ordinary, { mode: "append" }).context.prompt, "");
   assert.match(next.prompt, /user-source-evidence/);
   assert.ok(next.contextDelivery.reusedSectionIds.includes("task-definition"));
-  assert.ok(next.contextDelivery.sentSectionIds.includes("execution-workflow"));
+  assert.ok(next.contextDelivery.reusedSectionIds.includes("execution-workflow"));
   assert.ok(build().prompt.indexOf(preference) < build().prompt.indexOf("This is the authoritative Task binding"));
 });
 

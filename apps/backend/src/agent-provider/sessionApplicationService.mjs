@@ -759,6 +759,11 @@ export class SessionApplicationService {
       this.registry.get?.(dispatchReference.providerId)?.descriptor?.metadata?.sessionContextDelivery);
     sessionContext = contextReceipt.context;
     if (sessionContext?.contextDelivery) {
+      for (const record of dispatchAuditRecords ?? []) {
+        const prefix = record.phase === "applicable_preference" ? "preference-" : "recall-";
+        const reused = sessionContext.contextDelivery.reusedSectionIds.filter(id => id.startsWith(prefix));
+        if (reused.length) record.diagnostics = { ...record.diagnostics, reusedSections: reused };
+      }
       console.info(`[session-context-delivery] ${JSON.stringify({
         sessionId: dispatchReference.sessionId, providerId: dispatchReference.providerId,
         ...sessionContext.contextDelivery

@@ -57,7 +57,7 @@ export class SessionContextDelivery {
       }
     }
     for (const [id, previous] of entry.sections) {
-      if (previous && !sections.some(section => section.id === id)) {
+      if (previous && !id.startsWith("recall-") && !sections.some(section => section.id === id)) {
         sent.push(id);
         updates.push(`<corptie_context_removed section="${id}">This section is no longer supplied as current Corptie context. Do not treat its earlier snapshot as current.</corptie_context_removed>`);
       }
@@ -82,6 +82,17 @@ export class SessionContextDelivery {
         if (this.entries.get(key) !== entry || sequence < entry.committedSequence) return;
         const next = new Map(sections.filter(section => section.reusable)
           .map(section => [section.id, section.prompt]));
+        // Recall hits are episodic. A missing hit on this turn does not revoke
+        // the earlier text. Bound retained entries and reset them on a baseline.
+        if (!full) {
+          let retained = 0;
+          for (const [id, previous] of entry.sections) {
+            if (id.startsWith("recall-") && !next.has(id) && retained < 64) {
+              next.set(id, previous);
+              retained++;
+            }
+          }
+        }
         const bytes = [...next.values()].reduce((sum, value) => sum + encoder.encode(value).byteLength, 0);
         this.bytes += bytes - entry.bytes;
         Object.assign(entry, { sections: next, bytes, turns: full ? 1 : entry.turns + 1,

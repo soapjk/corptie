@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { logSessionMessageLatency } from "../utils/sessionMessageLatency.mjs";
 import { createSessionErasure } from "./sessionErasureService.mjs";
 import { renderProviderSwitchHistory } from "./sessionRecovery.mjs";
@@ -125,7 +126,9 @@ export function createSessionApplicationComposition({
       const snapshot = await measure("dispatchSnapshot", () => store.readSessionDispatchContext({ reference: referenceIdentity(reference),
         includeTopicProfile: Boolean(memoryTopicService && !memoryTopicService.cachedProfile?.(reference.sessionId)),
         messageContext: { message: normalizeConversationMessage(messageContext.message), source: messageContext.source ?? null } }));
-      const { session, mentionContext, directUserIntentContext, discussion } = snapshot;
+      const { session, mentionContext, discussion } = snapshot;
+      const directUserIntentContext = reference.providerId === "codex-app-server" && toolHostService?.readCurrentEvidence
+        ? null : snapshot.directUserIntentContext;
       let memoryContext = null;
       let recallDecision = null;
       let globalPreferenceContext = null;
@@ -174,11 +177,12 @@ export function createSessionApplicationComposition({
       const globalPreferences = recallScope
         ? await measure("preferences", () => recallService?.applicablePreferences?.(recallScope, topicProfile)) : null;
       if (globalPreferences?.memories.length) {
-        const lines = globalPreferences.memories.map((memory) => `- [${memory.owner_type ?? "global"}] ${memory.content}`);
-        globalPreferenceContext = {
-          prompt: `<corptie_applicable_preferences>\nApply these preferences in context. A more specific Task or Project exception takes precedence over a broader preference. Follow the current direct user instruction and higher-priority rules.\n${lines.join("\n")}\n</corptie_applicable_preferences>`,
-          globalPreferenceRecall: globalPreferences
-        };
+        const sections = globalPreferences.memories.map(memory => ({
+          id: memorySectionId("preference", memory), reusable: true,
+          prompt: `<corptie_applicable_preferences section="${memorySectionId("preference", memory)}">Apply in context. More specific preferences and current user instructions take precedence.\n- [${memory.owner_type ?? "global"}] ${memory.content}\n</corptie_applicable_preferences>`
+        }));
+        globalPreferenceContext = { contextSections: sections, prompt: sections.map(s => s.prompt).join("\n\n"),
+          globalPreferenceRecall: globalPreferences };
       }
       if (session?.agentId) {
         const excludeIds = new Set(globalPreferences?.memories.map((memory) => memory.id) ?? []);
@@ -189,11 +193,11 @@ export function createSessionApplicationComposition({
             { deepRecall: messageContext.deepRecall === true, excludeIds, profile: topicProfile }));
         recallDecision = recall;
         if (recall.memories.length > 0) {
-          const lines = recall.memories.map((memory) => `- [${memory.kind}] ${memory.content}`);
-          memoryContext = {
-            prompt: `<corptie_memory_recall mode="${recall.mode}" reason="${recall.reason}">\n${lines.join("\n")}\n</corptie_memory_recall>`,
-            memoryRecall: recall
-          };
+          const sections = recall.memories.map(memory => ({
+            id: memorySectionId("recall", memory), reusable: !messageContext.deepRecall,
+            prompt: `<corptie_memory_recall mode="${recall.mode}" revision="${memory.snapshot_revision ?? 0}">\n- [${memory.kind}] ${memory.content}\n</corptie_memory_recall>`
+          }));
+          memoryContext = { contextSections: sections, prompt: sections.map(s => s.prompt).join("\n\n"), memoryRecall: recall };
         }
       }
       // Provider-native thread context remains Provider-owned. Ordinary sends
@@ -205,7 +209,6 @@ export function createSessionApplicationComposition({
       // running/resumed Sessions whose Provider thread predates this contract.
       const presentationContext = { contextKey: "presentation", contextReusable: true,
         prompt: `<corptie_message_presentation>\n${CHART_PRESENTATION_INSTRUCTIONS}\n</corptie_message_presentation>\n\nRole is reusable user configuration; Provider is the execution engine; Session is the only executor and authorization/collaboration actor. Historical Agent resource labels mean Role. Selecting a Role never grants permissions.` };
-      if (globalPreferenceContext) globalPreferenceContext.contextKey = "global-preferences";
       const workflowContext = { prompt: DEVELOPMENT_WORKFLOW_INSTRUCTIONS };
       const contexts = [workflowContext, verificationContext, directUserIntentContext, globalPreferenceContext, baseContext, discoveryContext, skillRoutingContext,
         presentationContext, mentionContext, memoryContext, discussion]
@@ -243,16 +246,16 @@ export function createSessionApplicationComposition({
         ...baseContext,
         prompt: contexts.map((item) => item.prompt).join("\n\n"),
         contextSections: [
-          { id: "execution-workflow", prompt: DEVELOPMENT_WORKFLOW_INSTRUCTIONS, reusable: false },
-          { id: "verification-state", prompt: verificationContext?.prompt ?? "", reusable: false },
+          { id: "execution-workflow", prompt: DEVELOPMENT_WORKFLOW_INSTRUCTIONS, reusable: true },
+          { id: "verification-state", prompt: verificationContext?.prompt ?? "", reusable: true },
           { id: "direct-user-evidence", prompt: directUserIntentContext?.prompt ?? "", reusable: false },
-          { id: "global-preferences", prompt: globalPreferenceContext?.prompt ?? "", reusable: false },
+          ...(globalPreferenceContext?.contextSections ?? []),
           ...(baseContext?.contextSections ?? [{ id: "base-context", prompt: baseContext?.prompt ?? "", reusable: true }]),
           { id: "tool-discovery", prompt: discoveryContext?.prompt ?? "", reusable: true },
           { id: "skill-routing", prompt: skillRoutingContext.prompt, reusable: true },
           { id: "presentation", prompt: presentationContext.prompt, reusable: true },
           { id: "mentions", prompt: mentionContext?.prompt ?? "", reusable: false },
-          { id: "memory-recall", prompt: memoryContext?.prompt ?? "", reusable: false },
+          ...(memoryContext?.contextSections ?? []),
           ...(discussion ? [{ id: discussion.contextKey, prompt: discussion.prompt, reusable: false }] : [])
         ],
         memoryRecall: memoryContext?.memoryRecall ?? null,
@@ -294,4 +297,9 @@ function referenceIdentity(reference) {
 }
 function creationScope(context = {}) {
   return Object.fromEntries(["source", "actorId", "projectId", "taskId", "shadowOwnerSessionId", "requestId", "previousShadowId", "expectedOwnerBindingId", "expectedRequirementRevision"].map(key => [key, context[key] ?? null]));
+}
+
+function memorySectionId(prefix, memory) {
+  const id = memory.id ?? JSON.stringify([memory.owner_type, memory.kind, memory.content]);
+  return prefix + "-" + createHash("sha256").update(id).digest("hex");
 }

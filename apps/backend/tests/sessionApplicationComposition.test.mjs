@@ -29,7 +29,7 @@ for (const providerId of ["codex-app-server", "claude-code", "openclacky"]) {
         getTask: () => task, getProject: () => ({ id: "work:one", name: "Project" }), selectOne: () => null,
         getSessionToolCatalogMaterialization: () => null },
       agentProviderRegistry: registry, sessionBindingRepository: { resolve: () => reference },
-      readVerificationContext: id => { assert.equal(id,reference.logicalSessionId);return {contextKey:'verification-state',contextReusable:false,prompt:`<corptie_verification_state>remaining=${remaining}</corptie_verification_state>`}; },
+      readVerificationContext: id => { assert.equal(id,reference.logicalSessionId);return {contextKey:'verification-state',contextReusable:true,prompt:`<corptie_verification_state>remaining=${remaining}</corptie_verification_state>`}; },
       artifactService: { indexForSession: () => assert.fail("ordinary messages must not build Artifact directories") }, resolveContextReferences: async () => null,
       mcpAssignmentRevisionForAgent: () => null, assertForkDispatchAllowed() {}, assertSessionRecoveryMessageBoundary() {}, emitEvent() {}
     });
@@ -37,7 +37,7 @@ for (const providerId of ["codex-app-server", "claude-code", "openclacky"]) {
     for (const message of messages) { await service.sendMessage(session.id, message);remaining++; }
     assert.match(sent[0].context.sessionContext.prompt,/remaining=1/);
     assert.match(sent[1].context.sessionContext.prompt,/remaining=2/);
-    for(const value of sent){const section=value.context.sessionContext.contextSections.find(section=>section.id==='verification-state');assert.equal(section.reusable,false);}
+    for(const value of sent){const section=value.context.sessionContext.contextSections.find(section=>section.id==='verification-state');assert.equal(section.reusable,true);}
     assert.deepEqual(sent.map(value => value.message), messages);
     for (const value of sent) {
       assert.ok(value.context.sessionContext.prompt.includes(EXECUTION_CHECKLIST_INSTRUCTIONS));
