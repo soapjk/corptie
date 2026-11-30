@@ -15,7 +15,7 @@ const presets = new Map([
 // do not merge process.env back into it after conflicting credentials were removed.
 export async function connectAcpAgent({
   providerId, env, cwd, executable, onUpdate, onPermission, onElicitation,
-  onDisconnect, clientCapabilities = {}, timeoutMs = 30_000
+  onDisconnect, signal, clientCapabilities = {}, timeoutMs = 30_000
 }) {
   const preset = presets.get(providerId);
   if (!preset) throw new Error(`Unknown ACP provider: ${providerId}`);
@@ -26,6 +26,7 @@ export async function connectAcpAgent({
   const app = new ClientApp().onNotification("session/update", ({ params }) => onUpdate(params));
   if (onPermission) app.onRequest("session/request_permission", onPermission);
   if (onElicitation) app.onRequest("elicitation/create", onElicitation);
+  signal?.throwIfAborted();
   const child = spawn(process.execPath, [join(dirname(manifest), entry)], {
     cwd, env: executable ? { ...env, [executableKey]: executable } : env,
     stdio: ["pipe", "pipe", "ignore"], windowsHide: true
@@ -44,7 +45,9 @@ export async function connectAcpAgent({
     connection.close();
     child.kill();
   };
+  signal?.addEventListener("abort", close, { once: true });
   void connection.closed.then(() => {
+    signal?.removeEventListener("abort", close);
     child.kill();
     if (!stopping) onDisconnect?.(failure ?? new Error("ACP connection closed"));
   });
