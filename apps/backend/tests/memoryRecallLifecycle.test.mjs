@@ -106,7 +106,7 @@ test("per-turn trigger is model-free, diagnostic, and Deep Recall degrades expli
     }).explicitSearch("Memory Provider", f.scope, { deepRecall: true });
     assert.equal(degraded.reason, "deep_recall_unavailable_fell_back_to_lexical");
     assert.equal(degraded.diagnostics.degraded, true);
-    assert.equal(lightweightTrigger("hi").triggered, true);
+    assert.equal(lightweightTrigger("hi").triggered, false);
   } finally {
     await f.store.close();
     await rm(f.directory, { recursive: true, force: true });

@@ -157,3 +157,30 @@ test("delta update markers are not constrained by a local byte threshold", () =>
   assert.match(result.context.prompt, /ARTIFACT_TWO/);
   assert.equal(result.context.contextDelivery.mode, "delta");
 });
+
+test("ordinary Codex follow-up reaches startTurn with zero application context", async () => {
+  const { createCodexTurnDispatcher } = await import("../src/adapters/codexTurnDispatcher.mjs");
+  const requests = [];
+  const dispatcher = createCodexTurnDispatcher({
+    store: { getLogicalSessionByLegacySessionId: () => null, clearActiveChoicePrompt() {}, getSession: () => ({}) },
+    bumpChoiceGeneration() {}, ensureCodexSessionPermissions: session => session,
+    collaborationThreadOptionsForSession: () => ({}),
+    codexRuntime: { ensureThreadResumed() {}, startTurn(threadId, message, options) {
+      requests.push({ threadId, message, options });
+      return { turn: { id: "t" + requests.length } };
+    } }
+  });
+  const cache = new SessionContextDelivery();
+  const baseline = mergeWorkerSessionContexts({ baseContext: { prompt: "Stable task instructions" } });
+  for (const message of ["hi", "继续", "继续"]) {
+    const receipt = cache.prepare(reference, baseline, policy);
+    await dispatcher.sendCodexProviderMessage(reference, message, { sessionContext: receipt.context });
+    receipt.commit();
+  }
+  assert.ok(requests[0].options.additionalContext["corptie-session-context"].value);
+  for (const request of requests.slice(1)) {
+    assert.equal(request.threadId, reference.providerSessionId);
+    assert.equal(request.message, "继续");
+    assert.equal(request.options.additionalContext, undefined);
+  }
+});

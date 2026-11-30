@@ -134,7 +134,7 @@ export class VerificationBudgetDatabaseService {
     const operation=this.store.selectOne("SELECT * FROM agent_operations WHERE session_id=? AND status='running' LIMIT 1",[session.id]);
     const root=this.operationRoot(operation);if(!root)return null;
     const value=this.inspectScope({...root,executorTaskId:session.taskId});
-    return {contextKey:'verification-state',contextReusable:false,prompt:`<corptie_verification_state>\nUse currentState.admission for the current session. unlimited permits an authorized verification batch after development is complete. A null remaining count means no cap. Refresh with corptie_verification get before verification.\n${JSON.stringify({currentState:value.currentState,relatedBudgets:value.relatedBudgets})}\n</corptie_verification_state>`};
+    return {contextKey:'verification-state',contextReusable:true,prompt:`<corptie_verification_state>\nUse currentState.admission for the current session. unlimited permits an authorized verification batch after development is complete. A null remaining count means no cap. Refresh with corptie_verification get before verification.\n${JSON.stringify({currentState:value.currentState,relatedBudgets:value.relatedBudgets})}\n</corptie_verification_state>`};
   }
   records(taskId,instructionId,before=null) {
     if(!this.taskCanManage(taskId,this.read(instructionId)))fail('VERIFICATION_NOT_FOUND',404);

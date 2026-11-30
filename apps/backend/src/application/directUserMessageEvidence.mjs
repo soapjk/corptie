@@ -26,6 +26,22 @@ export function buildDirectUserMessageEvidence(store, reference, context = {}) {
   };
 }
 
+// Resolve against the authenticated Provider turn. Never fall back to the last
+// user message: a continuation or peer delivery may have no direct-user source.
+export async function readCurrentDirectUserEvidence(store, metadata) {
+  if (!metadata?.turnId || !metadata.providerBindingId) return null;
+  const delivery = await store.getMessageDeliveryForProviderTurn(
+    metadata.sessionId, metadata.providerBindingId, metadata.turnId);
+  if (!delivery) return null;
+  const event = await store.getSessionEvent(`user-message:${delivery.messageId}`);
+  if (directUserTaskCreationRejection(event) || event.sessionId !== metadata.sessionId
+    || event.payload?.deliveryId !== delivery.deliveryId
+    || event.payload?.message?.id !== delivery.messageId
+    || !Number.isSafeInteger(event.sequence) || event.sequence < 1) return null;
+  return { logical_session_id: metadata.logicalSessionId, user_message_event_id: event.eventId,
+    user_message_sequence: event.sequence, turn_id: delivery.deliveryId };
+}
+
 function escapeAttribute(value) {
   return String(value).replaceAll("&", "&amp;").replaceAll('"', "&quot;")
     .replaceAll("<", "&lt;").replaceAll(">", "&gt;");

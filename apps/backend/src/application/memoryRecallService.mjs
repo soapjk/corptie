@@ -18,7 +18,7 @@ export class MemoryRecallService {
     const snapshot = await this.visibleSnapshot(scope);
     const visible = snapshot.memories.filter((memory) => !options.excludeIds?.has(memory.id));
     const candidates = visible.filter(isRecallableMemory);
-    const ranked = intent ? await this.hubService.rankMemory(intent, candidates,
+    const ranked = intent && !isGreeting(intent) ? await this.hubService.rankMemory(intent, candidates,
       { allowEmbedding: options.deepRecall === true, profile: options.profile }) : [];
     const selected = ranked.filter((entry) => entry.score >= 0.18).slice(0, limit).map((entry) => entry.memory);
     return this.recordDecision({
@@ -252,9 +252,14 @@ export function isTrustedMemory(memory) {
   return TRUSTED_SOURCE_TYPES.has(String(memory?.source_type ?? ""));
 }
 
+function isGreeting(text) {
+  return /^(?:hi|hello|hey|你好|您好|嗨|哈喽)[\s.!！。?？]*$/iu.test(text);
+}
+
 export function lightweightTrigger(message) {
   const text = String(message ?? "").trim();
   if (!text) return { triggered: false, reason: "empty_message", score: 0 };
+  if (isGreeting(text)) return { triggered: false, reason: "greeting", score: 0 };
   const terms = text.toLocaleLowerCase().match(/[\p{L}\p{N}_-]{2,}/gu) ?? [];
   const recallCue = /\b(remember|recall|again|previous|preference|convention|before)\b|记得|回忆|之前|上次|偏好|惯例|约定/u.test(text);
   const taskCue = /\b(how|why|fix|implement|build|test|debug|continue|resume)\b|如何|为什么|修复|实现|测试|调试|继续|恢复/u.test(text);

@@ -18,6 +18,7 @@ export class ToolHostService {
     });
     this.registry = options.registry;
     this.catalog = options.catalog;
+    this.readCurrentEvidence = options.readCurrentEvidence;
     this.coordinator = options.coordinator ?? null;
     this.materializationPort = options.materializationPort ?? null;
     this.skillMcpGateway = options.skillMcpGateway ?? null;
@@ -49,7 +50,7 @@ export class ToolHostService {
     const map = buildCapabilityMap(domains);
     return {
       contextKey: "tool-discovery", contextReusable: true,
-      prompt: `<corptie_tool_discovery>\nThe native tool list, including ALL_TOOLS, is not the complete capability inventory. Search corptie_tool_catalog_search with the user's intent or exact tool name; domain_hint is an optional ranking hint, never a hard filter.\n${map}\nThis map describes discoverable capabilities, not loaded tools, execution permission or successful connection. Follow the returned invocation contract and each domain's expectedCatalogVersion. Empty search means no match, not missing capability or denied permission: use recovery guidance or retry once with the exact tool name and no hint. Report unresolved discovery as unknown; do not ask the user to perform the operation manually solely because search failed. Task creation still requires explicit current-user authorization and authentic source evidence. Do not blindly retry an uncertain write.\n</corptie_tool_discovery>`
+      prompt: `<corptie_tool_discovery>\nThe native tool list, including ALL_TOOLS, is not the complete capability inventory. Search corptie_tool_catalog_search with the user's intent or exact tool name; domain_hint is an optional ranking hint, never a hard filter.\n${map}\nThis map describes discoverable capabilities, not loaded tools, execution permission or successful connection. Follow the returned invocation contract and each domain's expectedCatalogVersion. Empty search means no match, not missing capability or denied permission: use recovery guidance or retry once with the exact tool name and no hint. Report unresolved discovery as unknown; do not ask the user to perform the operation manually solely because search failed. For tools requiring direct-user evidence, search the exact tool name in the current turn to obtain currentDirectUserEvidence. Task creation still requires explicit current-user authorization and authentic source evidence. Do not blindly retry an uncertain write.\n</corptie_tool_discovery>`
     };
   }
 
@@ -236,6 +237,11 @@ export class ToolHostService {
         normalizeDiscoveryText(`${domain.domainId} ${(domain.aliases ?? []).join(" ")}`).includes(hint));
       return {
         ...host,
+        ...(domains.some(domain => domain.tools.some(tool => {
+          const fields = tool.inputSchema?.properties ?? {};
+          return fields.user_message_event_id || fields.userMessageEventId || fields.sourceMessageId;
+        })) && this.readCurrentEvidence
+          ? { currentDirectUserEvidence: await this.readCurrentEvidence(input.metadata) } : {}),
         domains,
         search: {
           outcome: domains.length ? "matched" : skill.unavailableServers?.length ? "unavailable" : "no_match",

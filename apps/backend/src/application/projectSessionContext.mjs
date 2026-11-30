@@ -142,17 +142,20 @@ export function mergeWorkerSessionContexts({ baseContext, directUserIntentContex
   const corePrompt = baseContext.corePrompt ?? baseContext.prompt;
   const stablePrompt = corePrompt.replace(EXECUTION_CHECKLIST_ENTRY_INSTRUCTIONS + "\n", "")
     .replace(baseContext.taskPrompt ?? "\0", "").replace(baseContext.coordinationPrompt ?? "\0", "");
+  const coordinationLines = (baseContext.coordinationPrompt ?? "").split("\n");
+  const coordinationState = coordinationLines.filter(line => /^(Current bounded child|Related worktrees:|Children and dispatch receipts:)/.test(line));
   const contextSections = [
-    { id: "execution-workflow", prompt: EXECUTION_CHECKLIST_ENTRY_INSTRUCTIONS + "\n" + DEVELOPMENT_WORKFLOW_INSTRUCTIONS, reusable: false },
+    { id: "execution-workflow", prompt: EXECUTION_CHECKLIST_ENTRY_INSTRUCTIONS + "\n" + DEVELOPMENT_WORKFLOW_INSTRUCTIONS, reusable: true },
     { id: "direct-user-evidence", prompt: directUserIntentContext?.prompt ?? "", reusable: false },
     { id: "task-definition", prompt: baseContext.taskPrompt ?? "", reusable: true },
-    ...requiredContexts.map((item, index) => ({ id: item.contextKey ?? `required-${index}`,
-      prompt: item.prompt ?? "", reusable: item.contextReusable === true })),
+    ...requiredContexts.flatMap((item, index) => item.contextSections ?? [{ id: item.contextKey ?? `required-${index}`,
+      prompt: item.prompt ?? "", reusable: item.contextReusable === true }]),
     { id: "session-binding", prompt: stablePrompt, reusable: true },
-    { id: "coordination", prompt: baseContext.coordinationPrompt ?? "", reusable: false },
+    { id: "coordination", prompt: coordinationLines.filter(line => !coordinationState.includes(line)).join("\n"), reusable: true },
+    { id: "coordination-state", prompt: coordinationState.join("\n"), reusable: true },
     { id: "mentions", prompt: mentionContext?.prompt ?? "", reusable: false },
     { id: "context-references", prompt: referenceContext?.prompt ?? "", reusable: true },
-    { id: "memory-recall", prompt: memoryContext?.prompt ?? "", reusable: false }
+    ...(memoryContext?.contextSections ?? [{ id: "memory-recall", prompt: memoryContext?.prompt ?? "", reusable: false }])
   ];
   const prompt = contextSections.filter(section => section.prompt).map(section => section.prompt).join("\n\n");
   return { ...baseContext, prompt, contextSections,

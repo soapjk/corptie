@@ -1,3 +1,4 @@
+import { readCurrentDirectUserEvidence } from "./application/directUserMessageEvidence.mjs";
 import { AGENT_PROVIDER_CAPABILITIES } from "./agent-provider/contracts.mjs";
 import { AsyncCollaborationCore, AsyncSessionChannelService, AsyncSessionChannelMailboxService,
   AsyncSessionMailboxService, AsyncExecutionChecklistService } from "./application/asyncCoordinationServices.mjs";
@@ -1413,6 +1414,7 @@ const publicToolMaterializationPort = new ToolMaterializationPort({
   }
 });
 toolHostService = new ToolHostService({
+  readCurrentEvidence: metadata => readCurrentDirectUserEvidence(domainStore, metadata),
   resolveInvocation: createAsyncSessionToolContextResolver(domainStore),
   registry: agentProviderRegistry,
   catalog: hostToolCatalog,
