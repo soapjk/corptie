@@ -44,6 +44,7 @@ struct AppKitChatTimelineRow: Identifiable {
     var processStep: NativeExecutionTimelineStep? = nil
     var hasVirtualProcessChildren = false
     var coordinationEvent: ConversationCoordinationEvent? = nil
+    var messageHandlers: [MessageHandler]? = nil
     var coordinationProgress: ClientCoordinationProgress? = nil
     var scheduledTrigger: ScheduledTriggerPresentation? = nil
     var replyIdentity: ConversationReplyIdentity? = nil

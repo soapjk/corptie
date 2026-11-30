@@ -324,6 +324,7 @@ struct ConversationNativeRowBuilder {
             messageStatus: messageStatus,
             images: images
         )
+        if case .message(let item) = entry.kind, item.type == "userMessage" { row.messageHandlers = item.messageHandlers }
         if case .message(let item) = entry.kind, let progress = item.coordinationProgress {
             row.coordinationProgress = progress
             row.contentRevision = progress.revision
@@ -603,6 +604,7 @@ struct ConversationNativeRowBuilder {
         signatureParts.append(item.type)
         signatureParts.append(item.status ?? "")
         signatureParts.append(item.userMessageStatus ?? "")
+        signatureParts.append(item.messageHandlers.map { String($0.hashValue) } ?? "")
         signatureParts.append(item.processingError ?? "")
         signatureParts.append(item.executionBlock?.code ?? "")
         signatureParts.append(item.executionBlock?.message ?? "")

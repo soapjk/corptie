@@ -149,6 +149,7 @@ private func detailSourceItemSignature(_ item: CodexThreadItem) -> String {
             item.type,
             item.status ?? "",
             item.userMessageStatus ?? "",
+            item.messageHandlers.map { String($0.hashValue) } ?? "",
             item.withdrawalAvailable == true ? "withdrawable" : "",
             item.withdrawnMessage != nil ? "withdrawn" : "",
             item.queuePosition.map(String.init) ?? "",
@@ -628,6 +629,7 @@ func detailItemSignature(_ item: CodexThreadItem) -> String {
     signatureParts.append(item.type)
     signatureParts.append(item.status ?? "")
     signatureParts.append(item.userMessageStatus ?? "")
+        signatureParts.append(item.messageHandlers.map { String($0.hashValue) } ?? "")
     signatureParts.append(item.withdrawalAvailable == true ? "withdrawable" : "")
     signatureParts.append(item.withdrawnMessage != nil ? "withdrawn" : "")
     signatureParts.append(item.queuePosition.map(String.init) ?? "")

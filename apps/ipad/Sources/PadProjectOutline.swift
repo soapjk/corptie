@@ -565,13 +565,6 @@ struct PadProjectOutline: View {
                     .accessibilityHint("打开合并冲突处理会话")
                 }
                 if parent || task.hierarchy?.reclamationBatch != nil {
-                    let batch = task.hierarchy?.reclamationBatch
-                    Text("\(batch?.completed ?? task.hierarchy?.completedChildCount ?? 0)/\(batch?.total ?? count)")
-                        .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .accessibilityLabel(batch.map { "子任务已回收 \($0.completed) 个，共 \($0.total) 个" } ?? "子任务已完成 \(task.hierarchy?.completedChildCount ?? 0) 个，共 \(count) 个")
-                }
-                if parent {
                     Button {
                         if !expandedParentIDs.insert(task.id).inserted {
                             expandedParentIDs.remove(task.id)
@@ -579,9 +572,12 @@ struct PadProjectOutline: View {
                             Task { await workspace.loadTaskChildren(task, connection: connection) }
                         }
                     } label: {
-                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                            .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                        HStack(spacing: 3) {
+                            Text(task.hierarchy?.disclosureSummary() ?? "0/\(count)")
+                                .font(.caption2.monospacedDigit())
+                            Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.caption)
+                        }
+                        .foregroundStyle(.secondary).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .disabled(hasSearch)

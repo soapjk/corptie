@@ -81,6 +81,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
     public var rawMetadataJSON: String? = nil
     public var replyAssociation: ConversationMessageReply? = nil
     public var coordinationEvent: ConversationCoordinationEvent? = nil
+    public var messageHandlers: [MessageHandler]? = nil
     public var coordinationProgress: ClientCoordinationProgress? = nil
     public let executionPlan: ConversationExecutionPlan?
     public var subagentActivity: ConversationSubagentActivity? = nil
@@ -106,10 +107,11 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         case messageOrigin, automationRunId, automationRunStatus, automationRunError
         case automationTriggerType, automationScheduleType, automationIntervalSeconds, automationConditionCheckIntervalSeconds, automationProcessPollIntervalSeconds
         case automationExpiresAt, systemEventKind, systemEventReason, systemEventSource
-        case executionTurn, subagentActivity, rawMetadataJSON, replyAssociation, coordinationEvent, coordinationProgress, processStartedAt, processEndedAt, images, executionPlan, toolExecution, changeSet, userInput, options
+        case executionTurn, subagentActivity, rawMetadataJSON, replyAssociation, messageHandlers, coordinationEvent, coordinationProgress, processStartedAt, processEndedAt, images, executionPlan, toolExecution, changeSet, userInput, options
     }
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        messageHandlers = try? container.decodeIfPresent([MessageHandler].self, forKey: .messageHandlers)
         coordinationProgress = try? container.decodeIfPresent(ClientCoordinationProgress.self, forKey: .coordinationProgress)
         rawMetadataJSON = try? container.decodeIfPresent(String.self, forKey: .rawMetadataJSON)
         coordinationEvent = (try? container.decodeIfPresent(ConversationCoordinationEvent.self, forKey: .coordinationEvent)) ?? ConversationCoordinationEvent(rawMetadataJSON: rawMetadataJSON)

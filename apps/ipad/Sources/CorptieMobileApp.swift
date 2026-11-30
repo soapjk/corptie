@@ -983,7 +983,7 @@ struct ConversationView: View {
                                     _ = try await ClientExecutionChecklistAPI(transport: try await connection.transport(), route: .pairedDevice).update(taskID: taskID, command: command)
                                 })
                             } else {
-                                MobileMessageBubble(message: message,
+                                MobileMessageBubble(message: message, openHandlerSession: { workspace.selection = $0 },
                                     replyQuestion: message.replyAssociation.flatMap { workspace.replyQuestions[$0.replyToMessageId] },
                                     locateReply: locateReplyAction(message.replyAssociation), groupedMessages: entry.mediaItems, deliveryState: workspace.outgoingStates[message.id],
                                     laneWidth: width, connection: connection, sessionID: sessionID,
@@ -2462,6 +2462,8 @@ private struct PadExecutionPlanTimelineCard: View {
 
 private struct MobileMessageBubble: View {
     let message: ClientMessage
+    let openHandlerSession: (String) -> Void
+    @State private var decisionTarget: ConflictProcessingTarget?
     var replyQuestion: String? = nil
     var locateReply: (() -> Void)? = nil
     var groupedMessages: [ClientMessage] = []
@@ -2532,14 +2534,15 @@ private struct MobileMessageBubble: View {
         )
     }
     private var cardWidth: CGFloat {
+        let minimum: CGFloat = fromUser && message.messageHandlers?.isEmpty == false ? 260 : 0
         let availableLane = laneWidth > 0 ? laneWidth : MessageBubbleWidthPolicy.maximumWidth
         if !attachments.isEmpty || !galleryResources.isEmpty {
             return MessageImageGalleryLayout.cardWidth(
-                bodyWidth: PadMessageLayout.bodyWidth(text: displayText, style: fromUser ? .user : .agent),
+                bodyWidth: max(minimum, PadMessageLayout.bodyWidth(text: displayText, style: fromUser ? .user : .agent)),
                 geometries: imageGeometries, laneWidth: availableLane)
         }
         return MessageBubbleWidthPolicy.cardWidth(
-            bodyWidth: max(PadMessageLayout.bodyWidth(text: displayText, style: fromUser ? .user : .agent),
+            bodyWidth: max(minimum, PadMessageLayout.bodyWidth(text: displayText, style: fromUser ? .user : .agent),
                 attachments.isEmpty && galleryResources.isEmpty ? 0 : MessageImageGalleryLayout.preferredBodyWidth),
             hasAttachments: !attachments.isEmpty || !galleryResources.isEmpty || !suggestedReplies.isEmpty,
             laneWidth: availableLane)
@@ -2615,6 +2618,16 @@ private struct MobileMessageBubble: View {
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 }
+                            }
+                            if fromUser, let handlers = message.messageHandlers, !handlers.isEmpty {
+                                MessageHandlerControl(handlers: handlers) { handler in
+                                    guard let id = handler.sessionId else { return }
+                                    if let job = handler.decisionJobId {
+                                        decisionTarget = .init(sessionID: id, messageID: handler.decisionMessageId,
+                                            title: handler.title, reason: handler.reason ?? "", jobID: job)
+                                    } else { openHandlerSession(id) }
+                                }
+                                .sheet(item: $decisionTarget) { PadConflictProcessingPanel(target: $0, connection: connection) }
                             }
                             if !fromUser && (!attachments.isEmpty || !galleryResources.isEmpty) { attachmentStrip }
                             ForEach(localResources.filter { !$0.isImage }.prefix(8)) { resource in

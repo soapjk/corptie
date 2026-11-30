@@ -269,6 +269,8 @@ export class TaskHierarchyRepository {
         output.set(row.id, {
           version: 1, rootTaskId: row.parent_task_id ?? row.id, depth: row.parent_task_id ? 1 : 0,
           revision: row.root_revision ?? row.hierarchy_revision,
+          runningChildCount: participatingChildren.filter(child => outline.byTask.get(child.id)?.state === "running").length,
+          decisionChildCount: participatingChildren.filter(child => outline.byTask.get(child.id)?.state === "waiting_input").length,
           childCount: row.child_count, completedChildCount: row.completed_count,
           ...(reclaimBatches.has(row.id) ? {reclamationBatch:reclaimBatches.get(row.id)} : {}),
           ...(outline.byTask.has(row.id) ? {activity:outline.byTask.get(row.id)} : {}),

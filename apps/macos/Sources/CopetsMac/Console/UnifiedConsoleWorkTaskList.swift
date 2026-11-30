@@ -125,12 +125,7 @@ extension UnifiedConsoleView {
             || (nativeDisclosure && outlineProjection.projectRowsByProjectID[task.projectId]?.nativeChildren[task.id]?.isEmpty == false)
         return HStack(spacing: 4) {
             taskRow(task, showsHoverFeedback: showsHoverFeedback)
-            if let hierarchy = task.hierarchy, hierarchy.childCount > 0 || hierarchy.reclamationBatch != nil {
-                Text("\(hierarchy.reclamationBatch?.completed ?? hierarchy.completedChildCount)/\(hierarchy.reclamationBatch?.total ?? hierarchy.childCount)")
-                    .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                    .accessibilityLabel(hierarchy.reclamationBatch == nil ? L10n("子任务完成进度") : L10n("子任务回收进度"))
-            }
-            if hasChildren {
+            if hasChildren || task.hierarchy?.reclamationBatch != nil {
                 Button {
                     let wasExpanded = expandedParentTaskIDs.contains(task.id)
                     withAnimation(reduceOutlineMotion ? nil : .default) {
@@ -141,10 +136,14 @@ extension UnifiedConsoleView {
                         Task { await entityClient.loadTaskChildren(task) }
                     }
                 } label: {
-                    Image(systemName: "chevron.right")
-                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                        .animation(reduceOutlineMotion ? nil : .default, value: isExpanded)
-                        .frame(width: 20, height: 24)
+                    HStack(spacing: 3) {
+                        if let hierarchy = task.hierarchy {
+                            Text(hierarchy.disclosureSummary(fallbackRunning: sessionIndexStore.runningChildrenByParent[task.id] ?? 0))
+                                .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                        Image(systemName: "chevron.right").rotationEffect(.degrees(isExpanded ? 90 : 0))
+                    }
+                    .frame(minHeight: 24)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -210,7 +209,7 @@ extension UnifiedConsoleView {
         let rowView = ConsoleTaskRowContent(
             showsHoverFeedback: showsHoverFeedback,
             task: task,
-            runningChildren: sessionIndexStore.runningChildrenByParent[task.id] ?? 0,
+
             sessionActivity: sessionActivity,
             session: session,
             isSelected: selectedTaskId == task.id,

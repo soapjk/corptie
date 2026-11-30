@@ -413,3 +413,52 @@ public struct CoordinationSummaryCard: View {
         catch { if !Task.isCancelled { retryMessage = "操作失败，可核对重试结果。" } }
     }
 }
+
+public struct MessageHandlerControl: View {
+    public let handlers: [MessageHandler]
+    public let open: (MessageHandler) -> Void
+    @State private var expanded = false
+
+    public init(handlers: [MessageHandler], open: @escaping (MessageHandler) -> Void) {
+        self.handlers = handlers
+        self.open = open
+    }
+
+    public var body: some View {
+        if let first = handlers.first {
+            Button {
+                if handlers.count == 1, first.sessionId != nil { open(first) }
+                else { expanded.toggle() }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.triangle.branch")
+                    Text(first.title).lineLimit(1)
+                    if handlers.count > 1 { Text("+\(handlers.count - 1)") }
+                    Spacer(minLength: 0)
+                    Text(first.statusTitle).fixedSize()
+                    Image(systemName: "chevron.right").font(.caption2)
+                }
+                .font(.caption.weight(.medium)).foregroundStyle(.tint)
+                .padding(.horizontal, 8).padding(.vertical, 5)
+                .background(.tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(.plain).padding(.top, 4)
+            .accessibilityHint("查看这条消息的处理方")
+            .popover(isPresented: $expanded) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(handlers) { handler in
+                            VStack(alignment: .leading) {
+                                if handler.sessionId != nil {
+                                    Button(handler.title) { expanded = false; open(handler) }
+                                } else { Text(handler.title) }
+                                Text(handler.statusTitle).font(.caption)
+                                if let reason = handler.reason, !reason.isEmpty { Text(reason).font(.caption) }
+                            }
+                        }
+                    }.padding()
+                }.frame(idealWidth: 300, idealHeight: min(320, CGFloat(handlers.count) * 82 + 24))
+            }
+        }
+    }
+}

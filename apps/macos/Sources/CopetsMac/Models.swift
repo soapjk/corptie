@@ -1630,6 +1630,7 @@ struct CodexThreadItem: Identifiable, Decodable, Equatable, Sendable {
     var localDraftImages: [ComposerDraftImage]? = nil
     var rawMetadataJSON: String? = nil
     var coordinationEvent: ConversationCoordinationEvent? { ConversationCoordinationEvent(rawMetadataJSON: rawMetadataJSON) }
+    var messageHandlers: [MessageHandler]? = nil
     var coordinationProgress: ClientCoordinationProgress? = nil
     var executionPlan: ConversationExecutionPlan? = nil
     var subagentActivity: ConversationSubagentActivity? = nil

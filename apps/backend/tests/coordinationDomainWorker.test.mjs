@@ -119,3 +119,41 @@ test('each admitted command carries current settings and default Provider into i
   const fallback=await f.port.query('sessionCollaborationPrepareCoordinationDispatch',[scope,item('fallback')]);
   assert.deepEqual(fallback.runtime,{providerId:'claude-sdk',model:null,reasoningLevel:null});
 });
+
+test('message handlers follow the owning request through shadow execution and settlement', async t => {
+  const {seed} = await fixture(t);
+  for (const id of ['origin', 'unrelated']) {
+    seed.upsertTimelineItemProjection('provider:one', {id, type:'userMessage', text:id});
+  }
+  seed.db.run(`INSERT INTO coordination_requests(request_id,main_session_id,parent_task_id,message_id,
+      status,created_at,updated_at) VALUES('request:test','logical:one','task:one','origin','running','now','now')`);
+  const messages = seed.getItems('provider:one');
+  assert.equal(messages.find(item => item.id === 'origin').messageHandlers[0].title, '影子会话');
+  assert.equal(messages.find(item => item.id === 'unrelated').messageHandlers, undefined);
+  seed.db.run("UPDATE coordination_requests SET status='completed' WHERE request_id='request:test'");
+  assert.equal(seed.getSessionItem('provider:one','origin').messageHandlers, undefined);
+});
+
+test('completed parent replies keep only the exact child dispatches still processing the message', async t => {
+  const {seed} = await fixture(t);
+  const session = 'provider:one';
+  for (const [message, state] of [['first','completed'], ['second','running']]) {
+    seed.upsertTimelineItemProjection(session, {id:message, type:'userMessage', text:message});
+    const dispatchId = 'dispatch:' + message;
+    seed.db.run(`INSERT INTO task_coordination_dispatches(dispatch_id,source_session_id,parent_task_id,source_role_id,
+      idempotency_key,request_json,runtime_json,mode_at_admission,status,created_at,updated_at)
+      VALUES(?,'logical:one','task:one','role',?,?,'{}',1,?,'now','now')`,
+    [dispatchId, message, JSON.stringify({creation:{title:'验证工作台'}}), state]);
+    seed.db.run(`INSERT INTO coordination_requests(request_id,main_session_id,parent_task_id,message_id,
+      dispatch_json,status,created_at,updated_at) VALUES(?,'logical:one','task:one',?,?,'completed','now','now')`,
+    ['request:' + message, message, JSON.stringify([{dispatchId}])]);
+  }
+  for (const provider of ['codex-app-server','claude-code']) {
+    const {items} = seed.getLatestTimelineItemWindow(session, {provider});
+    assert.equal(items.find(item => item.id === 'first').messageHandlers, undefined);
+    const [handler] = items.find(item => item.id === 'second').messageHandlers;
+    assert.equal(handler.id, 'dispatch:second');
+    assert.equal(handler.title, '验证工作台');
+    assert.equal(handler.state, 'running');
+  }
+});
