@@ -92,6 +92,19 @@ import Testing
         shared.discard()
         #expect(!shared.canSave)
     }
+    @Test func oneGreenEngineAllowsEntryEvenWhenAnotherEnabledEngineIsUnavailable() throws {
+        let status = try JSONDecoder().decode(FirstRunStatus.self, from: Data("""
+        {"completed":false,"hasProjects":false,"providers":[
+          {"id":"ready","name":"Ready","path":"/ready","executable":true,"enabled":true,"checkState":"available"},
+          {"id":"missing","name":"Missing","path":"/missing","executable":false,"enabled":true,"checkState":"missing"}]}
+        """.utf8))
+        let draft = ProviderSettingsDraft()
+        draft.receive(status)
+        #expect(draft.canEnterFirstRun)
+        draft.edit("ready", enabled: false)
+        #expect(!draft.canEnterFirstRun)
+    }
+
     @Test func manualModelSourceUsesTheSharedDraftAndFailureKeepsTheCredential() async throws {
         let data = Data("""
         {"completed":false,"hasProjects":false,"providers":[

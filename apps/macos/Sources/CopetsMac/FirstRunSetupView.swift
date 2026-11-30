@@ -193,7 +193,7 @@ struct FirstRunSetupRoot<Content: View>: View {
     }
 
     private var canEnter: Bool {
-        guard status != nil, !providerDraft.isSaving, !busy else { return false }
+        guard status != nil else { return false }
         return providerDraft.canEnterFirstRun
     }
 
@@ -338,26 +338,15 @@ struct FirstRunSetupRoot<Content: View>: View {
     private var enterButton: some View {
         Button {
             perform {
-                // Save once, then initialize Chat. Entering the client is not
-                // gated by a real-message reply probe.
+                let started = ContinuousClock.now
                 try await providerDraft.save()
-                try await refresh()
-                do {
-                    self.status = try await FirstRunSetupAPI.request("first-run/check-and-complete",
-                        body: ["language": AppLanguageController.shared.languageCode])
-                } catch {
-                    let failure = error
-                    try? await refresh()
-                    throw failure
-                }
-                if let sessionId = self.status?.assistantSessionId {
-                    AppTabRouter.shared.openSession(sessionId, source: .userSelection)
-                }
+                self.status = try await FirstRunSetupAPI.request("first-run/complete", body: [:])
+                firstRunLogger.info("Setup saved; presenting main interface duration=\(String(describing: started.duration(to: .now)), privacy: .public)")
             }
         } label: {
             HStack(spacing: 8) {
                 if busy { ProgressView().controlSize(.small) }
-                Text(L10n(busy ? "正在进入…" : "进入客户端"))
+                Text(busy ? L10n("正在保存配置…") : L10n("进入客户端"))
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 4)
@@ -366,7 +355,7 @@ struct FirstRunSetupRoot<Content: View>: View {
         .tint(.green)
         .controlSize(.large)
         .keyboardShortcut(.defaultAction)
-        .disabled(busy || !canEnter)
+        .disabled(busy || providerDraft.isSaving || !canEnter)
     }
 
     private func refresh() async throws {
@@ -499,7 +488,7 @@ enum FirstRunSetupAPI {
     static func request<T: Decodable>(_ path: String, body: [String: Any]? = nil, launchStatus: Bool = false) async throws -> T {
         let url = CorptieAppEnvironment.backendBaseURL.appending(path: path)
         var request = URLRequest(url: launchStatus ? url.appending(queryItems: [.init(name: "view", value: "launch")]) : url)
-        request.timeoutInterval = path == "first-run/check-and-complete" ? 180 : 60
+        request.timeoutInterval = 60
         if let body {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -573,7 +562,7 @@ struct FirstRunProviderCard: View {
     let busy: Bool
     let scanGeneration: Int
     /// Optional shared-form trigger. First-run disables automatic checks and
-    /// uses its explicit check-and-complete action instead.
+    /// uses its explicit completion action instead.
     let autoCheckGeneration: Int
     let automaticallyChecksChanges: Bool
     let compact: Bool

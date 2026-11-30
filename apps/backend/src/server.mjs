@@ -1233,7 +1233,10 @@ providerRuntimeSettings = new ProviderRuntimeSettings({
     || (agentProviderRegistry.activeExecutions.get(providerId) ?? 0) > 0,
   onChanged: (providerId) => {
     invalidateProviderModels(providerId);
-    return firstRunSetup.invalidateConnectionTest(providerId);
+    // Notification must not wait for the setup queue held by session preparation.
+    trackStartupMaintenance(firstRunSetup.invalidateConnectionTest(providerId).catch(error => {
+      logError("provider-setup.invalidate", error, { providerId });
+    }));
   }
 });
 const codexCredentialReader = providerRuntimeSettings.adapters["codex-app-server"];

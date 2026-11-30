@@ -2816,3 +2816,5 @@
 "No line diff available" = "此项没有可展示的逐行差异。";
 
 "%lld subtasks running" = "%lld 个子任务正在处理";
+
+"正在保存配置…" = "正在保存配置…";

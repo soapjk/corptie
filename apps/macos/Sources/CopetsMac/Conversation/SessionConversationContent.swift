@@ -339,7 +339,7 @@ struct SessionConversationSurface: View {
                     allowsModelSwitch: allowsModelSwitch, compact: compactComposer,
                     isReady: selectedSession?.isReady ?? false,
                     notReadyReason: selectedSession?.notReadyReason,
-                    activityStatus: renderInputs?.syncActivity ?? timelineState.syncActivity,
+                    activityStatus: renderInputs.syncActivity ?? timelineState.syncActivity,
                     onSubmissionStarted: { if acceptsPresentationUpdates { hasSubmittedMessage = true } },
                     onJumpToLatest: composerJumpToLatestAction, hasUnreadMessagesBelow: viewportState.hasNewMessagesBelow,
                     quickMessagePresentation: quickMessagePresentation, renderInputs: renderInputs)

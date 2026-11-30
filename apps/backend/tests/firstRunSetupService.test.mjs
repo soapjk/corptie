@@ -336,7 +336,7 @@ test("new installs require setup while legacy installs without markers skip it",
 });
 
 for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) {
-  test(`${providerId}: single-step completion creates Chat without a Project`, async t => {
+  test(`${providerId}: completion saves setup without creating Chat`, async t => {
     const f = await fixture(t);
     await assert.rejects(f.service.complete());
     await f.service.check({ providerId, path: f.binary });
@@ -353,51 +353,29 @@ for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) {
 }
 
 
-test("concurrent completion initializes once and greeting retry reuses the Session", async t => {
+test("completion never prepares an engine or creates an assistant, even offline", async t => {
   const f = await fixture(t);
-  let greetings = 0;
-  f.service.ensureAssistantGreeting = async () => {
-    greetings += 1;
-    if (greetings === 1) throw new Error("greeting failed");
-  };
-  await f.service.check({ providerId: "claude-sdk", path: f.binary });
-  await assert.rejects(f.service.complete(), /greeting failed/);
-  assert.equal((await f.service.status()).completed, false);
-  await Promise.all([f.service.complete(), f.service.complete()]);
-  assert.equal(f.launches(), 1);
-  assert.equal(greetings, 2);
-  assert.equal((await f.service.status()).completed, true);
-  assert.equal((await f.service.status()).hasProjects, false);
-});
-
-test("completed retries respect removal of the assistant Session", async t => {
-  const f = await fixture(t);
-  await f.service.check({ providerId: "openclacky", path: f.binary });
-  await f.service.complete();
-  f.service.findAssistantSession = () => null;
-  assert.equal((await f.service.complete()).completed, true);
-  assert.equal(f.launches(), 1);
-});
-
-
-test("assistant preparation failure preserves setup and succeeds on retry", async t => {
-  const f = await fixture(t);
-  await f.service.check({ providerId: "openclacky", path: f.binary });
-  f.options.providers[2].prepare = async () => { throw new Error("runtime unavailable"); };
-  await assert.rejects(f.service.complete(), /runtime unavailable/);
-  assert.equal((await f.service.status()).completed, false);
+  await f.service.setEnabled({ providerId: "claude-sdk", path: f.binary, enabled: true });
+  const forbidden = async () => { throw new Error("execution must remain lazy"); };
+  f.service.status = forbidden;
+  f.service.createAssistantSession = forbidden;
+  f.service.ensureAssistantGreeting = forbidden;
+  f.options.providers[1].prepare = forbidden;
+  await chmod(f.binary, 0o600);
+  const results = await Promise.all([f.service.complete(), f.service.complete()]);
+  assert.ok(results.every(value => value.completed));
   assert.equal(f.launches(), 0);
-  f.options.providers[2].prepare = async () => {};
-  assert.equal((await f.service.complete()).completed, true);
-  assert.equal(f.launches(), 1);
 });
 
-test("completion rechecks binary availability after Session creation", async t => {
+test("failed completion persistence stays incomplete and permits retry", async t => {
   const f = await fixture(t);
-  await f.service.check({ providerId: "codex-app-server", path: f.binary });
-  f.options.providers[0].prepare = async () => chmod(f.binary, 0o600);
-  await assert.rejects(f.service.complete());
-  assert.equal((await f.service.status()).completed, false);
+  await f.service.setEnabled({ providerId: "claude-sdk", path: f.binary, enabled: true });
+  const save = f.service.save.bind(f.service);
+  f.service.save = async () => { throw new Error("disk full"); };
+  await assert.rejects(f.service.complete(), /disk full/);
+  assert.equal(f.service.state.completed, false);
+  f.service.save = save;
+  assert.equal((await f.service.complete()).completed, true);
 });
 
 for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) {
@@ -518,12 +496,12 @@ test("entry completes enabled engines without any reply probe", async t => {
     await f.service.setEnabled({ providerId, path: f.binary, enabled: true });
   }
   assert.equal(f.probes.length, 0);
-  const [one, two] = await Promise.all([f.service.checkAndComplete(), f.service.checkAndComplete()]);
+  const [one, two] = await Promise.all([f.service.complete(), f.service.complete()]);
   assert.equal(one.completed, true);
   assert.equal(two.completed, true);
   assert.deepEqual(f.probes, []);
-  assert.equal(f.launches(), 1);
-  await f.service.checkAndComplete();
+  assert.equal(f.launches(), 0);
+  await f.service.complete();
   assert.equal(f.probes.length, 0);
 });
 
@@ -534,16 +512,16 @@ test("entry is not blocked by a failing provider probe", async t => {
     await f.service.setEnabled({ providerId: p.id, path: f.binary, enabled: true });
   }
   f.options.providers[0].probe = async () => { f.probes.push({ id: "failed" }); throw new Error("fixture connection failed"); };
-  const status = await f.service.checkAndComplete();
+  const status = await f.service.complete();
   assert.equal(status.completed, true);
   assert.equal(f.probes.length, 0);
   assert.equal(f.service.state.completed, true);
-  assert.equal(f.launches(), 1);
+  assert.equal(f.launches(), 0);
 });
 
 test("explicit entry rejects an empty enabled set without probing", async t => {
   const f = await fixture(t);
-  await assert.rejects(f.service.checkAndComplete(), /Provider/);
+  await assert.rejects(f.service.complete(), /Provider/);
   assert.equal(f.probes.length, 0);
   assert.equal(f.launches(), 0);
 });

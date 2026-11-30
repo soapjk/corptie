@@ -113,17 +113,7 @@ final class ProviderSettingsDraft {
 
     /// Configured input is enough to enter the client; no reply proof is required.
     var canEnterFirstRun: Bool {
-        let enabled = providers.filter { values[$0.id]?.enabled ?? $0.enabled }
-        return !enabled.isEmpty && enabled.allSatisfy { provider in
-            let path = values[provider.id]?.path ?? provider.path
-            guard !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-            if provider.accounts != nil { return hasSpecifiedAccount(provider.id) }
-            if let runtime = provider.runtime, runtime.reuseMethod == "synchronize" {
-                return values[provider.id]?.source != nil || values[provider.id]?.connection != nil
-                    || ["found", "legacy"].contains(runtime.state)
-            }
-            return true
-        }
+        providers.contains { FirstRunProviderSummary(provider: $0, draft: self).ready }
     }
 
     /// First run picks an account without asking. Never overwrites a choice

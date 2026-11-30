@@ -9,7 +9,7 @@ function fixture() {
   const dependencies = {
     sessionApplicationService: { listModels: record("models") },
     agentProviderRegistry: { defaultProviderId: "test", descriptors: () => [{ id: "test" }], invoke: record("invoke") },
-    firstRunSetup: Object.fromEntries(["status", "check", "saveSettings", "saveCredentialSource", "setProgram", "authentication", "setEnabled", "prepareAssistant", "complete", "checkAndComplete"].map((name) => [name, record(name)])),
+    firstRunSetup: Object.fromEntries(["status", "check", "saveSettings", "saveCredentialSource", "setProgram", "authentication", "setEnabled", "prepareAssistant", "complete"].map((name) => [name, record(name)])),
     readJson: async (request) => { if (request.body instanceof Error) throw request.body; return request.body; },
     sendJson: (response, status, body) => response.resolve({ status, body }),
     errorStatus: (error, fallback) => Number.isInteger(error.statusCode) ? error.statusCode : fallback,
@@ -51,7 +51,7 @@ test("first-run routes retain exact dispatch and argument contracts", async () =
   assert.equal((await f.dispatch("/first-run").result).status, 200);
   assert.deepEqual(f.calls[0], ["status"]);
   const input = { providerId: "test" };
-  for (const [path, name, args] of [["provider", "setEnabled", [input]], ["check", "check", [input]], ["authentication", "authentication", [input]], ["assistant", "prepareAssistant", []], ["complete", "complete", [input]], ["check-and-complete", "checkAndComplete", [input]]]) {
+  for (const [path, name, args] of [["provider", "setEnabled", [input]], ["check", "check", [input]], ["authentication", "authentication", [input]], ["assistant", "prepareAssistant", []], ["complete", "complete", [input]]]) {
     assert.equal((await f.dispatch(`/first-run/${path}`, "POST", input).result).status, 200);
     assert.deepEqual(f.calls.at(-1), [name, ...args]);
   }
@@ -87,14 +87,14 @@ test("first-run failures retain stack and SQLite metadata in redacted logs with 
       code: "ERR_SQLITE_ERROR", errcode: 5, errstr: "database is locked",
       databasePath: "/fixture/development/database/corptie.sqlite"
     });
-    f.dependencies.firstRunSetup.checkAndComplete = async () => { throw failure; };
-    const response = await f.dispatch("/first-run/check-and-complete", "POST",
+    f.dependencies.firstRunSetup.complete = async () => { throw failure; };
+    const response = await f.dispatch("/first-run/complete", "POST",
       { token: "never-log-fixture-credential" }).result;
     assert.equal(response.status, 400);
     assert.equal(response.body.error, "database is locked");
     const record = JSON.parse(messages.at(-1)[1]);
     assert.equal(record.context.requestId, response.body.requestId);
-    assert.equal(record.context.operation, "/first-run/check-and-complete");
+    assert.equal(record.context.operation, "/first-run/complete");
     assert.equal(record.error.errcode, 5);
     assert.equal(record.error.databasePath, failure.databasePath);
     assert.match(record.error.stack, /providerSetupHttpApi.test/);
@@ -133,3 +133,13 @@ test("completed launch reads skip provider discovery and preserve the projects f
   await f.dispatch("/first-run?view=launch").result;
   assert.deepEqual(f.calls, [["status"], ["status"]]);
 });
+
+ test("completed launch reads no provider, project or assistant state", async () => {
+   const f = fixture();
+   f.dependencies.firstRunSetup.state = { completed: true };
+   const result = await f.dispatch("/first-run?view=launch").result;
+   assert.equal(result.body.completed, true);
+   assert.deepEqual(f.calls, []);
+ });
+
+test("removed entry-check route is not dispatched", () => { assert.equal(fixture().dispatch("/first-run/check-and-complete", "POST").handled, false); });
