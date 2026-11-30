@@ -25,8 +25,53 @@ struct CodexModelMenu: View {
     }
 }
 
-struct SessionModelMenuSurface: View {
+struct ComposerModelPickerButton<Picker: View>: View {
+    let currentProvider: String
+    let providers: [AgentProviderDescriptor]
+    let currentModelLabel: String
+    var reasoning: String = ""
+    let serviceTier: String?
+    var busy = false
+    let maxWidth: CGFloat
+    var compact = false
+    @ViewBuilder let picker: () -> Picker
     @State private var showsPicker = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button { showsPicker.toggle() } label: {
+            HStack(spacing: 4) {
+                if ComposerServiceTier.isFast(serviceTier) {
+                    Image(systemName: "bolt.fill").accessibilityLabel("Fast")
+                }
+                if let icon = ProviderBrandIcon.menuImage(for: currentProvider,
+                    providers: providers) {
+                    Image(nsImage: icon).resizable().interpolation(.high).scaledToFit()
+                        .frame(width: 14, height: 14).accessibilityHidden(true)
+                } else {
+                    Image(systemName: "cpu").frame(width: 14, height: 14).accessibilityHidden(true)
+                }
+                if !compact {
+                    ComposerModelMenuLabel(
+                        modelLabel: currentModelLabel,
+                        reasoningShortLabel: reasoning,
+                        isBusy: busy,
+                        maxWidth: max(0, maxWidth - 18),
+                        showsSurface: false, presentation: .regular,
+                        showsDisclosureIndicator: true
+                    )
+                    .transition(.opacity)
+                }
+            }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: compact)
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $showsPicker, arrowEdge: .bottom, content: picker)
+
+    }
+}
+
+struct SessionModelMenuSurface: View {
     @State private var switchingTier = false
     @State private var tierError: String?
     let models: [CodexModel]
@@ -41,7 +86,6 @@ struct SessionModelMenuSurface: View {
     var activity: ConversationDetailPresentationActivity? = nil
     var renderInputs: SessionPageRenderInputs? = nil
     var compact: Bool = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var canAct: Bool {
         if let renderInputs { return renderInputs.actionSession(generation: renderInputs.activity.generation) != nil }
         return (activity?.allows(generation: activity?.generation ?? 0) ?? true)
@@ -51,37 +95,12 @@ struct SessionModelMenuSurface: View {
 
     var body: some View {
         let _ = SessionSwitchTrace.shared.mark(.modelMenuBody, sessionID: session?.id ?? "")
-        Button { showsPicker.toggle() } label: {
-            HStack(spacing: 4) {
-                if ComposerServiceTier.isFast(session?.external?.currentServiceTier) {
-                    Image(systemName: "bolt.fill").accessibilityLabel("Fast")
-                }
-                if let icon = ProviderBrandIcon.menuImage(for: currentProvider,
-                    providers: renderInputs?.providers ?? backendClient.modelCatalog.agentProviders) {
-                    Image(nsImage: icon).resizable().interpolation(.high).scaledToFit()
-                        .frame(width: 14, height: 14).accessibilityHidden(true)
-                } else {
-                    Image(systemName: "cpu").frame(width: 14, height: 14).accessibilityHidden(true)
-                }
-                if !compact {
-                    ComposerModelMenuLabel(
-                        modelLabel: currentModelLabel,
-                        reasoningShortLabel: reasoningLabel(currentReasoningLevel),
-                        isBusy: switchingModel || switchingReasoning
-                            || loadingModels,
-                        maxWidth: max(0, maxWidth - 18),
-                        showsSurface: false, presentation: .regular,
-                        showsDisclosureIndicator: true
-                    )
-                    .transition(.opacity)
-                }
-            }
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: compact)
-        }
-        .buttonStyle(.plain)
-        .popover(isPresented: $showsPicker, arrowEdge: .bottom) {
+        ComposerModelPickerButton(currentProvider: currentProvider, providers: renderInputs?.providers ?? backendClient.modelCatalog.agentProviders,
+            currentModelLabel: currentModelLabel, reasoning: reasoningLabel(currentReasoningLevel),
+            serviceTier: session?.external?.currentServiceTier, busy: switchingModel || switchingReasoning || loadingModels,
+            maxWidth: maxWidth, compact: compact) {
             if let session {
-                ComposerProviderModelPicker(session: session, activeModels: models, activeModelID: currentModelId,
+                ComposerProviderModelPicker(context: .session(session), activeModels: models, activeModelID: currentModelId,
                     catalog: backendClient.modelCatalog, backend: backendClient, canAct: { canAct }) {
                     activeOptions
                 }

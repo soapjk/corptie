@@ -812,7 +812,10 @@ struct UnifiedConsoleControlSurfaceTests {
         let picker = try source(named: "Conversation/Composer/ComposerProviderModelPicker.swift")
         #expect(!detail.contains("ConversationDetailProviderCard("))
         #expect(!detail.contains("switchProvider(session:"))
-        #expect(composer.contains("ComposerProviderModelPicker(session:"))
+        let creation = try source(named: "UnifiedConversationCreateView.swift")
+        #expect(composer.contains("ComposerProviderModelPicker(context: .session"))
+        #expect(creation.contains("ComposerProviderModelPicker(context: .draft"))
+        #expect(creation.contains("ComposerModelPickerButton("))
         #expect(picker.contains("backend.switchComposerProvider(session:"))
     }
 
