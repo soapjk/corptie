@@ -114,13 +114,14 @@ struct ConsoleProjectChatRowContent: View {
     var isActive = true
     var inProjectOutline = false
     @ObservedObject var row: SessionRowModel
+    var projectName: String? = nil
     let isSelected: Bool
     let onSelect: () -> Void
 
     var body: some View {
         let session = row.session
         ConsoleSessionListItem(showsHoverFeedback: true, inProjectOutline: inProjectOutline, title: L10n("Project Chat"),
-            session: session, isSelected: isSelected, isUnread: isSessionUnread(session),
+            session: session, projectName: projectName, isSelected: isSelected, isUnread: isSessionUnread(session),
             isActive: isActive, onOpen: onSelect)
         .accessibilityLabel(L10n("Open Project Chat"))
         .accessibilityIdentifier("console.project-chat." + (session.projectId ?? session.id))
@@ -144,6 +145,7 @@ struct OutlineActivityLabel: View {
 struct ConsoleTaskRowContent: View {
     var showsHoverFeedback = true
     let task: CorptieTask
+    var projectName: String? = nil
     var runningChildren = 0
     let sessionActivity: TaskSessionActivity
     var session: TaskSession? = nil
@@ -154,7 +156,7 @@ struct ConsoleTaskRowContent: View {
 
     var body: some View {
         ConsoleSessionListItem(showsHoverFeedback: showsHoverFeedback, title: task.title,
-            runningChildren: runningChildren, task: task, activity: sessionActivity, session: session,
+            runningChildren: runningChildren, task: task, activity: sessionActivity, session: session, projectName: projectName,
             isSelected: isSelected, isUnread: isUnread, isActive: isActive, onOpen: onOpen)
     }
 }
@@ -227,7 +229,7 @@ struct ConsoleSessionListItem: View {
         Text(title)
             .font(WorkbenchTypography.font(for: .navigation))
             .fontWeight(.semibold)
-            .layoutPriority(1)
+            .truncationMode(.tail)
     }
 
     private var identity: SessionTitleIdentity? {
@@ -248,12 +250,18 @@ struct ConsoleSessionListItem: View {
             SessionRoleAvatar(identity: identity, roleID: identity.roleID ?? session?.id ?? title, size: 26)
             titleLabel
             Spacer(minLength: 0)
-            HStack(spacing: 4) { statusIndicators }
+            statusIndicators
                 .font(.caption)
         }
     }
 
-    @ViewBuilder private var statusIndicators: some View {
+    private var statusIndicators: some View {
+        HStack(spacing: 4) { statusContents }
+            .fixedSize(horizontal: true, vertical: false)
+            .layoutPriority(1)
+    }
+
+    @ViewBuilder private var statusContents: some View {
         if task?.hasPendingScheduledWake == true {
             ConsoleScheduledWakeIcon()
         }
@@ -268,16 +276,10 @@ struct ConsoleSessionListItem: View {
             if outlineActivity.sessionId == nil { OutlineActivityLabel(activity: outlineActivity) }
         } else if sessionActivity == .processing {
             activityIndicator
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 4) {
-                    Text(sessionActivity.label).foregroundStyle(Color.accentColor)
-                    if let turn = session?.executionTurn, turn.processState == .running, turn.endedAt == nil,
-                       let start = turn.startedAt.flatMap(ISO8601DateFormatter.corptieThreadItemDate(from:)), start <= Date.now {
-                        Text(start, style: .timer).monospacedDigit().fixedSize().foregroundStyle(Color.accentColor)
-                    }
-                }
-                .fixedSize()
-                Color.clear.frame(width: 0, height: 0)
+            Text(sessionActivity.label).foregroundStyle(Color.accentColor)
+            if let turn = session?.executionTurn, turn.processState == .running, turn.endedAt == nil,
+               let start = turn.startedAt.flatMap(ISO8601DateFormatter.corptieThreadItemDate(from:)), start <= Date.now {
+                Text(start, style: .timer).monospacedDigit().fixedSize().foregroundStyle(Color.accentColor)
             }
         } else if task?.parentTaskId != nil || [.waitingForInput, .paused, .failed].contains(sessionActivity) {
             activityIndicator

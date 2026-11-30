@@ -150,6 +150,7 @@ struct UnifiedConsoleView: View {
     var body: some View {
         ConsoleWindowSplitView(mode: navigationMode, isActive: sidebarState.isSelected) {
             consoleNavigationContent
+                .ignoresSafeArea(.container, edges: .top)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(WorkbenchStyle.projectColumnColor)
                 .environmentObject(router)
@@ -158,11 +159,13 @@ struct UnifiedConsoleView: View {
                 .environmentObject(layoutState)
         } detail: {
             sessionConversation
+                .ignoresSafeArea(.container, edges: .top)
                 .environmentObject(router)
                 .environmentObject(sidebarState)
                 .environmentObject(backendClient)
                 .environmentObject(layoutState)
         }
+        .ignoresSafeArea(.container, edges: .top)
         .environmentObject(backendClient)
         .environmentObject(layoutState)
         .environment(\.isLiquidGlass, false)
@@ -432,6 +435,8 @@ struct UnifiedConsoleView: View {
                 .padding(.trailing, 16)
         }
         .platformProjectOutlineToolbarDensity(.titlebar)
+        // Keep native control hit targets inside the resizable window edge.
+        .padding(.top, 6)
         .padding(.bottom, MainWindowPageLayoutMetrics.sidebarHeaderBottomInset)
     }
 
