@@ -24,7 +24,7 @@ export function createCodexNotificationReceiver({
           && item.type === "imageView" && item.text?.trim() && !item.images?.length);
       } else if (method === "corptie/codexApprovalRequested" && !params.item) {
         liveItems = codexRuntime.liveItemsForThread(key).filter(item => item.id === `${key}:app-server-approval:${params.requestId}`);
-      } else if (params.item?.id && (method === "item/completed" || method === "item/started")) {
+      } else if (params.item?.id && (method === "item/completed" || method === "item/started" || method === "corptie/acpItemUpdated")) {
         const item = codexRuntime.liveItemForThread(key, params.item.id);
         if (item) liveItems = [item];
         if (method === "item/completed" && item?.type === "agentMessage" && params.item.text?.trim()) {

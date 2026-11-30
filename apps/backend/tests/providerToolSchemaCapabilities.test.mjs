@@ -17,15 +17,16 @@ import { providerToolSchemaCapabilities } from "../src/agent-provider/toolSchema
 
 const noopManager = new Proxy({}, { get: () => () => null });
 
-test("Codex reports create attach but never claims thread/resume dynamic append", async () => {
+test("Codex advertises generated authenticated MCP on the existing binding", async () => {
   const provider = createCodexAppServerProvider({ createSession: () => null });
   const capabilities = await providerToolSchemaCapabilities(provider);
   assert.deepEqual(capabilities, CODEX_TOOL_SCHEMA_CAPABILITIES);
-  assert.equal(capabilities.bootstrapAttach, true);
+  assert.equal(capabilities.bootstrapAttach, false);
+  assert.equal(capabilities.generatedMcpRefresh, true);
   assert.equal(capabilities.appendInPlace, false);
   assert.equal(capabilities.replaceAtTurnBoundary, false);
   assert.equal(capabilities.restrictedGateway, true);
-  assert.equal(capabilities.bindingReplacement, true);
+  assert.equal(capabilities.bindingReplacement, false);
   assert.equal(
     provider.descriptor.capabilities.includes(
       AGENT_PROVIDER_CAPABILITIES.SESSION_FAILED_BINDING_RECOVERY

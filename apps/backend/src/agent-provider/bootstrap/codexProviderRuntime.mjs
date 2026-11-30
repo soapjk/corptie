@@ -1,49 +1,651 @@
-import { CodexAppServerClient } from "../../adapters/codexAppServer.mjs";
+import { mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
+import Ajv from "ajv";
+import { join } from "node:path";
+import { runCodexStateOperation } from "../../runtime/codexStateWorkerRunner.mjs";
+import { codexUserInputItem } from "../../adapters/codexUserInput.mjs";
+import { elicitationInput, elicitationResponse } from "../../application/structuredInteraction.mjs";
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
+import { acpMcpServers, acpPromptContent, openAcpConversation } from "../../adapters/acpConversation.mjs";
+import { connectAcpAgent } from "../../adapters/acpConnection.mjs";
+import { CodexLiveThreadCache } from "../../adapters/codexLiveThreadCache.mjs";
+import { acpPermissionItem } from "../../adapters/codexApprovalProtocol.mjs";
+import { codexNoToolsConfig } from "../../adapters/codexNoToolsPolicy.mjs";
+import { normalizeCodexSandbox } from "../../utils/codexPermissions.mjs";
+
+const resolveOption = value => typeof value === "function" ? value() : value;
+const unsupported = operation => Object.assign(new Error(`ACP does not expose ${operation}.`), { code: "CAPABILITY_UNSUPPORTED" });
+const localCommand = Symbol("ACP local command");
+function protectLiteralPrompt(content, command) {
+  if (!command && content[0]?.type === "text" && content[0].text.trimStart().startsWith("/")) {
+    content.unshift({ type: "text", text: "User message follows." });
+  }
+}
+const cancelled = () => ({ outcome: { outcome: "cancelled" } });
 
 export class CodexProviderRuntime {
   constructor(options = {}) {
-    this.client = options.client ?? new CodexAppServerClient(options);
+    this.options = options;
+    this.client = this;
+    this.sessions = new Map();
+    this.threadResumeFingerprints = new Map();
+    this.threadResumePromises = new Map();
+    this.serverRequestsByThread = new Map();
+    this.freshThreadIds = new Set();
+    this.cache = new CodexLiveThreadCache({ expireTurnRequests: id => this.expirePermissions(id) });
+    this.connect = options.connect ?? connectAcpAgent;
   }
 
-  get notifications() { return this.client.notifications; }
+  get transport() { return { initialized: this.sessions.size > 0 }; }
 
-  initialize(...args) { return this.client.initialize(...args); }
-  executeCommand(...args) { return this.client.executeCommand(...args); }
-  bindThreadToolContext(...args) { return this.client.bindThreadToolContext(...args); }
-  confirmThreadToolPlan(...args) { return this.client.confirmThreadToolPlan(...args); }
-  restoreThreadToolPlanConfirmation(...args) { return this.client.restoreThreadToolPlanConfirmation(...args); }
-  close(...args) { return this.client.close(...args); }
-  archiveThread(...args) { return this.client.archiveThread(...args); }
-  deleteThread(...args) { return this.client.deleteThread(...args); }
-  execResumeThread(...args) { return this.client.execResumeThread(...args); }
-  ensureThreadResumed(...args) { return this.client.ensureThreadResumed(...args); }
-  inspectThreadResume(...args) { return this.client.inspectThreadResume(...args); }
-  forkThread(...args) { return this.client.forkThread(...args); }
-  readLastThreadTurn(...args) { return this.client.readLastThreadTurn(...args); }
-  clearThreadGoal(...args) { return this.client.clearThreadGoal(...args); }
-  interruptTurn(...args) { return this.client.interruptTurn(...args); }
-  probeTurnExecution(...args) { return this.client.probeTurnExecution(...args); }
-  inspectEmptyThreadForRouteCommit(...args) { return this.client.inspectEmptyThreadForRouteCommit(...args); }
-  readMissingFinalItems(...args) { return this.client.readMissingFinalItems(...args); }
-  liveItemForThread(...args) { return this.client.liveItemForThread(...args); }
-  liveItemsForThread(...args) { return this.client.liveItemsForThread(...args); }
-  attachManagedImagesToLiveItem(...args) { return this.client.attachManagedImagesToLiveItem(...args); }
-  readAccountRateLimits(...args) { return this.client.readAccountRateLimits(...args); }
-  readThreadStoragePath(...args) { return this.client.readThreadStoragePath(...args); }
-  readThreadForLegacyHistoryRepair(...args) { return this.client.readThreadForLegacyHistoryRepair(...args); }
-  respondToApproval(...args) { return this.client.respondToApproval(...args); }
-  respondToUserInput(...args) { return this.client.respondToUserInput(...args); }
-  resumeThread(...args) { return this.client.resumeThread(...args); }
-  runEphemeralPrompt(...args) { return this.client.runEphemeralPrompt(...args); }
-  setThreadName(...args) { return this.client.setThreadName(...args); }
-  startThread(...args) { return this.client.startThread(...args); }
-  stabilizeRecoveryThread(...args) { return this.client.stabilizeRecoveryThread(...args); }
-  startTurn(...args) { return this.client.startTurn(...args); }
-  tokenUsageForThread(...args) { return this.client.tokenUsageForThread(...args); }
-  updateThreadSettings(...args) { return this.client.updateThreadSettings(...args); }
-  unarchiveThread(...args) { return this.client.unarchiveThread(...args); }
-}
+  async connectionOptions(input = {}) {
+    const env = await resolveOption(this.options.env);
+    const storage = await resolveOption(this.options.storageEnvironment);
+    const { mcp_servers, ...config } = input.config ?? {};
+    return { onUpdate() {}, providerId: "codex-app-server", cwd: input.cwd ?? tmpdir(),
+      executable: await resolveOption(this.options.command), signal: input.signal,
+      clientCapabilities: { plan: {}, elicitation: { form: {}, url: {} },
+        _meta: { jetbrains: { air: { version: 1, capabilities: ["sessionIndex"] } } } },
+      env: { ...env, ...(storage?.CODEX_HOME ? { CODEX_SQLITE_HOME: storage.CODEX_SQLITE_HOME ?? storage.CODEX_HOME } : {}),
+        ...(input.modelProvider ? { MODEL_PROVIDER: input.modelProvider } : {}), CODEX_CONFIG: JSON.stringify({ ...JSON.parse(env.CODEX_CONFIG || "{}"), ...config }) } };
+  }
 
-export function createCodexProviderRuntime(options = {}) {
-  return new CodexProviderRuntime(options);
+  async initialize() {
+    const connection = await this.connect(await this.connectionOptions());
+    try { return connection.handshake; } finally { connection.close(); }
+  }
+
+  emit(record, method, params) {
+    const event = { method, params: { threadId: record.id, turnId: record.turn?.id, ...params } };
+    this.cache.captureLiveItem(method === "corptie/acpItemUpdated" ? { ...event, method: "item/started" } : event);
+    this.options.onNotification?.(event);
+  }
+
+  async open(input, sessionId, fork = false, previous = null) {
+    if (input.executionPolicy === "no-tools") throw unsupported("no-tools outside an isolated background session");
+    const record = { cwd: input.cwd ?? tmpdir(), turn: null, policy: input.approvalPolicy,
+      fingerprint: fingerprint(input), usage: previous?.usage ?? null, lastTurn: previous?.lastTurn ?? null, messageIds: previous?.messageIds ?? new Map() };
+    const instructionSources = input.instructionSources ?? [];
+    const instructions = [input.developerInstructions, ...await Promise.all(instructionSources.map(path => readFile(path, "utf8")))]
+      .filter(Boolean).join("\n\n");
+    // The pinned adapter can rebind MCP on a live empty session but cannot
+    // replace its system prompt until the first user turn has been persisted.
+    const preserveFreshPrompt = previous && this.freshThreadIds.has(sessionId) && previous.cwd === record.cwd;
+    record.instructions = preserveFreshPrompt ? previous.instructions : instructions;
+    record.pendingInstructions = preserveFreshPrompt && instructions && instructions !== record.instructions ? instructions : null;
+    const setup = { cwd: record.cwd, sessionId, fork, forkMessageId: input.forkMessageId,
+      mcpServers: acpMcpServers(input.config?.mcp_servers),
+      additionalDirectories: input.runtimeWorkspaceRoots?.filter(path => path !== record.cwd),
+      systemPrompt: record.instructions ? { mode: "append", content: [{ type: "text", text: record.instructions }] } : undefined };
+    try {
+      record.conversation = await openAcpConversation({
+        ...await this.connectionOptions(input),
+        onUpdate: update => this.update(record, update),
+        onPermission: request => this.permission(record, request),
+        onElicitation: request => this.elicitation(record, request),
+        onDisconnect: () => this.release(record)
+      }, setup, async options => {
+        // Resume on the attachment's process. An unprompted thread exists only
+        // there, and an active history writer cannot be opened by a second CLI.
+        const route = record.route = previous?.route ?? {};
+        route.onUpdate = event => {
+          if (!record.conversation && ["available_commands_update", "session_info_update"].includes(event.update.sessionUpdate)) {
+            (record.setupUpdates ??= []).push(event);
+          } else options.onUpdate(event);
+        };
+        route.onPermission = options.onPermission;
+        route.onElicitation = options.onElicitation;
+        route.onDisconnect = options.onDisconnect;
+        record.connection = previous?.connection ?? await this.connect({ ...options,
+          onUpdate: event => route.onUpdate(event),
+          onPermission: request => route.onPermission(request),
+          onElicitation: request => route.onElicitation(request),
+          onDisconnect: error => route.onDisconnect(error)
+        });
+        return record.connection;
+      });
+      for (const event of record.setupUpdates ?? []) {
+        if (event.sessionId === record.conversation.id) this.update(record, event.update);
+      }
+      delete record.setupUpdates;
+      record.id = record.conversation.id;
+      if (sessionId && !fork && record.id !== sessionId) throw new Error("ACP resumed a different session");
+      record.commands ??= new Set(record.conversation.setup.availableCommands?.map(command => command.name));
+      await this.configure(record, input);
+      this.sessions.set(record.id, record);
+      this.threadResumeFingerprints.set(record.id, record.fingerprint);
+      if (!sessionId) this.freshThreadIds.add(record.id);
+      record.summary = { thread: { id: record.id, cwd: record.cwd }, cwd: record.cwd, model: input.model,
+        recoveryAttemptId: input.recoveryAttemptId, instructionSources, runtimeWorkspaceRoots: input.runtimeWorkspaceRoots,
+        sandbox: input.sandboxPolicy ?? input.sandbox, approvalPolicy: input.approvalPolicy };
+      return record.summary;
+    } catch (error) {
+      record.connection?.close();
+      if (sessionId && !fork && error.code === -32002 && error.data?.sessionId === sessionId) {
+        throw Object.assign(new Error("Codex session is missing", { cause: error }),
+          { code: "PROVIDER_SESSION_UNAVAILABLE", safeToRetry: true, dispatchState: "not_sent" });
+      }
+      throw error;
+    }
+  }
+
+  async startThread(input = {}) {
+    if (!input.recoveryAttemptId) return this.open(input);
+    // Codex only persists a new thread after its first prompt. Fork a completed
+    // isolated checkpoint so the replacement already has a durable rollout.
+    const marker = "CORPTIE_RECOVERY_STABILIZED_" + input.recoveryAttemptId;
+    return this.runBackground({ executionPolicy: "no-tools", model: input.model,
+      timeoutMs: input.timeoutMs ?? 90000, prompt: "Reply exactly " + marker }, async ({ text, threadId }) => {
+      if (text.trim() !== marker) throw new Error("Codex did not acknowledge the recovery checkpoint");
+      return this.open(input, threadId, true);
+    });
+  }
+  resumeThread(id, input) { return this.ensureThreadResumed(id, input); }
+  inspectThreadResume(id, input = {}) {
+    const record = this.sessions.get(id);
+    return { ready: Boolean(record && (input.bindingReadinessProbe
+      ? record.cwd === input.cwd : record.fingerprint === fingerprint(input))),
+      canRetryVerification: !this.threadResumePromises.has(id) };
+  }
+  async ensureThreadResumed(id, input = {}) {
+    if (this.threadResumePromises.has(id)) {
+      await this.threadResumePromises.get(id);
+      return this.ensureThreadResumed(id, input);
+    }
+    if (!input.refreshMcp && !(!this.freshThreadIds.has(id) && this.sessions.get(id)?.pendingInstructions) && this.inspectThreadResume(id, input).ready) return { ...this.requireRecord(id).summary, alreadyLoaded: true };
+    const old = this.sessions.get(id);
+    if (old?.turn) throw Object.assign(new Error("Codex session is busy"), { code: "SESSION_BUSY" });
+    const operation = this.open(input, id, false, old);
+    this.threadResumePromises.set(id, operation);
+    try {
+      return await operation;
+    } catch (error) {
+      await this.release(old);
+      throw error;
+    } finally { this.threadResumePromises.delete(id); }
+  }
+
+  forkThread(id, input = {}) {
+    const message = input.forkMessageId ?? this.sessions.get(id)?.messageIds.get(input.lastTurnId);
+    if (input.lastTurnId && !message) throw unsupported("the selected fork message");
+    return this.open({ ...input, forkMessageId: message }, id, true);
+  }
+
+  async configure(record, input) {
+    const session = record.conversation;
+    const sandbox = input.sandbox ?? input.sandboxPolicy?.type;
+    if (sandbox) {
+      const mode = normalizeCodexSandbox(sandbox);
+      if (mode !== record.mode) {
+        await session.setMode(mode === "danger-full-access" ? "agent-full-access" : mode);
+        record.mode = mode;
+      }
+    }
+    record.policy = input.approvalPolicy ?? record.policy;
+    if (input.model) await session.configure("model", input.model);
+    const effort = input.reasoningEffort ?? input.config?.model_reasoning_effort;
+    if (effort) await session.configure("thought_level", effort);
+    if (input.serviceTier !== undefined) {
+      const fast = ["fast", "priority"].includes(input.serviceTier);
+      if (!fast && [null, "default", "standard"].includes(input.serviceTier) && !session.setup.configOptions?.some(option => option.category === "speed")) return;
+      if (![null, "default", "fast", "priority", "standard"].includes(input.serviceTier)) throw unsupported("service tier " + input.serviceTier);
+      await session.configure("speed", ["fast", "priority"].includes(input.serviceTier) ? "on" : "off");
+    }
+  }
+
+  requireRecord(id) {
+    const record = this.sessions.get(id);
+    if (!record) throw Object.assign(new Error("Codex session requires attachment"), { code: "PROVIDER_SESSION_NOT_ATTACHED" });
+    return record;
+  }
+  updateThreadSettings(id, input) {
+    const record = this.requireRecord(id);
+    if (record.turn) throw Object.assign(new Error("Codex settings require an idle session"), { code: "SESSION_BUSY" });
+    return this.configure(record, input);
+  }
+  async startTurn(id, message, input = {}) {
+    const record = this.requireRecord(id);
+    if (record.turn || this.threadResumePromises.has(id)) throw Object.assign(new Error("Codex turn is active"), { code: "SESSION_BUSY" });
+    const turn = { id: randomUUID(), userText: typeof message === "string" ? message : message?.text, items: new Map(), accepted: Promise.withResolvers(), dirty: new Set() };
+    record.turn = turn;
+    try {
+      await this.configure(record, input);
+      const content = await acpPromptContent(typeof message === "string" ? message : message.text, message?.images);
+      for (const context of Object.values(input.additionalContext ?? {})) {
+        if (typeof context?.value === "string") content.unshift({ type: "text", text: context.value });
+      }
+      if (record.pendingInstructions && !input[localCommand]) content.unshift({ type: "text", text: record.pendingInstructions });
+      protectLiteralPrompt(content, input[localCommand]);
+      turn.dispatched = true;
+      const result = record.conversation.prompt(content);
+      turn.done = result.then(reply => {
+        this.markStarted(record);
+        return this.finish(record, turn, reply.stopReason === "end_turn" ? "completed" : reply.stopReason === "cancelled" ? "interrupted" : "failed");
+      }, error => {
+        if (turn.started) return this.finish(record, turn, "failed", error);
+        turn.accepted.reject(error);
+        record.turn = null;
+      });
+      await turn.accepted.promise;
+      return { turn: { id: turn.id } };
+    } catch (error) { if (record.turn === turn) record.turn = null; throw error; }
+  }
+
+  markStarted(record) {
+    const turn = record.turn;
+    if (!turn?.dispatched || turn.started) return;
+    turn.started = true;
+    this.freshThreadIds.delete(record.id);
+    this.emit(record, "turn/started", { turn: { id: turn.id, status: "inProgress" } });
+    turn.accepted.resolve();
+  }
+
+  finish(record, turn, status, error) {
+    if (record.turn !== turn) return;
+    clearTimeout(turn.flush);
+    for (const item of turn.items.values()) {
+      if (item.type === "agentMessage" || item.type === "reasoning") this.emit(record, "item/completed", { item });
+    }
+    this.expirePermissions(record.id);
+    record.lastTurn = { id: turn.id, status, ...(error ? { error: { message: error.message } } : {}) };
+    this.emit(record, "turn/completed", { turn: record.lastTurn });
+    record.turn = null;
+    return record.lastTurn;
+  }
+
+  update(record, update) {
+    if (update.sessionUpdate === "available_commands_update") {
+      record.commands = new Set(update.availableCommands.map(command => command.name));
+      return;
+    }
+    if (update.sessionUpdate === "session_info_update") {
+      const info = update._meta?.jetbrains?.air;
+      if (info && Object.hasOwn(info, "goal")) record.goal = info.goal;
+      return;
+    }
+    if (update.sessionUpdate === "usage_update") {
+      if (!Number.isFinite(update.used) || !(update.size > 0)) return;
+      record.usage = { usedTokens: update.used, contextWindow: update.size,
+        remainingTokens: Math.max(0, update.size - update.used), usedPercent: Math.min(100, update.used / update.size * 100) };
+      this.emit(record, "thread/tokenUsage/updated", { tokenUsage: record.usage });
+      return;
+    }
+    const turn = record.turn;
+    if (!turn) return;
+    const kind = update.sessionUpdate;
+    if (["user_message_chunk", "agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan"].includes(kind)) this.markStarted(record);
+    if (kind === "user_message_chunk" && !turn.userMessageId && update.messageId && update.content?.type === "text"
+      && update.content.text === turn.userText) {
+      turn.userMessageId = update.messageId;
+      this.emit(record, "item/started", { item: { id: update.messageId, type: "userMessage", content: [update.content] } });
+    } else if (kind === "plan") {
+      this.emit(record, "turn/plan/updated", { plan: update.entries.map(entry => ({
+        step: entry.content, status: entry.status === "in_progress" ? "inProgress" : entry.status
+      })), providerEventId: randomUUID() });
+    } else if (["agent_message_chunk", "agent_thought_chunk"].includes(kind) && update.content?.type === "text") {
+      const type = kind === "agent_message_chunk" ? "agentMessage" : "reasoning";
+      const id = update.messageId ?? turn.id + ":" + type;
+      const item = turn.items.get(id) ?? { id, type, text: "" };
+      const first = !turn.items.has(id);
+      item.text += update.content.text;
+      if (type === "reasoning") item.content = [item.text];
+      if (type === "agentMessage") item.phase = update._meta?.jetbrains?.air?.phase ?? "final_answer";
+      turn.items.set(id, item);
+      if (type === "agentMessage" && update.messageId) {
+        record.messageIds.set(turn.id, update.messageId);
+        if (record.messageIds.size > 256) record.messageIds.delete(record.messageIds.keys().next().value);
+      }
+      if (first) this.emit(record, "item/started", { item: { ...item } });
+      else {
+        turn.dirty.add(id);
+        turn.flush ??= setTimeout(() => {
+          turn.flush = null;
+          for (const changed of turn.dirty) this.emit(record, "corptie/acpItemUpdated", {
+            providerEventId: randomUUID(), item: { ...turn.items.get(changed) } });
+          turn.dirty.clear();
+        }, 120);
+      }
+    } else if (kind === "tool_call" || kind === "tool_call_update") {
+      const id = update.toolCallId;
+      const previous = turn.items.get(id);
+      const changes = update.content?.filter(part => part.type === "diff").map(part => ({
+        path: part.path, kind: { type: "update" }, diff: part.newText
+      }));
+      const output = update.content?.filter(part => part.type === "content" && part.content?.type === "text")
+        .map(part => part.content.text).join("\n");
+      const type = changes?.length ? "fileChange" : previous?.type ?? (update.kind === "execute" ? "commandExecution" : "mcpToolCall");
+      const item = { ...previous, id, type, status: update.status ?? previous?.status,
+        tool: update.title ?? previous?.tool, arguments: update.rawInput ?? previous?.arguments,
+        ...(type === "commandExecution" ? { command: update.rawInput?.command ?? previous?.command ?? update.title,
+          aggregatedOutput: output || previous?.aggregatedOutput } : {}),
+        ...(changes?.length ? { changes } : {}),
+        ...(update.rawOutput !== undefined || output ? { result: update.rawOutput ?? output } : {}) };
+      turn.items.set(id, item);
+      this.emit(record, ["completed", "failed"].includes(item.status) ? "item/completed" : "item/started", { item });
+    }
+  }
+
+  elicitation(record, { params, signal }) {
+    if (!record.turn || (params.sessionId && params.sessionId !== record.id) || signal?.aborted) return { action: "cancel" };
+    let interaction;
+    try { interaction = elicitationInput(params); } catch { return { action: "cancel" }; }
+    this.markStarted(record);
+    const requestId = randomUUID();
+    const item = codexUserInputItem(record.id, { interaction, requestId, params: { turnId: record.turn.id } });
+    return new Promise(resolve => {
+      const requests = this.serverRequestsByThread.get(record.id) ?? new Map();
+      const submit = input => {
+        const result = elicitationResponse(params, input);
+        requests.delete(item.id);
+        if (!requests.size) this.serverRequestsByThread.delete(record.id);
+        signal?.removeEventListener("abort", abort);
+        resolve(result.content === null ? { action: result.action } : result);
+        if (input.action !== "cancel") this.emit(record, "corptie/codexUserInputSubmitted", { requestId, item: { ...item, status: "submitted" } });
+        this.emit(record, "corptie/codexUserInputResolved", { requestId, item: { ...item, status: input.action === "cancel" ? "cancelled" : "submitted" } });
+      };
+      const abort = () => submit({ action: "cancel" });
+      requests.set(item.id, { item, submit, abort });
+      this.serverRequestsByThread.set(record.id, requests);
+      signal?.addEventListener("abort", abort, { once: true });
+      this.emit(record, "corptie/codexUserInputRequested", { requestId, item });
+    });
+  }
+  respondToUserInput(id, input) {
+    const request = this.serverRequestsByThread.get(id)?.get(input.itemId);
+    if (!request?.submit) throw Object.assign(new Error("Interaction expired"), { code: "INTERACTION_NOT_PENDING" });
+    request.submit(input);
+  }
+
+  permission(record, { params, signal }) {
+    if (!record.turn || params.sessionId !== record.id || record.policy === "never" || signal?.aborted) return cancelled();
+    this.markStarted(record);
+    const requestId = randomUUID();
+    const item = acpPermissionItem(record.id, record.turn.id, record.cwd, requestId, params);
+    return new Promise(resolve => {
+      const requests = this.serverRequestsByThread.get(record.id) ?? new Map();
+      const finish = response => {
+        signal?.removeEventListener("abort", abort);
+        requests.delete(item.id);
+        if (!requests.size) this.serverRequestsByThread.delete(record.id);
+        resolve(response);
+        this.emit(record, "item/completed", { item: { ...item, status: "completed" } });
+      };
+      const abort = () => finish(cancelled());
+      requests.set(item.id, { item, finish, abort });
+      this.serverRequestsByThread.set(record.id, requests);
+      signal?.addEventListener("abort", abort, { once: true });
+      this.emit(record, "corptie/codexApprovalRequested", { requestId, item });
+    });
+  }
+  respondToApproval(id, input) {
+    const requests = this.serverRequestsByThread.get(id);
+    const request = input.itemId ? requests?.get(input.itemId) : requests?.size === 1 ? [...requests.values()][0] : null;
+    const role = input.approved === true ? "approve" : "deny";
+    const option = request?.item.options?.find(opt => opt.role === role && (!input.optionId || opt.id === input.optionId));
+    if (!option) throw Object.assign(new Error("Approval option is unavailable"), { code: "APPROVAL_NOT_PENDING" });
+    request.finish({ outcome: { outcome: "selected", optionId: option.id } });
+  }
+  expirePermissions(id) { for (const request of this.serverRequestsByThread.get(id)?.values() ?? []) request.abort(); }
+  interruptTurn(id, turnId) {
+    const record = this.requireRecord(id);
+    if (record.lastTurn?.id === turnId && record.turn?.id !== turnId) {
+      throw Object.assign(new Error("ACP prompt already settled"), { code: "PROVIDER_TURN_NOT_ACTIVE", turnId, providerSessionId: id });
+    }
+    if (record.turn?.id !== turnId) throw new Error("Active ACP turn changed");
+    return record.conversation.cancel();
+  }
+  async request(id, method, params = {}) {
+    const existing = this.sessions.get(id)?.connection;
+    const conn = existing ?? await this.connect(await this.connectionOptions());
+    try { return await conn.agent.request(method, { sessionId: id, ...params }); }
+    finally { if (!existing) conn.close(); }
+  }
+  async executeCommand(id, command) {
+    const args = command.arguments?.trim() ?? "";
+    if (command.name === "goal") {
+      const record = this.requireRecord(id);
+      const action = ["pause", "resume", "clear"].includes(args) ? args : "set";
+      if (!args) return { goal: record.goal ?? null, text: record.goal?.objective ?? "当前会话没有 Goal。" };
+      const objective = args === "edit" ? "" : args.replace(/^edit\s+/, "");
+      if (action === "set" && (!objective || objective.length > 4000)) {
+        throw Object.assign(new Error("Goal 须为 1–4000 个字符。"), { code: "INVALID_COMMAND_ARGUMENTS" });
+      }
+      if (action === "set" || action === "resume") {
+        const result = await this.startTurn(id, "/goal " + objective, { [localCommand]: true });
+        return { ...result, goal: record.goal, text: "Codex 已收到 Goal 请求。" };
+      }
+      await this.request(id, "_session/goal", { action });
+      return { goal: record.goal, text: record.goal?.objective ?? (action === "clear" ? "Goal 已清除。" : "Goal 已更新。") };
+    }
+    if (!["compact", "review", "status"].includes(command.name) || !this.requireRecord(id).commands?.has(command.name)) throw unsupported("/" + command.name);
+    if (args && command.name === "compact") throw Object.assign(new Error("/compact 不接受参数。"), { code: "INVALID_COMMAND_ARGUMENTS" });
+    const result = await this.startTurn(id, "/" + command.name + (args ? " " + args : ""), { [localCommand]: true });
+    return { ...result, text: "Codex 已收到该命令。" };
+  }
+
+  async inspectEmptyThreadForRouteCommit(id, input = {}) {
+    const current = this.sessions.get(id);
+    if (current?.summary?.recoveryAttemptId && current.summary.recoveryAttemptId === input.recoveryAttemptId && !current.turn && !current.lastTurn && current.cwd === input.cwd) return { thread: { id } };
+    if (current && this.freshThreadIds.has(id) && !current.turn && current.cwd === input.cwd) return { thread: { id } };
+    let hasHistory = false;
+    let checkpointText = "", checkpointPrompt = "";
+    const conn = await this.connect({ ...await this.connectionOptions(input),
+      onUpdate: ({ sessionId, update }) => {
+        if (sessionId !== id) return;
+        if (update.sessionUpdate === "user_message_chunk") checkpointPrompt += update.content?.text ?? "";
+        else if (update.sessionUpdate === "agent_message_chunk") checkpointText += update.content?.text ?? "";
+        else if (update.sessionUpdate === "tool_call") hasHistory = true;
+      } });
+    try {
+      await conn.agent.request("session/load", { sessionId: id, cwd: input.cwd, mcpServers: [] });
+      const marker = input.recoveryAttemptId && "CORPTIE_RECOVERY_STABILIZED_" + input.recoveryAttemptId;
+      const checkpoint = marker && checkpointText.trim() === marker && checkpointPrompt.trim() === "Reply exactly " + marker;
+      if (hasHistory || ((checkpointPrompt || checkpointText) && !checkpoint)) throw Object.assign(new Error("ACP recovery target contains conversation history"), { code: "PROVIDER_SWITCH_TARGET_NOT_EMPTY" });
+      return { thread: { id } };
+    } catch (error) {
+      if (error.code === -32002 && error.data?.sessionId === id) throw Object.assign(new Error("ACP recovery target is missing"), {
+        code: "PROVIDER_EMPTY_THREAD_UNRECOVERABLE", safeToRecreate: true });
+      throw error;
+    } finally { conn.close(); }
+  }
+
+  async stabilizeRecoveryThread(id, input = {}) {
+    // A fresh ACP process must be able to attach this exact identity; the
+    // existing in-memory connection cannot provide restart durability evidence.
+    const current = this.sessions.get(id);
+    if (current) {
+      if (current.turn) throw Object.assign(new Error("Recovery session is busy"), { code: "SESSION_BUSY" });
+      await current.connection.agent.request("session/close", { sessionId: id });
+      await this.release(current);
+    }
+    const check = await openAcpConversation(await this.connectionOptions(input),
+      { cwd: input.cwd, sessionId: id, mcpServers: [] }, this.connect);
+    try {
+      if (check.id !== id) throw new Error("ACP recovered a different session");
+      return { durable: true, providerThreadId: id, providerObservationKind: "acp_session_resumed", toolAttempts: 0 };
+    } finally { check.close(); }
+  }
+  async readThreadForLegacyHistoryRepair(id) {
+    // Explicit history repair is the only caller that consumes transcript replay.
+    const cwd = this.sessions.get(id)?.cwd ?? tmpdir();
+    const turns = [];
+    let turn;
+    const conn = await this.connect({ ...await this.connectionOptions({ cwd }),
+      onUpdate: ({ sessionId, update }) => {
+        if (sessionId !== id || update.content?.type !== "text") return;
+        const type = { user_message_chunk: "userMessage", agent_message_chunk: "agentMessage",
+          agent_thought_chunk: "reasoning" }[update.sessionUpdate];
+        if (!type) return;
+        if (!turn || type === "userMessage" && turn.items.at(-1)?.id !== update.messageId) {
+          turn = { id: update.messageId ?? randomUUID(), status: "completed", items: [] };
+          turns.push(turn);
+        }
+        let item = turn.items.at(-1);
+        if (!item || item.type !== type || (update.messageId && item.id !== update.messageId)) {
+          item = { id: update.messageId ?? randomUUID(), type, text: "", content: [] };
+          turn.items.push(item);
+        }
+        item.text += update.content.text;
+        if (type === "userMessage") item.content = [{ type: "text", text: item.text }];
+        if (type === "reasoning") item.content = [item.text];
+      } });
+    try {
+      await conn.agent.request("session/load", { sessionId: id, cwd, mcpServers: [] });
+      return { thread: { id, cwd, turns } };
+    } finally { conn.close(); }
+  }
+  async readThreadStoragePath(id) {
+    const env = await resolveOption(this.options.storageEnvironment ?? this.options.env);
+    const { path } = await runCodexStateOperation({ operation: "readRolloutPath", threadId: id, runtimeHome: env.CODEX_HOME,
+      statePath: join(env.CODEX_SQLITE_HOME ?? env.CODEX_HOME, "state_5.sqlite") });
+    return { thread: { id, path } };
+  }
+  readMissingFinalItems(id, turnId, missing) {
+    return missing.map(({ id: itemId, createdAt }) => {
+      const item = this.liveItemForThread(id, itemId);
+      if (item?.turnId !== turnId || item?.type !== "agentMessage" || item.presentationRole !== "final_answer" || item.status !== "completed" || !item.text) {
+        throw Object.assign(new Error("ACP final answer is unavailable"), { code: "FINAL_ANSWER_RECOVERY_PENDING" });
+      }
+      return { ...item, createdAt: createdAt ?? item.createdAt, turnStatus: "completed" };
+    });
+  }
+  readLastThreadTurn(id) {
+    const turn = this.requireRecord(id).lastTurn;
+    if (!turn) throw unsupported("stored turn identity");
+    return turn;
+  }
+  async readAccountRateLimits() {
+    const { text } = await this.runEphemeralPrompt({ [localCommand]: true, prompt: "/status", executionPolicy: "no-tools", permissionProfile: "read-only" });
+    const buckets = new Map();
+    for (const [, name, label, left] of text.matchAll(/^\*\*(?:(.*?) )??(Weekly limit|\d+[mhd] limit|Limit):\*\* (\d+)% left/gmi)) {
+      const id = name ?? "default";
+      const bucket = buckets.get(id) ?? { limitId: id, limitName: name ?? null };
+      const scale = { m: 1, h: 60, d: 1440 };
+      const duration = label === "Weekly limit" ? 10080 : parseInt(label) * scale[label.split(" ")[0].at(-1)];
+      bucket[bucket.primary ? "secondary" : "primary"] = { usedPercent: 100 - Number(left),
+        windowDurationMins: Number.isFinite(duration) ? duration : null };
+      buckets.set(id, bucket);
+    }
+    return buckets.size ? { available: true, rateLimits: buckets.values().next().value, rateLimitsByLimitId: Object.fromEntries(buckets) }
+      : { available: false, reason: "ACP_ACCOUNT_RATE_LIMITS_UNAVAILABLE" };
+  }
+  bindThreadToolContext(id, input) { return this.ensureThreadResumed(id, input); }
+  confirmThreadToolPlan() { throw unsupported("dynamic tool confirmation"); }
+  restoreThreadToolPlanConfirmation() { throw unsupported("dynamic tool confirmation"); }
+  async execResumeThread(id, text) {
+    const record = this.requireRecord(id);
+    if (record.turn) return record.conversation.steer(await acpPromptContent(text));
+    return this.startTurn(id, text);
+  }
+  setThreadName(id, title) { return this.request(id, "session/set_title", { title }); }
+  clearThreadGoal(id) { return this.request(id, "_session/goal", { action: "clear" }); }
+  async deleteThread(id) { await this.request(id, "session/delete"); await this.release(this.sessions.get(id)); }
+  async archiveThread(id) {
+    await this.request(id, "_session/archive");
+    await this.release(this.sessions.get(id));
+  }
+  async unarchiveThread(id) { return this.request(id, "_session/unarchive"); }
+  release(record) {
+    if (!record || this.sessions.get(record.id) !== record) return;
+    if (record.turn?.flush) clearTimeout(record.turn.flush);
+    this.sessions.delete(record.id);
+    this.threadResumeFingerprints.delete(record.id);
+    this.freshThreadIds.delete(record.id);
+    this.expirePermissions(record.id);
+    this.cache.releaseThread(record.id);
+    record.conversation.close();
+    return record.connection.closed;
+  }
+  async close() {
+    await Promise.allSettled(this.threadResumePromises.values());
+    await Promise.all([...this.sessions.values()].map(record => this.release(record)));
+  }
+  liveItemsForThread(id) { return this.cache.itemsForThread(id); }
+  liveItemForThread(id, itemId) { return this.cache.liveItemsByThread.get(id)?.get(itemId); }
+  attachManagedImagesToLiveItem(...args) { return this.cache.attachManagedImagesToLiveItem(...args); }
+  tokenUsageForThread(id) { return this.sessions.get(id)?.usage ?? null; }
+  probeTurnExecution(id, turnId, missing = []) {
+    const record = this.sessions.get(id);
+    const last = record?.lastTurn;
+    const state = record?.turn?.started && record.turn.id === turnId ? "running" : last?.id === turnId ? "terminal" : "unknown";
+    return { providerSessionId: id, turnId, state, evidenceScope: "turn", source: "acp-prompt", observedAt: new Date().toISOString(),
+      reasonCode: state === "unknown" ? "ACP_TURN_NOT_OBSERVED" : "ACP_PROMPT_OBSERVED",
+      ...(state === "terminal" ? { recoveredItems: last.status === "completed" ? this.readMissingFinalItems(id, turnId, missing) : [], terminalStatus: last.status === "interrupted" ? "cancelled" : last.status } : {}) };
+  }
+  runEphemeralPrompt(input = {}) { return this.runBackground(input); }
+
+  async runBackground(input, forkCheckpoint) {
+    if (!["legacy", "no-tools"].includes(input.executionPolicy ?? "legacy")) throw unsupported(input.executionPolicy);
+    const deadline = AbortSignal.timeout(input.timeoutMs ?? 120000);
+    const denied = new AbortController();
+    const signal = AbortSignal.any([denied.signal, deadline, ...(input.signal ? [input.signal] : [])]);
+    const noTools = input.executionPolicy === "no-tools";
+    const sandbox = input.permissionProfile ?? "read-only";
+    if (!["read-only", "workspace-write"].includes(sandbox) || (noTools && sandbox !== "read-only")) throw unsupported(sandbox);
+    const config = noTools ? codexNoToolsConfig() : input.config;
+    const validate = input.outputSchema ? new Ajv({ strict: false }).compile(input.outputSchema) : null;
+    let cwd = input.cwd ?? tmpdir();
+    let privateRoot, connection, conversation, text = "";
+    const start = Date.now();
+    try {
+      const options = await this.connectionOptions({ cwd, config, signal });
+      if (noTools) {
+        // The adapter merges both user and project MCP configuration even
+        // when session/new requests no servers. Give it neither layer.
+        privateRoot = await mkdtemp(join(tmpdir(), "corptie-codex-background-"));
+        cwd = join(privateRoot, "workspace");
+        const home = join(privateRoot, "codex");
+        await Promise.all([mkdir(home, { mode: 0o700 }), mkdir(cwd, { mode: 0o700 })]);
+        await symlink(join(options.env.CODEX_HOME, "auth.json"), join(home, "auth.json"));
+        const { model, model_provider, model_providers } = JSON.parse(options.env.CODEX_CONFIG);
+        Object.assign(options.env, { CODEX_HOME: home, CODEX_SQLITE_HOME: forkCheckpoint ? options.env.CODEX_SQLITE_HOME ?? options.env.CODEX_HOME : home,
+          CODEX_CONFIG: JSON.stringify({ model, model_provider, model_providers, ...config, "features.hooks": false, "features.plugins": false }) });
+        options.cwd = cwd;
+      }
+      conversation = await openAcpConversation({ ...options,
+        onPermission() {
+          if (noTools) denied.abort(Object.assign(new Error("Tool permission requested during isolated execution"), { code: "BACKGROUND_TOOL_ATTEMPT" }));
+          return cancelled();
+        }, onUpdate(update) {
+          if (noTools && update.sessionUpdate === "tool_call") {
+            denied.abort(Object.assign(new Error("Tool call observed during isolated execution"), { code: "BACKGROUND_TOOL_ATTEMPT" }));
+            return;
+          }
+          if (update.sessionUpdate === "agent_message_chunk" && update.content?.type === "text") {
+            text += update.content.text;
+            input.onText?.(text);
+          }
+        } }, { cwd, mcpServers: noTools ? [] : acpMcpServers(config?.mcp_servers),
+        additionalDirectories: noTools ? [] : input.runtimeWorkspaceRoots?.filter(path => path !== cwd),
+        systemPrompt: input.developerInstructions ? { mode: "append", content: [{ type: "text", text: input.developerInstructions }] } : undefined }, async options => (connection = await this.connect(options)));
+      await this.configure({ conversation }, { ...input, sandbox });
+      const content = await acpPromptContent(input.prompt, input.images);
+      protectLiteralPrompt(content, input[localCommand]);
+      if (input.outputSchema) content.unshift({ type: "text", text: "Respond in JSON matching " + JSON.stringify(input.outputSchema) });
+      const reply = await conversation.prompt(content);
+      if (reply.stopReason !== "end_turn") throw new Error("Codex background prompt stopped: " + reply.stopReason);
+      if (validate && !validate(JSON.parse(text))) throw Object.assign(new Error("Codex output failed the requested schema"), { code: "BACKGROUND_OUTPUT_INVALID" });
+      signal.throwIfAborted();
+      const result = { text, threadId: conversation.id, model: input.model, durationMs: Date.now() - start };
+      return forkCheckpoint ? await forkCheckpoint(result) : result;
+    } catch (error) {
+      if (deadline.aborted) throw Object.assign(new Error("Codex background prompt expired"), { code: "BACKGROUND_TIMEOUT" });
+      signal.throwIfAborted();
+      throw error;
+    } finally {
+      try {
+        if ((!privateRoot || forkCheckpoint) && conversation) {
+          if (signal.aborted) await this.request(conversation.id, "session/delete");
+          else await connection.agent.request("session/delete", { sessionId: conversation.id });
+        }
+      } finally {
+        conversation?.close();
+        if (privateRoot) await rm(privateRoot, { recursive: true, force: true });
+      }
+    }
+  }
 }
+function fingerprint(input) {
+  return JSON.stringify([input.cwd, input.runtimeWorkspaceRoots, input.config, input.instructionSources, input.developerInstructions]);
+}
+export function createCodexProviderRuntime(options) { return new CodexProviderRuntime(options); }

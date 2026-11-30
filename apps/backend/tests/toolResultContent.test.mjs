@@ -3,7 +3,6 @@ import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { codexDynamicToolResult, normalizeMcpToolResult } from "../src/application/toolResultContent.mjs";
-import { CodexAppServerClient } from "../src/adapters/codexAppServer.mjs";
 import { createCatalogBackedMcpServer } from "../src/mcp/catalogBackedMcpServer.mjs";
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
@@ -56,23 +55,6 @@ test("malformed, remote, mismatched and oversized tool images fail without embed
     error => error.code === "TOOL_IMAGE_INVALID");
 });
 
-test("Codex dynamic tool dispatch preserves multimodal results and propagates MCP failure", async () => {
-  const responses = [];
-  let result = { content: [image()] };
-  const client = new CodexAppServerClient({ onDynamicToolCall: async () => result });
-  client.dynamicToolAgentsByThread.set("thread-test", "agent-test");
-  client.respondToServerRequest = async (id, value) => responses.push({ id, value });
-  const message = { id: 1, params: { threadId: "thread-test", turnId: "turn-test", tool: "corptie_tool_call" } };
-  await client.handleDynamicToolCall(message);
-  assert.equal(responses[0].value.contentItems[0].type, "inputImage");
-  result = { content: [{ type: "text", text: "App access denied" }], isError: true };
-  await client.handleDynamicToolCall({ ...message, id: 2 });
-  assert.equal(responses[1].value.success, false);
-  result = { content: [{ ...image(), data: "INVALID" }] };
-  await client.handleDynamicToolCall({ ...message, id: 3 });
-  assert.equal(responses[2].value.success, false);
-  assert.equal(JSON.parse(responses[2].value.contentItems[0].text).code, "TOOL_IMAGE_INVALID");
-});
 
 test("authenticated catalog MCP preserves native raster blocks for MCP Providers", async () => {
   const server = createCatalogBackedMcpServer({ pollIntervalMs: 0,

@@ -1,38 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { probeCodexTurnExecution } from "../src/adapters/codexTurnExecutionProbe.mjs";
 import { TurnExecutionProbeScheduler } from "../src/application/turnExecutionProbeScheduler.mjs";
 import { createTurnExecutionProbe } from "../src/application/turnExecutionProbeComposition.mjs";
 import { createCodexAppServerProvider } from "../src/agent-provider/providers/codexAppServerProvider.mjs";
 
-test("Codex probe uses bounded non-resuming reads and does not infer running from thread alone", async () => {
-  for (const [threadStatus, turnStatus, expected] of [
-    ["active", "inProgress", "running"], ["active", null, "unknown"],
-    ["idle", null, "absent"], ["notLoaded", null, "unknown"],
-    ["idle", "completed", "terminal"], ["idle", "interrupted", "terminal"]
-  ]) {
-    const calls = [];
-    const result = await probeCodexTurnExecution(async (method, args) => {
-      calls.push([method, args]);
-      return method === "thread/read" ? { thread: { id: "native", status: { type: threadStatus } } }
-        : { data: turnStatus ? [{ id: "turn", status: turnStatus }] : [], nextCursor: "more" };
-    }, "native", "turn");
-    assert.equal(result.state, expected);
-    assert.deepEqual(calls[0], ["thread/read", { threadId: "native", includeTurns: false }]);
-    assert.equal(calls[1][1].limit, 5);
-    assert.equal(calls[1][1].itemsView, "notLoaded");
-  }
-});
 
-test("unsupported paging and wrong identity remain conservative", async () => {
-  const result = await probeCodexTurnExecution(async method => {
-    if (method === "thread/read") return { thread: { id: "native", status: { type: "active" } } };
-    throw Error("unsupported");
-  }, "native", "turn");
-  assert.equal(result.state, "unknown");
-  assert.equal((await probeCodexTurnExecution(async () => ({thread:{id:"other"}}), "native", "turn")).reasonCode,
-    "PROBE_IDENTITY_MISMATCH");
-});
 
 const entry = { sessionId:"session", logicalSessionId:"logical", bindingId:"binding", providerId:"fake",
   providerSessionId:"native", routingVersion:1, turnId:"turn" };
@@ -182,18 +154,3 @@ test("asynchronous route validation reserves one permit and cannot probe after i
   f.scheduler.close();
 });
 
-test("terminal probe recovers the exact missing final item and retries unavailable history", async () => {
-  const missing = [{ id: "answer", createdAt: "2026-11-25T00:00:00Z" }];
-  let available = false;
-  const request = async (method, args) => {
-    if (method === "thread/read") return { thread: { id: "native", status: { type: "idle" } } };
-    const other = { type: "agentMessage", phase: "final_answer", id: "answer", text: "other turn" };
-    return { data: [{ id: "other", items: [other] }, { id: "turn", status: "completed",
-      items: args.itemsView === "full" && available ? [{ ...other, text: "original reply" }] : [] }] };
-  };
-  await assert.rejects(probeCodexTurnExecution(request, "native", "turn", missing), { code: "FINAL_ANSWER_RECOVERY_PENDING" });
-  available = true;
-  const result = await probeCodexTurnExecution(request, "native", "turn", missing);
-  assert.deepEqual(result.recoveredItems.map(({ id, turnId, text, createdAt }) =>
-    [id, turnId, text, createdAt]), [["answer", "turn", "original reply", missing[0].createdAt]]);
-});

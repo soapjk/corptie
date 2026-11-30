@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { CodexAppServerClient } from "../src/adapters/codexAppServer.mjs";
+import { CodexProviderRuntime } from "../src/agent-provider/bootstrap/codexProviderRuntime.mjs";
 import { mapCodexProviderNotification } from "../src/application/providerEventEnvelope.mjs";
 import { ProviderEventIngestionService } from "../src/application/providerEventIngestionService.mjs";
 import { ProviderEventProjector } from "../src/application/providerEventProjector.mjs";
@@ -26,24 +26,17 @@ test("Codex native questions reach one shared timeline item and accept one secre
     const ingestion = new ProviderEventIngestionService({ store, resolveBinding: () => binding,
       project: ({ event }) => projector.project({ event, binding }) });
     const accepted = [];
-    const client = new CodexAppServerClient({ onNotification: (message) => {
+    const client = new CodexProviderRuntime({ onNotification: (message) => {
       const envelope = mapCodexProviderNotification({ message, binding,
         liveItems: client.liveItemsForThread("thread:one"), receivedAt: new Date().toISOString() });
       if (envelope) accepted.push(ingestion.ingest(envelope));
     } });
-    client.respondToServerRequest = async () => ({ ok: true });
-    client.handleLine(JSON.stringify({ method: "turn/started", params: {
-      threadId: "thread:one", turn: { id: "turn:one", status: "inProgress" }
-    } }));
-    client.handleServerRequest({ id: "request:one", method: "item/tool/requestUserInput", params: {
-      threadId: "thread:one", turnId: "turn:one", itemId: "native:item:one",
-      isBlocking: true, questions: [
-        { id: "route", header: "Route", question: "Which route?", isOther: false,
-          isSecret: false, options: [{ label: "A", description: "Fast" }] },
-        { id: "token", header: "Token", question: "Enter token", isOther: false,
-          isSecret: true, options: null }
-      ]
-    } });
+    const record = { id: "thread:one", turn: { id: "turn:one" } };
+    client.emit(record, "turn/started", { turn: { id: "turn:one", status: "inProgress" } });
+    const elicited = client.elicitation(record, { params: { sessionId: record.id, mode: "form",
+      message: "Which route?", requestedSchema: { type: "object", properties: {
+        route: { type: "string", enum: ["A"] }, note: { type: "string" }
+      }, required: ["route", "note"] } } });
     const item = store.getItems("session:one").find((candidate) => candidate.type === "userInput");
     assert.ok(item);
     assert.equal(item.status, "pending");
@@ -56,20 +49,16 @@ test("Codex native questions reach one shared timeline item and accept one secre
     const page = await api.messages(identity, "session:one", new URLSearchParams());
     const publicItem = page.items.find((candidate) => candidate.id === item.id);
     assert.equal(publicItem.userInput.questions.length, 2);
-    assert.equal(publicItem.userInput.questions[1].isSecret, true);
+    assert.equal(publicItem.userInput.questions[1].id, "field-1");
     assert.equal(Object.hasOwn(publicItem, "rawMetadataJSON"), false);
     const response = await api.userInput(identity, "session:one", {
-      itemId: item.id, answers: { route: ["A"], token: ["secret-value"] }
+      itemId: item.id, answers: { "field-0": ["A"], "field-1": ["secret-value"] }
     });
     assert.equal(response.status, "submitted");
     assert.equal(store.getSessionItem("session:one", item.id).status, "submitted");
-    client.handleLine(JSON.stringify({ method: "serverRequest/resolved", params: {
-      threadId: "thread:one", requestId: "request:one"
-    } }));
+    assert.deepEqual({ ...(await elicited).content }, { route: "A", note: "secret-value" });
     assert.equal(store.getSession("session:one").status, "running");
-    client.handleLine(JSON.stringify({ method: "turn/completed", params: {
-      threadId: "thread:one", turn: { id: "turn:one", status: "completed" }
-    } }));
+    client.emit(record, "turn/completed", { turn: { id: "turn:one", status: "completed" } });
     assert.equal(store.getSessionItem("session:one", item.id).turnStatus, "completed");
     assert.equal(store.getItems("session:one").filter((candidate) => candidate.id === item.id).length, 1);
     assert.equal(accepted.every((result) => result.status === "applied"), true);

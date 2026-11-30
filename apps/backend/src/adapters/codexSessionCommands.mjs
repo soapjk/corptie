@@ -4,7 +4,7 @@ import { withCodexSessionPermissions } from "../utils/codexPermissions.mjs";
 // events remain responsible for execution status.
 export function createCodexSessionCommands({
   store, codexRuntime, now, codexAppServerSessionCapabilities, upsertManagedCodexSession,
-  withPersistedCodexToolConfirmation, collaborationThreadOptionsForSession, invalidateWorkspaceRoute
+  collaborationThreadOptionsForSession, invalidateWorkspaceRoute
 }) {
   async function interruptCodexProviderSession(reference, context = {}) {
     const summary = context.summary ?? reference.metadata?.session;
@@ -14,21 +14,7 @@ export function createCodexSessionCommands({
       error.code = "NO_ACTIVE_RUN";
       throw error;
     }
-    try {
-      await codexRuntime.interruptTurn(reference.providerSessionId, activeTurnId);
-    } catch (error) {
-      // Narrow native protocol mapping, only for this exact interrupt request.
-      // Transport failures and a missing local turn id are NOT absence evidence.
-      let nativeError;
-      try { nativeError = JSON.parse(error.message); } catch {}
-      if (nativeError?.code === -32600 && nativeError.message === "no active turn to interrupt") {
-        throw Object.assign(new Error("Provider confirmed no active turn for the interrupted Session."), {
-          code: "PROVIDER_TURN_NOT_ACTIVE", turnId: activeTurnId,
-          providerSessionId: reference.providerSessionId
-        });
-      }
-      throw error;
-    }
+    await codexRuntime.interruptTurn(reference.providerSessionId, activeTurnId);
     // Command acknowledgement is not an execution-state event. The persisted
     // turn.cancelled Provider event owns the terminal Session projection.
     return context.interruptTarget ? null : await store.getSession(reference.sessionId) ?? summary;
@@ -115,11 +101,7 @@ export function createCodexSessionCommands({
     const previous = reference.metadata?.session
       ?? await store.getSession(reference.sessionId);
     if (!previous) throw new Error("Session not found.");
-    const attachment = await withPersistedCodexToolConfirmation(
-      reference,
-      context.toolHost?.providerAttachment
-        ?? await collaborationThreadOptionsForSession(reference.sessionId)
-    );
+    const attachment = context.toolHost?.providerAttachment ?? await collaborationThreadOptionsForSession(reference.sessionId);
     // Tool attachment does not own execution configuration. Finalization must
     // retain the workspace identity established by thread/start.
     const logical = reference.logicalSessionId
@@ -128,25 +110,13 @@ export function createCodexSessionCommands({
     const cwd = logical?.activeBinding?.boundCwd ?? previous.external?.cwd;
     const runtimeOptions = {
       ...attachment,
+      refreshMcp: context.toolHost?.materialization?.status === "applying",
       ...(cwd ? { cwd, runtimeWorkspaceRoots: previous.external?.runtimeWorkspaceRoots ?? [cwd] } : {})
     };
     if (context.purpose === "session-unarchive") {
       await codexRuntime.unarchiveThread(reference.providerSessionId);
     }
-    if (context.purpose === "session-create-finalization") {
-      // A newly started empty Codex thread has no rollout and cannot be resumed.
-      // Its dynamic contracts were installed during thread/start; only their
-      // trusted Session scope must be rebound after Corptie persists the route.
-      codexRuntime.bindThreadToolContext(reference.providerSessionId, runtimeOptions);
-    } else if (["session-recovery-validation", "provider-switch-recovery"].includes(context.purpose)) {
-      // A replacement Codex thread is intentionally empty until the recovered
-      // Delivery is dispatched. Fresh empty threads have no rollout file yet, so
-      // thread/resume would falsely report them missing. ensureThreadResumed
-      // validates the live app-server identity without creating a Turn.
-      await codexRuntime.ensureThreadResumed(reference.providerSessionId, runtimeOptions);
-    } else {
-      await codexRuntime.ensureThreadResumed(reference.providerSessionId, runtimeOptions);
-    }
+    await codexRuntime.ensureThreadResumed(reference.providerSessionId, runtimeOptions);
     // Resume is a transport command. It must not project a Provider snapshot
     // back into Corptie's product Session or repair list state as a side effect.
     return previous;

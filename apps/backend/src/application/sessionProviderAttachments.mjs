@@ -45,46 +45,7 @@ export function createSessionProviderAttachments({
       actorId: agent.agentId,
       ...metadata
     });
-    const attachment = prepared?.providerAttachment ?? {};
-    const receipt = prepared?.materialization?.record?.providerReceipt ?? null;
-    if (!receipt?.providerRevision
-      || !receipt?.providerDefinitionsHash
-      || !Number.isSafeInteger(receipt?.providerDefinitionsCount)
-      || !receipt?.providerObservationKind) return attachment;
-    return {
-      ...attachment,
-      dynamicToolConfirmation: {
-        providerRevision: receipt.providerRevision,
-        providerDefinitionsHash: receipt.providerDefinitionsHash,
-        providerContractHash: receipt.providerContractHash,
-        providerDefinitionsCount: receipt.providerDefinitionsCount,
-        providerObservationKind: receipt.providerObservationKind
-      }
-    };
-  }
-
-  async function withPersistedCodexToolConfirmation(reference, attachment = {}) {
-    const logicalSessionId = reference?.logicalSessionId
-      ?? reference?.metadata?.session?.external?.logicalSessionId
-      ?? null;
-    const providerBindingId = reference?.bindingId ?? reference?.providerBindingId ?? null;
-    if (!logicalSessionId || !providerBindingId) return attachment;
-    const record = await store.getSessionToolCatalogMaterialization(logicalSessionId, providerBindingId);
-    const receipt = record?.providerReceipt ?? null;
-    if (!receipt?.providerRevision
-      || !receipt?.providerDefinitionsHash
-      || !Number.isSafeInteger(receipt?.providerDefinitionsCount)
-      || !receipt?.providerObservationKind) return attachment;
-    return {
-      ...attachment,
-      dynamicToolConfirmation: {
-        providerRevision: receipt.providerRevision,
-        providerDefinitionsHash: receipt.providerDefinitionsHash,
-        providerContractHash: receipt.providerContractHash,
-        providerDefinitionsCount: receipt.providerDefinitionsCount,
-        providerObservationKind: receipt.providerObservationKind
-      }
-    };
+    return prepared?.providerAttachment ?? {};
   }
 
   async function projectChatInstructions(metadata) {
@@ -117,6 +78,6 @@ export function createSessionProviderAttachments({
 
   return Object.freeze({
     claudeRuntimeOptionsForSession, collaborationThreadOptionsForSession,
-    withPersistedCodexToolConfirmation, withProjectChatCodexContext, withProjectChatClaudeContext
+    withProjectChatCodexContext, withProjectChatClaudeContext
   });
 }

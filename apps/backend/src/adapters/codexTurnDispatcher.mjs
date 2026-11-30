@@ -1,4 +1,3 @@
-import { codexPreDispatchRecoveryError } from "./codexAppServer.mjs";
 import { isConflictResolutionWorkspace } from "../runtime/conflictResolutionWorkspacePermissions.mjs";
 import { codexRuntimeWorkspaceRoots, codexTurnPermissionOptions } from "../utils/codexPermissions.mjs";
 import { codexTurnRuntimeConfig } from "../utils/codexRuntimeConfig.mjs";
@@ -66,7 +65,10 @@ export function createCodexTurnDispatcher({
         ...threadOptions
       });
     } catch (error) {
-      throw codexPreDispatchRecoveryError(error);
+      if (error.code === "PROVIDER_SESSION_UNAVAILABLE" && error.safeToRetry === true) {
+        Object.assign(error, { dispatchState: "not_sent", recoveryAction: "replace_provider_binding", replacementReason: error.code });
+      }
+      throw error;
     }
     logSessionMessageLatency(latencyTrace, "thread_resume_completed", {
       durationMs: Date.now() - resumeStartedAt,

@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { SessionApplicationService } from '../src/agent-provider/sessionApplicationService.mjs';
 import { AGENT_PROVIDER_CAPABILITIES as C } from '../src/agent-provider/contracts.mjs';
 import { sessionActionAvailability } from '../src/agent-provider/sessionActions.mjs';
-import { CodexAppServerClient } from '../src/adapters/codexAppServer.mjs';
 import { createCodexTurnDispatcher } from '../src/adapters/codexTurnDispatcher.mjs';
 
 function fixture({ supported = true, status = 'complete', tier = 'default' } = {}) {
@@ -44,20 +43,6 @@ test('busy session does not change tier; unsupported model resets before switchi
   assert.deepEqual(f.calls, [[C.SERVICE_TIER_SWITCH, 'default'], [C.MODEL_SWITCH, 'other']]);
 });
 
-test('Codex wire carries explicit tier including standard to first and later turns', async () => {
-  const client = new CodexAppServerClient();
-  client.initialize = async () => {};
-  const requests = [];
-  client.request = async (method, params) => { requests.push([method, params]); return { turn: { id: 'turn' } }; };
-  for (const tier of ['priority', 'default']) {
-    await client.updateThreadSettings('t', { serviceTier: tier });
-    await client.startTurn('t', 'hello', { serviceTier: tier });
-  }
-  assert.deepEqual(requests.map(([method, params]) => [method, params.serviceTier]), [
-    ['thread/settings/update', 'priority'], ['turn/start', 'priority'],
-    ['thread/settings/update', 'default'], ['turn/start', 'default']
-  ]);
-});
 
 test('dispatcher reads durable session tier rather than global defaults', async () => {
   let sent;

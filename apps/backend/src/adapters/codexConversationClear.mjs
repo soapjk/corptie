@@ -1,4 +1,4 @@
-import { mapCodexThreadToSession } from "./codexAppServer.mjs";
+import { mapCodexThreadToSession } from "./codexThreadProjection.mjs";
 import { codexPermissionsForSession, withCodexSessionPermissions } from "../utils/codexPermissions.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 import { defaultWorkspacePath } from "../utils/workspacePaths.mjs";
