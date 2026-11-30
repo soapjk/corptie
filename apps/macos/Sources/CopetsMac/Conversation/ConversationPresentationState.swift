@@ -99,3 +99,13 @@ func nativeTimelineTimestampText(createdAt: String?) -> String {
 }
 
 typealias DetailView = SessionConversationContent
+
+@MainActor
+enum AssistantIntroductionPresentation {
+    static func localizedText(for item: CodexThreadItem) -> String? {
+        guard item.type == "agentMessage", item.id.hasPrefix("first-run:introduction:v1:") else { return nil }
+        return AppLanguageController.shared.languageCode.lowercased().hasPrefix("zh")
+            ? "你好，我是你的 Corptie 助理。Agent 已配置完成，我们可以开始了。\n\n我可以帮你了解 Corptie、创建项目，并协助你开展具体任务。\n\n你现在想做什么？也可以先告诉我一个目标，我们一起开始。"
+            : "Hi, I’m your Corptie assistant. Your Agent is ready, and we can get started.\n\nI can help you explore Corptie, create a Project, and carry out tasks.\n\nWhat would you like to do? Tell me a goal, and we’ll start together."
+    }
+}

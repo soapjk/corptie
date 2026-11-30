@@ -126,7 +126,8 @@ extension UnifiedConsoleView {
         return HStack(spacing: 4) {
             taskRow(task, showsHoverFeedback: showsHoverFeedback, projectName: projectName)
             if hasChildren || task.hierarchy?.reclamationBatch != nil {
-                Button {
+                ConsoleRowDisclosureButton(isExpanded: isExpanded,
+                    summary: task.hierarchy?.disclosureSummary(fallbackRunning: sessionIndexStore.runningChildrenByParent[task.id] ?? 0)) {
                     let wasExpanded = expandedParentTaskIDs.contains(task.id)
                     withAnimation(reduceOutlineMotion ? nil : .default) {
                         if wasExpanded { expandedParentTaskIDs.remove(task.id) }
@@ -135,19 +136,7 @@ extension UnifiedConsoleView {
                     if !wasExpanded {
                         Task { await entityClient.loadTaskChildren(task) }
                     }
-                } label: {
-                    HStack(spacing: 3) {
-                        if let hierarchy = task.hierarchy {
-                            Text(hierarchy.disclosureSummary(fallbackRunning: sessionIndexStore.runningChildrenByParent[task.id] ?? 0))
-                                .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                        }
-                        Image(systemName: "chevron.right").rotationEffect(.degrees(isExpanded ? 90 : 0))
-                    }
-                    .frame(minHeight: 24)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .consoleHoverFeedback()
                 .accessibilityLabel(L10n(isExpanded ? "收起子任务" : "展开子任务"))
                 .accessibilityIdentifier("task.subtasks.toggle.\(task.id)")
                 .disabled(nativeDisclosure && !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

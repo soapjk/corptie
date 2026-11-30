@@ -399,7 +399,7 @@ enum ChatBubbleWidthPolicy {
         if row.isWorkspaceCard {
             return WorkspaceMessageCardLayout.cardWidth(in: availableWidth)
         }
-        let contentLaneWidth = availableWidth
+        let contentLaneWidth = row.nativeStyle == .user ? availableWidth * (2.0 / 3.0) : availableWidth
         let laneWidth = MessageBubbleWidthPolicy.fullAvailableWidth(laneWidth: contentLaneWidth)
         let isFunctionalCard = row.nativeStyle == .agent
             && (row.contentSurfaceRole != .assistant || row.userInput != nil || row.executionPlan != nil)

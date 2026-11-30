@@ -556,7 +556,7 @@ struct SettingsView: View {
                 SettingsOptionRow(title: L10n("Language")) {
                     Picker(L10n("Language"), selection: $appLanguage.selection) {
                         ForEach(AppLanguage.allCases) { language in
-                            Text(L10n(language.localizationKey)).tag(language)
+                            Text(verbatim: language.displayName).tag(language)
                         }
                     }
                     .pickerStyle(.menu).labelsHidden()

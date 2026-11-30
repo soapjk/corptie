@@ -323,7 +323,8 @@ final class NativeTimelineLayoutCache {
             return min(ChatBubbleWidthPolicy.functionalCardMaximumWidth, max(120, width - 8))
         } else {
             let natural = ChatBubbleWidthPolicy.cardWidth(for: row, availableWidth: max(120, width), typography: typography, prepared: metrics)
-            return row.messageHandlers?.isEmpty == false ? max(natural, min(280, max(120, width - 8))) : natural
+            let resolved = row.messageHandlers?.isEmpty == false ? max(natural, min(280, max(120, width - 8))) : natural
+            return row.nativeStyle == .user ? min(resolved, max(0, width * (2.0 / 3.0) - 4)) : resolved
         }
     }
 

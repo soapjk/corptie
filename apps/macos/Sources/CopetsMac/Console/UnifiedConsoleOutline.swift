@@ -88,7 +88,7 @@ extension UnifiedConsoleView {
                 guard let sessionID else { return [] }
                 return (shadowTree.children["session:" + sessionID] ?? []).map { .session($0) }
             }
-            groups[index].rowDisclosureIndicator = { entry in
+            groups[index].rowTrailingDisclosureIndicator = { entry in
                 !original.rowIsExpandable(entry) && !shadowRows(entry).isEmpty
             }
             groups[index].childRows = { original.childRows($0) + shadowRows($0) }
@@ -128,7 +128,7 @@ extension UnifiedConsoleView {
             rows: otherRows + tasks.map { .task($0) }, isExpanded: true,
             usesSectionStyle: true, allowsCollapse: false,
             showsDisclosureIndicator: false, showsRowDisclosureIndicator: false,
-            rowDisclosureIndicator: { owner($0)?.rowDisclosureIndicator?($0) ?? false },
+            rowTrailingDisclosureIndicator: { owner($0)?.rowTrailingDisclosureIndicator?($0) ?? false },
             structureRevision: outlineProjectionStore.computationCount,
             dataRevision: outlineProjectionStore.computationCount,
             rowHeight: { entry in
