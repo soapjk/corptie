@@ -314,6 +314,7 @@ struct UnifiedConsoleControlSurfaceTests {
     @Test
     func navigationControlsUseTopRowWithoutTrafficLightClearance() throws {
         let source = try source(named: "UnifiedConsoleView.swift")
+        #expect(!AppTab.console.extendsUnderTransparentTitlebar)
         let controlsStart = try #require(source.range(of: ".safeAreaInset(edge: .top, spacing: 0) {"))
         let controlsEnd = try #require(source.range(of: "var navigationMode:", range: controlsStart.upperBound..<source.endIndex))
         let controls = source[controlsStart.lowerBound..<controlsEnd.lowerBound]

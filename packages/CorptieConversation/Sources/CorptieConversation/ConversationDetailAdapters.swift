@@ -98,8 +98,16 @@ public enum ConversationReferenceOperation: String, Identifiable {
 
 struct ConversationDetailResidentPreview: View {
     let value: ConversationDetailAdapters.Resident
+    var isSyncing = false
     var body: some View {
-        ConversationDetailModuleCard(title: "当前会话", systemImage: "bubble.left") {
+        ConversationDetailModuleCard(title: "当前会话", systemImage: "bubble.left", headerActions: {
+            if isSyncing {
+                ProgressView()
+                    .controlSize(.mini)
+                    .accessibilityLabel("正在同步其余详情")
+                    .help("正在同步其余详情")
+            }
+        }) {
             if !value.taskTitle.isEmpty { Text(value.taskTitle).font(.system(size: 12, weight: .medium)).textSelection(.enabled) }
             if !value.projectName.isEmpty { Text(value.projectName).font(.caption).foregroundStyle(.secondary) }
             if !value.projectDescription.isEmpty { Text(value.projectDescription).font(.caption).foregroundStyle(.secondary).lineLimit(4) }

@@ -152,20 +152,17 @@ struct UnifiedConsoleView: View {
             consoleNavigationContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(WorkbenchStyle.projectColumnColor)
-                .ignoresSafeArea(.container, edges: .top)
                 .environmentObject(router)
                 .environmentObject(sidebarState)
                 .environmentObject(backendClient)
                 .environmentObject(layoutState)
         } detail: {
             sessionConversation
-                .ignoresSafeArea(.container, edges: .top)
                 .environmentObject(router)
                 .environmentObject(sidebarState)
                 .environmentObject(backendClient)
                 .environmentObject(layoutState)
         }
-        .ignoresSafeArea(.container, edges: .top)
         .environmentObject(backendClient)
         .environmentObject(layoutState)
         .environment(\.isLiquidGlass, false)
@@ -415,20 +412,18 @@ struct UnifiedConsoleView: View {
             HStack(spacing: 4) {
                 Spacer(minLength: 8)
                 searchToggleButton
-                    .consoleHoverFeedback()
                 Menu {
                     outlineSortMenu
                     navigationModeToggle
                     taskArchiveToggle
                 } label: {
                     Image(systemName: "ellipsis").frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
                 }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden)
-                .consoleHoverFeedback()
                 .fixedSize().help(L10n("更多选项"))
                 ProjectColumnCollapseButton()
                     .frame(width: 28, height: 28)
-                    .consoleHoverFeedback()
             }
             .frame(height: MainWindowPageLayoutMetrics.headerPrimaryRowHeight)
             .padding(.horizontal, 16)
@@ -846,6 +841,7 @@ struct UnifiedConsoleView: View {
             isSearchFieldFocused = true
         } label: {
             PlatformProjectOutlineToolbarGlyph(symbol: "magnifyingglass")
+                .contentShape(Rectangle())
         }
         .platformProjectOutlineToolbarControl()
         .help(L10n("Search sessions"))
