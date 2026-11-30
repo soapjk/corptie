@@ -6,11 +6,12 @@ import { ProjectApplicationService } from "../src/application/projectApplication
 import { AsyncExecutionChecklistService as ExecutionChecklistService } from "../src/application/asyncCoordinationServices.mjs";
 import { projectWorkspaceTestStore } from "./helpers/projectWorkspaceTestStore.mjs";
 import { CoordinationEffectDispatcher } from "../src/application/coordinationEffectDispatcher.mjs";
+import { createRepositoryWorktreeStatusReader } from "../src/application/repositoryWorktreeStatusReader.mjs";
 import { VerificationBudgetService } from "../src/application/verificationBudgetService.mjs";
 import { CoordinationReadService } from "../src/application/coordinationReadService.mjs";
 import { verificationBudgetDynamicTools, callVerificationBudgetTool } from "../src/application/verificationBudgetDynamicTools.mjs";
 import { handleVerificationBudgetHttp } from "../src/application/verificationBudgetHttpApi.mjs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import Ajv from "ajv";
@@ -61,6 +62,28 @@ test("one batch charges once and retries never rerun or duplicate outputs", asyn
   const retry = await f.service.execute(f.metadata, { ...f.input("run:1"), commands: [{ file: "changed", args: [] }] });
   assert.equal(retry.launch, false); assert.equal(f.calls.length, 1);
   assert.equal(f.store.selectOne("SELECT * FROM verification_budget_charges").stdout, undefined);
+});
+
+test("verification reads the executor's bound child directory when the session summary points at the parent", async t => {
+  const f = await fixture(t, { run: promisify(execFile) });
+  const parent = await mkdtemp(join(tmpdir(), "verification-parent-"));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const child = join(parent, "child");
+  await mkdir(child);
+  await writeFile(join(parent, "marker"), "parent");
+  await writeFile(join(child, "marker"), "child");
+  const reader = createRepositoryWorktreeStatusReader({
+    requireSessionReference: async id => {
+      assert.equal(id, f.sessionId);
+      return { sessionId: id, logicalSessionId: "logical:child", metadata: { session: { cwd: parent } } };
+    },
+    store: { getLogicalSession: async () => ({ activeBinding: { boundCwd: child } }) }
+  });
+  f.service.workingDirectory = reader.projectWorkingDirectoryForSession;
+  const receipt = await f.service.execute(f.metadata, { ...f.input("bound-cwd"), commands: [
+    { file: process.execPath, args: ["-e", "process.stdout.write(require('node:fs').readFileSync('marker'))"] }
+  ] });
+  assert.equal(receipt.results[0].stdout, "child");
 });
 
 test("an unlimited instruction with prior usage is eligible for another batch", async t => {

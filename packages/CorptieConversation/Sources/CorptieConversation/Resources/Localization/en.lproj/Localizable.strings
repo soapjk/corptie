@@ -233,3 +233,7 @@
 
 "限制会话验证次数" = "Limit verification for this session";
 "会话共 %lld 次" = "%lld batches per session";
+
+"尚未交付" = "Not delivered yet";
+
+"已合入" = "Merged";
