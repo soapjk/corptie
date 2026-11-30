@@ -2877,6 +2877,11 @@ server.on("request", request => {
 // 这两个 WebSocket 的「onOpen」是 DSH 前端严格就绪握手的组成部分——不建立则前端
 // 陷入 reconnecting 死循环。最小实现：完成握手后保持连接打开（downlink-only）。
 server.on("upgrade", (request, socket, head) => {
+  if (request.url === "/api/session-sync") {
+    if (clientDeviceGateway) clientDeviceGateway.sessionSync.upgrade(request, socket, head);
+    else socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
+    return;
+  }
   const handled = handleDshWebSocketUpgrade({ request, socket, head });
   if (!handled) {
     // 非 DSH 路径的升级请求：销毁 socket，避免悬挂。

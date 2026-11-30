@@ -1,0 +1,139 @@
+import { supportsMessageAppend } from "../contracts/sessionSyncWire.mjs";
+import { publicClientMessage } from "../application/publicClientMessage.mjs";
+import { publicTurnFailureMessage } from "../domain/providerFailureText.mjs";
+
+export function turnOperation(turn) {
+  const turnId = turn.turn_id;
+  if (["idle", "running"].includes(turn.execution_status)) return { op: "turn.start", turnId };
+  if (turn.execution_status === "blocked") return { op: "turn.wait", turnId };
+  const outcome = { completed: "succeeded", failed: "failed", cancelled: "stopped" }[turn.execution_status];
+  const value = { op: "turn.finish", turnId, outcome };
+  if (turn.final_item_id) value.finalMessageIds = [turn.final_item_id];
+  else if (outcome === "succeeded") value.outcomeSummary = "本轮结束，未收到最终回复。";
+  if (outcome === "failed") {
+    let failure;
+    try { failure = JSON.parse(turn.failure_json); } catch {}
+    const message = publicTurnFailureMessage(failure);
+    const quota = message.includes("额度已用尽");
+    value.error = { code: quota ? "PROVIDER_QUOTA_EXHAUSTED" : "PROVIDER_TURN_FAILED",
+      message: quota ? "账户额度已用尽" : message, retryable: !quota };
+  }
+  return value;
+}
+
+function itemOperation(item) {
+  const message = publicClientMessage(item);
+  if (item.type === "userMessage" || item.type === "agentMessage") {
+    const {text, ...fields} = message;
+    return { op: "message.upsert", messageId: item.id, turnId: item.turnId,
+      ...(fields.commandId && {commandId: fields.commandId, clientMessageId: fields.clientMessageId}),
+      role: item.type === "userMessage" ? "user" : "assistant",
+      phase: item.type === "userMessage" || (item.presentationRole === "final_answer" && !["inProgress","streaming","running"].includes(item.status)) ? "final" : "partial", text, item: fields };
+  }
+  return { op: "timeline.upsert", itemId: item.id, item: message };
+}
+
+// Keep only the latest streaming message as an append baseline. Metadata and phase
+// changes require a full upsert. Reconnects start with an empty baseline.
+export function compactSyncChanges(changes, baseline) {
+  if (!supportsMessageAppend) return;
+  for (const change of changes) {
+    for (const [index, op] of change.ops.entries()) {
+      if (op.op === "timeline.delete" && baseline.id === op.itemId) baseline.id = null;
+      if (op.op === "message.append" && baseline.id === op.messageId) {
+        if (baseline.revision === op.baseContentRevision && baseline.text.length + op.text.length <= 256 * 1024) {
+          baseline.text += op.text;
+          baseline.revision = op.contentRevision;
+        } else baseline.id = null;
+      }
+      if (op.op !== "message.upsert") continue;
+      const metadata = JSON.stringify(op.item);
+      if (baseline.id === op.messageId && baseline.turnId === op.turnId && baseline.phase === op.phase
+          && metadata === baseline.metadata && op.text.startsWith(baseline.text)) {
+        change.ops[index] = {op: "message.append", messageId: op.messageId, turnId: op.turnId,
+          baseContentRevision: baseline.revision, contentRevision: change.revision, text: op.text.slice(baseline.text.length)};
+      }
+      if (op.phase === "partial" && op.text.length + metadata.length <= 256 * 1024) {
+        Object.assign(baseline, {id: op.messageId, text: op.text, turnId: op.turnId, phase: op.phase, metadata, revision: change.revision});
+      } else {
+        baseline.id = null;
+        baseline.text = baseline.metadata = "";
+      }
+    }
+  }
+}
+
+function legacyFinish(item) {
+  if (!item.turnId || item.type !== "agentMessage" || item.presentationRole !== "final_answer") return null;
+  if (!["completed","failed","cancelled","interrupted"].includes(item.turnStatus)) return null;
+  return turnOperation({turn_id: item.turnId, final_item_id: item.id,
+    execution_status: item.turnStatus === "interrupted" ? "cancelled" : item.turnStatus});
+}
+
+export function readSessionSync(store, sessionId, after) {
+  const head = store.selectOne(`SELECT CAST(COALESCE((SELECT MAX(revision) FROM session_sync_changes
+    WHERE session_id=s.id),0) AS TEXT) AS revision FROM sessions s
+    WHERE s.id=? AND s.deleted_at IS NULL AND s.archived=0`, [sessionId]);
+  if (!head) throw Object.assign(new Error("Session unavailable"), {code: "SESSION_NOT_AVAILABLE"});
+  const {revision} = head;
+  if (revision === after) return { revision };
+  if (after != null && BigInt(after) < BigInt(revision) && BigInt(revision) - BigInt(after) <= 128n) {
+    const rows = store.selectAll(`SELECT CAST(revision AS TEXT) AS cursor,kind,object_id,binding_id FROM session_sync_changes
+      WHERE session_id=? AND revision>CAST(? AS INTEGER) ORDER BY revision`, [sessionId, after]);
+    if (rows.length && BigInt(rows[0].cursor) === BigInt(after) + 1n) {
+      const changes = [];
+      const items = new Map();
+      const getItem = id => {
+        if (!items.has(id)) items.set(id, store.getSessionItem(sessionId, id));
+        return items.get(id);
+      };
+      let bytes = 0;
+      const baseline = {};
+      for (const row of rows) {
+        const ops = [];
+        const id = row.object_id;
+        if (row.kind === "item") {
+          const item = getItem(id);
+          ops.push(item ? itemOperation(item) : { op: "timeline.delete", itemId: id });
+          const legacy = item && legacyFinish(item);
+          if (legacy && !(item.bindingId && store.getSessionTurn(sessionId, item.bindingId, item.turnId))) ops.push(legacy);
+        } else {
+          const turn = store.getSessionTurn(sessionId, row.binding_id, id);
+          if (!turn) break;
+          const final = turn.final_item_id && getItem(turn.final_item_id);
+          if (final) ops.push(itemOperation(final));
+          ops.push(turnOperation(turn));
+        }
+        const change = {revision: row.cursor, ops};
+        compactSyncChanges([change], baseline);
+        bytes += Buffer.byteLength(JSON.stringify(change));
+        if (bytes > 6 * 1024 * 1024) break;
+        changes.push(change);
+      }
+      if (changes.length === rows.length) return { revision, baseRevision: after, changes };
+    }
+  }
+  const session = store.getSession(sessionId);
+  const window = store.getLatestTimelineItemWindow(sessionId, { limit: 100, provider: session.external?.provider });
+  const turns = store.selectAll("SELECT * FROM session_turns WHERE session_id=? ORDER BY updated_at DESC LIMIT 100", [sessionId]).reverse();
+  const active = turns.findLast(turn => ["running","blocked"].includes(turn.execution_status))?.turn_id
+    ?? session.external?.activeTurnId;
+  const known = new Set(turns.map(row => row.turn_id));
+  const legacy = window.items.map(legacyFinish).filter(op => op && !known.has(op.turnId));
+  const snapshots = turns.map(turn => {
+    const {op, outcome, ...data} = turnOperation(turn);
+    return { ...data, status: outcome ?? (op === "turn.wait" ? "waiting" : "running") };
+  });
+  const items = [];
+  let bytes = 0;
+  for (let i = window.items.length - 1; i >= 0; i--) {
+    const item = publicClientMessage(window.items[i]);
+    bytes += Buffer.byteLength(JSON.stringify(item));
+    if (items.length && bytes > 4 * 1024 * 1024) break;
+    items.push(item);
+  }
+  items.reverse();
+  return { revision, snapshot: { items,
+    nextBefore: items.length < window.items.length ? items[0].id : window.hasEarlier ? window.authoritativeItemIds?.[0] ?? window.items[0]?.id : null,
+    execution: { activeTurnId: active ?? null, turns: [...legacy.map(op => ({...op, status: op.outcome})), ...snapshots] } } };
+}
