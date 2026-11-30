@@ -119,7 +119,7 @@ export function buildTaskCoordinationContext(task, coordination) {
     `Children and dispatch receipts: ${JSON.stringify({children:coordination.children,dispatches:coordination.dispatches})}`
   ].join("\n");
   if (task.parent_task_id) return [
-    "Execute the assigned child module independently using the latest authorized instruction. Follow batch development and the verification ownership set at dispatch.",
+    "Corptie child Tasks can manage existing descendants but cannot create further Corptie children. Provider-native subagents are independent of this limit. Execute the assigned child module independently using the latest authorized instruction. Follow batch development and the verification ownership set at dispatch.",
     "When finished, give the result and any remaining gap in this Session's final response, then stop. Code changes and verification already have host records. Return a fixed Artifact link for each requested file or file-only result; an ordinary code or investigation task may deliver zero files. The host detects stopped execution; the summary shadow reads the result and handles review, integration, verification and reclamation.",
     "Do not send completion or status messages upward, search for a summary Session, request receipt confirmation or wait for review. Only an essential unresolved question may use the existing mailbox route; batch related questions and continue independent work.",
     "Execution ended does not mean the target was achieved or accepted."

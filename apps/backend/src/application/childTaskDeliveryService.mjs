@@ -324,6 +324,7 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     if (!operation || operation.state === "superseded") throw failure("CHILD_DELIVERY_APPROVAL_INVALID", "自动交付记录不存在或已被替代。");
     if (!insideDrive && this.inFlight.has(id)) return operation;
     if (!["running", "waiting"].includes(operation.state)) operation = (await this.repository.claimOperation(operation));
+    if (operation.errorCode === "CHILD_DELIVERY_WAITING_DESCENDANTS") return operation;
     operation=await this.assertVersion(operation);
     if (operation.snapshot.version !== 3) await this.assertChildIdle(operation.taskId);
     if (!operation.progress.codeDelivered) {

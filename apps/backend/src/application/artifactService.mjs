@@ -1,3 +1,4 @@
+import { canManageArtifact, canReadArtifact } from "../domain/sessionAuthorization.mjs";
 import { PROJECT_BACKUP_FORMAT } from "./artifactBackupManifest.mjs";
 import { isSessionDelivery } from "../domain/childDeliveryActor.mjs";
 import { isDatabaseArtifactContent } from "./artifactContentDescriptor.mjs";
@@ -2757,18 +2758,7 @@ export class ArtifactService {
   }
 
   #canManageArtifact(context, artifact) {
-    if (context.kind === "child_delivery") return artifact.projectId === context.projectId && context.artifactIds.includes(artifact.artifactId)
-      && (artifact.scope === "task" && [context.childTaskId, context.taskId].includes(artifact.boundTaskId)
-        || artifact.scope === "session" && this.store.getSession(artifact.boundSessionId)?.taskId === context.childTaskId);
-    if (context.kind === "assistantChat") return artifact.scope === "session" && artifact.boundSessionId === context.sessionId;
-    if (artifact.projectId !== context.projectId) return false;
-    if (context.kind === "parent_task_deletion") return context.artifactIds.includes(artifact.artifactId);
-    if (["local_user", "platform_admin"].includes(context.kind)) return true;
-    if (context.kind === "projectChat") return artifact.scope === "project";
-    if (context.kind !== "worker") return false;
-    this.#assertActiveWorkerBinding(context);
-    return artifact.scope === "project"
-      || (artifact.scope === "task" && artifact.boundTaskId === context.taskId);
+    return canManageArtifact(context, artifact, this.store, worker => this.#assertActiveWorkerBinding(worker));
   }
 
   #assertCanManageReference(context, reference) {
@@ -2799,10 +2789,7 @@ export class ArtifactService {
   }
 
   #canRead(context, artifact, relatedTaskIds = null) {
-    if (context.kind === "child_delivery") return this.#canManageArtifact(context, artifact) ||
-      (artifact.projectId === context.projectId && artifact.status === "active" && context.readOnlyOutputIds.includes(artifact.artifactId));
-    return artifact.status !== "revoked"
-      && ["assistantChat", "projectChat", "worker", "local_user", "platform_admin"].includes(context.kind);
+    return canReadArtifact(context, artifact, this.store);
   }
 
   #canAuthorizeReference(context, artifact) {

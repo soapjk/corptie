@@ -43,8 +43,7 @@ export class CoordinationProgressService {
   scheduleDispatch(id){for(const row of this.store.selectAll('SELECT batch_id FROM coordination_progress_assignments WHERE dispatch_id=?',[id]))this.schedule(row.batch_id);}
   schedule(batchId){if(this.pending.has(batchId))return;this.pending.add(batchId);setImmediate(()=>{this.pending.delete(batchId);if(!this.store.db)return;try{this.refresh(batchId);}catch(error){console.warn('[coordination-progress]',error.code??error.message);}});}
   facts(batch,offset=null){
-    return this.store.selectAll(`SELECT a.*,(SELECT charge.status FROM verification_budget_charges charge
-        WHERE charge.operation_id=d.operation_id ORDER BY charge.created_at DESC,charge.rowid DESC LIMIT 1) AS verification_status,json_extract(d.request_json,'$.action') AS request_action,cr.completed_at AS reclaimed_at,cr.dispatch_id AS reclaimed_dispatch,op.status AS mailbox_project_status,
+    return this.store.selectAll(`SELECT a.*,charge.status AS verification_status,charge.created_at AS verification_at,json_extract(d.request_json,'$.action') AS request_action,cr.completed_at AS reclaimed_at,cr.dispatch_id AS reclaimed_dispatch,op.status AS mailbox_project_status,
       json_extract(d.request_json,'$.closeoutMode') AS review_mode,
       json_extract(report.authorization_json,'$.purpose') AS report_purpose,report.disposition AS report_disposition,
       review_turn.execution_status AS review_status,op.updated_at AS mailbox_updated_at,op.last_error AS mailbox_error,d.status AS dispatch_state,d.created_at AS dispatched_at,d.target_task_id,d.error_message,d.error_code,d.operation_id,d.updated_at,d.runtime_json,
@@ -62,6 +61,14 @@ export class CoordinationProgressService {
         OR json_extract(d.runtime_json,'$.managementExecutorSessionId') IS NOT NULL OR d.error_code='SHADOW_REVIEW_PENDING')
         THEN (SELECT op.status FROM agent_operations op WHERE op.session_id=t.current_session_id ORDER BY op.created_at DESC,op.rowid DESC LIMIT 1) ELSE NULL END AS latest_execution_status
       FROM coordination_progress_assignments a LEFT JOIN task_coordination_dispatches d ON d.dispatch_id=a.dispatch_id
+      LEFT JOIN verification_budget_charges charge ON charge.rowid=(
+        SELECT c.rowid FROM verification_budget_charges c WHERE c.operation_id IN (
+          SELECT d.operation_id UNION ALL
+          SELECT continuation.task_id FROM agent_operations continuation
+          WHERE COALESCE(json_extract(continuation.source_json,'$.checklistContinuation.sourceOperationId'),
+                         json_extract(continuation.source_json,'$.verificationContinuation.sourceOperationId'))=d.operation_id
+        ) AND (c.executor_task_id IS NULL OR c.executor_task_id=d.target_task_id)
+        ORDER BY c.created_at DESC,c.rowid DESC LIMIT 1)
       LEFT JOIN tasks t ON t.id=COALESCE(d.target_task_id,a.task_id) LEFT JOIN sessions s ON s.id=t.current_session_id LEFT JOIN coordination_shadow_reclamation r ON r.task_id=t.id
       LEFT JOIN child_reclamation_receipts cr ON cr.task_id=t.id
       LEFT JOIN session_mailbox_messages mm ON mm.message_id=d.mailbox_message_id AND cr.task_id IS NULL
@@ -78,7 +85,7 @@ export class CoordinationProgressService {
       reviewStatus:row.review_mode==='model_review' && row.report_purpose==='shadow_report'
         ? row.report_disposition==='pending' ? 'queued' : row.review_status==='running' ? 'reviewing' : null : null,
       reclaimed:row.deletion_status==='deleted' && !row.reclamation_phase,
-      dispatchId:row.dispatch_id,dispatchedAt:row.dispatched_at,verificationStatus:row.verification_status,mailboxFailed:row.mailbox_project_status==='failed',
+      dispatchId:row.dispatch_id,dispatchedAt:row.dispatched_at,verificationAt:row.verification_at,verificationStatus:row.verification_status,mailboxFailed:row.mailbox_project_status==='failed',
       mailboxWorkStatus:row.mailbox_project_status,
       attentionOwner:row.delivery_id??row.dispatch_id??row.assignment_id,preparedState:row.state_json,assignmentId:row.assignment_id,taskId:row.target_task_id??row.task_id,sessionId:row.current_session_id,
       title:row.title || row.requested_title || JSON.parse(row.state_json || '{}')?.title || '准备子任务',
@@ -97,7 +104,7 @@ export class CoordinationProgressService {
       summary:row.summary,reason:(row.mailbox_project_status==='failed' ? row.mailbox_error : null)??row.delivery_error??row.reclamation_error??(row.dispatch_state==='failed' && !row.target_task_id && !row.operation_id
         ? preparationFailureReason(row)
         : ['completed','queued','running'].includes(row.dispatch_state)?'':row.error_message??''),
-      reportMessageId:row.report_message_id,updatedAt:[row.delivery_updated_at,row.reclamation_updated_at,row.mailbox_updated_at,row.updated_at,row.created_at].filter(Boolean).sort().at(-1)
+      reportMessageId:row.report_message_id,updatedAt:[row.verification_at,row.delivery_updated_at,row.reclamation_updated_at,row.mailbox_updated_at,row.updated_at,row.created_at].filter(Boolean).sort().at(-1)
     }));
   }
   removeBatchCard(sessionId,batch) {

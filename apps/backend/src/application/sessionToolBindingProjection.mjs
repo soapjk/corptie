@@ -8,12 +8,14 @@ export function createSessionToolBindingProjection({ store, prepareDesiredReplac
     const logical = session?.id
       ? store.getLogicalSessionByLegacySessionId(session.id)
       : null;
+    const task = session?.taskId ? store.getTask(session.taskId) : null;
     return {
       platformAdmin: isPlatformSession(store,session),
       purpose: "session",
       sessionKind: session?.sessionKind ?? "legacy",
       projectId: session?.projectId ?? null,
       taskId: session?.taskId ?? null,
+      parentTaskId: task?.parent_task_id ?? null,
       sessionId: session?.id ?? null,
       logicalSessionId: logical?.logicalSessionId ?? session?.external?.logicalSessionId ?? null,
       providerBindingId: logical?.activeBinding?.bindingId ?? null,
@@ -63,6 +65,7 @@ export function createSessionToolBindingProjection({ store, prepareDesiredReplac
       sessionKind: session?.sessionKind ?? "legacy",
       projectId: session?.projectId ?? null,
       taskId: session?.taskId ?? null,
+      parentTaskId: task?.parent_task_id ?? null,
       currentTaskSessionId: task?.current_session_id ?? null,
       taskSessionAuthorization: task?.current_session_id === session?.id
         ? "current"
@@ -96,6 +99,7 @@ export function createSessionToolBindingProjection({ store, prepareDesiredReplac
       sessionKind: session?.sessionKind ?? "legacy",
       projectId: session?.projectId ?? null,
       taskId: session?.taskId ?? null,
+      parentTaskId: task?.parent_task_id ?? null,
       currentTaskSessionId: task?.current_session_id ?? null,
       agentId: session?.agentId ?? null,
       platformAdmin: isPlatformSession(store,session),

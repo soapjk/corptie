@@ -18,9 +18,11 @@ export const COORDINATION_PLAN_SCHEMA = {
       properties:{taskId:{type:"string",maxLength:512},summary:{type:"string",maxLength:240},outcome:{enum:["ready","needs_work","needs_input",null]}}}},
     queries: { type:"array",maxItems:3,items:COORDINATION_READ_QUERY_SCHEMA },
     items: { type: "array", maxItems: 10, items: {
-      type: "object", additionalProperties: false, required: ["action", "taskId", "title", "text", "agentId", "evidence", "closeoutMode","reviewCriteria"], properties: {
+      type: "object", additionalProperties: false, required: ["action", "taskId", "title", "text", "agentId", "evidence", "closeoutMode","reviewCriteria","checklistBinding"], properties: {
         action: { enum: ["create", "send", "request_reclamation", "deliver", "enable_auto_reclaim", "disable_auto_reclaim"] }, taskId: { type: ["string", "null"], maxLength: 512 },
         title: { type: "string", maxLength: 120 }, text, agentId: { type: "string", maxLength: 512 },
+        checklistBinding:{type:["object","null"],additionalProperties:false,required:["planId","stepId"],
+          properties:{planId:{type:"string",minLength:1,maxLength:512},stepId:{type:"string",minLength:1,maxLength:512}}},
         closeoutMode:{enum:[null,"host_on_result","model_review","user_signoff"]},
         reviewCriteria:{type:["string","null"],maxLength:2000},
 

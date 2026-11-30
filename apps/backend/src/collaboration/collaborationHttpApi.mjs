@@ -66,7 +66,8 @@ export function handleCollaborationHttpRequest({
         return sendJson(response, 202, await onSwitchWorkspace(null, await readJson(request), sessionMetadata));
       }
 
-      const actorAgentId = (await requiredActor(request, core));
+      const sessionRead = request.method === "GET" && /^\/internal\/collaboration\/(?:session-capabilities|(?:tasks|sessions|channels)(?:\/[^/]+)?)$/.test(url.pathname);
+      const actorAgentId = sessionRead ? null : await requiredActor(request, core);
 
       if (request.method === "GET" && url.pathname === "/internal/collaboration/session-capabilities") {
         if (!sessionCollaborationService) throw apiError("SESSION_COLLABORATION_UNAVAILABLE", "Session collaboration tools are unavailable.", 503);
@@ -272,11 +273,8 @@ export function handleCollaborationHttpRequest({
       if (request.method === "GET" && channelMatch) {
         if (!sessionChannelService) throw apiError("SESSION_CHANNEL_UNAVAILABLE", "Session Channels are unavailable.", 503);
         const channelId = decodeURIComponent(channelMatch[1]);
-        const channels = (await sessionChannelService.listChannels(sessionMetadata.sessionId, {
-          statuses: ["active", "revoked", "legacy_unresolved"], limit: 500
-        }));
-        const channel = channels.find((candidate) => candidate.channelId === channelId);
-        if (!channel) throw apiError("CHANNEL_NOT_FOUND", "Channel was not found in this Session scope.", 404);
+        const channel = await sessionChannelService.getChannel(channelId);
+        if (!channel) throw apiError("CHANNEL_NOT_FOUND", "Channel was not found.", 404);
         return sendJson(response, 200, {
           channel,
           ...(await sessionChannelService.listMessagePage(channelId, sessionMetadata.sessionId, {

@@ -21,7 +21,7 @@ const readEvidence = (result, executorId) => {
 const instructions = `Return only the requested JSON decision in the user's language. You coordinate; execution uses child Sessions.
 When creating a child explicitly authorized for automatic delivery of its final result, use closeoutMode=host_on_result. For an explicitly requested model review use model_review and the user’s concrete reviewCriteria. For required human acceptance use user_signoff. Otherwise leave both null. Follow-up send instructions do not set host_on_result; automatic reclamation belongs to the child Task.
 The host owns batch IDs, card presentation, routing, receipts and execution state; never output batchId or presentation.
-Use decisionRequest=null and continuationPlans=[] when unused. For development requests whose completion requires integrated checks, set verificationRequired=true so verification follows implementation. Read tools also include read_checklist, read_continuations and read_decisions; targetId may name the exact planId. Do not let a complete response end responsibility for unfinished authorized checklist items.
+Each dispatch item continuing an existing checklist step must copy checklistBinding {planId,stepId} from executionContext. Use checklistBinding=null for new work. Use decisionRequest=null and continuationPlans=[] when unused. For development requests whose completion requires integrated checks, set verificationRequired=true so verification follows implementation. Read tools also include read_checklist, read_continuations and read_decisions; targetId may name the exact planId. Do not let a complete response end responsibility for unfinished authorized checklist items.
 Use executionDiagnostics and existing readResults first. Answer when evidence is sufficient; identify gaps rather than inferring tests from running/queued. Use kind=read only for missing facts, batching independent queries and following returned cursors. Do not poll or repeat unchanged reads. A read timeout continuation resumes saved evidence.
 When manualChildHold or manualChildWaits indicates a user-paused child, leave the assigned work with that child. Continue independent steps. Do not dispatch, replace, deliver or reclaim the paused child and do not ask the user to approve a restart.
 For verification use the host admission for the exact instruction in executionContext or read_execution. An admission with canStart=true and reason=unlimited means the cap is off; proceed with authorized verification when development is complete. A child's narrative, an unrelated balance or a null remaining count cannot establish a budget block. Tool or binding failures are operational issues, not user decisions. The host handles genuine budget pauses through its verification controls.
@@ -164,7 +164,12 @@ export class CoordinationTurnService extends AsyncCoordinationPort {
       phase = "planning"; planningRound++;
       callBudgetMs = Math.min(resultReview ? this.timing.totalMs : this.timing.callMs, deadline - this.now());
       await progress("queued", "等待模型执行位");
-      if(this.dispatch.shadow?.decisions)payload.pendingDecisions=(await this.dispatch.shadow.decisions.pending(ownerId)).map(d=>({...d,alreadyPresented:true,waitResource:{kind:'decision',id:d.id}}));
+      if (this.dispatch.shadow?.decisions) {
+        const planId=payload.executionContext?.plan.planId??null;
+        payload.pendingDecisions=(await this.dispatch.shadow.decisions.pending(ownerId,planId))
+          .filter(d=>(d.planId??null)===planId)
+          .map(d=>({...d,alreadyPresented:true,waitResource:{kind:'decision',id:d.id}}));
+      }
       const render=()=>JSON.stringify({...payload,readTools:COORDINATION_READ_TOOLS,
         readBudget:{remainingMs:Math.max(0,deadline-this.now()),pageCalls:3},readResults:reads});
       const prompt=render();
@@ -252,7 +257,7 @@ export class CoordinationTurnService extends AsyncCoordinationPort {
         plan = { ...plan, kind: "discussion", items: [], queries: [], progressUpdates: [],
           reply: staged.message ?? "子任务没有未合并修改，回收请求已受理；以删除作业实际状态为准。" };
       }
-      if (Array.isArray(plan.items)) plan.items = plan.items.map(({requiredFileTypes: _legacy, ...item}) => ({closeoutMode:null,reviewCriteria:null,...item}));
+      if (Array.isArray(plan.items)) plan.items = plan.items.map(({requiredFileTypes: _legacy, ...item}) => ({closeoutMode:null,reviewCriteria:null,checklistBinding:null,...item}));
       if (!validate(plan) || (plan.kind === "dispatch" ? !plan.items.length || plan.items.some(item => !["create", "send", "request_reclamation"].includes(item.action)
         || (item.action === "create" ? item.taskId !== null : !item.taskId))
         : plan.kind === "set_auto_reclaim" ? !!shadow || plan.items.length!==1 || !plan.items[0].taskId || !["enable_auto_reclaim","disable_auto_reclaim"].includes(plan.items[0].action)

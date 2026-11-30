@@ -1,3 +1,4 @@
+import { isDescendant } from "../domain/sessionAuthorization.mjs";
 import { unboundStartupId } from "./unboundStartupCleanup.mjs";
 import {enqueueCoordinationEffect} from "./coordinationEffects.mjs";
 import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
@@ -46,7 +47,7 @@ export function assertChildDeliveryAuthority(store,id,{requiredPhase=null}={}) {
   if(store.selectOne("SELECT 1 FROM child_reclamation_receipts WHERE operation_id=? AND completed_at IS NULL",[id]))return operation;
   if(operation.actor?.type==="shadow_session"){
     const delegation=coordinationDelegation(store,operation.actor.id);
-    if(delegation?.kind!=="summary-shadow"||delegation.taskId!==operation.parentTaskId)fail("SHADOW_REVIEW_CHANGED","汇总会话授权或绑定已变化。");
+    if(delegation?.kind!=="summary-shadow"||(delegation.taskId !== operation.parentTaskId && !isDescendant(store,store.getTask(delegation.taskId),store.getTask(operation.parentTaskId))))fail("SHADOW_REVIEW_CHANGED","汇总会话授权或绑定已变化。");
     const review=store.selectOne(`SELECT r.* FROM coordination_shadow_reclamation r
       JOIN coordination_shadow_reports report ON report.report_id=r.report_id AND report.shadow_session_id=r.shadow_session_id AND report.main_session_id=r.main_session_id
       WHERE r.task_id=? AND r.shadow_session_id=? AND r.main_session_id=?`,[operation.taskId,operation.actor.id,delegation.mainSessionId]);

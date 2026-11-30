@@ -1219,3 +1219,14 @@ test("new Channel target normalizes model titles and reuses legacy pending reque
   assert.deepEqual(f.service.requestChannel(input),pending);
   assert.equal(f.service.requestChannel({...input,title:"🔥",idempotencyKey:"emoji"}).request.title,input.body);
 });
+
+test("a third Session reads Channel history and cannot write as a participant", async t => {
+  const f = await childFixture(t);
+  f.service.requestChannel(f.input);
+  const [channel] = f.service.listChannels("session:b");
+  assert.ok(channel);
+  const messages = f.service.listMessages(channel.channelId,"session:b");
+  assert.ok(messages.some(message => message.body === f.input.body));
+  assert.throws(() => f.service.sendMessage({channelId:channel.channelId,senderSessionId:"session:b",
+    body:"outside",idempotencyKey:"outsider"}), {code:"CHANNEL_PARTICIPANT_REQUIRED"});
+});

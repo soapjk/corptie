@@ -546,10 +546,8 @@ test("batch is bounded at ten; queued child reuse needs no user evidence and rej
   (await assert.rejects(async () => (await f.coordinator.acceptDispatch(f.source, { items: [{ action: "send", taskId: f.parent.id, text: "bad", idempotencyKey: "bad" }] })), { code: "TASK_PARENT_OUTSIDE_SCOPE" }));
   const childSessionId = f.store.getTask(childId).current_session_id;
   const childSource = { sessionId: childSessionId, providerBindingId: f.store.getLogicalSessionByLegacySessionId(childSessionId).activeBinding.bindingId };
-  const grandchild=(await f.coordinator.acceptDispatch(childSource,{items:[f.item("grandchild")]}));
-  assert.equal(grandchild.accepted,true);
-  await f.coordinator.runDispatch(grandchild.dispatches[0].dispatchId);
-  assert.equal(f.store.getTask((await f.coordinator.get(grandchild.dispatches[0].dispatchId)).target_task_id).parent_task_id,childId);
+  await assert.rejects(f.coordinator.acceptDispatch(childSource,{items:[f.item("grandchild")]}),
+    {code:"CHILD_TASK_MANAGEMENT_FORBIDDEN"});
   (await assert.rejects(async () => (await f.coordinator.acceptDispatch({ ...f.source, providerBindingId: "stale" }, { items: [f.item("stale")] })), { code: "STALE_SESSION_ROUTE" }));
 });
 
@@ -3637,7 +3635,10 @@ for(const provider of ['codex-app-server','claude-sdk','openclacky'])test(`${pro
   f.output(output);
   await f.application.sendMessage(f.source.sessionId,{text:'Implement',images:[]},{source:{type:'desktop'},idempotencyKey:'plan-implementation'});
   const saved=checklists.read(f.parent.id),batches=f.store.selectAll('SELECT * FROM execution_plan_batches WHERE plan_id=?',[saved.planId]);
+  assert.notEqual(saved.planId,plan.planId);assert.equal(checklists.read(f.parent.id,{planId:plan.planId}).steps[0].assignment,undefined);
   assert.equal(batches.length,1);assert.ok(saved.steps[0].assignment.dispatchId);assert.equal(saved.steps[1].assignment,undefined);
+  assert.throws(()=>checklists.mutate(f.parent.id,{action:'assign',planId:plan.planId,operationId:'foreign-dispatch',expectedRevision:plan.revision,
+    itemId:plan.steps[0].stepId,dispatchId:saved.steps[0].assignment.dispatchId},{logicalSessionId:'logical:parent'}),{code:'CHECKLIST_ASSIGNMENT_SCOPE_INVALID'});
   const implementationDispatch=(await f.coordinator.get(saved.steps[0].assignment.dispatchId));await f.coordinator.runDispatch(implementationDispatch.dispatch_id);
   const childId=(await f.coordinator.get(implementationDispatch.dispatch_id)).target_task_id;
   checklists.mutate(f.parent.id,{action:'status',planId:saved.planId,operationId:'mark:impl',expectedRevision:saved.revision,itemId:saved.steps[0].stepId,status:'completed'},{logicalSessionId:'logical:parent'});
@@ -3645,7 +3646,7 @@ for(const provider of ['codex-app-server','claude-sdk','openclacky'])test(`${pro
   f.store.updateAgentTask(childOp,{status:'completed'});
   f.store.db.run("UPDATE task_coordination_dispatches SET status='completed' WHERE dispatch_id=?",[implementationDispatch.dispatch_id]);
   const current=checklists.read(f.parent.id);checklists.repository.saveRuntime(current.planId,{...checklists.repository.runtime(current.planId),nextStepIds:[current.steps[1].stepId]});
-  f.output({kind:'dispatch',reply:'Verify',items:[{action:'send',taskId:childId,title:'',text:'Run final integrated checks',agentId:f.role.agentId}],verificationRequired:true});
+  f.output({kind:'dispatch',reply:'Verify',items:[{action:'send',taskId:childId,title:'',text:'Run final integrated checks',checklistBinding:{planId:saved.planId,stepId:saved.steps[1].stepId},agentId:f.role.agentId}],verificationRequired:true});
   await f.application.sendMessage(f.source.sessionId,{text:'Final verification',images:[]},{source:{type:'desktop',executionPlanId:saved.planId},idempotencyKey:'plan-verify'});
   const final=checklists.read(f.parent.id,{planId:saved.planId});
   assert.ok(final.steps[1].assignment?.dispatchId);assert.notEqual(final.steps[1].assignment.dispatchId,final.steps[0].assignment.dispatchId);
@@ -4061,4 +4062,15 @@ test("a failed opt-in review can be retried on its original child without resend
   assert.equal(row.operation_id,f.dispatch.operation_id);
   assert.notEqual(row.report_message_id,f.dispatch.report_message_id);
   assert.ok(row.report_message_id);
+});
+
+test("ancestor reclamation binds the original Session and the immediate delivery parent",async t=>{
+  const f=await fixture(t), middle=f.child("Existing_middle");
+  const leaf=f.store.createTask({projectId:f.project.id,title:"Existing_leaf",parentTaskId:middle.id,
+    mainAgentId:f.role.agentId},{},{expectedParentResourceVersion:middle.resource_version});
+  const receipt=await f.coordinator.acceptDispatch(f.source,{items:[{action:"request_reclamation",taskId:leaf.id,text:"回收这个历史后代任务",idempotencyKey:"ancestor-reclaim"}]});
+  assert.equal(receipt.accepted,true);
+  const row=f.store.selectOne("SELECT * FROM child_reclamation_receipts WHERE task_id=?",[leaf.id]);
+  assert.equal(row.parent_task_id,middle.id);
+  assert.equal(row.session_id,"logical:parent");
 });

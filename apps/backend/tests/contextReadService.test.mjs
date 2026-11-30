@@ -84,6 +84,11 @@ test("all authenticated Session kinds discover and read another Project without 
       metadata: { sessionId: "session:worker" },
       arguments: { target_type: "artifact", target_id: "artifact:relay" } });
     assert.equal(artifact.item.contentHash, "a".repeat(64));
+    for (const section of ["deliveries","verification","checklist"]) {
+      const page = await f.catalog.execute({tool:"corptie_context_read",metadata:{sessionId:"session:worker"},
+        arguments:{target_type:"task",target_id:"task:b",section}});
+      assert.deepEqual(page.items,[]);
+    }
     const definition = await f.catalog.execute({ tool: "corptie_context_read",
       metadata: { sessionId: "session:assistant" },
       arguments: { target_type: "task", target_id: "task:b", section: "definition" } });

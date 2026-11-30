@@ -740,6 +740,7 @@ export function authorizationScopeFingerprint(binding) {
     sessionId: binding.sessionId ?? null,
     sessionKind: binding.sessionKind,
     projectId: binding.projectId ?? null,
+    parentTaskId: binding.parentTaskId ?? null,
     taskId: binding.taskId ?? null,
     currentTaskSessionId: binding.currentTaskSessionId ?? null,
     taskSessionAuthorization: binding.taskSessionAuthorization ?? null,
@@ -860,6 +861,7 @@ function catalogContext(binding) {
       sessionId: binding.sessionId ?? null,
       sessionKind: binding.sessionKind,
       projectId: binding.projectId ?? null,
+      parentTaskId: binding.parentTaskId ?? null,
       taskId: binding.taskId ?? null,
       providerBindingId: binding.providerBindingId
     }

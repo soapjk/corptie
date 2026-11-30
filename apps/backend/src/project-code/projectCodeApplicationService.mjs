@@ -1,3 +1,4 @@
+import { requireAccess } from "../domain/sessionAuthorization.mjs";
 import { randomUUID } from "node:crypto";
 import { contractError, validateProjectCodeReceipt, validateToolsetValidationReceipt } from "./projectCodeContracts.mjs";
 import { createValidatedSnapshotLease } from "./projectCodeValidationLease.mjs";
@@ -60,6 +61,17 @@ export class ProjectCodeSearchApplicationService {
   }
 
   async pointRead(input = {}) {
+    if (input.targetSessionId && input.targetSessionId !== input.logicalSessionId) {
+      const logical = await this.store.getLogicalSession(requiredText(input.logicalSessionId, "logicalSessionId"));
+      requireAccess({session:logical && {id:logical.logicalSessionId}}, "read");
+      const target = await this.#context({logicalSessionId:input.targetSessionId});
+      if (input.snapshotReceiptId || input.snapshotPolicy === "require_exact")
+        throw contractError("INVALID_INPUT", "Peer worktree reads require a current snapshot.");
+      const snapshot = await this.#buildCurrentSnapshot(target, [], input.signal);
+      return this.searchService.pointRead({snapshot,sessionContext:target.sessionContext,
+        validationLease:this.#validationLease(snapshot),path:input.path,startLine:input.startLine,
+        lineCount:input.lineCount,maxBytes:input.maxBytes,maxScanBytes:input.maxScanBytes,signal:input.signal});
+    }
     const context = await this.#context(input);
     const snapshotPolicy = normalizeChoice(input.snapshotPolicy,
       input.snapshotReceiptId ? "require_exact" : "reuse_current",

@@ -227,3 +227,18 @@ function storeFor(fixture, receipts) {
     }
   };
 }
+
+test("a peer Session can read a registered source file without publishing receipts to its owner", async t => {
+  const fixture = await createProjectCodeFixture();
+  t.after(() => rm(fixture.directory,{recursive:true,force:true}));
+  const receipts = new Map();
+  const store = storeFor(fixture,receipts);
+  const app = applicationFor({store,fixture,builder:new RepositorySourceSnapshotBuilder(),indexStore:{}});
+  const input = {logicalSessionId:"logical:reader",targetSessionId:fixture.sessionContext.logicalSessionId,path:"Sources/App.swift"};
+  const lookup = store.getLogicalSession.bind(store);
+  store.getLogicalSession = id => id === input.logicalSessionId ? {logicalSessionId:id} : lookup(id);
+  const read = await app.pointRead(input);
+  assert.match(JSON.stringify(read),/exactNeedle/);
+  await assert.rejects(app.pointRead({...input,path:"../secret"}));
+  assert.equal(receipts.size,0);
+});

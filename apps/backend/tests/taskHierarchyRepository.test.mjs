@@ -213,9 +213,17 @@ test("sidebar follows creation before allocation, blocked recovery and purge thr
     plans.push(...store.selectAll("EXPLAIN QUERY PLAN "+sql,args).map(row=>row.detail));
     return store.selectAll(sql,args);
   },[root.id,child.id]);
-  assert.ok(plans.some(line=>line.includes("progress_task_latest")));
+  assert.ok(plans.some(line=>line.includes("progress_task_activity")));
   assert.ok(plans.some(line=>line.includes("child_delivery_latest")));
   assert.ok(plans.some(line=>line.includes("task_coordination_creation_source")));
+  store.db.run("INSERT INTO coordination_progress_batches(batch_id,parent_task_id,source_session_id,source_turn_id,created_at) VALUES('batch',?,'session','turn','01')",[root.id]);
+  for (const [id,createdAt,state,verificationAt] of [
+    ["older","01","idle","04"], ["newer","02","blocked","03"]
+  ]) {
+    store.db.run("INSERT INTO coordination_progress_assignments(batch_id,assignment_id,task_id,created_at,state_json) VALUES('batch',?,?,?,?)",
+      [id,child.id,createdAt,JSON.stringify({phase:state==="idle"?"execution":"verification",state,verificationAt})]);
+  }
+  assert.equal(summary(child.id).activity.state,"idle");
   store.db.run(`INSERT INTO child_task_delivery_operations
     (operation_id,child_task_id,parent_task_id,project_id,approval_operation_id,snapshot_json,actor_json,state,phase,error_code,error_message,created_at,updated_at)
     VALUES ('delivery:pause',?,?,?,'approval','{}','{}','waiting','code','CHILD_PAUSED_BY_USER','恢复自动推进','now','now')`,[child.id,root.id,project.id]);

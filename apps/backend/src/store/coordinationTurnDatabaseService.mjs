@@ -18,11 +18,16 @@ export class CoordinationTurnDatabaseService {
   executionContext(task,ownerId,source,request) {
     if(!this.checklists)return null;
     const repository=this.checklists.repository;
-    const id=source?.checklistContinuation?.planId??source?.executionPlanId??repository.planForBatch(this.dispatch.progress?.reportBatch(source,ownerId));
-    const root=request?.operation_id&&this.checklists.instructionRoot?.(request.operation_id);
-    const plan=id?this.checklists.read(task.id,{planId:id}):request?this.checklists.read(task.id,{instructionId:root?.instructionId??request.message_id})
-      :repository.activeForSession(ownerId).at(-1)??null;
-    if(!plan)return null;
+    const explicitPlan = source?.checklistContinuation?.planId ?? source?.executionPlanId;
+    // A channel sender or a Session's latest checklist is not an instruction identity.
+    const batch = !request && source?.type === "mailbox_event"
+      ? this.dispatch.progress?.resolveHostBatch({ownerId,taskId:task.id,source}) : null;
+    const id = explicitPlan ?? repository.planForBatch(batch);
+    const root = request?.operation_id && this.checklists.instructionRoot?.(request.operation_id);
+    const instructionId = root?.instructionId ?? request?.message_id;
+    const plan = id ? this.checklists.read(task.id,{planId:id})
+      : instructionId ? this.checklists.read(task.id,{instructionId}) : null;
+    if (!plan || plan.logicalSessionId !== ownerId) return null;
     const runtime=repository.runtime(plan.planId);
     const original=runtime?.sourceOperationId&&this.store.getAgentTask(runtime.sourceOperationId);
     return {plan:this.checklists.display(plan),runtime,originalInstruction:original?{operationId:original.taskId,text:original.text}:null,
@@ -33,14 +38,31 @@ export class CoordinationTurnDatabaseService {
   ensureDispatchPlan(task,reference,ownerId,source,request,turnId,output) {
     if(!this.checklists)return null;
     const current=this.executionContext(task,ownerId,source,request)?.plan;
-    if(current&&current.lifecycle!=='completed')return current;
+    if (current && current.lifecycle !== "completed") {
+      const bound = new Set();
+      const steps = output.items.map(item => {
+        const binding = item.checklistBinding;
+        if (!binding) return null;
+        const step = current.steps.find(step => step.stepId === binding.stepId);
+        if (binding.planId !== current.planId || !step || bound.has(step.stepId) || step.status === "completed" ||
+            (step.dependsOnStepIds ?? []).some(id => !current.steps.some(s => s.stepId === id && s.status === "completed")) ||
+            (step.phase === "verification" && current.steps.some(s => s.phase === "implementation" && s.status !== "completed"))) {
+          throw failure("CHECKLIST_DISPATCH_BINDING_INVALID","派发指定的清单事项不属于本次请求或尚不可执行。");
+        }
+        bound.add(step.stepId);
+        return step.stepId;
+      });
+      return {plan:current,stepIds:steps};
+    }
+    if (output.items.some(item => item.checklistBinding)) throw failure("CHECKLIST_DISPATCH_BINDING_INVALID","本次请求没有可继续的指定清单。");
     const owner=this.store.getLogicalSession(ownerId),latest=this.checklists.read(task.id);
     const steps=output.items.map(item=>({text:(item.title||this.store.getTask(item.taskId)?.title||item.text).slice(0,120),condition:item.text.slice(0,2000),phase:'implementation'}));
     if(output.verificationRequired)steps.push({text:'集中集成验证与交付',condition:'全部开发完成后统一验证，复用仍有效的通过结果，并完成交付。',phase:'verification'});
     const sourceOperationId=request?.operation_id??this.store.getRunningAgentTaskForSession(reference.sessionId)?.taskId??null;
-    return this.checklists.mutate(task.id,{action:'create',operationId:`${turnId}:execution-plan`,expectedRevision:latest?.revision??0,steps},
+    const created = this.checklists.mutate(task.id,{action:'create',operationId:`${turnId}:execution-plan`,expectedRevision:latest?.revision??0,steps},
       {model:true,logicalSessionId:reference.logicalSessionId,ownerLogicalSessionId:ownerId,instructionId:request?.message_id??sourceOperationId??turnId,
         sourceOperationId,turnId,bindingId:owner.activeBinding.bindingId}).checklist;
+    return {plan:created,stepIds:created.steps.slice(0,output.items.length).map(step=>step.stepId)};
   }
   continuationGaps(task,ownerId,source,output) {
     if(!this.checklists||!this.dispatch.shadow?.forShadow(ownerId)&&!this.dispatch.shadow?.forMain(ownerId))return [];
@@ -52,7 +74,7 @@ export class CoordinationTurnDatabaseService {
       if(context.manualChildWaits?.some(wait=>wait.stepId===step.stepId))continue;
       const update=output.progressUpdates.find(u=>u.taskId===step.assignment?.taskId);
       if(update?.outcome==='ready')continue;
-      if(output.kind==='dispatch'&&output.items.some(item=>item.taskId===step.assignment?.taskId||!step.assignment&&item.action==='create'))continue;
+      if(output.kind==='dispatch'&&output.items.some(item=>item.checklistBinding?.planId===plan.planId && item.checklistBinding.stepId===step.stepId))continue;
       if(checklistStepCoverage(step,facts))continue;
       if(this.checklists.repository.waits(plan.planId).some(w=>w.stepId===step.stepId&&!this.continuations.resolveWait(w)))continue;
       if(output.continuationPlans?.some(p=>p.stepId===step.stepId&&p.action==='wait'&&p.resourceId))continue;
@@ -418,15 +440,14 @@ export class CoordinationTurnDatabaseService {
         concurrentRequests: this.requests.index(ownerId, request.request_id),
         dependency: request.dependency_id ? this.requests.dependency(request.dependency_id) : null } : null;
       const children = this.store.selectAll(`SELECT ${childCreationSource} AS createdBySessionId,id,title,lifecycle_state AS state FROM tasks WHERE parent_task_id=? AND archived=0 AND COALESCE(deletion_status,'')='' ORDER BY updated_at DESC LIMIT 20`, [task.id]);
+      const executionContext=this.executionContext(task,ownerId,originalSource,request);
+      const planId=executionContext?.plan.planId;
       const payload = { requestContext, task: { id: task.id, title: task.title}, contributors, children,
-        shadowSummary: this.dispatch.shadow ? this.store.selectOne(`SELECT report_id,body,decision_json,requirement_revision,created_at
-          FROM coordination_shadow_reports WHERE main_session_id=?
-          ${shadow && reportBatchId ? "AND source_turn_id IN (?,?)" : ""} ORDER BY created_at DESC LIMIT 1`,
-          [ownerId, ...(shadow && reportBatchId ? [`summary-batch:${reportBatchId}:${shadow.requirement_revision}`,`summary-plan:${this.checklists?.repository.planForBatch(reportBatchId)??''}`] : [])]) : null,
-        pendingDecisions: this.dispatch.shadow?.decisions?this.dispatch.shadow.decisions.pending(ownerId):this.dispatch.shadow ? this.store.selectAll(`SELECT report_id,decision_json,created_at FROM coordination_shadow_reports
-          WHERE main_session_id=? AND decision_json IS NOT NULL AND json_extract(decision_json,'$.answerMessageId') IS NULL
-          ORDER BY created_at DESC LIMIT 8`, [ownerId]) : [],
-        executionContext:this.executionContext(task,ownerId,originalSource,request),
+        shadowSummary: this.dispatch.shadow && (planId || reportBatchId) ? this.store.selectOne(`SELECT report_id,body,decision_json,requirement_revision,created_at
+          FROM coordination_shadow_reports WHERE main_session_id=? AND source_turn_id IN (?,?) ORDER BY created_at DESC LIMIT 1`,
+          [ownerId, planId && `summary-plan:${planId}` || null, reportBatchId && `summary-batch:${reportBatchId}:${shadow?.requirement_revision}` || null]) : null,
+        pendingDecisions: (this.dispatch.shadow?.decisions?.pending(ownerId,planId) ?? []).filter(d => (d.planId??null)===(planId??null)),
+        executionContext,
         mainRecentRequests: shadow ? this.store.selectAll(`SELECT id,text FROM session_items WHERE session_id=? AND type='userMessage' ORDER BY created_at DESC,id DESC LIMIT 8`,
           [this.store.getLogicalSession(shadow.main_session_id).legacySessionId]) : [],
         dispatches: this.dispatch.listForParent(task.id).map(row=>{
@@ -436,7 +457,7 @@ export class CoordinationTurnDatabaseService {
         }),
         history: history.reverse().map(item => ({ role: item.type, text: String(item.text ?? "").slice(0, 1800),
           truncated: item.textTruncated || String(item.text ?? "").length > 1800 })),
-        progressBatch: reportBatchId ? JSON.parse(this.dispatch.progress?.batch(reportBatchId)?.snapshot_json ?? "null") : this.dispatch.progress?.latest(task.id) ?? null,
+        progressBatch: reportBatchId ? JSON.parse(this.dispatch.progress?.batch(reportBatchId)?.snapshot_json ?? "null") : null,
         sourceType: originalSource?.type ?? "unknown",
         continuation: saved ? { segment: saved.segment, originalTurnId: rootTurnId, restoredReadCount: reads.length } : null,
         message: saved?.message ?? (typeof message === "string" ? message : message.text) };
@@ -470,6 +491,8 @@ export class CoordinationTurnDatabaseService {
       let answer = plan.reply;
       let dispatchAdmission;
       let executionPlan=this.executionContext(task,ownerId,originalSource,request)?.plan??null;
+      if (plan.decisionRequest?.stepIds.some(id=>!executionPlan?.steps.some(step=>step.stepId===id)))
+        throw failure("CHECKLIST_DECISION_SCOPE_INVALID","决策关联的事项不属于本次请求。");
       if (["set_auto_reclaim","reclaim_all"].includes(plan.kind)) {
         if (shadow || management || isProgressReport) throw failure("RECLAMATION_SCOPE_INVALID","需要父会话的明确管理请求。");
         this.assertCurrent(reference, task);
@@ -497,7 +520,9 @@ export class CoordinationTurnDatabaseService {
       }
       if (plan.kind === "dispatch") saveCheckpoint("admitting");
       if (plan.kind === "dispatch") {
-        executionPlan=this.ensureDispatchPlan(task,reference,ownerId,originalSource,request,rootTurnId,plan);
+        const binding=this.ensureDispatchPlan(task,reference,ownerId,originalSource,request,rootTurnId,plan);
+        executionPlan=binding?.plan??null;
+        if (progressBatchId && this.checklists && this.checklists.repository.planForBatch(progressBatchId)!==executionPlan?.planId) progressBatchId=null;
         this.assertCurrent(reference, task);
         admissionStarted = true;
         const admitted = this.dispatch.acceptDispatch({ sessionId: reference.logicalSessionId ?? reference.sessionId,
@@ -515,15 +540,15 @@ export class CoordinationTurnDatabaseService {
           this.checklists.repository.bindBatch(executionPlan.planId,progressBatchId);
           for(const [index,accepted] of admitted.dispatches.entries()){
             let current=this.checklists.read(task.id,{planId:executionPlan.planId});
-            const target=plan.items[index].taskId;
-            const allDevelopmentDone=current.steps.filter(s=>(s.phase??'implementation')==='implementation').every(s=>s.status==='completed');
-            const eligible=s=>s.status!=='completed'&&(s.phase!=='verification'||allDevelopmentDone)&&(s.dependsOnStepIds??[]).every(id=>current.steps.some(x=>x.stepId===id&&x.status==='completed'));
-            const nextIds=this.checklists.repository.runtime(current.planId)?.nextStepIds??[];
-            let step=current.steps.find(s=>eligible(s)&&nextIds.includes(s.stepId))
-              ??current.steps.find(s=>eligible(s)&&target&&s.assignment?.taskId===target)
-              ??current.steps.find(s=>eligible(s)&&!s.assignment);
-            if(!step){const added=this.checklists.mutate(task.id,{action:'add',planId:current.planId,expectedRevision:current.revision,operationId:`${rootTurnId}:step:${index}`,text:(plan.items[index].title||'执行后续指令').slice(0,120)},
-              {logicalSessionId:reference.logicalSessionId,ownerLogicalSessionId:ownerId});current=added.checklist;step=current.steps.at(-1);}
+            const item=plan.items[index];
+            let step=current.steps.find(s=>s.stepId===binding.stepIds[index]);
+            if (!step) {
+              const added=this.checklists.mutate(task.id,{action:'add',planId:current.planId,expectedRevision:current.revision,
+                operationId:`${rootTurnId}:step:${index}`,text:(item.title||this.store.getTask(item.taskId)?.title||item.text).slice(0,120),
+                condition:item.text.slice(0,2000)}, {logicalSessionId:reference.logicalSessionId,ownerLogicalSessionId:ownerId});
+              current=added.checklist;
+              step=current.steps.at(-1);
+            }
             if (accepted.delivered===false) {
               this.checklists.mutate(task.id,{action:'status',planId:current.planId,expectedRevision:current.revision,operationId:`${rootTurnId}:reject:${index}`,itemId:step.stepId,status:'blocked',reason:accepted.errorMessage},
                 {logicalSessionId:reference.logicalSessionId,ownerLogicalSessionId:ownerId});

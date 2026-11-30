@@ -1,3 +1,5 @@
+import { requireAccess } from "../domain/sessionAuthorization.mjs";
+import { assertChildManagementAllowed, childManagementDenial } from "../collaboration/collaborationToolAuthorization.mjs";
 import { ownedPausedConflictTarget } from "../application/worktreeExecutionBarrier.mjs";
 import { collaborationScope, coordinationScope, assertCollaborationCreationSource, resolveCollaborationSession } from "../application/sessionCollaborationScope.mjs";
 import { createHash, randomUUID } from "node:crypto";
@@ -56,18 +58,18 @@ export class SessionCollaborationDatabaseService {
     const parent = scope.session.taskId ? this.store.getTask(scope.session.taskId) : null;
     const childReason = requestDenial?.code ?? (!canCreate ? "COLLABORATION_CREATE_FORBIDDEN"
       : parent && (parent.archived || parent.deletion_status) ? "TASK_PARENT_UNAVAILABLE" : null);
-    const managesChildren = canCreate && !childReason && scope.session.sessionKind === "worker" && parent?.lifecycle_state !== "done";
+    const managesChildren = canCreate && (!childReason || childReason === "CHILD_TASK_MANAGEMENT_FORBIDDEN") && scope.session.sessionKind === "worker" && parent?.lifecycle_state !== "done";
     return {
-      actorAgentId: scope.agent.agentId,
+      actorAgentId: scope.agent?.agentId ?? null,
       sourceSessionId: scope.logicalSessionId,
       providerSessionId: scope.session.id,
       sessionKind: scope.session.sessionKind,
       projectId: scope.session.projectId,
       taskId: scope.session.taskId,
       actions: ["sessions.discover", "sessions.get", "channels.open", "channels.list", "channels.get",
-        "channels.message_send", "channels.revoke", ...(managesChildren ? ["tasks.dispatch"] : []), ...(scope.session.projectId ? ["tasks.list", "tasks.get"] : []), ...(canCreate && !requestDenial
-        ? ["tasks.create", ...(!childReason ? ["tasks.create_child", "tasks.create_batch"] : []), "tasks.relate", "tasks.share_artifact"]
-        : [])],
+        "channels.message_send", "channels.revoke", ...(managesChildren ? ["tasks.dispatch"] : []), "tasks.list", "tasks.get", ...(canCreate && !requestDenial
+        ? ["tasks.create", ...(!childReason ? ["tasks.create_child", "tasks.create_batch"] : [])]
+        : []), ...(canCreate ? ["tasks.relate", "tasks.share_artifact"] : [])],
       denials: { ...(requestDenial ? { "tasks.create": requestDenial } : {}),
         ...(childReason ? { "tasks.create_child": { code: childReason } } : {}) },
       taskHierarchyCapabilities: { ...taskHierarchyCapabilities, createChild: !childReason },
@@ -88,7 +90,8 @@ export class SessionCollaborationDatabaseService {
 
   discoverSessions(metadata, actorId, filters = {}) {
     const scope = this.#scope(metadata, actorId, { mutation: false });
-    const visible = this.#visibleSessions(scope, filters);
+    requireAccess(scope,"read");
+    const visible = filters.projectId ? this.store.listSessionsByProject(filters.projectId) : this.store.listSessions();
     return visible
       .filter((session) => !filters.agentId || session.agentId === filters.agentId)
       .filter((session) => !filters.projectId || session.projectId === filters.projectId)
@@ -101,27 +104,25 @@ export class SessionCollaborationDatabaseService {
     const scope = this.#scope(metadata, actorId, { mutation: false });
     const target = this.#resolveSession(sessionId);
     if (!target) {
-      throw coded("SESSION_NOT_VISIBLE", "The target Session is outside the authenticated Project/Agent scope.");
+      throw coded("SESSION_NOT_FOUND", "The target Session does not exist.",404);
     }
-    if (!this.#isVisibleSession(scope, target, { explicitPeerLookup: true, includeArchived: true })) {
-      throw coded("SESSION_NOT_VISIBLE", "The target Session is outside the authenticated Project/Agent scope.");
-    }
+    requireAccess(scope,"read");
     return this.#sessionDescriptor(target, scope);
   }
 
   listTasks(metadata, actorId) {
     const scope = this.#scope(metadata, actorId, { mutation: false });
-    if (!scope.session.projectId) return [];
-    const items = this.projectService.listTasksByProject(scope.session.projectId).filter(item => this.#canReadTask(scope, item));
+    requireAccess(scope,"read");
+    const items = this.store.listTasks();
     const summaries = this.store.hierarchySummaries(items.map(item => item.id));
-    return items.map(item => this.#presentTask(item, summaries.get(item.id), this.#canReadTask(scope, item, false)));
+    return items.map(item => this.#presentTask(item, summaries.get(item.id), true));
   }
 
   getTask(metadata, actorId, taskId) {
     const scope = this.#scope(metadata, actorId, { mutation: false });
     const item = this.projectService.getTask(required(taskId, "task_id"));
-    if (!this.#canReadTask(scope, item)) throw coded("TASK_OUTSIDE_SCOPE", "Task is outside the authenticated Session scope.");
-    return this.#presentTask(item, undefined, this.#canReadTask(scope, item, false));
+    requireAccess(scope,"read");
+    return this.#presentTask(item, undefined, true);
   }
 
   prepareChildTasksBatch(metadata, actorId, input = {}, { dispatchWorkers = true } = {}) {
@@ -317,6 +318,7 @@ export class SessionCollaborationDatabaseService {
     if (scope.session.sessionKind === "worker" && id !== scope.session.taskId) throw coded("TASK_PARENT_OUTSIDE_SCOPE", "Worker can create children only under its own bound Task.", 403);
     const parent = this.store.getTask(id);
     if (!parent || parent.project_id !== scope.session.projectId) throw coded("TASK_PARENT_OUTSIDE_SCOPE", "Parent is outside the current Project.", 403);
+    assertChildManagementAllowed(parent);
     if (parent.archived || parent.deletion_status || parent.lifecycle_state === "done") throw coded("TASK_PARENT_UNAVAILABLE", "Parent Task is unavailable.", 409);
   }
 
@@ -392,6 +394,7 @@ export class SessionCollaborationDatabaseService {
   }
 
   #authorizeTaskCreation(scope, input) {
+    if (scope.session.taskId) assertChildManagementAllowed(this.store.getTask(scope.session.taskId));
     if(input.parentTaskId == null) return this.#authorizeDirectUserTaskCreation(scope,input);
     // Child decomposition is an authenticated Session capability, not a
     // per-message user grant. Keep the existing ownership/startup boundaries,
@@ -461,14 +464,14 @@ export class SessionCollaborationDatabaseService {
     if (Buffer.byteLength(request.text) > 48 * 1024 || request.idempotencyKey.length > 200) throw coded("DISPATCH_TOO_LARGE", "Dispatch exceeds its input budget.", 400);
     let targetUnavailable = false;
     if (request.action === "request_reclamation") {
-      const child = this.store.selectOne("SELECT project_id,parent_task_id FROM tasks WHERE id=?", [required(request.taskId,"taskId")]);
-      if (!child || child.parent_task_id !== scope.parent.id || child.project_id !== scope.parent.project_id) throw coded("TASK_PARENT_OUTSIDE_SCOPE","Only direct children can be reclaimed.",403);
+      const child = this.store.selectOne("SELECT id,project_id,parent_task_id FROM tasks WHERE id=?", [required(request.taskId,"taskId")]);
+      requireAccess(scope,"manage_descendant",child,this.store);
       if (item.creation || item.conflictJobId) throw coded("INVALID_DISPATCH","Reclamation accepts only an existing child.",400);
     } else if (request.action === "send") {
       required(request.taskId, "taskId");
       if (!replay) {
-        const target=this.store.selectOne("SELECT parent_task_id,project_id FROM tasks WHERE id=?",[request.taskId]);
-        try { this.assertDirectChild(scope,target); }
+        const target=this.store.selectOne("SELECT id,parent_task_id,project_id FROM tasks WHERE id=?",[request.taskId]);
+        try { requireAccess(scope,"manage_descendant",target,this.store); }
         catch (error) {
           if (!partialBatch || error.code!=="TASK_PARENT_OUTSIDE_SCOPE") throw error;
           targetUnavailable=true;
@@ -476,6 +479,7 @@ export class SessionCollaborationDatabaseService {
       }
       if (item.creation != null) throw coded("INVALID_DISPATCH", "send cannot create a Task.", 400);
     } else if (request.action === "create") {
+      requireAccess(scope,"create_child");
       if (request.taskId !== null) throw coded("INVALID_DISPATCH", "create cannot target an existing Task.", 400);
       const creation = item.creation ?? {};
       assertKnown(creation, ["title", "priority", "roleId", "providerId", "artifactReference", "fileReference"]);
@@ -498,7 +502,7 @@ export class SessionCollaborationDatabaseService {
   prepareChildDiscard(metadata,actorId,input={}) {
     assertKnown(input,['childTaskId','idempotencyKey','artifactDisposition','stopRunning','cancelStartup','deleteAssociatedTasks','cancelIntegration','inspectOnly']);
     const scope=this.coordinationScope(metadata,actorId),child=this.store.getTask(required(input.childTaskId,'childTaskId'));
-    if(!child||child.parent_task_id!==scope.parent.id||child.project_id!==scope.parent.project_id)throw coded('TASK_PARENT_OUTSIDE_SCOPE','只能请求删除当前会话的直接子任务。',403);
+    requireAccess(scope,"manage_descendant",child,this.store);
     return {taskId:child.id,actor:{type:'parent_session',id:scope.logicalSessionId},input:{...input,deleteWorktree:true,
       ...(input.inspectOnly?{}:{idempotencyKey:`parent:${scope.logicalSessionId}:${required(input.idempotencyKey,'idempotencyKey')}`})}};
   }
@@ -526,11 +530,9 @@ export class SessionCollaborationDatabaseService {
     const scope = this.#scope(metadata, actorId, { mutation: true });
     const item = this.getTask(metadata, actorId, input.taskId);
     const target = this.getTask(metadata, actorId, input.targetTaskId);
+    requireAccess(scope, "relate_tasks", [item, target]);
     const relationship = required(input.relationship, "relationship");
     if (!RELATIONS.has(relationship)) throw coded("INVALID_RELATION", `Unsupported Task relation: ${relationship}`);
-    if (scope.session.sessionKind === "worker" && ![item.id, target.id].includes(scope.session.taskId)) {
-      throw coded("WORKER_RELATION_REQUIRED", "Worker Session relationships must include its bound Task.");
-    }
     return this.#relate(item.id, target.id, relationship);
   }
 
@@ -541,9 +543,7 @@ export class SessionCollaborationDatabaseService {
       throw coded("ARTIFACT_SHARE_FORBIDDEN", "A bound Project Chat or Worker Session is required to share an Artifact.", 403);
     }
     const target = this.projectService.getTask(required(input.taskId, "task_id"));
-    if (!this.#canReadTask(scope, target)) {
-      throw coded("TASK_OUTSIDE_SCOPE", "The target Task is outside the authenticated Session scope.", 403);
-    }
+    requireAccess(scope, "share_artifact", target, this.store);
     if (scope.session.sessionKind === "worker" && target.id === scope.session.taskId) {
       throw coded("ARTIFACT_SHARE_TARGET_REQUIRED", "Choose another explicitly related Task as the read-only Artifact recipient.", 400);
     }
@@ -633,6 +633,8 @@ export class SessionCollaborationDatabaseService {
         reason: `The Worker Session parent Task ${scope.session.taskId} is missing or outside its bound Project.`
       };
     }
+    const denial = childManagementDenial(task);
+    if (denial) return denial;
     if (task.lifecycle_state === "done") {
       return {
         code: "COLLABORATION_REQUEST_FORBIDDEN",
@@ -642,63 +644,17 @@ export class SessionCollaborationDatabaseService {
     return null;
   }
 
-  #visibleSessions(scope, filters = {}) {
-    if (scope.session.projectId) {
-      const own = this.store.listSessionsByProject(scope.session.projectId)
-        .filter((session) => this.#isVisibleSession(scope, session));
-      if (!filters.agentId && !filters.projectId) return own;
-      const peerCandidates = filters.projectId
-        ? this.store.listSessionsByProject(filters.projectId)
-        : this.store.listSessionsByAgent(filters.agentId);
-      const peer = peerCandidates
-        .filter((session) => session.projectId !== scope.session.projectId)
-        .filter((session) => !filters.agentId || session.agentId === filters.agentId)
-        .filter((session) => !filters.projectId || session.projectId === filters.projectId)
-        .filter((session) => this.#isVisibleSession(scope, session, { explicitPeerLookup: true }));
-      return uniqueSessions([...own, ...peer]);
-    }
-    return this.store.listSessionsByAgent(scope.agent.agentId);
-  }
-
-  #isVisibleSession(scope, session, options = {}) {
-    const agentId = session.agentId ?? this.collaborationCore.getAgentForSession(session.id)?.agentId;
-    if (!agentId) return false;
-    if (scope.session.projectId && session.projectId === scope.session.projectId) {
-      const project = this.projectService.getProject(scope.session.projectId);
-      return agentId === scope.agent.agentId || (project.contributorAgentIds ?? []).includes(agentId);
-    }
-    if (!scope.session.projectId && !options.explicitPeerLookup) return agentId === scope.agent.agentId;
-    if (options.explicitPeerLookup && session.sessionKind === "assistantChat") {
-      const logical = this.store.getLogicalSessionByLegacySessionId(session.id);
-      return (!session.archived || options.includeArchived) && Boolean(logical);
-    }
-    if (!options.explicitPeerLookup
-      || !session.projectId
-      || (session.archived && !options.includeArchived)) return false;
-    const project = this.store.getProject(session.projectId);
-    if (!project) return false;
-    const assignedTask = session.taskId ? this.store.getTask(session.taskId) : null;
-    const agentAuthorized = (project.contributorAgentIds ?? []).includes(agentId)
-      || assignedTask?.main_agent_id === agentId;
-    if (!agentAuthorized) return false;
-    const logical = this.store.getLogicalSession(session.logicalSessionId)
-      ?? this.store.getLogicalSessionByLegacySessionId(session.id);
-    return Boolean(logical);
-  }
-
   #sessionDescriptor(session, scope) {
     const logical = this.store.getLogicalSession(session.logicalSessionId)
       ?? this.store.getLogicalSessionByLegacySessionId(session.id);
     const binding = logical?.activeBinding ?? null;
     const agentId = session.agentId ?? this.collaborationCore.getAgentForSession(session.id)?.agentId ?? null;
     const sameProject = Boolean(scope.session.projectId && session.projectId === scope.session.projectId);
-    // Exact cross-scope lookup exposes a route, never another Session's
-    // Provider or Workspace details, including callers without a Project.
     const peerProject = session.id !== scope.session.id && !sameProject;
     const eligibility = collaborationSessionEligibility(this.store, session);
     return {
       sessionId: logical?.logicalSessionId ?? session.logicalSessionId ?? session.id,
-      providerSessionId: peerProject ? null : session.id,
+      providerSessionId: session.id,
       agentId,
       sessionKind: session.sessionKind,
       projectId: session.projectId,
@@ -708,16 +664,16 @@ export class SessionCollaborationDatabaseService {
       active: eligibility.active,
       routingRejectionReasons: eligibility.reasons,
       superseded: binding?.state === "superseded",
-      routingVersion: peerProject ? null : logical?.routingVersion ?? null,
-      bindingId: peerProject ? null : binding?.bindingId ?? null,
-      providerId: peerProject ? null : binding?.providerId ?? session.external?.provider ?? null,
+      routingVersion: logical?.routingVersion ?? null,
+      bindingId: binding?.bindingId ?? null,
+      providerId: binding?.providerId ?? session.external?.provider ?? null,
       visibilityScope: peerProject ? "peer_project" : "current_scope",
-      workspace: peerProject ? { repositoryId: null, worktreeId: null, path: null } : {
+      workspace: {
         repositoryId: logical?.repositoryId ?? null,
         worktreeId: logical?.activeWorkspaceId ?? null,
         path: binding?.boundCwd ?? session.external?.cwd ?? null
       },
-      collaborationCapabilities: sameProject || (!scope.session.projectId && agentId === scope.agent.agentId)
+      collaborationCapabilities: sameProject || (!scope.session.projectId && agentId === scope.agent?.agentId)
         ? ["receive_message", "deliver_artifact"]
         : peerProject ? ["receive_message"] : []
     };
@@ -793,18 +749,6 @@ export class SessionCollaborationDatabaseService {
     return resolveCollaborationSession(this.store, sessionId);
   }
 
-  #canReadTask(scope, item, includeHierarchy = true) {
-    if (!scope.session.projectId || item.project_id !== scope.session.projectId) return false;
-    if (scope.session.sessionKind === "projectChat") return true;
-    if (scope.session.sessionKind !== "worker") return false;
-    if (item.id === scope.session.taskId) return true;
-    const bound = this.store.getTask(scope.session.taskId);
-    if (includeHierarchy && (item.parent_task_id === bound?.id || bound?.parent_task_id === item.id)) return true;
-    if (item.created_by_session_id === scope.logicalSessionId) return true;
-    return this.store.listTaskDependencies(item.id).some((edge) => edge.target_task_id === scope.session.taskId)
-      || this.store.listTaskDependents(item.id).some((edge) => edge.task_id === scope.session.taskId);
-  }
-
   #requireContributor(projectId, agentId) {
     const agent = this.store.getAgent(agentId);
     if (!agent) throw coded("AGENT_NOT_FOUND", `Agent not found: ${agentId}`);
@@ -878,10 +822,6 @@ export function collaborationSessionEligibility(store, sessionOrId) {
     logicalSessionId: logical?.logicalSessionId ?? session?.logicalSessionId ?? null,
     providerSessionId: logical?.legacySessionId ?? session?.id ?? null
   };
-}
-
-function uniqueSessions(sessions) {
-  return [...new Map(sessions.map((session) => [session.id, session])).values()];
 }
 
 function required(value, field) {

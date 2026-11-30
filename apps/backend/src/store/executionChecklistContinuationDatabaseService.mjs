@@ -99,11 +99,7 @@ export class ExecutionChecklistContinuationDatabaseService {
     }
     this.coordinator?.shadow?.decisions?.reconcilePlan(plan);
     let delivered=false;
-    for(const step of plan.steps)if(step.assignment&&step.status!=='completed'){
-      const child=step.assignment.taskId??this.store.selectOne('SELECT target_task_id FROM task_coordination_dispatches WHERE dispatch_id=?',[step.assignment.dispatchId])?.target_task_id;
-      const delivery=child&&this.store.selectOne("SELECT operation_id FROM child_task_delivery_operations WHERE child_task_id=? AND parent_task_id=? AND state='completed' AND created_at>=? ORDER BY updated_at DESC LIMIT 1",[child,plan.taskId,step.assignment.assignedAt??plan.createdAt]);
-      if(delivery&&(step.assignment.executionRevision??0)===(step.executionRevision??0)){step.status='completed';step.reason='已交付至父任务';step.completionEvidence={deliveryOperationId:delivery.operation_id};delivered=true;}
-    }
+    for (const step of plan.steps) if (this.applyDelivery(plan,step)) delivered=true;
     if(delivered){plan.revision++;this.checklists.save(plan);}
     const budget=this.budget?.read(runtime.instructionId);
     if(runtime.pauseReason==='budget'&&!budget?.paused)runtime={...runtime,state:'idle',pauseReason:null,lastNoProgress:null,lastCompletedKey:null};
@@ -267,6 +263,31 @@ export class ExecutionChecklistContinuationDatabaseService {
     this.repository.saveRuntime(plan.planId,{...runtime,operationId:operation.taskId,responsibleSessionId:target.sessionId,
       state:runtime.pauseReason==='user'?'paused_user':'queued',queuedProgressKey:progressKey(plan),lastCompletedKey:null,lastNoProgress:null});
   }
+  applyDelivery(plan,step,receipt=null) {
+    const assignment=step.assignment;
+    if (!assignment || step.status==="completed" || (assignment.executionRevision??0)!==(step.executionRevision??0)) return false;
+    const dispatch=assignment.dispatchId && this.store.selectOne(
+      "SELECT target_task_id,progress_batch_id,parent_task_id,created_at FROM task_coordination_dispatches WHERE dispatch_id=?", [assignment.dispatchId]);
+    if (assignment.dispatchId && (!dispatch || dispatch.parent_task_id!==plan.taskId ||
+        (assignment.taskId && dispatch.target_task_id!==assignment.taskId))) return false;
+    const owner=dispatch && this.repository.planForBatch(dispatch.progress_batch_id);
+    if (owner && owner!==plan.planId) return false;
+    const child=assignment.taskId??dispatch?.target_task_id;
+    if (!child) return false;
+    const since=assignment.assignedAt??plan.createdAt;
+    const delivery=receipt??this.store.selectOne(`SELECT * FROM child_task_delivery_operations
+      WHERE parent_task_id=? AND child_task_id=? AND state='completed' AND created_at>=? ORDER BY updated_at DESC LIMIT 1`,[plan.taskId,child,since]);
+    if (!delivery || delivery.child_task_id!==child || delivery.parent_task_id!==plan.taskId || delivery.created_at<since) return false;
+    // A later instruction for a reused child can produce a different delivery.
+    if (dispatch && this.store.selectOne(`SELECT 1 FROM task_coordination_dispatches
+      WHERE parent_task_id=? AND target_task_id=? AND dispatch_id<>? AND created_at>=? AND created_at<=?
+        AND status NOT IN ('failed','rejected','cancelled') AND json_extract(request_json,'$.action') IN ('send','create') LIMIT 1`,
+      [plan.taskId,child,assignment.dispatchId,dispatch.created_at,delivery.created_at])) return false;
+    step.status="completed";
+    step.reason="已交付至父任务";
+    step.completionEvidence={deliveryOperationId:delivery.operation_id,...(assignment.dispatchId && {dispatchId:assignment.dispatchId})};
+    return true;
+  }
   recordDeliveredChild(childId){
     if(this.readOnly)return;
     const delivery=this.store.selectOne("SELECT * FROM child_task_delivery_operations WHERE child_task_id=? AND state='completed' ORDER BY updated_at DESC LIMIT 1",[childId]);
@@ -274,12 +295,7 @@ export class ExecutionChecklistContinuationDatabaseService {
     const rows=this.store.selectAll('SELECT body_json FROM execution_checklist_plans WHERE task_id=?',[delivery.parent_task_id]);
     for(const row of rows){
       const plan=JSON.parse(row.body_json);let changed=false;
-      for(const step of plan.steps){
-        if(!step.assignment||step.status==='completed'||(step.assignment.executionRevision??0)!==(step.executionRevision??0)||delivery.created_at<(step.assignment.assignedAt??plan.createdAt))continue;
-        const target=this.checklists.resolveAssignment(plan.taskId,step.assignment).taskId;
-        if(target!==childId)continue;
-        step.status='completed';step.reason='已交付至父任务';step.completionEvidence={deliveryOperationId:delivery.operation_id};changed=true;
-      }
+      for (const step of plan.steps) if (this.applyDelivery(plan,step,delivery)) changed=true;
       if(changed){plan.revision++;this.checklists.save(plan);this.checklists.publish(plan);this.coordinator?.progress?.refreshGroup(plan.planId);}
     }
   }
@@ -291,8 +307,39 @@ export class ExecutionChecklistContinuationDatabaseService {
       this.repository.saveRuntime(plan.planId,{...runtime,state:'paused_user',pauseReason:'user',generation:runtime.generation+1});this.publish(plan);
     }
   }
+  repairMisassignedDelivery() {
+    // Both identities were independently verified from the original production
+    // receipts. Preserve subsequent edits and the child's own delivery history.
+    const dispatchId="dispatch:0d9648ae-4bc0-43a2-a0dd-22e431655034";
+    const deliveryId="child-delivery:f48eaeab-a237-4ce6-9519-7bb258deac1f";
+    const dispatch=this.store.selectOne("SELECT parent_task_id,progress_batch_id FROM task_coordination_dispatches WHERE dispatch_id=?",[dispatchId]);
+    if (!dispatch) return;
+    const prior=this.store.selectOne("SELECT request_json FROM execution_checklist_operations WHERE task_id=? AND operation_id='child-git-final-1'",[dispatch.parent_task_id]);
+    if (!prior) return;
+    const before=JSON.parse(prior.request_json);
+    const plan=this.checklists.read(dispatch.parent_task_id,{planId:before.planId});
+    const step=plan?.steps.find(s=>s.stepId===before.itemId);
+    if (before.status!=="blocked" || !before.reason || step?.status!=="completed" ||
+        step.assignment?.dispatchId!==dispatchId || step.completionEvidence?.deliveryOperationId!==deliveryId) return;
+    step.status=before.status;
+    step.reason=before.reason;
+    delete step.assignment;
+    delete step.completionEvidence;
+    plan.lifecycle="active";
+    plan.revision++;
+    const runtime=this.repository.runtime(plan.planId);
+    if (runtime?.state==="completed") this.repository.saveRuntime(plan.planId,{...runtime,state:"needs_attention",
+      finalized:false,reason:before.reason,nextStepIds:[step.stepId]});
+    this.store.db.run("DELETE FROM execution_plan_batches WHERE batch_id=? AND plan_id=?",[dispatch.progress_batch_id,plan.planId]);
+    this.checklists.save(plan);
+    this.checklists.publish(plan);
+    const session=this.store.getLogicalSession(plan.logicalSessionId);
+    if (session && !plan.steps.some(s=>s.assignment)) this.store.removeItem(session.legacySessionId,`coordination-progress:${plan.planId}`);
+    else this.coordinator?.progress?.refreshGroup(plan.planId);
+  }
   recover(after='') {
     if(this.readOnly)return;
+    if (!after) this.store.runDataMigrationOnce("restore-confirmed-misassigned-delivery-v1",()=>this.repairMisassignedDelivery());
     const page=this.repository.activePage(after);
     for(const plan of page){
       const runtime=this.repository.runtime(plan.planId),operation=runtime.operationId&&this.store.getAgentTask(runtime.operationId);

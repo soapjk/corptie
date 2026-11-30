@@ -108,6 +108,9 @@ export function repairCompletedDispatchTurns({ db, selectAll, runDataMigrationOn
 // Changes to derived sidebar state must wake the normal entity delta stream
 // without advancing task revisions, sort timestamps or acceptance snapshots.
 export function migrateChildOutlineActivity(db) {
+  db.run(`CREATE INDEX IF NOT EXISTS progress_task_activity ON coordination_progress_assignments(
+    task_id,MAX(created_at,COALESCE(json_extract(state_json,'$.verificationAt'),'')) DESC,created_at DESC)
+    WHERE state_json IS NOT NULL`);
   db.run("CREATE INDEX IF NOT EXISTS progress_task_latest ON coordination_progress_assignments(task_id,created_at DESC) WHERE state_json IS NOT NULL");
   db.run("CREATE INDEX IF NOT EXISTS child_delivery_latest ON child_task_delivery_operations(child_task_id,created_at DESC)");
   for (const [table, key, fields] of [

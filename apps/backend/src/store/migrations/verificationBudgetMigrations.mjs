@@ -34,6 +34,9 @@ export function migrateVerificationBudget(db) {
   for (const [name,type] of Object.entries({policy_source:"TEXT NOT NULL DEFAULT 'legacy_auto'",revision:"INTEGER NOT NULL DEFAULT 0",pause_reason:"TEXT",pause_generation:"INTEGER NOT NULL DEFAULT 0",pause_targets_json:"TEXT NOT NULL DEFAULT '[]'",resume_ids_json:"TEXT NOT NULL DEFAULT '[]'",resume_requested:"INTEGER NOT NULL DEFAULT 0"})) add("verification_budgets",name,type);
   for (const [name,type] of Object.entries({operation_id:"TEXT",executor_session_id:"TEXT",executor_task_id:"TEXT"})) add("verification_budget_charges",name,type);
   db.run("CREATE INDEX IF NOT EXISTS verification_charge_operation ON verification_budget_charges(operation_id,created_at)");
+  db.run(`CREATE INDEX IF NOT EXISTS agent_verification_continuation_source ON agent_operations(
+    COALESCE(json_extract(source_json,'$.checklistContinuation.sourceOperationId'),
+             json_extract(source_json,'$.verificationContinuation.sourceOperationId')))`);
   add("verification_budget_extensions","resume","INTEGER NOT NULL DEFAULT 0");
   db.run("CREATE INDEX IF NOT EXISTS verification_budget_paused ON verification_budgets(session_id,instruction_id) WHERE enabled=1 AND pause_reason='budget'");
   db.run(`CREATE TABLE IF NOT EXISTS verification_budget_policies (

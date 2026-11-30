@@ -1,3 +1,4 @@
+import { isDescendant } from "../domain/sessionAuthorization.mjs";
 import { integrationWriteWorktreeIds } from "../domain/worktreeCreationScope.mjs";
 import { conflictStepAnswered } from "./conflictDecisionState.mjs";
 import { unboundStartupId } from "./unboundStartupCleanup.mjs";
@@ -423,16 +424,9 @@ function authorizesParentDeletion(store, logicalSessionId, child) {
   const logical = store.getLogicalSession(logicalSessionId);
   const session = logical && store.getSession(logical.legacySessionId);
   const parent = session?.taskId && store.getTask(session.taskId);
-  let ancestor = child, withinParent = false;
-  const seen = new Set();
-  while (ancestor?.parent_task_id && !seen.has(ancestor.id)) {
-    seen.add(ancestor.id);
-    if (ancestor.parent_task_id === parent?.id) { withinParent = true; break; }
-    ancestor = store.getTask(ancestor.parent_task_id);
-  }
   return Boolean(logical?.activeBinding?.state === "active" && !logical.archived && session && !session.archived && !session.deletedAt
-    && session.sessionKind === "worker" && parent && !parent.parent_task_id && !parent.archived && !parent.deletion_status
-    && parent.lifecycle_state !== "done" && withinParent && child.project_id === parent.project_id);
+    && session.sessionKind === "worker" && parent && !parent.archived && !parent.deletion_status
+    && parent.lifecycle_state !== "done" && isDescendant(store,parent,child));
 }
 
 function readCommitPolicyArtifactBinding(store, item) {

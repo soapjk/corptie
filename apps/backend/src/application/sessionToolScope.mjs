@@ -44,7 +44,7 @@ export function createSessionToolContextResolver({ store, resolveToolHostBinding
     const metadata = Object.freeze({
       purpose: "session", roleId, sessionKind: session.sessionKind ?? "legacy", turnId,
       sessionId: session.id, logicalSessionId: logical.logicalSessionId,
-      projectId: session.projectId ?? null, taskId: session.taskId ?? null,
+      parentTaskId: binding.parentTaskId ?? null, projectId: session.projectId ?? null, taskId: session.taskId ?? null,
       providerBindingId: binding.providerBindingId, providerId: binding.providerId,
       providerSessionId: binding.providerSessionId
     });

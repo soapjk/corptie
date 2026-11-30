@@ -78,18 +78,11 @@ test("Channel routing accepts an active exact Project Chat without using Worker-
   assert.equal(recipient.sessionKind, "projectChat");
 });
 
-test("Channel routing returns structured errors for inactive or contradictory exact targets", async () => {
-  (await assert.rejects(async () => (await resolveChannelRecipientSession({
-    getSession: () => ({
-      sessionId: "logical:inactive",
-      active: false,
-      routingRejectionReasons: ["active_binding_missing"]
-    })
-  }, {}, "agent:source", {
-    recipientSessionId: "logical:inactive"
-  })), error => error.code === "RECIPIENT_SESSION_UNAVAILABLE"
-    && error.statusCode === 409
-    && error.message.includes("active_binding_missing")));
+test("Exact Session lookup exposes inactive routes and rejects contradictory target selectors", async () => {
+  const inactive = await resolveChannelRecipientSession({
+    getSession: () => ({ sessionId:"logical:inactive",active:false,routingRejectionReasons:["active_binding_missing"] })
+  }, {}, "agent:source", {recipientSessionId:"logical:inactive"});
+  assert.deepEqual(inactive.routingRejectionReasons, ["active_binding_missing"]);
 
   (await assert.rejects(async () => (await resolveChannelRecipientSession({
     getSession: () => ({
@@ -277,19 +270,18 @@ test("peer Project discovery exposes context without allowing Project Chat as a 
     session(f.store, f.core, { providerSessionId: "provider:marketcow-worker", logicalSessionId: "session:marketcow-worker", agentId: peerAgent.agentId, kind: "worker", projectId: peerProject.id, taskId: peerTask.id, cwd: "/marketcow/task" });
     const metadata = { sessionId: "provider:source" };
 
-    assert.deepEqual((await f.service.discoverSessions(metadata, sourceAgent.agentId)), [
-      (await f.service.getSession(metadata, sourceAgent.agentId, "session:source"))
-    ]);
+    const all = await f.service.discoverSessions(metadata, sourceAgent.agentId);
+    assert.ok(all.some(session => session.sessionId === "session:marketcow-worker"));
     const discovered = (await f.service.discoverSessions(metadata, sourceAgent.agentId, {
       agentId: peerAgent.agentId, projectId: peerProject.id
     }));
     assert.deepEqual(new Set(discovered.map((item) => item.sessionId)), new Set(["session:marketcow-chat", "session:marketcow-worker"]));
     assert.ok(discovered.every((item) => item.visibilityScope === "peer_project"));
-    assert.ok(discovered.every((item) => item.workspace.path === null && item.workspace.repositoryId === null));
-    assert.ok(discovered.every((item) => item.providerSessionId === null && item.providerId === null && item.bindingId === null));
+    assert.ok(discovered.every((item) => item.workspace.path.startsWith("/marketcow/")));
+    assert.ok(discovered.every((item) => item.providerSessionId.startsWith("provider:marketcow")));
     assert.ok(discovered.every((item) => item.collaborationCapabilities.includes("receive_message")));
 
-    (await assert.rejects(async () => (await f.service.getTask(metadata, sourceAgent.agentId, peerTask.id)), { code: "TASK_OUTSIDE_SCOPE" }));
+    assert.equal((await f.service.getTask(metadata, sourceAgent.agentId, peerTask.id)).id, peerTask.id);
     (await assert.rejects(async () => (await f.service.createTask(metadata, sourceAgent.agentId, {
       title: "Illegaltargetwrite", agentId: peerAgent.agentId, idempotencyKey: "illegal:target"
     })), { code: "AGENT_OUTSIDE_PROJECT" }));
