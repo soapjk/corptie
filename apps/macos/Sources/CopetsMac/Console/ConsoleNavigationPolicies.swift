@@ -40,7 +40,12 @@ extension View {
 /// Every console navigation mode uses this one surface: the native work outline
 /// and the flat session list must paint hover and selection over the same
 /// rectangle, with the same breathing room around the title and status.
+extension EnvironmentValues {
+    @Entry var consoleTrailingDisclosure: AnyView? = nil
+}
+
 struct ConsoleOutlineRowSurface: ViewModifier {
+    @Environment(\.consoleTrailingDisclosure) private var trailingDisclosure
     let isSelected: Bool
     /// NSOutlineView rows are fixed at 30pt. Flat-list rows carry a project
     /// subtitle, so they need their intrinsic height instead of being clipped.
@@ -52,7 +57,10 @@ struct ConsoleOutlineRowSurface: ViewModifier {
 
     func body(content: Content) -> some View {
         let height: CGFloat? = fixesHeightToNativeRow ? nativeRowHeight : nil
-        return content
+        return HStack(spacing: 4) {
+            content.environment(\.consoleTrailingDisclosure, nil)
+            if let trailingDisclosure { trailingDisclosure }
+        }
             // AppKit supplies the outer row margin; only the content needs a small trailing inset.
             .padding(.leading, leadingInset)
             .padding(.trailing, 4)

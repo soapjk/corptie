@@ -29,6 +29,10 @@ final class NativeTimelineTextView: NSTextView, NSTextViewDelegate {
 
     override func setFrameSize(_ newSize: NSSize) {
         let widthChanged = frame.width != newSize.width
+        // Update TextKit before AppKit asks for the height at the new width.
+        if usesIntrinsicHeight && widthChanged && newSize.width > 0 {
+            prepareIntrinsicWidth(newSize.width)
+        }
         super.setFrameSize(newSize)
         if usesIntrinsicHeight && widthChanged { invalidateIntrinsicContentSize() }
     }
@@ -139,6 +143,7 @@ final class NativeTimelineTextView: NSTextView, NSTextViewDelegate {
             || textContainer.containerSize.height != expectedSize.height {
             textContainer.containerSize = expectedSize
             layoutManager?.ensureLayout(for: textContainer)
+            invalidateIntrinsicContentSize()
         }
     }
 

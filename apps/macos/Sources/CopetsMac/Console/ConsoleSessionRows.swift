@@ -209,6 +209,7 @@ enum ConsoleSessionItemLayout {
 /// Shared interactive row in grouped and flat navigation. The container owns
 /// hierarchy disclosure, selection routing and resource-specific menus.
 struct ConsoleSessionListItem: View {
+    @Environment(\.consoleTrailingDisclosure) private var trailingDisclosure
     var showsHoverFeedback = true
     var inProjectOutline = false
     let title: String
@@ -382,6 +383,9 @@ struct ConsoleSessionListItem: View {
                     OutlineActivityLabel(activity: activity).padding(.vertical, 4).padding(.trailing, 9)
                 }
                 .accessibilityIdentifier("task.conflictStatus." + task.id)
+            }
+            if showsHoverFeedback, let trailingDisclosure {
+                trailingDisclosure.padding(.trailing, 4)
             }
         }
         .buttonStyle(SessionSelectionPressStyle())
