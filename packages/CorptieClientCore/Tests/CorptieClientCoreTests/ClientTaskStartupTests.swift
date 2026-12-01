@@ -18,6 +18,22 @@ import Testing
         }
     }
 
+    @Test func interruptedCleanupShowsItsOwnReasonAlongsideTheStartupError() throws {
+        let examples = [
+            ("compensate_session", "EPERM", "清理原会话时权限不足。"),
+            ("compensate_worktree", "NOT_MERGED_INTO_MAIN", "回收工作树时，分支尚未合入主分支。")
+        ]
+        for (phase, code, reason) in examples {
+            let json = """
+            {"taskId":"t","projectId":"p","status":"failed","phase":"failed_manual_cleanup","canRetry":false,
+             "error":{"code":"ERR_SQLITE_ERROR","retryable":true},"cleanupFailure":{"phase":"\(phase)","code":"\(code)"}}
+            """
+            let status = try JSONDecoder().decode(ClientTaskStartup.self, from: Data(json.utf8))
+            #expect(status.error?.code == "ERR_SQLITE_ERROR")
+            #expect(status.cleanupFailure?.reasonKey == reason)
+        }
+    }
+
     @Test func oldSuccessfulCreationAndNewPartialFailureBothDecode() throws {
         let decoder = JSONDecoder()
         let old = try decoder.decode(ClientTaskCreationResult.self,

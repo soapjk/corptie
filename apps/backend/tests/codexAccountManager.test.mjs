@@ -57,6 +57,32 @@ test("migration and default switching preserve the original account and its sess
   await assert.rejects(stat(added.credentialPath), { code: "ENOENT" });
 });
 
+test("an execution keeps the selected account through concurrent refresh and another selection", async t => {
+  let refreshCount = 0;
+  const { manager, registry, root, original } = await fixture(t, {
+    command: () => "codex", environment: profile => ({ CODEX_HOME: profile.home }),
+    refreshCredential: async (_, env) => {
+      refreshCount++;
+      await writeFile(join(env.CODEX_HOME, "auth.json"), credential("B", "renewed"));
+    }
+  });
+  const owner = registry.current;
+  const path = join(root, "source.json");
+  await writeFile(path, credential("B", "initial"));
+  const imported = await manager.operation({ action: "import", name: "B", source: { kind: "file", path } });
+  await manager.select(imported.accounts.accounts.find(row => row.name === "B").id);
+  const selected = registry.current;
+  const initial = await manager.executionAuthentication(selected);
+  assert.equal(initial.chatgptAccountId, "B");
+  assert.equal(initial.accessToken, "initial");
+  await manager.select(owner.profileId);
+  await assert.rejects(manager.executionAuthentication(selected, { previousAccountId: "A" }), { code: "CODEX_ACCOUNT_MISMATCH" });
+  const renewed = await Promise.all([1, 2].map(() => manager.executionAuthentication(selected, { previousAccountId: "B" })));
+  assert.equal(refreshCount, 1);
+  assert.ok(renewed.every(value => value.accessToken === "renewed" && value.chatgptAccountId === "B"));
+  assert.equal(await readFile(join(owner.home, "auth.json"), "utf8"), original);
+});
+
 test("official login writes to a staging Home and verifies identity before replacing credentials", async t => {
   let notify;
   const { manager, registry, original } = await fixture(t, {

@@ -5,6 +5,19 @@ public struct ClientTaskStartup: Codable, Sendable, Equatable {
         public let code: String
         public let retryable: Bool
     }
+    public struct CleanupFailure: Codable, Sendable, Equatable {
+        public let phase: String
+        public let code: String?
+        public var reasonKey: String {
+            switch (phase, code) {
+            case ("compensate_session", "EPERM"): "清理原会话时权限不足。"
+            case ("compensate_worktree", "NOT_MERGED_INTO_MAIN"): "回收工作树时，分支尚未合入主分支。"
+            case ("compensate_session", _): "原会话清理尚未完成。"
+            default: "工作树清理尚未完成。"
+            }
+        }
+    }
+    public let cleanupFailure: CleanupFailure?
     public let taskId: String
     public let projectId: String
     public let parentTaskId: String?
@@ -86,7 +99,7 @@ public struct ClientTaskStartupAPI: Sendable {
 extension ClientTaskStartup {
     private enum CodingKeys: String, CodingKey {
         case taskId, projectId, parentTaskId, status, phase, startupOperationId
-        case sessionId, canRetry, error
+        case sessionId, canRetry, error, cleanupFailure
     }
 
     public init(from decoder: Decoder) throws {
@@ -100,5 +113,6 @@ extension ClientTaskStartup {
         sessionId = try values.decodeIfPresent(String.self, forKey: .sessionId)
         canRetry = try values.decode(Bool.self, forKey: .canRetry)
         error = try values.decodeIfPresent(Failure.self, forKey: .error)
+        cleanupFailure = try values.decodeIfPresent(CleanupFailure.self, forKey: .cleanupFailure)
     }
 }

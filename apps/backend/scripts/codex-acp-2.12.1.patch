@@ -1,0 +1,89 @@
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -28575,7 +28575,11 @@
+ var require2 = createRequire(import.meta.url);
+ var DRAINED_MARKER_METHOD = "codex-acp/stdoutDrained";
+ function startCodexConnection(codexPath, env, appServerStartupArgs = ["app-server"], options = {}) {
+-  const spawnEnv = env ?? process.env;
++  const spawnEnv = { ...(env ?? process.env) };
++  if (spawnEnv.CORPTIE_ACP_ACCOUNT_AUTH === "1") {
++    delete spawnEnv.CORPTIE_ACP_ACCOUNT_AUTH;
++    appServerStartupArgs = [...appServerStartupArgs, "-c", 'cli_auth_credentials_store="ephemeral"'];
++  }
+   let codex;
+   if (codexPath) {
+     codex = process.platform === "win32" ? (0, import_cross_spawn.default)(codexPath, appServerStartupArgs, { env: spawnEnv }) : spawn(codexPath, appServerStartupArgs, { env: spawnEnv });
+@@ -46377,6 +46381,12 @@
+         callback({ eventType: "notification", ...serverNotification });
+       }
+     });
++    this.connection.onRequest("item/tool/call", params => {
++      const gateway = ["corptie_tool_catalog_search", "corptie_tool_domain_load", "corptie_tool_call"].includes(params.tool);
++      return { success: false, contentItems: [{ type: "inputText", text: gateway
++        ? "GATEWAY_MCP_REQUIRED: This dynamic tool call was not dispatched. Use the fully qualified gateway operation advertised by the current Session's Corptie MCP server."
++        : "DYNAMIC_TOOL_UNSUPPORTED: The ACP adapter did not dispatch this dynamic tool call." }] };
++    });
+     this.connection.onRequest(CommandExecutionApprovalRequest, async (params) => {
+       if (this.isStaleTurn(params.threadId, params.turnId)) {
+         return { decision: "cancel" };
+@@ -46442,6 +46452,15 @@
+   }
+   async initialize(params) {
+     const response = await this.sendRequest({ method: "initialize", params });
++    if (process.env.CORPTIE_ACP_ACCOUNT_AUTH === "1") {
++      const credential = await corptieAccountCredential(null);
++      this.connection.onRequest("account/chatgptAuthTokens/refresh", async params => {
++        const { type, ...tokens } = await corptieAccountCredential(params);
++        if (type !== "chatgptAuthTokens") throw new Error("Invalid account refresh mode");
++        return tokens;
++      });
++      await this.connection.sendRequest("account/login/start", credential);
++    }
+     this.codexHome = response?.codexHome ?? null;
+     return response;
+   }
+@@ -59048,7 +59067,43 @@
+   console.log(`${package_default.name} ${package_default.version}`);
+   process.exit(0);
+ }
+-if (process.argv[2] === "login") {
++let corptieAccountRequestId = 0;
++function corptieAccountCredential(refresh) {
++  if (!process.connected) return Promise.reject(new Error("Codex account channel is closed"));
++  const id = ++corptieAccountRequestId;
++  return new Promise((resolve, reject) => {
++    const finish = (error, credential) => {
++      clearTimeout(timer);
++      process.off("message", receive);
++      process.off("disconnect", disconnected);
++      if (error) reject(error);
++      else resolve(credential);
++    };
++    const receive = response => {
++      if (response?.id === id) finish(response.failed ? new Error("所选 Codex 账号凭证不可用，请重新登录该账号。") : null, response.credential);
++    };
++    const disconnected = () => finish(new Error("Codex account channel is closed"));
++    const timer = setTimeout(() => finish(new Error("Codex account request timed out")), 30000);
++    process.on("message", receive);
++    process.once("disconnect", disconnected);
++    process.send({ type: "corptie.account", id, refresh }, error => { if (error) finish(error); });
++  });
++}
++if (process.argv[2] === "corptie-refresh-account") {
++  const native = startCodexConnection(process.env.CODEX_PATH, process.env, ["app-server", "-c", 'cli_auth_credentials_store="file"']);
++  const timer = setTimeout(() => native.process.kill("SIGKILL"), 20000);
++  try {
++    const client = new CodexAppServerClient(native.connection);
++    await client.initialize({ clientInfo: { name: "corptie", version: "1" }, capabilities: null });
++    await client.accountRead({ refreshToken: true });
++  } catch {
++    process.exitCode = 1;
++  } finally {
++    clearTimeout(timer);
++    native.connection.dispose();
++    native.process.kill("SIGKILL");
++  }
++} else if (process.argv[2] === "login") {
+   const args = process.argv.slice(3);
+   runLoginCommand(args).then((success2) => process.exit(success2 ? 0 : 1)).catch((error62) => {
+     console.error("Login error:", error62.message);

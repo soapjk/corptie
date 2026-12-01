@@ -21,7 +21,7 @@ const attachmentMethods = new Set(["resumeThread", "ensureThreadResumed", "inspe
 // the provider-thread environment before publishing a newly created Session.
 export function createCodexEnvironmentRuntime({ registry, environment, prepare, instructions,
   createRuntime = (options) => new CodexProviderRuntime(options), maxEnvironments = 4,
-  canRelease = () => true, assertProfileReady = async () => {}, resolveSourceThread = () => null, ...options }) {
+  canRelease = () => true, assertProfileReady = async () => {}, executionAuthentication, resolveSourceThread = () => null, ...options }) {
   const runtimes = new Map();
   const quotaScopes = new Map();
   const activity = new Map();
@@ -83,6 +83,7 @@ export function createCodexEnvironmentRuntime({ registry, environment, prepare, 
       assertProfileCapacity(profile);
       const state = { turns: new Set(), profile, accountId: account?.profileId ?? null, inFlight: 0 };
       runtime = createRuntime({ ...options, env: () => environment(account),
+        executionAuthentication: executionAuthentication && (refresh => executionAuthentication(account, refresh)),
         storageEnvironment: () => ({ CODEX_HOME: profile.home }),
         onNotification: (message) => {
           const turns = state.turns;

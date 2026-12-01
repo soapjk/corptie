@@ -16,7 +16,7 @@
     "benchmark:tool-host-first-call": "node scripts/benchmark-tool-host-first-call.mjs",
     "compact:event-storage": "node scripts/compact-event-storage.mjs",
     "build:native": "cd native && cargo build --release --locked && cp target/release/libcorptie_native.dylib corptie_native.node && codesign --force --sign - corptie_native.node && node ../../../scripts/check-native-database-dependencies.mjs . && node -e \"require('./corptie_native.node')\"",
-    "postinstall": "node scripts/fix-node-pty-permissions.mjs"
+    "postinstall": "node scripts/fix-node-pty-permissions.mjs && node scripts/apply-codex-acp-patch.mjs"
   },
   "engines": {
     "node": ">=22.13.0"
