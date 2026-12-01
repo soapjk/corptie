@@ -1,3 +1,4 @@
+import { serializeStoreDomainError, deserializeStoreDomainError } from "../src/store/storeDomainErrorWire.mjs";
 import {testWorkerAt} from "./helpers/testWorkerAt.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -237,4 +238,16 @@ test("queue timeout emits a timing signal instead of failing silently", async ()
     assert.ok(timeoutSignals.some(s => s.method === "starvedWrite" && s.queueWaitMs >= 20));
     assert.equal(await blocker, "done");
   } finally { await queue.close(); }
+});
+
+
+test("database Worker errors retain the originating SQLite diagnostics", () => {
+  const original = Object.assign(new Error("database is locked"), {
+    databasePath: "/data/store.sqlite", errcode: 5, errstr: "database is locked", code: "ERR_SQLITE_ERROR"
+  });
+  const restored = deserializeStoreDomainError(structuredClone(serializeStoreDomainError(original)));
+  assert.equal(restored.stack, original.stack);
+  assert.equal(restored.databasePath, original.databasePath);
+  assert.equal(restored.errcode, 5);
+  assert.equal(restored.errstr, original.errstr);
 });

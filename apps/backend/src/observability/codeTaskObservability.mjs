@@ -357,6 +357,10 @@ export class CodeTaskObservabilityService {
   }
 
   #initializeSchema() {
+    // This marker commits atomically with the schema. Existing installations
+    // need no DDL/write lock while startup recovery is writing to the Store.
+    if (this.store.selectOne("SELECT 1 FROM sqlite_master WHERE type='table' AND name='observation_schema_migrations'")
+      && this.store.selectOne("SELECT 1 FROM observation_schema_migrations WHERE migration_id='code_task_observability_v4'")) return;
     const timestamp = this.now().toISOString();
     this.store.db.run("BEGIN IMMEDIATE");
     try {

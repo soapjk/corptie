@@ -27,6 +27,10 @@ function fields(error) {
       result[key] = structuredClone(error[key]);
     } catch { /* Diagnostics must not break the error response. */ }
   }
+  for (const key of ["stack", "databasePath", "errstr"]) {
+    if (typeof error?.[key] === "string") result[key] = error[key].slice(0, 8192);
+  }
+  if (Number.isSafeInteger(error?.errcode)) result.errcode = error.errcode;
   return result;
 }
 

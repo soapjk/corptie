@@ -1,3 +1,4 @@
+import { mapCodexProviderNotification } from "../src/application/providerEventEnvelope.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { CodexProviderRuntime } from "../src/agent-provider/bootstrap/codexProviderRuntime.mjs";
@@ -159,5 +160,31 @@ test("recovery forks an acknowledged isolated checkpoint and verifies its identi
   assert.equal(proof.providerThreadId, "replacement");
   assert.deepEqual(f.calls.slice(-2).map(([kind]) => kind), ["session/close", "session/resume"]);
   assert.equal(f.events.length, 0);
+  await f.runtime.close();
+});
+
+
+test("ACP notices stay diagnostics and never become assistant answer chunks", async () => {
+  const prompt = Promise.withResolvers();
+  const f = fixture(method => method === "session/prompt" ? prompt.promise : undefined);
+  await f.runtime.startThread({ cwd: "/work" });
+  const pending = f.runtime.startTurn("session", "hello");
+  await new Promise(resolve => setImmediate(resolve));
+  const update = value => f.connections[0].options.onUpdate({ sessionId: "session", update: value });
+  update({ sessionUpdate: "notice", severity: "warning", title: "Diagnostic log write failed", description: "SQLite busy" });
+  const notice = f.events.find(event => event.params.item?.type === "warning");
+  assert.equal(notice.method, "item/completed");
+  assert.equal(notice.params.item.text, "Diagnostic log write failed\nSQLite busy");
+  const envelope = mapCodexProviderNotification({ message: notice, binding: {
+    providerId: "codex-app-server", providerSessionId: "session", bindingId: "binding", logicalSessionId: "logical", routingVersion: 1
+  } });
+  assert.equal(envelope.type, "execution.notice");
+  assert.equal(f.events.some(event => event.params.item?.type === "agentMessage"), false);
+  update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Actual answer" } });
+  await pending;
+  const done = f.runtime.sessions.get("session").turn.done;
+  prompt.resolve({ stopReason: "end_turn" });
+  await done;
+  assert.ok(f.events.some(event => event.params.item?.type === "agentMessage" && event.params.item.text === "Actual answer"));
   await f.runtime.close();
 });
