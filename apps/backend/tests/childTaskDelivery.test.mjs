@@ -1243,8 +1243,7 @@ for (const missedNotification of [false,true]) test(`nested reclamation resumes 
   await purge.reclaim(f.child.id);
   if (missedNotification) {
     assert.equal((await f.service.store.readCoordinationEffect(slot.effectId)).phase, "waiting");
-    const page = await f.service.store.command("childDeliveryRecover",[{}]);
-    assert.equal(page.nextCursor.stage,"operations");
+    await f.service.store.maintainCleanupClaims("test:running-host",[]);
     assert.equal((await f.service.store.readCoordinationEffect(slot.effectId)).phase,"pending");
     await f.service.recover();
   }
@@ -1261,9 +1260,10 @@ test("recovery retries a rolled back page at its original cursor", async () => {
   const store = {async command(name,[position]) {
     calls.push(position);
     if (calls.length === 1) return {processed:1,nextCursor:cursor};
+    if (calls.length === 3) throw Object.assign(new Error("database is locked"),{code:"ERR_SQLITE_ERROR"});
     if (calls.length === 2) throw Object.assign(new Error("rolled back"),{code:"STORE_WRITE_NOT_COMMITTED"});
     return {processed:2,nextCursor:null};
   }};
   assert.equal(await ChildTaskDeliveryService.prototype.recover.call({store}),3);
-  assert.deepEqual(calls,[{},cursor,cursor]);
+  assert.deepEqual(calls,[{},cursor,cursor,cursor]);
 });
