@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 import CorptieConversation
 
 /// Programmatic handle onto the live editor: mention replacement at the query
@@ -7,6 +8,15 @@ import CorptieConversation
 @MainActor
 final class PadComposerEditor {
     fileprivate weak var textView: PadComposerTextView.SubmitTextView?
+
+    static func pastedImage() -> (data: Data, name: String)? {
+        for type in [UTType.png, .jpeg, .heic, .gif, .webP] {
+            if let data = UIPasteboard.general.data(forPasteboardType: type.identifier) {
+                return (data, "粘贴的图片.\(type.preferredFilenameExtension ?? "png")")
+            }
+        }
+        return nil
+    }
 
     func focus() { textView?.becomeFirstResponder() }
 

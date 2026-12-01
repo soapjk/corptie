@@ -18,6 +18,7 @@ struct PadProjectOutline: View {
     @Binding var isChatExpanded: Bool
     let showsPersistentSelection: Bool
     let onOpenSession: (String) -> Void
+    let openCreation: (String?) -> Void
     let createTask: (ClientProject) -> Void
     var createChild: (ClientTask) -> Void = {_ in}
     let onEntityRoute: (PadEntityRoute) -> Void
@@ -263,19 +264,9 @@ struct PadProjectOutline: View {
             .accessibilityLabel(showingArchived ? "返回活动 Task" : "查看归档 Task")
             .accessibilityIdentifier("project-outline-archive")
         } trailing: {
-            Menu {
-                Button("新增项目", systemImage: "folder.badge.plus") { onEntityRoute(.createProject) }
-                if let project = workspace.projects.first(where: { $0.id == selectedProjectID }) {
-                    Button("在当前项目新增 Task", systemImage: "plus") { createTask(project) }
-                }
-                Menu("选择项目新增 Task") {
-                    ForEach(orderedProjects) { project in Button(project.name) { createTask(project) } }
-                }
-                .disabled(orderedProjects.isEmpty)
-            } label: { PlatformProjectOutlineToolbarGlyph(symbol: "plus") }
+            Button { openCreation(selectedProjectID) } label: { PlatformProjectOutlineToolbarGlyph(symbol: "plus") }
             .platformProjectOutlineToolbarControl()
-            .disabled(entityCommands.isBusy)
-            .accessibilityLabel("新增项目或 Task")
+            .accessibilityLabel("新建会话")
             .accessibilityIdentifier("project-outline-create")
         }
         if isSearching {

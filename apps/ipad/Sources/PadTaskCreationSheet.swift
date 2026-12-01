@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import CorptieClientCore
 import CorptieConversation
 
@@ -153,6 +154,309 @@ struct PadTaskCreationSheet: View {
                 }, openParent: { parentId in
                     if let sessionId = workspace.sessionIDByTaskID[parentId] { workspace.selection = sessionId }
                 })
+        }
+    }
+}
+
+/// Portrait counterpart of the desktop welcome composer. The paired client owns
+/// creation receipts and the same outbox used by an existing conversation.
+struct PadConversationCreationPage: View {
+    let connection: PadConnection
+    let workspace: PadWorkspace
+    let commands: PadEntityCommandState
+    @Binding var projectID: String?
+    let close: () -> Void
+    let open: (String) -> Void
+
+    @State private var prompt = ""
+    @State private var images: [ClientDraftImage] = []
+    @State private var editor = PadComposerEditor()
+    @State private var taskState: PadTaskCreationState?
+    @State private var chat: ClientChatCreationOptions?
+    @State private var chatRole = ""
+    @State private var chatProvider = ""
+    @State private var chatModel = ""
+    @State private var chatModels: [TaskCreationSettings.Model] = []
+    @State private var issue = ""
+    @State private var busy = false
+    @State private var submitted = false
+    @State private var importing = false
+    @State private var pickingImages = false
+    @State private var addingProject = false
+    @State private var recoveryTask: PadTaskStartupRecoveryRoute?
+    @State private var sendingTo: String?
+    @State private var loadRevision = 0
+
+    private var project: ClientProject? { workspace.projects.first { $0.id == projectID } }
+    private var roles: [ClientTaskCreationOptions.Resource] {
+        projectID == nil ? chat?.roles ?? [] : taskState?.options?.roles ?? []
+    }
+    private var roleID: String { projectID == nil ? chatRole : taskState?.draft.roleID ?? "" }
+    private var providerID: String { projectID == nil ? chatProvider : taskState?.draft.providerID ?? "" }
+    private var canSubmit: Bool {
+        guard !busy, !importing, !submitted, connection.connected, commands.matches(connection),
+              !commands.isBusy, prompt.utf16.count <= 16000,
+              !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty else { return false }
+        if projectID != nil {
+            return taskState?.projectID == projectID && taskState?.matches(connection) == true && taskState?.canSubmit == true
+        }
+        return chat?.roles.contains { $0.id == chatRole } == true
+            && chat?.providers.contains { $0.id == chatProvider && $0.available } == true
+    }
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Button(action: close) { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
+                .accessibilityLabel("返回").disabled(busy || sendingTo != nil)
+            ScrollView {
+                VStack {
+                    if submitted {
+                        Text(prompt).frame(maxWidth: .infinity, alignment: .trailing)
+                        if busy { ProgressView(sendingTo == nil ? "正在创建会话…" : "正在发送首条消息…") }
+                        notices
+                    } else {
+                        ConversationCreationSurface {
+                            Text("今天想做什么？")
+                        } composer: {
+                            ConversationComposerChrome(verticalPadding: 10, contentSpacing: 8, headerAtBottom: true) {
+                                toolbar
+                            } content: {
+                                PadComposerTextView(text: $prompt, placeholder: "你想做什么？", editor: editor,
+                                    onHeightChange: { _ in }, onFocusChange: { _ in }, onSelectionChange: { _, _ in },
+                                    onKey: { _, _, _ in false }, onSubmit: submit,
+                                    allowsEmptyTextSubmission: !images.isEmpty, onPasteImages: pasteImage)
+                                    .frame(height: 112).padding(.horizontal, 10)
+                                ForEach(images) { image in
+                                    Button { images.removeAll { $0.id == image.id } } label: {
+                                        Label(image.fileName, systemImage: "xmark.circle").lineLimit(1)
+                                    }
+                                }
+                            }
+                        } destination: {
+                            HStack(spacing: 18) {
+                                Menu {
+                                    Button("聊天") { projectID = nil }
+                                    ForEach(workspace.projects) { p in Button(p.name) { projectID = p.id } }
+                                    Divider()
+                                    Button("新建项目") { addingProject = true }
+                                } label: { Label(project?.name ?? "选择项目", systemImage: "folder").lineLimit(1) }
+                                Menu {
+                                    ForEach(roles) { role in
+                                        Button(role.name) {
+                                            if projectID == nil { chatRole = role.id } else { taskState?.draft.roleID = role.id }
+                                        }
+                                    }
+                                } label: { Label(roles.first { $0.id == roleID }?.name ?? "选择角色", systemImage: "person.crop.circle").lineLimit(1) }
+                                Spacer(minLength: 0)
+                            }
+                        } notice: { notices }
+                    }
+                }
+                .frame(maxWidth: 704).padding(.horizontal, 16)
+                .frame(maxWidth: .infinity)
+            }
+            .defaultScrollAnchor(.center, for: .alignment)
+            .scrollDismissesKeyboard(.interactively)
+        }
+        .task(id: "\(projectID ?? "")|\(loadRevision)|\(connection.serverID)|\(connection.deviceID ?? "")") { await load() }
+        .task(id: "\(taskState?.projectID ?? "")|\(taskState?.draft.providerID ?? "")|\(loadRevision)") {
+            guard let state = taskState, !state.draft.providerID.isEmpty else { return }
+            await state.loadOptions(connection)
+        }
+        .task(id: projectID == nil ? chatProvider : "") {
+            let provider = chatProvider
+            chatModels = []; chatModel = ""
+            guard projectID == nil, !provider.isEmpty else { return }
+            do {
+                let settings = try await ClientSessionAPI(transport: connection.transport()).taskCreationSettings(providerId: provider)
+                guard !Task.isCancelled, !submitted, projectID == nil, provider == chatProvider else { return }
+                chatModels = settings.models
+            } catch {
+                guard !Task.isCancelled, !submitted else { return }
+                issue = PadConnection.explain(error)
+            }
+        }
+        .onChange(of: workspace.pushedReceiptRevision) {
+            if let receipt = workspace.pushedReceipt { taskState?.acceptPushed(receipt) }
+        }
+        .onChange(of: taskState?.pending?.input.requestId) { _, pending in
+            if submitted, pending == nil, !busy, taskState?.result == nil { submitted = false }
+        }
+        .onChange(of: taskState?.result?.sessionId) { _, id in completed(id) }
+        .onChange(of: commands.outcome) { _, outcome in
+            if projectID == nil, outcome?.pending.kind == "chat_create" {
+                if outcome?.status == "rejected" { submitted = false }
+                else { completed(outcome?.result?.sessionId) }
+            }
+            if outcome?.pending.kind == "project_create", let id = outcome?.result?.projectId {
+                Task { await workspace.inventory(connection); projectID = id }
+            }
+        }
+        .sheet(isPresented: $addingProject) { PadCreateProjectSheet(connection: connection, commands: commands) }
+        .sheet(item: $recoveryTask) { target in
+            if let state = taskState {
+                ConversationTaskStartupRecovery(taskId: target.id, api: {
+                    ClientTaskStartupAPI(transport: try await connection.transport(), route: .paired, sourceSessionId: state.sourceSessionID)
+                }, openSession: { id in state.acceptRecovered(taskId: target.id, sessionId: id); recoveryTask = nil
+                    if !submitted { open(id) }
+                }, openParent: { parent in if let id = workspace.sessionIDByTaskID[parent] { open(id) } })
+            }
+        }
+        .fileImporter(isPresented: $pickingImages, allowedContentTypes: [.image], allowsMultipleSelection: true) { result in
+            guard case .success(let urls) = result else { return }
+            importing = true
+            Task {
+                defer { importing = false }
+                do {
+                    for url in urls {
+                        guard images.count < ComposerShellMetrics.maximumAttachments else { throw PadImagePreparation.Failure.tooLarge }
+                        let image = try await Task.detached {
+                            let scoped = url.startAccessingSecurityScopedResource()
+                            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                            guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                                  size <= 20 * 1024 * 1024 else { throw PadImagePreparation.Failure.tooLarge }
+                            return try PadImagePreparation.prepare(Data(contentsOf: url), fileName: url.lastPathComponent)
+                        }.value
+                        try appendImage(image)
+                    }
+                } catch { issue = "无法添加图片，请检查格式、数量和大小。" }
+            }
+        }
+    }
+
+    private var toolbar: some View {
+        HStack {
+            Button { pickingImages = true } label: { Image(systemName: "plus").frame(width: 44, height: 44) }
+                .accessibilityLabel("添加图片").disabled(importing)
+            Spacer()
+            Menu {
+                if let state = taskState, projectID != nil {
+                    ForEach(state.options?.providers.filter(\.available) ?? []) { provider in
+                        Button(provider.name) { state.selectProvider(provider.id) }
+                    }
+                    Divider()
+                    Button("默认模型") { state.draft.model = ""; state.draft.reasoning = "" }
+                    ForEach(state.options?.models ?? []) { model in
+                        Button(model.name) { state.draft.model = model.id; state.draft.reasoning = model.defaultReasoningLevel ?? "" }
+                    }
+                } else {
+                    ForEach(chat?.providers.filter(\.available) ?? []) { provider in Button(provider.name) { chatModel = ""; chatModels = []; chatProvider = provider.id } }
+                }
+                if projectID == nil, !chatModels.isEmpty {
+                    Divider()
+                    Button("默认模型") { chatModel = "" }
+                    ForEach(chatModels) { model in Button(model.name) { chatModel = model.id } }
+                }
+            } label: {
+                let label = taskState?.options?.models.first { $0.id == taskState?.draft.model }?.name
+                    ?? taskState?.options?.providers.first { $0.id == providerID }?.name
+                    ?? chatModels.first { $0.id == chatModel }?.name
+                    ?? chat?.providers.first { $0.id == providerID }?.name
+                Label(label ?? "默认模型", systemImage: "chevron.up.chevron.down").lineLimit(1)
+            }
+            Button(action: submit) { Image(systemName: "arrow.up.circle.fill").font(.title).frame(width: 44, height: 44) }
+                .accessibilityLabel("发送").disabled(!canSubmit)
+        }
+    }
+
+    @ViewBuilder private var notices: some View {
+        let message = !issue.isEmpty ? issue : ((taskState?.notice.isEmpty == false ? taskState?.notice : nil) ?? commands.notice)
+        if !message.isEmpty { Text(message).font(.footnote).foregroundStyle(.secondary) }
+        if !submitted, let id = taskState?.result?.sessionId {
+            Button("打开已创建的会话") { open(id) }
+        } else if let id = taskState?.failedTaskID {
+            Button("启动状态与恢复") { recoveryTask = .init(id: id) }
+        } else if let state = taskState, state.pending != nil, state.result == nil {
+            Button("核对创建结果") { Task { await state.reconcile(connection) } }.disabled(state.checking)
+        } else if commands.pending != nil {
+            Button("核对创建结果") { Task { await commands.reconcile(connection) } }.disabled(commands.checking)
+        } else if !submitted && !message.isEmpty {
+            Button("重新加载") { loadRevision += 1 }
+        }
+    }
+
+    private func load() async {
+        guard !submitted else { return }
+        issue = ""; taskState = nil; chat = nil
+        do {
+            if let projectID {
+                guard let source = workspace.discussionsByProject[projectID]?.first
+                        ?? workspace.sessions.first(where: { $0.projectId == projectID }) else {
+                    issue = "此项目还没有可用于创建任务的来源会话。"; return
+                }
+                let state = PadTaskCreationState(projectID: projectID, sourceSessionID: source.id, connection: connection)
+                if state.result != nil { state.startAnother() }
+                if state.pending == nil {
+                    state.selectParent(nil)
+                    state.draft.title = "新任务_" + UUID().uuidString.prefix(6)
+                } else {
+                    await state.reconcile(connection)
+                    guard !Task.isCancelled else { return }
+                    if state.result != nil { state.startAnother(); state.draft.title = "新任务_" + UUID().uuidString.prefix(6) }
+                }
+                taskState = state
+                if state.draft.providerID.isEmpty { await state.loadOptions(connection) }
+            } else {
+                let options = try await ClientSessionAPI(transport: connection.transport()).chatCreationOptions()
+                guard !Task.isCancelled else { return }
+                chat = options; chatRole = options.roles.first?.id ?? ""
+                chatProvider = options.providers.first { $0.id == options.defaultProviderId && $0.available }?.id
+                    ?? options.providers.first(where: \.available)?.id ?? ""
+            }
+        } catch { if !Task.isCancelled { issue = PadConnection.explain(error) } }
+    }
+
+    private func submit() {
+        guard canSubmit else { return }
+        submitted = true; busy = true; issue = ""
+        Task {
+            if let state = taskState {
+                await state.submit(connection)
+                busy = false
+                if let id = state.result?.sessionId { completed(id) }
+                else if state.pending == nil { submitted = false }
+            } else {
+                let role = chatRole, provider = chatProvider, model = chatModel.isEmpty ? nil : chatModel
+                let receipt = await commands.run(connection, target: .chats, kind: "chat_create", label: "新建 Chat") { api, request in
+                    try await api.createChat(.init(requestId: request, title: "新对话", roleId: role, providerId: provider, model: model))
+                }
+                busy = false
+                if let id = receipt?.entityResult?.sessionId { completed(id) }
+                else if commands.pending == nil { submitted = false }
+            }
+        }
+    }
+
+    private func pasteImage() -> Bool {
+        guard !submitted, !importing, let paste = PadComposerEditor.pastedImage() else { return false }
+        importing = true
+        Task {
+            defer { importing = false }
+            do {
+                let image = try await Task.detached { try PadImagePreparation.prepare(paste.data, fileName: paste.name) }.value
+                try appendImage(image)
+            } catch { issue = "无法添加图片，请检查格式、数量和大小。" }
+        }
+        return true
+    }
+
+    private func appendImage(_ image: ClientDraftImage) throws {
+        guard images.count < ComposerShellMetrics.maximumAttachments,
+              images.reduce(image.data.count, { $0 + $1.data.count }) <= 20 * 1024 * 1024 else {
+            throw PadImagePreparation.Failure.tooLarge
+        }
+        images.append(image)
+    }
+
+    private func completed(_ id: String?) {
+        guard submitted, sendingTo == nil, let id, commands.matches(connection) else { return }
+        sendingTo = id
+        workspace.drafts[id] = prompt
+        workspace.draftImages[id] = images
+        Task {
+            await workspace.enqueueReliableMessage(connection, sessionID: id, displaySessionID: id, text: prompt,
+                images: images, mentions: [], clearsDraft: true)
+            open(id)
         }
     }
 }
