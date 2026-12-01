@@ -1,5 +1,8 @@
 import { acpNoticeItem } from "../../adapters/acpTimeline.mjs";
 import { mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { createRequire } from "node:module";
 import Ajv from "ajv";
 import { join } from "node:path";
 import { runCodexStateOperation } from "../../runtime/codexStateWorkerRunner.mjs";
@@ -14,6 +17,8 @@ import { acpPermissionItem } from "../../adapters/codexApprovalProtocol.mjs";
 import { codexNoToolsConfig } from "../../adapters/codexNoToolsPolicy.mjs";
 import { normalizeCodexSandbox } from "../../utils/codexPermissions.mjs";
 
+const runFile = promisify(execFile);
+const require = createRequire(import.meta.url);
 const resolveOption = value => typeof value === "function" ? value() : value;
 const unsupported = operation => Object.assign(new Error(`ACP does not expose ${operation}.`), { code: "CAPABILITY_UNSUPPORTED" });
 const localCommand = Symbol("ACP local command");
@@ -550,19 +555,16 @@ export class CodexProviderRuntime {
     return turn;
   }
   async readAccountRateLimits() {
-    const { text } = await this.runEphemeralPrompt({ [localCommand]: true, prompt: "/status", executionPolicy: "no-tools", permissionProfile: "read-only" });
-    const buckets = new Map();
-    for (const [, name, label, left] of text.matchAll(/^\*\*(?:(.*?) )??(Weekly limit|\d+[mhd] limit|Limit):\*\* (\d+)% left/gmi)) {
-      const id = name ?? "default";
-      const bucket = buckets.get(id) ?? { limitId: id, limitName: name ?? null };
-      const scale = { m: 1, h: 60, d: 1440 };
-      const duration = label === "Weekly limit" ? 10080 : parseInt(label) * scale[label.split(" ")[0].at(-1)];
-      bucket[bucket.primary ? "secondary" : "primary"] = { usedPercent: 100 - Number(left),
-        windowDurationMins: Number.isFinite(duration) ? duration : null };
-      buckets.set(id, bucket);
+    const env = { ...await resolveOption(this.options.env), CODEX_PATH: await resolveOption(this.options.command) };
+    delete env.CORPTIE_ACP_ACCOUNT_AUTH;
+    delete env.APP_SERVER_LOGS;
+    const { stdout } = await runFile(process.execPath, [require.resolve("@agentclientprotocol/codex-acp"), "corptie-read-quota"],
+      { env, timeout: 25_000, maxBuffer: 1024 * 1024 });
+    const quota = JSON.parse(stdout);
+    if (!quota?.rateLimits && !Object.keys(quota?.rateLimitsByLimitId ?? {}).length) {
+      throw new Error("Codex returned no rate limit windows");
     }
-    return buckets.size ? { available: true, rateLimits: buckets.values().next().value, rateLimitsByLimitId: Object.fromEntries(buckets) }
-      : { available: false, reason: "ACP_ACCOUNT_RATE_LIMITS_UNAVAILABLE" };
+    return { ...quota, available: true };
   }
   bindThreadToolContext(id, input) { return this.ensureThreadResumed(id, input); }
   confirmThreadToolPlan() { throw unsupported("dynamic tool confirmation"); }

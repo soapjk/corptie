@@ -1,6 +1,9 @@
 import { mapCodexProviderNotification } from "../src/application/providerEventEnvelope.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { CodexProviderRuntime } from "../src/agent-provider/bootstrap/codexProviderRuntime.mjs";
 
 function fixture(request, events = []) {
@@ -169,15 +172,24 @@ test("fresh scoped MCP attachment resumes on the same ACP process before its fir
   await f.runtime.close();
 });
 
-test("account usage keeps the windows reported by ACP status", async () => {
-  const f = fixture();
-  f.runtime.runEphemeralPrompt = async input => {
-    assert.equal(input.prompt, "/status");
-    return { text: "**5h limit:** 87% left  \n**Weekly limit:** 50% left" };
-  };
-  const result = await f.runtime.readAccountRateLimits();
-  assert.equal(result.rateLimits.primary.usedPercent, 13);
-  assert.equal(result.rateLimits.secondary.windowDurationMins, 10080);
+test("quota reads the structured account RPC without opening a conversation", async t => {
+  const home = await mkdtemp(join(tmpdir(), "corptie-quota-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const executable = join(home, "app-server.mjs");
+  const quota = { rateLimits: { primary: { usedPercent: 13, resetsAt: 123456 } },
+    rateLimitResetCredits: { availableCount: 3 } };
+  await writeFile(executable, `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+for await (const line of createInterface({ input: process.stdin })) {
+  const { method, id } = JSON.parse(line);
+  if (id == null) continue;
+  if (!["initialize", "account/rateLimits/read"].includes(method)) process.exit(2);
+  const result = method === "initialize" ? { codexHome: process.env.CODEX_HOME } : ${JSON.stringify(quota)};
+  console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
+}
+`, { mode: 0o700 });
+  const runtime = new CodexProviderRuntime({ env: { PATH: process.env.PATH, CODEX_HOME: home }, command: executable });
+  assert.deepEqual(await runtime.readAccountRateLimits(), { ...quota, available: true });
 });
 
 test("recovery forks an acknowledged isolated checkpoint and verifies its identity on another connection", async () => {

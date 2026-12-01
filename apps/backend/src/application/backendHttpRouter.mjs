@@ -23,7 +23,7 @@ export async function routeBackendHttpRequest(request, response, ports) {
     publishDshPromptFailure, handleBackendHealthHttpRequest, projectCodeIndexStore, projectCodeRunIsolationPort, projectCodeApplicationService,
     projectCodeFreshnessMonitor, handleSettingsReadHttpRequest, handleProviderModelsHttpRequest, unifiedErrorStatus, handleSettingsUpdateHttpRequest,
     codexRuntime, handleFeishuHttpRequest, feishuGateway, handleSessionTimelineHttpRequest,
-    getStoredSessionSnapshot, getTimelineReadPool, readSessionUsage, readSessionHistory, readSessionTimelineWindow,
+    getStoredSessionSnapshot, getTimelineReadPool, readSessionUsage, quotaMonitor, readSessionHistory, readSessionTimelineWindow,
     publishStateChangesIfNeeded, handleSessionInteractionHttpRequest, userMessageCommandSource, chatResourceService, requireSessionReference, readSessionMessageReceipt,
     interruptUnifiedSession, cancelQueuedUserMessage, deleteUserMessage, withdrawUserMessage, respondUnifiedSessionApproval, respondUnifiedSessionUserInput, handleSessionConfigurationHttpRequest, normalizeCodexSandbox,
     normalizeCodexApprovalPolicy, handleChoiceParserTestHttpRequest, parseChoiceStageWithConfiguredParser, handleProviderSetupHttpRequest, firstRunSetup,
@@ -230,7 +230,7 @@ export async function routeBackendHttpRequest(request, response, ports) {
 
   if (handleSessionTimelineHttpRequest({
     request, response, url, store, sessionApplicationService,
-    getStoredSessionSnapshot, getTimelineReadPool, readSessionUsage,
+    getStoredSessionSnapshot, getTimelineReadPool, readSessionUsage, quotaMonitor,
     readSessionHistory, readSessionTimelineWindow, publishStateChangesIfNeeded,
     readJson, sendJson, unifiedErrorStatus
   })) return;

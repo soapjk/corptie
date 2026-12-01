@@ -133,3 +133,48 @@ test("ten sessions share one quota read, while scope changes and explicit refres
   assert.equal((await reader.readSessionUsage("next", undefined, { requireFreshAccount: true })).accountFresh, true);
   assert.equal(loads, 3);
 });
+
+test("desktop, gateway and explicit reads across models share the backend account snapshot", async () => {
+  const { createAccountQuotaMonitor } = await import("../src/application/accountQuotaMonitor.mjs");
+  let clock = 1000, scope = "A", reads = 0, offline = false;
+  const records = new Map();
+  const store = {
+    getRuntimeState: key => records.get(key),
+    setRuntimeState: (key, value) => records.set(key, value),
+    getSession: id => ({ external: { provider: "codex-app-server", currentModel: id } }),
+    getSessionContextUsage: () => null
+  };
+  const quotaMonitor = createAccountQuotaMonitor({
+    providerId: "codex-app-server", currentScope: () => scope,
+    store, intervalMs: 100, now: () => clock,
+    fetchQuota: async () => {
+      reads++;
+      if (offline) throw new Error("network unavailable");
+      return { rateLimits: { primary: { resetsAt: 123 } }, available: true };
+    }
+  });
+  const reader = createSessionUsageReader({ store, sessionApplicationService: {}, quotaMonitor, resetForecastForSession: () => null });
+  assert.equal((await reader.readSessionUsage("first")).account.available, false);
+  assert.equal(reads, 0);
+  await Promise.all([quotaMonitor.refresh(), quotaMonitor.refresh()]);
+  for (const model of ["first", "second"]) {
+    const { account, accountFresh } = await reader.readSessionUsage(model, undefined, { requireFreshAccount: true });
+    assert.equal(accountFresh, true);
+    assert.equal(account.model, model);
+    assert.equal(account.rateLimits.primary.resetsAt, 123);
+    assert.deepEqual(await reader.getGatewayUsage(model), account);
+  }
+  assert.equal(reads, 1);
+  clock += 101;
+  offline = true;
+  await quotaMonitor.refresh();
+  await quotaMonitor.refresh();
+  assert.equal(reads, 2);
+  const stale = await reader.readSessionUsage("first");
+  assert.equal(stale.accountLoadFailed, true);
+  assert.equal(stale.account.rateLimits.primary.resetsAt, 123);
+  await assert.rejects(reader.readSessionUsage("first", undefined, { requireFreshAccount: true }), { code: "ACCOUNT_USAGE_REFRESH_FAILED" });
+  scope = "B";
+  assert.equal((await reader.getGatewayUsage("first")).available, false);
+  assert.equal(reads, 2);
+});

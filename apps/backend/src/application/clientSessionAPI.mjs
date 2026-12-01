@@ -39,7 +39,7 @@ export function approvalRequestIsCurrent(item, bindingId, input, source) {
 
 /** v1 text messaging + stop commands. Provider-neutral callbacks, durable at-most-once dispatch. */
 export class ClientSessionAPI {
-  constructor({ preparations = null, providerSettings = null, chatCreation = null, searchPage = null, deleteUserMessage = null, cancelQueuedMessage = null, quickMessages = null, userMessageNavigation = null, messageStore, imageUploads = null, store, readWindow, send, stop, actions, resolveSession = id => id, readSession = null, composer = null, images = null, schedule = null, conversationCommands = null, taskCreation = null, projectDiscussion = null, markRead = null, readiness = null, usage = null, accountScope = null, entityCommands = null, respondToApproval = null, respondToUserInput = null, respondToSessionChannelRequest = null, onReceiptChanged = null, inspector = null, admitReliableMessage = null }) {
+  constructor({ preparations = null, providerSettings = null, chatCreation = null, searchPage = null, deleteUserMessage = null, cancelQueuedMessage = null, quickMessages = null, userMessageNavigation = null, messageStore, imageUploads = null, store, readWindow, send, stop, actions, resolveSession = id => id, readSession = null, composer = null, images = null, schedule = null, conversationCommands = null, taskCreation = null, projectDiscussion = null, markRead = null, readiness = null, usage = null, cachedAccountUsage = null, accountScope = null, entityCommands = null, respondToApproval = null, respondToUserInput = null, respondToSessionChannelRequest = null, onReceiptChanged = null, inspector = null, admitReliableMessage = null }) {
     this.providerSettings = providerSettings;
     this.preparations = preparations;
     this.chatCreation = chatCreation;
@@ -60,6 +60,7 @@ export class ClientSessionAPI {
     // Optional host projections: Session readiness (desktop ThreadMetaView light) and usage (context / quota).
     this.readiness = readiness;
     this.usageReader = usage;
+    this.cachedAccountUsage = cachedAccountUsage;
     this.accountScope = accountScope;
     // Host callback so read receipts publish through the same state-sync path as the desktop route.
     this.markRead = markRead ?? ((sessionId, throughSequence) => store.markSessionMessagesRead(sessionId, throughSequence));
@@ -549,8 +550,10 @@ export class ClientSessionAPI {
     const providerId = binding?.providerId ?? session.external?.provider ?? "unknown";
     const modelId = session.external?.currentModel ?? null;
     const storedContext = await this.store.getSessionContextUsage?.(sessionId);
-    const cachedScope = cached ? await this.accountScope?.(sessionId, providerId) : null;
-    const storedAccount = cached ? (await this.store.getProviderModelUsage?.(providerId, modelId))?.account : null;
+    const cachedScope = cached && !this.cachedAccountUsage ? await this.accountScope?.(sessionId, providerId) : null;
+    const storedAccount = !cached ? null : this.cachedAccountUsage
+      ? await this.cachedAccountUsage(sessionId)
+      : (await this.store.getProviderModelUsage?.(providerId, modelId))?.account;
     const cachedSnapshot = {
       route: { providerId, model: modelId, bindingId: binding?.bindingId ?? null,
         routingVersion: binding?.routingVersion ?? logical?.routingVersion ?? null },

@@ -115,6 +115,7 @@ import { createProviderWorkspaceSwitches } from "./application/providerWorkspace
 import { resolveWorkspaceTransitionRuntime } from "./application/workspaceTransitionRuntimeRouting.mjs";
 import { archiveStoredSession } from "./application/sessionArchiveOperation.mjs";
 import { handleSessionOrganizationHttpRequest } from "./application/sessionOrganizationHttpApi.mjs";
+import { createAccountQuotaMonitor } from "./application/accountQuotaMonitor.mjs";
 import { createSessionUsageReader } from "./application/sessionUsageReader.mjs";
 import { createTaskExecutionComposition } from "./application/taskExecutionComposition.mjs";
 import { TaskWorkspaceService } from "./application/taskWorkspaceService.mjs";
@@ -1762,8 +1763,14 @@ const repositoryApplicationService = new RepositoryApplicationService({
 const { controlPlaneSnapshot, readControlPlaneEntity, presentTaskForClient, readControlPlaneSnapshotEnvelope, readControlPlaneChanges } = createControlPlaneProjection({
   store: domainStore, environmentName, decorateSessionForClient
 });
+const codexQuotaMonitor = createAccountQuotaMonitor({
+  store: domainStore, providerId: "codex-app-server",
+  currentScope: () => codexAccounts.state.accounts[codexEnvironmentRegistry.current.profileId]?.identity
+    ?? codexRuntime.accountUsageScope(),
+  fetchQuota: () => codexRuntime.readAccountRateLimits()
+});
 const { readSessionUsage, getGatewayUsage } = createSessionUsageReader({
-  store: domainStore, sessionApplicationService, readOnly: developmentPreview,
+  store: domainStore, sessionApplicationService, quotaMonitor: codexQuotaMonitor, readOnly: developmentPreview,
   publishTimeline: (sessionId) => clientDeviceGateway?.events.publishTimeline(sessionId),
   resetForecastForSession: (session) => session.external?.provider === "codex-app-server"
     ? codexResetForecastMonitor?.snapshot() ?? null : null
@@ -2739,6 +2746,7 @@ const backendHttpPorts = Object.freeze({
   get getStoredSessionSnapshot() { return getStoredSessionSnapshot; },
   get getTimelineReadPool() { return getTimelineReadPool; },
   get readSessionUsage() { return readSessionUsage; },
+  get quotaMonitor() { return codexQuotaMonitor; },
   get readSessionHistory() { return readSessionHistory; },
   get readSessionTimelineWindow() { return readSessionTimelineWindow; },
   get publishStateChangesIfNeeded() { return publishStateChangesIfNeeded; },
@@ -3116,6 +3124,7 @@ function startBackendRuntime() {
     console.log("[development-preview] read-only browsing; recovery, providers, schedules and integrations disabled");
     return;
   }
+  codexQuotaMonitor.start();
   firstScreenMaintenance.run(() => trackStartupMaintenance(replayPendingProductEvents()));
   firstScreenMaintenance.run(() => trackStartupMaintenance(restoreTurnExecutionProbes()));
   firstScreenMaintenance.run(() => trackStartupMaintenance(handleCommittedProviderTerminalLifecycle.start()));
@@ -3143,7 +3152,7 @@ function startBackendRuntime() {
     resolveSessionChannelRequest,
     publishStateChangesIfNeeded, projectDiscussionService, sessionApplicationService,
     projectSessionStartApplicationService, chatResourceService, launchAgentSession, decorateSessionForClient,
-    readSessionUsage, setTaskArchivedForEntityRoutes, restartTaskForEntityRoutes,
+    readSessionUsage, getGatewayUsage, setTaskArchivedForEntityRoutes, restartTaskForEntityRoutes,
     taskDeletionService, clearProjectAvatarFile, createTaskAndSession,
     getClientDeviceGateway: () => clientDeviceGateway,
     onReady: gateway => { clientDeviceGateway = gateway; }
@@ -3243,7 +3252,7 @@ const shutdownBackend = createBackendShutdown({
 
 function shutdown() {
   worktreeAutoFollowService?.stop();
-  return skillMcpGateway.close().finally(() => codexAccounts.close()).finally(() => shutdownBackend());
+  return codexQuotaMonitor.stop().finally(() => skillMcpGateway.close()).finally(() => codexAccounts.close()).finally(() => shutdownBackend());
 }
 
 process.on("SIGINT", () => void shutdown());

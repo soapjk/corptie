@@ -22,7 +22,7 @@ export function startClientDeviceGateway({
   respondUnifiedSessionUserInput, resolveSessionChannelRequest,
   publishStateChangesIfNeeded, projectDiscussionService,
   sessionApplicationService, projectSessionStartApplicationService, chatResourceService, launchAgentSession,
-  decorateSessionForClient, readSessionUsage, setTaskArchivedForEntityRoutes,
+  decorateSessionForClient, readSessionUsage, getGatewayUsage, setTaskArchivedForEntityRoutes,
   restartTaskForEntityRoutes, taskDeletionService, clearProjectAvatarFile,
   createTaskAndSession, getClientDeviceGateway, onReady,
   sessionPreparations = null, detailActionService = null, detailWritesAllowed = false, sessionAbilityPreferences = null
@@ -182,6 +182,7 @@ export function startClientDeviceGateway({
         return { actions: presented.actions ?? {}, readiness: presented.readiness ?? null, notReadyReason: presented.notReadyReason ?? null,
           executionWait: presented.executionWait ?? null };
       },
+      cachedAccountUsage: getGatewayUsage,
       accountScope: developmentPreview ? null : (id, provider) => sessionApplicationService.accountUsageScope(id, provider),
       usage: (sessionId, { requireFreshAccount = false } = {}) =>
         readSessionUsage(sessionId, undefined, { requireFreshAccount }),
