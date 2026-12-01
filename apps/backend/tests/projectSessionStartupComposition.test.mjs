@@ -1,9 +1,10 @@
+import { readStartupGateway, revokeStartupGateway } from "../src/application/startupGatewayAttachment.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { createProjectSessionStartupComposition } from "../src/application/projectSessionStartupComposition.mjs";
 
-function fixture() {
+function fixture(provider = {}) {
   const calls = [];
   const session = { id: "session:1", external: { cwd: "/workspace" } };
   const store = {
@@ -22,7 +23,7 @@ function fixture() {
   };
   const options = {
     store, projectService: { getTask: () => ({ id: "task:1", title: "Task", project_id: "project:1" }) },
-    agentProviderRegistry: {},
+    agentProviderRegistry: { get: () => provider },
     sessionApplicationService: {
       resumeSession: async (...args) => calls.push(["resume", ...args]),
       deleteSession: async (...args) => calls.push(["delete", ...args])
@@ -114,4 +115,28 @@ test("compensation refuses to remove a Worktree whose inventory identity is miss
   });
   assert.deepEqual(result, { manualRequired: true, removed: false });
   assert.deepEqual(f.calls, []);
+});
+
+test("ready exchanges only the active binding and refreshes the original session after expiry", async () => {
+  const f = fixture({ probeToolSchemaCapabilities: () => ({ generatedMcpRefresh: true, capabilityRevision: "test" }) });
+  const startupOperationId = "op:handoff";
+  const args = { startupOperationId, session: f.session, providerBindingId: "binding:1", taskId: "task:1" };
+  try {
+    await f.port.createSession({ ...args, assigneeAgentId: "agent:1", providerId: "test",
+      workspace: { canonicalExecutionPath: "/workspace" } });
+    const ticket = f.calls[0][1].startupGatewayTicket;
+    assert.ok(ticket);
+    await assert.rejects(f.port.sessionReady({ ...args, providerBindingId: "startup-binding:1" }),
+      { code: "STARTUP_GATEWAY_ROUTE_CHANGED" });
+    assert.equal(readStartupGateway(ticket), null);
+    await f.port.sessionReady(args);
+    const route = readStartupGateway(ticket);
+    assert.deepEqual(route, { sessionId: f.session.id, providerBindingId: "binding:1" });
+    await f.port.sessionReady(args);
+    assert.equal(readStartupGateway(ticket), route);
+    revokeStartupGateway(startupOperationId, ticket);
+    await f.port.sessionReady(args);
+    assert.deepEqual(f.calls.map(([kind]) => kind), ["create", "resume"]);
+    assert.equal(f.calls[1][1], f.session.id);
+  } finally { revokeStartupGateway(startupOperationId); }
 });

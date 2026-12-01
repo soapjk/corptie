@@ -6,6 +6,10 @@ import { logError } from "../utils/errorDiagnostics.mjs";
 export function handleSessionToolHttpRequest({
   request, response, url, toolHostService, readJson, sendJson, errorStatus
 }) {
+  const failure = (stage, fallback, error) => {
+    logError(stage, error);
+    sendJson(response, errorStatus(error, 403), { error: error.message, code: error.code ?? fallback });
+  };
   if (url.pathname === "/internal/session/tool/startup" && request.method === "GET") {
     response.setHeader("Cache-Control", "no-store");
     const ticket = header(request, "x-corptie-startup-ticket");
@@ -28,10 +32,6 @@ export function handleSessionToolHttpRequest({
       providerBindingId: header(request, "x-corptie-provider-binding-id")
     }
   });
-  const failure = (stage, fallback, error) => {
-    logError(stage, error);
-    sendJson(response, errorStatus(error, 403), { error: error.message, code: error.code ?? fallback });
-  };
   if (request.method === "POST" && ["/internal/session/tool", "/internal/project-chat/tool"].includes(url.pathname)) {
     const projectChat = url.pathname === "/internal/project-chat/tool";
     readJson(request).then(async (input) => {

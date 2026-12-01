@@ -144,6 +144,7 @@ async function fixture(overrides = {}) {
     },
     providerProjectSessionPort: {
       createSession,
+      sessionReady: overrides.sessionReady,
       bindWorkspace: bindProviderWorkspace,
       inspectBinding: inspectProviderBinding,
       activateSession: async (activation) => {
@@ -907,5 +908,25 @@ test("failed child resumes the same deletion after a changed worktree is restore
     assert.equal((await deletion.getOperation(id)).state,"succeeded");
     assert.equal(removals,1);
     assert.equal(f.store.selectOne("SELECT deletion_status FROM tasks WHERE id=?",[f.task.id]).deletion_status,"deleted");
+  } finally { await cleanup(f); }
+});
+
+test("startup attaches the committed active Session binding before ready notification", async () => {
+  const order = [];
+  let attachment;
+  const f = await fixture({
+    sessionReady: async input => {
+      await new Promise(resolve => setImmediate(resolve));
+      attachment = input;
+      order.push("attached");
+    },
+    onReady: () => order.push("ready")
+  });
+  try {
+    const result = await f.service.start({ ...input(), dispatchInitialTurn: false });
+    assert.deepEqual(order, ["attached", "ready"]);
+    const logical = f.store.getLogicalSessionByLegacySessionId(attachment.session.id);
+    assert.equal(attachment.providerBindingId, logical.activeBinding.bindingId);
+    assert.notEqual(attachment.providerBindingId, result.receipt.providerBindingId);
   } finally { await cleanup(f); }
 });

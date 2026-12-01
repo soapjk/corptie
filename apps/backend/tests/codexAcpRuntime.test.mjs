@@ -1,3 +1,4 @@
+import { issueStartupGateway, associateStartupGateway, bindStartupGateway, revokeStartupGateway } from "../src/application/startupGatewayAttachment.mjs";
 import { mapCodexProviderNotification } from "../src/application/providerEventEnvelope.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -237,4 +238,24 @@ test("ACP notices stay diagnostics and never become assistant answer chunks", as
   await done;
   assert.ok(f.events.some(event => event.params.item?.type === "agentMessage" && event.params.item.text === "Actual answer"));
   await f.runtime.close();
+});
+
+test("only a live startup route can skip scoped resume on the first turn", async () => {
+  const f = fixture();
+  const ticket = issueStartupGateway("attempt");
+  try {
+    associateStartupGateway(ticket, "s");
+    bindStartupGateway("attempt", "s", "b");
+    await f.runtime.startThread({ cwd: "/work", dynamicToolMetadata: { startupGatewayTicket: ticket } });
+    assert.equal(f.runtime.hasFreshStartupGateway("session", "/work", ["/work"], "s", "b"), true);
+    assert.equal(f.runtime.hasFreshStartupGateway("session", "/work", ["/work"], "s", "other"), false);
+    revokeStartupGateway("attempt", ticket);
+    assert.equal(f.runtime.hasFreshStartupGateway("session", "/work", ["/work"], "s", "b"), false);
+    await f.runtime.ensureThreadResumed("session", { cwd: "/work" });
+    assert.equal((await f.runtime.ensureThreadResumed("session", { cwd: "/work" })).alreadyLoaded, true);
+    assert.deepEqual(f.calls.map(([method]) => method), ["session/new", "session/resume"]);
+  } finally {
+    revokeStartupGateway("attempt", ticket);
+    await f.runtime.close();
+  }
 });

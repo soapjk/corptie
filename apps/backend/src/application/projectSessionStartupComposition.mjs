@@ -155,11 +155,14 @@ export function createProjectSessionStartupComposition({
     },
     sessionReady: async ({ startupOperationId, session, providerBindingId, taskId }) => {
       const logical = await store.getLogicalSessionByLegacySessionId(session.id);
-      if (!providerBindingId || logical?.activeBinding?.bindingId !== providerBindingId) return;
+      if (!providerBindingId || logical?.activeBinding?.bindingId !== providerBindingId) {
+        throw Object.assign(new Error(`Tool attachment lost the active route for ${session.id} (${startupOperationId}).`),
+          { code: "STARTUP_GATEWAY_ROUTE_CHANGED" });
+      }
       if (bindStartupGateway(startupOperationId, session.id, providerBindingId)) return;
-      await sessionApplicationService.resumeSession(session.id, {
+      void sessionApplicationService.resumeSession(session.id, {
         source: "task-start", purpose: "session-create-finalization", taskId, sessionKind: "worker"
-      });
+      }).catch(error => console.warn("[task-start] Tool refresh failed", session.id, error.code, error.message));
     },
     compensateSession: async ({ sessionId, startupOperationId, errorCode }) => {
       revokeStartupGateway(startupOperationId);

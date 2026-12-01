@@ -168,6 +168,11 @@ export function createCodexEnvironmentRuntime({ registry, environment, prepare, 
       return { state: "not_ready", reasonCode: "CODEX_ACCOUNT_RESUME_REQUIRED",
         message: "正在为当前 Codex 账号准备原会话。", retryable: true };
     },
+    hasFreshStartupGateway(threadId, ...scope) {
+      const profile = registry.forThread(threadId);
+      if (activity.get(profile.profileId)?.accountId !== executionAccount()?.profileId) return false;
+      return runtimes.get(profile.profileId)?.hasFreshStartupGateway?.(threadId, ...scope) === true;
+    },
     readinessRuntimeEpoch: readinessEpoch,
     async inspectThreadResume(threadId, input = {}) {
       const profile = registry.forThread(threadId);
