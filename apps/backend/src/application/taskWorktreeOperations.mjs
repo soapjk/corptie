@@ -17,7 +17,7 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, repositoryA
       error.statusCode = 404;
       throw error;
     }
-    if (deletionOperation) {
+    if (deletionOperation && (!snapshot?.failedStartupOnly || deletionOperation.result?.cleanup?.removalStarted)) {
       try {
         const recovery = await gitWorkspaces.inspectTaskDeletionRecovery(deletionOperation);
         if (recovery) return recovery;
@@ -26,6 +26,10 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, repositoryA
       }
     }
     const sessions = snapshot?.sessions ?? await store.listSessionsByTask(taskId);
+    if (snapshot?.failedStartupOnly) {
+      return inspectFailedStartupDeletion({ task, session: sessions.at(-1), store, gitWorkspaces,
+        isBusy: candidate => readSessionCleanupReason(store, candidate) });
+    }
     const delivery = await store.getTaskDeliveryBinding?.(taskId);
     if (delivery) {
       let repository;

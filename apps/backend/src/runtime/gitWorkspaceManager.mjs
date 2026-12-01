@@ -2588,7 +2588,7 @@ export class GitWorkspaceManager {
     return (await inspectTaskDeletionRecovery(this, operation));
   }
 
-  async removeWorktreeForRepository(input) {
+  async removeWorktreeForRepository(input, startupAllocation = null) {
     (await this.store.assertStandaloneWorktreeMutation?.({worktreeIds:[input.sourceWorktreeId], taskDeletionOperationId: input.taskDeletionOperationId}));
     const operation = input.taskDeletionOperationId && (await this.store.getTaskDeletionOperation(input.taskDeletionOperationId));
     const target = operation?.input?.target;
@@ -2660,7 +2660,17 @@ export class GitWorkspaceManager {
       currentSource.headOid,
       main.headOid
     ]);
-    if (target && (await this.store.getTask(target.taskId))?.parent_task_id) {
+    const startupCleanup = operation?.input.actor?.type === "startup_cleanup";
+    if (startupAllocation) {
+      if (!startupAllocation.sourceCommitOid || currentSource.headOid !== startupAllocation.sourceCommitOid ||
+          currentSource.branchName !== startupAllocation.headIdentity.branch || dirty)
+        throw deletionSafetyError("STARTUP_WORKTREE_CHANGED", "创建失败的工作树含有新的改动，已保留现场。");
+      merged = true;
+    } else if (startupCleanup) {
+      if (currentSource.headOid !== target.headOid || currentSource.branchName !== target.branchName || dirty || operationState || conflicts.length || currentSource.isLocked)
+        throw deletionSafetyError("STARTUP_WORKTREE_CHANGED", "创建失败的工作树已变化，已保留现场。");
+      merged = true;
+    } else if (target && (await this.store.getTask(target.taskId))?.parent_task_id) {
       merged = (await this.taskDeletionDeliveryComparison(target.taskId, currentSource)).delivered;
     }
     if (operation?.input.actor?.type === "conflict_cleanup") {
@@ -2705,7 +2715,7 @@ export class GitWorkspaceManager {
         forced: requiresForceConfirmation, discardedCommitCount } }
     }));
     try {
-      await this.runGit(main.path, ["worktree", "remove", ...(cleanupJob || childDelivery ? [] : ["--force","--force"]), currentSource.path]);
+      await this.runGit(main.path, ["worktree", "remove", ...(cleanupJob || childDelivery || startupCleanup || startupAllocation ? [] : ["--force","--force"]), currentSource.path]);
     } catch (error) {
       if (childDelivery && !isWorkspaceOutcomeUnknown(error) && /contains modified or untracked files/i.test(error.stderr ?? error.message)) {
         throw deletionSafetyError("CHILD_DELIVERY_NEW_CHANGES", "Git 在删除前发现新增改动，已保留子工作树。");
@@ -2721,7 +2731,7 @@ export class GitWorkspaceManager {
     if (input.deleteBranch !== false && currentSource.branchName) {
       // Parent-delivered commits need not be on main. The service has already
       // verified the exact child ref, so -D here removes only that local ref.
-      if (cleanupJob || childDelivery) {
+      if (cleanupJob || childDelivery || startupCleanup || startupAllocation) {
         await this.runGit(main.path,["update-ref","-d","refs/heads/"+currentSource.branchName,currentSource.headOid]);
       } else {
         await this.runGit(main.path, ["branch", target ? "-D" : merged ? "-d" : "-D", currentSource.branchName]);

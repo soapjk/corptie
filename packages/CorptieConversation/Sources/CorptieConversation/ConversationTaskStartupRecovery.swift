@@ -46,7 +46,13 @@ public struct ConversationTaskStartupRecovery: View {
                     Button(localize("重试启动")) { Task { await load(operation) } }
                         .accessibilityIdentifier("task.startup.retry")
                 }
-                if value.status == "failed", value.parentTaskId != nil {
+                if let cleanup = value.cleanup {
+                    Text(localize(cleanup.statusTitle))
+                    if let code = cleanup.errorCode { Text(verbatim: code).font(.caption.monospaced()) }
+                    if cleanup.state == "failed", cleanup.retryable {
+                        Button(localize("重试清理")) { Task { await load(cleanup.operationId) } }
+                    }
+                } else if value.status == "failed", value.parentTaskId != nil {
                     if let delivery, let id = delivery.preservableStartupId {
                         Button(localize("保留工作树和分支，仅清理失败子任务")) {
                             Task { await reclaim(preserving: (id,delivery.operationId)) }
@@ -103,7 +109,7 @@ public struct ConversationTaskStartupRecovery: View {
                 dismiss()
                 return
             }
-            if result.status == "failed", result.parentTaskId != nil {
+            if result.cleanup == nil, result.status == "failed", result.parentTaskId != nil {
                 delivery = try await client.deliveryStatus(taskId: taskId).operation
                 if let reason = delivery?.errorMessage { failure = reason }
             }

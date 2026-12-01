@@ -61,6 +61,13 @@ struct CoordinationBlockerActions: View {
             if item.state == "waiting_input", let target = item.sessionId {
                 Button { open(target) } label: { Text("去子会话补充输入", bundle: .module) }
             }
+            if let startup, let cleanup = startup.cleanup {
+                Text(LocalizedStringKey(cleanup.statusTitle), bundle: .module)
+                if let code = cleanup.errorCode { Text(verbatim: code).textSelection(.enabled) }
+                if cleanup.state == "failed", cleanup.retryable {
+                    Button { Task { await retryStartup(startup.taskId, cleanup.operationId) } } label: { Text("重试清理", bundle: .module) }
+                }
+            }
             if let startup, startup.canRetry, let operation = startup.startupOperationId {
                 Button { Task { await retryStartup(startup.taskId, operation) } } label: { Text("重试这次启动", bundle: .module) }
             }

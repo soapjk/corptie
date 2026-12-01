@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { inspectFailedStartupDeletion } from "../src/application/failedStartupDeletionInspection.mjs";
 
+import { readFailedStartupAllocation } from "../src/store/taskWorktreeInspectionDomain.mjs";
+
 function fixture() {
   const allocation = { reused: false, createdByStartupOperationId: "start:one", worktreeId: "tree:one",
     repositoryId: "repo:one", canonicalWorktreePath: "/task/one", headIdentity: { branch: "task/one" } };
@@ -14,9 +16,11 @@ function fixture() {
   const state = { operations: [operation], otherOwner: null, session, tree };
   const input = { task: { id: "task:one" }, session,
     store: {
+      readFailedStartupAllocation(task, session) { return readFailedStartupAllocation(this, task, session); },
+      listSessionsByTask() { return state.session ? [state.session] : []; },
       selectAll: () => state.operations, selectOne: () => state.otherOwner,
       getTaskWorkspaceContext: () => ({ repository: { id: "repo:one" } }),
-      getGitWorktree: () => tree, listSessionsByTask: () => [session], getSession: () => state.bound
+      getGitWorktree: () => tree, getSession: () => state.bound
     },
     gitWorkspaces: { taskDeletionStatusForWorktree: async () => ({ worktrees: [tree] }) },
     isBusy: session => session.status === "running"
@@ -55,3 +59,18 @@ for (const [name, change, code] of [
     assert.equal((await inspectFailedStartupDeletion(f.input)).blocker, code);
   });
 }
+
+test("owned failed startup without a Session uses its creation commit independently of main", async () => {
+  const f = fixture();
+  f.input.session = null;
+  f.state.session = null;
+  f.tree.mergedIntoMain = false;
+  f.tree.headOid = "fixture-source-commit";
+  f.allocation.sourceCommitOid = f.tree.headOid;
+  f.operation.allocation_json = JSON.stringify(f.allocation);
+  const plan = await inspectFailedStartupDeletion(f.input);
+  assert.equal(plan.sessionId, null);
+  assert.equal(plan.unchangedStartupBranch, true);
+  f.tree.headOid = "later-commit";
+  assert.equal((await inspectFailedStartupDeletion(f.input)).unchangedStartupBranch, false);
+});

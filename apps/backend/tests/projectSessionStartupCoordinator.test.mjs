@@ -1,3 +1,4 @@
+import { TaskDeletionService } from "../src/application/taskDeletionService.mjs";
 import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, rm, mkdir, writeFile, realpath } from "node:fs/promises";
@@ -642,6 +643,21 @@ test("Store guards reject ready without a matching receipt and immutable binding
   } finally { await cleanup(f); }
 });
 
+test("failed Session cleanup leaves a newly allocated Worktree pending", async () => {
+  const f = await fixture({
+    bindProviderWorkspace: async () => { throw new Error("provider binding refused"); },
+    compensateSession: async () => { throw new Error("provider cleanup refused"); }
+  });
+  try {
+    await assert.rejects(() => f.service.start(input()));
+    const operation = f.store.selectOne("SELECT startup_operation_id FROM project_session_startup_operations");
+    const failed = await f.service.getReceipt({ startupOperationId: operation.startup_operation_id });
+    assert.equal(failed.compensation.failedStep, "provider_session_compensated");
+    assert.equal(f.calls.compensate, 0);
+    assert.ok(!failed.compensation.completedSteps.includes("worktree_preserved_verified_reuse"));
+  } finally { await cleanup(f); }
+});
+
 test("dirty owned Worktree produces manual-required compensation and no ready state", async () => {
   const f = await fixture({
     createSession: async () => { const error = new Error("provider failed"); error.code = "PROVIDER_UNAVAILABLE"; throw error; },
@@ -852,4 +868,44 @@ test("slow workspace and Provider preparation retain one creation identity witho
     await Promise.allSettled([first, duplicate].filter(Boolean));
     await cleanup(f);
   }
+});
+
+test("failed child resumes the same deletion after a changed worktree is restored", async () => {
+  const f = await fixture({ child: true,
+    createSession: async () => { throw new Error("provider refused"); },
+    compensateWorktree: async () => ({ manualRequired: true })
+  });
+  try {
+    f.store.db.run("UPDATE tasks SET creation_state='pending' WHERE id=?", [f.task.id]);
+    let changed = true, removals = 0, receipt;
+    const port = projectWorkspaceTestStore(f.store);
+    const deletion = new TaskDeletionService({ store:port,
+      authorize: ({actor,task}) => port.readTaskDeletionAuthorization(actor,task.id),
+      inspectWorktree: async () => ({status:"available",repositoryId:"repository:one",unchangedStartupBranch:!changed,
+        worktree:{ worktreeId:"worktree:one",canonicalPath:f.allocation.canonicalWorktreePath,
+          branchName:"task/one",headOid:COMMIT,dirty:changed,mergedIntoMain:false }}),
+      removeWorktree: async () => { removals++; return {removed:true}; },
+      deleteSession: async () => assert.fail("Provider refused before creating a Session"),
+      handleArtifacts: async () => ({disposition:"retain"})
+    });
+    f.service.requestFailedChildCleanup = async op => { receipt = await deletion.requestFailedStartupCleanup(op); };
+    await assert.rejects(f.service.start(input()));
+    assert.ok(receipt?.operation);
+    const id = receipt.operation.operationId;
+    await deletion.inFlight.get(id);
+    assert.equal((await deletion.getOperation(id)).errorCode,"STARTUP_WORKTREE_CHANGED");
+    assert.equal(removals,0);
+    changed = false;
+    const application = new ProjectSessionStartApplicationService({store:port,coordinator:f.service,providerRegistry:{supports:()=>true}});
+    const source = {taskId:f.task.id,sourceSessionId:"session:source"};
+    const status = await application.taskStartup(source);
+    assert.equal(status.cleanup.operationId,id);
+    assert.equal(status.cleanup.errorCode,"STARTUP_WORKTREE_CHANGED");
+    await application.retryTaskStartup({...source,startupOperationId:id});
+    await deletion.inFlight.get(id);
+    assert.equal(receipt.operation.operationId,id);
+    assert.equal((await deletion.getOperation(id)).state,"succeeded");
+    assert.equal(removals,1);
+    assert.equal(f.store.selectOne("SELECT deletion_status FROM tasks WHERE id=?",[f.task.id]).deletion_status,"deleted");
+  } finally { await cleanup(f); }
 });

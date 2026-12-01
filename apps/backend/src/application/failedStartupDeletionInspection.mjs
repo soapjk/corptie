@@ -2,7 +2,7 @@
 // Provider name, title, guessed directory, or an unverified Session cwd.
 export async function inspectFailedStartupDeletion({ task, session, store, gitWorkspaces, isBusy }) {
   const blocked = (blocker = "NO_WORKSPACE_ROUTE", detail = null) => ({
-    status: "unavailable", sessionId: session.id, worktree: null, canReclaim: false, blocker, detail
+    status: "unavailable", sessionId: session?.id ?? null, worktree: null, canReclaim: false, blocker, detail
   });
   const {repositoryId, target, owner, allocation, blocker} = await store.readFailedStartupAllocation(task, session);
   if (blocker) return blocked(blocker);
@@ -19,12 +19,13 @@ export async function inspectFailedStartupDeletion({ task, session, store, gitWo
       if (await isBusy(bound)) return blocked("SESSION_BUSY");
     }
     return {
-      status: "available", sessionId: session.id, repositoryId, worktree,
+      status: "available", sessionId: session?.id ?? null, repositoryId, worktree,
       // This proof authorizes the deletion inspection, not the separate
       // completed-Task reclaim operation, which still requires a live route.
       canReclaim: false,
       blocker: worktree.dirty ? "UNCOMMITTED_CHANGES"
         : worktree.mergedIntoMain === true ? null : "NOT_MERGED_INTO_MAIN",
+      unchangedStartupBranch: Boolean(allocation.sourceCommitOid && worktree.headOid === allocation.sourceCommitOid),
       ownershipSource: "failed-startup-allocation", startupOperationId: owner.startup_operation_id
     };
   } catch (error) {

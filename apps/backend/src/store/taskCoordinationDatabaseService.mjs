@@ -70,9 +70,32 @@ export class TaskCoordinationDatabaseService {
       this.changed(this.get(id).parent_task_id);
     }
   }
+  creationAttempt(row, request) {
+    const key = `coordination:${row.dispatch_id}`;
+    const retry = request.retryStartupOperationId && this.store.selectOne(
+      "SELECT t.deletion_status,t.idempotency_key FROM project_session_startup_operations o JOIN tasks t ON t.id=o.task_id WHERE o.startup_operation_id=? AND t.created_by_session_id=? AND t.parent_task_id=?",
+      [request.retryStartupOperationId,row.source_session_id,row.parent_task_id]);
+    return retry?.deletion_status === "deleted"
+      ? {key: key + ":" + request.retryStartupOperationId, retryId: null}
+      : {key: retry?.idempotency_key ?? key, retryId: request.retryStartupOperationId};
+  }
+  failedCreation(row) {
+    const request = readDispatchRequest(row);
+    if (row.status !== "failed" || request.action !== "create" || row.target_task_id) return null;
+    return this.store.selectOne(`SELECT o.startup_operation_id,o.state,o.compensation_state,t.deletion_status,d.state AS cleanup_status,d.error_message AS cleanup_error
+      FROM tasks t JOIN project_session_startup_operations o ON o.task_id=t.id
+      LEFT JOIN task_deletion_operations d ON d.task_id=t.id AND d.idempotency_key=o.startup_operation_id
+      WHERE t.created_by_session_id=? AND t.idempotency_key=? ORDER BY o.rowid DESC LIMIT 1`,
+      [row.source_session_id,this.creationAttempt(row,request).key]);
+  }
   receipt(row) {
     const task = row.target_task_id && this.store.getTask(row.target_task_id);
     const session = task?.current_session_id && this.store.getSession(task.current_session_id);
+    const startup = this.failedCreation(row);
+    const cleanupEvidence = startup?.state === "failed_manual_cleanup" && !startup.cleanup_status && this.store.selectOne(
+      `SELECT json_extract(details_json,'$.evidence.code') AS code FROM project_session_startup_audit
+       WHERE startup_operation_id=? AND event='startup.effect_resolved' AND json_extract(details_json,'$.phase') IN ('compensate_worktree','compensate_session')
+         AND json_extract(details_json,'$.evidence.rejected')=1 ORDER BY rowid DESC LIMIT 1`, [startup.startup_operation_id]);
     const reclaim = (JSON.parse(row.request_json).action === 'request_reclamation' || row.error_code === 'CHILD_RECLAMATION_IN_PROGRESS') && this.store.selectOne(
       'SELECT * FROM child_reclamation_receipts WHERE task_id=? AND parent_task_id=?',[row.target_task_id,row.parent_task_id]);
     const op = reclaim?.operation_id && this.childDelivery.getOperation(reclaim.operation_id);
@@ -82,7 +105,10 @@ export class TaskCoordinationDatabaseService {
       state:reclaim.completed_at?'completed':reclaim.error_message?'blocked':reclaim.phase==='purge'?'running':op?.state,
       revision:op?.revision,errorCode:op?.errorCode,errorMessage:reclaim.error_message??op?.errorMessage}} : {}), dispatchId: row.dispatch_id, targetTaskId: row.target_task_id, mailboxMessageId: row.mailbox_message_id,
       deliveryId: row.operation_id, status: row.status === "running" && session?.status === "blocked" ? "blocked" : row.status,
-      errorCode: row.error_code, errorMessage: row.error_message,
+      errorCode: row.error_code, errorMessage: startup?.cleanup_error ?? row.error_message,
+      ...(startup ? {startupCleanup:{startupOperationId:startup.startup_operation_id,
+        state:startup.cleanup_status ?? startup.compensation_state,
+        errorMessage:startup.cleanup_error ?? cleanupEvidence?.code ?? null}} : {}),
       ...(unavailableTarget.has(row.error_code) && !row.mailbox_message_id ? {
         delivered:false, retryable:false, nextActions:["select_child","create_child"]
       } : {}),
@@ -525,10 +551,10 @@ export class TaskCoordinationDatabaseService {
     // A failed startup is terminal under its original idempotency key. Bind
     // this explicit retry to that attempt before asynchronous work begins.
     // The Task is not a dispatch target until its Session is actually ready.
-    const startup = !row.target_task_id && this.store.selectOne(`SELECT o.startup_operation_id
-      FROM tasks t JOIN project_session_startup_operations o ON o.task_id=t.id
-      WHERE t.created_by_session_id=? AND t.idempotency_key=? ORDER BY o.rowid DESC LIMIT 1`,
-      [row.source_session_id, `coordination:${id}`]);
+    const startup = this.failedCreation(row);
+    if (startup && startup.deletion_status !== "deleted" && (startup.cleanup_status || startup.state === "failed_manual_cleanup")) {
+      return {...this.receipt(row), retryAction:"resume_startup_cleanup", startupOperationId:startup.startup_operation_id};
+    }
     if (startup) request.retryStartupOperationId = startup.startup_operation_id;
     request.executionGeneration=(request.executionGeneration??0)+1;
     this.update(id, { status: "accepted", error_code: null, error_message: null, report_message_id: null,
@@ -540,12 +566,17 @@ export class TaskCoordinationDatabaseService {
     if(type==="TaskChanged" && payload?.entity?.id){
       this.progress.adoptManualTask(payload.entity.id);
       this.progress.scheduleTask(payload.entity.id);
+      if (["deletion-started","deletion-failed","deleted"].includes(payload.action)) {
+        const task = this.store.selectOne("SELECT creation_state,idempotency_key,created_by_session_id FROM tasks WHERE id=?",[payload.entity.id]);
+        const dispatchId = task?.creation_state === "failed" && /^coordination:(dispatch:[^:]+)/.exec(task.idempotency_key)?.[1];
+        if (dispatchId && this.get(dispatchId)?.source_session_id === task.created_by_session_id) this.progress.scheduleDispatch(dispatchId);
+      }
       if (payload.entity.parent_task_id && ["created", "creation-ready", "startup-ready", "session-bound"].includes(payload.action)) {
         this.handleModeChanged(payload.entity.parent_task_id);
       }
       if (["startup-ready", "startup-failed"].includes(payload.action)) {
         for (const row of this.store.selectAll(`SELECT d.dispatch_id FROM task_coordination_dispatches d
-          JOIN tasks t ON t.created_by_session_id=d.source_session_id AND t.idempotency_key='coordination:'||d.dispatch_id
+          JOIN tasks t ON t.created_by_session_id=d.source_session_id AND (t.idempotency_key='coordination:'||d.dispatch_id OR t.idempotency_key='coordination:'||d.dispatch_id||':'||json_extract(d.request_json,'$.retryStartupOperationId'))
           WHERE t.id=? AND d.status='preparing' AND d.target_task_id IS NULL`, [payload.entity.id])) {
           this.runDispatch(row.dispatch_id);
         }

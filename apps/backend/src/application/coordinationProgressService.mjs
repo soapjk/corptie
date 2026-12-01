@@ -4,6 +4,9 @@ import { manualChildHold, MANUAL_CHILD_STOP, MANUAL_CHILD_STOP_MESSAGE } from '.
 import { repairDispatchResponse } from './coordinationDispatchResponse.mjs';
 const instances=new WeakMap();
 function preparationFailureReason(row) {
+  if (row.cleanup_state === "succeeded") return "创建失败，已清理。";
+  if (row.cleanup_state === "failed") return row.cleanup_error || "创建失败，清理受阻。";
+  if (["queued","running"].includes(row.cleanup_state)) return "创建失败，正在清理。";
   const detail = row.error_code === 'START_WORKTREE_PREPARATION_FAILED'
     && /Cannot read properties of (null|undefined)/.test(row.error_message ?? '')
     ? '工作区准备失败，可重试原派发。' : row.error_message;
@@ -46,7 +49,7 @@ export class CoordinationProgressService {
     return this.store.selectAll(`SELECT a.*,charge.status AS verification_status,charge.created_at AS verification_at,json_extract(d.request_json,'$.action') AS request_action,cr.completed_at AS reclaimed_at,cr.dispatch_id AS reclaimed_dispatch,op.status AS mailbox_project_status,
       json_extract(d.request_json,'$.closeoutMode') AS review_mode,
       json_extract(report.authorization_json,'$.purpose') AS report_purpose,report.disposition AS report_disposition,
-      review_turn.execution_status AS review_status,op.updated_at AS mailbox_updated_at,op.last_error AS mailbox_error,d.status AS dispatch_state,d.created_at AS dispatched_at,d.target_task_id,d.error_message,d.error_code,d.operation_id,d.updated_at,d.runtime_json,
+      review_turn.execution_status AS review_status,op.updated_at AS mailbox_updated_at,op.last_error AS mailbox_error,failed_task.id AS failed_task_id,cleanup.state AS cleanup_state,cleanup.error_message AS cleanup_error,d.status AS dispatch_state,d.created_at AS dispatched_at,d.target_task_id,d.error_message,d.error_code,d.operation_id,d.updated_at,d.runtime_json,
       t.title,t.current_session_id,t.lifecycle_state,t.deletion_status,s.status AS session_status,
       CASE WHEN t.deletion_status='deleted' OR delivery.state='completed' THEN (
         SELECT json_group_array(json_object('artifactId',p.artifact_id,'title',file.title,'version',p.version,'contentHash',p.content_hash))
@@ -61,6 +64,15 @@ export class CoordinationProgressService {
         OR json_extract(d.runtime_json,'$.managementExecutorSessionId') IS NOT NULL OR d.error_code='SHADOW_REVIEW_PENDING')
         THEN (SELECT op.status FROM agent_operations op WHERE op.session_id=t.current_session_id ORDER BY op.created_at DESC,op.rowid DESC LIMIT 1) ELSE NULL END AS latest_execution_status
       FROM coordination_progress_assignments a LEFT JOIN task_coordination_dispatches d ON d.dispatch_id=a.dispatch_id
+      LEFT JOIN tasks failed_task ON failed_task.rowid=(SELECT ft.rowid FROM tasks ft
+        WHERE d.status='failed' AND d.target_task_id IS NULL AND ft.created_by_session_id=d.source_session_id
+        AND ft.parent_task_id=d.parent_task_id AND ft.creation_state='failed'
+        AND ft.idempotency_key IN ('coordination:'||d.dispatch_id,'coordination:'||d.dispatch_id||':'||json_extract(d.request_json,'$.retryStartupOperationId'),
+          (SELECT prev.idempotency_key FROM project_session_startup_operations so JOIN tasks prev ON prev.id=so.task_id
+           WHERE so.startup_operation_id=json_extract(d.request_json,'$.retryStartupOperationId')))
+        ORDER BY ft.rowid DESC LIMIT 1)
+      LEFT JOIN task_deletion_operations cleanup ON cleanup.rowid=(SELECT cd.rowid FROM task_deletion_operations cd
+        WHERE cd.task_id=failed_task.id ORDER BY cd.rowid DESC LIMIT 1)
       LEFT JOIN verification_budget_charges charge ON charge.rowid=(
         SELECT c.rowid FROM verification_budget_charges c WHERE c.operation_id IN (
           SELECT d.operation_id UNION ALL
@@ -87,7 +99,7 @@ export class CoordinationProgressService {
       reclaimed:row.deletion_status==='deleted' && !row.reclamation_phase,
       dispatchId:row.dispatch_id,dispatchedAt:row.dispatched_at,verificationAt:row.verification_at,verificationStatus:row.verification_status,mailboxFailed:row.mailbox_project_status==='failed',
       mailboxWorkStatus:row.mailbox_project_status,
-      attentionOwner:row.delivery_id??row.dispatch_id??row.assignment_id,preparedState:row.state_json,assignmentId:row.assignment_id,taskId:row.target_task_id??row.task_id,sessionId:row.current_session_id,
+      attentionOwner:row.delivery_id??row.dispatch_id??row.assignment_id,preparedState:row.state_json,assignmentId:row.assignment_id,failedCreationTaskId:row.failed_task_id,taskId:row.target_task_id??row.task_id??row.failed_task_id,sessionId:row.current_session_id,
       title:row.title || row.requested_title || JSON.parse(row.state_json || '{}')?.title || '准备子任务',
       ...(row.files_json && row.files_json !== '[]' ? {deliverables: JSON.parse(row.files_json)} : {}),
       phase:row.reclamation_phase==='purge'||row.delivery_phase==='cleanup' ? 'reclamation'
@@ -171,7 +183,7 @@ export class CoordinationProgressService {
     }
     let preparedChanged=false;
     for(const fact of facts){const data=JSON.stringify(projectCoordinationAssignment(fact));if(data!==fact.preparedState){
-      this.store.db.run('UPDATE coordination_progress_assignments SET state_json=?,task_id=COALESCE(task_id,?) WHERE batch_id=? AND assignment_id=?',[data,fact.taskId,batchId,fact.assignmentId]);preparedChanged=true;}}
+      this.store.db.run('UPDATE coordination_progress_assignments SET state_json=?,task_id=COALESCE(task_id,?) WHERE batch_id=? AND assignment_id=?',[data,fact.failedCreationTaskId ? null : fact.taskId,batchId,fact.assignmentId]);preparedChanged=true;}}
     const planId=facts.some(fact=>fact.reclamationRequested) ? null : this.checklists?.repository.planForBatch(batchId);
     const requestId = /^coordination:(request:[^:]+):\d+$/.exec(batch.source_turn_id)?.[1];
     const reply = !planId && this.replyAnchor(session.id,batch.source_session_id,requestId,batch.source_turn_id);
@@ -208,13 +220,13 @@ export class CoordinationProgressService {
     const dispatchIds=[...new Set(plan.steps.map(s=>s.assignment?.dispatchId).filter(Boolean))];
     const batches=this.store.selectAll(`SELECT b.* FROM coordination_progress_batches b JOIN execution_plan_batches p ON p.batch_id=b.batch_id WHERE p.plan_id=? AND EXISTS(SELECT 1 FROM coordination_progress_assignments a WHERE a.batch_id=b.batch_id AND a.dispatch_id IN (SELECT value FROM json_each(?))) ORDER BY b.created_at,b.rowid`,[planId,JSON.stringify(dispatchIds)]);
     const latest=new Map();for(const batch of batches)for(const fact of this.facts(batch)){
-      const key=fact.taskId??fact.assignmentId, previous=latest.get(key);
+      const key=fact.failedCreationTaskId ? fact.assignmentId : fact.taskId??fact.assignmentId, previous=latest.get(key);
       if (!previous || (previous.dispatchedAt??'') <= (fact.dispatchedAt??'')) latest.set(key,fact);
     }
     const assignments=new Map(),waits=repository.waits(planId);
     for(const step of plan.steps)if(step.assignment){
       const resolved=this.checklists.resolveAssignment(plan.taskId,step.assignment);
-      const id=resolved.taskId??step.stepId,fact=latest.get(id);
+      const id=resolved.taskId??step.stepId,fact=latest.get(id)??latest.get(step.assignment.dispatchId);
       if (fact?.dispatchId && step.assignment.dispatchId && fact.dispatchId!==step.assignment.dispatchId) continue;
       const childRuntime=resolved.taskId&&this.store.selectOne(`SELECT r.* FROM execution_checklist_runtime r JOIN execution_checklist_plans p USING(plan_id)
         WHERE p.task_id=? AND r.enabled=1 AND r.state NOT IN ('completed','cancelled') ORDER BY r.updated_at DESC LIMIT 1`,[resolved.taskId]);

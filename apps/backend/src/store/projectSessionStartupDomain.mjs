@@ -52,7 +52,12 @@ class ProjectSessionStartupDatabase {
     return result;
   }
   listActive(taskId) { return this.store.selectAll("SELECT startup_operation_id FROM project_session_startup_operations WHERE task_id=? AND state IN ('allocated','worktree_prepared','session_bound','provider_bound','compensating')",[taskId]); }
-  listRecoverable() { return this.store.selectAll(`SELECT startup_operation_id,lease_expires_at FROM project_session_startup_operations WHERE state IN ('allocated','worktree_prepared','session_bound','provider_bound','compensating') OR (state='ready' AND dispatch_initial_turn=1 AND initial_turn_state='pending') ORDER BY allocated_at`,[]); }
+  listRecoverable() { return this.store.selectAll(`SELECT startup_operation_id,lease_expires_at FROM project_session_startup_operations WHERE state IN ('allocated','worktree_prepared','session_bound','provider_bound','compensating') OR (state='ready' AND dispatch_initial_turn=1 AND initial_turn_state='pending')
+    OR (state IN ('failed_manual_cleanup','failed_compensated') AND initial_turn_state<>'accepted'
+        AND EXISTS (SELECT 1 FROM tasks t WHERE t.id=project_session_startup_operations.task_id
+          AND t.parent_task_id IS NOT NULL AND t.creation_state='failed' AND COALESCE(t.deletion_status,'')='')
+        AND NOT EXISTS (SELECT 1 FROM project_session_startup_operations newer WHERE newer.task_id=project_session_startup_operations.task_id AND newer.rowid>project_session_startup_operations.rowid))
+    ORDER BY allocated_at`,[]); }
   #current(expected) {
     const current=this.#operation(expected?.startup_operation_id);
     if(!current || current.resource_version!==expected.resource_version || current.state!==expected.state)

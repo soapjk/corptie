@@ -348,6 +348,13 @@ export const projectWorkspaceDataHandlers={
  readTaskDeletionAuthorization(store,actor,taskId){
   const task=store.getTask(taskId);if(!task)return false;
   if(actor?.type==='user')return actor.id==='user:local-macos'||/^user:paired-device:[A-Za-z0-9_:-]{1,128}$/.test(String(actor.id??''));
+  if (actor?.type === "startup_cleanup") {
+    const latest = store.selectOne("SELECT startup_operation_id,state,initial_turn_state FROM project_session_startup_operations WHERE task_id=? ORDER BY rowid DESC LIMIT 1",[taskId]);
+    return Boolean(task.parent_task_id && task.creation_state === "failed" && !task.current_session_id &&
+      latest?.startup_operation_id === actor.id && latest.initial_turn_state !== "accepted" &&
+      ["failed_compensated","failed_manual_cleanup"].includes(latest.state) &&
+      !store.selectOne("SELECT 1 FROM tasks WHERE parent_task_id=? AND COALESCE(deletion_status,'')<>'deleted' LIMIT 1",[taskId]));
+  }
   if (actor?.type === "conflict_cleanup") {
     const job = store.getWorktreeIntegrationJob(actor.id), owner = job?.details.conflictAutomation;
     if (job?.status !== "completed" || owner?.taskId !== taskId || !owner.sessionId || !owner.workspaceId ||

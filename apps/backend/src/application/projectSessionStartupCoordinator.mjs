@@ -28,6 +28,7 @@ export class ProjectSessionStartupCoordinator {
     this.prepareWorktree = options.prepareWorktree;
     this.inspectWorktree = options.inspectWorktree;
     this.providerProjectSessionPort = options.providerProjectSessionPort;
+    this.requestFailedChildCleanup = options.requestFailedChildCleanup;
     this.compensateWorktree = options.compensateWorktree ?? null;
     this.onChanged = options.onChanged ?? (() => {});
     this.onReady = options.onReady ?? (() => {});
@@ -92,12 +93,27 @@ export class ProjectSessionStartupCoordinator {
         ? Promise.resolve((await this.#readyView(operation, true)))
         : this.#dispatchInitialTurn(operation, true);
     }
-    if (TERMINAL_FAILURE_STATES.has(operation.state)) return Promise.resolve(this.#failureView(operation));
+    if (TERMINAL_FAILURE_STATES.has(operation.state)) {
+      await this.#cleanupFailedChild(operation);
+      return this.#failureView(operation);
+    }
     if (!(await this.#takeLease(operation))) return Promise.resolve(this.#pendingView((await this.#operation(startupOperationId))));
     const promise = this.#drive(startupOperationId)
       .finally(() => this.inFlight.delete(startupOperationId));
     this.inFlight.set(startupOperationId, promise);
     return promise;
+  }
+
+  async #cleanupFailedChild(operation) {
+    if (!this.requestFailedChildCleanup || !TERMINAL_FAILURE_STATES.has(operation.state)) return;
+    const task = await this.store.getTask(operation.task_id);
+    if (!task?.parent_task_id || task.creation_state !== "failed" || task.deletion_status === "deleted" ||
+        operation.initial_turn_state === "accepted") return;
+    try {
+      await this.requestFailedChildCleanup(operation);
+    } catch (error) {
+      console.warn("[failed-child-cleanup]", operation.startup_operation_id, error.code, error.message);
+    }
   }
 
   async recoverInterruptedStarts() {
@@ -153,6 +169,7 @@ export class ProjectSessionStartupCoordinator {
           operation=await this.#database("reconcileAbandonedStartupEffect",operation,effect,recovered);
           if(TERMINAL_FAILURE_STATES.has(operation.state)) {
             this.onChanged("TaskChanged",{action:"startup-failed",entity:await this.store.getTask(operation.task_id)});
+            await this.#cleanupFailedChild(operation);
             return this.#failureView(operation);
           }
         }
@@ -275,7 +292,9 @@ export class ProjectSessionStartupCoordinator {
         throw error;
       }
       await timing.measure("startup.compensate", () => this.#failAndCompensate(operation, error));
-      error.startup = this.#failureView((await this.#operation(operationId)));
+      const failed = await this.#operation(operationId);
+      error.startup = this.#failureView(failed);
+      await this.#cleanupFailedChild(failed);
       throw error;
     }
   }
@@ -437,7 +456,12 @@ export class ProjectSessionStartupCoordinator {
         if(result?.manualRequired||result?.dirty) { failedStep="worktree_removed";manualRequired=true;if(result?.dirty) errorCode="START_COMPENSATION_DIRTY_WORKTREE"; }
         else if(result?.removed) completedSteps.push("worktree_removed");
       } catch(cause) { if(unknownOutcome(cause)) throw cause;failedStep="worktree_removed";manualRequired=true; }
-    } else if(allocation) completedSteps.push("worktree_preserved_verified_reuse");
+    } else if (allocation?.reused === true) {
+      completedSteps.push("worktree_preserved_verified_reuse");
+    } else if (allocation && !manualRequired) {
+      failedStep = "worktree_removed";
+      manualRequired = true;
+    }
     completedSteps.push("task_claim_released");
     await this.#database("completeProjectSessionCompensation",current,{status:manualRequired?'manual_required':'completed',completedSteps,failedStep},errorCode);
     this.onChanged("TaskChanged",{action:"startup-failed",entity:await this.store.getTask(current.task_id)});
