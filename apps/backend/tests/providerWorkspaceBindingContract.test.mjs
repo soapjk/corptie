@@ -8,8 +8,8 @@ import {
   persistedProviderWorkspaceProof
 } from "../src/agent-provider/providerWorkspaceBindingService.mjs";
 import { startupContextHash } from "../src/application/projectSessionStartupCoordinator.mjs";
-import { createCodexAppServerProvider } from "../src/agent-provider/providers/codexAppServerProvider.mjs";
-import { createClaudeAgentSdkProvider } from "../src/agent-provider/providers/claudeAgentSdkProvider.mjs";
+import { createCodexAcpProvider } from "../src/agent-provider/providers/codexAcpProvider.mjs";
+import { createClaudeAcpProvider } from "../src/agent-provider/providers/claudeAcpProvider.mjs";
 import { createOpenClackyProvider } from "../src/agent-provider/providers/openClackyProvider.mjs";
 import { ProviderProjectSessionPort } from "../src/agent-provider/providerProjectSessionPort.mjs";
 
@@ -38,10 +38,10 @@ test("Codex, Claude, and OpenClacky advertise and implement one workspace.bind c
   const codexOps = operations("codex:resource");
   const claudeOps = operations("claude:resource");
   const openOps = operations("openclacky:resource");
-  const codex = createCodexAppServerProvider({ ...codexOps, createSession() {} }, {
+  const codex = createCodexAcpProvider({ ...codexOps, createSession() {} }, {
     capabilities: [AGENT_PROVIDER_CAPABILITIES.SESSION_CREATE, AGENT_PROVIDER_CAPABILITIES.WORKSPACE_BIND]
   });
-  const claude = createClaudeAgentSdkProvider({}, claudeOps);
+  const claude = createClaudeAcpProvider({}, claudeOps);
   const openclacky = createOpenClackyProvider({}, openOps);
   const registry = new AgentProviderRegistry([codex, claude, openclacky]);
   const service = new ProviderWorkspaceBindingService({ registry });
@@ -59,10 +59,10 @@ test("Codex, Claude, and OpenClacky advertise and implement one workspace.bind c
 
 test("Codex, Claude, and OpenClacky traverse the same ProviderProjectSessionPort contract", async () => {
   const providers = [
-    createCodexAppServerProvider({ ...operations("codex:resource"), createSession() {} }, {
+    createCodexAcpProvider({ ...operations("codex:resource"), createSession() {} }, {
       capabilities: [AGENT_PROVIDER_CAPABILITIES.SESSION_CREATE, AGENT_PROVIDER_CAPABILITIES.WORKSPACE_BIND]
     }),
-    createClaudeAgentSdkProvider({}, operations("claude:resource")),
+    createClaudeAcpProvider({}, operations("claude:resource")),
     createOpenClackyProvider({}, operations("openclacky:resource"))
   ];
   const registry = new AgentProviderRegistry(providers);
@@ -86,7 +86,7 @@ test("Codex, Claude, and OpenClacky traverse the same ProviderProjectSessionPort
 });
 
 test("a Provider without workspace.bind fails explicitly instead of falling back to model Git discovery", async () => {
-  const provider = createCodexAppServerProvider({ createSession() {} }, {
+  const provider = createCodexAcpProvider({ createSession() {} }, {
     capabilities: [AGENT_PROVIDER_CAPABILITIES.SESSION_CREATE]
   });
   const service = new ProviderWorkspaceBindingService({ registry: new AgentProviderRegistry([provider]) });

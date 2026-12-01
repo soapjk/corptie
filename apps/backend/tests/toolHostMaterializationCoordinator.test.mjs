@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import os from "node:os";
 import test from "node:test";
-import { CODEX_TOOL_SCHEMA_CAPABILITIES } from "../src/agent-provider/providers/codexAppServerProvider.mjs";
+import { CODEX_TOOL_SCHEMA_CAPABILITIES } from "../src/agent-provider/providers/codexAcpProvider.mjs";
 import { codexAppliedToolProofIsCurrent } from "../src/application/codexToolPlanConfirmation.mjs";
 import { HostToolCatalog } from "../src/application/hostToolCatalog.mjs";
 import {

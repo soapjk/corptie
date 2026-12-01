@@ -6,7 +6,7 @@ import test from "node:test";
 import { messageDomainTestAdapter } from "./helpers/messageDomainTestAdapter.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { ClaudeAgentManager } from "../src/adapters/claudeAgentManager.mjs";
-import { createClaudeAgentSdkProvider } from "../src/agent-provider/providers/claudeAgentSdkProvider.mjs";
+import { createClaudeAcpProvider } from "../src/agent-provider/providers/claudeAcpProvider.mjs";
 import { AgentProviderRegistry } from "../src/agent-provider/agentProviderRegistry.mjs";
 import { SessionApplicationService } from "../src/agent-provider/sessionApplicationService.mjs";
 import { createSessionMessageOperation } from "../src/application/sessionMessageOperation.mjs";
@@ -42,19 +42,19 @@ for (const ordering of ["events-first", "receipt-first", "terminal-before-receip
         onTurnSettled: event => receive(mapClaudeTurnSettled({ event, binding, receivedAt: new Date().toISOString() }))
       });
       manager.start({ id: "native" });
-      // Stub only the SDK transport; the Manager, adapter, application, operation,
-      // event projector and SQLite repository all execute their production paths.
-      manager.ensureQueryStarted = async () => {};
+      // Stub the ACP prompt transport; keep the full delivery/projector path.
       let queued = 0;
-      manager.enqueueInput = session => {
-        queued++;
-        if (ordering === "terminal-before-receipt") {
-          manager.handleSdkMessage(session, { type: "result", subtype: "success", is_error: false, result: "Done" });
-          // A live session snapshot is not the acknowledgement's Turn identity.
-          session.currentTurnId = null;
-        }
+      let finish;
+      manager.ensureQueryStarted = async () => {
+        const conversation = { prompt: () => {
+          queued++;
+          if (ordering === "terminal-before-receipt") return Promise.resolve({ stopReason: "end_turn" });
+          return new Promise(resolve => { finish = resolve; });
+        } };
+        manager.get("native").query = conversation;
+        return conversation;
       };
-      const provider = createClaudeAgentSdkProvider(manager);
+      const provider = createClaudeAcpProvider(manager);
       const registry = new AgentProviderRegistry([provider]);
       const service = new SessionApplicationService({ registry, resolveSessionReference: () => reference });
       const operation = createSessionMessageOperation({ store: messageDomainTestAdapter(store), requireSessionReference: () => reference,
@@ -70,7 +70,8 @@ for (const ordering of ["events-first", "receipt-first", "terminal-before-receip
       assert.equal(store.getMessageDelivery("delivery").providerTurnId, "delivery");
       for (const event of events.splice(0)) project(event);
       if (ordering !== "terminal-before-receipt") {
-        manager.handleSdkMessage(manager.get("native"), { type: "result", subtype: "success", is_error: false, result: "Done" });
+        finish({ stopReason: "end_turn" });
+        await manager.get("native").queryTask;
         await new Promise(resolve => setImmediate(resolve));
         if (ordering === "receipt-first") {
           for (const event of events.splice(0)) project(event);

@@ -128,7 +128,7 @@ export function normalizeClaudeProviderError(error, options = {}) {
   ));
   const code = classification?.code?.startsWith("UPSTREAM_")
     ? classification.code
-    : sdkErrorCode(error) ?? classification?.code ?? "CLAUDE_REQUEST_FAILED";
+    : providerErrorCode(error) ?? classification?.code ?? "CLAUDE_REQUEST_FAILED";
   const statusCode = classification?.statusCode ?? (explicitStatus >= 400 && explicitStatus <= 599 ? explicitStatus : 502);
   const retryable = classification?.retryable ?? statusCode >= 500;
   const message = publicMessageForCode(code);
@@ -168,19 +168,7 @@ export function redactClaudeSecrets(value, secretValues = []) {
     .replace(/((?:api[-_ ]?key|authorization|bearer|token)\s*[:=]?\s*)[^\s,;]+/gi, "$1[REDACTED]");
 }
 
-export function claudeSdkResultError(message, options = {}) {
-  if (message?.subtype === "success" && message?.is_error !== true) return null;
-  return normalizeClaudeProviderError({
-    code: message?.error ?? message?.terminal_reason ?? message?.subtype,
-    status: message?.api_error_status,
-    message: [
-      ...(Array.isArray(message?.errors) ? message.errors : []),
-      typeof message?.result === "string" ? message.result : ""
-    ].filter(Boolean).join(" ") || String(message?.subtype ?? "Claude request failed")
-  }, options);
-}
-
-function sdkErrorCode(error) {
+function providerErrorCode(error) {
   const value = String(error?.code ?? "").toLowerCase();
   if (value === "authentication_failed") return "AUTHENTICATION_FAILED";
   if (value === "oauth_org_not_allowed") return "PERMISSION_DENIED";

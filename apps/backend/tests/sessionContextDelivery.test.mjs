@@ -4,8 +4,8 @@ import { SessionContextDelivery } from "../src/application/sessionContextDeliver
 import { SessionApplicationService } from "../src/agent-provider/sessionApplicationService.mjs";
 import { AgentProviderRegistry } from "../src/agent-provider/agentProviderRegistry.mjs";
 import { AGENT_PROVIDER_CAPABILITIES as C } from "../src/agent-provider/contracts.mjs";
-import { createCodexAppServerProvider } from "../src/agent-provider/providers/codexAppServerProvider.mjs";
-import { createClaudeAgentSdkProvider } from "../src/agent-provider/providers/claudeAgentSdkProvider.mjs";
+import { createCodexAcpProvider } from "../src/agent-provider/providers/codexAcpProvider.mjs";
+import { createClaudeAcpProvider } from "../src/agent-provider/providers/claudeAcpProvider.mjs";
 import { createOpenClackyProvider } from "../src/agent-provider/providers/openClackyProvider.mjs";
 import { mapCodexProviderNotification, mapClaudeProviderEvent } from "../src/application/providerEventEnvelope.mjs";
 import { mergeWorkerSessionContexts } from "../src/application/projectSessionContext.mjs";
@@ -88,8 +88,8 @@ for (const kind of ["codex", "claude", "openclacky"]) {
       return { turnId: "turn:context", delivery: "accepted" };
     };
     const provider = kind === "codex"
-      ? createCodexAppServerProvider({ send }, { capabilities: [C.CONVERSATION_SEND] })
-      : kind === "claude" ? createClaudeAgentSdkProvider({ send }) : createOpenClackyProvider({ send });
+      ? createCodexAcpProvider({ send }, { capabilities: [C.CONVERSATION_SEND] })
+      : kind === "claude" ? createClaudeAcpProvider({ send }) : createOpenClackyProvider({ send });
     let active = { ...reference, providerId: provider.descriptor.id };
     let currentContext = context();
     let overBudget = false;

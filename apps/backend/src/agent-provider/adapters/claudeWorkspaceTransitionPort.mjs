@@ -41,7 +41,7 @@ export class ClaudeWorkspaceTransitionPort {
 
   async deleteThread() {
     // A Claude logical route and its successor intentionally share the stable
-    // Corptie Provider session. Only the underlying SDK session is forked.
+    // Corptie Provider session. Only the underlying ACP session is forked.
     return { deleted: false };
   }
 

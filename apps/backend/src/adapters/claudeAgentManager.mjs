@@ -1,7 +1,7 @@
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { randomUUID } from "node:crypto";
-import { publicUserInput, validateInteractionAnswers } from "../application/interactionInput.mjs";
-import { question, elicitationInput, elicitationResponse, interactionError } from "../application/structuredInteraction.mjs";
+import { validateInteractionAnswers } from "../application/interactionInput.mjs";
+import { elicitationInput, elicitationResponse, interactionError } from "../application/structuredInteraction.mjs";
 import { acpMcpServers, acpPromptContent, openAcpConversation } from "./acpConversation.mjs";
 import { projectAcpUpdate } from "./acpTimeline.mjs";
 import { connectAcpAgent } from "./acpConnection.mjs";
@@ -10,22 +10,19 @@ import { createdAtFromOrNow } from "../utils/timestamps.mjs";
 import { defaultWorkspacePath } from "../utils/workspacePaths.mjs";
 import { providerMessageWithSessionContext } from "../utils/sessionContextMessage.mjs";
 import { recoverClaudeSessionIdentity } from "./claudeSessionIdentity.mjs";
-import { createClaudeSdkMessageHandler } from "./claudeSdkMessageHandler.mjs";
-import { ClaudeQueryInput } from "./claudeQueryInput.mjs";
 import { runClaudeBackgroundPrompt } from "./claudeBackgroundOperation.mjs";
 import { createClaudeTimelineWriter } from "./claudeTimelineWriter.mjs";
 import { timelineItem, timelineNotice } from "../domain/timelineItemContract.mjs";
 import { claudeSessionDetail, claudeSessionSummary, hasPendingChoices } from "./claudeSessionProjection.mjs";
 import {
+  finalizeClaudeTurnItems,
   unavailableClaudeAccountUsage,
   shortTitle
 } from "./claudeMessageProjection.mjs";
 import { claudePermissionMode, normalizeClaudeEffortLevel, normalizeClaudeRuntimeOptions } from "./claudeRuntimeOptions.mjs";
 export { normalizeClaudeEffortLevel, normalizeClaudeRuntimeOptions } from "./claudeRuntimeOptions.mjs";
-import { buildToolChoice, optionResolution, advanceAskUserChoice } from "./claudeChoiceProtocol.mjs";
 import {
   claudeConnectionTestOptions,
-  claudeProviderErrorDiagnostic,
   claudeSecretValues,
   normalizeClaudeProviderError
 } from "../agent-provider/providers/claudeProviderConfiguration.mjs";
@@ -38,29 +35,18 @@ export class ClaudeAgentManager {
     this.sessions = new Map();
     this.store = options.store ?? null;
     this.maxItems = options.maxItems ?? 2_000;
+    this.structuredPlanEvents = options.structuredPlanEvents !== false;
     this.onTurnSettled = options.onTurnSettled ?? null;
     this.onProviderEvent = options.onProviderEvent ?? null;
     this.resolveRuntimeOptions = options.resolveRuntimeOptions ?? null;
     this.environment = options.environment ?? (() => process.env);
     this.secretValues = () => [...claudeSecretValues(this.environment()),
       options.connectionOptions?.()?.settings?.apiKeyHelper].filter(Boolean);
-    this.structuredPlanEvents = options.structuredPlanEvents !== false;
     this.timelineWriter = createClaudeTimelineWriter({
       maxItems: () => this.maxItems,
       emitProviderEvent: (...args) => this.emitProviderEvent(...args)
     });
-    this.sdkMessageHandler = createClaudeSdkMessageHandler({
-      emitProviderEvent: (...args) => this.emitProviderEvent(...args),
-      appendItem: (...args) => this.appendItem(...args),
-      persistSessionIdentity: (session) => this.persistSessionIdentity(session),
-      settleToolResults: (...args) => this.settleToolResults(...args),
-      structuredPlanEvents: () => this.structuredPlanEvents,
-      appendPlanToolFallback: (...args) => this.appendPlanToolFallback(...args),
-      expireInteractions: (session) => this.expireInteractions(session),
-      environment: () => this.environment(),
-      upsertTaskProgressItem: (...args) => this.upsertTaskProgressItem(...args),
-      notifyTurnSettled: (...args) => this.notifyTurnSettled(...args)
-    });
+
   }
 
   start(input = {}) {
@@ -103,14 +89,8 @@ export class ClaudeAgentManager {
       pendingChoices: new Map(),
       query: null,
       queryTask: null,
-      queryClosed: false,
       interruptRequested: false,
-      activeTaskIds: new Set(),
-      hiddenTaskIds: new Set(),
-      deferredResult: null,
-      lastResult: null,
       turnState: "idle",
-      queryInput: new ClaudeQueryInput(),
       streamingAssistant: null
     };
     session.runtimeOptions = normalizeClaudeRuntimeOptions({
@@ -131,7 +111,7 @@ export class ClaudeAgentManager {
       };
     }
     this.sessions.set(id, session);
-    console.log(`[claude-sdk] session created id=${id} cwd=${session.cwd}`);
+    console.log(`[claude-acp] session created id=${id} cwd=${session.cwd}`);
     if (hasInitialPrompt) {
       void this.send(id, input.prompt.trim());
     }
@@ -266,11 +246,7 @@ export class ClaudeAgentManager {
     const conversation = await this.ensureQueryStarted(session);
     if (session.turnState !== "idle") throw new Error("Claude session is busy");
     session.interruptRequested = false;
-    session.activeTaskIds.clear();
-    session.deferredResult = null;
-    session.lastResult = null;
     session.streamingAssistant = null;
-    session.toolContinuationItemIds = new Set();
     session.status = "running";
     session.phase = "input_sent";
     session.turnState = "running";
@@ -291,7 +267,7 @@ export class ClaudeAgentManager {
       turnId,
       occurredAt: session.updatedAt
     });
-    console.log(`[claude-sdk] send queued id=${id} chars=${value.length}`);
+    console.log(`[claude-acp] send queued id=${id} chars=${value.length}`);
     session.queryTask = conversation.prompt(content).then(result => {
       if (session.query !== conversation || session.interruptRequested) return;
       if (result.stopReason === "cancelled") {
@@ -341,7 +317,7 @@ export class ClaudeAgentManager {
     if (session.query) {
       await session.query.configure("model", nextModel);
     }
-    // Do not publish a model which the live Query rejected.
+    // Do not publish a model which the ACP session rejected.
     session.currentModel = nextModel;
     session.updatedAt = new Date().toISOString();
     return this.toSessionSummary(session);
@@ -358,8 +334,7 @@ export class ClaudeAgentManager {
       error.code = "SESSION_BUSY";
       throw error;
     }
-    // An idle Query is recreated cheaply so the next instruction launches with
-    // the new effort level; a live Query applies it through flag settings.
+    // Apply the effort through ACP before publishing the new selection.
     if (session.query) {
       await session.query.configure("thought_level", nextLevel);
     }
@@ -381,7 +356,7 @@ export class ClaudeAgentManager {
 
     const permissionMode = claudePermissionMode(sandbox, approvalPolicy);
     if (session.turnState === "idle") {
-      // An idle Query can be recreated cheaply, ensuring all launch-time
+      // An idle ACP connection can be recreated, ensuring all launch-time
       // permission flags match before the next instruction.
       await this.closeIdleQuery(session);
     } else {
@@ -428,42 +403,33 @@ export class ClaudeAgentManager {
       try {
         await query.cancel();
       } catch (error) {
-        // Closing the Query below is the authoritative cancellation path. The
-        // SDK can reject interrupt() when its child process has already exited.
+        // Closing the ACP connection below is the authoritative cancellation path. The
+        // ACP connection can reject cancellation when its child process has already exited.
         const failure = normalizeClaudeProviderError(error, {
           secretValues: this.secretValues()
         });
-        console.warn(`[claude-sdk] interrupt request failed id=${session.id} code=${failure.code}`);
+        console.warn(`[claude-acp] interrupt request failed id=${session.id} code=${failure.code}`);
       }
 
-      // Claude background agents share the Query stream with their parent turn.
+      // Claude background agents share the ACP process with their parent turn.
       // Interrupting only the foreground turn can leave those agents alive, so
       // close the entire stream and resume it lazily on the next user message.
-      session.queryClosed = true;
-      session.queryInput.reset();
       try {
-        // Claude Agent SDK's Query.close() currently returns void, while some
-        // test doubles and older versions return a Promise. `await` supports
-        // both contracts; calling `.catch()` on the void result does not.
         await query.close();
       } catch (error) {
         const failure = normalizeClaudeProviderError(error, {
           secretValues: this.secretValues()
         });
-        console.warn(`[claude-sdk] query close failed id=${session.id} code=${failure.code}`);
+        console.warn(`[claude-acp] query close failed id=${session.id} code=${failure.code}`);
       }
       if (queryTask) await queryTask.catch(() => {});
       session.query = null;
       session.queryTask = null;
-      session.queryClosed = false;
     }
     this.resolveAllPendingChoices(session, "Claude Code turn interrupted in Corptie.");
     session.pendingChoice = null;
     session.pendingDecision = null;
     session.pendingChoices?.clear();
-    session.activeTaskIds.clear();
-    session.deferredResult = null;
-    session.lastResult = null;
     session.streamingAssistant = null;
     session.interruptRequested = false;
     session.turnState = "idle";
@@ -508,11 +474,7 @@ export class ClaudeAgentManager {
     session.pendingChoices.clear();
     session.query = null;
     session.queryTask = null;
-    session.queryClosed = false;
     session.interruptRequested = false;
-    session.activeTaskIds.clear();
-    session.deferredResult = null;
-    session.lastResult = null;
     session.streamingAssistant = null;
     session.lastInputAt = null;
     session.lastOutputAt = null;
@@ -531,15 +493,12 @@ export class ClaudeAgentManager {
   }
 
   async closeIdleQuery(session) {
-    session.queryClosed = true;
-    session.queryInput.reset();
     const query = session.query;
     const queryTask = session.queryTask;
     if (query) await query.close();
     if (queryTask) await queryTask.catch(() => {});
     session.query = null;
     session.queryTask = null;
-    session.queryClosed = false;
   }
 
   async close() {
@@ -559,9 +518,9 @@ export class ClaudeAgentManager {
     const decisions = new Set(session.pendingChoices.values());
     if (session.pendingDecision) decisions.add(session.pendingDecision);
     for (const pendingDecision of decisions) {
-      pendingDecision.resolve(allow
-        ? { behavior: "allow" }
-        : { behavior: "deny", message: "The updated Claude permission mode does not allow this pending action." });
+      const option = pendingDecision.choice.options.find(entry => allow
+        ? ["approve", "approve_always"].includes(entry.role) : entry.role === "deny");
+      pendingDecision.resolve(option ? { optionId: option.id } : null);
     }
     session.pendingChoices.clear();
     session.pendingChoice = null;
@@ -581,7 +540,6 @@ export class ClaudeAgentManager {
       return null;
     }
     this.resolveAllPendingChoices(session, "Session terminated in Corptie.");
-    session.queryClosed = true;
     session.turnState = "idle";
     session.status = "cancelled";
     session.phase = "cancelled";
@@ -594,7 +552,6 @@ export class ClaudeAgentManager {
   async delete(id, reference = {}) {
     const session = this.get(id);
     if (session) {
-      session.queryClosed = true;
       this.resolveAllPendingChoices(session, "Session deleted in Corptie.");
       session.query?.close();
       session.query = null;
@@ -644,7 +601,6 @@ export class ClaudeAgentManager {
           }
           const previousQuery = session.query;
           const previousQueryTask = session.queryTask;
-          session.queryClosed = true;
           await previousQuery?.close?.();
           if (previousQueryTask) await previousQueryTask.catch(() => {});
           if (session.query === previousQuery) session.query = null;
@@ -719,13 +675,8 @@ export class ClaudeAgentManager {
       pendingChoices: new Map(),
       query: null,
       queryTask: null,
-      queryClosed: false,
       interruptRequested: false,
-      activeTaskIds: new Set(),
-      deferredResult: null,
-      lastResult: null,
       turnState: "idle",
-      queryInput: new ClaudeQueryInput(),
       streamingAssistant: null
     };
     session.runtimeOptions = options.runtimeOptions
@@ -739,10 +690,10 @@ export class ClaudeAgentManager {
     this.sessions.set(id, session);
     await this.persistSessionIdentity(session);
     const startQuery = options.startQuery !== false;
-    console.log(`[claude-sdk] reconnecting id=${id} resume=${agentSessionId ?? "fresh"} startQuery=${startQuery}`);
+    console.log(`[claude-acp] reconnecting id=${id} resume=${agentSessionId ?? "fresh"} startQuery=${startQuery}`);
     if (startQuery && options.runtimeOptions) {
       // Explicit runtime preparation must finish before tool observation, even
-      // for a restored binding that has not acquired an SDK Session id yet.
+      // for a restored binding that has not acquired an ACP Session id yet.
       await this.ensureQueryStarted(session);
     } else if (agentSessionId && startQuery) {
       await this.ensureQueryStarted(session);
@@ -759,7 +710,7 @@ export class ClaudeAgentManager {
       error.safeToRetry = true;
       throw error;
     }
-    // Starting the SDK query is Claude's concrete resume/readiness boundary.
+    // Opening the ACP session is Claude's concrete resume/readiness boundary.
     // It performs no Turn and consumes no user message.
     await this.ensureQueryStarted(session);
     return { ready: true, providerSessionId: id };
@@ -786,15 +737,7 @@ export class ClaudeAgentManager {
       throw new Error("No active Claude choice prompt");
     }
 
-    if (pendingDecision.choice.kind === "ask-user" && advanceAskUserChoice(session, pendingDecision, option, {
-      markPendingChoiceItemsSelected: (...args) => this.markPendingChoiceItemsSelected(...args),
-      appendItem: (...args) => this.appendItem(...args)
-    })) {
-      return this.toSessionSummary(session);
-    }
-
-    const resolution = pendingDecision.choice.kind === "acp" ? { optionId: option.id } : optionResolution(pendingDecision.choice, option);
-    console.log(`[claude-sdk] choice selected id=${id} choiceId=${pendingDecision.choice.id ?? ""} option=${option.id} behavior=${resolution.behavior} updatedPermissions=${Array.isArray(resolution.updatedPermissions) ? resolution.updatedPermissions.length : 0}`);
+    const resolution = { optionId: option.id };
     pendingDecision.resolve(resolution);
     session.pendingChoices?.delete(pendingDecision.choice.id);
     session.pendingChoice = latestPendingChoice(session);
@@ -845,13 +788,13 @@ export class ClaudeAgentManager {
     session.queryStartTask = startTask;
     try {
       const startedQuery = await startTask;
-      console.log("[claude-sdk] query startup", JSON.stringify({
+      console.log("[claude-acp] query startup", JSON.stringify({
         sessionId: session.id, agentSessionId: session.agentSessionId ?? null, status: "started"
       }));
       return startedQuery;
     } catch (error) {
       if (!session.interruptRequested && error?.name !== "AbortError") logError("claude-sdk.query-startup", error, { sessionId: session.id });
-      console.error("[claude-sdk] query startup", JSON.stringify({
+      console.error("[claude-acp] query startup", JSON.stringify({
         sessionId: session.id, agentSessionId: session.agentSessionId ?? null, status: "failed"
       }));
       throw error;
@@ -910,32 +853,81 @@ export class ClaudeAgentManager {
     });
   }
 
-  handleSdkMessage(session, message) {
-    return this.sdkMessageHandler.handleSdkMessage(session, message);
-  }
-
   settleClaudeResult(session, result) {
-    return this.sdkMessageHandler.settleClaudeResult(session, result);
-  }
-
-  handleStreamEvent(session, message) {
-    return this.sdkMessageHandler.handleStreamEvent(session, message);
+    this.expireInteractions(session);
+    session.turnState = "idle";
+    session.phase = result.succeeded ? "ready" : "failed";
+    session.status = result.succeeded ? "complete" : "failed";
+    finalizeClaudeTurnItems(
+      session,
+      result.turnId,
+      result.succeeded ? "complete" : "failed"
+    );
+    if (!result.notified) {
+      result.notified = true;
+      const finalItem = session.items.findLast(item => item.turnId === result.turnId
+        && item.type === "agentMessage" && item.presentationRole === "final_answer");
+      if (finalItem) this.emitProviderEvent(session, {
+        type: "assistant.message.completed", turnId: result.turnId, item: { ...finalItem }
+      });
+      this.notifyTurnSettled(session, {
+        turnId: result.turnId,
+        status: result.succeeded ? "completed" : "failed",
+        error: result.succeeded ? null : {
+          code: result.failure?.code ?? "CLAUDE_REQUEST_FAILED",
+          message: result.text,
+          retryable: result.failure?.retryable === true
+        }
+      });
+    }
   }
 
   updateStreamingAssistant(session, text, options = {}) {
-    return this.sdkMessageHandler.updateStreamingAssistant(session, text, options);
-  }
-
-  inputStream(session) {
-    return session.queryInput.stream(() => session.queryClosed);
-  }
-
-  enqueueInput(session, message) {
-    session.queryInput.enqueue(message);
-  }
-
-  dequeueInput(session) {
-    return session.queryInput.dequeue(session.queryClosed);
+    const value = String(text ?? "");
+    if (!value) return null;
+    const existing = session.streamingAssistant;
+    if (!existing) {
+      const item = this.appendItem(session, {
+        // A Turn can contain many assistant messages separated by tool calls.
+        // Only deltas of this message share an id, never the entire Turn.
+        id: `${session.id}:stream:${session.currentTurnId ?? session.nextTurnSeq}:${session.nextItemSeq}`,
+        ...timelineItem({
+          type: "agentMessage",
+          agentName: session.agentName || "Claude Code",
+          canonical: { text: value },
+          presentationRole: "commentary"
+        }),
+        ...(options.providerMessageId ? { rawMetadataJSON: JSON.stringify({ forkPoint: { messageId: options.providerMessageId } }) } : {})
+      });
+      session.streamingAssistant = { itemId: item.id, text: value };
+      return item;
+    }
+    const index = session.items.findIndex((item) => item.id === existing.itemId);
+    if (index < 0) {
+      session.streamingAssistant = null;
+      return this.updateStreamingAssistant(session, value, options);
+    }
+    const item = {
+      ...session.items[index],
+      text: value,
+      ...(options.providerMessageId ? { rawMetadataJSON: JSON.stringify({
+        ...JSON.parse(session.items[index].rawMetadataJSON ?? "{}"),
+        forkPoint: { messageId: options.providerMessageId }
+      }) } : {}),
+      // ACP message completion closes a message, not the product Turn.
+      // Formal-answer promotion happens only when the Turn settles.
+      presentationRole: "commentary"
+    };
+    session.items[index] = item;
+    session.streamingAssistant = { itemId: item.id, text: value };
+    this.emitProviderEvent(session, {
+      type: "assistant.message.delta",
+      turnId: item.turnId,
+      itemId: item.id,
+      item,
+      occurredAt: session.updatedAt
+    });
+    return item;
   }
 
   toDetail(session) {
@@ -948,18 +940,6 @@ export class ClaudeAgentManager {
 
   appendItem(session, item) {
     return this.timelineWriter.appendItem(session, item);
-  }
-
-  appendPlanToolFallback(session, call, reason) {
-    return this.timelineWriter.appendPlanToolFallback(session, call, reason);
-  }
-
-  upsertTaskProgressItem(session, message, taskId, terminal) {
-    return this.timelineWriter.upsertTaskProgressItem(session, message, taskId, terminal);
-  }
-
-  settleToolResults(session, message) {
-    return this.timelineWriter.settleToolResults(session, message);
   }
 
   markPendingChoiceItemsSelected(session, optionId, choiceId = null) {
@@ -995,11 +975,11 @@ export class ClaudeAgentManager {
   resolveAllPendingChoices(session, message) {
     this.expireInteractions(session);
     for (const pendingDecision of session.pendingChoices?.values?.() ?? []) {
-      pendingDecision.resolve({ behavior: "deny", message });
+      pendingDecision.resolve(null);
     }
     session.pendingChoices?.clear?.();
     if (session.pendingDecision) {
-      session.pendingDecision.resolve({ behavior: "deny", message });
+      session.pendingDecision.resolve(null);
     }
     session.pendingChoice = null;
     session.pendingDecision = null;

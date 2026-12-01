@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { TurnExecutionProbeScheduler } from "../src/application/turnExecutionProbeScheduler.mjs";
 import { createTurnExecutionProbe } from "../src/application/turnExecutionProbeComposition.mjs";
-import { createCodexAppServerProvider } from "../src/agent-provider/providers/codexAppServerProvider.mjs";
+import { createCodexAcpProvider } from "../src/agent-provider/providers/codexAcpProvider.mjs";
 
 
 
@@ -92,8 +92,8 @@ test("composition reconciles through ingestion and suppresses automatic continua
 
 
 test("Codex advertises status query only when an adapter operation exists", () => {
-  assert.equal(createCodexAppServerProvider({}).descriptor.metadata.turnLiveness.supportsStatusProbe,false);
-  const provider=createCodexAppServerProvider({probeTurnExecution:async()=>({state:"unknown"})});
+  assert.equal(createCodexAcpProvider({}).descriptor.metadata.turnLiveness.supportsStatusProbe,false);
+  const provider=createCodexAcpProvider({probeTurnExecution:async()=>({state:"unknown"})});
   assert.equal(provider.descriptor.metadata.turnLiveness.supportsStatusProbe,true);
   assert.ok(provider.descriptor.capabilities.includes("turn.execution.probe"));
 });

@@ -3,12 +3,12 @@ import test from "node:test";
 import { AGENT_PROVIDER_CAPABILITIES } from "../src/agent-provider/contracts.mjs";
 import {
   CODEX_TOOL_SCHEMA_CAPABILITIES,
-  createCodexAppServerProvider
-} from "../src/agent-provider/providers/codexAppServerProvider.mjs";
+  createCodexAcpProvider
+} from "../src/agent-provider/providers/codexAcpProvider.mjs";
 import {
   CLAUDE_TOOL_SCHEMA_CAPABILITIES,
-  createClaudeAgentSdkProvider
-} from "../src/agent-provider/providers/claudeAgentSdkProvider.mjs";
+  createClaudeAcpProvider
+} from "../src/agent-provider/providers/claudeAcpProvider.mjs";
 import {
   createOpenClackyProvider,
   openClackyToolSchemaCapabilities
@@ -18,7 +18,7 @@ import { providerToolSchemaCapabilities } from "../src/agent-provider/toolSchema
 const noopManager = new Proxy({}, { get: () => () => null });
 
 test("Codex advertises generated authenticated MCP on the existing binding", async () => {
-  const provider = createCodexAppServerProvider({ createSession: () => null });
+  const provider = createCodexAcpProvider({ createSession: () => null });
   const capabilities = await providerToolSchemaCapabilities(provider);
   assert.deepEqual(capabilities, CODEX_TOOL_SCHEMA_CAPABILITIES);
   assert.equal(capabilities.bootstrapAttach, false);
@@ -36,7 +36,7 @@ test("Codex advertises generated authenticated MCP on the existing binding", asy
 });
 
 test("Claude exposes only catalog-backed authenticated MCP refresh", async () => {
-  const provider = createClaudeAgentSdkProvider(noopManager);
+  const provider = createClaudeAcpProvider(noopManager);
   const capabilities = await providerToolSchemaCapabilities(provider);
   assert.deepEqual(capabilities, CLAUDE_TOOL_SCHEMA_CAPABILITIES);
   assert.equal(capabilities.appendInPlace, false);

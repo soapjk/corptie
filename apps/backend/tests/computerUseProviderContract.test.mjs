@@ -2,16 +2,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { AgentProviderRegistry } from "../src/agent-provider/agentProviderRegistry.mjs";
 import { AGENT_PROVIDER_CAPABILITIES } from "../src/agent-provider/contracts.mjs";
-import { createCodexAppServerProvider } from "../src/agent-provider/providers/codexAppServerProvider.mjs";
-import { createClaudeAgentSdkProvider } from "../src/agent-provider/providers/claudeAgentSdkProvider.mjs";
+import { createCodexAcpProvider } from "../src/agent-provider/providers/codexAcpProvider.mjs";
+import { createClaudeAcpProvider } from "../src/agent-provider/providers/claudeAcpProvider.mjs";
 import { createOpenClackyProvider } from "../src/agent-provider/providers/openClackyProvider.mjs";
 import { computerUseAvailability } from "../src/application/computerUseRuntime.mjs";
 import { SkillMcpGateway } from "../src/application/skillMcpGateway.mjs";
 
 function providers() {
   return [
-    createCodexAppServerProvider({}, { capabilities: [] }),
-    createClaudeAgentSdkProvider({}, { attachTools: () => ({}) }),
+    createCodexAcpProvider({}, { capabilities: [] }),
+    createClaudeAcpProvider({}, { attachTools: () => ({}) }),
     createOpenClackyProvider({ probe: { capabilities: { toolHost: true } } }, { attachTools: () => ({}) })
   ];
 }

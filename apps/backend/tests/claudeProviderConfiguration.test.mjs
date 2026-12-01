@@ -3,15 +3,14 @@ import test from "node:test";
 import {
   claudeConnectionTestOptions,
   claudeProviderErrorDiagnostic,
-  claudeSdkResultError,
   normalizeClaudeProviderError,
   redactClaudeSecrets,
   validateClaudeProviderConfiguration
 } from "../src/agent-provider/providers/claudeProviderConfiguration.mjs";
-import { createClaudeAgentSdkProvider } from "../src/agent-provider/providers/claudeAgentSdkProvider.mjs";
+import { createClaudeAcpProvider } from "../src/agent-provider/providers/claudeAcpProvider.mjs";
 
 test("Claude Provider declares the common configuration and connection-test capabilities", () => {
-  const provider = createClaudeAgentSdkProvider({ testConnection: async () => ({ ok: true }) }, {
+  const provider = createClaudeAcpProvider({ testConnection: async () => ({ ok: true }) }, {
     environment: () => ({ ANTHROPIC_API_KEY: "sk-ant-environment-key-1234567890" })
   });
 
@@ -97,11 +96,11 @@ test("Claude errors classify authentication, permission, rate limits, timeout, n
 
 test("Claude SDK error results are safe and secrets are redacted from arbitrary diagnostic text", () => {
   const apiKey = "sk-ant-secret-value-12345678901234567890";
-  const error = claudeSdkResultError({
+  const error = normalizeClaudeProviderError({
     type: "result",
     subtype: "error_during_execution",
     is_error: true,
-    errors: [`401 invalid api key ${apiKey}`]
+    message: `401 invalid api key ${apiKey}`
   }, { secretValues: [apiKey] });
 
   assert.equal(error.code, "AUTHENTICATION_FAILED");
@@ -131,9 +130,9 @@ test("Claude query diagnostics preserve bounded process evidence without secrets
 });
 
 test("Claude gateway availability failures keep an actionable safe classification", () => {
-  const exhausted = claudeSdkResultError({
+  const exhausted = normalizeClaudeProviderError({
     subtype: "error_during_execution", is_error: true,
-    errors: ["API Error: 503 All target providers failed; token=private-value"]
+    message: "API Error: 503 All target providers failed; token=private-value"
   });
   assert.equal(exhausted.code, "UPSTREAM_PROVIDER_UNAVAILABLE");
   assert.equal(exhausted.statusCode, 503);

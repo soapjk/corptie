@@ -13,8 +13,8 @@ import {
   stableRecoveryHash
 } from "../src/application/sessionRecovery.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
-import { createCodexAppServerProvider } from "../src/agent-provider/providers/codexAppServerProvider.mjs";
-import { createClaudeAgentSdkProvider } from "../src/agent-provider/providers/claudeAgentSdkProvider.mjs";
+import { createCodexAcpProvider } from "../src/agent-provider/providers/codexAcpProvider.mjs";
+import { createClaudeAcpProvider } from "../src/agent-provider/providers/claudeAcpProvider.mjs";
 import { createOpenClackyProvider } from "../src/agent-provider/providers/openClackyProvider.mjs";
 import { ProviderEventIngestionService } from "../src/application/providerEventIngestionService.mjs";
 import {
@@ -38,8 +38,8 @@ const capabilityDescriptor = {
 };
 
 test("Codex, Claude, and OpenClacky advertise an explicit Provider-neutral recovery capability matrix", () => {
-  const codex = createCodexAppServerProvider({}, { capabilities: [] });
-  const claude = createClaudeAgentSdkProvider({});
+  const codex = createCodexAcpProvider({}, { capabilities: [] });
+  const claude = createClaudeAcpProvider({});
   const openClacky = createOpenClackyProvider({ probe: { protocolVersion: "test", capabilities: {} } });
   assert.deepEqual(codex.descriptor.metadata.sessionRecovery.capabilities, [
     "explicit_replay", "system_context_injection", "tool_result_history", "max_context_estimation"

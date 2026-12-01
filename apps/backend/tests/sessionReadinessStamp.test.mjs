@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { sessionReadinessStamp } from "../src/application/sessionReadinessStamp.mjs";
 import { SessionBindingReadinessProbe } from "../src/application/sessionBindingReadinessProbe.mjs";
-import { createClaudeAgentSdkProvider } from "../src/agent-provider/providers/claudeAgentSdkProvider.mjs";
+import { createClaudeAcpProvider } from "../src/agent-provider/providers/claudeAcpProvider.mjs";
 import { createOpenClackyProvider } from "../src/agent-provider/providers/openClackyProvider.mjs";
 
 test("readiness stamps cover route/options/permissions/catalog but exclude unrelated timeline and credentials", () => {
@@ -33,7 +33,7 @@ test("same-binding model/catalog changes during verification cannot publish read
 
 test("unsupported Providers reject reconciliation without launching queries or refreshing remote state", async () => {
   const manager = new Proxy({}, { get: () => () => { throw new Error("must not call manager"); } });
-  for (const provider of [createClaudeAgentSdkProvider(manager), createOpenClackyProvider(manager)]) {
+  for (const provider of [createClaudeAcpProvider(manager), createOpenClackyProvider(manager)]) {
     const result = await provider.probeBinding({ providerSessionId: "one" }, { reconcileOnly: true });
     assert.equal(result.ready, false);
     assert.equal(result.reasonCode, "PROVIDER_RECONCILIATION_UNSUPPORTED");
@@ -58,13 +58,13 @@ test("cached readiness never crosses runtime epochs and accepts only proof from 
 
 test("Claude query replacement and OpenClacky socket replacement invalidate pure local epochs", () => {
   const reference = { providerSessionId: "one" };
-  const session = { query: {}, queryClosed: false };
-  const claude = createClaudeAgentSdkProvider({ get: () => session });
+  const session = { query: {} };
+  const claude = createClaudeAcpProvider({ get: () => session });
   const first = claude.readinessEpoch(reference);
   assert.equal(claude.readinessEpoch(reference), first);
-  session.queryClosed = true;
+  session.query = null;
   assert.notEqual(claude.readinessEpoch(reference), first);
-  session.query = {}; session.queryClosed = false;
+  session.query = {};
   assert.notEqual(claude.readinessEpoch(reference), first);
   const sockets = new Map([["one", { readyState: 1 }]]);
   const clacky = createOpenClackyProvider({ sockets });

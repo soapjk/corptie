@@ -1,6 +1,6 @@
 import { ToolBootstrapBindingPreflight } from "../../application/toolBootstrapBindingPreflight.mjs";
 import { EmptyProviderBindingPreflight } from "../../application/emptyProviderBindingPreflight.mjs";
-import { CODEX_TOOL_SCHEMA_CAPABILITIES } from "../providers/codexAppServerProvider.mjs";
+import { CODEX_TOOL_SCHEMA_CAPABILITIES } from "../providers/codexAcpProvider.mjs";
 
 function isUnavailableEmptyBinding(error) {
   return error?.code === "PROVIDER_SESSION_UNAVAILABLE"

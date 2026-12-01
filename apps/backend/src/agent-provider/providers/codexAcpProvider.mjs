@@ -4,7 +4,7 @@ import {
   AGENT_PROVIDER_HEARTBEAT_RELIABILITY
 } from "../contracts.mjs";
 
-export const CODEX_APP_SERVER_PROVIDER_ID = "codex-app-server";
+export const CODEX_ACP_PROVIDER_ID = "codex-app-server";
 export const CODEX_TOOL_SCHEMA_CAPABILITIES = Object.freeze({
   bootstrapAttach: false,
   appendInPlace: false,
@@ -16,9 +16,9 @@ export const CODEX_TOOL_SCHEMA_CAPABILITIES = Object.freeze({
   capabilityRevision: "codex-acp:generated-mcp:1"
 });
 
-export function createCodexAppServerProvider(operations, options = {}) {
+export function createCodexAcpProvider(operations, options = {}) {
   return new CallbackAgentProvider({
-    id: CODEX_APP_SERVER_PROVIDER_ID,
+    id: CODEX_ACP_PROVIDER_ID,
     displayName: "Codex",
     transport: "acp",
     aliases: ["codex"],

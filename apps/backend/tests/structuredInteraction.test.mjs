@@ -77,10 +77,5 @@ test("Claude elicitation cancellation releases callbacks; neutral notices do not
   assert.equal((await pending).action, "cancel");
   assert.equal(session.pendingInteractions.size, 0);
   assert.equal(session.items.at(-1).status, "expired");
-  manager.handleSdkMessage(session, { type: "auth_status", uuid: "auth", output: ["secret-token"], isAuthenticating: true });
-  manager.handleSdkMessage(session, { type: "system", subtype: "compact_boundary", uuid: "compact", compact_metadata: {} });
-  manager.handleSdkMessage(session, { type: "tool_use_summary", uuid: "summary", summary: "检查完成" });
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(events.filter(e => e.type === "execution.notice").length, 3);
-  assert.equal(JSON.stringify(session.items).includes("secret-token"), false);
+
 });
