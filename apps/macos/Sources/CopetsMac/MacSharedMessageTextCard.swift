@@ -1248,6 +1248,7 @@ struct MeasuredMessageText: NSViewRepresentable {
                         && previous.substring(with: range) == next.substring(with: range)
                 }
             view.textStorage?.setAttributedString(text)
+            view.invalidateIntrinsicContentSize()
             if sameText || unchangedSelection { view.selectedRanges = selection }
             context.coordinator.text = text
         }
@@ -1258,7 +1259,7 @@ struct MeasuredMessageText: NSViewRepresentable {
     }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NativeTimelineTextView, context: Context) -> CGSize? {
         if let size { return size }
-        guard let container = nsView.textContainer, let manager = nsView.layoutManager else { return nil }
+        guard let container = nsView.textContainer else { return nil }
         let width = proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         // The SDK also asks for a natural size with an unspecified proposal.
         // Returning nil would collapse NSTextView's non-intrinsic height.
@@ -1269,9 +1270,10 @@ struct MeasuredMessageText: NSViewRepresentable {
         guard width != nil || naturalWidth > 0 else { return nil }
         let proposedSize = NSSize(width: width ?? naturalWidth, height: CGFloat.greatestFiniteMagnitude)
         if container.containerSize != proposedSize { container.containerSize = proposedSize }
-        manager.ensureLayout(for: container)
-        let used = manager.usedRect(for: container)
-        return .init(width: width ?? ceil(used.width), height: ceil(used.height))
+        // SwiftUI may measure a new value before updateNSView has installed it.
+        // Measure the current input, never the retained view's previous message.
+        let measured = NativeTextKitLayout.size(of: text, width: proposedSize.width, maximumLines: maximumLines)
+        return .init(width: width ?? measured.width, height: measured.height)
     }
 }
 

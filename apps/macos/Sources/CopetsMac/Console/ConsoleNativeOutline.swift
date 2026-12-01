@@ -200,15 +200,17 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
                 return AnyView(group.header.id(node.id).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading))
             }
             if let row = node.row {
-                return AnyView(HStack(spacing: 4) {
-                    parent.rowContent(row)
-                    if let group = node.owner?.group, group.rowTrailingDisclosureIndicator?(row) == true {
-                        ConsoleRowDisclosureButton(isExpanded: group.rowIsExpanded(row)) {
-                            group.rowExpansionChanged(row, !group.rowIsExpanded(row))
-                        }
-                        .padding(.trailing, 8)
-                    }
-                }.id(node.id).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading))
+                let disclosure: AnyView?
+                if let group = node.owner?.group, group.rowTrailingDisclosureIndicator?(row) == true {
+                    disclosure = AnyView(ConsoleRowDisclosureButton(isExpanded: group.rowIsExpanded(row)) {
+                        group.rowExpansionChanged(row, !group.rowIsExpanded(row))
+                    })
+                } else {
+                    disclosure = nil
+                }
+                return AnyView(parent.rowContent(row)
+                    .environment(\.consoleTrailingDisclosure, disclosure)
+                    .id(node.id).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading))
             }
             return AnyView(EmptyView())
         }

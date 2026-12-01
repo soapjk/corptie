@@ -2968,6 +2968,33 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         XCTAssertLessThanOrEqual(body.convert(used, to: clip).maxY, clip.bounds.maxY - 76)
     }
 
+    func testCommentaryGrowthKeepsEveryLineVisibleAboveDock() async throws {
+        for shared in [true, false] {
+            let h = makeHarness(followsLatest: true, useSharedTextCards: shared, height: 330)
+            h.window.setContentSize(.init(width: 540, height: 330))
+            h.coordinator.updateSkin(.codexFlat)
+            h.coordinator.setBottomClearance(76)
+            var reply = row(id: "commentary-wrap", text: "我会核对当前工作树", showsHeader: false)
+            reply.isCommentary = true
+            h.coordinator.apply(rows: [reply])
+            await settlePositionPublication()
+            let full = "我会核对当前工作树的启动、授权和工具回执代码，以及 MCP 和 ACP 对首次挂载的约定，再整理成按函数拆分的实施方案。"
+            reply = row(id: reply.id, revision: reply.contentRevision + 1, text: full, showsHeader: false)
+            reply.isCommentary = true
+            h.coordinator.apply(rows: [reply])
+            await settlePositionPublication()
+            let cell = try XCTUnwrap(h.tableView.view(atColumn: 0, row: 0, makeIfNecessary: false))
+            let body = try XCTUnwrap(textView(in: cell, identifier: "chat.timeline.body"))
+            let manager = try XCTUnwrap(body.layoutManager), container = try XCTUnwrap(body.textContainer)
+            manager.ensureLayout(for: container)
+            let used = manager.usedRect(for: container).offsetBy(dx: body.textContainerOrigin.x, dy: body.textContainerOrigin.y)
+            XCTAssertEqual(body.string.trimmingCharacters(in: .whitespacesAndNewlines), full)
+            XCTAssertTrue(body.visibleRect.insetBy(dx: -0.5, dy: -0.5).contains(used), "shared=\(shared)")
+            let clip = h.scrollView.contentView
+            XCTAssertLessThanOrEqual(body.convert(used, to: clip).maxY, clip.bounds.maxY - 76)
+        }
+    }
+
     private var clippedReplyRegressionText: String {
         """
         对，我刚才把**“Corptie 保存的访问令牌过期”说成了“账号过期”**，不准确。
