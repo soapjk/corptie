@@ -17,6 +17,25 @@ const executionMethods = new Set(["archiveThread", "deleteThread", "execResumeTh
   "readLastThreadTurn", "setThreadName", "updateThreadSettings", "unarchiveThread", "readThreadForLegacyHistoryRepair"]);
 const attachmentMethods = new Set(["resumeThread", "ensureThreadResumed", "inspectEmptyThreadForRouteCommit", "stabilizeRecoveryThread"]);
 
+// The per-profile transition chain is shared by every Session on the default
+// account. A head that never settles would queue all of them silently, so the
+// chain has a deadline and a queue-depth warning. Both are diagnostics only;
+// the settlement still throws `not_dispatched` for the caller to record.
+const EXECUTION_RUNTIME_ACQUIRE_TIMEOUT_MS = 60_000;
+const EXECUTION_RUNTIME_QUEUE_WARN_MS = 5_000;
+
+function executionRuntimeTimeout(code, message) {
+  return Object.assign(new Error(message), { code, dispatchState: "not_dispatched" });
+}
+
+function withDeadline(work, timeoutMs, makeError) {
+  let timer;
+  return Promise.race([
+    work,
+    new Promise((_, reject) => { timer = setTimeout(() => reject(makeError()), timeoutMs); })
+  ]).finally(() => clearTimeout(timer));
+}
+
 // Multiplexing stays entirely behind the existing Codex adapter port. Persist
 // the provider-thread environment before publishing a newly created Session.
 export function createCodexEnvironmentRuntime({ registry, environment, prepare, instructions,
@@ -106,7 +125,16 @@ export function createCodexEnvironmentRuntime({ registry, environment, prepare, 
     const id = profile.profileId;
     const account = executionAccount();
     const pending = accountTransitions.get(id) ?? Promise.resolve();
-    const operation = pending.catch(() => {}).then(async () => {
+    const queuedAt = Date.now();
+    const waitWarn = setTimeout(() => {
+      console.warn(`[codex-runtime-queue] profile=${id} waited=${Date.now() - queuedAt}ms pending=yes`);
+    }, EXECUTION_RUNTIME_QUEUE_WARN_MS);
+    const work = pending.catch(() => {}).then(async () => {
+      clearTimeout(waitWarn);
+      const waited = Date.now() - queuedAt;
+      if (waited >= EXECUTION_RUNTIME_QUEUE_WARN_MS) {
+        console.warn(`[codex-runtime-queue] profile=${id} acquiredAfter=${waited}ms`);
+      }
       await measure("codex.account-ready", () => assertProfileReady(account));
       if (executionAccount().profileId !== account.profileId) {
         throw switchError("CODEX_ACCOUNT_SWITCH_SUPERSEDED", "当前账号已再次变更，请重新准备会话。");
@@ -130,9 +158,15 @@ export function createCodexEnvironmentRuntime({ registry, environment, prepare, 
       state.inFlight++;
       return { runtime, release: () => { state.inFlight--; }, account };
     });
+    const operation = withDeadline(work, EXECUTION_RUNTIME_ACQUIRE_TIMEOUT_MS, () =>
+      executionRuntimeTimeout("CODEX_EXECUTION_RUNTIME_ACQUIRE_TIMEOUT",
+        "等待 Codex 执行环境超时，请稍后重试。"));
     accountTransitions.set(id, operation);
     try { return await operation; }
-    finally { if (accountTransitions.get(id) === operation) accountTransitions.delete(id); }
+    finally {
+      clearTimeout(waitWarn);
+      if (accountTransitions.get(id) === operation) accountTransitions.delete(id);
+    }
   };
   const withExecutionRuntime = async (profile, operation) => {
     const lease = await acquireExecutionRuntime(profile);

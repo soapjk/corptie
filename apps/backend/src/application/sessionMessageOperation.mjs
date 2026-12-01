@@ -9,6 +9,7 @@ import { isClearCommand, parseSlashCommand } from "../commands/unifiedCommands.m
 import { workspaceTransitionBlocksWork } from "../runtime/workspaceTransitionBarrier.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 import { providerDeliveryFailureStatus } from "./providerDeliveryStatus.mjs";
+import { createProviderDispatchTimeout, settleDispatchTimeout } from "./providerDispatchDeadline.mjs";
 import { parseParentChildStop } from "./parentChildStop.mjs";
 import { isDirectUserOperation } from "./manualChildStop.mjs";
 
@@ -22,8 +23,12 @@ export function createSessionMessageOperation({
   onTurnAccepted = () => {},
   ensureCollaborationAgentForSession, registerRuntimeQueuedWork,
   runtimeQueuePosition, publishProviderEventOutbox, scheduleAgentWorkDrain,
-  scheduleMemoryExtraction = null, stopChildren = null
+  scheduleMemoryExtraction = null, stopChildren = null, providerDispatchTimeoutMs = undefined
 }) {
+const withProviderDispatchDeadline = createProviderDispatchTimeout(
+  providerDispatchTimeoutMs == null ? {} : { timeoutMs: providerDispatchTimeoutMs }
+);
+
 async function recordDispatchError(error, sessionId, deliveryId, status, taskId) {
   const context = { sessionId, taskId, messageId: deliveryId, stage: error.stage ?? "provider_dispatch" };
   logError("message.dispatch", error, context);
@@ -261,15 +266,32 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   let result;
   let receipt;
   try {
-    const resolved = await resolvedConversationMessage(reference, message, latencyTrace);
-    const context = { before, latencyTrace, options, source, submit: options.submit, idempotencyKey: deliveryId };
-    result = validateConversationSendReceipt(deferClaim
-      ? await sessionApplicationService.sendMessageWithClaim(sessionId, resolved, context, claimDispatch)
-      : await sessionApplicationService.sendMessage(sessionId, resolved, context));
+    result = await withProviderDispatchDeadline((async () => {
+      const resolved = await resolvedConversationMessage(reference, message, latencyTrace);
+      const context = { before, latencyTrace, options, source, submit: options.submit, idempotencyKey: deliveryId };
+      const sendReceipt = deferClaim
+        ? await sessionApplicationService.sendMessageWithClaim(sessionId, resolved, context, claimDispatch)
+        : await sessionApplicationService.sendMessage(sessionId, resolved, context);
+      return validateConversationSendReceipt(sendReceipt);
+    })());
     receipt = await store.recordMessageDispatchReceipt({ sessionId: routedSessionId, deliveryId,
       reference: databaseReference(reference), result: databaseSendReceipt(result), timestamp: now(),
       operation: options.agentTask ? { taskId: options.agentTask.taskId, startedAt: options.agentTask.startedAt ?? null } : null });
   } catch (error) {
+    if (error.code === "PROVIDER_DISPATCH_TIMEOUT") {
+      try {
+        settleDispatchTimeout(store, emitEvent, {
+          sessionId: routedSessionId, deliveryId, messageId: source.messageId ?? options.agentTask?.source?.messageId ?? deliveryId,
+          bindingId: reference.bindingId, routingVersion: reference.routingVersion,
+          taskId: options.agentTask?.taskId ?? source.messageId, timestamp: now(), message: error.message
+        });
+        emitEvent("MessageDeliveryChanged", {
+          delivery: deliveryId ? store.getMessageDelivery(deliveryId) : null
+        }, { sessionId: routedSessionId, source });
+      } catch (settleError) {
+        logError("message.dispatch.timeout-settle", settleError, { sessionId: routedSessionId, deliveryId });
+      }
+    }
     if (!claim?.allowed) {
       if (!error.dispatchState) error.dispatchState = "not_sent";
       throw error;

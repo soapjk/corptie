@@ -271,3 +271,32 @@ test("a missing native thread reaches unified recovery with its original error a
   assert.deepEqual(prepared, [selected.home]);
   assert.equal(registry.forThread("original"), native);
 });
+
+test("a stalled shared transition times out and releases the queue for other sessions", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const profile = { profileId: "shared", mode: "native" };
+  let blockReady = true;
+  let resumeCount = 0;
+  const runtime = createCodexEnvironmentRuntime({
+    registry: { current: profile, forThread: () => profile }, maxEnvironments: 1,
+    environment: () => ({}), instructions: async () => "", prepare: async () => {},
+    assertProfileReady: () => blockReady ? new Promise(() => {}) : Promise.resolve(),
+    createRuntime: () => ({
+      client: { transport: { process: {}, initialized: true, pending: new Map() },
+        freshThreadIds: new Set(), serverRequestsByThread: new Map(),
+        threadResumePromises: new Map(), recoveryStabilizationThreads: new Map() },
+      close: async () => {}, ensureThreadResumed: async () => { resumeCount++; return { ready: true }; }
+    })
+  });
+  t.after(() => runtime.close());
+  const blocked = runtime.ensureThreadResumed("blocked", { cwd: "/workspace" });
+  const queued = runtime.ensureThreadResumed("queued", { cwd: "/workspace" });
+  t.mock.timers.tick(60_000);
+  await assert.rejects(blocked, error => error.code === "CODEX_EXECUTION_RUNTIME_ACQUIRE_TIMEOUT"
+    && error.dispatchState === "not_dispatched");
+  blockReady = false;
+  t.mock.timers.tick(1);
+  await assert.rejects(queued, error => error.code === "CODEX_EXECUTION_RUNTIME_ACQUIRE_TIMEOUT"
+    && error.dispatchState === "not_dispatched");
+  assert.equal(resumeCount, 0);
+});

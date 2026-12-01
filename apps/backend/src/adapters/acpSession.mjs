@@ -36,7 +36,13 @@ export async function openAcpSession(connection, { cwd, sessionId, mcpServers = 
       throw unsupported(`MCP transport ${server.type}`);
     }
   }
-  const setup = await agent.request(method, params);
+  // A resume/load RPC that never answers used to leave every Session queued
+  // on the shared Codex execution chain with no error. Bound the RPC so the
+  // caller can settle the dispatch instead of waiting forever.
+  const setup = await agent.request(method, params, {
+    cancellationSignal: AbortSignal.timeout(60_000),
+    stopWaitingOnCancel: true
+  });
   const id = setup.sessionId ?? sessionId;
   if (!id || (fork && id === sessionId)) throw new Error(`Invalid ${method} session identity`);
   return {
