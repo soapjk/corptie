@@ -62,6 +62,16 @@ export function resetDeliveryWake(store, effectId) {
       '$.phase','pending','$.claimId',NULL) WHERE outbox_id=?`, [effectId]);
 }
 
+// A completion can predate a subscription or its startup reconciliation.
+export function releaseCompletedChildWaits(store, after = "") {
+  const rows = store.selectAll(`SELECT w.effect_id FROM coordination_waits w
+    JOIN child_reclamation_receipts r ON r.task_id=w.subject
+    WHERE w.condition='child_reclaimed' AND r.completed_at IS NOT NULL
+      AND w.effect_id>? ORDER BY w.effect_id LIMIT 10`, [after]);
+  for (const {effect_id} of rows) store.db.run("DELETE FROM coordination_waits WHERE effect_id=?", [effect_id]);
+  return rows;
+}
+
 export const coordinationEffectHandlers = {
   readPendingCoordinationEffects(store, { limit = 50, kinds = null } = {}) {
     if(kinds!=null&&(!Array.isArray(kinds)||!kinds.length||kinds.some(kind=>!Object.hasOwn(COORDINATION_EFFECT_KINDS,kind))))fail("COORDINATION_EFFECT_KIND_INVALID");
@@ -134,6 +144,7 @@ export const coordinationEffectHandlers = {
       AND json_extract(payload_json,'$.hostId')=? AND json_extract(payload_json,'$.leaseUntil')<=? LIMIT 100`,
       [COORDINATION_EFFECT_TOPIC,hostId,now]);
     for (const row of orphans) reconcileCleanupClaim(store,row);
+    releaseCompletedChildWaits(store);
   },
   recoverCoordinationEffects(store, { after = "", limit = 100 } = {}) {
     const rows = store.selectAll(`SELECT * FROM coordination_effect_queue WHERE topic=? AND outbox_id>? AND (

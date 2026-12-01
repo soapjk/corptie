@@ -11,7 +11,7 @@ import {isMainThread} from 'node:worker_threads';
 import { DELIVERY_RECEIPT_MISSING, missingDeliveryReceipt } from "../domain/childDeliveryReceipt.mjs";
 import { ChildTaskDeliveryRepository } from './repositories/childTaskDeliveryRepository.mjs';
 import {assertChildDeliveryAuthority,presentChildDelivery} from './childTaskDeliveryDomainCommands.mjs';
-import {coordinationEffectHandlers,wakeChildDelivery,resetDeliveryWake} from './coordinationEffects.mjs';
+import {coordinationEffectHandlers,wakeChildDelivery,resetDeliveryWake,releaseCompletedChildWaits} from './coordinationEffects.mjs';
 import {coordinationDelegation} from '../domain/coordinationDelegation.mjs';
 import {createTaskWorktreeDatabaseDomain} from './taskWorktreeDomain.mjs';
 import {sessionHasActiveRun} from '../utils/sessionPresentation.mjs';
@@ -397,11 +397,7 @@ export class ChildTaskDeliveryDatabaseService {
     if (stage === 'released_descendants') {
       // Publish already satisfied waits before doing any per-job recovery.
       // The wait deletion trigger requeues the same effect in this transaction.
-      const rows = this.store.selectAll(`SELECT w.effect_id FROM coordination_waits w
-        JOIN child_reclamation_receipts r ON r.task_id=w.subject
-        WHERE w.condition='child_reclaimed' AND r.completed_at IS NOT NULL
-          AND w.effect_id>? ORDER BY w.effect_id LIMIT 10`, [after]);
-      for (const row of rows) this.store.db.run('DELETE FROM coordination_waits WHERE effect_id=?',[row.effect_id]);
+      const rows = releaseCompletedChildWaits(this.store,after);
       return finish(rows,'effect_id','operations');
     }
     if(stage==='operations'){
