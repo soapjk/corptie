@@ -95,7 +95,7 @@ export class ManagedSandboxStartupCoordinator {
     if (row.request_fingerprint !== fingerprint) {
       throw coded("START_IDEMPOTENCY_CONFLICT", "Managed Sandbox startup key is associated with different input.", 409);
     }
-    if (row.status === "ready") return (await this.#view(row, true));
+    if (row.status === "ready") return this.#finishReady(row, true);
 
     const rootPath = resolve(row.root_path);
     assertOwnedPath(this.root, rootPath);
@@ -105,7 +105,7 @@ export class ManagedSandboxStartupCoordinator {
       if (!session) {
         const create = span => this.providerProjectSessionPort.createSession({
           ...command, startupTiming: span,
-          projectId: authorization.projectId, workspaceId, executionStrategy: "managedSandbox",
+          projectId: authorization.projectId, taskTitle: task.title, workspaceId, executionStrategy: "managedSandbox",
           workspace: { canonicalWorktreePath: rootPath, canonicalExecutionPath: rootPath },
           trustedContext: this.#trustedContext(row, rootPath)
         });
@@ -149,7 +149,7 @@ export class ManagedSandboxStartupCoordinator {
         executionStrategy: "managedSandbox",
         workingDirectory: rootPath,
         startupOperationId: operationId,
-        dispatchInitialTurn: command.dispatchInitialTurn !== false
+        dispatchInitialTurn: false
       })); } catch(error) { if(isWorkspaceOutcomeUnknown(error))throw error;await this.#database('settleManagedSandboxEffect',activationClaim,{rejected:true,code:error.code});throw error; }
       (await this.#assertNotDeleting(command.taskId));
       const logical = (await this.store.getLogicalSessionByLegacySessionId(session.id));
@@ -170,20 +170,14 @@ export class ManagedSandboxStartupCoordinator {
         baseWorkspaceRevision: row.base_workspace_revision,
         toolContractHash: activation?.toolContractHash ?? null,
         instructionSourcesHash: activation?.instructionSourcesHash ?? null,
-        initialTurnState: command.dispatchInitialTurn === false ? "deferred" : "accepted",
+        initialTurnState: command.dispatchInitialTurn === false ? "deferred" : "pending",
         readyAt: now
       };
       const receipt = { ...unsignedReceipt, receiptHash: digest(stableJson(unsignedReceipt)) };
       try{await this.#database('commitManagedSandboxReady',operationId,command,receipt,session.id,activationClaim);}
       catch(error){throw workspaceOutcomeUnknown('Sandbox activation completed but ready commit is unconfirmed.',error);}
       this.onChanged("TaskChanged", { action: "startup-ready", entity: (await this.store.getTask(command.taskId)) });
-      if (command.dispatchInitialTurn !== false) {
-        return {
-          ...(await this.#view((await this.#row(operationId)), false)),
-          turnDispatch: { status: "accepted", errorCode: null }
-        };
-      }
-      return (await this.#view((await this.#row(operationId)), false));
+      return this.#finishReady(await this.#row(operationId), false);
     } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
       if(session?.id && (await this.#row(operationId))?.status!=='ready') {
@@ -191,6 +185,32 @@ export class ManagedSandboxStartupCoordinator {
       }
       await this.#database('recordManagedSandboxFailure',operationId,{code:error.code??'START_MANAGED_SANDBOX_FAILED',message:safeMessage(error)});
       throw error;
+    }
+  }
+
+  async #finishReady(row, replay) {
+    const view = await this.#view(row, replay);
+    if (!["pending", "failed"].includes(view.turnDispatch.status)) return view;
+    const id = row.execution_space_id;
+    const intent = await this.#database("readManagedSandboxTurnPrompt", id);
+    if (!intent) throw coded("START_INITIAL_TURN_INTENT_MISSING", "Sandbox startup message intent is missing.", 409);
+    try {
+      await this.providerProjectSessionPort.activateSession({ session: view.session, taskId: row.task_id,
+        activationProof: view.receipt, startupOperationId: id, dispatchInitialTurn: true, initialPrompt: intent.prompt });
+    } catch (error) {
+      if (isWorkspaceOutcomeUnknown(error)) throw error;
+      await this.#database("settleManagedSandboxTurn", id, "START_INITIAL_TURN_FAILED");
+      error.startup = { ...view, turnDispatch: { status: "failed", errorCode: "START_INITIAL_TURN_FAILED" } };
+      throw error;
+    }
+    await this.#database("settleManagedSandboxTurn", id, null);
+    return { ...view, turnDispatch: { status: "accepted", errorCode: null } };
+  }
+
+  async recoverPendingTurns() {
+    for (const {id} of await this.#database("listManagedSandboxPendingTurns")) {
+      try { await this.#finishReady(await this.#row(id), true); }
+      catch (error) { console.warn("[sandbox-initial-turn]", id, error.code); }
     }
   }
 

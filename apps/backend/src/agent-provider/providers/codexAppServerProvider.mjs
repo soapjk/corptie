@@ -49,6 +49,7 @@ export function createCodexAppServerProvider(operations, options = {}) {
     },
     capabilities: options.capabilities ?? [
       AGENT_PROVIDER_CAPABILITIES.SESSION_CREATE,
+      ...(operations.warmSessionRuntime ? [AGENT_PROVIDER_CAPABILITIES.SESSION_RUNTIME_WARMUP] : []),
       ...(typeof operations.forkSession === "function" ? [AGENT_PROVIDER_CAPABILITIES.SESSION_FORK] : []),
       ...(typeof operations.forkSession === "function" ? [AGENT_PROVIDER_CAPABILITIES.SESSION_FORK_WHILE_BUSY] : []),
       AGENT_PROVIDER_CAPABILITIES.SESSION_RESUME,

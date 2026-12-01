@@ -8,7 +8,7 @@ export function createSessionCreationOperation({
   desiredToolDomainIds, assertDirectory, emitEvent, sendUnifiedSessionMessage
 }) {
   const { reserveSessionTitle } = sessionTitleReservations;
-  async function createSessionThroughApplication(providerId, input = {}, context = {}) {
+  async function createSessionThroughApplication(providerId, input = {}, context = {}, bindBeforeReady = null) {
     if (context.forkSource) {
       const reference = context.forkSource.reference;
       const materialization = await store.getSessionToolCatalogMaterialization(reference.logicalSessionId, reference.bindingId);
@@ -41,13 +41,14 @@ export function createSessionCreationOperation({
         const operationId = context.forkRequestId ?? (await sessionForkService.forTask(context.taskId))?.request_id;
         if (operationId) await sessionForkService.recordTarget(operationId, createdSession.id);
       }
-      const session = input.sessionKind
+      let session = input.sessionKind
         ? (await store.setSessionKind(createdSession.id, input.sessionKind, context.actorId) ?? {
             ...createdSession,
             sessionKind: input.sessionKind,
             agentId: context.actorId ?? null
           })
         : createdSession;
+      if (bindBeforeReady) session = await bindBeforeReady(session) ?? session;
       if (!["coordination-shadow", "coordination-request"].includes(context.source)) emitEvent("SessionStarted", {
         session,
         provider: providerId,

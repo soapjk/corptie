@@ -30,6 +30,7 @@ export function createProviderRuntimeRegistryComposition({
     claudeProvider: claudeProviderRuntime,
     codexOperations: {
       prepareSessionInput: prepareCodexProviderSessionInput,
+      warmSessionRuntime: () => codexRuntime.initialize(),
       createSession: createCodexProviderSession,
       forkSession: forkCodexSession,
       resumeSession: resumeCodexProviderSession,

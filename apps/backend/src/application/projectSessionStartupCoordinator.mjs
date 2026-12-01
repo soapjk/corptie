@@ -49,13 +49,13 @@ export class ProjectSessionStartupCoordinator {
     if (typeof this.onReady !== "function") throw new TypeError("ProjectSessionStartupCoordinator onReady must be a function.");
   }
 
-  async start(input = {}) {
+  async start(input = {}, authorization = null) {
     const operation = (await this.#allocate(input));
     if (operation.state === "ready") return this.#finishReady(operation, true);
     if (TERMINAL_FAILURE_STATES.has(operation.state)) return this.#failureView(operation);
     const running = this.inFlight.get(operation.startup_operation_id);
     if (running) return running;
-    const promise = this.#drive(operation.startup_operation_id)
+    const promise = this.#drive(operation.startup_operation_id, authorization)
       .finally(() => this.inFlight.delete(operation.startup_operation_id));
     this.inFlight.set(operation.startup_operation_id, promise);
     return promise;
@@ -81,6 +81,13 @@ export class ProjectSessionStartupCoordinator {
     const operation = (await this.#operation(requiredText(startupOperationId, "startupOperationId")));
     if (!operation) throw coded("START_REFERENCE_INVALID", "Startup operation was not found.", 404, false);
     if (operation.state === "ready") {
+      if (operation.dispatch_initial_turn && operation.initial_turn_state !== "accepted") {
+        const pending = await this.#database("readPendingProjectSessionStartupEffect", operation);
+        if (pending?.phase === "dispatch_initial_turn" && pending.owner !== this.leaseOwner && !startupOwnerAlive(pending.owner)) {
+          // Admission uses a stable delivery ID. Release the dead caller's claim and recover that delivery.
+          await this.#database("resolveProjectSessionStartupEffect", pending, { recovery: "resume_same_delivery" });
+        }
+      }
       return operation.dispatch_initial_turn === 0 || operation.initial_turn_state === "accepted"
         ? Promise.resolve((await this.#readyView(operation, true)))
         : this.#dispatchInitialTurn(operation, true);
@@ -114,14 +121,14 @@ export class ProjectSessionStartupCoordinator {
     return sha256(canonicalJson(unsigned)) === receiptHash;
   }
 
-  async #drive(operationId) {
+  async #drive(operationId, authorization = null) {
     const operation = (await this.#operation(operationId));
     const timing = createStartupTiming({ startupOperationId: operationId, taskId: operation?.task_id,
       providerId: operation?.provider_id, attempt: operation?.attempt });
-    return timing.measure("startup.total", span => this.#driveMeasured(operationId, span));
+    return timing.measure("startup.total", span => this.#driveMeasured(operationId, span, authorization));
   }
 
-  async #driveMeasured(operationId, timing) {
+  async #driveMeasured(operationId, timing, authorization) {
     let operation = (await this.#operation(operationId));
     try {
       if (!operation) throw coded("START_REFERENCE_INVALID", "Startup operation disappeared.", 404, false);
@@ -151,23 +158,32 @@ export class ProjectSessionStartupCoordinator {
         }
       }
       (await this.#assertNotDeleting(operation));
-      const context = await timing.measure("startup.authorize", () => this.authorizeStart(this.#inputFor(operation)));
+      const context = authorization ?? await timing.measure("startup.authorize", () => this.authorizeStart(this.#inputFor(operation)));
       operation = (await this.#operation(operationId));
 
+      let sessionContext;
       let allocation = jsonObject(operation.allocation_json);
       if (operation.state === "allocated") {
         try {
           operation = await this.#runEffect(operation,"prepare_worktree",async()=>{
-          allocation = await timing.measure("startup.worktree.prepare", span => this.prepareWorktree({
+          sessionContext = this.providerProjectSessionPort.prepareSessionContext?.({
+            ...this.#inputFor(operation), projectId: context.projectId, taskTitle: context.taskTitle, startupTiming: timing
+          });
+          // Observe both promises immediately. Workspace creation must settle before compensation.
+          // A warmup failure leaves ordinary createSession responsible for its own runtime.
+          const warmup = timing.measure("startup.provider.warmup", () =>
+            this.providerProjectSessionPort.warmSessionRuntime?.(operation.provider_id));
+          const [prepared] = await Promise.allSettled([timing.measure("startup.worktree.prepare", span => this.prepareWorktree({
             startupOperationId: operationId,
             taskId: operation.task_id,
             repositoryId: operation.repository_id,
             idempotencyKey: operation.idempotency_key,
-            expectedTaskVersion: operation.expected_task_version, startupTiming: span
-          }));
-          allocation = (await this.store.getTask(operation.task_id))?.parent_task_id
-            ? normalizeAllocation(allocation, operation)
-            : await timing.measure("startup.worktree.verify", span => this.#verifiedAllocation(operation, allocation, span));
+            expectedTaskVersion: operation.expected_task_version, startupTiming: span, sessionContext
+          })), sessionContext, warmup]);
+          if (prepared.status === "rejected") throw prepared.reason;
+          allocation = prepared.value;
+          // prepareWorktree returns the verified allocation. Reinspect stored allocations on recovery.
+          allocation = normalizeAllocation(allocation, operation);
           return allocation;
           },(value,effect)=>this.#recordWorktree(operation,value,effect));
         } catch (error) {
@@ -188,7 +204,7 @@ export class ProjectSessionStartupCoordinator {
               projectId: context.projectId,
               repositoryId: context.repositoryId,
               taskTitle: context.taskTitle,
-              workspace: allocation,
+              workspace: allocation, sessionContext,
               startupOperationId: operationId,
               trustedContext: this.#trustedSnapshot(operation, allocation), startupTiming: span
             })),async(value,effect)=>{ session=value;return this.#recordSession(operation,value,allocation,effect); });
@@ -233,9 +249,7 @@ export class ProjectSessionStartupCoordinator {
         try {
           operation = await timing.measure("startup.provider.activate", span => this.#ensureProviderActivated(operation, allocation, span));
         } catch (error) {
-          throw operation.dispatch_initial_turn === 0
-            ? phaseFailure(error, "START_PROVIDER_BINDING_FAILED", "provider_activation")
-            : phaseFailure(error, "START_INITIAL_TURN_FAILED", "initial_turn");
+          throw phaseFailure(error, "START_PROVIDER_BINDING_FAILED", "provider_activation");
         }
         (await this.#assertNotDeleting(operation));
         const ready = (await this.#commitReady(operation, allocation));
@@ -334,12 +348,12 @@ export class ProjectSessionStartupCoordinator {
     if (!binding) throw coded("START_PROVIDER_BINDING_FAILED", "Provider binding disappeared before activation.", 409, true);
     if (binding.activation_proof_json) {
       this.#verifiedActivationProof(binding,jsonObject(binding.activation_proof_json),allocation);
-      if(operation.dispatch_initial_turn===0 || operation.initial_turn_state==='accepted') return operation;
+      return operation;
     }
     const session=await this.store.getSession(operation.legacy_session_id);
     return this.#runEffect(operation,"activate_provider",()=>this.providerProjectSessionPort.activateSession({
       ...this.#inputFor(operation),...this.#providerBindingInput(operation,binding,allocation),session,
-      startupOperationId:operation.startup_operation_id,dispatchInitialTurn:operation.dispatch_initial_turn!==0,
+      startupOperationId:operation.startup_operation_id,dispatchInitialTurn:false,
       ...(startupTiming?{startupTiming}:{})
     }),(proof,effect)=>this.#database("recordProjectSessionProviderActivation",operation,allocation,proof,effect));
   }
@@ -459,7 +473,7 @@ export class ProjectSessionStartupCoordinator {
     try {
       await this.#runEffect(operation,"dispatch_initial_turn",()=>this.providerProjectSessionPort.activateSession({
         ...this.#inputFor(operation),session:ready.session,receipt:ready.receipt,startupOperationId:operation.startup_operation_id,
-        activationProof:jsonObject(binding?.activation_proof_json),dispatchInitialTurn:true
+        providerBindingId:operation.provider_binding_id,activationProof:jsonObject(binding?.activation_proof_json),dispatchInitialTurn:true
       }),(_,effect)=>this.#database("recordProjectSessionInitialTurnReceipt",operation,effect));
       return {...ready,turnDispatch:{status:'accepted',errorCode:null}};
     } catch(cause) {

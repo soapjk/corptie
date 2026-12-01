@@ -52,3 +52,27 @@ for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) {
     await service.createSessionForRouteTransition(providerId, { title: "旧会话，标题" });
   });
 }
+
+test("creation publishes readiness and admits the first message after required associations", async () => {
+  const order = [];
+  const session = { id: "session:bound" };
+  const operation = createSessionCreationOperation({
+    store: { getSession: () => session },
+    sessionTitleReservations: { reserveSessionTitle: async () => () => {} },
+    assertDirectory: async () => {},
+    sessionApplicationService: { createSession: async () => session },
+    emitEvent: () => order.push("ready"),
+    sendUnifiedSessionMessage: async () => order.push("message")
+  });
+  const input = { title: "Chat", cwd: "/tmp", prompt: "Hello" };
+  await operation.createSessionThroughApplication("test", input, {}, async () => {
+    await Promise.resolve();
+    order.push("bind");
+  });
+  assert.deepEqual(order, ["bind", "ready", "message"]);
+  order.length = 0;
+  await assert.rejects(operation.createSessionThroughApplication("test", input, {}, async () => {
+    throw new Error("binding failed");
+  }), /binding failed/);
+  assert.deepEqual(order, []);
+});

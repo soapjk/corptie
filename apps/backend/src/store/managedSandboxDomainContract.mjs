@@ -1,4 +1,7 @@
 export const managedSandboxDomainOperations=Object.freeze({
+listManagedSandboxPendingTurns:Object.freeze({method:"listManagedSandboxPendingTurns",kind:"read"}),
+readManagedSandboxTurnPrompt:Object.freeze({method:"readManagedSandboxTurnPrompt",kind:"read"}),
+settleManagedSandboxTurn:Object.freeze({method:"settleManagedSandboxTurn",kind:"write"}),
 allocateManagedSandboxStartup:Object.freeze({method:"allocateManagedSandboxStartup",kind:"write"}),
 readManagedSandboxStartup:Object.freeze({method:"readManagedSandboxStartup",kind:"read"}),
 readManagedSandboxReceipt:Object.freeze({method:"readManagedSandboxReceipt",kind:"read"}),

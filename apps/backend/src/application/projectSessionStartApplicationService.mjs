@@ -33,7 +33,7 @@ export class ProjectSessionStartApplicationService {
       }
       return this.managedSandboxCoordinator.start(command, authorized);
     }
-    return this.coordinator.start({ ...command, providerId: authorized.providerId });
+    return this.coordinator.start({ ...command, providerId: authorized.providerId }, authorized);
   }
 
   async cancelForTaskDeletion(taskId) {

@@ -111,9 +111,9 @@ class ProjectSessionStartupDatabase {
       this.store.db.run(`UPDATE project_session_startup_bindings SET tool_contract_hash=?,instruction_sources_hash=?,activation_proof_json=?,resource_version=resource_version+1 WHERE provider_binding_id=? AND status='binding' AND activation_proof_json IS NULL`,[verified.toolContractHash,verified.instructionSourcesHash,canonicalJson(verified),binding.provider_binding_id]);
       requireSingleRowChange(this.store,"Provider activation proof lost its binding claim.");
     }
-    this.store.db.run(`UPDATE project_session_startup_operations SET resource_version=?,initial_turn_state=CASE WHEN dispatch_initial_turn=1 THEN 'accepted' ELSE initial_turn_state END,initial_turn_error_code=NULL,updated_at=? WHERE startup_operation_id=? AND state='provider_bound' AND resource_version=?`,[nextVersion,now,operation.startup_operation_id,operation.resource_version]);
+    this.store.db.run(`UPDATE project_session_startup_operations SET resource_version=?,initial_turn_error_code=NULL,updated_at=? WHERE startup_operation_id=? AND state='provider_bound' AND resource_version=?`,[nextVersion,now,operation.startup_operation_id,operation.resource_version]);
     requireSingleRowChange(this.store,"Provider activation proof lost its startup claim.");
-    this.#insertAudit(operation,'startup.provider_activated',operation.resource_version,nextVersion,{toolContractHash:verified.toolContractHash,instructionSourcesHash:verified.instructionSourcesHash,initialTurnAccepted:operation.dispatch_initial_turn!==0});
+    this.#insertAudit(operation,'startup.provider_activated',operation.resource_version,nextVersion,{toolContractHash:verified.toolContractHash,instructionSourcesHash:verified.instructionSourcesHash,initialTurnAccepted:operation.initial_turn_state==="accepted"});
     this.resolveEffect(effect,{providerResourceId:verified.providerResourceId});
     return this.#operation(operation.startup_operation_id);
   }
@@ -562,7 +562,7 @@ class ProjectSessionStartupDatabase {
          WHERE id=? AND resource_version=? AND lifecycle_state='todo'
            AND current_session_id IS NULL
            AND COALESCE(deletion_status, '')=''`,
-        [session.id, operation.dispatch_initial_turn === 0 ? "idle" : "running",
+        [session.id, operation.initial_turn_state === "accepted" ? "running" : "idle",
           operation.assignee_agent_id, now, operation.task_id,
           operation.expected_task_version]
       );

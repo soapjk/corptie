@@ -105,14 +105,13 @@ export function createEntitySessionLaunchers({
         agent: agent.name,
         sessionKind: "assistantChat"
       },
-      { source: "agent", actorId: agent.agentId }
+      { source: "agent", actorId: agent.agentId },
+      async created => {
+        await collaborationCore.bindSession({ agentId: agent.agentId, sessionId: created.id });
+        if (isPlatformAssistant(agent)) await store.grantSessionCapability(created.id, "platform.manage");
+      }
     );
-    // 把自由会话归属到该 Agent，使 GET /agents/:id/sessions 与前端按 Agent 分组能定位到它。
-    await collaborationCore.bindSession({ agentId: agent.agentId, sessionId: session.id });
-    if (isPlatformAssistant(agent)) {
-      await store.grantSessionCapability(session.id, "platform.manage");
-    }
-    return await store.getSession(session.id) ?? session;
+    return session;
   }
 
   async function launchProjectChatSession({ agent, project, providerId: requestedProviderId, title, prompt: requestedPrompt }) {
@@ -147,10 +146,13 @@ export function createEntitySessionLaunchers({
         sessionKind: "projectChat",
         runtimeWorkspaceRoots: workspacePaths.length > 0 ? workspacePaths : [cwd]
       },
-      { source: "project", actorId: agent.agentId, projectId: project.id, sessionKind: "projectChat" }
+      { source: "project", actorId: agent.agentId, projectId: project.id, sessionKind: "projectChat" },
+      async created => {
+        await collaborationCore.bindSession({ agentId: agent.agentId, sessionId: created.id });
+        return store.bindSessionToProject(created.id, project.id);
+      }
     );
-    await collaborationCore.bindSession({ agentId: agent.agentId, sessionId: session.id });
-    return store.bindSessionToProject(session.id, project.id);
+    return session;
   }
 
   async function ensureProjectChatSession(project) {

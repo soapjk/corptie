@@ -6,6 +6,7 @@ import { ManagedSandboxStartupCoordinator } from "./managedSandboxStartupCoordin
 import { ProjectSessionStartApplicationService } from "./projectSessionStartApplicationService.mjs";
 import { WorktreeStartupPreparer } from "./worktreeStartupPreparer.mjs";
 import { ProviderWorkspaceBindingService } from "../agent-provider/providerWorkspaceBindingService.mjs";
+import { AGENT_PROVIDER_CAPABILITIES } from "../agent-provider/contracts.mjs";
 import { ProviderProjectSessionPort } from "../agent-provider/providerProjectSessionPort.mjs";
 import { taskExecutionPrompt } from "./taskAcceptance.mjs";
 import { measureStartup } from "../utils/startupTiming.mjs";
@@ -19,12 +20,35 @@ export function createProjectSessionStartupComposition({
   admitReliableSessionMessage, repositoryApplicationService, gitWorkspaces,
   projectCodeApplicationService, resolveSessionProviderId, emitEvent
 }) {
+  async function admitInitialTurn({ session, taskId, initialPrompt, startupOperationId }) {
+    const initialMessageId = `startup-initial:${createHash("sha256")
+      .update(String(startupOperationId ?? session.id))
+      .digest("hex")
+      .slice(0, 32)}`;
+    try {
+      await admitReliableSessionMessage(
+        session.id,
+        initialPrompt ?? taskExecutionPrompt(await projectService.getTask(taskId)),
+        {
+          type: "session-initialization",
+          origin: initialPrompt ? "project-session-start" : "task-start",
+          messageId: initialMessageId,
+          deliveryId: `delivery:${initialMessageId}`
+        }
+      );
+    } catch (error) {
+      if (isWorkspaceOutcomeUnknown(error)) throw error;
+      error.code = "START_INITIAL_TURN_FAILED";
+      error.stage = "initial_turn";
+      console.error(`[task-start] initial prompt enqueue failed session=${session.id}: ${error.message}`);
+      throw error;
+    }
+  }
   const startupWorktreePreparer = new WorktreeStartupPreparer({
     store,
     ensureWorkspace: async (input) => {
       if (input.task.parent_task_id) return ensureTaskWorkspace(input);
-      const source = await measureStartup(input.startupTiming, "workspace.resolve-fork-context", () => forkContextForTask(input.task.id));
-      if (input.task.parent_task_id && source) throw Object.assign(new Error("Child Task cannot also fork another conversation workspace."), {code:"INVALID_CHILD_CREATION_MODE",statusCode:409});
+      const source = input.sessionContext ? (await input.sessionContext).forkSource : await measureStartup(input.startupTiming, "workspace.resolve-fork-context", () => forkContextForTask(input.task.id));
       return source ? prepareConversationForkWorkspace(source, input.task.id) : ensureTaskWorkspace(input);
     }
   });
@@ -33,9 +57,21 @@ export function createProjectSessionStartupComposition({
   });
   const providerProjectSessionPort = new ProviderProjectSessionPort({
     workspaceBinding: providerWorkspaceBindingService,
-    createSession: async ({ taskId, assigneeAgentId, providerId, title, model, reasoningLevel, workspace, startupTiming }) => {
-      const task = await projectService.getTask(taskId);
-      const agent = (await store.getAgent(assigneeAgentId));
+    warmSessionRuntime(providerId) {
+      const capability = AGENT_PROVIDER_CAPABILITIES.SESSION_RUNTIME_WARMUP;
+      if (agentProviderRegistry.supports(providerId, capability)) return agentProviderRegistry.invoke(providerId, capability);
+    },
+    prepareSessionContext: async ({ taskId, assigneeAgentId, projectId, taskTitle, startupTiming }) => {
+      const [task, agent, forkSource] = await Promise.all([
+        projectId && taskTitle ? { project_id: projectId, title: taskTitle } : projectService.getTask(taskId),
+        store.getAgent(assigneeAgentId),
+        measureStartup(startupTiming, "session.resolve-fork-context", () => forkContextForTask(taskId))
+      ]);
+      return { task, agent, forkSource };
+    },
+    createSession: async input => {
+      const { taskId, assigneeAgentId, providerId, title, model, reasoningLevel, workspace, startupTiming } = input;
+      const { task, agent, forkSource } = await (input.sessionContext ?? providerProjectSessionPort.prepareSessionContext(input));
       return createProviderProjectSession({
         assigneeAgentId,
         assigneeName: agent?.name,
@@ -46,7 +82,7 @@ export function createProjectSessionStartupComposition({
         title,
         model,
         reasoningLevel,
-        forkSource: await measureStartup(startupTiming, "session.resolve-fork-context", () => forkContextForTask(taskId)),
+        forkSource,
         ...(startupTiming ? { startupTiming } : {}),
         workingDirectory: workspace.canonicalExecutionPath ?? workspace.canonicalWorktreePath,
         autoUniqueTitle: true,
@@ -58,6 +94,10 @@ export function createProjectSessionStartupComposition({
       session, taskId, assigneeAgentId, workingDirectory, dispatchInitialTurn,
       initialPrompt, startupOperationId, activationProof, startupTiming
     }) => {
+      if (dispatchInitialTurn && activationProof) {
+        await admitInitialTurn({ session, taskId, initialPrompt, startupOperationId });
+        return activationProof;
+      }
       const task = await projectService.getTask(taskId);
       try {
         // Creation deliberately defers Tool Host finalization until the
@@ -107,28 +147,7 @@ export function createProjectSessionStartupComposition({
           instructionSourcesHash: createHash("sha256").update(JSON.stringify(instructionSources)).digest("hex")
         };
         if (dispatchInitialTurn === true) {
-          const initialMessageId = `startup-initial:${createHash("sha256")
-            .update(String(startupOperationId ?? session.id))
-            .digest("hex")
-            .slice(0, 32)}`;
-          try {
-            await admitReliableSessionMessage(
-              session.id,
-              initialPrompt ?? taskExecutionPrompt(task),
-              {
-                type: "session-initialization",
-                origin: initialPrompt ? "project-session-start" : "task-start",
-                messageId: initialMessageId,
-                deliveryId: `delivery:${initialMessageId}`
-              }
-            );
-          } catch (error) {
-      if(isWorkspaceOutcomeUnknown(error))throw error;
-            error.code = "START_INITIAL_TURN_FAILED";
-            error.stage = "initial_turn";
-            console.error(`[task-start] initial prompt enqueue failed session=${session.id}: ${error.message}`);
-            throw error;
-          }
+          await admitInitialTurn({session, taskId, initialPrompt, startupOperationId});
         }
         return proof;
       } catch (error) {

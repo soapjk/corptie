@@ -14,6 +14,7 @@ export function validateConversationSendReceipt(result) {
 }
 
 export const AGENT_PROVIDER_CAPABILITIES = Object.freeze({
+  SESSION_RUNTIME_WARMUP: "session.runtime.warmup",
   SESSION_CREATE: "session.create",
   SESSION_FORK: "session.fork",
   SESSION_FORK_WHILE_BUSY: "session.fork.whileBusy",
@@ -72,6 +73,7 @@ export const AGENT_PROVIDER_HEARTBEAT_RELIABILITY = Object.freeze({
 // 懒加载 Skill 的「工具注入」由 TOOL_HOST_ATTACH（attachTools）独立负责，
 // 这些能力是独立开关，不应耦合声明。
 export const AGENT_PROVIDER_METHOD_BY_CAPABILITY = Object.freeze({
+  [AGENT_PROVIDER_CAPABILITIES.SESSION_RUNTIME_WARMUP]: "warmSessionRuntime",
   [AGENT_PROVIDER_CAPABILITIES.SESSION_CREATE]: "createSession",
   [AGENT_PROVIDER_CAPABILITIES.SESSION_FORK]: "forkSession",
   [AGENT_PROVIDER_CAPABILITIES.SESSION_RESUME]: "resumeSession",
