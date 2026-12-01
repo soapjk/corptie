@@ -23,7 +23,8 @@ final class NativeTimelineTextView: NSTextView, NSTextViewDelegate {
         guard usesIntrinsicHeight, width > 0, let container = textContainer else { return }
         container.widthTracksTextView = false
         let size = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
-        if container.containerSize != size { container.containerSize = size }
+        guard container.containerSize != size else { return }
+        container.containerSize = size
         invalidateIntrinsicContentSize()
     }
 
@@ -34,7 +35,74 @@ final class NativeTimelineTextView: NSTextView, NSTextViewDelegate {
             prepareIntrinsicWidth(newSize.width)
         }
         super.setFrameSize(newSize)
-        if usesIntrinsicHeight && widthChanged { invalidateIntrinsicContentSize() }
+
+    }
+
+    // The complete text remains available to TextKit for wrapping, selection and copy.
+    private final class AppendLayoutManager: NSLayoutManager {
+        var visibleGlyphEnd: Int?
+        override func drawGlyphs(forGlyphRange range: NSRange, at origin: NSPoint) {
+            let drawn = visibleGlyphEnd.map { NSIntersectionRange(range, NSRange(location: 0, length: $0)) } ?? range
+            if drawn.length > 0 { super.drawGlyphs(forGlyphRange: drawn, at: origin) }
+        }
+    }
+
+    private var revealLink: CADisplayLink?
+    private var revealedCharacters = 0
+    private var lastReveal: CFTimeInterval = 0
+
+    func presentAppend(from start: Int) {
+        guard let manager = layoutManager as? AppendLayoutManager,
+              let window, window.occlusionState.contains(.visible), !window.inLiveResize,
+              !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty, selectedRange().length == 0,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            finishAppend()
+            return
+        }
+        if revealLink == nil {
+            revealedCharacters = start
+            lastReveal = CACurrentMediaTime()
+            revealLink = displayLink(target: self, selector: #selector(advanceAppend(_:)))
+            revealLink?.add(to: .main, forMode: .common)
+        }
+        manager.visibleGlyphEnd = manager.glyphIndexForCharacter(at: revealedCharacters)
+    }
+
+    @objc private func advanceAppend(_ link: CADisplayLink) {
+        guard let storage = textStorage, let manager = layoutManager as? AppendLayoutManager,
+              let window, !window.inLiveResize, window.occlusionState.contains(.visible),
+              !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty, selectedRange().length == 0 else {
+            finishAppend()
+            return
+        }
+        guard link.targetTimestamp - lastReveal >= 0.014 else { return }
+        lastReveal = link.targetTimestamp
+        let text = storage.string as NSString
+        let old = revealedCharacters
+        let count = max(1, (storage.length - old) / 8)
+        let target = min(storage.length, old + count)
+        guard target > old else { finishAppend(); return }
+        revealedCharacters = NSMaxRange(text.rangeOfComposedCharacterSequence(at: target - 1))
+        let range = NSRange(location: old, length: revealedCharacters - old)
+        if revealedCharacters >= storage.length {
+            finishAppend()
+        } else {
+            manager.visibleGlyphEnd = manager.glyphIndexForCharacter(at: revealedCharacters)
+            manager.invalidateDisplay(forCharacterRange: range)
+        }
+    }
+
+    func finishAppend() {
+        guard let link = revealLink else { return }
+        link.invalidate()
+        revealLink = nil
+        (layoutManager as? AppendLayoutManager)?.visibleGlyphEnd = nil
+        needsDisplay = true
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if window !== newWindow { finishAppend() }
+        super.viewWillMove(toWindow: newWindow)
     }
 
     var linkBaseDirectory: String?
@@ -48,7 +116,7 @@ final class NativeTimelineTextView: NSTextView, NSTextViewDelegate {
 
     init() {
         let textStorage = NSTextStorage()
-        let layoutManager = NSLayoutManager()
+        let layoutManager = AppendLayoutManager()
         let textContainer = NSTextContainer(containerSize: NSSize(
             width: 0,
             height: CGFloat.greatestFiniteMagnitude

@@ -2968,6 +2968,46 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         XCTAssertLessThanOrEqual(body.convert(used, to: clip).maxY, clip.bounds.maxY - 76)
     }
 
+    func testCommentaryAppendGeometryAcrossResize() async throws {
+        let h = makeHarness(followsLatest: true, useSharedTextCards: true, height: 330)
+        h.window.setContentSize(.init(width: 540, height: 330))
+        h.coordinator.updateSkin(.codexFlat)
+        h.coordinator.setBottomClearance(76)
+        var history = (0..<12).map { row(id: "history-\($0)", text: "Earlier message", showsHeader: false) }
+        history.append(row(id: "process", text: "处理中", nativeStyle: .process))
+        var previous: CGFloat = 0
+        var clipped = false
+        func snapshot(_ phase: String) throws -> Bool {
+            let cell = try XCTUnwrap(h.tableView.view(atColumn: 0, row: history.count, makeIfNecessary: false))
+            let body = try XCTUnwrap(textView(in: cell, identifier: "chat.timeline.body"))
+            let manager = try XCTUnwrap(body.layoutManager), container = try XCTUnwrap(body.textContainer)
+            let ink = manager.usedRect(for: container).offsetBy(dx: body.textContainerOrigin.x, dy: body.textContainerOrigin.y)
+            let clip = h.scrollView.contentView
+            let gap = clip.bounds.maxY - 76 - body.convert(ink, to: clip).maxY
+            let cut = !body.visibleRect.insetBy(dx: -0.5, dy: -0.5).contains(ink) || gap < -0.5
+            if cut || previous != ink.height || phase != "append" {
+                print("WRAP geometry phase=\(phase) chars=\(body.string.count) ink=\(ink.height) body=\(body.bounds.height) visible=\(body.visibleRect.height) row=\(h.tableView.rect(ofRow: history.count).height) dockGap=\(gap) cut=\(cut)")
+            }
+            previous = ink.height
+            return cut
+        }
+        for index in 1...40 {
+            var reply = row(id: "append", revision: index, text: String(repeating: "核对中", count: index), showsHeader: false)
+            reply.isCommentary = true
+            h.coordinator.apply(rows: history + [reply])
+            await settlePositionPublication()
+            clipped = try snapshot("append")
+            if clipped { break }
+        }
+        for width in [430, 540] {
+            h.window.setContentSize(.init(width: CGFloat(width), height: 330))
+            h.window.layoutIfNeeded()
+            await settlePositionPublication()
+            XCTAssertFalse(try snapshot("resize-\(width)"))
+        }
+        XCTAssertFalse(clipped, "Fixed-width append clipped before resize")
+    }
+
     func testCommentaryGrowthKeepsEveryLineVisibleAboveDock() async throws {
         for shared in [true, false] {
             let h = makeHarness(followsLatest: true, useSharedTextCards: shared, height: 330)
