@@ -53,9 +53,22 @@ struct PadTaskCreationTests {
         let state = PadTaskCreationState(projectID: "project:a", sourceSessionID: "session:a", connection: connection, defaults: defaults)
         state.draft.title = "Task"
         await state.loadOptions(connection)
+        #expect(state.canSubmit)
         await state.loadOptions(connection)
         #expect(state.canSubmit)
         return (state, connection, defaults, name)
+    }
+
+    @Test func modelCatalogFailureStillAllowsCreationWithProviderDefault() async throws {
+        let (state, connection, defaults, name) = try await fixture()
+        defer { defaults.removePersistentDomain(forName: name) }
+        CreationProtocol.mode = "modelsUnavailable"
+        await state.loadOptions(connection)
+        #expect(state.canSubmit)
+        #expect(!state.notice.isEmpty)
+        await state.submit(connection)
+        #expect(state.result?.taskId == "task:new")
+        #expect(CreationProtocol.posts == 1)
     }
 
     @Test func completedCreationIsDurableAndDoesNotSubmitTwice() async throws {
@@ -176,6 +189,10 @@ private final class CreationProtocol: URLProtocol, @unchecked Sendable {
         let path = request.url!.path
         if request.httpMethod == "GET", path.hasSuffix("/tasks") {
             let provider = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first?.value
+            if provider != nil && Self.mode == "modelsUnavailable" {
+                respond(503, ["code": "MODEL_CATALOG_UNAVAILABLE"])
+                return
+            }
             respond(200, ["schemaVersion": 1, "sourceSessionId": "session:a", "project": ["id": "project:a", "name": "Project"],
                 "agents": [["id": "agent:a", "name": "Agent"]], "providers": [["id": "provider:a", "name": "Provider", "available": true, "supportsModels": true]],
                 "defaultProviderId": "provider:a", "providerId": provider as Any? ?? NSNull(), "models": [], "priorities": ["medium"]])

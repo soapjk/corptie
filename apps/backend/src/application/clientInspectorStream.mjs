@@ -46,7 +46,9 @@ export class ClientInspectorStream {
         const refresh = refreshDetailScope();
         if (refresh) await refresh;
         client.authenticate();
-        if (!client.busy && !response.writableNeedDrain) this.write(client, "heartbeat", {});
+        // Snapshot construction can outlast the relay idle deadline. A heartbeat
+        // has no snapshot payload and can be sent while that read is pending.
+        if (!response.writableNeedDrain) this.write(client, "heartbeat", {});
       } catch { client.close(); }
       finally { client.checkingHeartbeat = false; }
     }), this.heartbeatMs);

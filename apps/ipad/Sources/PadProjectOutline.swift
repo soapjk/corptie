@@ -635,10 +635,9 @@ struct PadProjectOutline: View {
         }
     }
     private func taskRow(_ task: ClientTask, sessionID: String?) -> some View {
-        let activity = syncSummaries.summary(for: sessionID).map {
-            TaskSessionActivity.resolve(hasBinding: true, sessionExecutionStatus: $0.executionStatus, taskExecutionStatus: task.executionStatus)
-        } ?? workspace.activityByTaskID[task.id]
-            ?? .resolve(hasBinding: sessionID != nil, sessionExecutionStatus: workspace.executionByTaskID[task.id],
+        // Use the same activity projection that drives the running Project title.
+        let activity = workspace.activityByTaskID[task.id]
+            ?? .resolve(hasBinding: sessionID != nil, sessionExecutionStatus: nil,
                         taskExecutionStatus: task.executionStatus)
         let isDeleting = task.deletionStatus == "deleting"
         let reclamation = (task.hierarchy?.activity).flatMap {

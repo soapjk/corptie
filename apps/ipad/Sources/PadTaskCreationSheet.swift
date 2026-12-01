@@ -77,7 +77,7 @@ struct PadTaskCreationSheet: View {
                             }
                         }
                     }
-                    .disabled(state.pending != nil || state.submitting || state.loading || !state.matches(connection))
+                    .disabled(state.pending != nil || state.submitting || !state.matches(connection))
                 }
                 Section {
                     if !state.matches(connection) {
@@ -103,7 +103,7 @@ struct PadTaskCreationSheet: View {
                         Button("核对创建结果") { Task { await state.reconcile(connection) } }
                             .disabled(state.checking || !state.matches(connection))
                     } else {
-                        Button("重新加载执行选项") { Task { await state.loadOptions(connection) } }
+                        Button("重新加载执行选项") { Task { await state.loadOptions(connection, refresh: true) } }
                             .disabled(state.loading || !state.matches(connection))
                         Button("创建 Task 与配套会话") { Task { await state.submit(connection) } }
                             .disabled(!state.canSubmit || !state.matches(connection))
@@ -134,9 +134,11 @@ struct PadTaskCreationSheet: View {
         }
         .onChange(of: state.draft.model) { _, model in
             let options = state.options
-            state.draft.reasoning = options?.currentModel == model
-                ? (options?.currentReasoningLevel ?? "")
-                : (options?.models.first(where: { $0.id == model })?.defaultReasoningLevel ?? "")
+            let selected = options?.models.first { $0.id == model }
+            if let reason = options?.currentReasoningLevel, options?.currentModel == model,
+               selected?.reasoningLevels.contains(reason) == true {
+                state.draft.reasoning = reason
+            } else { state.draft.reasoning = selected?.defaultReasoningLevel ?? "" }
         }
         .onDisappear { state.flush() }
         .sheet(item: $startupRecoveryTarget) { target in

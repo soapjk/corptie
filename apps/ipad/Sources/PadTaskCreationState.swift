@@ -37,6 +37,7 @@ final class PadTaskCreationState {
     private(set) var result: ClientTaskCreationResult?
     private(set) var failedTaskID: String?
     private(set) var options: ClientTaskCreationOptions?
+    private var baseOptions: ClientTaskCreationOptions?
     private(set) var loading = false
     private(set) var submitting = false
     private(set) var checking = false
@@ -67,8 +68,8 @@ final class PadTaskCreationState {
     }
 
     var canSubmit: Bool {
-        guard !submitting, !loading, pending == nil, result == nil, !recoveryBlocked,
-              let options, options.project.id == projectID, options.providerId == draft.providerID,
+        guard !submitting, pending == nil, result == nil, !recoveryBlocked,
+              let options, options.project.id == projectID,
               options.roles.contains(where: { $0.id == draft.roleID }),
               options.providers.contains(where: { $0.id == draft.providerID && $0.available }),
               options.priorities.contains(draft.priority) else { return false }
@@ -80,7 +81,7 @@ final class PadTaskCreationState {
         guard !title.isEmpty, title.utf16.count <= 512,
               EntityTitlePolicy.isValid(title) else { return false }
         if !draft.model.isEmpty {
-            guard let model = options.models.first(where: { $0.id == draft.model }),
+            guard options.providerId == draft.providerID, let model = options.models.first(where: { $0.id == draft.model }),
                   draft.reasoning.isEmpty || model.reasoningLevels.contains(draft.reasoning) else { return false }
         } else if !draft.reasoning.isEmpty { return false }
         return true
@@ -88,14 +89,14 @@ final class PadTaskCreationState {
 
     func selectProvider(_ id: String) {
         guard pending == nil else { return }
-        draft.providerID = id; draft.model = ""; draft.reasoning = ""; options = nil
+        draft.providerID = id; draft.model = ""; draft.reasoning = ""; options = baseOptions
     }
     func selectParent(_ parent: ClientTask?) {
         guard pending == nil,!submitting,parent == nil || parent?.projectId == projectID else {return}
         draft.parentTaskId=parent?.id; draft.expectedParentResourceVersion=parent?.resourceVersion
     }
 
-    func loadOptions(_ connection: PadConnection) async {
+    func loadOptions(_ connection: PadConnection, refresh: Bool = false) async {
         guard matches(connection), pending == nil, !recoveryBlocked else { return }
         optionsGeneration += 1
         let generation = optionsGeneration, provider = draft.providerID
@@ -104,23 +105,40 @@ final class PadTaskCreationState {
         do {
             let api = ClientSessionAPI(transport: try await connection.transport())
             guard matches(connection), !Task.isCancelled else { return }
-            let next = try await api.taskCreationOptions(sourceSessionId: sourceSessionID,
-                providerId: provider.isEmpty ? nil : provider)
-            guard matches(connection), !Task.isCancelled, generation == optionsGeneration,
-                  draft.providerID == provider else { return }
-            guard next.project.id == projectID else { throw ClientConnectionError.invalidResponse }
-            options = next
-            if !next.roles.contains(where: { $0.id == draft.roleID }) { draft.roleID = next.roles.first?.id ?? "" }
-            if provider.isEmpty { draft.providerID = next.defaultProviderId ?? next.providers.first(where: \.available)?.id ?? "" }
-            if !provider.isEmpty, draft.model.isEmpty, let model = next.currentModel,
-               next.models.contains(where: { $0.id == model }) {
-                draft.model = model
-                draft.reasoning = next.currentReasoningLevel ?? ""
+            if baseOptions == nil || provider.isEmpty || refresh {
+                let catalog = try await api.taskCreationOptions(sourceSessionId: sourceSessionID)
+                guard matches(connection), !Task.isCancelled, generation == optionsGeneration,
+                      draft.providerID == provider else { return }
+                guard catalog.project.id == projectID else { throw ClientConnectionError.invalidResponse }
+                baseOptions = catalog
+                options = catalog
+                if !catalog.roles.contains(where: { $0.id == draft.roleID }) {
+                    draft.roleID = catalog.roles.first?.id ?? ""
+                }
+                if !catalog.priorities.contains(draft.priority) { draft.priority = catalog.priorities.first ?? "" }
+                if !catalog.providers.contains(where: { $0.id == provider && $0.available }) {
+                    let available = catalog.providers.filter(\.available)
+                    let selected = available.first(where: { $0.id == catalog.defaultProviderId }) ?? available.first
+                    if let selected {
+                        selectProvider(selected.id)
+                    } else { notice = "没有可用于创建 Task 的 Provider。" }
+                    return
+                }
             }
-            if !next.priorities.contains(draft.priority) { draft.priority = next.priorities.first ?? "" }
+            let next = try await api.taskCreationOptions(sourceSessionId: sourceSessionID, providerId: provider)
+            guard matches(connection), !Task.isCancelled, generation == optionsGeneration,
+                  draft.providerID == provider, pending == nil, !submitting else { return }
+            guard next.project.id == projectID, next.providerId == provider else { throw ClientConnectionError.invalidResponse }
+            options = next
+            if draft.model.isEmpty, let model = next.currentModel,
+               let selected = next.models.first(where: { $0.id == model }) {
+                draft.model = model
+                draft.reasoning = next.currentReasoningLevel.flatMap { selected.reasoningLevels.contains($0) ? $0 : nil } ?? ""
+            }
         } catch {
             guard generation == optionsGeneration, matches(connection), !Task.isCancelled else { return }
-            options = nil; notice = PadConnection.explain(error)
+            guard pending == nil, !submitting else { return }
+            options = baseOptions; notice = PadConnection.explain(error)
         }
     }
 
@@ -214,7 +232,7 @@ final class PadTaskCreationState {
 
     func startAnother() {
         guard result != nil, !submitting else { return }
-        result = nil; pending = nil; draft = PadTaskDraft(); options = nil; notice = ""; flush()
+        result = nil; pending = nil; draft = PadTaskDraft(); baseOptions = nil; options = nil; notice = ""; flush()
     }
 
     func acceptRecovered(taskId: String, sessionId: String) {
