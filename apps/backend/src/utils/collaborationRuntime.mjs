@@ -15,7 +15,7 @@ export function collaborationMcpEnvironment({
   environmentName,
   metadata = null
 }) {
-  if (!metadata?.sessionId?.trim() || !metadata.providerBindingId?.trim()) {
+  if (!metadata?.startupGatewayTicket && (!metadata?.sessionId?.trim() || !metadata.providerBindingId?.trim())) {
     throw Object.assign(new Error("Preparing the Corptie MCP gateway requires CORPTIE_SESSION_ID and CORPTIE_PROVIDER_BINDING_ID."), {
       code: "MCP_GATEWAY_BINDING_REQUIRED"
     });
@@ -24,8 +24,9 @@ export function collaborationMcpEnvironment({
     CORPTIE_ROLE_ID: String(roleId ?? "").trim(),
     CORPTIE_BACKEND_URL: backendUrl,
     CORPTIE_ENV: environmentName,
-    CORPTIE_SESSION_ID: metadata?.sessionId ?? "",
-    CORPTIE_PROVIDER_BINDING_ID: metadata.providerBindingId,
+    ...(metadata.startupGatewayTicket
+      ? { CORPTIE_STARTUP_GATEWAY_TICKET: metadata.startupGatewayTicket }
+      : { CORPTIE_SESSION_ID: metadata.sessionId, CORPTIE_PROVIDER_BINDING_ID: metadata.providerBindingId }),
     CORPTIE_SESSION_KIND: metadata?.sessionKind ?? "",
     CORPTIE_PROJECT_ID: metadata?.projectId ?? "",
     CORPTIE_TASK_ID: metadata?.taskId ?? "",

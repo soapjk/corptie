@@ -254,6 +254,8 @@ export class ProjectSessionStartupCoordinator {
         (await this.#assertNotDeleting(operation));
         const ready = (await this.#commitReady(operation, allocation));
         this.onChanged("TaskChanged",{action:"startup-ready",entity:ready.task});
+        void this.providerProjectSessionPort.sessionReady?.({ startupOperationId: operationId, session, providerBindingId: operation.provider_binding_id, taskId: operation.task_id }).catch(error =>
+          console.warn("[task-start] Tool attachment failed", error.code, error.message));
         this.#notifyReady(ready);
         return this.#finishReady((await this.#operation(operationId)), ready.idempotentReplay);
       }
@@ -363,7 +365,7 @@ export class ProjectSessionStartupCoordinator {
       || canonicalPath(proof.canonicalWorkingDirectory) !== allocation.canonicalWorktreePath) {
       throw coded("START_PROVIDER_BINDING_FAILED", "Provider activation did not prove the bound Session working directory.", 409, true);
     }
-    const toolContractHash = sha256Text(proof.toolContractHash, "toolContractHash");
+    const toolContractHash = proof.toolContractHash == null ? null : sha256Text(proof.toolContractHash, "toolContractHash");
     const instructionSourcesHash = sha256Text(proof.instructionSourcesHash, "instructionSourcesHash");
     return {
       providerResourceId: binding.provider_resource_id,

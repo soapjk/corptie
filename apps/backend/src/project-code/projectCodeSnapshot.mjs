@@ -416,7 +416,7 @@ function assertExactStartupShape(receipt) {
     throw contractError("STARTUP_BINDING_MISMATCH", "A compensated Startup receipt cannot authorize project-code search.");
   }
   if (!Number.isInteger(receipt.bindingGeneration) || receipt.bindingGeneration < 1) throw contractError("STARTUP_BINDING_MISMATCH", "Startup bindingGeneration is invalid.");
-  if (!/^[0-9a-f]{64}$/.test(receipt.toolContractHash) || !/^[0-9a-f]{64}$/.test(receipt.instructionSourcesHash)) {
+  if ((receipt.toolContractHash !== null && !/^[0-9a-f]{64}$/.test(receipt.toolContractHash)) || !/^[0-9a-f]{64}$/.test(receipt.instructionSourcesHash)) {
     throw contractError("STARTUP_BINDING_MISMATCH", "Startup activation proof hashes are invalid.");
   }
   if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(receipt.sourceCommitOid) || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(receipt.sourceTreeOid)) {
