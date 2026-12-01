@@ -209,6 +209,17 @@ export class CodexProviderRuntime {
     if (!record) throw Object.assign(new Error("Codex session requires attachment"), { code: "PROVIDER_SESSION_NOT_ATTACHED" });
     return record;
   }
+  async configureNextTurn(id, settings, status, prepare) {
+    // The dispatcher supplies the saved selection to startTurn. Idle sessions
+    // can validate it immediately, without touching an in-flight prompt.
+    if (this.sessions.get(id)?.turn || status === "running" || status === "blocked") return;
+    try {
+      await prepare();
+      if (!this.sessions.get(id)?.turn) await this.updateThreadSettings(id, settings);
+    } catch (error) {
+      if (error.code !== "SESSION_BUSY" || !this.sessions.get(id)?.turn) throw error;
+    }
+  }
   updateThreadSettings(id, input) {
     const record = this.requireRecord(id);
     if (record.turn) throw Object.assign(new Error("Codex settings require an idle session"), { code: "SESSION_BUSY" });

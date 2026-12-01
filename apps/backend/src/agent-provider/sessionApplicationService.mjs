@@ -994,7 +994,8 @@ export class SessionApplicationService {
     if (tier && tier !== "default") {
       const catalog = await this.listModels(reference.providerId, context);
       if (!catalog?.models?.find(model => model.id === modelId)?.serviceTiers?.some(entry => entry.id === tier)) {
-        await this.switchServiceTier(sessionId, "default", context);
+        await this.registry.invoke(reference.providerId, AGENT_PROVIDER_CAPABILITIES.SERVICE_TIER_SWITCH,
+          reference, "default", { ...context, modelSelectionReset: true });
       }
     }
     const providerSession = await this.registry.invoke(

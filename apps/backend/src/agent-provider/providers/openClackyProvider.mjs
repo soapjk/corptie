@@ -109,8 +109,8 @@ export function createOpenClackyProvider(manager, options = {}) {
     interrupt: (reference, context) => manager.interrupt(reference.providerSessionId, context?.expectedExecution?.turnId),
     respondToApproval: (reference, approval) => manager.respondToApproval(reference.providerSessionId, approval),
     listModels: () => manager.listModels(),
-    switchModel: (reference, modelId) => manager.switchModel(reference.providerSessionId, modelId),
-    switchReasoning: (reference, level) => manager.switchReasoning(reference.providerSessionId, level),
+    switchModel: (reference, modelId) => manager.switchModel(reference.providerSessionId, modelId, reference.metadata?.session),
+    switchReasoning: (reference, level) => manager.switchReasoning(reference.providerSessionId, level, reference.metadata?.session),
     ...(typeof options.prepareWorkspaceTransition === "function"
       ? { prepareWorkspaceTransition: options.prepareWorkspaceTransition }
       : {}),

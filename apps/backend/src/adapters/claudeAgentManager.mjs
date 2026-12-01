@@ -245,11 +245,19 @@ export class ClaudeAgentManager {
     const content = await acpPromptContent(providerValue, images);
     const conversation = await this.ensureQueryStarted(session);
     if (session.turnState !== "idle") throw new Error("Claude session is busy");
+    const { currentModel, currentReasoningLevel } = session;
+    session.turnState = "running";
+    try {
+      if (currentModel) await conversation.configure("model", currentModel);
+      if (currentReasoningLevel) await conversation.configure("thought_level", currentReasoningLevel);
+    } catch (error) {
+      session.turnState = "idle";
+      throw error;
+    }
     session.interruptRequested = false;
     session.streamingAssistant = null;
     session.status = "running";
     session.phase = "input_sent";
-    session.turnState = "running";
     const turnId = options.turnId ?? `${session.id}:turn:${session.nextTurnSeq++}`;
     session.currentTurnId = turnId;
     if (options.turnId) session.nextTurnSeq += 1;
@@ -314,7 +322,7 @@ export class ClaudeAgentManager {
     if (!nextModel) {
       throw new Error("Model is required");
     }
-    if (session.query) {
+    if (session.query && session.turnState === "idle") {
       await session.query.configure("model", nextModel);
     }
     // Do not publish a model which the ACP session rejected.
@@ -329,13 +337,7 @@ export class ClaudeAgentManager {
     if (!nextLevel) {
       throw new Error("Unsupported Claude reasoning level");
     }
-    if (session.turnState === "running") {
-      const error = new Error("Claude must finish the active turn before switching reasoning effort.");
-      error.code = "SESSION_BUSY";
-      throw error;
-    }
-    // Apply the effort through ACP before publishing the new selection.
-    if (session.query) {
+    if (session.query && session.turnState === "idle") {
       await session.query.configure("thought_level", nextLevel);
     }
     session.currentReasoningLevel = nextLevel;
