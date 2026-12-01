@@ -1106,8 +1106,11 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
                     onToggleExpansion: routeExpansion,
                     onAction: onAction
                 )
+                if !resetSDKRows.contains(row), nextRows[row].nativeStyle == .agent {
+                    // Consume the new hosted body before AppKit caches the retained row’s height.
+                    nativeCell.layoutSubtreeIfNeeded()
+                }
                 cacheCell(nativeCell, for: nextRows[row])
-
             }
         }
         let geometryChanges = IndexSet(changed.filter {
