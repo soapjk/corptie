@@ -441,6 +441,7 @@ private struct MacOrdinaryMessageCardRegion: View {
                 MacMessageProseRegion(text: text, blocks: blocks, animatesAppend: style == .agent,
                     width: cardWidth - 20,
                     baseDirectory: baseDirectory, contextMenu: contextMenu)
+                    .fixedSize(horizontal: false, vertical: true)
                 if style == .user, let handlers, !handlers.isEmpty {
                     MessageHandlerControl(handlers: handlers) { handler in
                         guard let id = handler.sessionId else { return }
@@ -1279,7 +1280,7 @@ struct MeasuredMessageText: NSViewRepresentable {
         // SwiftUI may measure a new value before updateNSView has installed it.
         // Measure the current input, never the retained view's previous message.
         let measured: CGSize
-        if container.containerSize.width == proposedSize.width,
+        if container.containerSize == proposedSize,
            context.coordinator.text === text, container.maximumNumberOfLines == maximumLines,
            let manager = nsView.layoutManager {
             manager.ensureLayout(for: container)

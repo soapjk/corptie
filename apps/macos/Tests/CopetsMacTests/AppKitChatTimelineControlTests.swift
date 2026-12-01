@@ -2996,6 +2996,9 @@ final class AppKitChatTimelineControlTests: XCTestCase {
             let cell = try XCTUnwrap(h.tableView.view(atColumn: 0, row: history.count, makeIfNecessary: false))
             let body = try XCTUnwrap(textView(in: cell, identifier: "chat.timeline.body"))
             let manager = try XCTUnwrap(body.layoutManager), container = try XCTUnwrap(body.textContainer)
+            manager.ensureLayout(for: container)
+            let laidOut = manager.characterRange(forGlyphRange: manager.glyphRange(for: container), actualGlyphRange: nil)
+            XCTAssertEqual(NSMaxRange(laidOut), (body.string as NSString).length, phase)
             let ink = manager.usedRect(for: container).offsetBy(dx: body.textContainerOrigin.x, dy: body.textContainerOrigin.y)
             let clip = h.scrollView.contentView
             let gap = clip.bounds.maxY - 76 - body.convert(ink, to: clip).maxY
