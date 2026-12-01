@@ -152,7 +152,6 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     let externalStarted=false;
     try{
       const prepared=await this.prepareShadow(taskId);if(prepared.existing)return prepared.existing;
-      await this.deletionService.stopChildExecution(taskId);
       const snapshot=await this.prepareVersion(taskId,{policyVersion:3,revalidate:async()=>(await this.prepareShadow(taskId)),onExternalEffect:()=>{externalStarted=true;}});
       return await this.commitShadow(taskId,prepared.review,snapshot);
     }catch(error){
@@ -169,10 +168,6 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
   async refreshDeliveryInputs(operation){
     const scope=await this.refreshScope(operation.operationId);if(scope.skip)return scope.operation;
     operation=scope.operation;
-    if (scope.reclaim && !operation.progress.executionStopped) {
-      await this.deletionService.stopChildExecution(operation.taskId, {gitJobId:operation.progress.gitJobId});
-      operation=await this.advance(operation,{progress:{...operation.progress,executionStopped:true}});
-    }
     if (scope.reclaim) {
       if (!operation.snapshot.git && !operation.progress.gitJobId) operation = await this.prepareStartupCleanup(operation.operationId);
       if (!operation.progress.preserveStartup && !operation.snapshot.git && await this.store.readTaskActiveStartup(operation.taskId))
@@ -364,6 +359,10 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
 
   async ensureCleanup(operation) {
     await this.assertAuthority(operation.operationId);
+    if (operation.snapshot.version === 3 && !operation.progress.executionStopped && !operation.progress.deletionOperationId) {
+      await this.deletionService.stopChildExecution(operation.taskId);
+      operation = await this.advance(operation, {progress: {...operation.progress, executionStopped: true}});
+    }
     const existing=operation.progress.deletionOperationId && (await this.deletionService.getOperation(operation.progress.deletionOperationId));
     if (operation.snapshot.version === 3 && existing?.errorCode === "CHILD_DELIVERY_NEW_CHANGES") {
       await this.resumeChangedSource(operation, existing.operationId);

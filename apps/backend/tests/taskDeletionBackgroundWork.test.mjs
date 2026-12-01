@@ -143,3 +143,9 @@ test('current backend and its parent remain protected even inside an inspected d
   assert.equal((await service.inspect('task', '/work')).canStop, false);
   await assert.rejects(service.stop('task', '/work'), { code: 'TASK_BACKGROUND_IDENTITY_UNPROVEN' });
 });
+
+test('a cwd entry that disappears during inspection cannot block cleanup', async () => {
+  const f = orphanFixture({moved:true});
+  await f.service.stop('task', '/work');
+  assert.deepEqual(f.signals, []);
+});

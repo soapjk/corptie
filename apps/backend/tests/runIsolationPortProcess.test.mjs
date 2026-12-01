@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { PortBroker } from "../src/runIsolation/portBroker.mjs";
-import { ProcessSupervisor } from "../src/runIsolation/processSupervisor.mjs";
+import { ProcessSupervisor, observeProcess } from "../src/runIsolation/processSupervisor.mjs";
 import { RunIsolationExecutionCoordinator } from "../src/runIsolation/runIsolationExecutionCoordinator.mjs";
 import { fixture, prepareInput, session, toolsetFixture } from "./runIsolationTestHelpers.mjs";
 
@@ -32,4 +32,15 @@ test("relative process title resolves its loaded executable and stops only the o
     const result = await supervisor.terminate({ pid: child.pid, pgid: null, kernelStartTime: identity.kernelStartTime, executableHash: identity.executableRealpathHash });
     assert.ok(["matchedExited", "esrch"].includes(result.status));
   } finally { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); }
+});
+
+test("failed executable lookup distinguishes an exited PID from a live PID", async () => {
+  const child = spawn(process.execPath, ["-e", ""], {stdio:"ignore"});
+  await new Promise((resolve, reject) => { child.once("exit", resolve); child.once("error", reject); });
+  const lookup = async file => {
+    if (file === "/bin/ps") return {stdout:"Fri Nov 13 14:00:00 2026 S node"};
+    throw Object.assign(new Error("lsof no match"), {code:1});
+  };
+  assert.equal(await observeProcess(child.pid, lookup), null);
+  await assert.rejects(observeProcess(process.pid, lookup), {code:"RUN_PROCESS_IDENTITY_INDETERMINATE"});
 });

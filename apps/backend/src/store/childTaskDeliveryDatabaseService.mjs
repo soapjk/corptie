@@ -204,8 +204,7 @@ export class ChildTaskDeliveryDatabaseService {
     if(review.report_id!==expected.report_id||review.updated_at!==expected.updated_at||!this.reviewMatchesLatestDispatch(review))throw failure('SHADOW_REVIEW_CHANGED','影子验收依据已变化。');
     this.store.db.run('UPDATE coordination_shadow_reclamation SET last_error=NULL WHERE task_id=?',[taskId]);
     const operation=this.repository.createFromApproval({operationId:`${review.report_id}:${taskId}`},snapshot,{type:'shadow_session',id:review.shadow_session_id});
-    const stopped=this.repository.advanceOperation(operation,{progress:{...operation.progress,executionStopped:true}});
-    this.wake(stopped.operationId);return stopped;
+    this.wake(operation.operationId);return operation;
   }
   preparationFailed(taskId,error){
     const reason=['GIT_ARTIFACT_POLICY_REJECTED','CHILD_ARTIFACT_DELIVERABLE_MISSING','CHILD_ARTIFACT_VERSION_UNAVAILABLE'].includes(error.code)?`${error.code} · ${error.message}`:error.waitingForDirectCommit?COMMIT_WAIT:error.code??error.message;

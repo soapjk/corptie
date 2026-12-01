@@ -15,7 +15,7 @@ export function createTaskDeletionBackgroundWork({ store, probe = worktreeProces
     catch { return null; } // Keep details visible, but never authorize a signal.
   }
   async function inspect(taskId, path, { details = true } = {}) {
-    const processes = await probe(path);
+    let processes = await probe(path);
     if (!processes.length) return { processes: [], owners: [], canStop: false };
     const processGroups = await groups();
     const owners = [];
@@ -40,13 +40,18 @@ export function createTaskDeletionBackgroundWork({ store, probe = worktreeProces
       owners.push({ pid: observed.pid, pgid: null, kernelStartTime: observed.kernelStartTime,
         executableHash: observed.executableRealpathHash, ownership: "user-worktree" });
     }
+    const hasOwner = p => owners.some(owner => owner.pid === p.pid || owner.pgid && processGroups.get(p.pid) === owner.pgid);
+    if (processes.some(p => !hasOwner(p))) {
+      // Resolve stale cwd entries only when they would otherwise block cleanup.
+      processes = await probe(path);
+    }
     const processDetails = details ? await describe(processes) : [];
     for (const detail of processDetails) {
       const owner = owners.find(owner => owner.pid === detail.pid || owner.pgid && processGroups.get(detail.pid) === owner.pgid);
       detail.canStop = Boolean(owner);
       detail.purpose = owner?.purpose ?? null;
     }
-    return { processes, processDetails, owners, canStop: processes.every(p => owners.some(owner => owner.pid === p.pid || owner.pgid && processGroups.get(p.pid) === owner.pgid)) };
+    return { processes, processDetails, owners, canStop: processes.length > 0 && processes.every(hasOwner) };
   }
   return {
     inspect,
@@ -58,7 +63,10 @@ export function createTaskDeletionBackgroundWork({ store, probe = worktreeProces
         if (owner.ownership === "user-worktree") {
           const present = (await probe(path, owner.pid)).some(p => p.pid === owner.pid);
           if (!present) continue;
-          if (!await processOwner(owner.pid)) throw error('TASK_BACKGROUND_IDENTITY_UNPROVEN', '后台进程归属已变化，目录已保留，请重新检查。');
+          if (!await processOwner(owner.pid)) {
+            if (!(await probe(path, owner.pid)).length) continue;
+            throw error('TASK_BACKGROUND_IDENTITY_UNPROVEN', '后台进程归属已变化，目录已保留，请重新检查。');
+          }
         }
         const result = await supervisor.terminate(owner);
         if (!['esrch', 'matchedExited'].includes(result.status)) throw error('TASK_BACKGROUND_STOP_INCOMPLETE', '后台工作尚未停止，目录已保留。');
