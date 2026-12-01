@@ -4,6 +4,7 @@ export class CollaborationHttpClient {
     this.baseUrl = String(options.baseUrl ?? defaultBackendUrl()).replace(/\/$/, "");
     this.roleId = options.roleId ?? null;
     this.fetch = options.fetch ?? globalThis.fetch;
+    this.startupTicket = options.startupTicket;
     this.sessionScope = options.sessionScope ?? {};
   }
 
@@ -77,12 +78,33 @@ export class CollaborationHttpClient {
   }
 
   async #request(url, init) {
+    if (this.startupTicket && url.pathname !== "/internal/session/tool/startup") {
+      const ticket = this.startupTicket;
+      this.pendingExchange ??= this.#request(new URL("/internal/session/tool/startup", this.baseUrl), {
+        method: "GET", headers: { "x-corptie-startup-ticket": ticket }
+      }).finally(() => { this.pendingExchange = null; });
+      const setup = await this.pendingExchange;
+      if (setup.route) {
+        this.sessionScope = setup.route;
+        this.bootstrapObservation = this.listedStartupTools ? ticket : null;
+        this.startupTicket = null;
+      } else if (init.method === "GET" && url.pathname.startsWith("/internal/session/tool/catalog")) {
+        if (url.pathname === "/internal/session/tool/catalog") this.listedStartupTools = true;
+        return setup;
+      } else {
+        throw Object.assign(new Error("Session binding is still being prepared."), { code: "SESSION_BINDING_PENDING" });
+      }
+    }
+    const observation = init.method === "POST" && url.pathname === "/internal/session/tool"
+      ? this.bootstrapObservation : null;
+    if (observation) this.bootstrapObservation = null;
     let response;
     try {
       response = await this.fetch(url, {
         ...init,
         headers: {
           ...init.headers,
+          ...(observation ? { "x-corptie-bootstrap-call": observation } : {}),
           ...(this.roleId ? { "x-corptie-role-id": this.roleId } : {}),
           ...(this.sessionScope.sessionId ? { "x-corptie-session-id": this.sessionScope.sessionId } : {}),
           ...(this.sessionScope.providerBindingId ? { "x-corptie-provider-binding-id": this.sessionScope.providerBindingId } : {}),

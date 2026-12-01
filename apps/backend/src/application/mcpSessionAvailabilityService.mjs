@@ -2,12 +2,13 @@
 // tool or changes the Provider binding; it inspects the fixed gateway that the
 // Session's explicit activations and Provider would use on its next turn.
 export class McpSessionAvailabilityService {
-  constructor({ store, gateway, registry, preferences } = {}) {
+  constructor({ store, gateway, registry, preferences, supportsToolRefresh } = {}) {
     if (!store || !gateway) throw new TypeError("MCP Session availability requires store and gateway.");
     this.store = store;
     this.gateway = gateway;
     this.registry = registry;
     this.preferences = preferences;
+    this.supportsToolRefresh = supportsToolRefresh;
   }
 
   async inspect(sessionReference) {
@@ -18,15 +19,17 @@ export class McpSessionAvailabilityService {
     const binding = logical.activeBinding;
     const session = logical.legacySessionId ? await this.store.getSession(logical.legacySessionId) : null;
     const agentId = session?.agentId ?? null;
+    const materialization = binding?.bindingId && await this.store.getSessionToolCatalogMaterialization(logical.logicalSessionId, binding.bindingId);
     const base = {
       logicalSessionId: logical.logicalSessionId,
       sessionName: logical.sessionName,
       bindingId: binding?.bindingId ?? null,
       providerId: binding?.providerId ?? null,
       agentId,
-      toolHostStatus: binding?.bindingId
-        ? (await this.store.getSessionToolCatalogMaterialization(logical.logicalSessionId, binding.bindingId))?.status ?? "unknown"
-        : "unknown"
+      toolHostStatus: materialization?.status ?? "pending",
+      toolError: materialization?.lastErrorSummary ?? materialization?.lastErrorCode ?? null,
+      canRetryTools: binding?.state === "active" && Boolean(session && !session.external?.activeTurnId
+        && this.supportsToolRefresh?.(binding.providerId))
     };
     if (!binding || binding.state !== "active") {
       return { ...base, status: "no_active_binding", errorCode: "MCP_SESSION_BINDING_INACTIVE", servers: [] };

@@ -799,7 +799,9 @@ settleMcpTurn = async ({ event, logicalRoute, session }) => {
     .catch(error => logError("mcp.turn-ended", error));
 };
 const mcpSessionAvailabilityService = new McpSessionAvailabilityService({
-  store: domainStore, gateway: skillMcpGateway, registry: mcpRegistryService, preferences: sessionAbilityPreferences
+  store: domainStore, gateway: skillMcpGateway, registry: mcpRegistryService, preferences: sessionAbilityPreferences,
+  supportsToolRefresh: id => agentProviderRegistry.supports(id, AGENT_PROVIDER_CAPABILITIES.SESSION_RESUME)
+    && agentProviderRegistry.supports(id, AGENT_PROVIDER_CAPABILITIES.TOOL_HOST_ATTACH)
 });
 // 把「Agent 启用的 Skill 解析」注入 AgentContextService，使 Agent 初始化上下文包含 Skill 信息。
 agentContextService.resolveAgentSkills = (agentId, scope) => {

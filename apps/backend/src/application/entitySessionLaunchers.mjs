@@ -28,6 +28,7 @@ export function createEntitySessionLaunchers({
     runtimeWorkspaceRoots = null,
     deferInitialPromptUntilBound = false,
     deferToolHostFinalization = false,
+    startupGatewayTicket = null,
     forkSource = null,
     startupTiming = null,
     observePerformance = () => {}
@@ -73,6 +74,7 @@ export function createEntitySessionLaunchers({
         taskId,
         sessionKind: "worker",
         deferToolHostFinalization,
+        ...(startupGatewayTicket ? { startupGatewayTicket } : {}),
         ...(startupTiming ? { startupTiming } : {}),
         forkSource
       }

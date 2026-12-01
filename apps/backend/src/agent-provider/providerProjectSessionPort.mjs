@@ -9,6 +9,7 @@ export class ProviderProjectSessionPort {
     this.create = options.createSession;
     this.workspaceBinding = options.workspaceBinding;
     this.activate = options.activateSession;
+    this.sessionReady = options.sessionReady;
     this.compensate = options.compensateSession;
     if (typeof this.create !== "function" || !this.workspaceBinding
       || typeof this.activate !== "function" || typeof this.compensate !== "function") {

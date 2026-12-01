@@ -1,9 +1,26 @@
+import { consumeStartupObservation, finishStartupGateway, readStartupGateway } from "./startupGatewayAttachment.mjs";
+import { TOOL_HOST_BOOTSTRAP_ABI_DEFINITIONS } from "./hostToolCatalog.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
 
 // Invoked after the server readiness, preview and maintenance gates.
 export function handleSessionToolHttpRequest({
   request, response, url, toolHostService, readJson, sendJson, errorStatus
 }) {
+  if (url.pathname === "/internal/session/tool/startup" && request.method === "GET") {
+    response.setHeader("Cache-Control", "no-store");
+    const ticket = header(request, "x-corptie-startup-ticket");
+    const route = readStartupGateway(ticket);
+    if (route === undefined) sendJson(response, 403, { code: "STARTUP_GATEWAY_EXPIRED", error: "Startup gateway attachment expired." });
+    else if (!route) sendJson(response, 200, { tools: TOOL_HOST_BOOTSTRAP_ABI_DEFINITIONS, revision: "startup" });
+    else toolHostService.prepareGatewayHandoff(route)
+      .then(desiredVersion => {
+        if (readStartupGateway(ticket) !== route) throw new Error("Startup gateway attachment was revoked.");
+        finishStartupGateway(ticket, desiredVersion);
+        sendJson(response, 200, { route });
+      })
+      .catch(error => failure("startup-gateway.handoff", "STARTUP_GATEWAY_HANDOFF_FAILED", error));
+    return true;
+  }
   const credentials = () => ({
     evidence: {
       kind: "session-binding",
@@ -20,8 +37,10 @@ export function handleSessionToolHttpRequest({
     readJson(request).then(async (input) => {
       const authentication = credentials();
       if (projectChat) Object.assign(authentication.evidence, { sessionKind: "projectChat", projectId: input.projectId });
+      const bootstrapVersion = !projectChat && consumeStartupObservation(header(request, "x-corptie-bootstrap-call"), authentication.evidence);
       const result = await toolHostService.execute({
-        ...authentication, tool: input.tool, arguments: input.arguments ?? {}
+        ...authentication, tool: input.tool, arguments: input.arguments ?? {},
+        ...(bootstrapVersion ? { bootstrapVersion } : {})
       });
       sendJson(response, 200, result);
     }).catch(error => failure(projectChat ? "project-chat-tool-http.execute" : "session-tool-http.execute",

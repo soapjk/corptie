@@ -1,4 +1,5 @@
 import { AGENT_PROVIDER_CAPABILITIES } from "../agent-provider/contracts.mjs";
+import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { providerToolSchemaCapabilities } from "../agent-provider/toolSchemaCapabilities.mjs";
 import {
@@ -176,6 +177,11 @@ export class ToolHostService {
     try {
       input = await this.resolveInvocation(input);
       input.signal?.throwIfAborted();
+      if (input.bootstrapVersion && [TOOL_CATALOG_SEARCH, TOOL_DOMAIN_LOAD, TOOL_RESTRICTED_GATEWAY].includes(input.tool)) {
+        await this.coordinator.observeGeneratedMcpToolsList({
+          ...exactScope(input), desiredVersion: input.bootstrapVersion, observationKind: "mcp_bootstrap_call", observationId: randomUUID()
+        });
+      }
       const result = await this.#execute(input);
       await this.#recordToolCall(input, "success", performance.now() - started, null, result);
       return result;
@@ -409,6 +415,13 @@ export class ToolHostService {
       surface,
       tools: Object.freeze(definitions.sort((left, right) => left.name.localeCompare(right.name)))
     });
+  }
+
+  async prepareGatewayHandoff(route) {
+    const input = await this.resolveInvocation({ evidence: { kind: "session-binding", ...route } });
+    const application = await this.coordinator.ensureApplied({ ...exactScope(input), phase: "refresh" });
+    await input.context.revalidate();
+    return application.record?.desiredVersion;
   }
 
   async observeGeneratedMcpToolsList(input = {}) {

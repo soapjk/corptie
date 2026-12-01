@@ -47,7 +47,9 @@ export function createCodexTurnDispatcher({
     });
     const toolContextStartedAt = Date.now();
     logSessionMessageLatency(latencyTrace, "tool_context_started");
-    const threadOptions = await collaborationThreadOptionsForSession(sessionId);
+    const useFreshGateway = !conflictResolutionSession && threadId === reference.providerSessionId
+      && codexRuntime.hasFreshStartupGateway?.(threadId, activeCwd, runtimeWorkspaceRoots);
+    const threadOptions = useFreshGateway ? null : await collaborationThreadOptionsForSession(sessionId);
     logSessionMessageLatency(latencyTrace, "tool_context_completed", {
       durationMs: Date.now() - toolContextStartedAt
     });
@@ -55,7 +57,7 @@ export function createCodexTurnDispatcher({
     logSessionMessageLatency(latencyTrace, "thread_resume_started");
     let resumeResult;
     try {
-      resumeResult = await codexRuntime.ensureThreadResumed(threadId, {
+      resumeResult = useFreshGateway ? { alreadyLoaded: true } : await codexRuntime.ensureThreadResumed(threadId, {
         cwd: activeCwd,
         runtimeWorkspaceRoots,
         ...(conflictResolutionSession ? {

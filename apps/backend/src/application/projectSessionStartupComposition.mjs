@@ -1,3 +1,5 @@
+import { providerToolSchemaCapabilities } from "../agent-provider/toolSchemaCapabilities.mjs";
+import { issueStartupGateway, associateStartupGateway, bindStartupGateway, revokeStartupGateway } from "./startupGatewayAttachment.mjs";
 import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./projectWorkspaceOutcome.mjs";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
@@ -72,23 +74,33 @@ export function createProjectSessionStartupComposition({
     createSession: async input => {
       const { taskId, assigneeAgentId, providerId, title, model, reasoningLevel, workspace, startupTiming } = input;
       const { task, agent, forkSource } = await (input.sessionContext ?? providerProjectSessionPort.prepareSessionContext(input));
-      return createProviderProjectSession({
-        assigneeAgentId,
-        assigneeName: agent?.name,
-        taskId,
-        taskTitle: task.title,
-        projectId: task.project_id,
-        providerId,
-        title,
-        model,
-        reasoningLevel,
-        forkSource,
-        ...(startupTiming ? { startupTiming } : {}),
-        workingDirectory: workspace.canonicalExecutionPath ?? workspace.canonicalWorktreePath,
-        autoUniqueTitle: true,
-        deferInitialPromptUntilBound: true,
-        deferToolHostFinalization: true
-      });
+      const capability = input.startupOperationId && await providerToolSchemaCapabilities(agentProviderRegistry.get(providerId));
+      const ticket = capability?.generatedMcpRefresh ? issueStartupGateway(input.startupOperationId) : null;
+      try {
+        const session = await createProviderProjectSession({
+          startupGatewayTicket: ticket,
+          assigneeAgentId,
+          assigneeName: agent?.name,
+          taskId,
+          taskTitle: task.title,
+          projectId: task.project_id,
+          providerId,
+          title,
+          model,
+          reasoningLevel,
+          forkSource,
+          ...(startupTiming ? { startupTiming } : {}),
+          workingDirectory: workspace.canonicalExecutionPath ?? workspace.canonicalWorktreePath,
+          autoUniqueTitle: true,
+          deferInitialPromptUntilBound: true,
+          deferToolHostFinalization: true
+        });
+        if (ticket) associateStartupGateway(ticket, session.id);
+        return session;
+      } catch (error) {
+        if (ticket) revokeStartupGateway(input.startupOperationId, ticket);
+        throw error;
+      }
     },
     activateSession: async ({
       session, taskId, assigneeAgentId, workingDirectory, dispatchInitialTurn,
@@ -98,29 +110,10 @@ export function createProjectSessionStartupComposition({
         await admitInitialTurn({ session, taskId, initialPrompt, startupOperationId });
         return activationProof;
       }
-      const task = await projectService.getTask(taskId);
       try {
-        // Creation deliberately defers Tool Host finalization until the
-        // authoritative logical binding exists. Finalize and verify that
-        // binding before admitting the first Turn; durable admission alone
-        // does not apply the Provider Tool contract.
-        await measureStartup(startupTiming, "session.tool-host.activate", () => sessionApplicationService.resumeSession(session.id, {
-          source: "task-start",
-          purpose: "session-create-finalization",
-          actorId: assigneeAgentId,
-          projectId: task.project_id,
-          taskId,
-          sessionKind: "worker"
-        }));
         const current = (await store.getSession(session.id));
         const logical = (await store.getLogicalSessionByLegacySessionId(session.id));
         const activeBinding = logical?.activeBinding;
-        const materialization = activeBinding?.bindingId
-          ? (await store.getSessionToolCatalogMaterialization(logical.logicalSessionId, activeBinding.bindingId))
-          : null;
-        const toolContractHash = materialization?.status === "applied"
-          ? materialization.providerReceipt?.providerDefinitionsHash
-          : null;
         const actualCwdValue = current?.external?.cwd ?? activeBinding?.boundCwd;
         const expectedWorkingDirectory = workingDirectory ?? activationProof?.canonicalWorkingDirectory;
         if (typeof actualCwdValue !== "string" || !actualCwdValue.trim()
@@ -131,8 +124,8 @@ export function createProjectSessionStartupComposition({
         }
         const actualCwd = resolve(actualCwdValue);
         const expectedCwd = resolve(expectedWorkingDirectory);
-        if (!toolContractHash || actualCwd !== expectedCwd) {
-          const error = new Error("Provider Session activation did not apply the required Tool contract in the bound ExecutionSpace.");
+        if (!activeBinding?.providerSessionId || actualCwd !== expectedCwd) {
+          const error = new Error("Provider Session activation did not prove its route in the bound ExecutionSpace.");
           error.code = "START_PROVIDER_BINDING_FAILED";
           throw error;
         }
@@ -143,7 +136,7 @@ export function createProjectSessionStartupComposition({
         const proof = {
           providerResourceId: activeBinding.providerSessionId,
           canonicalWorkingDirectory: actualCwd,
-          toolContractHash,
+          toolContractHash: null,
           instructionSourcesHash: createHash("sha256").update(JSON.stringify(instructionSources)).digest("hex")
         };
         if (dispatchInitialTurn === true) {
@@ -160,7 +153,16 @@ export function createProjectSessionStartupComposition({
         throw error;
       }
     },
-    compensateSession: async ({ sessionId, errorCode }) => {
+    sessionReady: async ({ startupOperationId, session, providerBindingId, taskId }) => {
+      const logical = await store.getLogicalSessionByLegacySessionId(session.id);
+      if (!providerBindingId || logical?.activeBinding?.bindingId !== providerBindingId) return;
+      if (bindStartupGateway(startupOperationId, session.id, providerBindingId)) return;
+      await sessionApplicationService.resumeSession(session.id, {
+        source: "task-start", purpose: "session-create-finalization", taskId, sessionKind: "worker"
+      });
+    },
+    compensateSession: async ({ sessionId, startupOperationId, errorCode }) => {
+      revokeStartupGateway(startupOperationId);
       try {
         await sessionApplicationService.deleteSession(sessionId, {
           source: "project-session-start-compensation",

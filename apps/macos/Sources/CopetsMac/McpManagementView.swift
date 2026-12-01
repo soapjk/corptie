@@ -346,6 +346,9 @@ private struct McpSessionAvailabilityEnvelope: Decodable {
         let bindingId: String?
         let status: String
         let errorCode: String?
+        let logicalSessionId: String
+        let canRetryTools: Bool?
+        let toolError: String?
         let toolHostStatus: String
         let servers: [Server]
         let declaredSkills: [DeclaredSkill]?
@@ -357,6 +360,7 @@ private struct McpSessionAvailabilityEnvelope: Decodable {
         case bindingId
         case status
         case errorCode
+        case logicalSessionId, canRetryTools, toolError
         case toolHostStatus
         case servers
         case declaredSkills
@@ -521,6 +525,20 @@ private final class McpManagementModel: ObservableObject {
         } catch {
             errorMessage = error.localizedDescription
             return nil
+        }
+    }
+
+    func reconnectTools(_ id: String) async -> Bool {
+        guard !isWorking else { return false }
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            struct ResumeResponse: Decodable {}
+            _ = try await request("sessions/\(id)/actions/resume", method: "POST", as: ResumeResponse.self)
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
         }
     }
 
@@ -888,6 +906,19 @@ struct McpManagementView: View {
                         "Role：\(availability.roleId ?? "—") · Binding：\(availability.bindingId ?? "—")"
                     )
                     .textSelection(.enabled)
+                    if let reason = availability.toolError { Text(reason).foregroundStyle(.red) }
+                    if availability.canRetryTools == true && availability.toolHostStatus != "applied" {
+                        Button("重试工具连接") {
+                            let id = availability.logicalSessionId
+                            Task {
+                                if await model.reconnectTools(id), sessionAvailability?.logicalSessionId == id {
+                                    let result = await model.diagnoseSession(id)
+                                    if sessionAvailability?.logicalSessionId == id { sessionAvailability = result }
+                                }
+                            }
+                        }
+                        .disabled(model.isWorking || model.isDiagnosing)
+                    }
                     if let code = availability.errorCode { Text(code).foregroundStyle(.red) }
                     if availability.status == "assigned_mcp_unresolved" {
                         Text(

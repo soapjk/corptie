@@ -104,7 +104,7 @@ export class ManagedSandboxStartupCoordinator {
       (await this.#assertNotDeleting(command.taskId));
       if (!session) {
         const create = span => this.providerProjectSessionPort.createSession({
-          ...command, startupTiming: span,
+          ...command, startupOperationId: operationId, startupTiming: span,
           projectId: authorization.projectId, taskTitle: task.title, workspaceId, executionStrategy: "managedSandbox",
           workspace: { canonicalWorktreePath: rootPath, canonicalExecutionPath: rootPath },
           trustedContext: this.#trustedContext(row, rootPath)
@@ -176,6 +176,8 @@ export class ManagedSandboxStartupCoordinator {
       const receipt = { ...unsignedReceipt, receiptHash: digest(stableJson(unsignedReceipt)) };
       try{await this.#database('commitManagedSandboxReady',operationId,command,receipt,session.id,activationClaim);}
       catch(error){throw workspaceOutcomeUnknown('Sandbox activation completed but ready commit is unconfirmed.',error);}
+      void this.providerProjectSessionPort.sessionReady?.({ startupOperationId: operationId, session, providerBindingId: receipt.providerBindingId, taskId: command.taskId }).catch(error =>
+        console.warn("[task-start] Tool attachment failed", error.code, error.message));
       this.onChanged("TaskChanged", { action: "startup-ready", entity: (await this.store.getTask(command.taskId)) });
       return this.#finishReady(await this.#row(operationId), false);
     } catch (error) {

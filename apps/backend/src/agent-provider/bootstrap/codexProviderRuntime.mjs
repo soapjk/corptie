@@ -66,6 +66,7 @@ export class CodexProviderRuntime {
     if (input.executionPolicy === "no-tools") throw unsupported("no-tools outside an isolated background session");
     const record = { cwd: input.cwd ?? tmpdir(), turn: null, policy: input.approvalPolicy,
       fingerprint: fingerprint(input), usage: previous?.usage ?? null, lastTurn: previous?.lastTurn ?? null, messageIds: previous?.messageIds ?? new Map() };
+    record.startupGateway = Boolean(input.dynamicToolMetadata?.startupGatewayTicket);
     const instructionSources = input.instructionSources ?? [];
     const instructions = [input.developerInstructions, ...await Promise.all(instructionSources.map(path => readFile(path, "utf8")))]
       .filter(Boolean).join("\n\n");
@@ -151,6 +152,11 @@ export class CodexProviderRuntime {
     return { ready: Boolean(record && (input.bindingReadinessProbe
       ? record.cwd === input.cwd : record.fingerprint === fingerprint(input))),
       canRetryVerification: !this.threadResumePromises.has(id) };
+  }
+  hasFreshStartupGateway(id, cwd, roots) {
+    const record = this.sessions.get(id);
+    return Boolean(record?.startupGateway && this.freshThreadIds.has(id) && record.cwd === cwd
+      && JSON.stringify(record.summary.runtimeWorkspaceRoots ?? [cwd]) === JSON.stringify(roots ?? [cwd]));
   }
   async ensureThreadResumed(id, input = {}) {
     if (this.threadResumePromises.has(id)) {

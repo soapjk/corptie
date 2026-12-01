@@ -44,7 +44,6 @@ export function migrateStartupOperations({ ensureColumn, selectAll, db, runDataM
       WHEN NEW.status='ready' AND (
         NEW.provider_resource_id IS NULL OR TRIM(NEW.provider_resource_id)=''
         OR NEW.provider_cwd_proof IS NULL OR TRIM(NEW.provider_cwd_proof)=''
-        OR NEW.tool_contract_hash IS NULL OR TRIM(NEW.tool_contract_hash)=''
         OR NEW.instruction_sources_hash IS NULL OR TRIM(NEW.instruction_sources_hash)=''
         OR NEW.activation_proof_json IS NULL OR TRIM(NEW.activation_proof_json)=''
       )

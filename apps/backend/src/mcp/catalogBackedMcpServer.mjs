@@ -73,11 +73,16 @@ export function createCatalogBackedMcpServer(options = {}) {
       };
     }
   });
+  let startupTimer;
   const checkRevision = async () => {
     if (revisionCheckRunning) return;
     revisionCheckRunning = true;
     try {
       const result = await client.get("/internal/session/tool/catalog/revision");
+      if (client.startupTicket && !startupTimer) {
+        startupTimer = setTimeout(() => { startupTimer = null; void checkRevision(); }, 500);
+        startupTimer.unref?.();
+      }
       const next = result.revision ?? null;
       if (observedRevision != null && next != null && next !== observedRevision) {
         await notifyRevision(next);
@@ -101,6 +106,7 @@ export function createCatalogBackedMcpServer(options = {}) {
   // Close the small race between the initial tools/list and event subscription.
   if (unsubscribe) queueMicrotask(checkRevision);
   if (revisionTimer || unsubscribe) server.onclose = () => {
+    clearTimeout(startupTimer);
     if (revisionTimer) clearInterval(revisionTimer);
     unsubscribe?.();
   };

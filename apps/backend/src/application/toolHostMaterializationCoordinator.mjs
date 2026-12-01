@@ -3,6 +3,8 @@ import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { buildToolExposurePlan } from "./toolExposurePlan.mjs";
 import {
+  TOOL_HOST_BOOTSTRAP_ABI_DEFINITIONS,
+  toolContractProjection,
   providerContractHashFromReceipt,
   stableStringify
 } from "./hostToolCatalog.mjs";
@@ -469,6 +471,16 @@ export class ToolHostMaterializationCoordinator {
     if (input.desiredVersion && input.desiredVersion !== current.desiredVersion) {
       throw toolError("PROVIDER_TOOL_OBSERVATION_STALE", "The generated MCP observation belongs to an old desired generation.", 409);
     }
+    const cachedCall = input.observationKind === "mcp_bootstrap_call";
+    if (cachedCall && (current.exposurePlan.surface !== "restricted_gateway"
+      || current.exposurePlan.providerDefinitions?.length !== TOOL_HOST_BOOTSTRAP_ABI_DEFINITIONS.length
+      || !current.exposurePlan.providerDefinitions.every(definition => {
+        const cached = TOOL_HOST_BOOTSTRAP_ABI_DEFINITIONS.find(tool => tool.name === definition.name);
+        return cached && stableStringify(toolContractProjection(cached)) === stableStringify(toolContractProjection(definition));
+      }))) {
+      throw toolError("PROVIDER_TOOL_OBSERVATION_CONFLICT", "Cached bootstrap invocation cannot confirm this tool plan.", 409);
+    }
+    const prefix = cachedCall ? "mcp-bootstrap-call" : "mcp-tools-list";
     const observationId = requiredText(input.observationId, "observationId");
     const receipt = appliedToolMaterializationReceipt({
       providerBindingId: binding.providerBindingId,
@@ -480,10 +492,10 @@ export class ToolHostMaterializationCoordinator {
       providerDefinitionsHash: current.exposurePlan.providerDefinitionsHash,
       providerContractHash: current.exposurePlan.providerContractHash,
       refreshMode: current.exposurePlan.refreshMode,
-      providerObservationKind: "mcp_tools_list",
+      providerObservationKind: cachedCall ? "mcp_bootstrap_call" : "mcp_tools_list",
       providerDefinitionsCount: current.exposurePlan.providerDefinitions.length,
-      providerRevision: `mcp-tools-list:${observationId}`,
-      receiptId: `mcp-tools-list:${binding.providerBindingId}:${current.desiredVersion}:${observationId}`
+      providerRevision: `${prefix}:${observationId}`,
+      receiptId: `${prefix}:${binding.providerBindingId}:${current.desiredVersion}:${observationId}`
     });
     const applied = await this.#commitReceipt({ binding, record: current, receipt });
     if (!applied || applied.status !== "applied") {

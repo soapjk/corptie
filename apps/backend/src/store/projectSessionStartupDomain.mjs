@@ -467,7 +467,7 @@ class ProjectSessionStartupDatabase {
       || canonicalPath(proof.canonicalWorkingDirectory) !== allocation.canonicalWorktreePath) {
       throw coded("START_PROVIDER_BINDING_FAILED", "Provider activation did not prove the bound Session working directory.", 409, true);
     }
-    const toolContractHash = sha256Text(proof.toolContractHash, "toolContractHash");
+    const toolContractHash = proof.toolContractHash == null ? null : sha256Text(proof.toolContractHash, "toolContractHash");
     const instructionSourcesHash = sha256Text(proof.instructionSourcesHash, "instructionSourcesHash");
     return {
       providerResourceId: binding.provider_resource_id,
@@ -490,7 +490,7 @@ class ProjectSessionStartupDatabase {
       || binding.status !== "binding" || binding.binding_generation !== operation.binding_generation
       || !binding.provider_resource_id
       || binding.provider_cwd_proof !== allocation.canonicalWorktreePath
-      || !binding.tool_contract_hash || !binding.instruction_sources_hash || !binding.activation_proof_json) {
+      || !binding.instruction_sources_hash || !binding.activation_proof_json) {
       throw coded("START_READY_COMMIT_CONFLICT", "Authoritative identity changed before ready commit.", 409, true);
     }
     const now = this.clock();
