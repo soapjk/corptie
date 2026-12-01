@@ -56,6 +56,25 @@ extension BackendClient {
     /// closes independently and the transport multiplexes concurrent windows.
     func observeSessionPage(_ session: TaskSession, client: SessionSyncClient? = nil, firstPageOnly: Bool = false) async {
         guard ChatTimelineFeatureFlags.current.fixtureMode != .standard else { return }
+        if client == nil {
+            if settings == nil { await loadSettings() }
+            if settings?.developmentPreview == true {
+                // The read-only preview serves stored messages without a live sync connection.
+                let result = await fetchStoredDetail(for: session)
+                guard !Task.isCancelled else { return }
+                switch result {
+                case let .success(snapshot):
+                    storeCachedDetail(snapshot.detail, for: session.id, timelineRevision: snapshot.timelineRevision)
+                    if selectedSession?.id == session.id { selectedTimelineLoadError = nil }
+                case let .failure(error):
+                    if selectedSession?.id == session.id {
+                        selectedTimelineLoadError = error.localizedDescription
+                        isLoadingDetail = false
+                    }
+                }
+                return
+            }
+        }
         let source: SessionSyncClient
         if let client { source = client } else { source = await DesktopSessionSync.client() }
         let handle = await source.openSession(session.id)

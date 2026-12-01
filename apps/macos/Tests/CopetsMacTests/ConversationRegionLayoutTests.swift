@@ -19,14 +19,14 @@ import XCTest
         let viewport = view.content.frame
         var clearance: CGFloat?
         scroll.onFloatingClearance = { clearance = $0 }
-        XCTAssertEqual(scroll.currentFloatingClearance, 34)
+        XCTAssertEqual(scroll.currentFloatingClearance, 34 + 16)
         view.applyRoots(content: ScrollProbe(scroll: scroll), accessory: Color.clear.frame(height: 100), overlap: 0,
             floating: AnyView(Color.clear.frame(height: 154)))
         view.floatingHost.invalidateIntrinsicContentSize()
         view.needsLayout = true
         view.layoutSubtreeIfNeeded()
         XCTAssertEqual(view.content.frame, viewport)
-        XCTAssertEqual(clearance ?? -1, 154, accuracy: 0.5)
+        XCTAssertEqual(clearance ?? -1, 154 + 16, accuracy: 0.5)
     }
 
     private final class FloatingSize: ObservableObject {
@@ -53,15 +53,15 @@ import XCTest
         size.height = 198
         try? await Task.sleep(for: .milliseconds(80))
         view.floatingHost.layoutSubtreeIfNeeded()
-        XCTAssertEqual(view.floatingRegionClearance ?? -1, 160, accuracy: 0.5)
-        XCTAssertEqual(values.last ?? -1, 160, accuracy: 0.5)
+        XCTAssertEqual(view.floatingRegionClearance ?? -1, 160 + 16, accuracy: 0.5)
+        XCTAssertEqual(values.last ?? -1, 160 + 16, accuracy: 0.5)
         XCTAssertEqual(view.content.frame, viewport)
         XCTAssertEqual(view.rootCommitCount, commits)
         // Removing the arrow and its 8pt gap leaves opaque clearance unchanged.
         view.applyRoots(content: Color.clear, accessory: Color.clear.frame(height: 100), overlap: 0,
             floatingClearanceInset: 0, floating: AnyView(Color.clear.frame(height: 160)))
         view.layoutSubtreeIfNeeded()
-        XCTAssertEqual(view.floatingRegionClearance ?? -1, 160, accuracy: 0.5)
+        XCTAssertEqual(view.floatingRegionClearance ?? -1, 160 + 16, accuracy: 0.5)
         XCTAssertEqual(view.content.frame, viewport)
     }
 
@@ -391,13 +391,19 @@ import XCTest
         let baseline = view.rootCommitCount
 
         view.liveResizeOverride = true
+        var builtFrames: [Int] = []
+        func messages(_ frame: Int) -> AnyView {
+            builtFrames.append(frame)
+            return AnyView(Text("Messages \(frame)"))
+        }
         for frame in 0..<10 {
-            view.applyRoots(content: AnyView(Text("Messages \(frame)")),
+            view.applyRoots(content: messages(frame),
                 accessory: AnyView(Text("Header \(frame)")), overlap: 0)
         }
         XCTAssertEqual(view.rootCommitCount, baseline,
             "An AnyView root replacement rebuilds the whole transcript + rail tree")
         XCTAssertTrue(view.hasPendingRoots)
+        XCTAssertTrue(builtFrames.isEmpty)
 
         // Geometry still reaches both hosts on every frame: text keeps wrapping
         // live while no view hierarchy is rebuilt.
@@ -409,6 +415,7 @@ import XCTest
 
         view.liveResizeOverride = false
         view.commitPendingRoots()
+        XCTAssertEqual(builtFrames, [9])
         XCTAssertEqual(view.rootCommitCount, baseline + 1, "Exactly one commit at gesture end")
         XCTAssertFalse(view.hasPendingRoots)
         view.commitPendingRoots()

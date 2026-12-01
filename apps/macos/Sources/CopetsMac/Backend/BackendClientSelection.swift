@@ -108,6 +108,10 @@ extension BackendClient {
     }
 
     func loadSessionMessages(_ session: TaskSession) async {
+        if settings?.developmentPreview == true {
+            await observeSessionPage(session, firstPageOnly: true)
+            return
+        }
         await DesktopSessionSync.client().resume()
     }
 }
