@@ -438,7 +438,7 @@ private struct MacOrdinaryMessageCardRegion: View {
                     MacMessageAttachmentStrip(images: images, layout: imageLayout,
                         geometryChanged: onImageGeometryChanged).padding(.bottom, (text.length > 0 || !blocks.isEmpty) ? MessageCardMetrics.contentSpacing : 0)
                 }
-                MacMessageProseRegion(text: text, blocks: blocks,
+                MacMessageProseRegion(text: text, blocks: blocks, animatesAppend: style == .agent,
                     width: cardWidth - 20,
                     baseDirectory: baseDirectory, contextMenu: contextMenu)
                 if style == .user, let handlers, !handlers.isEmpty {
@@ -720,6 +720,7 @@ private struct MacProcessCardRegion: View {
 private struct MacMessageProseRegion: View {
     let text: NSAttributedString
     let blocks: [NativeTimelineLayoutCache.Layout.RichBlock]
+    let animatesAppend: Bool
     let width: CGFloat
     let baseDirectory: String?
     let contextMenu: NSMenu?
@@ -727,7 +728,7 @@ private struct MacMessageProseRegion: View {
         if blocks.isEmpty && (text.length > 0) {
             MeasuredMessageText(text: text,
                 size: nil,
-                baseDirectory: baseDirectory, contextMenu: contextMenu)
+                baseDirectory: baseDirectory, contextMenu: contextMenu, animatesAppend: animatesAppend)
                 .frame(width: width, height: nil)
         } else if !blocks.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
@@ -736,7 +737,7 @@ private struct MacMessageProseRegion: View {
                     case .markdown(_, let text, _):
                         MeasuredMessageText(text: text,
                             size: nil,
-                            baseDirectory: baseDirectory, contextMenu: contextMenu)
+                            baseDirectory: baseDirectory, contextMenu: contextMenu, animatesAppend: animatesAppend && block.id == blocks.last?.id)
                             .frame(width: width, height: nil)
                     case .chart(_, let spec, _):
                         ConversationChartView(spec: spec)
@@ -1216,6 +1217,7 @@ struct MeasuredMessageText: NSViewRepresentable {
     var size: CGSize? = nil
     var baseDirectory: String? = nil
     var contextMenu: NSMenu? = nil
+    var animatesAppend = false
     var maximumLines = 0
     var identifier = NSUserInterfaceItemIdentifier("chat.timeline.body")
     final class Coordinator {
@@ -1247,7 +1249,11 @@ struct MeasuredMessageText: NSViewRepresentable {
                         && NSMaxRange(range) <= next.length
                         && previous.substring(with: range) == next.substring(with: range)
                 }
+            let append = animatesAppend && selectionIdentity != nil && context.coordinator.selectionIdentity == selectionIdentity
+                && previous.length > 0 && next.length > previous.length && next.hasPrefix(previous as String)
+            if !append { view.finishAppend() }
             view.textStorage?.setAttributedString(text)
+            if append { view.presentAppend(from: previous.length) }
             view.invalidateIntrinsicContentSize()
             if sameText || unchangedSelection { view.selectedRanges = selection }
             context.coordinator.text = text
@@ -1272,7 +1278,15 @@ struct MeasuredMessageText: NSViewRepresentable {
         if container.containerSize != proposedSize { container.containerSize = proposedSize }
         // SwiftUI may measure a new value before updateNSView has installed it.
         // Measure the current input, never the retained view's previous message.
-        let measured = NativeTextKitLayout.size(of: text, width: proposedSize.width, maximumLines: maximumLines)
+        let measured: CGSize
+        if context.coordinator.text === text, container.maximumNumberOfLines == maximumLines,
+           let manager = nsView.layoutManager {
+            manager.ensureLayout(for: container)
+            let used = manager.usedRect(for: container)
+            measured = CGSize(width: ceil(used.width), height: ceil(used.height))
+        } else {
+            measured = NativeTextKitLayout.size(of: text, width: proposedSize.width, maximumLines: maximumLines)
+        }
         return .init(width: width ?? measured.width, height: measured.height)
     }
 }

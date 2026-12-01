@@ -1123,6 +1123,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
         let onlyStableAppend = resetSDKRows.isEmpty && geometryChanges.allSatisfy {
             previousRows[$0].contentRevision != nextRows[$0].contentRevision
         }
+        animatesAppendFollow = onlyStableAppend && shouldFollowAfterUpdate && !hasPendingInitialViewport
         if !onlyStableAppend || !shouldFollowAfterUpdate || hasPendingInitialViewport {
             synchronizeDocumentHeight(in: tableView)
         }
@@ -1405,7 +1406,11 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
         scrollToBottom()
     }
 
+    private var animatesAppendFollow = false
+
     private func claimViewportIntent() {
+        animatesAppendFollow = false
+        scrollView?.contentView.layer?.removeAnimation(forKey: "appendFollow")
         liveResizeAnchor = nil
         traceViewport("cancel-pending=\(pendingCorrection != nil)")
         scrollCommandGeneration &+= 1
@@ -1445,6 +1450,9 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
               let correction = pendingCorrection,
               let tableView, let clip = scrollView?.contentView,
               !rows.isEmpty, clip.bounds.height > 0 else { return }
+        let smoothAppend = animatesAppendFollow
+        animatesAppendFollow = false
+        let previousY = clip.bounds.minY
         pendingCorrection = nil
         applyingCorrection = true
         defer { applyingCorrection = false }
@@ -1481,6 +1489,22 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
             clip.scroll(to: NSPoint(x: 0, y: settledY))
         }
 
+        if smoothAppend, case .bottom = correction, liveResizePhase == .idle,
+           !isProcessingUserScrollEvent, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+           let layer = clip.layer, clip.window?.occlusionState.contains(.visible) == true {
+            let distance = clip.bounds.minY - previousY
+            if distance > 0.5 && distance < 80 {
+                let remaining = (layer.animation(forKey: "appendFollow") != nil)
+                    ? (layer.presentation()?.bounds.origin.y ?? previousY) - previousY : 0
+                let animation = CABasicAnimation(keyPath: "bounds.origin.y")
+                animation.isAdditive = true
+                animation.fromValue = remaining - distance
+                animation.toValue = 0
+                animation.duration = 0.12
+                animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                layer.add(animation, forKey: "appendFollow")
+            }
+        }
         scrollView?.reflectScrolledClipView(clip)
         let anchor = visibleAnchor(in: tableView)
         traceViewport("commit y=\(y) anchor=\(anchor?.id ?? "none")")
@@ -1660,12 +1684,11 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
         // so `userDidBeginScrolling()` would otherwise leave follow mode
         // false even though the viewport never left the latest region.
         // Reconcile once from final geometry after every user gesture.
-        if let tableView { synchronizeDocumentHeight(in: tableView) }
+        scheduleViewportExtentSyncIfNeeded()
         viewportDidScroll(userInitiated: true)
         isProcessingUserScrollEvent = false
         scheduleImageGeometryCommit()
         schedulePendingSDKRowResetsIfNeeded()
-        updateFollowStateFromViewport()
     }
 
     func rearmHistoryRequest() {
