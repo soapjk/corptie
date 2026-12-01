@@ -258,17 +258,18 @@ export class CodexProviderRuntime {
       protectLiteralPrompt(content, input[localCommand]);
       turn.dispatched = true;
       turn.dispatchedAt = Date.now();
-      const result = record.conversation.prompt(content);
+      const result = record.conversation.prompt(content, { corptie: { turnId: turn.id } });
       this.schedulePendingRetryCheck(record, turn);
       turn.done = result.then(reply => {
-        this.markStarted(record);
+        this.markStarted(record, turn);
         return this.finish(record, turn, reply.stopReason === "end_turn" ? "completed" : reply.stopReason === "cancelled" ? "interrupted" : "failed");
       }, error => {
         if (turn.started) return this.finish(record, turn, "failed", error);
+        clearTimeout(turn.retryTimer);
         turn.accepted.reject(error);
-        record.turn = null;
+        if (record.turn === turn) record.turn = null;
       });
-      try { await turn.accepted.promise; } finally { clearTimeout(turn.retryTimer); }
+      await turn.accepted.promise;
       return { turn: { id: turn.id } };
     } catch (error) { if (record.turn === turn) record.turn = null; throw error; }
   }
@@ -282,13 +283,13 @@ export class CodexProviderRuntime {
   }
 
   schedulePendingRetryCheck(record, turn) {
-    const pending = () => this.sessions.get(record.id) === record && record.turn === turn && !turn.started;
+    const pending = () => this.sessions.get(record.id) === record && record.turn === turn && !turn.hasProgress;
     if (!pending()) return;
     turn.retryTimer = setTimeout(async () => {
       const retry = await this.readPromptRetry(record, turn).catch(() => null);
       if (!pending()) return;
       if (!retry) { this.schedulePendingRetryCheck(record, turn); return; }
-      this.markStarted(record);
+      this.markStarted(record, turn);
       turn.reportedRetryAt = retry.retryAt;
       this.emit(record, "error", { error: { code: retry.code ?? "MODEL_AT_CAPACITY",
         message: retry.code === "MODEL_RATE_LIMITED" ? "模型限流" : "模型容量已满" },
@@ -297,17 +298,25 @@ export class CodexProviderRuntime {
     turn.retryTimer.unref();
   }
 
-  markStarted(record) {
-    const turn = record.turn;
-    if (!turn?.dispatched || turn.started) return;
+  markStarted(record, turn) {
+    if (record.turn !== turn || !turn?.dispatched || turn.started) return;
     turn.started = true;
     this.freshThreadIds.delete(record.id);
     this.emit(record, "turn/started", { turn: { id: turn.id, status: "inProgress" } });
     turn.accepted.resolve();
   }
 
+  markProgress(record) {
+    const turn = record.turn;
+    if (!turn?.dispatched || turn.hasProgress) return;
+    turn.hasProgress = true;
+    clearTimeout(turn.retryTimer);
+    this.markStarted(record, turn);
+  }
+
   finish(record, turn, status, error) {
     if (record.turn !== turn) return;
+    clearTimeout(turn.retryTimer);
     clearTimeout(turn.flush);
     for (const item of turn.items.values()) {
       if (item.type === "agentMessage" || item.type === "reasoning") this.emit(record, "item/completed", { item });
@@ -325,6 +334,11 @@ export class CodexProviderRuntime {
       return;
     }
     if (update.sessionUpdate === "session_info_update") {
+      const receipt = update._meta?.corptie?.turnStarted;
+      const turn = record.turn;
+      if (turn && receipt?.turnId === turn.id && typeof receipt.nativeTurnId === "string" && receipt.nativeTurnId) {
+        this.markStarted(record, turn);
+      }
       const info = update._meta?.jetbrains?.air;
       if (info && Object.hasOwn(info, "goal")) record.goal = info.goal;
       return;
@@ -343,7 +357,8 @@ export class CodexProviderRuntime {
       this.emit(record, "item/completed", { item: { id: randomUUID(), ...acpNoticeItem(update) } });
       return;
     }
-    if (["user_message_chunk", "agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan"].includes(kind)) this.markStarted(record);
+    if (kind === "user_message_chunk") this.markStarted(record, turn);
+    if (["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan"].includes(kind)) this.markProgress(record);
     if (kind === "user_message_chunk" && !turn.userMessageId && update.messageId && update.content?.type === "text"
       && update.content.text === turn.userText) {
       turn.userMessageId = update.messageId;
@@ -399,7 +414,7 @@ export class CodexProviderRuntime {
     if (!record.turn || (params.sessionId && params.sessionId !== record.id) || signal?.aborted) return { action: "cancel" };
     let interaction;
     try { interaction = elicitationInput(params); } catch { return { action: "cancel" }; }
-    this.markStarted(record);
+    this.markProgress(record);
     const requestId = randomUUID();
     const item = codexUserInputItem(record.id, { interaction, requestId, params: { turnId: record.turn.id } });
     return new Promise(resolve => {
@@ -428,7 +443,7 @@ export class CodexProviderRuntime {
 
   permission(record, { params, signal }) {
     if (!record.turn || params.sessionId !== record.id || record.policy === "never" || signal?.aborted) return cancelled();
-    this.markStarted(record);
+    this.markProgress(record);
     const requestId = randomUUID();
     const item = acpPermissionItem(record.id, record.turn.id, record.cwd, requestId, params);
     return new Promise(resolve => {

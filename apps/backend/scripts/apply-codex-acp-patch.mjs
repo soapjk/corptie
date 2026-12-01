@@ -21,3 +21,4 @@ if (!readFileSync(join(cwd, "dist/index.js"), "utf8").includes('"corptie-read-qu
   applyPatch("./codex-acp-2.12.1.patch");
   applyPatch("./codex-acp-quota.patch");
 }
+applyPatch("./codex-acp-turn-start.patch");

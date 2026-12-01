@@ -76,6 +76,58 @@ test("Codex prompt lifecycle carries final text, plan snapshots and exact approv
   await f.runtime.close();
 });
 
+test("native acceptance precedes output and a stopped prompt cannot start the next turn", async t => {
+  const prompts = [];
+  const f = fixture((method, input) => {
+    if (method !== "session/prompt") return;
+    const result = Promise.withResolvers();
+    prompts.push({ turnId: input._meta.corptie.turnId, result });
+    return result.promise;
+  });
+  t.after(() => f.runtime.close());
+  await f.runtime.startThread({ cwd: "/work" });
+  const record = f.runtime.sessions.get("session");
+  const notify = (turnId, nativeTurnId) => f.connections[0].options.onUpdate({
+    sessionId: "session", update: { sessionUpdate: "session_info_update",
+      _meta: { corptie: { turnStarted: { turnId, nativeTurnId } } } }
+  });
+  const starts = () => f.events.filter(event => event.method === "turn/started");
+  const first = f.runtime.startTurn("session", "typo");
+  await new Promise(resolve => setImmediate(resolve));
+  const done = record.turn.done;
+  await f.runtime.interruptTurn("session", prompts[0].turnId);
+  prompts[0].result.resolve({ stopReason: "cancelled" });
+  await Promise.all([first, done]);
+  assert.equal(record.lastTurn.status, "interrupted");
+
+  const next = f.runtime.startTurn("session", "corrected");
+  await new Promise(resolve => setImmediate(resolve));
+  const count = starts().length;
+  notify(prompts[0].turnId, "native-first");
+  assert.equal(starts().length, count);
+  notify(prompts[1].turnId, "native-next");
+  notify(prompts[1].turnId, "native-next");
+  assert.equal(starts().length, count + 1);
+  assert.equal((await next).turn.id, prompts[1].turnId);
+  const nextDone = record.turn.done;
+  await f.runtime.interruptTurn("session", prompts[1].turnId);
+  prompts[1].result.resolve({ stopReason: "cancelled" });
+  await nextDone;
+  assert.equal(record.lastTurn.id, prompts[1].turnId);
+  assert.equal(record.lastTurn.status, "interrupted");
+});
+
+test("prompt rejection before native acceptance leaves the session ready to send", async t => {
+  const f = fixture(method => {
+    if (method === "session/prompt") throw new Error("native launch rejected");
+  });
+  t.after(() => f.runtime.close());
+  await f.runtime.startThread({ cwd: "/work" });
+  await assert.rejects(f.runtime.startTurn("session", "hello"), /native launch rejected/);
+  assert.equal(f.runtime.sessions.get("session").turn, null);
+  assert.equal(f.events.some(event => event.method === "turn/started"), false);
+});
+
 test("a throttled prompt starts and reports its own retry before the first response", async t => {
   const prompt = Promise.withResolvers();
   const f = fixture(method => method === "session/prompt" ? prompt.promise : undefined);
@@ -85,7 +137,17 @@ test("a throttled prompt starts and reports its own retry before the first respo
   f.runtime.readPromptRetry = async () => retry;
   const pending = f.runtime.startTurn("session", "corrected");
   await new Promise(resolve => setImmediate(resolve));
-  f.runtime.sessions.get("session").turn.retryTimer.ref();
+  const active = f.runtime.sessions.get("session").turn;
+  const reported = Promise.withResolvers();
+  const emit = f.runtime.options.onNotification;
+  f.runtime.options.onNotification = event => {
+    emit(event);
+    if (event.method === "error") reported.resolve();
+  };
+  f.connections[0].options.onUpdate({ sessionId: "session", update: { sessionUpdate: "session_info_update",
+    _meta: { corptie: { turnStarted: { turnId: active.id, nativeTurnId: "native-throttled" } } } } });
+  active.retryTimer.ref();
+  await reported.promise;
   const { turn } = await pending;
   const notice = f.events.find(event => event.method === "error");
   assert.equal(notice.params.turnId, turn.id);
@@ -105,7 +167,7 @@ test("busy selection leaves the current prompt alone and the next prompt uses it
   record.conversation.configure = async (key, value) => calls.push([key, value]);
   record.conversation.prompt = async () => {
     calls.push(["prompt"]);
-    f.runtime.markStarted(record);
+    f.runtime.markStarted(record, record.turn);
     return finish.promise;
   };
   await f.runtime.startTurn("session", "first");
