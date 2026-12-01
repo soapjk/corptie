@@ -107,6 +107,26 @@ function insertOrphanItem(store, overrides = {}) {
   );
 }
 
+test("an interrupted Turn cannot settle later bound messages awaiting a Turn row", async t => {
+  const { directory, store, projector } = await fixture();
+  t.after(async () => { await store.close(); await rm(directory, { recursive: true, force: true }); });
+  projector.project({ binding, event: event("turn.started") });
+  projector.project({ binding, event: event("turn.cancelled") });
+  for (const [id, turnId, type, status] of [
+    ["second", "turn:two", "userMessage", "processing"],
+    ["notice", "turn:two", "warning", "completed"],
+    ["third", "delivery:three", "userMessage", "queued"]
+  ]) {
+    insertOrphanItem(store, { id, turnId, type });
+    store.db.run("UPDATE session_items SET binding_id=?,status=? WHERE session_id=? AND id=?",
+      [binding.bindingId, status, binding.sessionId, id]);
+    const item = store.getSessionItem(binding.sessionId, id);
+    assert.equal(item.turnStatus, "inProgress");
+    assert.equal(item.status, status);
+  }
+  assert.equal(store.getSessionTurn(binding.sessionId, binding.bindingId, "turn:one").execution_status, "cancelled");
+});
+
 test("an item whose Turn was never recorded settles with its completed Session", async () => {
   const { directory, store } = await fixture();
   try {

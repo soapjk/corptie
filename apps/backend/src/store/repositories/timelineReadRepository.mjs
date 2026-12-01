@@ -8,11 +8,8 @@ import { ACTIVE_USER_MESSAGE_STATUSES, isAgentNoise, normalizeStoredItem, normal
 // or the item never had a Turn row at all (legacy thread backfill and forks
 // copy items without their Turns). Both are resolved here, in that order:
 //   1. a terminal Turn row for the same (session, binding, turn) wins;
-//   2. otherwise, if the Session has no Turn that can still be executing, no
-//      item can legitimately be active, so the Session's own terminal outcome
-//      wins. This is an entailment, not a guess: `turn.started` persists its
-//      Turn row before any item exists, so a live Turn always satisfies the
-//      first branch and is never settled here.
+//   2. unbound history can inherit a settled Session. Bound deliveries and
+//      early Provider items can precede turn.started for the next execution.
 // Only rows still advertising an active Turn consult either table, so terminal
 // history pays nothing extra.
 const SETTLED_TURN_EXPRESSION = `COALESCE(
@@ -24,7 +21,7 @@ const SETTLED_TURN_EXPRESSION = `COALESCE(
                              AND (session_items.binding_id IS NULL OR turn.binding_id = session_items.binding_id)
                              AND turn.execution_status IN ('completed','failed','cancelled')
                            LIMIT 1),
-                         CASE WHEN NOT EXISTS (
+                         CASE WHEN session_items.binding_id IS NULL AND NOT EXISTS (
                              SELECT 1 FROM session_turns active
                              WHERE active.session_id = session_items.session_id
                                AND active.execution_status IN ('idle','running','blocked'))

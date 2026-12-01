@@ -19,7 +19,7 @@ export function runCodexStateOperation(input, options = {}) {
   }
   if (closing) return Promise.reject(failure("CODEX_STATE_WORKER_CLOSED", "Codex state maintenance is closed.", "not_submitted"));
   const command = { operation: input.operation, statePath: resolve(input.statePath), runtimeHome: resolve(input.runtimeHome) };
-  if (input.operation === "readCapacityRetry" || input.operation === "readRolloutPath") Object.assign(command, { threadId: input.threadId, turnId: input.turnId });
+  if (input.operation === "readCapacityRetry" || input.operation === "readRolloutPath") Object.assign(command, { threadId: input.threadId, turnId: input.turnId, dispatchedAt: input.dispatchedAt });
   const key = JSON.stringify(command);
   if (pending.has(key)) return pending.get(key).promise;
   if (queue.length >= MAX_QUEUED) return Promise.reject(failure("CODEX_STATE_QUEUE_FULL", "Codex state maintenance queue is full.", "not_submitted"));

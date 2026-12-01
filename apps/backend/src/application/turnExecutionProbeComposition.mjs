@@ -32,7 +32,7 @@ export function createTurnExecutionProbe({ store, registry, ingestion, onTermina
             logicalSessionId: entry.logicalSessionId, routingVersion: entry.routingVersion, turnId: entry.turnId,
             providerEventId: `capacity:${entry.bindingId}:${entry.turnId}:${retry.retryAt}`, providerSequence: null,
             type: "provider.error", occurredAt: timestamp, receivedAt: timestamp,
-            payload: { error: { code: "MODEL_AT_CAPACITY", message: "模型容量已满" },
+            payload: { error: { code: retry.code ?? "MODEL_AT_CAPACITY", message: retry.code === "MODEL_RATE_LIMITED" ? "模型限流" : "模型容量已满" },
               capacityRetry: retry, willRetry: true, failureScope: "turn" }, rawPayload: { source: "turn_execution_probe" } });
           if (["applied", "duplicate"].includes(receipt.status)) entry.lastCapacityRetryAt = retry.retryAt;
         }

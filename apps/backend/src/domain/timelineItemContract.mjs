@@ -241,6 +241,7 @@ const notices = {
   turnFailed: {
     type: "system", status: "failed", title: "执行失败"
   },
+  modelRateLimited: { type: "warning", status: "running", title: "模型限流，等待重试" },
   modelAtCapacity: { type: "warning", status: "running", title: "模型容量已满" },
   awaitingModel: {
     type: "warning", status: "running", title: "等待模型响应",

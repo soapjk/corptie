@@ -76,6 +76,26 @@ test("Codex prompt lifecycle carries final text, plan snapshots and exact approv
   await f.runtime.close();
 });
 
+test("a throttled prompt starts and reports its own retry before the first response", async t => {
+  const prompt = Promise.withResolvers();
+  const f = fixture(method => method === "session/prompt" ? prompt.promise : undefined);
+  t.after(() => f.runtime.close());
+  await f.runtime.startThread({ cwd: "/work" });
+  const retry = { code: "MODEL_RATE_LIMITED", retryAt: new Date(Date.now()+473000).toISOString(), attempt: 1, maximum: 5 };
+  f.runtime.readPromptRetry = async () => retry;
+  const pending = f.runtime.startTurn("session", "corrected");
+  await new Promise(resolve => setImmediate(resolve));
+  f.runtime.sessions.get("session").turn.retryTimer.ref();
+  const { turn } = await pending;
+  const notice = f.events.find(event => event.method === "error");
+  assert.equal(notice.params.turnId, turn.id);
+  assert.deepEqual(notice.params.capacityRetry, retry);
+  assert.equal(notice.params.willRetry, true);
+  const done = f.runtime.sessions.get("session").turn.done;
+  prompt.resolve({ stopReason: "end_turn" });
+  await done;
+});
+
 test("busy selection leaves the current prompt alone and the next prompt uses its saved configuration", async () => {
   const f = fixture();
   await f.runtime.startThread({ cwd: "/work" });

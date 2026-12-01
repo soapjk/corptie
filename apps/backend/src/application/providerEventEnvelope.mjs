@@ -71,6 +71,7 @@ export function mapCodexProviderNotification({ message, binding, liveItems = [],
       error: params.error ?? turn?.error,
       failureScope: type === "provider.error" ? providerFailureScope(turnId) : undefined,
       willRetry: params.willRetry,
+      capacityRetry: params.willRetry ? params.capacityRetry : undefined,
       tokenUsage: params.tokenUsage ?? params.usage,
       plan: type === "plan.updated" ? (structuredPlanEvents ? normalizedPlanSnapshot(params) : null) : undefined
     }),

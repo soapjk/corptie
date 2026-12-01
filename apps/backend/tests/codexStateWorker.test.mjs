@@ -48,6 +48,15 @@ test("capacity retry is scoped to the native thread, turn and pending retry time
   insert.run(ts, detail);
   assert.deepEqual(await read("turn"), {attempt:2, maximum:5, retryAt:new Date(ts*1000+364993).toISOString()});
   assert.equal(await read("other"), null);
+  const readPrompt = dispatchedAt => runCodexStateOperation({ operation: "readCapacityRetry",
+    statePath: f.statePath, runtimeHome: f.runtimeHome, threadId: "thread", dispatchedAt });
+  f.database.prepare("INSERT INTO logs(ts,ts_nanos,thread_id,target,level,feedback_log_body) VALUES(?,1000000,'thread','codex_core::session::handlers','DEBUG',?)")
+    .run(ts, 'Submission thread_id=thread submission_id=native operation="turn_input"');
+  insert.run(ts, "retrying sampling request (1/5 in 473s)... turn_id=native sampling_error=exceeded retry limit, last status: 429 Too Many Requests");
+  assert.deepEqual(await readPrompt(ts*1000), {code:"MODEL_RATE_LIMITED", attempt:1, maximum:5,
+    retryAt:new Date((ts+473)*1000).toISOString()});
+  assert.equal(await readPrompt(ts*1000+2), null);
+
 });
 
 test("Codex maintenance rejects main-thread execution and unsupported commands",async () => {

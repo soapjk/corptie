@@ -636,7 +636,7 @@ function connectionStatusProjection(event, existing, id) {
     : terminal === "failed" ? "connectionLost"
       : terminal === "cancelled" ? "connectionStopped" : "connectionRestored";
   const notice = timelineNotice({
-    kind: event.payload?.capacityRetry ? "modelAtCapacity" : kind,
+    kind: event.payload?.capacityRetry ? (error.code === "MODEL_RATE_LIMITED" ? "modelRateLimited" : "modelAtCapacity") : kind,
     ...(isFailure && !delayed ? { text: capacityActivity(event) ?? connectionFailureText(error) } : {}),
     attempt,
     maximum
@@ -666,8 +666,9 @@ function latestAgentItemFromPayload(payload) {
 
 function capacityActivity(event) {
   const retry = event.payload?.capacityRetry;
-  if (!retry || event.payload?.error?.code !== "MODEL_AT_CAPACITY") return null;
-  const parts = ["模型容量已满"];
+  const code = event.payload?.error?.code;
+  if (!retry || !["MODEL_AT_CAPACITY", "MODEL_RATE_LIMITED"].includes(code)) return null;
+  const parts = [code === "MODEL_RATE_LIMITED" ? "模型限流" : "模型容量已满"];
   if (retry.attempt > 0) parts.push(`第 ${retry.attempt}${retry.maximum > 0 ? "/" + retry.maximum : ""} 次重试`);
   const time = Date.parse(retry.retryAt);
   if (Number.isFinite(time)) parts.push(`预计 ${new Date(time).toLocaleTimeString("en-GB", {timeZoneName:"short"})}`);
