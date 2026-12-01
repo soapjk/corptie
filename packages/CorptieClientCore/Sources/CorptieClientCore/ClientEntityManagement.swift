@@ -226,7 +226,9 @@ public struct ClientChatCreation: Encodable, Sendable {
     public let title: String
     public let roleId: String
     public let providerId: String
-    public init(requestId: String, title: String, roleId: String, providerId: String) {
+    public var model: String?
+    public init(requestId: String, title: String, roleId: String, providerId: String, model: String? = nil) {
+        self.model = model
         self.requestId = requestId; self.title = title; self.roleId = roleId; self.providerId = providerId
     }
     // Legacy transport names remain stable; business code uses Role.
@@ -234,7 +236,7 @@ public struct ClientChatCreation: Encodable, Sendable {
         case requestId
         case title
         case roleId = "agentId"
-        case providerId
+        case providerId, model
     }
 }
 public struct ClientProjectCreation: Encodable, Sendable {

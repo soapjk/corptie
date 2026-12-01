@@ -4,10 +4,11 @@ import Testing
 
 struct RoleWireCompatibilityTests {
     @Test func roleSelectionEncodesOnlyLegacyWireKeys() throws {
-        let chat = ClientChatCreation(requestId: "request:chat", title: "Chat", roleId: "agent:stable", providerId: "codex-app-server")
+        let chat = ClientChatCreation(requestId: "request:chat", title: "Chat", roleId: "agent:stable", providerId: "codex-app-server", model: "selected-model")
         let chatWire = try JSONSerialization.jsonObject(with: JSONEncoder().encode(chat)) as! [String: Any]
         #expect(chatWire["agentId"] as? String == "agent:stable")
         #expect(chatWire["roleId"] == nil)
+        #expect(chatWire["model"] as? String == "selected-model")
         let project = ClientProjectCreation(requestId: "request:project", name: "Project", description: "", contributorRoleIds: ["agent:stable"])
         let projectWire = try JSONSerialization.jsonObject(with: JSONEncoder().encode(project)) as! [String: Any]
         #expect(projectWire["contributorAgentIds"] as? [String] == ["agent:stable"])

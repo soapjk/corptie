@@ -280,6 +280,34 @@ public struct ComposerShellSurface: ViewModifier {
     }
 }
 
+/// Shared welcome layout for a new chat or project task.
+public struct ConversationCreationSurface<Title: View, Composer: View, Destination: View, Notice: View>: View {
+    @ViewBuilder public let title: () -> Title
+    @ViewBuilder public let composer: () -> Composer
+    @ViewBuilder public let destination: () -> Destination
+    @ViewBuilder public let notice: () -> Notice
+
+    public init(@ViewBuilder title: @escaping () -> Title, @ViewBuilder composer: @escaping () -> Composer,
+                @ViewBuilder destination: @escaping () -> Destination, @ViewBuilder notice: @escaping () -> Notice) {
+        self.title = title
+        self.composer = composer
+        self.destination = destination
+        self.notice = notice
+    }
+
+    public var body: some View {
+        VStack(spacing: 28) {
+            title().font(.system(size: 26, weight: .semibold))
+            VStack(spacing: 0) {
+                composer()
+                destination().padding(.horizontal, 16).padding(.vertical, 10)
+            }
+            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 20))
+            notice()
+        }
+    }
+}
+
 /// The same compact glass module surrounds the status row and editor on both clients.
 public struct ConversationComposerChrome<Header: View, Content: View>: View {
     private let header: Header

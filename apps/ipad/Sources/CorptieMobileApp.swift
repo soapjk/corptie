@@ -294,6 +294,8 @@ struct WorkspaceView: View {
     var navigationGesturesEnabled = true
     @State private var expandedProjectIDs = PadProjectExpansionStore().load()
     @State private var isChatExpanded = PadProjectExpansionStore().loadChat()
+    @State private var creatingConversation = false
+    @State private var creationProjectID: String?
     @State private var taskCreationRoute: PadTaskCreationRoute?
     @State private var taskCreationStates: [String: PadTaskCreationState] = [:]
     @State private var compactPath: [CompactWorkspacePage] = []
@@ -316,7 +318,14 @@ struct WorkspaceView: View {
         GeometryReader { geometry in
             // 312 Project + 440 conversation + 320 Detail. Narrower windows
             // present the same pages one at a time instead of squeezing cards.
-            if PadWorkspaceLayoutPolicy.showsPersistentOutlineSelection(
+            if creatingConversation {
+                PadConversationCreationPage(connection: connection, workspace: workspace, commands: commands,
+                    projectID: $creationProjectID, close: { creatingConversation = false },
+                    open: { id in
+                        creatingConversation = false
+                        openCompactSession(id)
+                    })
+            } else if PadWorkspaceLayoutPolicy.showsPersistentOutlineSelection(
                 isRegularWidth: horizontalSizeClass == .regular,
                 width: geometry.size.width
             ) {
@@ -395,7 +404,7 @@ struct WorkspaceView: View {
             if let receipt = workspace.pushedReceipt { commands.acceptPushed(receipt) }
         }
         .onChange(of: commands.outcome) { _, outcome in
-            guard outcome?.pending.kind == "chat_create", outcome?.status == "completed",
+            guard !creatingConversation, outcome?.pending.kind == "chat_create", outcome?.status == "completed",
                   let id = outcome?.result?.sessionId else { return }
             isChatExpanded = true
             Task {
@@ -515,10 +524,11 @@ struct WorkspaceView: View {
             entityCommands: commands, isActive: scenePhase == .active, expandedProjectIDs: $expandedProjectIDs,
             isChatExpanded: $isChatExpanded, showsPersistentSelection: showsPersistentSelection,
             onOpenSession: onOpenSession,
-            createTask: {openTaskCreation($0)}, createChild:{task in
+            openCreation: { showCreation($0) },
+            createTask: { showCreation($0.id) }, createChild:{task in
                 if let project=workspace.projects.first(where:{$0.id == task.projectId}) {openTaskCreation(project,parent:task)}
             }, onEntityRoute: { route in
-                entityRoute = route
+                if case .createChat = route { showCreation(nil) } else { entityRoute = route }
         })
         .disabled(connection.busy)
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -564,6 +574,13 @@ struct WorkspaceView: View {
         let session = workspace.selection.flatMap { workspace.sessionsByID[$0] }
         return ReadAcknowledgementKey(sessionID: workspace.selection,
             lastAgentMessageSequence: session?.lastAgentMessageSequence ?? 0, isActive: scenePhase == .active)
+    }
+
+    private func showCreation(_ projectID: String?) {
+        creationProjectID = projectID
+        workspace.selection = nil
+        compactPath = []
+        creatingConversation = true
     }
 
     private func openTaskCreation(_ project: ClientProject, parent: ClientTask? = nil) {

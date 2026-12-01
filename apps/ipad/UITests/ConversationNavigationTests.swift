@@ -2,6 +2,20 @@ import XCTest
 
 final class ConversationNavigationTests: XCTestCase {
     @MainActor
+    func testOutlinePlusOpensCreationComposerDirectly() throws {
+        let app = XCUIApplication()
+        app.launch()
+        let plus = app.buttons["project-outline-create"]
+        guard plus.waitForExistence(timeout: 10) else { throw XCTSkip("Requires a paired workspace") }
+        plus.tap()
+        XCTAssertTrue(app.staticTexts["今天想做什么？"].waitForExistence(timeout: 2))
+        XCTAssertTrue(app.descendants(matching: .any)["conversation-composer-input"].exists)
+        XCTAssertTrue(app.buttons["发送"].exists)
+        app.buttons["返回"].tap()
+        XCTAssertTrue(plus.waitForExistence(timeout: 2))
+    }
+
+    @MainActor
     func testJumpWorksAfterFastHistoryFlickWithoutKeyboard() throws {
         let app = XCUIApplication()
         app.launch()

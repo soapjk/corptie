@@ -220,11 +220,10 @@ struct UnifiedConversationCreateView: View {
     }
 
     private var draft: some View {
-        VStack(spacing: 28) {
+        ConversationCreationSurface {
             Text(L10n("今天想做什么？"))
-                .font(.system(size: 26, weight: .semibold))
                 .background(ComposerTransitionAnchor(sessionID: nil, decoration: "title"))
-            VStack(spacing: 0) {
+        } composer: {
                 ConversationComposerChrome(verticalPadding: 10, contentSpacing: 8, headerAtBottom: true) {
                     creationToolbar
                 } content: {
@@ -253,11 +252,10 @@ struct UnifiedConversationCreateView: View {
                 }
                 .background(ComposerTransitionAnchor(sessionID: nil))
 
+        } destination: {
                 creationDestination
-                    .padding(.horizontal, 16).padding(.vertical, 10)
                     .background(ComposerTransitionAnchor(sessionID: nil, decoration: "footer"))
-            }
-            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 20))
+        } notice: {
             if let error {
                 Text(error).font(.callout).foregroundStyle(.red).textSelection(.enabled)
             } else if let validation {

@@ -405,14 +405,9 @@ struct PadComposer<Header: View>: View {
     // MARK: Images
 
     private func pasteImages() -> Bool {
-        guard canAttachImages else { return false }
-        for type in [UTType.png, .jpeg, .heic, .gif, .webP] {
-            if let data = UIPasteboard.general.data(forPasteboardType: type.identifier) {
-                Task { await addPreparedImage(data, name: "粘贴的图片.\(type.preferredFilenameExtension ?? "png")") }
-                return true
-            }
-        }
-        return false
+        guard canAttachImages, let image = PadComposerEditor.pastedImage() else { return false }
+        Task { await addPreparedImage(image.data, name: image.name) }
+        return true
     }
 
     private func importPhotos() async {
