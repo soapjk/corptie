@@ -1,6 +1,7 @@
 import {redactInlineSecrets} from "../utils/providerRawMetadata.mjs";
 import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./projectWorkspaceOutcome.mjs";
 import {asyncSome,asyncFilter} from "../utils/asyncCollections.mjs";
+import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import { readSessionCleanupReason } from "../domain/sessionActivityPolicy.mjs";
 
@@ -149,6 +150,9 @@ export class TaskDeletionService {
     if (requestedKey) {
       const replay = (await this.store.getTaskDeletionOperationByKey(taskId, requestedKey));
       if (replay) {
+        if (replay.state === "queued" && replay.input.actor?.type === actor?.type && replay.input.actor?.id === actor?.id) {
+          this.#schedule(replay.operationId);
+        }
         if (replay.state !== "failed" || !replay.retryable) return { accepted: true, operation: replay, idempotentReplay: true };
         const original = replay.input;
         if (original.actor?.type !== actor?.type || original.actor?.id !== actor?.id) {
@@ -181,12 +185,12 @@ export class TaskDeletionService {
         target: (await this.#target(taskId, plan)) },
       requestedKey || `task-delete:${randomUUID()}`
     ));
+    if (operation.state === "queued" || operation.state === "running") this.#schedule(operation.operationId);
     this.onChanged("TaskChanged", {
       action: "deletion-started",
       entity: (await this.store.getTask(taskId)),
       operation
     });
-    if (["queued", "running"].includes(operation.state)) this.#schedule(operation.operationId);
     return { accepted: true, operation, idempotentReplay: false };
   }
 
@@ -222,6 +226,7 @@ export class TaskDeletionService {
       if(!isWorkspaceOutcomeUnknown(error))throw error;
       try{return await this.store.holdTaskDeletionOutcome(operationId,redactInlineSecrets(String(error.message || error.code)).slice(0,800));}catch{return await this.getOperation(operationId);}
     }).finally(() => this.inFlight.delete(operationId));
+    promise.catch(error => console.warn("[task-deletion-schedule]", operationId, error));
     this.inFlight.set(operationId, promise);
     return promise;
   }
@@ -229,7 +234,27 @@ export class TaskDeletionService {
   async #drive(operationId) {
     let operation = (await this.getOperation(operationId));
     if (["succeeded", "failed"].includes(operation.state)) return operation;
-    const effect=await this.store.claimTaskDeletionPass(operationId);
+    let effect;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        effect = await this.store.claimTaskDeletionPass(operationId);
+        break;
+      } catch (error) {
+        if (error.code !== "STORE_QUEUE_TIMEOUT" || error.outcome !== "not_submitted") throw error;
+        if (attempt < 2) {
+          await delay(250 * (attempt + 1));
+          continue;
+        }
+        const message = "领取清理作业时写队列连续超时，可重试清理。";
+        operation = await this.store.updateTaskDeletionOperation(operationId, {
+          state: "failed", stage: operation.stage, errorCode: error.code, errorMessage: message,
+          retryable: true, completedAt: new Date().toISOString()
+        });
+        await this.store.markTaskDeletion(operation.taskId, "delete_failed", message);
+        this.onChanged("TaskChanged", { action: "deletion-failed", entity: await this.store.getTask(operation.taskId), operation });
+        return operation;
+      }
+    }
     if(effect.settled)return effect.settled;
     operation = (await this.store.updateTaskDeletionOperation(operationId, {
       state: "running",

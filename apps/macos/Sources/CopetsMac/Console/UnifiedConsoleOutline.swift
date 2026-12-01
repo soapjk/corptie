@@ -72,35 +72,7 @@ extension UnifiedConsoleView {
     }
 
     var navigationOutlineGroups: [ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>] {
-        var groups = nativeOutlineGroups
-        let sessions = visibleSessionIndexStore.rows
-        let shadowTree = ConsoleFlatSessionList<EmptyView>.partitionedRows(sessions, sort: outlineSort)
-        for index in groups.indices {
-            let original = groups[index]
-            func shadowRows(_ entry: ConsoleNativeOutlineEntry) -> [ConsoleNativeOutlineEntry] {
-                let sessionID: String?
-                switch entry {
-                case .session(let row): sessionID = row.id
-                case .task(let task): sessionID = workerSession(for: task)?.id
-                case .projectChat(let project): sessionID = projectChatSession(for: project.id)?.id
-                default: sessionID = nil
-                }
-                guard let sessionID else { return [] }
-                return (shadowTree.children["session:" + sessionID] ?? []).map { .session($0) }
-            }
-            groups[index].rowTrailingDisclosureIndicator = { entry in
-                !original.rowIsExpandable(entry) && !shadowRows(entry).isEmpty
-            }
-            groups[index].childRows = { original.childRows($0) + shadowRows($0) }
-            groups[index].rowIsExpandable = { original.rowIsExpandable($0) || !shadowRows($0).isEmpty }
-            groups[index].rowIsExpanded = { original.rowIsExpanded($0) || expandedParentTaskIDs.contains($0.id) }
-            groups[index].rowExpansionChanged = { entry, expanded in
-                original.rowExpansionChanged(entry, expanded)
-                if expanded { expandedParentTaskIDs.insert(entry.id) }
-                else { expandedParentTaskIDs.remove(entry.id) }
-            }
-            groups[index].structureRevision ^= shadowTree.childrenRevision
-        }
+        let groups = nativeOutlineGroups
         guard navigationMode == .sessionList else { return groups }
         let projectGroups = Array(groups.dropFirst(2))
         var owners: [String: ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>] = [:]

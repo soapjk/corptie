@@ -146,6 +146,7 @@ enum SessionCollectionDiffer {
             || previous.projectId != next.projectId
             || previous.boundParentTaskId != next.boundParentTaskId
             || previous.shadowOwnerSessionId != next.shadowOwnerSessionId
+            || previous.sessionPurpose != next.sessionPurpose
             || previous.taskId != next.taskId
             || previous.lastAgentMessageSequence != next.lastAgentMessageSequence
             || previous.lastReadMessageSequence != next.lastReadMessageSequence
