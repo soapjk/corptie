@@ -68,8 +68,9 @@ struct FirstRunSetupTests {
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/CopetsMac/FirstRunSetupView.swift"), encoding: .utf8)
         #expect(source.contains(".task(id: autoCheckTrigger)"))
-        // The manual check button is gone: edits and first-run preparation
-        // save the shared draft and run the check in the background.
+        // Both settings and onboarding stage edits without a model probe.
+        #expect(source.contains("automaticallyChecksChanges: Bool = false"))
+        #expect(source.contains("settingsDraft: draft, automaticallyChecksChanges: false)"))
         #expect(!source.contains("Button(L10n(\"检测连接\")"))
         #expect(source.contains("private func commitAndCheck()"))
         #expect(source.contains("autoCheckGeneration"))
