@@ -84,7 +84,7 @@ extension PadWorkspace {
             case .waiting, .blocked: .sending
             }
             let projected = ClientMessage(id: id, text: message.text.isEmpty ? "图片消息" : message.text,
-                submissionState: state)
+                submissionState: state, createdAt: message.enqueuedAt.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
             if let index = outgoingMessages[sessionID]?.firstIndex(where: { $0.id == id }) {
                 if outgoingMessages[sessionID]?[index] != projected { outgoingMessages[sessionID]?[index] = projected }
             } else { outgoingMessages[sessionID, default: []].append(projected) }

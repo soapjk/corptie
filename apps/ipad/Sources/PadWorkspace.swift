@@ -722,12 +722,39 @@ final class PadWorkspace {
     var isNavigatingHistory: Bool { navigationMessages != nil }
     var visibleMessages: [ClientMessage] {
         if let navigationMessages { return navigationMessages }
+        let outgoing = outgoingMessages[selection ?? ""] ?? []
+        let timeline = outgoing.isEmpty ? messages : interleaveOutgoing(outgoing)
+        guard let deleted = deletedMessageIDs[selection ?? ""], !deleted.isEmpty else { return timeline }
+        return timeline.filter { !deleted.contains($0.id) || !canDeleteUnreceivedMessage($0) }
+    }
+
+    private func interleaveOutgoing(_ outgoing: [ClientMessage]) -> [ClientMessage] {
         let received = Set(messages.map(\.id))
-        return Self.merge(messages, (outgoingMessages[selection ?? ""] ?? []).filter { item in
-            !received.contains(item.id)
-        }).filter { item in
-            !(deletedMessageIDs[selection ?? ""] ?? []).contains(item.id) || !canDeleteUnreceivedMessage(item)
+        let local = outgoing.filter { !received.contains($0.id) }
+        guard !local.isEmpty else { return messages }
+        func sentAt(_ item: ClientMessage) -> Date? {
+            guard let value = item.createdAt else { return nil }
+            return (try? Date.ISO8601FormatStyle().parse(value))
+                ?? (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value))
         }
+        // Preserve server order and keep each instruction with its process and reply.
+        // Only the local outbox needs ordering when receipts arrive out of sequence.
+        let pending = local.map { (item: $0, date: sentAt($0) ?? .distantFuture) }
+            .sorted { $0.date < $1.date }
+        var index = 0
+        var result: [ClientMessage] = []
+        result.reserveCapacity(messages.count + pending.count)
+        for message in messages {
+            if index < pending.count, message.type == "userMessage", let date = sentAt(message) {
+                while index < pending.count, pending[index].date < date {
+                    result.append(pending[index].item)
+                    index += 1
+                }
+            }
+            result.append(message)
+        }
+        result.append(contentsOf: pending[index...].map(\.item))
+        return result
     }
 
     private var deletedMessageIDs: [String: Set<String>] = [:] {
@@ -914,7 +941,7 @@ final class PadWorkspace {
         } else {
             // Receipt identity changes must not move an earlier instruction
             // behind later locally queued instructions.
-            items[index] = ClientMessage(id: messageID, text: item.text, submissionState: .waiting)
+            items[index] = ClientMessage(id: messageID, text: item.text, submissionState: .waiting, createdAt: item.createdAt)
             outgoingStates[messageID] = "后端已接收"
         }
         if outgoingMessages[sessionID] != items { outgoingMessages[sessionID] = items }
@@ -2316,11 +2343,13 @@ final class PadWorkspace {
             status = ""
             if !stop, slashCommand == nil, schedule == nil, let deviceID = connection.deviceID {
                 let messageID = ClientSessionAPI.messageID(deviceID: deviceID, requestID: command.requestID)
-                outgoingMessages[id, default: []].append(ClientMessage(id: messageID, text: text.isEmpty ? "图片消息" : text, submissionState: .sending))
+                let timestamp = Date.now.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+                outgoingMessages[id, default: []].append(ClientMessage(id: messageID,
+                    text: text.isEmpty ? "图片消息" : text, submissionState: .sending, createdAt: timestamp))
                 outgoingStates[messageID] = "Sending"
                 outgoingRequestIDs[command.requestID] = messageID
                 scrollRequest += 1
-                recordFormalMessageActivity(sessionID: id, timestamp: Date().ISO8601Format())
+                recordFormalMessageActivity(sessionID: id, timestamp: timestamp)
             }
             let receipt: ClientCommandReceipt
             do {
