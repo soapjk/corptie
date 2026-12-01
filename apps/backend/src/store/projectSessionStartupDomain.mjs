@@ -583,7 +583,8 @@ class ProjectSessionStartupDatabase {
       });
     });
     this.store.scheduleSave();
-    return this.#readyView(this.#operation(operation.startup_operation_id), false);
+    return { ...this.#readyView(this.#operation(operation.startup_operation_id), false),
+      activeProviderBindingId: logical.activeBinding?.bindingId };
   }
 
   #transition(operation, state, details = {}) {

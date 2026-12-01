@@ -270,9 +270,9 @@ export class ProjectSessionStartupCoordinator {
         }
         (await this.#assertNotDeleting(operation));
         const ready = (await this.#commitReady(operation, allocation));
-        this.onChanged("TaskChanged",{action:"startup-ready",entity:ready.task});
-        void this.providerProjectSessionPort.sessionReady?.({ startupOperationId: operationId, session, providerBindingId: operation.provider_binding_id, taskId: operation.task_id }).catch(error =>
+        await this.providerProjectSessionPort.sessionReady?.({ startupOperationId: operationId, session, providerBindingId: ready.activeProviderBindingId, taskId: operation.task_id }).catch(error =>
           console.warn("[task-start] Tool attachment failed", error.code, error.message));
+        this.onChanged("TaskChanged",{action:"startup-ready",entity:ready.task});
         this.#notifyReady(ready);
         return this.#finishReady((await this.#operation(operationId)), ready.idempotentReplay);
       }

@@ -1,3 +1,4 @@
+import { readStartupGateway } from "../../application/startupGatewayAttachment.mjs";
 import { acpNoticeItem } from "../../adapters/acpTimeline.mjs";
 import { mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
 import Ajv from "ajv";
@@ -68,7 +69,7 @@ export class CodexProviderRuntime {
     if (input.executionPolicy === "no-tools") throw unsupported("no-tools outside an isolated background session");
     const record = { cwd: input.cwd ?? tmpdir(), turn: null, policy: input.approvalPolicy,
       fingerprint: fingerprint(input), usage: previous?.usage ?? null, lastTurn: previous?.lastTurn ?? null, messageIds: previous?.messageIds ?? new Map() };
-    record.startupGateway = Boolean(input.dynamicToolMetadata?.startupGatewayTicket);
+    record.startupGatewayTicket = input.dynamicToolMetadata?.startupGatewayTicket ?? null;
     const instructionSources = input.instructionSources ?? [];
     const instructions = [input.developerInstructions, ...await Promise.all(instructionSources.map(path => readFile(path, "utf8")))]
       .filter(Boolean).join("\n\n");
@@ -159,12 +160,15 @@ export class CodexProviderRuntime {
   inspectThreadResume(id, input = {}) {
     const record = this.sessions.get(id);
     return { ready: Boolean(record && (input.bindingReadinessProbe
-      ? record.cwd === input.cwd : record.fingerprint === fingerprint(input))),
+      ? record.cwd === input.cwd : (record.fingerprint === fingerprint(input)
+        && record.startupGatewayTicket === (input.dynamicToolMetadata?.startupGatewayTicket ?? null)))),
       canRetryVerification: !this.threadResumePromises.has(id) };
   }
-  hasFreshStartupGateway(id, cwd, roots) {
+  hasFreshStartupGateway(id, cwd, roots, sessionId, bindingId) {
     const record = this.sessions.get(id);
-    return Boolean(record?.startupGateway && this.freshThreadIds.has(id) && record.cwd === cwd
+    const route = readStartupGateway(record?.startupGatewayTicket);
+    return Boolean(route && route.sessionId === sessionId && route.providerBindingId === bindingId
+      && this.freshThreadIds.has(id) && record.cwd === cwd
       && JSON.stringify(record.summary.runtimeWorkspaceRoots ?? [cwd]) === JSON.stringify(roots ?? [cwd]));
   }
   async ensureThreadResumed(id, input = {}) {

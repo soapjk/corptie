@@ -30,7 +30,9 @@ export function associateStartupGateway(ticket, sessionId) {
 
 export function bindStartupGateway(operationId, sessionId, providerBindingId) {
   const entry = tickets.get(attempts.get(operationId));
-  if (!entry || entry.sessionId !== sessionId || !providerBindingId) return false;
+  if (!entry) return false;
+  if (entry.sessionId !== sessionId || !providerBindingId) return false;
+  if (entry.route) return entry.route.providerBindingId === providerBindingId;
   entry.route = { sessionId, providerBindingId };
   return true;
 }

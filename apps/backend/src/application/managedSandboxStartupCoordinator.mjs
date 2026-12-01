@@ -176,7 +176,7 @@ export class ManagedSandboxStartupCoordinator {
       const receipt = { ...unsignedReceipt, receiptHash: digest(stableJson(unsignedReceipt)) };
       try{await this.#database('commitManagedSandboxReady',operationId,command,receipt,session.id,activationClaim);}
       catch(error){throw workspaceOutcomeUnknown('Sandbox activation completed but ready commit is unconfirmed.',error);}
-      void this.providerProjectSessionPort.sessionReady?.({ startupOperationId: operationId, session, providerBindingId: receipt.providerBindingId, taskId: command.taskId }).catch(error =>
+      await this.providerProjectSessionPort.sessionReady?.({ startupOperationId: operationId, session, providerBindingId: receipt.providerBindingId, taskId: command.taskId }).catch(error =>
         console.warn("[task-start] Tool attachment failed", error.code, error.message));
       this.onChanged("TaskChanged", { action: "startup-ready", entity: (await this.store.getTask(command.taskId)) });
       return this.#finishReady(await this.#row(operationId), false);
