@@ -40,6 +40,7 @@ export function projectAcpUpdate(manager, session, update) {
     return;
   }
   if (kind === "plan") {
+    if (manager.structuredPlanEvents === false) return;
     manager.emitProviderEvent(session, { type: "plan.updated", plan: { operation: "replace",
       steps: update.entries.map(entry => ({ text: entry.content,
         status: entry.status === "in_progress" ? "inProgress" : entry.status })) } });

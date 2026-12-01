@@ -2,8 +2,8 @@ import test from "node:test";
 import { messageDomainTestAdapter } from "./helpers/messageDomainTestAdapter.mjs";
 import assert from "node:assert/strict";
 import { createSessionMessageOperation } from "../src/application/sessionMessageOperation.mjs";
-import { CODEX_APP_SERVER_PROVIDER_ID } from "../src/agent-provider/providers/codexAppServerProvider.mjs";
-import { CLAUDE_AGENT_SDK_PROVIDER_ID } from "../src/agent-provider/providers/claudeAgentSdkProvider.mjs";
+import { CODEX_ACP_PROVIDER_ID } from "../src/agent-provider/providers/codexAcpProvider.mjs";
+import { CLAUDE_ACP_PROVIDER_ID } from "../src/agent-provider/providers/claudeAcpProvider.mjs";
 import { OPENCLACKY_PROVIDER_ID } from "../src/agent-provider/providers/openClackyProvider.mjs";
 
 function fixture(overrides = {}) {
@@ -63,7 +63,7 @@ function fixture(overrides = {}) {
 
 }
 
-for (const providerId of [CODEX_APP_SERVER_PROVIDER_ID, CLAUDE_AGENT_SDK_PROVIDER_ID, OPENCLACKY_PROVIDER_ID]) {
+for (const providerId of [CODEX_ACP_PROVIDER_ID, CLAUDE_ACP_PROVIDER_ID, OPENCLACKY_PROVIDER_ID]) {
   test(providerId + " marks database admission timeout before dispatch as unsent", async () => {
     const failure = Object.assign(new Error("queue timeout"), { code: "STORE_QUEUE_TIMEOUT", outcome: "not_submitted" });
     const { operation } = fixture({ requireSessionReference: () => ({ sessionId: "session", providerId, metadata: { session: {} } }),
@@ -151,7 +151,7 @@ test("authenticated parent stop bypasses the planner and ordinary work queue on 
 });
 
 test("reliable admission is Provider-neutral and never waits for startup or interprets confirmation text", async () => {
-  for (const providerId of [CODEX_APP_SERVER_PROVIDER_ID, CLAUDE_AGENT_SDK_PROVIDER_ID, OPENCLACKY_PROVIDER_ID]) {
+  for (const providerId of [CODEX_ACP_PROVIDER_ID, CLAUDE_ACP_PROVIDER_ID, OPENCLACKY_PROVIDER_ID]) {
     const session = { id: "session", status: "complete" };
     const { operation, calls } = fixture({
       requireSessionReference: () => ({ sessionId: "session", logicalSessionId: "logical", providerId, metadata: { session } }),
@@ -187,7 +187,7 @@ test("failed binding verification prevents autonomous execution", async () => {
 });
 
 test("pre-dispatch readiness failure settles the queued Delivery for every Provider", async () => {
-  for (const providerId of [CODEX_APP_SERVER_PROVIDER_ID, CLAUDE_AGENT_SDK_PROVIDER_ID, OPENCLACKY_PROVIDER_ID]) {
+  for (const providerId of [CODEX_ACP_PROVIDER_ID, CLAUDE_ACP_PROVIDER_ID, OPENCLACKY_PROVIDER_ID]) {
     const updates = [];
     const { operation } = fixture({
       requireSessionReference: () => ({ sessionId: "session", logicalSessionId: "logical", providerId, metadata: { session: { id: "session" } } }),
@@ -208,7 +208,7 @@ test("pre-dispatch readiness failure settles the queued Delivery for every Provi
 });
 
 test("dispatch acceptance arms both monitors without native events for every Provider", async () => {
-  for (const providerId of [CODEX_APP_SERVER_PROVIDER_ID, CLAUDE_AGENT_SDK_PROVIDER_ID, OPENCLACKY_PROVIDER_ID]) {
+  for (const providerId of [CODEX_ACP_PROVIDER_ID, CLAUDE_ACP_PROVIDER_ID, OPENCLACKY_PROVIDER_ID]) {
     for (const settled of [false, true]) {
       const monitored = [];
       let turn;
@@ -294,7 +294,7 @@ test("invalid or conflicting receipts preserve an execution already proven by Pr
 
 
 test("a late dispatch acknowledgement settles against the durable Turn for every Provider", async () => {
-  for (const providerId of [CODEX_APP_SERVER_PROVIDER_ID, CLAUDE_AGENT_SDK_PROVIDER_ID, OPENCLACKY_PROVIDER_ID]) {
+  for (const providerId of [CODEX_ACP_PROVIDER_ID, CLAUDE_ACP_PROVIDER_ID, OPENCLACKY_PROVIDER_ID]) {
     for (const status of ["completed", "failed", "cancelled"]) {
       let turn;
       let delivery = {deliveryId:"delivery",bindingId:"binding",attemptCount:0,status:"queued"};
@@ -405,7 +405,7 @@ test("queue claim rechecks coordination before a busy main Session can reject th
 });
 
 test("background coordination does not resume an empty native thread for any Provider", async () => {
-  for (const providerId of [CODEX_APP_SERVER_PROVIDER_ID, CLAUDE_AGENT_SDK_PROVIDER_ID, OPENCLACKY_PROVIDER_ID]) {
+  for (const providerId of [CODEX_ACP_PROVIDER_ID, CLAUDE_ACP_PROVIDER_ID, OPENCLACKY_PROVIDER_ID]) {
     let admitted = false;
     const {operation,calls} = fixture({
       requireSessionReference: () => ({sessionId:"session",logicalSessionId:"logical",providerId,metadata:{session:{id:"session",status:"complete"}}}),

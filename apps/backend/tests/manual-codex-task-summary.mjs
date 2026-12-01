@@ -14,7 +14,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { codexAcpLoopback } from "./helpers/codexAcpLoopback.mjs";
 import { AgentProviderRegistry } from "../src/agent-provider/agentProviderRegistry.mjs";
 import { AGENT_PROVIDER_CAPABILITIES } from "../src/agent-provider/contracts.mjs";
-import { createCodexAppServerProvider, CODEX_APP_SERVER_PROVIDER_ID } from "../src/agent-provider/providers/codexAppServerProvider.mjs";
+import { createCodexAcpProvider, CODEX_ACP_PROVIDER_ID } from "../src/agent-provider/providers/codexAcpProvider.mjs";
 import { BackgroundAgentService } from "../src/application/backgroundAgentService.mjs";
 import { TaskSummaryService, SUMMARY_INSTRUCTIONS } from "../src/application/taskSummaryService.mjs";
 import { TASK_SUMMARY_OUTPUT_SCHEMA, presentTaskSummary } from "../src/application/taskSummaryContract.mjs";
@@ -145,7 +145,7 @@ async function main() {
     store.createProject({ id: "work:synthetic-summary", name: "SyntheticSummary", contributorAgentIds: [agent.agentId] });
     store.createTask({ id: taskID, projectId: "work:synthetic-summary", mainAgentId: agent.agentId,
       title: "SyntheticSummary"});
-    store.createSession({ id: sessionID, title: "SyntheticSummary", provider: CODEX_APP_SERVER_PROVIDER_ID,
+    store.createSession({ id: sessionID, title: "SyntheticSummary", provider: CODEX_ACP_PROVIDER_ID,
       agentId: agent.agentId, projectId: "work:synthetic-summary", taskId: taskID,
       // Match initialized Store metadata: startup fills null sort_order values.
       // A persistence comparison must not mistake that unrelated normalization
@@ -162,7 +162,7 @@ async function main() {
     // Test-only composition root mirrors server.mjs's background operation.
     // No provider responses, service methods, repository writes, or validators
     // are stubbed; only the upstream model HTTP response is synthetic.
-    const provider = createCodexAppServerProvider({ runBackgroundPrompt: async (input) => {
+    const provider = createCodexAcpProvider({ runBackgroundPrompt: async (input) => {
       providerCalls.push(input);
       assert.equal(input.executionPolicy, "no-tools");
       assert.equal(input.permissionProfile, "read-only");
@@ -179,7 +179,7 @@ async function main() {
     } }, { capabilities: [AGENT_PROVIDER_CAPABILITIES.BACKGROUND_PROMPT],
       metadata: { backgroundPermissionProfiles: ["read-only"] } });
     background = new BackgroundAgentService({ registry: new AgentProviderRegistry([provider]),
-      defaultProviderId: CODEX_APP_SERVER_PROVIDER_ID,
+      defaultProviderId: CODEX_ACP_PROVIDER_ID,
       onOperationEvent: (type, payload) => {
         operationEvents.push({ type, ...payload });
         diagnose("background-operation", { type });
@@ -228,7 +228,7 @@ async function main() {
     assert.equal(projection.state, "ready");
     for (const [key, value] of Object.entries(summary)) assert.deepEqual(projection.content[key], value);
     assert.equal(projection.content.schemaVersion, 1);
-    assert.equal(projection.content.providerID, CODEX_APP_SERVER_PROVIDER_ID);
+    assert.equal(projection.content.providerID, CODEX_ACP_PROVIDER_ID);
     assert.equal(projection.content.operationID, job.operation_id);
     assert.equal(projection.content.generation, job.generation);
     assert.equal(operationEvents[1].operationId, job.operation_id);

@@ -2,9 +2,9 @@ import { AgentProviderRegistry } from "../agentProviderRegistry.mjs";
 import { AGENT_PROVIDER_CAPABILITIES } from "../contracts.mjs";
 import {
   codexToolHostAttachment,
-  createCodexAppServerProvider
-} from "../providers/codexAppServerProvider.mjs";
-import { claudeToolHostAttachment } from "../providers/claudeAgentSdkProvider.mjs";
+  createCodexAcpProvider
+} from "../providers/codexAcpProvider.mjs";
+import { claudeToolHostAttachment } from "../providers/claudeAcpProvider.mjs";
 
 const CODEX_APP_SERVER_CAPABILITIES = Object.freeze([
   AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND,
@@ -61,7 +61,7 @@ export function createAgentProviderRuntimeRegistry(options = {}) {
   ];
   const providers = [
     requiredProvider(options.claudeProvider, "claudeProvider"),
-    createCodexAppServerProvider(options.codexOperations ?? {}, {
+    createCodexAcpProvider(options.codexOperations ?? {}, {
       metadata: options.codexMetadata ?? {},
       capabilities: codexCapabilities
     }),

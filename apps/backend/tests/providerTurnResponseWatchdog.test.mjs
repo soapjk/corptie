@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ProviderTurnResponseWatchdog } from "../src/application/providerTurnResponseWatchdog.mjs";
-import { createCodexAppServerProvider } from "../src/agent-provider/providers/codexAppServerProvider.mjs";
-import { createClaudeAgentSdkProvider } from "../src/agent-provider/providers/claudeAgentSdkProvider.mjs";
+import { createCodexAcpProvider } from "../src/agent-provider/providers/codexAcpProvider.mjs";
+import { createClaudeAcpProvider } from "../src/agent-provider/providers/claudeAcpProvider.mjs";
 import { createOpenClackyProvider } from "../src/agent-provider/providers/openClackyProvider.mjs";
 
 function scheduler() {
@@ -407,8 +407,8 @@ test("a real retry after the silent-start check still fails within a bounded dea
 
 test("native recovery can continue past the host deadline and settle the same Turn", async () => {
   const providers = [
-    createCodexAppServerProvider({ probeTurnExecution: async () => ({ state: "running" }) }),
-    createClaudeAgentSdkProvider({})
+    createCodexAcpProvider({ probeTurnExecution: async () => ({ state: "running" }) }),
+    createClaudeAcpProvider({})
   ];
   for (const provider of providers) {
     const timers = scheduler();

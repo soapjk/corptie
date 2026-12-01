@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { AgentProviderRegistry } from "../src/agent-provider/agentProviderRegistry.mjs";
 import { AGENT_PROVIDER_CAPABILITIES } from "../src/agent-provider/contracts.mjs";
-import { createClaudeAgentSdkProvider } from "../src/agent-provider/providers/claudeAgentSdkProvider.mjs";
+import { createClaudeAcpProvider } from "../src/agent-provider/providers/claudeAcpProvider.mjs";
 import { createClaudeProviderRuntime } from "../src/agent-provider/bootstrap/claudeProviderBootstrap.mjs";
 import { createAgentProviderRuntimeRegistry } from "../src/agent-provider/bootstrap/agentProviderBootstrap.mjs";
 import { SessionApplicationService } from "../src/agent-provider/sessionApplicationService.mjs";
@@ -11,7 +11,7 @@ import { parseSlashCommand } from "../src/commands/unifiedCommands.mjs";
 
 test("shared catalog and common commands work without a Provider-specific command adapter", async () => {
   const manager = recordingManager();
-  const registry = new AgentProviderRegistry([createClaudeAgentSdkProvider(manager)]);
+  const registry = new AgentProviderRegistry([createClaudeAcpProvider(manager)]);
   const service = new SessionApplicationService({ registry, resolveSessionReference: () => ({
     sessionId: "session:claude", providerId: "claude-sdk", providerSessionId: "native:claude",
     metadata: { session: { status: "complete" } }
@@ -28,7 +28,7 @@ test("shared catalog and common commands work without a Provider-specific comman
 
 test("bootstrap does not advertise command execution without an implementation", () => {
   const registry = createAgentProviderRuntimeRegistry({
-    claudeProvider: createClaudeAgentSdkProvider(recordingManager()),
+    claudeProvider: createClaudeAcpProvider(recordingManager()),
     codexOperations: recordingCodexOperations()
   });
   assert.equal(registry.supports("codex-app-server", AGENT_PROVIDER_CAPABILITIES.CONVERSATION_COMMAND), false);
@@ -38,7 +38,7 @@ test("production bootstrap advertises and routes the implemented turn status pro
   for (const supported of [false, true]) {
     const calls = [];
     const registry = createAgentProviderRuntimeRegistry({
-      claudeProvider: createClaudeAgentSdkProvider(recordingManager()),
+      claudeProvider: createClaudeAcpProvider(recordingManager()),
       codexOperations: { ...recordingCodexOperations(), ...(supported ? {
         probeTurnExecution: async (...args) => { calls.push(args); return { state: "running" }; }
       } : {}) }
@@ -57,7 +57,7 @@ test("Codex production bootstrap exposes conversation branching only with a fork
   const claudeManager = recordingManager();
   claudeManager.fork = async () => ({ id: "claude:forked" });
   const registry = createAgentProviderRuntimeRegistry({
-    claudeProvider: createClaudeAgentSdkProvider(claudeManager),
+    claudeProvider: createClaudeAcpProvider(claudeManager),
     codexOperations: {
       ...recordingCodexOperations(),
       forkSession: (input, context) => {
@@ -83,7 +83,7 @@ test("Codex production bootstrap exposes conversation branching only with a fork
   assert.equal(calls.length, 1);
 
   const withoutFork = createAgentProviderRuntimeRegistry({
-    claudeProvider: createClaudeAgentSdkProvider(recordingManager()),
+    claudeProvider: createClaudeAcpProvider(recordingManager()),
     codexOperations: recordingCodexOperations()
   });
   assert.equal(withoutFork.supports("codex-app-server", AGENT_PROVIDER_CAPABILITIES.SESSION_FORK), false);
@@ -95,24 +95,24 @@ test("Codex production bootstrap exposes conversation branching only with a fork
 
 test("structured plan output is declared only by Providers whose adapters enable it", () => {
   const registry = createAgentProviderRuntimeRegistry({
-    claudeProvider: createClaudeAgentSdkProvider(recordingManager()),
+    claudeProvider: createClaudeAcpProvider(recordingManager()),
     codexOperations: recordingCodexOperations()
   });
   assert.equal(registry.supports("codex-app-server", AGENT_PROVIDER_CAPABILITIES.EXECUTION_PLAN_EVENTS), true);
   assert.equal(registry.supports("claude-sdk", AGENT_PROVIDER_CAPABILITIES.EXECUTION_PLAN_EVENTS), true);
-  const disabledClaude = createClaudeAgentSdkProvider(recordingManager(), { structuredPlanEvents: false });
+  const disabledClaude = createClaudeAcpProvider(recordingManager(), { structuredPlanEvents: false });
   assert.equal(disabledClaude.descriptor.capabilities.includes(AGENT_PROVIDER_CAPABILITIES.EXECUTION_PLAN_EVENTS), false);
   const disabledRuntime = createClaudeProviderRuntime({ store: {}, structuredPlanEvents: false });
   assert.equal(disabledRuntime.manager.structuredPlanEvents, false);
   assert.equal(disabledRuntime.descriptor.capabilities.includes(AGENT_PROVIDER_CAPABILITIES.EXECUTION_PLAN_EVENTS), false);
-  assert.throws(() => createClaudeAgentSdkProvider(disabledRuntime.manager, { structuredPlanEvents: true }),
+  assert.throws(() => createClaudeAcpProvider(disabledRuntime.manager, { structuredPlanEvents: true }),
     /declaration must match/);
 });
 
 test("multi-question input dispatches only through a declared Provider capability", async () => {
   const calls = [];
   const registry = createAgentProviderRuntimeRegistry({
-    claudeProvider: createClaudeAgentSdkProvider(recordingManager()),
+    claudeProvider: createClaudeAcpProvider(recordingManager()),
     codexOperations: {
       ...recordingCodexOperations(),
       respondToUserInput: (reference, input) => {
@@ -161,7 +161,7 @@ function recordingManager(provider = "claude-sdk") {
 
 test("Claude manager is isolated behind the common Agent Provider contract", async () => {
   const manager = recordingManager();
-  const provider = createClaudeAgentSdkProvider(manager);
+  const provider = createClaudeAcpProvider(manager);
   const registry = new AgentProviderRegistry([provider]);
   const reference = { providerSessionId: "claude-native-a" };
   await registry.invoke(
@@ -202,7 +202,7 @@ test("Claude manager is isolated behind the common Agent Provider contract", asy
 
 
 test("Provider bootstrap accepts external Provider factories without knowing their ids", async () => {
-  const claude = createClaudeAgentSdkProvider(recordingManager());
+  const claude = createClaudeAcpProvider(recordingManager());
   const registry = createAgentProviderRuntimeRegistry({
     claudeProvider: claude,
     codexOperations: recordingCodexOperations(),
@@ -237,7 +237,7 @@ test("Provider bootstrap accepts external Provider factories without knowing the
 
 test("Codex runtime bootstrap keeps a failed Session sendable for binding recovery", () => {
   const registry = createAgentProviderRuntimeRegistry({
-    claudeProvider: createClaudeAgentSdkProvider(recordingManager()),
+    claudeProvider: createClaudeAcpProvider(recordingManager()),
     codexOperations: recordingCodexOperations()
   });
   const session = registry.decorateSession("codex-app-server", {
@@ -263,7 +263,7 @@ test("Codex runtime bootstrap keeps a failed Session sendable for binding recove
 test("Codex runtime bootstrap advertises durable Session recovery stabilization", async () => {
   const operations = recordingCodexOperations();
   const registry = createAgentProviderRuntimeRegistry({
-    claudeProvider: createClaudeAgentSdkProvider(recordingManager()),
+    claudeProvider: createClaudeAcpProvider(recordingManager()),
     codexOperations: operations
   });
   const provider = registry.get("codex-app-server");

@@ -1,3 +1,4 @@
+import { projectAcpUpdate } from "../src/adapters/acpTimeline.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -26,17 +27,15 @@ test("multi-message Claude Turn preserves distinct text, tools and final answer 
     manager.start({ id: "reply" });
     const session = manager.get("reply");
     session.currentTurnId = "turn:reply"; session.turnState = "running"; session.status = "running";
-    const emit = message => manager.handleSdkMessage(session, message);
-    const text = (value, stop_reason) => {
-      emit({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "The" } } });
-      emit({ type: "assistant", message: { stop_reason, content: [{ type: "text", text: value }] } });
-    };
-    text("The first progress update", "tool_use");
-    emit({ type: "assistant", message: { content: [{ type: "tool_use", id: "tool:one", name: "Bash", input: { command: "true" } }] } });
-    text("The second progress update", "tool_use");
-    text("The complete formal answer, not just The", "end_turn");
+    const emit = update => projectAcpUpdate(manager, session, update);
+    const text = (value, messageId) => emit({ sessionUpdate: "agent_message_chunk", messageId,
+      content: { type: "text", text: value } });
+    text("The first progress update", "one");
+    emit({ sessionUpdate: "tool_call", toolCallId: "tool:one", title: "Bash", kind: "execute", status: "completed" });
+    text("The second progress update", "two");
+    text("The complete formal answer, not just The", "three");
     assert.ok(session.items.filter(i => i.type === "agentMessage").every(i => i.presentationRole === "commentary"));
-    emit({ type: "result", subtype: "success", result: "The complete formal answer, not just The" });
+    manager.settleClaudeResult(session, { turnId: session.currentTurnId, succeeded: true });
     await new Promise(resolve => setImmediate(resolve));
     const messages = store.getItems("pty:reply", 100).filter(i => i.type === "agentMessage");
     assert.equal(new Set(messages.map(i => i.id)).size, 3);
@@ -45,23 +44,11 @@ test("multi-message Claude Turn preserves distinct text, tools and final answer 
   } finally { await store.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
-test("tool continuation text is not promoted to a formal answer at settlement", () => {
+test("ACP text followed by a tool stays commentary when the turn settles", () => {
   const manager = new ClaudeAgentManager(); manager.start({ id: "continuation" });
-  const session = manager.get("continuation"); session.currentTurnId = "turn:one";
-  manager.handleSdkMessage(session, { type: "assistant", message: { stop_reason: "tool_use", content: [{ type: "text", text: "Let me inspect" }] } });
-  manager.handleSdkMessage(session, { type: "result", subtype: "success", result: "" });
-  assert.equal(session.items.find(i => i.type === "agentMessage").presentationRole, "commentary");
-});
-
-test("subagent reports remain commentary when the parent Turn settles", () => {
-  const manager = new ClaudeAgentManager(); manager.start({ id: "subagent-report" });
-  const session = manager.get("subagent-report"); session.currentTurnId = "turn:one";
-  manager.handleSdkMessage(session, {
-    type: "assistant",
-    uuid: "child-message",
-    parent_tool_use_id: "agent-call",
-    message: { stop_reason: "end_turn", content: [{ type: "text", text: "Child exploration report" }] }
-  });
-  manager.handleSdkMessage(session, { type: "result", subtype: "success", result: "Done" });
+  const session = manager.get("continuation"); session.currentTurnId = "turn:one"; session.turnState = "running";
+  projectAcpUpdate(manager, session, { sessionUpdate: "agent_message_chunk", messageId: "one", content: { type: "text", text: "Inspecting" } });
+  projectAcpUpdate(manager, session, { sessionUpdate: "tool_call", toolCallId: "read", title: "Read", status: "completed" });
+  manager.settleClaudeResult(session, { turnId: session.currentTurnId, succeeded: true });
   assert.equal(session.items.find(i => i.type === "agentMessage").presentationRole, "commentary");
 });

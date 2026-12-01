@@ -11,7 +11,7 @@ import { ToolMaterializationPort } from "../src/application/toolMaterializationP
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { SessionApplicationService } from "../src/agent-provider/sessionApplicationService.mjs";
 import { AgentProviderRegistry } from "../src/agent-provider/agentProviderRegistry.mjs";
-import { createClaudeAgentSdkProvider } from "../src/agent-provider/providers/claudeAgentSdkProvider.mjs";
+import { createClaudeAcpProvider } from "../src/agent-provider/providers/claudeAcpProvider.mjs";
 
 async function fixture(options = {}) {
   const directory = await mkdtemp(join(os.tmpdir(), "corptie-public-tool-port-"));
@@ -236,7 +236,7 @@ test("Claude startup reaches the strict domain gate after an authenticated MCP o
   let resumed = false;
   let sent = false;
   value.store.createAgent({ id: "agent:one", name: "MCP startup test" });
-  const provider = createClaudeAgentSdkProvider({
+  const provider = createClaudeAcpProvider({
     async send() {
       assert.equal(resumed, true);
       assert.equal(value.store.getSessionToolCatalogMaterialization("logical:one", "binding:one").status, "applied");

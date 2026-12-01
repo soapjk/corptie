@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CLAUDE_TOOL_SCHEMA_CAPABILITIES } from "../src/agent-provider/providers/claudeAgentSdkProvider.mjs";
+import { CLAUDE_TOOL_SCHEMA_CAPABILITIES } from "../src/agent-provider/providers/claudeAcpProvider.mjs";
 import { HostToolCatalog } from "../src/application/hostToolCatalog.mjs";
 import {
   assertUniqueToolSurfaces,

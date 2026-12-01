@@ -23,34 +23,3 @@ test("retention trims old items without reusing sequence identifiers", () => {
   assert.equal(events.length, 3);
   assert.equal(events[2].type, "assistant.message.delta");
 });
-
-test("tool results settle the correlated row once and remove the pending association", () => {
-  const { writer, session, events } = fixture();
-  const item = writer.appendItem(session, {
-    type: "commandExecution", title: "Bash", text: "pwd",
-    status: "running", toolUseId: "native-tool"
-  });
-  session.pendingToolCalls.set("native-tool", item.id);
-  const message = { uuid: "result", message: { content: [
-    { type: "tool_result", tool_use_id: "native-tool", content: "/workspace" }
-  ] } };
-  writer.settleToolResults(session, message);
-  assert.equal(session.items[0].status, "completed");
-  assert.equal(session.pendingToolCalls.size, 0);
-  assert.equal(events.at(-1).type, "tool.completed");
-  assert.equal(events.at(-1).providerEventId, "claude-tool:result:native-tool");
-  const count = events.length;
-  writer.settleToolResults(session, message);
-  assert.equal(events.length, count);
-});
-
-test("late task progress cannot reopen a terminal task", () => {
-  const { writer, session, events } = fixture();
-  writer.upsertTaskProgressItem(session, { description: "project" }, "task", false);
-  writer.upsertTaskProgressItem(session, { status: "completed", summary: "done" }, "task", true);
-  const count = events.length;
-  writer.upsertTaskProgressItem(session, { description: "late progress" }, "task", false);
-  assert.equal(session.items.length, 1);
-  assert.equal(session.items[0].status, "completed");
-  assert.equal(events.length, count);
-});

@@ -1,3 +1,4 @@
+import { claudeAcpConnection } from "./helpers/claudeAcpConnection.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, mkdir, writeFile, rm, realpath } from "node:fs/promises";
@@ -14,19 +15,18 @@ test("Claude persists native identity at init and resumes exact identity after m
     await store.initialize();
     store.upsertSession({ id: "pty:one", title: "Recovery", sessionKind: "assistantChat", provider: "claude-sdk",
       status: "cancelled", external: { provider: "claude-sdk", sessionId: "one", cwd: dir } });
-    const first = new ClaudeAgentManager({ store });
+    const first = new ClaudeAgentManager({ store, connect: claudeAcpConnection({ id: "native-one" }).connect });
     first.start({ id: "one", cwd: dir });
-    await first.handleSdkMessage(first.get("one"), { type: "system", subtype: "init", session_id: "native-one" });
+    await first.ensureQueryStarted(first.get("one"));
+    await first.close();
     assert.equal(store.getSession("pty:one").external.agentSessionId, "native-one");
-    let options;
-    const restarted = new ClaudeAgentManager({ store, query: request => {
-      options = request.options;
-      return { async *[Symbol.asyncIterator]() {} };
-    } });
+    const peer = claudeAcpConnection();
+    const restarted = new ClaudeAgentManager({ store, connect: peer.connect });
     await restarted.reconnect("one", { startQuery: false });
     assert.equal(restarted.get("one").currentTurnId, null);
     await restarted.probeBinding("one");
-    assert.equal(options.resume, "native-one");
+    assert.equal(peer.calls.find(call => call.method === "session/resume").params.sessionId, "native-one");
+    await restarted.close();
   } finally { await store.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
@@ -37,9 +37,10 @@ test("routine Session projection updates preserve Claude's native resume identit
     await store.initialize();
     store.upsertSession({ id: "pty:projection", title: "Projection", sessionKind: "assistantChat",
       provider: "claude-sdk", status: "complete", external: { provider: "claude-sdk", sessionId: "projection", cwd: dir } });
-    const manager = new ClaudeAgentManager({ store });
+    const manager = new ClaudeAgentManager({ store, connect: claudeAcpConnection({ id: "native-projection" }).connect });
     manager.start({ id: "projection", cwd: dir });
-    await manager.handleSdkMessage(manager.get("projection"), { type: "system", subtype: "init", session_id: "native-projection" });
+    await manager.ensureQueryStarted(manager.get("projection"));
+    await manager.close();
     const stored = store.getSession("pty:projection");
     assert.equal(stored.external.agentSessionId, "native-projection");
     store.upsertSession({ ...stored, summary: "Updated after a Provider event" });

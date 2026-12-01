@@ -1,5 +1,5 @@
 import { ClaudeAgentManager } from "../../adapters/claudeAgentManager.mjs";
-import { createClaudeAgentSdkProvider } from "../providers/claudeAgentSdkProvider.mjs";
+import { createClaudeAcpProvider } from "../providers/claudeAcpProvider.mjs";
 
 export function createClaudeProviderRuntime(options = {}) {
   if (!options.store) throw new TypeError("Claude Provider bootstrap requires a store.");
@@ -13,7 +13,7 @@ export function createClaudeProviderRuntime(options = {}) {
     connectionOptions: options.connectionOptions,
     structuredPlanEvents: options.structuredPlanEvents !== false
   });
-  const provider = createClaudeAgentSdkProvider(manager, {
+  const provider = createClaudeAcpProvider(manager, {
     prepareSessionInput: options.prepareSessionInput,
     listModels: options.listModels,
     prepareWorkspaceTransition: options.prepareWorkspaceTransition,

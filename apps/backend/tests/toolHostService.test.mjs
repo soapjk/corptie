@@ -6,18 +6,18 @@ import { CallbackAgentProvider } from "../src/agent-provider/callbackAgentProvid
 import { AGENT_PROVIDER_CAPABILITIES } from "../src/agent-provider/contracts.mjs";
 import { HostToolCatalog } from "../src/application/hostToolCatalog.mjs";
 import { ToolHostService } from "../src/application/toolHostService.mjs";
-import { codexToolHostAttachment } from "../src/agent-provider/providers/codexAppServerProvider.mjs";
+import { codexToolHostAttachment } from "../src/agent-provider/providers/codexAcpProvider.mjs";
 import {
   claudeToolHostAttachment,
-  createClaudeAgentSdkProvider
-} from "../src/agent-provider/providers/claudeAgentSdkProvider.mjs";
+  createClaudeAcpProvider
+} from "../src/agent-provider/providers/claudeAcpProvider.mjs";
 import { SessionApplicationService } from "../src/agent-provider/sessionApplicationService.mjs";
 import { memoryDynamicTools } from "../src/application/memoryDynamicTools.mjs";
 import { artifactDynamicTools, authorizeArtifactDynamicTool } from "../src/application/artifactDynamicTools.mjs";
 import { platformDynamicTools } from "../src/application/platformDynamicTools.mjs";
 import { taskAcceptanceDynamicTools } from "../src/application/taskAcceptanceDynamicTools.mjs";
 import { buildToolExposurePlan } from "../src/application/toolExposurePlan.mjs";
-import { CLAUDE_TOOL_SCHEMA_CAPABILITIES } from "../src/agent-provider/providers/claudeAgentSdkProvider.mjs";
+import { CLAUDE_TOOL_SCHEMA_CAPABILITIES } from "../src/agent-provider/providers/claudeAcpProvider.mjs";
 
 test("coordination catalog distinguishes child dispatch, resource reads and independent task creation", async () => {
   const {collaborationDynamicTools}=await import("../src/collaboration/collaborationDynamicTools.mjs");
@@ -801,7 +801,7 @@ test("Tool Host keeps Provider-native MCP bindings stable for assigned Skill MCP
 });
 
 test("Claude Provider maps the common attachment to MCP, skills, and project settings", () => {
-  const provider = createClaudeAgentSdkProvider({}, { attachTools: () => ({}) });
+  const provider = createClaudeAcpProvider({}, { attachTools: () => ({}) });
   assert.ok(provider.descriptor.capabilities.includes(AGENT_PROVIDER_CAPABILITIES.TOOL_HOST_ATTACH));
 
   const mapped = claudeToolHostAttachment({

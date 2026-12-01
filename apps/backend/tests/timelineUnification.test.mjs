@@ -4,9 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { ClaudeAgentManager } from "../src/adapters/claudeAgentManager.mjs";
-import { buildToolChoice } from "../src/adapters/claudeChoiceProtocol.mjs";
 import { acpPermissionItem } from "../src/adapters/codexApprovalProtocol.mjs";
-import { claudeAssistantContentItems } from "../src/adapters/claudeMessageProjection.mjs";
 import { mapThreadItem } from "../src/adapters/codexThreadProjection.mjs";
 import { ProviderEventProjector } from "../src/application/providerEventProjector.mjs";
 import { publicTurnFailureMessage } from "../src/domain/providerFailureText.mjs";
@@ -54,30 +52,6 @@ async function fixture() {
   return { directory, store, projector: new ProviderEventProjector({ store }) };
 }
 
-test("equivalent Claude and Codex operations render through one contract", () => {
-  const claude = claudeAssistantContentItems({ content: [
-    { type: "tool_use", id: "claude:bash", name: "Bash", input: { command: "pwd" } },
-    { type: "tool_use", id: "claude:edit", name: "Edit", input: { file_path: "/tmp/a.ts" } },
-    { type: "tool_use", id: "claude:search", name: "WebSearch", input: { query: "corptie" } }
-  ] });
-  const codex = [
-    mapThreadItem({ id: "turn", status: "inProgress" },
-      { id: "codex:bash", type: "commandExecution", command: "pwd", status: "inProgress" }),
-    mapThreadItem({ id: "turn", status: "inProgress" },
-      { id: "codex:edit", type: "fileChange", changes: [{ path: "/tmp/a.ts", kind: "update" }], status: "inProgress" }),
-    mapThreadItem({ id: "turn", status: "inProgress" },
-      { id: "codex:search", type: "webSearch", query: "corptie", status: "inProgress" })
-  ];
-
-  // Same operation, same message type, same text — regardless of Provider.
-  assert.deepEqual(claude.map((item) => item.type), codex.map((item) => item.type));
-  assert.deepEqual(claude.map((item) => item.text), codex.map((item) => item.text));
-  // Titles come from the shared table; only the native tool name is data.
-  assert.equal(claude[0].title, timelineItemTitle("commandExecution", { tool: { name: "Bash" } }));
-  assert.equal(codex[0].title, timelineItemTitle("commandExecution", {}));
-  for (const item of [...claude, ...codex]) assert.ok(isTimelineItemType(item.type), item.type);
-});
-
 test("every exposed item type is covered by the shared vocabulary", () => {
   for (const type of ["commandExecution", "fileChange", "mcpToolCall", "webSearch", "reasoning", "agentMessage"]) {
     assert.ok(TIMELINE_ITEM_TYPES.includes(type), type);
@@ -91,7 +65,7 @@ test("interrupting a Claude Turn writes no timeline item; the Turn state carries
   const session = manager.get("claude-unified-interrupt");
   session.status = "running";
   session.turnState = "running";
-  session.query = { interrupt: async () => {}, close: async () => {} };
+  session.query = { cancel: async () => {}, close: async () => {} };
   session.queryTask = Promise.resolve();
   const before = session.items.length;
 
@@ -102,7 +76,7 @@ test("interrupting a Claude Turn writes no timeline item; the Turn state carries
 });
 
 test("one stop notice per Turn for every Provider, and repeated stops keep one card", async () => {
-  for (const providerId of ["codex-app-server", "claude-agent-sdk", "openclacky"]) {
+  for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) {
     const { directory, store, projector } = await fixture();
     try {
       const route = { ...binding, providerId };
@@ -248,33 +222,6 @@ test("an unregistered message type is reported instead of silently degraded", ()
   assert.match(warnings[0], /providerNativeOddity/);
 });
 
-test("a decision request is one message type for every Provider", () => {
-  const codexApproval = acpPermissionItem("thread", "turn", "/tmp/repo", "r1", {
-    toolCall: { title: "cleanup", rawInput: { command: "rm -rf build" } }, options: []
-  });
-  const claudeApproval = buildToolChoice("Bash", { command: "rm -rf build" }, { toolUseID: "t1" });
-  const claudeQuestion = buildToolChoice("AskUserQuestion", {
-    questions: [{ question: "Which one?", options: [{ label: "A" }, { label: "B" }] }]
-  });
-
-  // Same type, same title, same body shape — Provider identity is gone by the
-  // time the message reaches the timeline.
-  assert.equal(codexApproval.type, "choice");
-  assert.equal(claudeApproval.type, "choice");
-  assert.equal(claudeQuestion.type, "choice");
-  assert.equal(codexApproval.title, "权限请求");
-  assert.equal(claudeApproval.title, "权限请求");
-  // The two decision shapes differ by what the user is being asked, not by who
-  // asked: permission requests are "approval", questions are "question".
-  assert.equal(claudeQuestion.title, "需要选择");
-  assert.match(codexApproval.text, /rm -rf build/);
-  assert.match(claudeApproval.text, /Bash/);
-  for (const item of [codexApproval, claudeApproval, claudeQuestion]) {
-    assert.doesNotMatch(item.title, /Codex|Claude/);
-    assert.doesNotMatch(item.text, /Codex wants|Claude Code/);
-    assert.equal(isTimelineItemType(item.type), true);
-  }
-});
 
 test("the retired approval type survives only as a read alias", () => {
   assert.equal(TIMELINE_ITEM_TYPES.includes("approval"), false);

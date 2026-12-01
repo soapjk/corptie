@@ -3,7 +3,7 @@ import test from "node:test";
 import { validateConversationSendReceipt } from "../src/agent-provider/contracts.mjs";
 import { SessionApplicationService } from "../src/agent-provider/sessionApplicationService.mjs";
 import { AgentProviderRegistry } from "../src/agent-provider/agentProviderRegistry.mjs";
-import { createClaudeAgentSdkProvider } from "../src/agent-provider/providers/claudeAgentSdkProvider.mjs";
+import { createClaudeAcpProvider } from "../src/agent-provider/providers/claudeAcpProvider.mjs";
 
 test("send receipt requires an explicit outcome and a nonempty stable Turn ID", () => {
   for (const value of [null, {}, { turn: { id: "legacy" } }, { turnId: "" },
@@ -20,7 +20,7 @@ test("send receipt requires an explicit outcome and a nonempty stable Turn ID", 
 
 test("malformed post-dispatch receipts commit context admission and never resend", async () => {
   let sends = 0, commits = 0, rejects = 0;
-  const provider = createClaudeAgentSdkProvider({ send: async () => { sends++; return { id: "native" }; } });
+  const provider = createClaudeAcpProvider({ send: async () => { sends++; return { id: "native" }; } });
   const reference = { sessionId: "session", logicalSessionId: "logical", providerId: provider.descriptor.id,
     providerSessionId: "native", bindingId: "binding", routingVersion: 2 };
   const service = new SessionApplicationService({ registry: new AgentProviderRegistry([provider]),

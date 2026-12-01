@@ -6,7 +6,7 @@ import {
 import { validateClaudeProviderConfiguration } from "./claudeProviderConfiguration.mjs";
 import { createReadinessRuntimeEpoch } from "../readinessRuntimeEpoch.mjs";
 
-export const CLAUDE_AGENT_SDK_PROVIDER_ID = "claude-sdk";
+export const CLAUDE_ACP_PROVIDER_ID = "claude-sdk";
 export const CLAUDE_TOOL_SCHEMA_CAPABILITIES = Object.freeze({
   bootstrapAttach: false,
   appendInPlace: false,
@@ -15,27 +15,27 @@ export const CLAUDE_TOOL_SCHEMA_CAPABILITIES = Object.freeze({
   restrictedGateway: true,
   bindingReplacement: false,
   definitionMetadataRefresh: "runtime",
-  capabilityRevision: "claude-sdk:fixed-gateway-mcp:4"
+  capabilityRevision: "claude-acp:generated-mcp:1"
 });
 const CORPTIE_OWNED_CLAUDE_WORKSPACE_TOOLS = Object.freeze([
   "EnterWorktree",
   "ExitWorktree"
 ]);
 
-export function createClaudeAgentSdkProvider(manager, options = {}) {
-  if (!manager) throw new TypeError("Claude Agent SDK Provider requires a manager.");
+export function createClaudeAcpProvider(manager, options = {}) {
+  if (!manager) throw new TypeError("Claude ACP Provider requires a manager.");
   if (typeof manager.structuredPlanEvents === "boolean"
     && manager.structuredPlanEvents !== (options.structuredPlanEvents !== false)) {
     throw new TypeError("Claude plan-event declaration must match its Adapter configuration.");
   }
   const readinessEpoch = createReadinessRuntimeEpoch(reference => {
     const session = typeof manager.get === "function" ? manager.get(reference.providerSessionId) : null;
-    return { object: session?.query, state: session?.queryClosed ? "closed" : session?.query ? "ready" : "absent" };
+    return { object: session?.query, state: session?.query ? "ready" : "absent" };
   });
   return new CallbackAgentProvider({
-    id: CLAUDE_AGENT_SDK_PROVIDER_ID,
+    id: CLAUDE_ACP_PROVIDER_ID,
     displayName: "Claude Code",
-    transport: "agent-sdk",
+    transport: "acp",
     aliases: ["claude", "claude-code", "claude_code"],
     runtime: { lifecycle: "managed" },
     configuration: {
@@ -64,12 +64,12 @@ export function createClaudeAgentSdkProvider(manager, options = {}) {
       turnLiveness: {
         heartbeat: AGENT_PROVIDER_HEARTBEAT_RELIABILITY.BEST_EFFORT,
         supportsStatusProbe: false,
-        // The SDK announces planned retries and returns the terminal result.
+        // The ACP agent owns upstream model retries.
         managesConnectionRetries: true
       },
       toolSchemaCapabilities: CLAUDE_TOOL_SCHEMA_CAPABILITIES,
       sessionRecovery: {
-        revision: "claude-sdk:session-recovery:1",
+        revision: "claude-acp:session-recovery:1",
         capabilities: [
           "explicit_replay", "system_context_injection", "tool_result_history", "max_context_estimation"
         ],
