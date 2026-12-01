@@ -252,7 +252,9 @@ export class CodexProviderRuntime {
       if (record.pendingInstructions && !input[localCommand]) content.unshift({ type: "text", text: record.pendingInstructions });
       protectLiteralPrompt(content, input[localCommand]);
       turn.dispatched = true;
+      turn.dispatchedAt = Date.now();
       const result = record.conversation.prompt(content);
+      this.schedulePendingRetryCheck(record, turn);
       turn.done = result.then(reply => {
         this.markStarted(record);
         return this.finish(record, turn, reply.stopReason === "end_turn" ? "completed" : reply.stopReason === "cancelled" ? "interrupted" : "failed");
@@ -261,9 +263,33 @@ export class CodexProviderRuntime {
         turn.accepted.reject(error);
         record.turn = null;
       });
-      await turn.accepted.promise;
+      try { await turn.accepted.promise; } finally { clearTimeout(turn.retryTimer); }
       return { turn: { id: turn.id } };
     } catch (error) { if (record.turn === turn) record.turn = null; throw error; }
+  }
+
+  async readPromptRetry(record, turn) {
+    const env = await resolveOption(this.options.storageEnvironment ?? this.options.env);
+    if (!env?.CODEX_HOME) return null;
+    return runCodexStateOperation({ operation: "readCapacityRetry", threadId: record.id,
+      dispatchedAt: turn.dispatchedAt, runtimeHome: env.CODEX_HOME,
+      statePath: join(env.CODEX_SQLITE_HOME ?? env.CODEX_HOME, "logs_2.sqlite") });
+  }
+
+  schedulePendingRetryCheck(record, turn) {
+    const pending = () => this.sessions.get(record.id) === record && record.turn === turn && !turn.started;
+    if (!pending()) return;
+    turn.retryTimer = setTimeout(async () => {
+      const retry = await this.readPromptRetry(record, turn).catch(() => null);
+      if (!pending()) return;
+      if (!retry) { this.schedulePendingRetryCheck(record, turn); return; }
+      this.markStarted(record);
+      turn.reportedRetryAt = retry.retryAt;
+      this.emit(record, "error", { error: { code: retry.code ?? "MODEL_AT_CAPACITY",
+        message: retry.code === "MODEL_RATE_LIMITED" ? "模型限流" : "模型容量已满" },
+        willRetry: true, capacityRetry: retry });
+    }, 5000);
+    turn.retryTimer.unref();
   }
 
   markStarted(record) {
@@ -586,6 +612,7 @@ export class CodexProviderRuntime {
   async unarchiveThread(id) { return this.request(id, "_session/unarchive"); }
   release(record) {
     if (!record || this.sessions.get(record.id) !== record) return;
+    clearTimeout(record.turn?.retryTimer);
     if (record.turn?.flush) clearTimeout(record.turn.flush);
     this.sessions.delete(record.id);
     this.threadResumeFingerprints.delete(record.id);
@@ -603,11 +630,14 @@ export class CodexProviderRuntime {
   liveItemForThread(id, itemId) { return this.cache.liveItemsByThread.get(id)?.get(itemId); }
   attachManagedImagesToLiveItem(...args) { return this.cache.attachManagedImagesToLiveItem(...args); }
   tokenUsageForThread(id) { return this.sessions.get(id)?.usage ?? null; }
-  probeTurnExecution(id, turnId, missing = []) {
+  async probeTurnExecution(id, turnId, missing = []) {
     const record = this.sessions.get(id);
+    const active = record?.turn;
+    const retry = active?.started && active.id === turnId ? await this.readPromptRetry(record, active).catch(() => null) : null;
     const last = record?.lastTurn;
     const state = record?.turn?.started && record.turn.id === turnId ? "running" : last?.id === turnId ? "terminal" : "unknown";
     return { providerSessionId: id, turnId, state, evidenceScope: "turn", source: "acp-prompt", observedAt: new Date().toISOString(),
+      ...(state === "running" && retry && retry.retryAt !== active.reportedRetryAt ? { capacityRetry: retry } : {}),
       reasonCode: state === "unknown" ? "ACP_TURN_NOT_OBSERVED" : "ACP_PROMPT_OBSERVED",
       ...(state === "terminal" ? { recoveredItems: last.status === "completed" ? this.readMissingFinalItems(id, turnId, missing) : [], terminalStatus: last.status === "interrupted" ? "cancelled" : last.status } : {}) };
   }

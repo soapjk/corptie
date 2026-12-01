@@ -81,20 +81,31 @@ export async function repairMigratedRollouts({statePath,runtimeHome}) {
 }
 
 // The retry schedule is currently available only in the managed runtime's diagnostic store.
-export function readCapacityRetry({statePath, threadId, turnId}) {
+export function readCapacityRetry({statePath, threadId, turnId, dispatchedAt}) {
   requireWorker();
   let db;
   try {
     db = new DatabaseSync(statePath, {readOnly: true});
+    if (!turnId && Number.isFinite(dispatchedAt)) {
+      // ACP assigns a local turn ID. Resolve the native ID from the first
+      // turn_input submitted on this thread after this prompt was dispatched.
+      const seconds = Math.floor(dispatchedAt / 1000);
+      const submission = db.prepare(`SELECT substr(feedback_log_body,1,800) AS detail FROM logs
+        WHERE thread_id=? AND (ts,ts_nanos)>=(?,?) AND target='codex_core::session::handlers'
+          AND instr(substr(feedback_log_body,1,800),'operation="turn_input"')>0
+        ORDER BY ts,ts_nanos,id LIMIT 1`).get(threadId, seconds, (dispatchedAt % 1000) * 1e6);
+      turnId = submission?.detail.match(/submission_id=([^ ]+) operation="turn_input"/)?.[1];
+    }
+    if (!turnId) return null;
     const row = db.prepare(`SELECT ts, substr(feedback_log_body,-600) AS detail FROM logs
       WHERE thread_id=? AND ts>=? AND target='codex_core::responses_retry' AND level='WARN'
       ORDER BY ts DESC, ts_nanos DESC, id DESC LIMIT 1`).get(threadId, Math.floor(Date.now()/1000)-3600);
     if (!row) return null;
-    const match = row.detail.match(/retrying sampling request \((\d+)\/(\d+) in ([\d.]+)s\).*?turn_id=([^ ]+).*?sampling_error=Selected model is at capacity/i);
+    const match = row.detail.match(/retrying sampling request \((\d+)\/(\d+) in ([\d.]+)s\).*?turn_id=([^ ]+).*?sampling_error=(Selected model is at capacity|[^\n]*?\b429 Too Many Requests)/i);
     if (!match || match[4] !== turnId) return null;
     const retryAt = row.ts * 1000 + Number(match[3]) * 1000;
     if (!Number.isFinite(retryAt) || retryAt <= Date.now()) return null;
-    return { attempt: Number(match[1]), maximum: Number(match[2]), retryAt: new Date(retryAt).toISOString() };
+    return { ...(/429 Too Many Requests/i.test(match[5]) ? { code: "MODEL_RATE_LIMITED" } : {}), attempt: Number(match[1]), maximum: Number(match[2]), retryAt: new Date(retryAt).toISOString() };
   } catch {
     return null; // Older runtimes may omit or rotate this optional log.
   } finally { db?.close(); }
