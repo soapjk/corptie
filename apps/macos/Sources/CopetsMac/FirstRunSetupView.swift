@@ -558,7 +558,7 @@ struct FirstRunProviderCard: View {
 
     init(provider: FirstRunProvider, busy: Bool, scanGeneration: Int, isDefault: Bool,
          updated: @escaping (FirstRunProvider) -> Void, settingsDraft: ProviderSettingsDraft,
-         autoCheckGeneration: Int = 0, automaticallyChecksChanges: Bool = true, compact: Bool = false,
+         autoCheckGeneration: Int = 0, automaticallyChecksChanges: Bool = false, compact: Bool = false,
          presentation: Presentation? = nil) {
         self.settingsDraft = settingsDraft
         self.provider = provider
@@ -1019,7 +1019,7 @@ struct ProviderEnvironmentSettingsView: View {
                     FirstRunProviderCard(provider: provider, busy: draft.isSaving, scanGeneration: 0,
                         isDefault: defaultProviderId == provider.id,
                         updated: { _ in Task { await draft.load() } },
-                        settingsDraft: draft)
+                        settingsDraft: draft, automaticallyChecksChanges: false)
                         .id("\(provider.id)|\(draft.refreshGeneration)")
                 }
             } else if let error = draft.loadError {
