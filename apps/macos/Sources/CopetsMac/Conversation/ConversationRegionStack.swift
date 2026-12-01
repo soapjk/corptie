@@ -16,26 +16,27 @@ struct ConversationRegionStack<Content: View, Accessory: View>: NSViewRepresenta
     @ViewBuilder var content: () -> Content
     @ViewBuilder var accessory: () -> Accessory
 
-    private func accessoryRoot() -> AnyView {
+    private func accessoryRoot(_ environment: EnvironmentValues) -> AnyView {
         AnyView(accessory()
             .frame(maxWidth: .infinity, maxHeight: accessoryAtTop ? .infinity : nil, alignment: .topLeading)
             .environment(\.self, environment))
     }
 
     func makeNSView(context: Context) -> ConversationRegionContainer<AnyView, AnyView> {
-        ConversationRegionContainer(content: AnyView(content().environment(\.self, environment)), accessory: accessoryRoot(),
+        ConversationRegionContainer(content: AnyView(content().environment(\.self, environment)), accessory: accessoryRoot(environment),
             atTop: accessoryAtTop, height: accessoryHeight, overlap: accessoryOverlap,
             floatingClearanceInset: floatingClearanceInset,
-            floating: floating.map { AnyView($0.environment(\.self, environment)) })
+            floating: self.floating.map { AnyView($0.environment(\.self, environment)) })
     }
     func updateNSView(_ view: ConversationRegionContainer<AnyView, AnyView>, context: Context) {
         // `AnyView` erases structure, so replacing either root rebuilds the
         // whole transcript + rail tree instead of diffing it. A live resize
         // only changes width: AppKit already drives that through the edge
         // constraints, so hold the newest roots until the gesture ends.
-        view.applyRoots(content: AnyView(content().environment(\.self, environment)),
-                        accessory: accessoryRoot(),
-                        overlap: accessoryOverlap, floatingClearanceInset: floatingClearanceInset, floating: floating.map { AnyView($0.environment(\.self, environment)) })
+        let environment = self.environment
+        view.applyRoots(content: AnyView(self.content().environment(\.self, environment)),
+                        accessory: self.accessoryRoot(environment),
+                        overlap: accessoryOverlap, floatingClearanceInset: floatingClearanceInset, floating: self.floating.map { AnyView($0.environment(\.self, environment)) })
     }
     static func dismantleNSView(_ view: ConversationRegionContainer<AnyView, AnyView>, coordinator: ()) {
         view.discardPendingRoots()
@@ -131,8 +132,8 @@ final class ConversationRegionContainer<Content: View, Accessory: View>: NSView,
     /// same branch through this seam.
     var liveResizeOverride: Bool?
     private var holdsRootUpdates: Bool { liveResizeOverride ?? (window?.inLiveResize == true) }
-    private var pendingContent: Content?
-    private var pendingAccessory: Accessory?
+    private var pendingContent: (() -> Content)?
+    private var pendingAccessory: (() -> Accessory)?
     private var observesLiveResizeEnd = false
     private var floatingClearanceInset: CGFloat
     private(set) var rootCommitCount = 0
@@ -194,12 +195,12 @@ final class ConversationRegionContainer<Content: View, Accessory: View>: NSView,
     /// hosted SwiftUI trees still reflow on every frame. Only the *content*
     /// roots are held, so text keeps wrapping live while no view hierarchy is
     /// rebuilt until the gesture ends.
-    func applyRoots(content: Content, accessory: Accessory, overlap: CGFloat, floatingClearanceInset: CGFloat? = nil, floating: AnyView? = nil) {
+    func applyRoots(content: @autoclosure @escaping () -> Content, accessory: @autoclosure @escaping () -> Accessory, overlap: CGFloat, floatingClearanceInset: CGFloat? = nil, floating: AnyView? = nil) {
         setAccessoryOverlap(overlap)
         guard holdsRootUpdates else {
             discardPendingRoots()
             if let floatingClearanceInset { self.floatingClearanceInset = floatingClearanceInset }
-            commitRoots(content: content, accessory: accessory, floating: floating)
+            commitRoots(content: content(), accessory: accessory(), floating: floating)
             return
         }
         pendingContent = content
@@ -224,7 +225,7 @@ final class ConversationRegionContainer<Content: View, Accessory: View>: NSView,
         let floating = pendingFloating
         if let inset = pendingFloatingClearanceInset { floatingClearanceInset = inset }
         discardPendingRoots()
-        commitRoots(content: content, accessory: accessory, floating: floating)
+        commitRoots(content: content(), accessory: accessory(), floating: floating)
     }
 
     func discardPendingRoots() {
@@ -239,9 +240,13 @@ final class ConversationRegionContainer<Content: View, Accessory: View>: NSView,
     }
 
     private func commitRoots(content: Content, accessory: Accessory, floating: AnyView? = nil) {
+        if let floating {
+            floatingHost.rootView = floating
+        } else if hasFloating {
+            floatingHost.rootView = AnyView(EmptyView().frame(height: 0))
+        }
         hasFloating = floating != nil
-        floatingHost.isHidden = floating == nil
-        floatingHost.rootView = floating ?? AnyView(EmptyView().frame(height: 0))
+        floatingHost.isHidden = !hasFloating
         self.content.rootView = content
         self.accessory.contentRoot = accessory
         rootCommitCount += 1
@@ -261,8 +266,8 @@ final class ConversationRegionContainer<Content: View, Accessory: View>: NSView,
 final class ConversationFloatingHost: NSHostingView<AnyView> {
     var didResize: (() -> Void)?
     override func setFrameSize(_ newSize: NSSize) {
-        let old = frame.size
+        let previousHeight = frame.height
         super.setFrameSize(newSize)
-        if old != frame.size { didResize?() }
+        if previousHeight != frame.height { didResize?() }
     }
 }

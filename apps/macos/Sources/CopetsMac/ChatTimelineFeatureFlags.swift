@@ -14,12 +14,10 @@ struct ChatTimelineFeatureFlags: Equatable, Sendable {
     let fixtureStreamIntervalMilliseconds: Int
 
     @MainActor
-    static var current: ChatTimelineFeatureFlags {
-        resolve(
-            environment: ProcessInfo.processInfo.environment,
-            defaults: CorptieAppEnvironment.userDefaults
-        )
-    }
+    static let current = resolve(
+        environment: ProcessInfo.processInfo.environment,
+        defaults: CorptieAppEnvironment.userDefaults
+    )
 
     static func resolve(
         environment: [String: String],
