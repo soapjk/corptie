@@ -82,6 +82,17 @@ export class TaskDeletionService {
     return operation;
   }
 
+  async requestFailedStartupCleanup(operation) {
+    const allocation = operation.allocation_json && JSON.parse(operation.allocation_json);
+    const result = JSON.parse(operation.compensation_result_json ?? "{}");
+    // A failed external allocation without a recorded target needs inspection.
+    if (!allocation && operation.state !== "failed_compensated") return;
+    const deleteWorktree = allocation?.reused === false && !result.completedSteps?.includes("worktree_removed");
+    return this.request(operation.task_id, {
+      deleteWorktree, artifactDisposition: "retain", idempotencyKey: operation.startup_operation_id
+    }, { type: "startup_cleanup", id: operation.startup_operation_id });
+  }
+
   async requestAfterChildDelivery(operation) {
     if (operation.phase !== "cleanup" || !operation.progress.codeDelivered || !operation.progress.artifactsDelivered) {
       if (!this.prepareChildDelivery) throw coded("CAPABILITY_UNAVAILABLE", "自动交付服务尚未装配。", 503);
@@ -157,8 +168,8 @@ export class TaskDeletionService {
         return { accepted: true, operation, idempotentReplay: true };
       }
     }
-    const plan = await this.inspect(taskId, actor);
-    this.#assertDeletionAllowed(plan, input, true);
+    const plan = await this.inspect(taskId, actor, null, input.deleteWorktree);
+    if (actor?.type !== "startup_cleanup") this.#assertDeletionAllowed(plan, input, true);
     const operation = (await this.store.beginAuthorizedTaskDeletion(
       taskId,
       { mode: "force", deleteWorktree: input.deleteWorktree !== false,
@@ -267,7 +278,7 @@ export class TaskDeletionService {
     return operation;
   }
 
-  async inspect(taskId, actor = null, operationId = null) {
+  async inspect(taskId, actor = null, operationId = null, deleteWorktree = true) {
     const item = (await this.store.getTask(taskId));
     if (!item) throw coded("TASK_NOT_FOUND", `Task not found: ${taskId}`, 404);
     if (await this.authorize({ actor, task: item, operation: "delete" }) !== true) {
@@ -307,11 +318,13 @@ export class TaskDeletionService {
     if (item.deletion_worktree_removed_at) {
       return deletionPlan(item, { status: "removed", worktree: null }, [], blockers, associatedSessionCount, artifacts);
     }
-    const preserve = actor?.type === "child_delivery" && await this.preservesUnboundStartup?.(taskId,actor.id);
+    const cleanupOperation = currentOperation ?? previous;
+    const startupCleanup = actor?.type === "startup_cleanup";
+    const preserve = (startupCleanup && (cleanupOperation?.input.deleteWorktree ?? deleteWorktree) === false) || actor?.type === "child_delivery" && await this.preservesUnboundStartup?.(taskId,actor.id);
     const [activeStart, sandboxStart, inspection] = await Promise.all([
       this.store.readTaskActiveStartup(taskId),
       this.store.readTaskActiveExecutionSpace(taskId),
-      preserve ? {status:"none",worktree:null} : this.inspectWorktree(taskId, currentOperation || previous || null, { task: item, sessions })
+      preserve ? {status:"none",worktree:null} : this.inspectWorktree(taskId, currentOperation || previous || null, { task: item, sessions, failedStartupOnly: startupCleanup })
     ]);
     if (activeStart || sandboxStart || item.creation_state === "pending") {
       blockers.push({ code: "START_IN_PROGRESS", message: "Task 正在启动，可选择中断启动后删除。", action: "cancelStartup" });
@@ -496,6 +509,11 @@ export class TaskDeletionService {
 
   #assertDeletionAllowed(plan, input, preparing = false) {
     if (!ARTIFACT_DISPOSITIONS.has(input.artifactDisposition ?? "delete")) throw coded("TASK_ARTIFACT_DISPOSITION_INVALID", "无效的 Artifact 处理方式。", 400);
+    if (input.actor?.type === "startup_cleanup" && plan.childTaskIds.length) throw coded("TASK_HAS_CHILDREN", "创建失败的任务仍有关联子任务。", 409);
+    if (input.actor?.type === "startup_cleanup" && input.deleteWorktree && plan.worktree &&
+        !plan.inspection.pendingCleanup && (plan.worktree.dirty || !plan.inspection.unchangedStartupBranch)) {
+      throw coded("STARTUP_WORKTREE_CHANGED", "创建失败的工作树含有修改或新增提交，已保留现场。", 409);
+    }
     const blockers = plan.blockers.filter(blocker => {
       if (input.deleteWorktree === false && WORKTREE_ONLY_BLOCKERS.has(blocker.code)) return false;
       if (["GIT_OPERATION_IN_PROGRESS", "UNRESOLVED_CONFLICTS", "WORKTREE_LOCKED"].includes(blocker.code)) return false;

@@ -5,6 +5,20 @@ public struct ClientTaskStartup: Codable, Sendable, Equatable {
         public let code: String
         public let retryable: Bool
     }
+    public struct Cleanup: Codable, Sendable, Equatable {
+        public let operationId: String
+        public let state: String
+        public let errorCode: String?
+        public let retryable: Bool
+        public var statusTitle: String {
+            switch state {
+            case "succeeded": "创建失败，已清理"
+            case "failed": "创建失败，清理受阻"
+            default: "创建失败，正在清理"
+            }
+        }
+    }
+    public let cleanup: Cleanup?
     public let taskId: String
     public let projectId: String
     public let parentTaskId: String?
@@ -86,7 +100,7 @@ public struct ClientTaskStartupAPI: Sendable {
 extension ClientTaskStartup {
     private enum CodingKeys: String, CodingKey {
         case taskId, projectId, parentTaskId, status, phase, startupOperationId
-        case sessionId, canRetry, error
+        case sessionId, canRetry, error, cleanup
     }
 
     public init(from decoder: Decoder) throws {
@@ -98,6 +112,7 @@ extension ClientTaskStartup {
         phase = try values.decodeIfPresent(String.self, forKey: .phase)
         startupOperationId = try values.decodeIfPresent(String.self, forKey: .startupOperationId)
         sessionId = try values.decodeIfPresent(String.self, forKey: .sessionId)
+        cleanup = try values.decodeIfPresent(Cleanup.self, forKey: .cleanup)
         canRetry = try values.decode(Bool.self, forKey: .canRetry)
         error = try values.decodeIfPresent(Failure.self, forKey: .error)
     }

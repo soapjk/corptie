@@ -1907,7 +1907,7 @@ toolHostService.assertExecutionAllowed = async input => {
   requiredWorkspaceInstructionSources, knownGlobalInstructionSources,
   admitReliableSessionMessage: (...args) => sessionMessageOperation.admitReliableMessage(...args),
   repositoryApplicationService, gitWorkspaces,
-  projectCodeApplicationService, resolveSessionProviderId, emitEvent
+  projectCodeApplicationService, resolveSessionProviderId, emitEvent, taskDeletionService
 }));
 const { sessionForkService, prepareConversationForkWorkspace } = createSessionForkOperations({
   store: domainStore, layout: () => dataLocation.layout, agentProviderRegistry, sessionApplicationService, projectService,

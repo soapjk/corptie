@@ -52,11 +52,15 @@ export class ProjectSessionStartApplicationService {
     const { task, operation } = await this.#recoveryScope(taskId, sourceSessionId);
     if (!operation) return { taskId, projectId: task.project_id, parentTaskId: task.parent_task_id ?? null,
       status: "unavailable", startupOperationId: null, sessionId: task.current_session_id ?? null, canRetry: false, error: null };
+    const deletion = task.parent_task_id && task.creation_state === "failed"
+      ? await this.store.getTaskDeletionOperationByKey(task.id,operation.startup_operation_id) : null;
     const view = await this.coordinator.getReceipt({ taskId, startupOperationId: operation.startup_operation_id });
     return { taskId, projectId: task.project_id, parentTaskId: task.parent_task_id ?? null,
       status: view.status, phase: operation.state, startupOperationId: operation.startup_operation_id,
       sessionId: operation.state === "ready" ? operation.legacy_session_id : null,
-      canRetry: operation.state === "failed_compensated" && operation.compensation_state === "completed"
+      ...(deletion && {cleanup: {operationId:deletion.operationId,state:deletion.state,
+        errorCode:deletion.errorCode,retryable:deletion.retryable}}),
+      canRetry: !deletion && operation.state === "failed_compensated" && operation.compensation_state === "completed"
         && Boolean(operation.error_retryable) && !task.archived && task.lifecycle_state !== "done"
         && task.main_agent_id === operation.assignee_agent_id
         && !task.deletion_status && !task.current_session_id,
@@ -71,6 +75,12 @@ export class ProjectSessionStartApplicationService {
     }
     // A lost response or a concurrent click only reads the successor. It must
     // never advance a second attempt without a new authorized retry request.
+    if (startupOperationId.startsWith("task-deletion:") && operation && task.parent_task_id) {
+      const deletion = await this.store.getTaskDeletionOperationByKey(task.id,operation.startup_operation_id);
+      if (deletion?.operationId !== startupOperationId) throw startContractError("START_REFERENCE_INVALID","清理作业与当前记录不符。");
+      if (deletion.state === "failed" && deletion.retryable) await this.coordinator.requestFailedChildCleanup(operation);
+      return this.taskStartup({taskId,sourceSessionId});
+    }
     if (operation?.startup_operation_id !== startupOperationId) return this.taskStartup({ taskId, sourceSessionId });
     if (!(await this.taskStartup({ taskId, sourceSessionId })).canRetry) {
       throw startContractError("START_RETRY_UNAVAILABLE", "Startup is not safely recoverable; inspect its current state first.");

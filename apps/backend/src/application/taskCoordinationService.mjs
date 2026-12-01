@@ -28,14 +28,23 @@ export class TaskCoordinationService extends AsyncCoordinationPort {
     this.running.set(id, flight);
     return flight;
   }
-  async createDispatchTask(row, request, metadata = null) {
+  async retryDispatch(metadata, id) {
+    const receipt = await this.store.command("taskCoordinationRetryDispatch",[metadata,id]);
+    if (receipt?.coordinationOutcome === "refused") throw Object.assign(new Error(receipt.error.message),receipt.error);
+    if (receipt.retryAction === "resume_startup_cleanup") {
+      const startup = await this.store.readProjectSessionStartupOperation({}, receipt.startupOperationId);
+      await this.deletion.requestFailedStartupCleanup(startup);
+    }
+    return receipt;
+  }
+  async createDispatchTask(row, request, metadata = null, attempt = null) {
     const runtime = JSON.parse(row.runtime_json);
     metadata ??= (await this.sourceContext(row)).metadata;
     const { roleId, ...creation } = request.creation;
     return this.collaboration.createTaskAndSession({ ...metadata, coordinationDispatchId: row.dispatch_id }, null, {
       ...creation, agentId: roleId, parentTaskId: row.parent_task_id, providerId: runtime.providerId,
-      idempotencyKey: `coordination:${row.dispatch_id}`
-    }, { runtimeConfiguration: runtime, retryStartupOperationId: request.retryStartupOperationId });
+      idempotencyKey: attempt?.key ?? `coordination:${row.dispatch_id}`
+    }, { runtimeConfiguration: runtime, retryStartupOperationId: attempt ? attempt.retryId : request.retryStartupOperationId });
   }
   async execute(id) {
     let prepared = await this.store.command("prepareCoordinationDispatchExecution", [id]);
@@ -48,7 +57,7 @@ export class TaskCoordinationService extends AsyncCoordinationPort {
         prepared = await this.store.command("prepareCoordinationDispatchExecution", [id]);
         if (!prepared) return null;
         if (prepared.mode !== "create") return { task: { id: prepared.row.target_task_id } };
-        return this.createDispatchTask(prepared.row, prepared.request, prepared.metadata);
+        return this.createDispatchTask(prepared.row, prepared.request, prepared.metadata, prepared.creationAttempt);
       });
       this.creationChains.set(parentId, pending);
       const cleanup = () => { if (this.creationChains.get(parentId) === pending) this.creationChains.delete(parentId); };

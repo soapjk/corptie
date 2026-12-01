@@ -20,7 +20,7 @@ export function createProjectSessionStartupComposition({
   forkContextForTask, prepareConversationForkWorkspace, ensureTaskWorkspace,
   createProviderProjectSession, requiredWorkspaceInstructionSources, knownGlobalInstructionSources,
   admitReliableSessionMessage, repositoryApplicationService, gitWorkspaces,
-  projectCodeApplicationService, resolveSessionProviderId, emitEvent
+  projectCodeApplicationService, resolveSessionProviderId, emitEvent, taskDeletionService
 }) {
   async function admitInitialTurn({ session, taskId, initialPrompt, startupOperationId }) {
     const initialMessageId = `startup-initial:${createHash("sha256")
@@ -181,6 +181,7 @@ export function createProjectSessionStartupComposition({
     prepareWorktree: (input) => startupWorktreePreparer.prepare(input),
     inspectWorktree: (input) => startupWorktreePreparer.inspect(input),
     providerProjectSessionPort,
+    requestFailedChildCleanup: taskDeletionService && (op => taskDeletionService.requestFailedStartupCleanup(op)),
     compensateWorktree: async ({ operation, allocation }) => {
       const inventory = (await store.getGitWorktree(allocation.worktreeId));
       if (!inventory || inventory.repositoryId !== allocation.repositoryId
@@ -189,6 +190,10 @@ export function createProjectSessionStartupComposition({
       }
       const repository = await repositoryApplicationService.requireRepository(allocation.repositoryId);
       try {
+        const task = operation.task_id && await store.getTask(operation.task_id);
+        const initialBranch = task?.parent_task_id && operation.initial_turn_state !== "accepted" &&
+          allocation.createdByStartupOperationId === operation.startup_operation_id && allocation.reused === false
+          ? allocation : null;
         await gitWorkspaces.removeWorktreeForRepository({
           repositoryId: allocation.repositoryId,
           workingDirectory: repository.mainPath,
@@ -196,7 +201,7 @@ export function createProjectSessionStartupComposition({
           ignoreLogicalSessionIds: operation.logical_session_id ? [operation.logical_session_id] : [],
           safeOnly: true,
           deleteBranch: true
-        });
+        }, initialBranch);
         return { removed: true, manualRequired: false };
       } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
