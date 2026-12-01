@@ -50,6 +50,24 @@ test("terminal scope errors close the stream using service status", async () => 
   const response = new Response(); stream.attach(response, auth, "missing"); await delay(10);
   assert.equal(response.destroyed, true); assert.match(response.frames[0], /SESSION_NOT_FOUND/);
 });
+test("a pending first snapshot keeps the Detail stream alive without another read", async () => {
+  const response = new Response();
+  let release;
+  let reads = 0;
+  const stream = new ClientInspectorStream({ heartbeatMs: 5, snapshot: () => {
+    reads++;
+    return new Promise(resolve => { release = resolve; });
+  } });
+  stream.attach(response, auth, "s");
+  try {
+    await delay(25);
+    assert.ok(response.frames.some(frame => frame.startsWith("event: heartbeat")));
+    assert.equal(reads, 1);
+    release({ revision: 1 });
+    await delay(5);
+    assert.equal(response.frames.filter(frame => frame.startsWith("event: inspector-snapshot")).length, 1);
+  } finally { response.destroy(); }
+});
 test("blocked clients skip heartbeats, coalesce invalidations, and still detect revoked credentials", async () => {
   let reads = 0, allowed = true;
   const stream = new ClientInspectorStream({ snapshot: () => ({ revision: ++reads }), coalesceMs: 1, heartbeatMs: 5 });
