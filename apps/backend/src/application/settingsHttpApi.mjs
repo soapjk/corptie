@@ -31,7 +31,7 @@ export function handleSettingsReadHttpRequest({ request, response, url, store, d
 
 export function handleSettingsUpdateHttpRequest({
   request, response, url, store, dataRootMigrationCoordinator,
-  onSettingsSaved, configureChoiceParserRuntime, readJson, sendJson, errorStatus,
+  onSettingsSaved, readJson, sendJson, errorStatus,
   agentProviderRegistry, sessionApplicationService, developmentPreview = false
 }) {
   if (request.method === "PATCH" && url.pathname === "/settings") {
@@ -83,10 +83,6 @@ export function handleSettingsUpdateHttpRequest({
         };
       })
       .then((settings) => {
-        configureChoiceParserRuntime({
-          ...(settings.choiceParser ?? {}),
-          agentProxy: settings.agentProxy
-        });
         sendJson(response, 200, settings);
       })
       .catch((error) => {

@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ProviderRuntimeSettings } from "../src/application/providerRuntimeSettings.mjs";
 import { createProviderCredentialAdapters, selectedCredentialEnvironment } from "../src/adapters/providerCredentialAdapters.mjs";
-import { createProviderModelCatalogLoaders } from "../src/adapters/providerModelCatalogLoaders.mjs";
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "corptie-model-source-"));
@@ -114,18 +113,6 @@ test("invalid URLs and imports do not echo secrets in public failures", async t 
     error => !error.message.includes(manual.credential) && !error.message.includes("fixture-secret"));
 });
 
-test("configured gateway model catalog does not start the SDK or use stale official aliases", async () => {
-  let current = { model: "custom-one" };
-  const { loadClaudeModels } = createProviderModelCatalogLoaders({
-    claudeConnection: () => current,
-    startup: async () => { throw new Error("No SDK startup is needed for an explicitly configured model"); }
-  });
-  assert.equal((await loadClaudeModels()).currentModel, "custom-one");
-  current = { model: "custom-two" };
-  assert.deepEqual((await loadClaudeModels()).models.map(row => row.id), ["custom-two"]);
-});
-
-
 test("failure after persisting a manual source restores previous settings, source and prepared credentials", async t => {
   const f = await fixture(t);
   await f.service.saveConnection("claude-sdk", manual);
@@ -181,4 +168,13 @@ test("native apiKeyHelper imports without execution or disclosure and survives r
   await restarted.saveConnection("claude-sdk", manual);
   assert.deepEqual(restarted.executionOptions("claude-sdk"), {});
   assert.equal(JSON.parse(await readFile(f.paths.settingsPath, "utf8")).apiKeyHelper, undefined);
+});
+
+test("isolated Codex execution cannot inherit ACP authentication, model or history overrides", () => {
+  const inherited = { OPENAI_API_KEY: "old", CODEX_API_KEY: "old", CODEX_ACCESS_TOKEN: "old",
+    DEFAULT_AUTH_REQUEST: "other-account", CODEX_CONFIG: "other-config", MODEL_PROVIDER: "other-service",
+    CODEX_SQLITE_HOME: "/other-history", CODEX_HOME: "/selected", PATH: "/bin" };
+  assert.deepEqual(selectedCredentialEnvironment(inherited, "codex-app-server", {}),
+    { CODEX_HOME: "/selected", PATH: "/bin" });
+  assert.equal(inherited.CODEX_ACCESS_TOKEN, "old");
 });

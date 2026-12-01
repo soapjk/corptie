@@ -1,0 +1,163 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { CodexProviderRuntime } from "../src/agent-provider/bootstrap/codexProviderRuntime.mjs";
+
+function fixture(request, events = []) {
+  const calls = [];
+  const connections = [];
+  const runtime = new CodexProviderRuntime({
+    env: () => ({ CODEX_HOME: "/execution" }), storageEnvironment: () => ({ CODEX_HOME: "/owner" }),
+    onNotification: event => events.push(event),
+    connect: async options => {
+      const connection = { options, closed: false, close() { connection.closed = true; },
+        handshake: { agentCapabilities: { sessionCapabilities: { resume: {}, fork: {}, systemPrompt: {}, additionalDirectories: {} } } },
+        agent: {
+          request: async (method, input) => {
+            calls.push([method, input]);
+            return await request?.(method, input, options) ?? (method === "session/new" ? { sessionId: "session" } : {});
+          },
+          notify: async (method, input) => calls.push([method, input])
+        } };
+      connections.push(connection);
+      return connection;
+    }
+  });
+  return { runtime, calls, connections, events };
+}
+
+test("Codex uses ACP setup, account isolation, scoped MCP, mode, and exact fork message", async () => {
+  const f = fixture(method => method === "session/fork" ? { sessionId: "branch" } : undefined);
+  await f.runtime.startThread({ cwd: "/work", sandbox: "danger-full-access", runtimeWorkspaceRoots: ["/work", "/extra"],
+    config: { mcp_servers: { corptie: { command: "node", args: ["mcp"], env: { SCOPE: "binding" } } } },
+    developerInstructions: "Agent context" });
+  assert.equal(f.connections[0].options.env.CODEX_HOME, "/execution");
+  assert.equal(f.connections[0].options.env.CODEX_SQLITE_HOME, "/owner");
+  assert.deepEqual(f.calls[0][1].mcpServers[0].env, [{ name: "SCOPE", value: "binding" }]);
+  assert.deepEqual(f.calls[0][1].additionalDirectories, ["/extra"]);
+  assert.equal(f.calls[1][1].modeId, "agent-full-access");
+  await f.runtime.forkThread("session", { cwd: "/fork", forkMessageId: "message" });
+  assert.equal(f.calls.at(-1)[1]._meta.jetbrains.air.fork.messageId, "message");
+  await f.runtime.close();
+  assert.ok(f.connections.every(c => c.closed));
+});
+
+test("Codex prompt lifecycle carries final text, plan snapshots and exact approval choices", async () => {
+  const prompt = Promise.withResolvers();
+  const f = fixture(method => method === "session/prompt" ? prompt.promise : undefined);
+  await f.runtime.startThread({ cwd: "/work" });
+  const pending = f.runtime.startTurn("session", "hello");
+  await new Promise(resolve => setImmediate(resolve));
+  const options = f.connections[0].options;
+  const update = payload => options.onUpdate({ sessionId: "session", update: payload });
+  update({ sessionUpdate: "agent_message_chunk", messageId: "m", content: { type: "text", text: "hello" } });
+  const { turn } = await pending;
+  const done = f.runtime.sessions.get("session").turn.done;
+  update({ sessionUpdate: "plan", entries: [{ content: "Review", status: "in_progress" }] });
+  const response = options.onPermission({ params: { sessionId: "session", toolCall: { title: "Read" },
+    options: [{ optionId: "once", kind: "allow_once", name: "Allow once" }] } });
+  const item = f.events.at(-1).params.item;
+  assert.throws(() => f.runtime.respondToApproval("session", { itemId: "stale", approved: true }));
+  f.runtime.respondToApproval("session", { itemId: item.id, optionId: "once", approved: true });
+  assert.deepEqual(await response, { outcome: { outcome: "selected", optionId: "once" } });
+  await f.runtime.interruptTurn("session", turn.id);
+  assert.equal(f.calls.at(-1)[0], "session/cancel");
+  prompt.resolve({ stopReason: "end_turn" });
+  await done;
+  assert.equal(f.events.at(-1).params.turn.status, "completed");
+  assert.equal(f.runtime.liveItemForThread("session", "m").text, "hello");
+  assert.ok(f.events.some(e => e.method === "turn/plan/updated"));
+  await f.runtime.close();
+});
+
+test("only an identity-matched ACP not-found response enters binding recovery", async () => {
+  for (const [code, id, expected] of [[-32002, "s", "PROVIDER_SESSION_UNAVAILABLE"], [-32002, "other", -32002], [-32603, "s", -32603]]) {
+    const f = fixture(() => { throw Object.assign(new Error("load failed"), { code, data: { sessionId: id } }); });
+    await assert.rejects(f.runtime.ensureThreadResumed("s", { cwd: "/work" }), { code: expected });
+    assert.equal(f.connections[0].closed, true);
+    assert.equal(f.calls.length, 1);
+  }
+});
+
+test("pinned ACP native missing-rollout errors recover only the requested session", async () => {
+  for (const details of ["no rollout found for thread id s", "no rollout found for thread id other", "storage unavailable"]) {
+    const f = fixture(() => { throw Object.assign(new Error("Internal error"), { code: -32603, data: { details } }); });
+    await assert.rejects(f.runtime.resumeThread("s", { cwd: "/work" }), {
+      code: details === "no rollout found for thread id s" ? "PROVIDER_SESSION_UNAVAILABLE" : -32603
+    });
+    assert.equal(f.connections[0].closed, true);
+    assert.equal(f.runtime.sessions.size, 0);
+  }
+});
+
+test("service tier switches use the speed option advertised by the pinned ACP adapter", async () => {
+  const setup = { sessionId: "session", configOptions: [{ id: "fast-mode", category: "speed", currentValue: "off" }] };
+  const f = fixture((method, input) => method === "session/new" ? setup : {
+    configOptions: [{ ...setup.configOptions[0], currentValue: input.value }]
+  });
+  await f.runtime.startThread({ cwd: "/work" });
+  await f.runtime.updateThreadSettings("session", { serviceTier: "priority" });
+  await f.runtime.updateThreadSettings("session", { serviceTier: "default" });
+  assert.deepEqual(f.calls.slice(1).map(([method, input]) => [method, input.configId, input.value]),
+    [["session/set_config_option", "fast-mode", "on"], ["session/set_config_option", "fast-mode", "off"]]);
+  await f.runtime.close();
+});
+
+test("background no-tools opens an isolated workspace and never publishes product events", async () => {
+  const f = fixture((method, _input, options) => {
+    if (method !== "session/prompt") return;
+    options.onUpdate({ sessionId: "session", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "answer" } } });
+    return { stopReason: "end_turn" };
+  });
+  const result = await f.runtime.runEphemeralPrompt({ executionPolicy: "no-tools", cwd: "/private", prompt: "hello" });
+  const { options } = f.connections[0];
+  assert.notEqual(options.cwd, "/private");
+  assert.notEqual(options.env.CODEX_HOME, "/execution");
+  assert.equal(JSON.parse(options.env.CODEX_CONFIG)["features.shell_tool"], false);
+  assert.equal(result.text, "answer");
+  assert.deepEqual(f.events, []);
+  assert.equal(f.connections[0].closed, true);
+});
+
+test("fresh scoped MCP attachment resumes on the same ACP process before its first prompt", async () => {
+  const f = fixture();
+  await f.runtime.startThread({ cwd: "/work" });
+  await f.runtime.ensureThreadResumed("session", { cwd: "/work", refreshMcp: true,
+    config: { mcp_servers: { host: { command: "corptie", env: { BINDING: "bound" } } } } });
+  assert.equal(f.connections.length, 1);
+  assert.deepEqual(f.calls.map(([method]) => method), ["session/new", "session/resume"]);
+  assert.equal(f.calls.at(-1)[1].mcpServers[0].env[0].value, "bound");
+  assert.equal(f.connections[0].closed, false);
+  await f.runtime.close();
+});
+
+test("account usage keeps the windows reported by ACP status", async () => {
+  const f = fixture();
+  f.runtime.runEphemeralPrompt = async input => {
+    assert.equal(input.prompt, "/status");
+    return { text: "**5h limit:** 87% left  \n**Weekly limit:** 50% left" };
+  };
+  const result = await f.runtime.readAccountRateLimits();
+  assert.equal(result.rateLimits.primary.usedPercent, 13);
+  assert.equal(result.rateLimits.secondary.windowDurationMins, 10080);
+});
+
+test("recovery forks an acknowledged isolated checkpoint and verifies its identity on another connection", async () => {
+  const f = fixture((method, input, options) => {
+    if (method === "session/prompt") {
+      options.onUpdate({ sessionId: "session", update: { sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "CORPTIE_RECOVERY_STABILIZED_attempt" } } });
+      return { stopReason: "end_turn" };
+    }
+    if (method === "session/fork") return { sessionId: "replacement" };
+  });
+  const replacement = await f.runtime.startThread({ cwd: "/work", recoveryAttemptId: "attempt" });
+  assert.equal(replacement.thread.id, "replacement");
+  assert.deepEqual(f.calls.find(([kind]) => kind === "session/fork")[1].sessionId, "session");
+  assert.equal(f.connections[0].options.env.CODEX_SQLITE_HOME, "/owner");
+  assert.notEqual(f.connections[0].options.env.CODEX_HOME, "/execution");
+  const proof = await f.runtime.stabilizeRecoveryThread("replacement", { cwd: "/work" });
+  assert.equal(proof.providerThreadId, "replacement");
+  assert.deepEqual(f.calls.slice(-2).map(([kind]) => kind), ["session/close", "session/resume"]);
+  assert.equal(f.events.length, 0);
+  await f.runtime.close();
+});

@@ -22,7 +22,7 @@ export async function routeBackendHttpRequest(request, response, ports) {
     readStoredSessionTimeline, now, createSessionThroughApplication, publishDshPromptStart, sendUnifiedSessionMessage,
     publishDshPromptFailure, handleBackendHealthHttpRequest, projectCodeIndexStore, projectCodeRunIsolationPort, projectCodeApplicationService,
     projectCodeFreshnessMonitor, handleSettingsReadHttpRequest, handleProviderModelsHttpRequest, unifiedErrorStatus, handleSettingsUpdateHttpRequest,
-    configureChoiceParserRuntime, codexRuntime, handleFeishuHttpRequest, feishuGateway, handleSessionTimelineHttpRequest,
+    codexRuntime, handleFeishuHttpRequest, feishuGateway, handleSessionTimelineHttpRequest,
     getStoredSessionSnapshot, getTimelineReadPool, readSessionUsage, readSessionHistory, readSessionTimelineWindow,
     publishStateChangesIfNeeded, handleSessionInteractionHttpRequest, userMessageCommandSource, chatResourceService, requireSessionReference, readSessionMessageReceipt,
     interruptUnifiedSession, cancelQueuedUserMessage, deleteUserMessage, withdrawUserMessage, respondUnifiedSessionApproval, respondUnifiedSessionUserInput, handleSessionConfigurationHttpRequest, normalizeCodexSandbox,
@@ -212,7 +212,7 @@ export async function routeBackendHttpRequest(request, response, ports) {
   if (handleSettingsUpdateHttpRequest({
     request, response, url, store: ports.storeSettings ?? store, dataRootMigrationCoordinator,
     agentProviderRegistry, sessionApplicationService, developmentPreview,
-    configureChoiceParserRuntime, readJson, sendJson, errorStatus,
+    readJson, sendJson, errorStatus,
     onSettingsSaved: async (before, settings) => {
       // Preserve the existing adapter-specific configuration invalidation at composition.
       const codexBackendChanged = JSON.stringify(before.codexBackend) !== JSON.stringify(settings.codexBackend);
@@ -250,7 +250,7 @@ export async function routeBackendHttpRequest(request, response, ports) {
   })) return;
 
   if (handleChoiceParserTestHttpRequest({
-    request, response, url, store: ports.storeSettings ?? store, configureChoiceParserRuntime,
+    request, response, url, store: ports.storeSettings ?? store,
     parseChoiceStageWithConfiguredParser, readJson, sendJson
   })) return;
 

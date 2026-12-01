@@ -141,11 +141,7 @@ export class ProviderSessionLifecycle {
   }
 
   /**
-   * Re-attaches a Session during recovery with an exact Tool schema proof.
-   *
-   * Recovery is only safe when the caller proves the prospective Tool schema
-   * matches what the Provider previously accepted, so a missing proof is a
-   * hard failure rather than a best-effort resume.
+   * Verifies restart durability using the prospective Session attachment.
    */
   async stabilizeRecoverySession(reference, context = {}) {
     const providerId = reference.providerId;
@@ -369,7 +365,6 @@ function staleRoute() {
 export function codexLifecycleAdapter({
   runtime,
   ensureSessionPermissions,
-  withPersistedToolConfirmation,
   collaborationThreadOptionsForSession,
   ensureLogicalRouteForCodexSession
 }) {
@@ -381,18 +376,9 @@ export function codexLifecycleAdapter({
       return ensureSessionPermissions(session);
     },
     async threadOptions(reference, context) {
-      return withPersistedToolConfirmation(
-        reference,
-        context.toolHost?.providerAttachment
-          ?? await collaborationThreadOptionsForSession(reference.sessionId)
-      );
+      return context.toolHost?.providerAttachment ?? collaborationThreadOptionsForSession(reference.sessionId);
     },
     async stabilizeRecovery(reference, options) {
-      if (!options.dynamicToolConfirmation) {
-        const error = new Error("Codex recovery stabilization requires the exact prospective Tool schema proof.");
-        error.code = "RECOVERY_TOOL_CONFIRMATION_MISSING";
-        throw error;
-      }
       return runtime.stabilizeRecoveryThread(reference.providerSessionId, options);
     },
     async ensureLogicalRoute(session) {

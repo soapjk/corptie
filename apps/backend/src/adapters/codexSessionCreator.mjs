@@ -9,7 +9,7 @@ import {
 
 export function createCodexSessionCreator({
   collaborationCore, codexRuntime, resolvedNewCodexRuntimeConfig, loadCodexModels,
-  collaborationThreadOptionsWithAgentContext, withPersistedCodexToolConfirmation,
+  collaborationThreadOptionsWithAgentContext,
   codexAppServerSessionCapabilities
 }) {
   const queue = new SerializedOperationQueue();
@@ -48,6 +48,7 @@ async function createCodexProviderSessionNow(input = {}, forkSource = null) {
       ...permissions,
       runtimeWorkspaceRoots: input.runtimeWorkspaceRoots,
       modelProvider: input.modelProvider,
+      recoveryAttemptId: input.recoveryContext ? input.metadata?.recoveryAttemptId : undefined,
       ...providerThreadOptions,
       model: runtime.model,
       ...(explicitConfig ? { config: { ...providerThreadOptions.config, model_reasoning_effort: effort } } : {}),
@@ -58,8 +59,8 @@ async function createCodexProviderSessionNow(input = {}, forkSource = null) {
     try {
       started = forkSource
         ? await codexRuntime.forkThread(forkSource.reference.providerSessionId, {
-            ...await withPersistedCodexToolConfirmation(forkSource.reference, threadOptions),
-            lastTurnId: forkSource.point.turnId, deferGoalContinuation: true,
+            ...threadOptions,
+            forkMessageId: forkSource.point.providerMessageId ?? forkSource.point.itemId, lastTurnId: forkSource.point.turnId, deferGoalContinuation: true,
             excludeTurns: true
           })
         : await measureCurrentStartup("codex.thread-start", () => codexRuntime.startThread(threadOptions));
@@ -83,10 +84,6 @@ async function createCodexProviderSessionNow(input = {}, forkSource = null) {
         }
         if (!started.thread?.id) {
           throw Object.assign(new Error("Codex 分支返回的会话标识无效。"), { code: "FORK_IDENTITY_UNVERIFIED" });
-        }
-        const lastTurn = await codexRuntime.readLastThreadTurn(started.thread.id);
-        if (lastTurn.id !== forkSource.point.turnId) {
-          throw Object.assign(new Error("Codex 分支历史未截止到选中的轮次。"), { code: "FORK_HISTORY_MISMATCH" });
         }
         await codexRuntime.clearThreadGoal(started.thread.id);
       }

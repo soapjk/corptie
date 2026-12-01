@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createCodexSessionCommands } from "../src/adapters/codexSessionCommands.mjs";
 import { createCodexTurnDispatcher } from "../src/adapters/codexTurnDispatcher.mjs";
-import { CodexAppServerClient } from "../src/adapters/codexAppServer.mjs";
 import { validateConversationSendReceipt } from "../src/agent-provider/contracts.mjs";
 
 test("Codex native Turn acknowledgement exposes the shared send receipt without dropping native fields", async () => {
@@ -21,89 +20,6 @@ test("Codex native Turn acknowledgement exposes the shared send receipt without 
   assert.equal(receipt.delivery, "accepted");
   assert.equal(receipt.turn.status, "inProgress");
   assert.equal(receipt.nativeField, true);
-});
-
-test("binding probes between configured sends preserve the live Thread proof without another resume", async () => {
-  const client = new CodexAppServerClient();
-  client.initialize = async () => {};
-  client.transport.activeProcessGeneration = 1;
-  const requests = [];
-  client.request = async (method, params) => {
-    requests.push({ method, params });
-    return { thread: { id: params.threadId } };
-  };
-  const cwd = "/workspace";
-  const fullOptions = { cwd, runtimeWorkspaceRoots: [cwd, "/shared"],
-    developerInstructions: "session instructions", dynamicToolAgentId: "session-owner",
-    config: { tools: true } };
-  const commands = createCodexSessionCommands({
-    store: { getLogicalSession: () => ({ activeBinding: { bindingId: "binding", boundCwd: cwd } }) },
-    codexRuntime: client
-  });
-  const reference = { sessionId: "session", logicalSessionId: "logical", bindingId: "binding", providerSessionId: "thread" };
-  await client.ensureThreadResumed("thread", fullOptions);
-  for (let i = 0; i < 2; i++) {
-    const probe = await commands.probeCodexProviderBinding(reference);
-    assert.equal(probe.threadAlreadyLoaded, true);
-    assert.equal((await client.ensureThreadResumed("thread", fullOptions)).alreadyLoaded, true);
-  }
-  assert.equal(requests.filter(request => request.method === "thread/resume").length, 1);
-  assert.equal((await commands.probeCodexProviderBinding(reference, { reconcileOnly: true })).ready, true);
-  assert.equal((await client.ensureThreadResumed("thread", fullOptions)).alreadyLoaded, true);
-  // Existence is not configuration authorization: a changed Tool context or
-  // process generation must still force dispatch to obtain a fresh proof.
-  await client.ensureThreadResumed("thread", { ...fullOptions, config: { tools: false } });
-  assert.equal(requests.length, 2);
-  client.clearGenerationThreadState();
-  await client.ensureThreadResumed("thread", fullOptions);
-  assert.equal(requests.length, 3);
-  await client.ensureThreadResumed("thread", { cwd: "/another-workspace", bindingReadinessProbe: true });
-  assert.equal(requests.length, 4);
-});
-
-test("existence probe keeps a fresh empty Thread's full Tool context without trying to resume its rollout", async () => {
-  const client = new CodexAppServerClient();
-  client.initialize = async () => {};
-  client.request = async () => { throw new Error("fresh Thread has no rollout"); };
-  const options = { cwd: "/workspace", dynamicToolAgentId: "owner", config: { tools: true } };
-  client.bindThreadToolContext("fresh", options);
-  client.freshThreadIds.add("fresh");
-  const before = client.threadResumeFingerprints.get("fresh");
-  assert.equal((await client.ensureThreadResumed("fresh", {
-    cwd: "/workspace", bindingReadinessProbe: true
-  })).alreadyLoaded, true);
-  assert.equal(client.threadResumeFingerprints.get("fresh"), before);
-});
-
-test("fresh thread creation, tool finalization and first readiness probe preserve one workspace without rollout resume", async () => {
-  const client = new CodexAppServerClient();
-  client.initialize = async () => {};
-  client.transport.activeProcessGeneration = 1;
-  const calls = [];
-  client.request = async method => {
-    calls.push(method);
-    if (method === "thread/start") return { thread: { id: "fresh" } };
-    throw Object.assign(new Error("no rollout found"), { code: "PROVIDER_SESSION_UNAVAILABLE" });
-  };
-  const session = { id: "session", external: { cwd: "/integration" } };
-  const commands = createCodexSessionCommands({
-    store: {
-      getSession: () => session,
-      getLogicalSession: () => ({ activeBinding: { bindingId: "binding", boundCwd: "/integration" } })
-    },
-    codexRuntime: client,
-    withPersistedCodexToolConfirmation: (_reference, options) => options,
-    collaborationThreadOptionsForSession: async () => ({ dynamicTools: [] })
-  });
-  const reference = { sessionId: "session", logicalSessionId: "logical", bindingId: "binding", providerSessionId: "fresh" };
-  await client.startThread({ cwd: "/integration", approvalPolicy: "never", sandbox: "danger-full-access" });
-  await commands.resumeCodexProviderSession(reference, { purpose: "session-create-finalization" });
-  assert.equal((await commands.probeCodexProviderBinding(reference)).ready, true);
-  const proof = JSON.parse(client.threadResumeFingerprints.get("fresh"));
-  assert.equal(proof.cwd, "/integration");
-  assert.equal(proof.approvalPolicy, "never");
-  assert.equal(proof.sandbox, "danger-full-access");
-  assert.deepEqual(calls, ["thread/start"]);
 });
 
 test("turn dispatch refuses a transitioning workspace before modifying choices or contacting the Provider", async () => {
@@ -133,7 +49,6 @@ test("resume finalization binds fresh-thread context without attempting a native
       resumeThread: async (...args) => calls.push(["resume", ...args]),
       unarchiveThread: async (...args) => calls.push(["unarchive", ...args])
     },
-    withPersistedCodexToolConfirmation: (_reference, options) => options,
     collaborationThreadOptionsForSession: async () => ({ dynamicTools: [] })
   });
   const reference = { sessionId: session.id, providerSessionId: "native:1" };
@@ -142,7 +57,7 @@ test("resume finalization binds fresh-thread context without attempting a native
   }), session);
   await commands.resumeCodexProviderSession(reference, { purpose: "session-recovery-validation" });
   await commands.resumeCodexProviderSession(reference, { purpose: "session-unarchive" });
-  assert.deepEqual(calls.map(([kind]) => kind), ["bind", "ensure", "unarchive", "ensure"]);
+  assert.deepEqual(calls.map(([kind]) => kind), ["ensure", "ensure", "unarchive", "ensure"]);
 });
 
 test("binding probe rejects stale identity before touching the Provider", async () => {
@@ -200,26 +115,11 @@ test("interrupt uses the active turn without fabricating a terminal projection",
   await assert.rejects(f.commands.interruptCodexProviderSession(f.reference), { code: "NO_ACTIVE_RUN" });
 });
 
-test("native no-active-turn response maps to scoped absence, not transport failure", async () => {
+test("ACP cancellation errors preserve their disposition", async () => {
+  const original = new Error("connection lost");
   const reference = { providerSessionId: "native", metadata: { session: { external: { activeTurnId: "turn" } } } };
-  for (const payload of [
-    { code: -32600, message: "no active turn to interrupt" },
-    { code: -32603, message: "no active turn to interrupt" },
-    { code: -32600, message: "connection failed" }
-  ]) {
-    const original = new Error(JSON.stringify(payload));
-    const commands = createCodexSessionCommands({ codexRuntime: {
-      interruptTurn: async () => { throw original; }
-    } });
-    await assert.rejects(commands.interruptCodexProviderSession(reference), error => {
-      if (payload.code === -32600 && payload.message === "no active turn to interrupt") {
-        assert.equal(error.code, "PROVIDER_TURN_NOT_ACTIVE");
-        assert.equal(error.turnId, "turn");
-        assert.equal(error.providerSessionId, "native");
-      } else assert.equal(error, original);
-      return true;
-    });
-  }
+  const commands = createCodexSessionCommands({ codexRuntime: { interruptTurn: async () => { throw original; } } });
+  await assert.rejects(commands.interruptCodexProviderSession(reference), error => error === original);
 });
 
 test("approval clears the choice prompt only after transport acknowledgement", async () => {

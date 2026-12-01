@@ -4,7 +4,6 @@
 // Uses synthetic fixtures in a disposable Store, never the product database.
 // The only model endpoint is this process's loopback Responses fixture.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { access, mkdir, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
@@ -12,7 +11,7 @@ import { constants } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { CodexAppServerClient } from "../src/adapters/codexAppServer.mjs";
+import { codexAcpLoopback } from "./helpers/codexAcpLoopback.mjs";
 import { AgentProviderRegistry } from "../src/agent-provider/agentProviderRegistry.mjs";
 import { AGENT_PROVIDER_CAPABILITIES } from "../src/agent-provider/contracts.mjs";
 import { createCodexAppServerProvider, CODEX_APP_SERVER_PROVIDER_ID } from "../src/agent-provider/providers/codexAppServerProvider.mjs";
@@ -67,25 +66,20 @@ async function main() {
     manageProcessEnvironment: false
   };
   const requests = [];
-  const rpcCalls = [];
   const providerCalls = [];
   const operationEvents = [];
   const warnings = [];
   let server;
   let serverFailure;
   let client;
-  let child;
-  let childExited;
   let store;
   let background;
   let service;
-  let heartbeat;
   let requestCount = 0;
   let connectionCount = 0;
   const startedAt = Date.now();
   const diagnose = (stage, details = {}) => console.log(JSON.stringify({
     stage, elapsedMs: Date.now() - startedAt, requestCount, connectionCount,
-    childStatus: !child ? "not-started" : child.exitCode != null || child.signalCode != null ? "exited" : "running",
     ...details
   }));
   try {
@@ -109,7 +103,7 @@ async function main() {
         assert.equal(req.headers.authorization, undefined, "No real credentials may reach the fixture");
         assert.deepEqual(body.tools ?? [], []);
         assert.deepEqual(body.toolkits ?? [], []);
-        assert.deepEqual(body.text?.format?.schema, TASK_SUMMARY_OUTPUT_SCHEMA);
+        assert.ok(JSON.stringify(body.input).includes("sourceRefs"));
         const item = {
           id: "msg_synthetic_summary", type: "message", role: "assistant", status: "completed",
           content: [{ type: "output_text", text: JSON.stringify(summary), annotations: [] }]
@@ -143,87 +137,7 @@ async function main() {
     // proxies, provider settings, or repository-local configuration are passed.
     // Deliberately enable inherited tools/MCP; production must remove them for
     // this ephemeral thread, without mutating the shared runtime configuration.
-    const flags = [
-      "-c", 'model_provider="offline_summary_probe"', "-c", `model="${model}"`,
-      "-c", `model_providers.offline_summary_probe={name="Offline summary probe",base_url="http://127.0.0.1:${port}/v1",wire_api="responses",requires_openai_auth=false}`,
-      "-c", "features.shell_tool=true", "-c", "tools.update_plan.enabled=true",
-      "-c", "orchestrator.skills.enabled=true", "-c", "orchestrator.mcp.enabled=true",
-      "-c", `mcp_servers.synthetic={url="http://127.0.0.1:${port}/mcp"}`
-    ];
-    client = new CodexAppServerClient({
-      command: "/usr/bin/sandbox-exec",
-      // Match the proven probe's loopback-only boundary. Restricting this to
-      // the Responses port prevents this runtime from reaching the fixture;
-      // non-loopback traffic remains denied and production no-tools is intact.
-      args: ["-p", '(version 1)(allow default)(deny network*)(allow network-outbound (remote ip "localhost:*"))',
-        process.env.CORPTIE_PROBE_CODEX ?? "codex", ...flags, "app-server", "--listen", "stdio://"],
-      env: { PATH: process.env.PATH, HOME: home, TMPDIR: root, CODEX_HOME: runtime, RUST_LOG: "error" },
-      requestTimeoutMs: 15_000,
-      onNotification: ({ method, params }) => {
-        if (["thread/started", "turn/started", "turn/completed", "error"].includes(method)) {
-          diagnose("provider-notification", { method });
-        }
-        if (method === "error") {
-          // This child has only synthetic input and no credentials. Keep the
-          // transport cause, not request/config payloads or runtime stderr.
-          const redact = (value) => String(value ?? "")
-            .replaceAll(root, "<fixture>")
-            .replace(/https?:\/\/[^\s)"']+/g, (url) => url.startsWith(`http://127.0.0.1:${port}/`)
-              ? "<fixture-url>" : "<redacted-url>")
-            .replace(/(?:Bearer\s+|sk-)[A-Za-z0-9._-]+/gi, "<redacted-credential>")
-            .slice(0, 1500);
-          diagnose("provider-error-detail", { message: redact(params?.error?.message),
-            detail: redact(params?.error?.additionalDetails), willRetry: params?.willRetry === true });
-          if (process.env.CORPTIE_PROBE_DIAGNOSTIC === "1") {
-            serverFailure ??= Object.assign(new Error("Stopped after provider diagnostic"), { code: "PROVIDER_DIAGNOSTIC" });
-          }
-        }
-      },
-      spawnProcess: (command, args, options) => {
-        child = spawn(command, args, { ...options, cwd: workspace });
-        child.once("spawn", () => diagnose("child-spawned"));
-        child.once("exit", (exitCode, signal) => diagnose("child-exited", { exitCode, signal }));
-        child.once("error", (error) => diagnose("child-error", { errorCode: error.code ?? error.name }));
-        childExited = new Promise((resolve) => {
-          child.once("exit", resolve);
-          child.once("error", resolve);
-        });
-        return child;
-      }
-    });
-    const request = client.request.bind(client);
-    client.request = async (...args) => {
-      rpcCalls.push({ method: args[0], params: args[1] });
-      const rpcStartedAt = Date.now();
-      diagnose("rpc-start", { method: args[0] });
-      try {
-        const response = await request(...args);
-        if (args[0] === "config/read") {
-          diagnose("fixture-config", {
-            selectedFixtureProvider: response.config?.model_provider === "offline_summary_probe",
-            selectedFixtureModel: response.config?.model === model,
-            fixtureEndpoint: response.config?.model_providers?.offline_summary_probe?.base_url === `http://127.0.0.1:${port}/v1`,
-            isolatedCwd: args[1]?.cwd?.startsWith(root + sep) === true
-          });
-        }
-        if (args[0] === "thread/start") {
-          diagnose("fixture-thread", { selectedFixtureProvider: response.modelProvider === "offline_summary_probe",
-            selectedFixtureModel: response.model === model });
-        }
-        diagnose("rpc-completed", { method: args[0], durationMs: Date.now() - rpcStartedAt });
-        return response;
-      } catch (error) {
-        diagnose("rpc-failed", { method: args[0], durationMs: Date.now() - rpcStartedAt,
-          errorCode: error.code ?? error.name });
-        throw error;
-      }
-    };
-    heartbeat = setInterval(() => diagnose("heartbeat", {
-      lastRpcMethod: rpcCalls.at(-1)?.method ?? null, providerNotificationCount: client.notifications.length
-    }), 10_000);
-    heartbeat.unref();
-    await client.initialize();
-    const originalConfig = (await client.request("config/read", { includeLayers: false, cwd: workspace })).config;
+    client = await codexAcpLoopback(root, runtime, port, model);
 
     store = new CorptieStore(storeOptions);
     await store.initialize();
@@ -302,13 +216,7 @@ async function main() {
       assert.equal(body.model, model);
       assert.ok(JSON.stringify(body.input).includes("Synthetic fixture work is complete."));
     }
-    const starts = rpcCalls.filter(({ method }) => method === "thread/start");
-    assert.equal(starts.length, 1);
-    assert.equal(starts[0].params.ephemeral, true);
-    assert.deepEqual(starts[0].params.dynamicTools, []);
-    assert.ok(rpcCalls.some(({ method }) => method === "thread/unsubscribe"));
-    assert.equal(client.liveItemsByThread.size, 0);
-    assert.deepEqual((await client.request("config/read", { includeLayers: false, cwd: workspace })).config, originalConfig);
+    assert.equal(client.sessions.size, 0);
     assert.deepEqual(await readdir(join(store.layout.runtimeDirectory, "task-summary")), []);
     assert.equal(background.activeControllers.size, 0);
     assert.deepEqual(operationEvents.map(({ type }) => type), ["BackgroundAgentStarted", "BackgroundAgentCompleted"]);
@@ -350,10 +258,9 @@ async function main() {
     assert.deepEqual(store.selectAll("SELECT * FROM task_summary_versions WHERE task_id=?", [taskID]), versions);
     assert.deepEqual(conversationSnapshot(store), originalConversation);
     console.log(JSON.stringify({ passed: true, localOnly: true, requestCount: requests.length,
-      runtime: client.runtimeUserAgent, persistedSummary: true, hiddenHistoryUnchanged: true,
+      runtime: "codex-acp", persistedSummary: true, hiddenHistoryUnchanged: true,
       threadStateReleased: true, scratchRemoved: true }));
   } finally {
-    clearInterval(heartbeat);
     diagnose("cleanup-start");
     service?.close();
     background?.close();
@@ -363,10 +270,7 @@ async function main() {
     } finally {
       try {
         await client?.close();
-        if (childExited) {
-          const killTimer = setTimeout(() => child.kill("SIGKILL"), 3_000);
-          try { await childExited; } finally { clearTimeout(killTimer); }
-        }
+
       } finally {
         try {
           if (server?.listening) {

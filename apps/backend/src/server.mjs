@@ -9,7 +9,7 @@ import { normalizeConversationMessage } from "./application/conversationMessage.
 import { McpInteractionBroker } from "./application/mcpInteractionBroker.mjs";
 import { computerUseBridgeFingerprint } from "./application/computerUseBridge.mjs";
 import { builtinComputerUseConfig, computerUseEnginePreset, computerUseEngineFingerprint } from "./application/computerUseEngine.mjs";
-import { isComputerUseMcpConfig, isNativeComputerUseMcpConfig, isComputerUseBridgeConfig, isBuiltinComputerUseConfig } from "./application/computerUseGatewayPolicy.mjs";
+import { isComputerUseMcpConfig, isComputerUseBridgeConfig, isBuiltinComputerUseConfig } from "./application/computerUseGatewayPolicy.mjs";
 import { InitialMessageTitleService } from "./application/initialMessageTitleService.mjs";
 import { logError } from "./utils/errorDiagnostics.mjs";
 import { CodexAccountManager } from "./adapters/codexAccountManager.mjs";
@@ -56,13 +56,11 @@ import { resolveExternalCommand, externalCommandCandidates } from "./utils/exter
 import { createMockSessionFixtures } from "./application/mockSessionFixtures.mjs";
 import { createBackendShutdown } from "./application/backendShutdown.mjs";
 import { createWorkspaceTransitionContextReader } from "./application/workspaceTransitionContextReader.mjs";
-import { execFile } from "node:child_process";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathExists, assertDirectory } from "./utils/localPathAccess.mjs";
 import { sendJson, readJson } from "./application/backendHttpIO.mjs";
 import { proxyEnvForProfile } from "./adapters/providerProxyEnv.mjs";
 import { safeTurnFileChanges, turnDiffFor, writeTurnPatch, prepareExternalDiff, launchDiffTool } from "./application/turnDiffReview.mjs";
-import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { createProviderModelCatalogLoaders } from "./adapters/providerModelCatalogLoaders.mjs";
 import {
@@ -75,8 +73,8 @@ import { createCodexTurnDispatcher } from "./adapters/codexTurnDispatcher.mjs";
 import { createCodexSessionCreator } from "./adapters/codexSessionCreator.mjs";
 import {
   mapCodexThreadToLegacyTimelineItems
-} from "./adapters/codexAppServer.mjs";
-import { configureChoiceParserRuntime, parseChoiceStageWithConfiguredParser } from "./adapters/choiceParser.mjs";
+} from "./adapters/codexThreadProjection.mjs";
+import { parseChoiceStageWithConfiguredParser } from "./adapters/choiceParser.mjs";
 import { createCodexChoiceProjection } from "./adapters/codexChoiceProjection.mjs";
 import { createSessionApplicationComposition } from "./application/sessionApplicationComposition.mjs";
 import { createSessionForkOperations } from "./application/sessionForkOperations.mjs";
@@ -220,6 +218,7 @@ import { compressSessionRecoveryHandoff } from "./application/sessionRecoveryHan
 import { createSessionRecoveryComposition } from "./agent-provider/bootstrap/sessionRecoveryComposition.mjs";
 import { StoreDataLocation } from "./store/storeDataLocation.mjs";
 import { StoreSettings } from "./store/storeSettings.mjs";
+import { claudeExecutableCandidates, resolveClaudeCommand } from "./utils/bundledProviderCommands.mjs";
 import { resolveCodexCommand, controlledCodexCommand, codexExecutableCandidates } from "./utils/codexCommand.mjs";
 import { ProviderExecutableDiscovery } from "./application/providerExecutableDiscovery.mjs";
 import { resolvePlatformAdminSession } from "./utils/platformAssistantIdentity.mjs";
@@ -352,7 +351,6 @@ const runIsolationCoordinator = runIsolationDataRoot && !developmentPreview
 let runIsolationAuthorityResolver = new RunIsolationAuthorityResolver();
 // 会话快照只返回尾部窗口的完整消息，更早的历史通过补拉端点按需获取。
 // 打开会话时前端只渲染尾部一屏，全量 text（千级消息约 1MB+）是切会话延迟的主因。
-const execFileAsync = promisify(execFile);
 const sessions = new Map();
 const { seedSessions, updateMockProgress } = createMockSessionFixtures({ sessions, now, emitEvent });
 // The global product-event stream is only a wake-up/side-effect transport; the
@@ -537,7 +535,10 @@ const workspaceRoutePreparationCache = new WorkspaceRoutePreparationCache({ ttlM
 let codexResetForecastMonitor = null;
 const sessionWithLogicalWorkspace = (session, logical) => session && logical
   ? domainStore.readSessionWorkspacePresentation(session, logical) : session;
+const parseChoices = (text, settings, session) => parseChoiceStageWithConfiguredParser(text, settings, session,
+  input => agentProviderRegistry.invoke("codex-app-server", AGENT_PROVIDER_CAPABILITIES.BACKGROUND_PROMPT, input));
 const codexChoiceProjection = createCodexChoiceProjection({
+  parseChoices,
   store: domainStore, readSettings: () => storeSettings.settings(), developmentPreview, emitEvent, now
 });
 const { scheduleCodexChoiceParseForText, bumpChoiceGeneration } = codexChoiceProjection;
@@ -748,8 +749,6 @@ const computerUsePreset = async () => {
 };
 
 const skillMcpGateway = new SkillMcpGateway({
-  connectComputerUseServer: (config, context, onElicitation) => agentProviderRegistry.invoke(
-    context.providerId, AGENT_PROVIDER_CAPABILITIES.COMPUTER_USE_RUNTIME, config, { onElicitation }),
   onElicitation: (input) => mcpInteractions.request(input),
   computerUseSupport: (input) => agentProviderRegistry.get(input.providerId ?? input.metadata?.providerId)
     .descriptor.metadata.computerUse?.supported === true,
@@ -780,7 +779,6 @@ const skillMcpGateway = new SkillMcpGateway({
       const identity = createHash("sha256").update(`${reference}:${context.providerBindingId ?? context.bindingId}`).digest("hex");
       const home = join(dataLocation.dataDir, "computer-use", "sessions", identity);
       await mkdir(home, { recursive: true });
-      config.env = isNativeComputerUseMcpConfig(config) ? { ...config.env, CODEX_HOME: home } : config.env;
       config.cwd = home;
       config.isolatedEnv = true;
     }
@@ -797,7 +795,7 @@ settleMcpTurn = async ({ event, logicalRoute, session }) => {
   const logicalId = logicalRoute?.logicalSessionId ?? (await domainStore.getLogicalSessionByLegacySessionId(session.id))?.logicalSessionId;
   if (!logicalId) return;
   mcpInteractions.cancelSession(logicalId, event.turnId);
-  void skillMcpGateway.endTurn(logicalId, event.turnId, event.type === "turn.cancelled" ? "Interrupt" : "Stop")
+  void skillMcpGateway.endTurn(logicalId, event.turnId)
     .catch(error => logError("mcp.turn-ended", error));
 };
 const mcpSessionAvailabilityService = new McpSessionAvailabilityService({
@@ -916,14 +914,16 @@ async function codexEnvironmentHasActiveSession(profile) {
   const threads = await domainStore.listProviderActiveThreads("codex-app-server");
   return threads.some(id => codexEnvironmentRegistry.forThread(id).profileId === profile.profileId);
 }
+const claudeEnvironment = () => {
+  const env = selectedCredentialEnvironment({ ...process.env, CLAUDE_CONFIG_DIR: corptieClaudeRuntimePaths.configDir },
+    "claude-sdk", providerRuntimeSettings?.sources["claude-sdk"]);
+  return providerRuntimeSettings?.executionEnvironment("claude-sdk", env) ?? env;
+};
 const { loadCodexModels, loadClaudeModels, invalidateProviderModels, modelCatalogScope } = createProviderModelCatalogLoaders({
-  store: domainStore, codexAppServerCommand, corptieCodexRuntimePaths, environmentForCommand,
-  codexHome: () => codexEnvironmentRegistry.current.home,
-  execFileAsync, readCodexDefaultConfig: () => readCodexDefaultConfig(codexEnvironmentRegistry.current.home), defaultWorkspacePath,
-  claudeCommand: () => firstRunSetup.command("claude-sdk", () => resolveExternalCommand("claude")),
-  claudeConnection: () => providerRuntimeSettings?.connectionMetadata("claude-sdk"),
-  claudeEnvironment: () => providerRuntimeSettings?.executionEnvironment("claude-sdk",
-    selectedCredentialEnvironment(process.env, "claude-sdk", providerRuntimeSettings?.sources["claude-sdk"])) ?? process.env
+  defaultWorkspacePath, codexCommand: codexAppServerCommand,
+  codexEnvironment: () => codexEnvironment(codexEnvironmentRegistry.current),
+  claudeCommand: () => firstRunSetup.command("claude-sdk", resolveClaudeCommand),
+  claudeEnvironment
 });
 const { ensureCodexSessionPermissions, resolvedNewCodexRuntimeConfig } = createCodexSessionConfiguration({
   store:storeSettings, upsertManagedCodexSession, loadCodexModels,
@@ -932,7 +932,6 @@ const { ensureCodexSessionPermissions, resolvedNewCodexRuntimeConfig } = createC
 const codexRuntime = createCodexEnvironmentRuntime({
   registry: codexEnvironmentRegistry, environment: codexEnvironment,
   assertProfileReady: (profile) => codexAccounts.assertProfileReady(profile),
-  accountAuthentication: (profile, refresh, storageProfile) => codexAccounts.executionAuthentication(profile, refresh, storageProfile),
   prepare: prepareCodexEnvironment, instructions: codexEnvironmentInstructions,
   canRelease: async profile => !await codexEnvironmentHasActiveSession(profile),
   resolveSourceThread: async (input) => {
@@ -947,12 +946,7 @@ const codexRuntime = createCodexEnvironmentRuntime({
       void firstRunSetup.invalidateConnectionTest("codex-app-server").catch(() => {});
     }
     handleCodexAppServerNotificationSafely(message);
-  },
-  onDynamicToolCall: (params) => toolHostService.execute({
-    ...params,
-    actorId: params.agentId,
-    evidence: { kind: "provider-thread", providerId: "codex-app-server", threadId: params.threadId }
-  })
+  }
 });
 const codexEnvironmentSetup = createCodexEnvironmentSetup({
   registry: codexEnvironmentRegistry, environment: codexEnvironment,
@@ -962,9 +956,6 @@ const codexEnvironmentSetup = createCodexEnvironmentSetup({
     await codexRuntime.refreshAuthentication(profile);
   },
   afterAuthentication: (profile) => codexRuntime.refreshAuthentication(profile),
-  // Legacy helper subprocesses inherit the selected default; ordinary Session
-  // execution and recovery always use the explicit per-thread profile port.
-  onEnvironmentChanged: (profile) => { process.env.CODEX_HOME = profile.home; },
   canImport: async profile => await codexRuntime.canRefreshAuthentication(profile)
     && !await codexEnvironmentHasActiveSession(profile)
 });
@@ -1004,24 +995,14 @@ const workspaceTransitionManager = new ForkingWorkspaceTransitionManager({
   resolveModelWindow: workspaceHandoffModelWindow,
   requiredInstructionSources: ({ cwd }) => requiredWorkspaceInstructionSources(cwd),
   globalInstructionSources: () => knownGlobalInstructionSources(),
-  confirmToolSchema: ({ threadId, dynamicTools }) => (
-    codexRuntime.confirmThreadToolPlan(threadId, dynamicTools)
-  ),
-  prepareToolMaterialization: async ({
-    logicalSessionId,
-    sessionId,
-    sourceBinding,
-    binding,
-    dynamicToolConfirmation
-  }) => {
+  prepareToolMaterialization: async ({ logicalSessionId, sessionId, sourceBinding, binding }) => {
     const session = sessionId ? await domainStore.getSession(sessionId) : null;
     const source = sourceBinding?.bindingId
       ? await domainStore.getSessionToolCatalogMaterialization(logicalSessionId, sourceBinding.bindingId)
       : null;
-    return toolHostMaterializationCoordinator.prepareAppliedReplacement({
+    return toolHostMaterializationCoordinator.prepareDesiredReplacement({
       binding: await prospectiveToolHostBinding({ logicalSessionId, binding, session }),
-      desiredDomains: desiredToolDomainIds(source),
-      providerConfirmation: dynamicToolConfirmation
+      desiredDomains: desiredToolDomainIds(source)
     });
   },
   onRouteCommitted: async (event) => {
@@ -1040,7 +1021,6 @@ const providerSessionLifecycle = new ProviderSessionLifecycle({
     "codex-app-server": codexLifecycleAdapter({
       runtime: codexRuntime,
       ensureSessionPermissions: ensureCodexSessionPermissions,
-      withPersistedToolConfirmation: withPersistedCodexToolConfirmation,
       collaborationThreadOptionsForSession,
       ensureLogicalRouteForCodexSession
     })
@@ -1061,7 +1041,7 @@ const providerSessionLifecycle = new ProviderSessionLifecycle({
 const claudeProviderRuntime = createClaudeProviderRuntime({
   store: domainStore,
   connectionOptions: () => providerRuntimeSettings.executionOptions("claude-sdk"),
-  environment: () => providerRuntimeSettings.executionEnvironment("claude-sdk", selectedCredentialEnvironment(process.env, "claude-sdk", providerRuntimeSettings.sources["claude-sdk"])),
+  environment: claudeEnvironment,
   prepareSessionInput: prepareClaudeProviderSessionInput,
   onProviderEvent: handleClaudeProviderEventSafely,
   listModels: loadClaudeModels,
@@ -1076,7 +1056,7 @@ const claudeProviderRuntime = createClaudeProviderRuntime({
       attachment.metadata
     )
   ),
-  executable: () => firstRunSetup.command("claude-sdk", () => resolveExternalCommand("claude", { environmentVariables: ["CORPTIE_CLAUDE_PATH"] })),
+  executable: () => firstRunSetup.command("claude-sdk", resolveClaudeCommand),
   resolveRuntimeOptions: (providerSessionId) => claudeRuntimeOptionsForSession(providerSessionId)
 });
 const openClackyManager = createOpenClackyRuntimeManager({
@@ -1155,7 +1135,7 @@ const {
   updateCodexProviderPermissions, respondCodexProviderApproval, respondCodexProviderUserInput
 } = createCodexSessionCommands({
   store: domainStore, codexRuntime, now, codexAppServerSessionCapabilities, upsertManagedCodexSession,
-  withPersistedCodexToolConfirmation, collaborationThreadOptionsForSession,
+  collaborationThreadOptionsForSession,
   invalidateWorkspaceRoute: (logicalSessionId) => workspaceRoutePreparationCache.invalidate(logicalSessionId)
 });
 const { sendCodexProviderMessage } = createCodexTurnDispatcher({
@@ -1193,7 +1173,6 @@ const gitHubPushes = new GitHubPushManager({
 });
 const agentProviderRegistry = createProviderRuntimeRegistryComposition({
   readProviderWorkspaceProof: input => domainStore.readProviderWorkspaceProof(input),
-  codexCommand: codexAppServerCommand,
   store:domainStore, claudeProviderRuntime, codexRuntime, openClackyManager,
   openClackyToolHostAttachment, applyOpenClackyToolPlanAtTurnBoundary,
   switchOpenClackyProviderWorkspace, prepareCodexProviderSessionInput,
@@ -1258,8 +1237,7 @@ const codexAccounts = new CodexAccountManager({
     return [...threads].filter(id => codexEnvironmentRegistry.forThread(id).profileId === profile.profileId).length;
   },
   recycle: (profile) => codexRuntime.recycleExecutionAccount(profile),
-  onSelected: async (profile) => {
-    process.env.CODEX_HOME = profile.home;
+  onSelected: async () => {
     invalidateProviderModels("codex-app-server");
     await firstRunSetup.invalidateConnectionTest("codex-app-server");
     sessionBindingReadinessProbe.invalidateProvider("codex-app-server");
@@ -1326,13 +1304,12 @@ const firstRunSetup = new FirstRunSetupService({
         }
         await codexRuntime.close();
       } },
-    { id: "claude-sdk", name: "Claude Code", discover: () => resolveExternalCommand("claude", { environmentVariables: ["CORPTIE_CLAUDE_PATH"] }),
-      programDiscovery: new ProviderExecutableDiscovery({ budgetMs: 12000, perCandidateMs: 5000, maxCandidates: 8, preserveLegacySelection: true, candidates: () => [
-        process.env.CORPTIE_CLAUDE_PATH, ...externalCommandCandidates("claude")
-      ].filter(Boolean).map(path => ({ path, source: "cli" })) }),
+    { id: "claude-sdk", name: "Claude Code", discover: resolveClaudeCommand,
+      programDiscovery: new ProviderExecutableDiscovery({ budgetMs: 12000, perCandidateMs: 5000, maxCandidates: 8, preserveLegacySelection: true, candidates: claudeExecutableCandidates,
+        controlledPath: () => process.env.CORPTIE_CLAUDE_PATH || null }),
       probe: createClaudeReplyProbe({ environment: async () => {
         await ensureCorptieClaudeRuntime({ environmentName, corptieHome: dataLocation.dataRoot, importAuthentication: false, bundledMemoryPath: bundledAgentMemoryPath });
-        return providerRuntimeSettings.executionEnvironment("claude-sdk", selectedCredentialEnvironment(process.env, "claude-sdk", providerRuntimeSettings.sources["claude-sdk"]));
+        return claudeEnvironment();
       } }),
       prepare: async () => {
         await ensureCorptieClaudeRuntime({ environmentName, corptieHome: dataLocation.dataRoot, importAuthentication: false, bundledMemoryPath: bundledAgentMemoryPath });
@@ -2151,7 +2128,7 @@ async function deleteUserMessage(sessionId, messageId) {
 
 const codexSessionCreator = createCodexSessionCreator({
   collaborationCore, codexRuntime, resolvedNewCodexRuntimeConfig, loadCodexModels,
-  collaborationThreadOptionsWithAgentContext, withPersistedCodexToolConfirmation,
+  collaborationThreadOptionsWithAgentContext,
   codexAppServerSessionCapabilities
 });
 
@@ -2276,9 +2253,6 @@ async function workspaceTransitionRuntimeForLogicalSession(logical) {
   });
 }
 
-function withPersistedCodexToolConfirmation(reference, attachment = {}) {
-  return sessionProviderAttachments.withPersistedCodexToolConfirmation(reference, attachment);
-}
 function requiredToolDomainsForSession(context = {}) {
   return resolveSessionToolDomainRequirements(context, {
     projectCodeRecommendationEnabled: PROJECT_CODE_MODEL_RECOMMENDATION_ENABLED
@@ -2750,7 +2724,6 @@ const backendHttpPorts = Object.freeze({
   get handleProviderModelsHttpRequest() { return handleProviderModelsHttpRequest; },
   get unifiedErrorStatus() { return unifiedErrorStatus; },
   get handleSettingsUpdateHttpRequest() { return handleSettingsUpdateHttpRequest; },
-  get configureChoiceParserRuntime() { return configureChoiceParserRuntime; },
   get codexRuntime() { return codexRuntime; },
   get handleFeishuHttpRequest() { return input => handleFeishuHttpRequest({...input, store:domainStore}); },
   get feishuGateway() { return feishuGateway; },
@@ -2772,7 +2745,7 @@ const backendHttpPorts = Object.freeze({
   get normalizeCodexSandbox() { return normalizeCodexSandbox; },
   get normalizeCodexApprovalPolicy() { return normalizeCodexApprovalPolicy; },
   get handleChoiceParserTestHttpRequest() { return handleChoiceParserTestHttpRequest; },
-  get parseChoiceStageWithConfiguredParser() { return parseChoiceStageWithConfiguredParser; },
+  get parseChoiceStageWithConfiguredParser() { return parseChoices; },
   get handleProviderSetupHttpRequest() { return handleProviderSetupHttpRequest; },
   get firstRunSetup() { return firstRunSetup; },
   get handleRepositoryWorkspaceHttpRequest() { return handleRepositoryWorkspaceHttpRequest; },
@@ -3095,12 +3068,10 @@ if (!developmentPreview) {
 }
 startupStage("startupSessions");
 await activateStartupSessions({
-  store: domainStore, readSettings: () => storeSettings.settings(), developmentPreview,
-  corptieCodexRuntimePaths: { ...corptieCodexRuntimePaths, codexHome: codexEnvironmentRegistry.current.home },
-  corptieClaudeRuntimePaths,
+  developmentPreview,
   publishProviderEventOutbox, workspaceContinuationCoordinator,
   providerEventPublisher, feishuGateway, taskSummaryService,
-  configureChoiceParserRuntime, seedSessions, runtimeActivity,
+  seedSessions, runtimeActivity,
   enableMockSessions: process.env.CORPTIE_ENABLE_MOCK_SESSIONS === "1"
 });
 

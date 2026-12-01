@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile, rename, rm, realpath, lstat } from "node:fs/promises";
 import { basename, dirname, join, sep } from "node:path";
-import { CodexAppServerClient } from "./codexAppServer.mjs";
+import { startCodexCliLogin } from "./codexCliLogin.mjs";
 
 const fail = (code, message) => Object.assign(new Error(message), { code, statusCode: 409, dispatchState: "not_dispatched" });
 const hash = value => createHash("sha256").update(value).digest("hex");
@@ -44,14 +44,13 @@ export function trustedCodexLoginURL(address) {
 export class CodexAccountManager {
   constructor({ path, registry, readSource, sourceKinds, candidates = [], prepare, environment, command,
     isBusy = () => false, bindingCount = () => 0, recycle = async () => {}, onSelected = async () => {},
-    createClient = options => new CodexAppServerClient(options), loginTimeoutMs = 5 * 60_000 }) {
+    loginProcess = startCodexCliLogin, loginTimeoutMs = 5 * 60_000 }) {
     Object.assign(this, { path, registry, readSource, sourceKinds, candidates, prepare, environment, command,
-      isBusy, bindingCount, recycle, onSelected, createClient, loginTimeoutMs });
+      isBusy, bindingCount, recycle, onSelected, loginProcess, loginTimeoutMs });
     this.accountRoot = join(dirname(registry.isolatedHome), "codex-accounts");
     this.state = { version: 1, accounts: {} };
     this.pending = Promise.resolve();
     this.logins = new Map();
-    this.refreshes = new Map();
   }
 
   serial(operation) {
@@ -193,47 +192,6 @@ export class CodexAccountManager {
     }
   }
 
-  async executionAuthentication(profile, refresh, storageProfile) {
-    await this.assertProfileReady(profile);
-    if (!refresh && profile.mode === "native" && storageProfile?.profileId === profile.profileId) return null;
-    const readAuth = async () => {
-      const credential = await this.credential(profile);
-      if (!credential) throw fail("CODEX_ACCOUNT_NOT_READY", "当前 Codex 账号缺少可用凭证。");
-      const value = JSON.parse(credential.content);
-      if (value.tokens?.access_token && value.tokens?.account_id) {
-        return { type: "chatgptAuthTokens", accessToken: value.tokens.access_token,
-          chatgptAccountId: value.tokens.account_id, chatgptPlanType: null };
-      }
-      if (!refresh && (value.OPENAI_API_KEY || value.personal_access_token) && storageProfile?.profileId === profile.profileId) return null;
-      throw fail("CODEX_ACCOUNT_NOT_READY", "当前 Codex 凭证格式不支持独立执行。");
-    };
-    const previous = await readAuth();
-    if (!refresh) return previous;
-    if (previous.type !== "chatgptAuthTokens" || (refresh.previousAccountId && refresh.previousAccountId !== previous.chatgptAccountId)) {
-      throw fail("CODEX_ACCOUNT_MISMATCH", "刷新请求与当前账号不匹配。");
-    }
-    const id = profile.profileId;
-    if (!this.refreshes.has(id)) {
-      const operation = this.serial(async () => {
-        const current = await readAuth();
-        if (current.accessToken !== previous.accessToken) return current;
-        const client = this.createClient({ command: this.command(), env: this.environment(profile) });
-        try {
-          await client.initialize();
-          await client.request("account/read", { refreshToken: true });
-          await this.assertProfileReady(profile);
-          const refreshed = await readAuth();
-          if (refreshed.type !== previous.type || refreshed.chatgptAccountId !== previous.chatgptAccountId) {
-            throw fail("CODEX_ACCOUNT_MISMATCH", "刷新后的凭证与当前账号不匹配。");
-          }
-          return refreshed;
-        } finally { await client.close(); }
-      }).finally(() => this.refreshes.delete(id));
-      this.refreshes.set(id, operation);
-    }
-    return this.refreshes.get(id);
-  }
-
   async assertProfileReady(profile = this.registry.current) {
     const record = this.state.accounts[profile.profileId];
     if (!record || record.deletedAt) throw fail("CODEX_ACCOUNT_REQUIRED", "请先指定账号：在账号列表中选择一个账号，或点击“添加账号”使用本机已有登录。");
@@ -301,28 +259,27 @@ export class CodexAccountManager {
     if (target && (this.profile(target).mode !== "isolated" || await this.isBusy(this.profile(target)))) throw fail("CODEX_ACCOUNT_BUSY", "请等待该账号的当前请求结束后再重新授权。");
     const record = await this.allocate(target?.name ?? input.name ?? "Codex 账号", { state: "signing_in", updateFor: target?.id ?? null });
     const profile = this.profile(record);
-    const login = { id: randomUUID(), record, state: "pending", providerLoginId: null, started: false };
+    const login = { id: randomUUID(), record, state: "pending", started: false };
     this.logins.set(login.id, login);
     try {
       await this.prepare(profile);
-      login.client = this.createClient({ command: this.command(), env: this.environment(profile), initializationTimeoutMs: 5000,
-        onNotification: message => {
-          if (message.method !== "account/login/completed") return;
-          if (login.providerLoginId && login.providerLoginId !== message.params?.loginId) return;
-          login.outcome = Boolean(message.params?.success);
+      login.client = this.loginProcess({ command: this.command(), env: this.environment(profile),
+        trustedURL: trustedCodexLoginURL,
+        onExit: success => {
+          login.outcome = success;
           if (login.started) void this.serial(() => this.finishLogin(login)).catch(() => {});
         } });
-      await login.client.initialize();
-      const result = await login.client.request("account/login/start", { type: "chatgpt" });
-      if (!result.loginId || !trustedCodexLoginURL(result.authUrl)) throw new Error();
-      login.providerLoginId = result.loginId;
-      login.authUrl = result.authUrl;
+      login.authUrl = await login.client.url;
+      if (!trustedCodexLoginURL(login.authUrl)) throw new Error("Invalid login URL");
       login.started = true;
       login.timer = setTimeout(() => { void this.serial(() => this.cancelLogin(login)).catch(() => {}); }, this.loginTimeoutMs);
       login.timer.unref?.();
-      return { id: login.id, state: "pending", authUrl: login.authUrl };
+      if (login.outcome !== undefined) await this.finishLogin(login);
+      return { id: login.id, state: login.state, authUrl: login.authUrl };
     } catch {
       await login.client?.close().catch(() => {});
+      delete login.client;
+      delete login.authUrl;
       login.state = "failed";
       await this.discardLoginCredential(record);
       await this.persist();
@@ -335,6 +292,7 @@ export class CodexAccountManager {
     if (!login.outcome) return this.cancelLogin(login);
     clearTimeout(login.timer);
     await login.client.close();
+    delete login.client;
     try {
       const credential = await this.credential(this.profile(login.record));
       if (!credential) throw new Error();
@@ -371,8 +329,8 @@ export class CodexAccountManager {
   async cancelLogin(login) {
     if (login.state !== "pending") return;
     clearTimeout(login.timer);
-    await login.client?.request("account/login/cancel", { loginId: login.providerLoginId }).catch(() => {});
     await login.client?.close().catch(() => {});
+    delete login.client;
     login.state = "cancelled";
     await this.discardLoginCredential(login.record);
     delete login.authUrl;

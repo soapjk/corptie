@@ -1,48 +1,22 @@
 import assert from "node:assert/strict";
+import { access } from "node:fs/promises";
 import test from "node:test";
-import { LocalChoiceParserRuntime } from "../src/adapters/choiceParser.mjs";
+import { parseChoiceStageWithConfiguredParser } from "../src/adapters/choiceParser.mjs";
 
-test("local helper restarts with the selected Home when the default environment changes", async () => {
-  const previousHome = process.env.CODEX_HOME;
-  const homes = [];
-  const runtime = new LocalChoiceParserRuntime({ createClient: options => {
-    homes.push(options.env.CODEX_HOME);
-    return { initialize: async () => {}, close: async () => {} };
-  } });
-  try {
-    process.env.CODEX_HOME = "/tmp/isolated-test-home";
-    runtime.configure({ provider: "local-agent", localCommand: "codex" }); await runtime.startPromise;
-    process.env.CODEX_HOME = "/tmp/native-test-home";
-    runtime.configure({ provider: "local-agent", localCommand: "codex" }); await runtime.startPromise;
-    assert.deepEqual(homes, ["/tmp/isolated-test-home", "/tmp/native-test-home"]);
-  } finally {
-    runtime.stop("test-complete");
-    if (previousHome === undefined) delete process.env.CODEX_HOME;
-    else process.env.CODEX_HOME = previousHome;
-  }
-});
-
-test("detached local choice parser startup failure cannot terminate Backend", async () => {
-  const initializationFailure = new Error("Codex app-server request timed out: initialize");
-  const unhandled = [];
-  const onUnhandled = (error) => unhandled.push(error);
-  process.on("unhandledRejection", onUnhandled);
-  const runtime = new LocalChoiceParserRuntime({
-    createClient: () => ({
-      initialize: async () => { throw initializationFailure; },
-      close: async () => {}
-    })
+test("local choices use the managed no-tools provider in an empty temporary directory", async () => {
+  const text = "Please choose one option:\n1. Continue\n2. Cancel";
+  let cwd;
+  const settings = { provider: "local-agent", localModel: "selected-model", timeoutMs: 1234 };
+  const parsed = await parseChoiceStageWithConfiguredParser(text, settings, null, async input => {
+    cwd = input.cwd;
+    await access(cwd);
+    assert.equal(input.model, settings.localModel);
+    assert.equal(input.timeoutMs, settings.timeoutMs);
+    assert.equal(input.executionPolicy, "no-tools");
+    assert.equal(input.permissionProfile, "read-only");
+    return { text: JSON.stringify({ kind: "choice", prompt: "Choose", options: ["Continue", "Cancel"] }) };
   });
-
-  try {
-    runtime.configure({ provider: "local-agent", localCommand: "codex" });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    assert.deepEqual(unhandled, []);
-    assert.equal(runtime.ready, false);
-    await assert.rejects(runtime.startPromise, initializationFailure);
-  } finally {
-    process.off("unhandledRejection", onUnhandled);
-    runtime.stop("test-complete");
-  }
+  assert.deepEqual(parsed.options.map(option => option.label), ["Continue", "Cancel"]);
+  await assert.rejects(access(cwd), { code: "ENOENT" });
+  await assert.rejects(parseChoiceStageWithConfiguredParser(text, settings), /runtime unavailable/);
 });

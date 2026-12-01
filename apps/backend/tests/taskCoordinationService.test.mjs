@@ -4,7 +4,7 @@ import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs
 import {seedCoordinationStartupReceipt} from "./helpers/coordinationStartupTestReceipt.mjs";
 import {AsyncSessionMailboxService} from "../src/application/asyncCoordinationServices.mjs";
 import { createTaskExecutionComposition } from "../src/application/taskExecutionComposition.mjs";
-import { CodexAppServerClient } from "../src/adapters/codexAppServer.mjs";
+import { CodexProviderRuntime } from "../src/agent-provider/bootstrap/codexProviderRuntime.mjs";
 import { BackgroundAgentService } from "../src/application/backgroundAgentService.mjs";
 import { createCodexSessionCreator } from "../src/adapters/codexSessionCreator.mjs";
 import { ClaudeAgentManager } from "../src/adapters/claudeAgentManager.mjs";
@@ -2676,7 +2676,7 @@ test("live Codex independent requests use restricted startup and return to the m
 }, async t => {
   // Explicit opt-in: only synthetic fixture context, an empty temporary cwd,
   // no project files or native tools. Use the environment-owned Provider home.
-  const runtime = new CodexAppServerClient({ command: process.env.CORPTIE_LIVE_CODEX_BINARY ?? "codex" });
+  const runtime = new CodexProviderRuntime({ env: () => process.env, command: process.env.CORPTIE_LIVE_CODEX_BINARY ?? "codex" });
   t.after(() => runtime.close());
   const f = await requestFixture(t, "codex-app-server", runtime);
   const directory = await mkdtemp(join(tmpdir(), "corptie-live-shadow-"));
@@ -2980,7 +2980,7 @@ test("startup request recovery pages beyond one hundred records and preserves me
 test("live Codex summary replacement uses the restricted Session lifecycle", {
   skip: process.env.CORPTIE_LIVE_COORDINATION_SMOKE !== "1", timeout: 120000
 }, async t => {
-  const runtime = new CodexAppServerClient({ command: process.env.CORPTIE_LIVE_CODEX_BINARY ?? "codex" });
+  const runtime = new CodexProviderRuntime({ env: () => process.env, command: process.env.CORPTIE_LIVE_CODEX_BINARY ?? "codex" });
   t.after(() => runtime.close());
   const f = await requestFixture(t, "codex-app-server", runtime);
   const directory = await mkdtemp(join(tmpdir(), "corptie-live-summary-"));

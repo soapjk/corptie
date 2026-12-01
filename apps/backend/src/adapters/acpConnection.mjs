@@ -1,0 +1,65 @@
+import { spawnAcpProcess } from "./acpProcess.mjs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { Readable, Writable } from "node:stream";
+import { ClientApp, ndJsonStream, PROTOCOL_VERSION } from "@agentclientprotocol/sdk/unstable";
+
+const require = createRequire(import.meta.url);
+const { version } = require("../../package.json");
+const presets = new Map([
+  ["codex-app-server", ["@agentclientprotocol/codex-acp", "CODEX_HOME", "CODEX_PATH"]],
+  ["claude-sdk", ["@agentclientprotocol/claude-agent-acp", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_EXECUTABLE"]]
+]);
+
+// The caller supplies the credential adapter's complete environment. In particular,
+// do not merge process.env back into it after conflicting credentials were removed.
+export async function connectAcpAgent({
+  providerId, env, cwd, executable, onUpdate, onPermission, onElicitation,
+  onDisconnect, signal, clientCapabilities = {}, timeoutMs = 30_000
+}) {
+  const preset = presets.get(providerId);
+  if (!preset) throw new Error(`Unknown ACP provider: ${providerId}`);
+  const [name, accountDirectory, executableKey] = preset;
+  if (!env?.[accountDirectory]) throw new Error(`Missing isolated ${accountDirectory}`);
+  const manifest = require.resolve(name + "/package.json");
+  const entry = Object.values(require(manifest).bin)[0];
+  const app = new ClientApp().onNotification("session/update", ({ params }) => onUpdate(params));
+  if (onPermission) app.onRequest("session/request_permission", onPermission);
+  if (onElicitation) app.onRequest("elicitation/create", onElicitation);
+  signal?.throwIfAborted();
+  const processHandle = spawnAcpProcess(process.execPath, [join(dirname(manifest), entry)], {
+    cwd, env: executable ? { ...env, [executableKey]: executable } : env,
+    stdio: ["pipe", "pipe", "ignore"], windowsHide: true
+  });
+  const { child } = processHandle;
+  const connection = app.connect(ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout)));
+  let stopping = false;
+  let failure;
+  const fail = error => {
+    failure = error;
+    connection.close(error);
+  };
+  child.once("error", fail);
+  child.once("exit", (code, signal) => fail(new Error(`ACP process exited (${signal ?? code})`)));
+  const close = () => {
+    stopping = true;
+    connection.close();
+    return processHandle.stop();
+  };
+  signal?.addEventListener("abort", close, { once: true });
+  void connection.closed.then(() => {
+    signal?.removeEventListener("abort", close);
+    void processHandle.stop();
+    if (!stopping) onDisconnect?.(failure ?? new Error("ACP connection closed"));
+  });
+  try {
+    const handshake = await connection.agent.request("initialize", {
+      protocolVersion: PROTOCOL_VERSION, clientInfo: { name: "corptie", version }, clientCapabilities
+    }, { cancellationSignal: AbortSignal.timeout(timeoutMs), stopWaitingOnCancel: true });
+    if (handshake.protocolVersion !== PROTOCOL_VERSION) throw new Error("Unsupported ACP protocol version");
+    return { agent: connection.agent, handshake, close, closed: processHandle.closed };
+  } catch (error) {
+    close();
+    throw error;
+  }
+}

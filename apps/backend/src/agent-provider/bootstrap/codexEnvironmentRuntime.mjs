@@ -1,7 +1,5 @@
-import { measureCurrentStartup as measure } from "../../utils/startupTiming.mjs";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
-import { stageNativeCodexThread } from "../../runtime/codexNativeThreadStorage.mjs";
+import { measureCurrentStartup as measure } from "../../utils/startupTiming.mjs";
 import { CodexProviderRuntime } from "./codexProviderRuntime.mjs";
 import { createReadinessRuntimeEpoch } from "../readinessRuntimeEpoch.mjs";
 
@@ -13,32 +11,35 @@ const threadMethods = new Set([
   "respondToUserInput", "resumeThread", "setThreadName", "stabilizeRecoveryThread", "startTurn",
   "tokenUsageForThread", "updateThreadSettings", "unarchiveThread"
 ]);
+// Only a running turn's controls and process-local projections may continue
+// using its original runtime after the default execution account changes.
+const executionMethods = new Set(["archiveThread", "deleteThread", "execResumeThread", "clearThreadGoal",
+  "readLastThreadTurn", "setThreadName", "updateThreadSettings", "unarchiveThread", "readThreadForLegacyHistoryRepair"]);
 const attachmentMethods = new Set(["resumeThread", "ensureThreadResumed", "inspectEmptyThreadForRouteCommit", "stabilizeRecoveryThread"]);
 
 // Multiplexing stays entirely behind the existing Codex adapter port. Persist
 // the provider-thread environment before publishing a newly created Session.
 export function createCodexEnvironmentRuntime({ registry, environment, prepare, instructions,
   createRuntime = (options) => new CodexProviderRuntime(options), maxEnvironments = 4,
-  canRelease = () => true, assertProfileReady = async () => {}, accountAuthentication, resolveSourceThread = () => null, ...options }) {
+  canRelease = () => true, assertProfileReady = async () => {}, resolveSourceThread = () => null, ...options }) {
   const runtimes = new Map();
   const quotaScopes = new Map();
-  const quotaProfile = threadId => accountAuthentication || !threadId ? registry.current : registry.forThread(threadId);
   const activity = new Map();
+  const closing = new Map();
   const prepared = new Map();
   const accountTransitions = new Map();
-  const nativeMigrations = new Map();
-  const executionAccount = () => accountAuthentication ? registry.current : null;
+  const executionAccount = () => registry.current;
   const readinessEpoch = createReadinessRuntimeEpoch(threadId => {
     const profileId = registry.forThread(threadId).profileId;
     const runtime = runtimes.get(profileId);
     const accountId = executionAccount()?.profileId ?? null;
     const current = activity.get(profileId)?.accountId === accountId;
-    return { object: current ? runtime?.client?.transport?.process : null,
+    return { object: current ? runtime?.client?.transport?.process ?? runtime : null,
       state: `${accountId ?? "legacy"}:${current && runtime?.client?.transport?.initialized === true ? "ready" : "not_ready"}` };
   });
   let replacingExecutable = false;
   const locallyIdle = (id, runtime) => typeof runtime.client === "object" && runtime.client !== null
-    && !activity.get(id)?.inFlight
+    && !closing.has(id) && !activity.get(id)?.inFlight
     && !activity.get(id)?.turns.size && !runtime.client.freshThreadIds?.size
     && !runtime.client.transport?.pending?.size
     && !runtime.client.serverRequestsByThread?.size
@@ -50,33 +51,47 @@ export function createCodexEnvironmentRuntime({ registry, environment, prepare, 
     const idle = await Promise.all(entries.map(([id, runtime]) => recyclable(id, runtime)));
     return idle.every(Boolean) && entries.every(([id, runtime]) => runtimes.get(id) === runtime && locallyIdle(id, runtime));
   };
-  const release = (id) => {
+  const release = id => {
+    if (closing.has(id)) return closing.get(id);
     const runtime = runtimes.get(id);
-    activity.delete(id);
-    runtimes.delete(id);
-    prepared.delete(id);
-    return runtime?.close().catch(() => {});
+    if (!runtime) return;
+    const child = runtime.client?.transport?.process;
+    const exited = typeof child?.once === "function" && child.exitCode == null && child.signalCode == null
+      ? new Promise(resolve => child.once("close", resolve)) : null;
+    const timer = exited ? setTimeout(() => child.kill("SIGKILL"), 5000) : null;
+    timer?.unref();
+    const operation = Promise.resolve().then(async () => {
+      await runtime.close();
+      if (exited) await exited;
+      activity.delete(id);
+      runtimes.delete(id);
+    }).finally(() => {
+      clearTimeout(timer);
+      closing.delete(id);
+    });
+    closing.set(id, operation);
+    return operation;
   };
   const assertProfileCapacity = (profile) => {
     if (runtimes.has(profile.profileId) || runtimes.size < maxEnvironments) return;
     throw Object.assign(new Error("已达到打开 Codex 环境的数量上限。已有环境将保持运行，无法继续打开新环境。"), { code: "PROVIDER_ENVIRONMENT_LIMIT" });
   };
   const runtimeFor = (profile, account = executionAccount()) => {
-    if (replacingExecutable) throw Object.assign(new Error("Provider 程序正在切换，请稍后重试。"), { code: "PROVIDER_BUSY" });
+    if (replacingExecutable || closing.has(profile.profileId)) throw Object.assign(new Error("Provider 程序正在切换，请稍后重试。"), { code: "PROVIDER_BUSY" });
     let runtime = runtimes.get(profile.profileId);
     if (!runtime) {
       assertProfileCapacity(profile);
       const state = { turns: new Set(), profile, accountId: account?.profileId ?? null, inFlight: 0 };
-      activity.set(profile.profileId, state);
-      runtime = createRuntime({ ...options, env: () => environment(profile),
-        ...(account ? { accountAuthentication: refresh => accountAuthentication(account, refresh, profile) } : {}),
+      runtime = createRuntime({ ...options, env: () => environment(account),
+        storageEnvironment: () => ({ CODEX_HOME: profile.home }),
         onNotification: (message) => {
           const turns = state.turns;
           const turnId = message.params?.turn?.id;
           if (message.method === "turn/started" && turnId) turns?.add(turnId);
           if (message.method === "turn/completed" && turnId) turns?.delete(turnId);
-          options.onNotification?.(message, profile);
+          options.onNotification?.(message, account);
         } });
+      activity.set(profile.profileId, state);
       runtimes.set(profile.profileId, runtime);
     }
     // Keep shared Provider processes warm for the backend lifetime. Idleness
@@ -87,10 +102,6 @@ export function createCodexEnvironmentRuntime({ registry, environment, prepare, 
     code, dispatchState: "not_dispatched"
   });
   const acquireExecutionRuntime = async (profile) => {
-    if (!accountAuthentication) {
-      await measure("codex.account-ready", () => assertProfileReady(profile));
-      return { runtime: runtimeFor(profile), release: () => {} };
-    }
     const id = profile.profileId;
     const account = executionAccount();
     const pending = accountTransitions.get(id) ?? Promise.resolve();
@@ -104,23 +115,19 @@ export function createCodexEnvironmentRuntime({ registry, environment, prepare, 
         if (!await recyclable(id, previous)) {
           throw switchError("CODEX_ACCOUNT_SWITCH_BUSY", "此 Codex 环境仍有任务、审批或未保存的线程，请等待后重试。");
         }
-        const child = previous.client?.transport?.process;
-        const exited = typeof child?.once === "function" && child.exitCode == null && child.signalCode == null
-          ? new Promise(resolve => child.once("exit", resolve)) : null;
         await release(id);
-        if (exited) {
-          const timer = setTimeout(() => child.kill("SIGKILL"), 5000);
-          timer.unref?.();
-          try { await exited; } finally { clearTimeout(timer); }
-        }
       }
+      await prepareProfile(account);
       if (executionAccount().profileId !== account.profileId) {
         throw switchError("CODEX_ACCOUNT_SWITCH_SUPERSEDED", "当前账号已再次变更，请重新准备会话。");
+      }
+      if (runtimes.has(id) && activity.get(id)?.accountId !== account.profileId) {
+        throw switchError("CODEX_ACCOUNT_SWITCH_SUPERSEDED", "账号环境已发生变化，请重新准备会话。");
       }
       const runtime = runtimeFor(profile, account);
       const state = activity.get(id);
       state.inFlight++;
-      return { runtime, release: () => { state.inFlight--; }, accountId: account.profileId };
+      return { runtime, release: () => { state.inFlight--; }, account };
     });
     accountTransitions.set(id, operation);
     try { return await operation; }
@@ -128,7 +135,7 @@ export function createCodexEnvironmentRuntime({ registry, environment, prepare, 
   };
   const withExecutionRuntime = async (profile, operation) => {
     const lease = await acquireExecutionRuntime(profile);
-    try { return await operation(lease.runtime); }
+    try { return await operation(lease.runtime, lease.account); }
     finally { lease.release(); }
   };
   const prepareProfile = async (profile) => {
@@ -140,48 +147,13 @@ export function createCodexEnvironmentRuntime({ registry, environment, prepare, 
     return prepared.get(profile.profileId);
   };
   const attach = async (profile, input = {}) => {
-    await prepareProfile(profile);
     if (profile.mode !== "native" || input.baseInstructions !== undefined) return input;
     return { ...input, developerInstructions: [await instructions(profile), input.developerInstructions].filter(Boolean).join("\n\n") };
   };
   const attachExistingThread = async (method, threadId, input, rest) => {
     const source = registry.forThread(threadId);
-    const account = executionAccount();
-    if (source.mode !== "native" || !account || account.mode === "native") {
-      return withExecutionRuntime(source, async runtime => {
-        try { return await runtime[method](threadId, await attach(source, input), ...rest); }
-        catch (error) {
-          if (account && account.profileId !== source.profileId && error?.code === "PROVIDER_SESSION_UNAVAILABLE") {
-            throw switchError("CODEX_ACCOUNT_RESUME_FAILED", "当前 Codex 运行环境找不到原线程的执行记录。原会话历史仍保留，请恢复会话后重试。");
-          }
-          throw error;
-        }
-      });
-    }
-    if (nativeMigrations.has(threadId)) {
-      await nativeMigrations.get(threadId);
-      return attachExistingThread(method, threadId, input, rest);
-    }
-    const operation = (async () => {
-      if (!await canRelease(source)) throw switchError("CODEX_ACCOUNT_SWITCH_BUSY", "请等待此 Codex 环境的当前请求结束后重试。");
-      const nativeRuntime = runtimeFor(source, null);
-      if (!await recyclable(source.profileId, nativeRuntime)) throw switchError("CODEX_ACCOUNT_SWITCH_BUSY", "原生 Codex 环境仍在使用，请稍后重试。");
-      const { thread } = await nativeRuntime.readThreadStoragePath(threadId);
-      if (thread?.id !== threadId) throw switchError("CODEX_NATIVE_THREAD_STORAGE_UNAVAILABLE", "无法核对原生 Codex 线程 ID。");
-      const profile = registry.profile("isolated", join(registry.isolatedHome, "native-thread-storage", source.profileId.replace(":", "-")));
-      await prepareProfile(profile);
-      await stageNativeCodexThread({ sourceHome: source.home, targetHome: profile.home, threadId, rolloutPath: thread.path });
-      const result = await withExecutionRuntime(profile, async runtime => runtime[method](threadId, await attach(source, input), ...rest));
-      if (result?.thread?.id !== threadId || executionAccount()?.profileId !== account.profileId) {
-        throw switchError("CODEX_ACCOUNT_SWITCH_SUPERSEDED", "原线程恢复未通过验证，请重试。");
-      }
-      await registry.register(profile, { threadId });
-      if (await recyclable(source.profileId, nativeRuntime)) await release(source.profileId);
-      return result;
-    })();
-    nativeMigrations.set(threadId, operation);
-    try { return await operation; }
-    finally { if (nativeMigrations.get(threadId) === operation) nativeMigrations.delete(threadId); }
+    return withExecutionRuntime(source, async (runtime, account) =>
+      runtime[method](threadId, await attach(account, input), ...rest));
   };
   const target = {
     async accountSwitchReadiness(threadId) {
@@ -203,14 +175,8 @@ export function createCodexEnvironmentRuntime({ registry, environment, prepare, 
         return { ready: false, canRetryVerification: true,
           runtimeEpoch: readinessEpoch(threadId), reasonCode: "PROVIDER_RESUME_OUTCOME_UNKNOWN" };
       }
-      if (!prepared.has(profile.profileId)) {
-        return { ready: false, reasonCode: "PROVIDER_RESUME_OUTCOME_UNKNOWN" };
-      }
-      await prepared.get(profile.profileId);
-      const options = profile.mode === "native" && input.baseInstructions === undefined
-        ? { ...input, developerInstructions: [await instructions(profile), input.developerInstructions].filter(Boolean).join("\n\n") }
-        : input;
       const epoch = readinessEpoch(threadId);
+      const options = await attach(executionAccount(), input);
       const proof = await runtime.inspectThreadResume(threadId, options);
       if (runtime !== runtimes.get(profile.profileId) || epoch !== readinessEpoch(threadId)) {
         return { ready: false, reasonCode: "PROVIDER_RESUME_OUTCOME_UNKNOWN" };
@@ -228,13 +194,13 @@ export function createCodexEnvironmentRuntime({ registry, environment, prepare, 
     runningPrograms() {
       return [...runtimes.entries()].flatMap(([profileId, runtime]) => {
         const transport = runtime.client?.transport;
-        return transport?.process && transport.runningCommand ? [{ profileId,
+        return transport?.process && transport.runningCommand ? [{ profileId: activity.get(profileId).accountId,
           path: transport.runningCommand, pid: transport.process.pid,
           initialized: transport.initialized }] : [];
       });
     },
     assertExecutableChangeAllowed() {
-      if (replacingExecutable || [...runtimes.entries()].some(([id, runtime]) => !locallyIdle(id, runtime))) {
+      if (replacingExecutable || closing.size || accountTransitions.size || [...runtimes.entries()].some(([id, runtime]) => !locallyIdle(id, runtime))) {
         throw new Error("此 Provider 正在执行、审批或恢复，请结束后再更改程序。");
       }
     },
@@ -264,7 +230,7 @@ export function createCodexEnvironmentRuntime({ registry, environment, prepare, 
     async initialize() {
       const profile = registry.current;
       await prepareProfile(profile);
-      return runtimeFor(profile).initialize();
+      return withExecutionRuntime(profile, runtime => runtime.initialize());
     },
     async startThread(input = {}) {
       const sourceThreadId = input.sourceThreadId ?? await measure("codex.source-route", () => resolveSourceThread(input));
@@ -272,7 +238,7 @@ export function createCodexEnvironmentRuntime({ registry, environment, prepare, 
       const lease = await measure("codex.acquire-runtime", () => acquireExecutionRuntime(profile));
       try {
         const preparedInput = await measure(prepared.has(profile.profileId) ? "codex.attach-cached" : "codex.attach-first",
-          () => attach(profile, input));
+          () => attach(lease.account, input));
         const result = await lease.runtime.startThread(preparedInput);
         try {
           await measure("codex.publish-route", () => registry.registerCreatedThread(profile, result.thread.id, measure));
@@ -285,8 +251,8 @@ export function createCodexEnvironmentRuntime({ registry, environment, prepare, 
     },
     async forkThread(threadId, input = {}) {
       const profile = registry.forThread(threadId);
-      return withExecutionRuntime(profile, async runtime => {
-        const result = await runtime.forkThread(threadId, await attach(profile, input));
+      return withExecutionRuntime(profile, async (runtime, account) => {
+        const result = await runtime.forkThread(threadId, await attach(account, input));
         try { await registry.register(profile, { threadId: result.thread.id }); }
         catch (error) { await runtime.archiveThread(result.thread.id).catch(() => {}); throw error; }
         return result;
@@ -299,18 +265,18 @@ export function createCodexEnvironmentRuntime({ registry, environment, prepare, 
         return runtime.runEphemeralPrompt(input.executionPolicy === "no-tools" ? input : await attach(profile, input));
       });
     },
-    accountUsageScope(threadId) {
-      const id = quotaProfile(threadId).profileId;
+    accountUsageScope() {
+      const id = registry.current.profileId;
       if (!quotaScopes.has(id)) quotaScopes.set(id, randomUUID());
       return quotaScopes.get(id);
     },
-    async readAccountRateLimits(threadId) {
-      const profile = quotaProfile(threadId);
+    async readAccountRateLimits() {
+      const profile = registry.current;
       return withExecutionRuntime(profile, runtime => runtime.readAccountRateLimits());
     },
     async close() {
-      activity.clear();
-      await Promise.all([...runtimes.values()].map((runtime) => runtime.close())); runtimes.clear(); prepared.clear();
+      await Promise.all([...runtimes.keys()].map(release));
+      prepared.clear();
     }
   };
   const delegates = new Map();
@@ -323,13 +289,16 @@ export function createCodexEnvironmentRuntime({ registry, environment, prepare, 
       if (attachmentMethods.has(property)) {
         return attachExistingThread(property, threadId, args[0], args.slice(1));
       }
-      if (property === "startTurn" || (accountAuthentication && property === "executeCommand")) {
+      if (property === "startTurn" || property === "executeCommand") {
         return withExecutionRuntime(profile, runtime => {
-          if (accountAuthentication && !runtime.client?.threadResumeFingerprints?.has(threadId)) {
+          if (!runtime.client?.threadResumeFingerprints?.has(threadId)) {
             throw switchError("CODEX_ACCOUNT_SWITCH_PREPARATION_REQUIRED", "请重新准备此会话后再发送消息。");
           }
           return runtime[property](threadId, ...args);
         });
+      }
+      if (executionMethods.has(property)) {
+        return withExecutionRuntime(profile, runtime => runtime[property](threadId, ...args));
       }
       return runtimeFor(profile)[property](threadId, ...args);
     };

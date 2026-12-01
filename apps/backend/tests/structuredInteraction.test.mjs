@@ -3,7 +3,6 @@ import test from "node:test";
 import { asyncQuestionInput, elicitationInput, elicitationResponse, permissionInput, permissionResponse } from "../src/application/structuredInteraction.mjs";
 import { validateInteractionAnswers, publicUserInput } from "../src/application/interactionInput.mjs";
 import { ClaudeAgentManager } from "../src/adapters/claudeAgentManager.mjs";
-import { CodexAppServerClient } from "../src/adapters/codexAppServer.mjs";
 
 test("async questions carry independent lifetime and single/custom answer semantics", () => {
   const model = asyncQuestionInput({ type: "agentMessage", delivery: "async", questions: [
@@ -39,32 +38,32 @@ test("permission approval grants only individually selected requested resources"
   assert.throws(() => permissionResponse(request, { answers: { permissions: ["写入：/"], scope: ["当前会话"] } }));
 });
 
-test("Codex permissions and elicitation return native results, not generic decisions", async () => {
-  const client = new CodexAppServerClient();
-  const replies = [];
-  client.respondToServerRequest = async (id, result) => { replies.push({ id, result }); };
-  client.handleServerRequest({ id: "p", method: "item/permissions/requestApproval", params: {
-    threadId: "thread", turnId: "turn", permissions: { network: { enabled: true } }
-  } });
-  await client.respondToUserInput("thread", { itemId: "thread:app-server-user-input:p", action: "cancel" });
-  client.handleServerRequest({ id: "e", method: "mcpServer/elicitation/request", params: {
-    threadId: "thread", turnId: "turn", mode: "url", url: "https://example.com/auth", message: "登录"
-  } });
-  await client.respondToUserInput("thread", { itemId: "thread:app-server-user-input:e", action: "cancel" });
-  assert.deepEqual(replies, [{ id: "p", result: { permissions: {}, scope: "turn" } }, { id: "e", result: { action: "cancel", content: null } }]);
-});
 
-test("Claude supports multiple selections and custom answers and rejects repeated replies", async () => {
+test("Claude ACP forms accept typed selections and custom text and reject repeated replies", async () => {
   const manager = new ClaudeAgentManager();
   manager.start({ id: "claude:input" });
   const session = manager.get("claude:input");
-  const pending = manager.handleToolRequest(session, "AskUserQuestion", { questions: [
-    { question: "选功能", multiSelect: true, options: [{ label: "A" }, { label: "B" }] }
-  ] });
+  const pending = manager.handleElicitation(session, { mode: "form", message: "选功能",
+    requestedSchema: { type: "object", properties: {
+      feature: { type: "string", enum: ["A", "B"] }, other: { type: "string" }
+    }, required: ["feature", "other"] } });
   const itemId = session.items.at(-1).id;
-  manager.respondToUserInput(session.id, { itemId, answers: { "question-0": ["A", "B", "自定义"] } });
-  assert.equal((await pending).updatedInput.answers["选功能"], "A, B, 自定义");
+  manager.respondToUserInput(session.id, { itemId, answers: { "field-0": ["A"], "field-1": ["自定义"] } });
+  assert.deepEqual({ ...(await pending).content }, { feature: "A", other: "自定义" });
   assert.throws(() => manager.respondToUserInput(session.id, { itemId, answers: {} }), { code: "USER_INPUT_NOT_PENDING" });
+});
+
+test("Claude interaction projection preserves multiple selections and custom answers", async () => {
+  const manager = new ClaudeAgentManager();
+  manager.start({ id: "claude:multi" });
+  const session = manager.get("claude:multi");
+  const model = asyncQuestionInput({ type: "agentMessage", delivery: "async",
+    questions: [{ title: "选功能", options: ["A", "B"] }] });
+  model.questions[0].selectionMode = "multiple";
+  const pending = manager.waitForInteraction(session, model, input => input.answers);
+  manager.respondToUserInput(session.id, { itemId: session.items.at(-1).id,
+    answers: { "question-0": ["A", "B", "自定义"] } });
+  assert.deepEqual(await pending, { "question-0": ["A", "B", "自定义"] });
 });
 
 test("Claude elicitation cancellation releases callbacks; neutral notices do not expose auth output", async () => {

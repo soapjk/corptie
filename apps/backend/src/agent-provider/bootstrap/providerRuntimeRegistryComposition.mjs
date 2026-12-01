@@ -1,12 +1,9 @@
-import { connectCodexComputerUseRuntime } from "../../adapters/codexComputerUseRuntime.mjs";
 import { createAgentProviderRuntimeRegistry } from "./agentProviderBootstrap.mjs";
 import { createOpenClackyProvider } from "../providers/openClackyProvider.mjs";
-import { confirmOrRestoreCodexToolPlan } from "../../application/codexToolPlanConfirmation.mjs";
-import { appliedToolMaterializationReceipt } from "../toolSchemaCapabilities.mjs";
 
 export function createProviderRuntimeRegistryComposition({
   readProviderWorkspaceProof,
-  store, claudeProviderRuntime, codexRuntime, openClackyManager, codexCommand,
+  store, claudeProviderRuntime, codexRuntime, openClackyManager,
   openClackyToolHostAttachment, applyOpenClackyToolPlanAtTurnBoundary,
   switchOpenClackyProviderWorkspace, prepareCodexProviderSessionInput,
   createCodexProviderSession, forkCodexSession, resumeCodexProviderSession,
@@ -32,8 +29,6 @@ export function createProviderRuntimeRegistryComposition({
   return createAgentProviderRuntimeRegistry({
     claudeProvider: claudeProviderRuntime,
     codexOperations: {
-      connectComputerUseRuntime: (config, options) => connectCodexComputerUseRuntime(config,
-        { ...options, ...(codexCommand ? { command: codexCommand } : {}) }),
       prepareSessionInput: prepareCodexProviderSessionInput,
       createSession: createCodexProviderSession,
       forkSession: forkCodexSession,
@@ -60,9 +55,18 @@ export function createProviderRuntimeRegistryComposition({
       respondToApproval: respondCodexProviderApproval,
       respondToUserInput: respondCodexProviderUserInput,
       manageTurnChanges: manageCodexTurnChanges,
-      switchModel: (reference, model) => updateCodexProviderConfiguration(reference, { currentModel: model }),
-      switchReasoning: (reference, reasoningLevel) => updateCodexProviderConfiguration(reference, { currentReasoningLevel: reasoningLevel }),
+      switchModel: async (reference, model) => {
+        await prepareCodexProviderExecution(reference);
+        await codexRuntime.updateThreadSettings(reference.providerSessionId, { model });
+        return updateCodexProviderConfiguration(reference, { currentModel: model });
+      },
+      switchReasoning: async (reference, reasoningLevel) => {
+        await prepareCodexProviderExecution(reference);
+        await codexRuntime.updateThreadSettings(reference.providerSessionId, { reasoningEffort: reasoningLevel });
+        return updateCodexProviderConfiguration(reference, { currentReasoningLevel: reasoningLevel });
+      },
       switchServiceTier: async (reference, serviceTier) => {
+        await prepareCodexProviderExecution(reference);
         await codexRuntime.updateThreadSettings(reference.providerSessionId, { serviceTier });
         return updateCodexProviderConfiguration(reference, { currentServiceTier: serviceTier });
       },
@@ -84,26 +88,6 @@ export function createProviderRuntimeRegistryComposition({
           attachment.metadata
         )
       ),
-      applyToolPlanAtTurnBoundary: async (binding, plan, request) => {
-        const confirmation = await confirmOrRestoreCodexToolPlan({
-          runtime: codexRuntime, store, binding, plan
-        });
-        return appliedToolMaterializationReceipt({
-          providerBindingId: binding.providerBindingId,
-          providerCapabilityRevision: request.capabilityRevision,
-          requestedVersion: request.requestedVersion,
-          appliedCatalogVersion: request.catalogVersion,
-          appliedDomains: request.appliedDomains,
-          appliedExposurePlanHash: plan.exposurePlanHash,
-          providerDefinitionsHash: confirmation.providerDefinitionsHash,
-          providerContractHash: confirmation.providerContractHash ?? plan.providerContractHash,
-          providerDefinitionsCount: confirmation.providerDefinitionsCount,
-          providerObservationKind: confirmation.providerObservationKind,
-          refreshMode: plan.refreshMode,
-          providerRevision: confirmation.providerRevision,
-          receiptId: `codex-tool-confirmation:${binding.providerBindingId}:${request.requestedVersion}`
-        });
-      },
       runBackgroundPrompt: (input) => codexRuntime.runEphemeralPrompt({
         cwd: input.cwd,
         runtimeWorkspaceRoots: input.allowedRoots,
