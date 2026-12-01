@@ -74,6 +74,18 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         }
     }
 
+    func testStreamingBurstRevealsOneCompleteCharacterAtATime() {
+        let characters = ["新", "👩🏽‍💻", "字"] + Array(repeating: "文", count: 30)
+        let text = characters.joined() as NSString
+        var offset = 0
+        for character in characters {
+            let next = NativeTimelineTextView.nextRevealBoundary(in: text, after: offset)
+            XCTAssertEqual(text.substring(with: NSRange(location: offset, length: next - offset)), character)
+            offset = next
+        }
+        XCTAssertEqual(offset, text.length)
+    }
+
     func testPlainStreamingAppendRetainsContainerMenuAndCoalescesLayout() async throws {
         let h = makeHarness(followsLatest: true, useSharedTextCards: true)
         var text = "A streaming reply"
@@ -2958,6 +2970,9 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         await settlePositionPublication()
         let cell = try XCTUnwrap(h.tableView.view(atColumn: 0, row: last, makeIfNecessary: false))
         let body = try XCTUnwrap(textView(in: cell, identifier: "chat.timeline.body"))
+        XCTAssertTrue(body.textContainer?.widthTracksTextView == true,
+            "A speculative SwiftUI proposal must not take ownership of the displayed text width")
+        XCTAssertEqual(try XCTUnwrap(body.textContainer).containerSize.width, body.bounds.width, accuracy: 0.5)
         let manager = try XCTUnwrap(body.layoutManager), container = try XCTUnwrap(body.textContainer)
         manager.ensureLayout(for: container)
         let used = manager.usedRect(for: container).offsetBy(dx: body.textContainerOrigin.x, dy: body.textContainerOrigin.y)

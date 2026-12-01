@@ -1251,7 +1251,7 @@ struct MeasuredMessageText: NSViewRepresentable {
                 }
             let append = animatesAppend && selectionIdentity != nil && context.coordinator.selectionIdentity == selectionIdentity
                 && previous.length > 0 && next.length > previous.length && next.hasPrefix(previous as String)
-            if !append { view.finishAppend() }
+            if !append && (!sameText || context.coordinator.selectionIdentity != selectionIdentity) { view.finishAppend() }
             view.textStorage?.setAttributedString(text)
             if append { view.presentAppend(from: previous.length) }
             view.invalidateIntrinsicContentSize()
@@ -1269,17 +1269,18 @@ struct MeasuredMessageText: NSViewRepresentable {
         let width = proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         // The SDK also asks for a natural size with an unspecified proposal.
         // Returning nil would collapse NSTextView's non-intrinsic height.
-        container.widthTracksTextView = false
         let previousWidth = container.containerSize.width
         let naturalWidth = previousWidth > 0 && previousWidth < .greatestFiniteMagnitude
             ? previousWidth : nsView.bounds.width
         guard width != nil || naturalWidth > 0 else { return nil }
         let proposedSize = NSSize(width: width ?? naturalWidth, height: CGFloat.greatestFiniteMagnitude)
-        if container.containerSize != proposedSize { container.containerSize = proposedSize }
+        // Proposals are speculative. Keep the displayed TextKit container tied
+        // to the installed frame and measure other widths in the sizing workspace.
         // SwiftUI may measure a new value before updateNSView has installed it.
         // Measure the current input, never the retained view's previous message.
         let measured: CGSize
-        if context.coordinator.text === text, container.maximumNumberOfLines == maximumLines,
+        if container.containerSize.width == proposedSize.width,
+           context.coordinator.text === text, container.maximumNumberOfLines == maximumLines,
            let manager = nsView.layoutManager {
             manager.ensureLayout(for: container)
             let used = manager.usedRect(for: container)

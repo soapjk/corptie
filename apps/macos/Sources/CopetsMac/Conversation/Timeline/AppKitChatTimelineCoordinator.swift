@@ -1123,7 +1123,6 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
         let onlyStableAppend = resetSDKRows.isEmpty && geometryChanges.allSatisfy {
             previousRows[$0].contentRevision != nextRows[$0].contentRevision
         }
-        animatesAppendFollow = onlyStableAppend && shouldFollowAfterUpdate && !hasPendingInitialViewport
         if !onlyStableAppend || !shouldFollowAfterUpdate || hasPendingInitialViewport {
             synchronizeDocumentHeight(in: tableView)
         }
@@ -1222,7 +1221,8 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
     private func scheduleViewportExtentSyncIfNeeded() {
         guard presentationActive, let tableView, let document = scrollView?.documentView else { return }
         let rowsHeight = rows.isEmpty ? 0 : tableView.rect(ofRow: rows.count - 1).maxY
-        guard abs(document.frame.height - documentHeight(forRowsHeight: rowsHeight)) >= 0.5 else { return }
+        guard abs(tableView.frame.height - rowsHeight) >= 0.5
+            || abs(document.frame.height - documentHeight(forRowsHeight: rowsHeight)) >= 0.5 else { return }
         scheduleDocumentExtentSync()
     }
 
@@ -1406,11 +1406,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
         scrollToBottom()
     }
 
-    private var animatesAppendFollow = false
-
     private func claimViewportIntent() {
-        animatesAppendFollow = false
-        scrollView?.contentView.layer?.removeAnimation(forKey: "appendFollow")
         liveResizeAnchor = nil
         traceViewport("cancel-pending=\(pendingCorrection != nil)")
         scrollCommandGeneration &+= 1
@@ -1450,9 +1446,6 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
               let correction = pendingCorrection,
               let tableView, let clip = scrollView?.contentView,
               !rows.isEmpty, clip.bounds.height > 0 else { return }
-        let smoothAppend = animatesAppendFollow
-        animatesAppendFollow = false
-        let previousY = clip.bounds.minY
         pendingCorrection = nil
         applyingCorrection = true
         defer { applyingCorrection = false }
@@ -1489,22 +1482,6 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
             clip.scroll(to: NSPoint(x: 0, y: settledY))
         }
 
-        if smoothAppend, case .bottom = correction, liveResizePhase == .idle,
-           !isProcessingUserScrollEvent, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-           let layer = clip.layer, clip.window?.occlusionState.contains(.visible) == true {
-            let distance = clip.bounds.minY - previousY
-            if distance > 0.5 && distance < 80 {
-                let remaining = (layer.animation(forKey: "appendFollow") != nil)
-                    ? (layer.presentation()?.bounds.origin.y ?? previousY) - previousY : 0
-                let animation = CABasicAnimation(keyPath: "bounds.origin.y")
-                animation.isAdditive = true
-                animation.fromValue = remaining - distance
-                animation.toValue = 0
-                animation.duration = 0.12
-                animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                layer.add(animation, forKey: "appendFollow")
-            }
-        }
         scrollView?.reflectScrolledClipView(clip)
         let anchor = visibleAnchor(in: tableView)
         traceViewport("commit y=\(y) anchor=\(anchor?.id ?? "none")")
@@ -1874,7 +1851,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
         let width = tableView.bounds.width
         guard width > 0, abs((lastReflowMeasurementWidth ?? -1) - width) >= 0.5 else { return }
         lastReflowMeasurementWidth = width
-        let anchor = visibleAnchor(in: tableView)
+        let anchor = correctViewport && !followsLatest ? visibleAnchor(in: tableView) : nil
         // This path now runs only for an actual container resize. Scroller
         // visibility no longer changes the layout width.
         lastMeasuredWidth = width

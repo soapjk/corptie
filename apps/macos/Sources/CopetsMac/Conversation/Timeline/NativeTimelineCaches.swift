@@ -128,7 +128,7 @@ enum NativeTextKitLayout {
         func size(of text: NSAttributedString, width: CGFloat, maximumLines: Int) -> NSSize {
             // Support mutable callers too; immutable markdown keeps its glyphs
             // across width changes instead of constructing a new layout stack.
-            if !storage.isEqual(to: text) { storage.setAttributedString(text) }
+            if text is NSMutableAttributedString, !storage.isEqual(to: text) { storage.setAttributedString(text) }
             container.lineBreakMode = maximumLines > 0 ? .byTruncatingTail : .byWordWrapping
             container.maximumNumberOfLines = maximumLines
             container.containerSize = NSSize(width: max(1, width), height: .greatestFiniteMagnitude)
