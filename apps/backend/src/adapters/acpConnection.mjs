@@ -25,7 +25,7 @@ const presets = new Map([
 // do not merge process.env back into it after conflicting credentials were removed.
 export async function connectAcpAgent({
   providerId, env, cwd, executable, onUpdate, onPermission, onElicitation,
-  onDisconnect, signal, clientCapabilities = {}, timeoutMs = 30_000
+  onDisconnect, signal, executionAuthentication, clientCapabilities = {}, timeoutMs = 30_000
 }) {
   const preset = presets.get(providerId);
   if (!preset) throw new Error(`Unknown ACP provider: ${providerId}`);
@@ -38,11 +38,33 @@ export async function connectAcpAgent({
   if (onPermission) app.onRequest("session/request_permission", onPermission);
   if (onElicitation) app.onRequest("elicitation/create", onElicitation);
   signal?.throwIfAborted();
+  const externalAuth = providerId === "codex-app-server" && Boolean(executionAuthentication);
+  const childEnv = { ...env };
+  delete childEnv.CORPTIE_ACP_ACCOUNT_AUTH;
+  if (externalAuth) {
+    childEnv.CORPTIE_ACP_ACCOUNT_AUTH = "1";
+    delete childEnv.APP_SERVER_LOGS;
+    delete childEnv.DEFAULT_AUTH_REQUEST;
+  }
   const processHandle = spawnAcpProcess(process.execPath, [join(dirname(manifest), entry)], {
-    cwd, env: executable ? { ...env, [executableKey]: executable } : env,
-    stdio: ["pipe", "pipe", "pipe"], windowsHide: true
+    cwd, env: executable ? { ...childEnv, [executableKey]: executable } : childEnv,
+    stdio: externalAuth ? ["pipe", "pipe", "pipe", "ipc"] : ["pipe", "pipe", "pipe"], windowsHide: true
   });
   const { child } = processHandle;
+  let suppliedAccount = false;
+  let authFailure;
+  if (externalAuth) child.on("message", async request => {
+    if (request?.type !== "corptie.account" || !Number.isSafeInteger(request.id)) return;
+    let response;
+    try {
+      response = { credential: await executionAuthentication(request.refresh) };
+      suppliedAccount = true;
+    } catch (error) {
+      authFailure = error;
+      response = { failed: true };
+    }
+    if (child.connected) child.send({ id: request.id, ...response }, () => {});
+  });
   // Drain diagnostics independently of protocol stdout; reuse the host's
   // redacted log sink rather than discarding agent startup/SQLite errors.
   child.stderr.setEncoding("utf8");
@@ -91,10 +113,11 @@ export async function connectAcpAgent({
       protocolVersion: PROTOCOL_VERSION, clientInfo: { name: "corptie", version },
       clientCapabilities: { ...clientCapabilities, session: { ...clientCapabilities.session, notices: {} } }
     }, { cancellationSignal: AbortSignal.timeout(timeoutMs), stopWaitingOnCancel: true });
+    if (externalAuth && !suppliedAccount) throw new Error("Codex ACP 未确认当前执行账号。");
     if (handshake.protocolVersion !== PROTOCOL_VERSION) throw new Error("Unsupported ACP protocol version");
     return { agent: connection.agent, handshake, close, closed: processHandle.closed };
   } catch (error) {
     close();
-    throw error;
+    throw authFailure ?? error;
   }
 }

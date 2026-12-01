@@ -43,11 +43,13 @@ export class CodexProviderRuntime {
     const env = await resolveOption(this.options.env);
     const storage = await resolveOption(this.options.storageEnvironment);
     const { mcp_servers, ...config } = input.config ?? {};
-    return { onUpdate() {}, providerId: "codex-app-server", cwd: input.cwd ?? tmpdir(),
+    const separateAccount = storage?.CODEX_HOME && storage.CODEX_HOME !== env.CODEX_HOME;
+    if (separateAccount && !this.options.executionAuthentication) throw new Error("缺少所选 Codex 账号的认证入口。");
+    return { onUpdate() {}, executionAuthentication: separateAccount ? this.options.executionAuthentication : undefined, providerId: "codex-app-server", cwd: input.cwd ?? tmpdir(),
       executable: await resolveOption(this.options.command), signal: input.signal,
       clientCapabilities: { plan: {}, elicitation: { form: {}, url: {} },
         _meta: { jetbrains: { air: { version: 1, capabilities: ["sessionIndex"] } } } },
-      env: { ...env, ...(storage?.CODEX_HOME ? { CODEX_SQLITE_HOME: storage.CODEX_SQLITE_HOME ?? storage.CODEX_HOME } : {}),
+      env: { ...env, ...(storage?.CODEX_HOME ? { CODEX_HOME: storage.CODEX_HOME, CODEX_SQLITE_HOME: storage.CODEX_SQLITE_HOME ?? storage.CODEX_HOME } : {}),
         ...(input.modelProvider ? { MODEL_PROVIDER: input.modelProvider } : {}), CODEX_CONFIG: JSON.stringify({ ...JSON.parse(env.CODEX_CONFIG || "{}"), ...config }) } };
   }
 
@@ -130,6 +132,13 @@ export class CodexProviderRuntime {
       if (sessionId && !fork && missing) {
         throw Object.assign(new Error("Codex session is missing", { cause: error }),
           { code: "PROVIDER_SESSION_UNAVAILABLE", safeToRetry: true, dispatchState: "not_sent" });
+      }
+      if (sessionId && error.code === -32603 && typeof error.data?.details === "string") {
+        const ancestor = /^invalid paginated history lineage for ([a-f0-9-]{36}): missing source rollout$/i.exec(error.data.details);
+        if (ancestor) {
+          throw Object.assign(new Error(`Codex 无法读取父线程 ${ancestor[1]} 的历史文件，当前会话历史未能加载。`, { cause: error }),
+            { code: "PROVIDER_HISTORY_SOURCE_UNAVAILABLE", dispatchState: "not_sent" });
+        }
       }
       throw error;
     }
@@ -622,7 +631,7 @@ export class CodexProviderRuntime {
         cwd = join(privateRoot, "workspace");
         const home = join(privateRoot, "codex");
         await Promise.all([mkdir(home, { mode: 0o700 }), mkdir(cwd, { mode: 0o700 })]);
-        await symlink(join(options.env.CODEX_HOME, "auth.json"), join(home, "auth.json"));
+        if (!options.executionAuthentication) await symlink(join(options.env.CODEX_HOME, "auth.json"), join(home, "auth.json"));
         const { model, model_provider, model_providers } = JSON.parse(options.env.CODEX_CONFIG);
         Object.assign(options.env, { CODEX_HOME: home, CODEX_SQLITE_HOME: forkCheckpoint ? options.env.CODEX_SQLITE_HOME ?? options.env.CODEX_HOME : home,
           CODEX_CONFIG: JSON.stringify({ model, model_provider, model_providers, ...config, "features.hooks": false, "features.plugins": false }) });

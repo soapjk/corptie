@@ -49,7 +49,7 @@ export class ProjectSessionStartApplicationService {
   }
 
   async taskStartup({ taskId, sourceSessionId }) {
-    const { task, operation } = await this.#recoveryScope(taskId, sourceSessionId);
+    const { task, operation, cleanupFailure } = await this.#recoveryScope(taskId, sourceSessionId);
     if (!operation) return { taskId, projectId: task.project_id, parentTaskId: task.parent_task_id ?? null,
       status: "unavailable", startupOperationId: null, sessionId: task.current_session_id ?? null, canRetry: false, error: null };
     const view = await this.coordinator.getReceipt({ taskId, startupOperationId: operation.startup_operation_id });
@@ -61,6 +61,7 @@ export class ProjectSessionStartApplicationService {
         && task.main_agent_id === operation.assignee_agent_id
         && !task.deletion_status && !task.current_session_id,
       // Do not expose host paths, Provider errors or configuration to paired clients.
+      ...(cleanupFailure ? { cleanupFailure } : {}),
       error: view.error ? { code: view.error.code, retryable: view.error.retryable } : null };
   }
 

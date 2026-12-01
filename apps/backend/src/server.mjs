@@ -934,6 +934,7 @@ const { ensureCodexSessionPermissions, resolvedNewCodexRuntimeConfig } = createC
 const codexRuntime = createCodexEnvironmentRuntime({
   registry: codexEnvironmentRegistry, environment: codexEnvironment,
   assertProfileReady: (profile) => codexAccounts.assertProfileReady(profile),
+  executionAuthentication: (profile, refresh) => codexAccounts.executionAuthentication(profile, refresh),
   prepare: prepareCodexEnvironment, instructions: codexEnvironmentInstructions,
   canRelease: async profile => !await codexEnvironmentHasActiveSession(profile),
   resolveSourceThread: async (input) => {

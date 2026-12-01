@@ -1063,5 +1063,20 @@ function readRecoveryScope(store, taskId, sourceSessionId) {
     authorizeTaskSource(store, task, sourceSessionId);
     const operation = store.selectOne(`SELECT * FROM project_session_startup_operations
       WHERE task_id=? ORDER BY rowid DESC LIMIT 1`, [taskId]);
-    return { task, operation };
+    let cleanupFailure = null;
+    if (operation?.state === "failed_manual_cleanup") {
+      const result = jsonObject(operation.compensation_result_json);
+      const phase = { provider_session_compensated: "compensate_session", worktree_removed: "compensate_worktree" }[result?.failedStep];
+      if (phase) {
+        const event = store.selectOne(`SELECT json_extract(details_json,'$.evidence.code') AS code
+          FROM project_session_startup_audit
+          WHERE startup_operation_id=? AND event='startup.effect_resolved'
+            AND json_extract(details_json,'$.phase')=?
+          ORDER BY created_at DESC, rowid DESC LIMIT 1`, [operation.startup_operation_id, phase]);
+        const code = typeof event?.code === "string" && /^[A-Z][A-Z0-9_]{0,79}$/.test(event.code)
+          ? event.code : null;
+        cleanupFailure = { phase, code };
+      }
+    }
+    return { task, operation, cleanupFailure };
   }

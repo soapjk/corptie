@@ -33,6 +33,12 @@ public struct ConversationTaskStartupRecovery: View {
                     Text(localize(value.reasonKey)).foregroundStyle(.secondary)
                     Text(value.error!.code).font(.caption.monospaced()).textSelection(.enabled)
                 }
+                if let cleanup = value.cleanupFailure {
+                    Text(localize(cleanup.reasonKey))
+                    if let code = cleanup.code {
+                        Text(verbatim: code).font(.caption.monospaced()).textSelection(.enabled)
+                    }
+                }
                 if let sessionId = value.sessionId, value.status == "ready" {
                     Button(localize("打开会话")) { openSession(sessionId); dismiss() }
                 }
@@ -92,6 +98,11 @@ public struct ConversationTaskStartupRecovery: View {
             else { result = try await client.status(taskId: taskId) }
             guard !Task.isCancelled, active else { return }
             value = result
+            if operation != nil, result.status == "ready", let sessionId = result.sessionId {
+                openSession(sessionId)
+                dismiss()
+                return
+            }
             if result.status == "failed", result.parentTaskId != nil {
                 delivery = try await client.deliveryStatus(taskId: taskId).operation
                 if let reason = delivery?.errorMessage { failure = reason }

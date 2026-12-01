@@ -1539,6 +1539,10 @@
 "MCP 导入请求失败；未自动重发。可稍后检查或重新配置。" = "MCP import request failed and was not automatically resent. Check later or reconfigure.";
 
 "MCP import completed: %d migrated, %d missing. The Keychain was unchanged." = "MCP import completed: %d migrated, %d missing. The Keychain was unchanged.";
+"清理原会话时权限不足。" = "Permission was denied while cleaning up the original session.";
+"回收工作树时，分支尚未合入主分支。" = "Worktree cleanup stopped because the branch has not been merged into the main branch.";
+"原会话清理尚未完成。" = "The original session still needs cleanup.";
+"工作树清理尚未完成。" = "The worktree still needs cleanup.";
 "启动状态与恢复" = "Startup status and recovery";
 "父任务已变化，请刷新并重新选择父任务。" = "The parent task changed. Refresh and select it again.";
 "正在准备工作区与会话" = "Preparing workspace and session";

@@ -154,7 +154,7 @@ async function fixture(overrides = {}) {
           return {
             providerResourceId: binding.provider_resource_id,
             canonicalWorkingDirectory: activation.workingDirectory,
-            toolContractHash: "c".repeat(64),
+            toolContractHash: null,
             instructionSourcesHash: "d".repeat(64)
           };
         }
@@ -186,6 +186,41 @@ function input(key = "start:one") {
     providerId: "codex-app-server", idempotencyKey: key, sourceSessionId: "session:source"
   };
 }
+
+test("upgrading v19 permits a ready binding without a tool contract but still requires activation proof", async () => {
+  const f = await fixture();
+  try {
+    f.store.db.run("DROP TRIGGER project_session_startup_binding_ready_guard");
+    f.store.db.run(`CREATE TRIGGER project_session_startup_binding_ready_guard
+      BEFORE UPDATE OF status ON project_session_startup_bindings
+      WHEN NEW.status='ready' AND NEW.tool_contract_hash IS NULL
+      BEGIN SELECT RAISE(ABORT, 'START_PROVIDER_ACTIVATION_PROOF_REQUIRED'); END`);
+    f.store.db.run("PRAGMA user_version = 19");
+    assert.equal(f.store.migrate(), true);
+    const result = await f.service.start({ ...input(), dispatchInitialTurn: false });
+    assert.equal(result.status, "ready");
+    const id = result.receipt.providerBindingId;
+    assert.equal(f.store.selectOne("SELECT tool_contract_hash FROM project_session_startup_bindings WHERE provider_binding_id=?", [id]).tool_contract_hash, null);
+    for (const field of ["provider_resource_id", "provider_cwd_proof", "instruction_sources_hash", "activation_proof_json"]) {
+      assert.throws(() => f.store.db.run(`UPDATE project_session_startup_bindings SET status='ready', ${field}=NULL WHERE provider_binding_id=?`, [id]),
+        /START_PROVIDER_ACTIVATION_PROOF_REQUIRED/);
+    }
+  } finally { await cleanup(f); }
+});
+
+test("startup recovery returns the rejected cleanup step without exposing the exception text", async () => {
+  const f = await fixture({
+    createSession: async () => { throw new Error("provider failed"); },
+    compensateWorktree: async () => { throw Object.assign(new Error("private workspace path"), { code: "NOT_MERGED_INTO_MAIN" }); }
+  });
+  try {
+    await assert.rejects(() => f.service.start(input()));
+    const application = new ProjectSessionStartApplicationService({ store: projectWorkspaceTestStore(f.store), coordinator: f.service, providerRegistry: { supports: () => true } });
+    const status = await application.taskStartup({ taskId: f.task.id, sourceSessionId: "session:source" });
+    assert.deepEqual(status.cleanupFailure, { phase: "compensate_worktree", code: "NOT_MERGED_INTO_MAIN" });
+    assert.equal(JSON.stringify(status).includes("private workspace path"), false);
+  } finally { await cleanup(f); }
+});
 
 test("user recovery keeps the same Task and frozen runtime, deduplicates clicks and exposes actionable Git errors", async () => {
   const observed = [];

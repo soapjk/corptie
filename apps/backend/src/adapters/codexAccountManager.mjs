@@ -1,8 +1,24 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile, rename, rm, realpath, lstat } from "node:fs/promises";
 import { basename, dirname, join, sep } from "node:path";
+import { execFile } from "node:child_process";
+import { createRequire } from "node:module";
+import { promisify } from "node:util";
 import { startCodexCliLogin } from "./codexCliLogin.mjs";
 
+const run = promisify(execFile);
+const require = createRequire(import.meta.url);
+async function refreshAccountFile(command, env) {
+  const childEnv = { ...env, CODEX_PATH: command };
+  delete childEnv.APP_SERVER_LOGS;
+  delete childEnv.CORPTIE_ACP_ACCOUNT_AUTH;
+  const adapter = require.resolve("@agentclientprotocol/codex-acp");
+  try {
+    await run(process.execPath, [adapter, "corptie-refresh-account"], { env: childEnv, timeout: 25000 });
+  } catch {
+    throw fail("CODEX_ACCOUNT_NOT_READY", "所选 Codex 账号刷新失败，请重新登录该账号。");
+  }
+}
 const fail = (code, message) => Object.assign(new Error(message), { code, statusCode: 409, dispatchState: "not_dispatched" });
 const hash = value => createHash("sha256").update(value).digest("hex");
 const now = () => new Date().toISOString();
@@ -44,13 +60,14 @@ export function trustedCodexLoginURL(address) {
 export class CodexAccountManager {
   constructor({ path, registry, readSource, sourceKinds, candidates = [], prepare, environment, command,
     isBusy = () => false, bindingCount = () => 0, recycle = async () => {}, onSelected = async () => {},
-    loginProcess = startCodexCliLogin, loginTimeoutMs = 5 * 60_000 }) {
+    refreshCredential = refreshAccountFile, loginProcess = startCodexCliLogin, loginTimeoutMs = 5 * 60_000 }) {
     Object.assign(this, { path, registry, readSource, sourceKinds, candidates, prepare, environment, command,
-      isBusy, bindingCount, recycle, onSelected, loginProcess, loginTimeoutMs });
+      isBusy, bindingCount, recycle, onSelected, refreshCredential, loginProcess, loginTimeoutMs });
     this.accountRoot = join(dirname(registry.isolatedHome), "codex-accounts");
     this.state = { version: 1, accounts: {} };
     this.pending = Promise.resolve();
     this.logins = new Map();
+    this.refreshes = new Map();
   }
 
   serial(operation) {
@@ -199,6 +216,39 @@ export class CodexAccountManager {
     if (status.state !== "ready" && !(record.legacy && profile.mode === "native" && status.state === "external")) {
       throw fail("CODEX_ACCOUNT_NOT_READY", "此会话绑定的账号凭证不可用，请在账号列表中更新该账号的凭证；不会自动切换其他账号。");
     }
+  }
+
+  async executionAuthentication(profile, refresh) {
+    const read = async () => {
+      const record = this.state.accounts[profile.profileId];
+      const credential = await this.credential(profile);
+      if (!record || record.deletedAt || !credential || (record.identity && record.identity !== credential.identity)) {
+        throw fail("CODEX_ACCOUNT_NOT_READY", "所选 Codex 账号凭证不可用，请重新登录该账号。");
+      }
+      const value = JSON.parse(credential.content);
+      if (value.tokens?.account_id && value.tokens?.access_token) {
+        return { type: "chatgptAuthTokens", chatgptAccountId: value.tokens.account_id,
+          accessToken: value.tokens.access_token, chatgptPlanType: null };
+      }
+      if (value.OPENAI_API_KEY) return { type: "apiKey", apiKey: value.OPENAI_API_KEY };
+      throw fail("CODEX_ACCOUNT_NOT_READY", "当前 Codex 认证接口无法使用所选凭证，请更新该账号的登录。");
+    };
+    const previous = await read();
+    if (!refresh) return previous;
+    if (previous.type !== "chatgptAuthTokens" || (refresh.previousAccountId && refresh.previousAccountId !== previous.chatgptAccountId)) {
+      throw fail("CODEX_ACCOUNT_MISMATCH", "刷新请求与执行中的 Codex 账号不匹配。");
+    }
+    const id = profile.profileId;
+    if (!this.refreshes.has(id)) {
+      const pending = this.serial(async () => {
+        await this.refreshCredential(this.command(), this.environment(profile));
+        const next = await read();
+        if (next.chatgptAccountId !== previous.chatgptAccountId) throw fail("CODEX_ACCOUNT_MISMATCH", "刷新后的 Codex 账号已变化。");
+        return next;
+      }).finally(() => this.refreshes.delete(id));
+      this.refreshes.set(id, pending);
+    }
+    return this.refreshes.get(id);
   }
 
   async replaceCredential(record, credential) {

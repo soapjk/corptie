@@ -7,6 +7,7 @@ function fixture(request, events = []) {
   const calls = [];
   const connections = [];
   const runtime = new CodexProviderRuntime({
+    executionAuthentication: async () => ({ type: "apiKey", apiKey: "fixture" }),
     env: () => ({ CODEX_HOME: "/execution" }), storageEnvironment: () => ({ CODEX_HOME: "/owner" }),
     onNotification: event => events.push(event),
     connect: async options => {
@@ -31,7 +32,8 @@ test("Codex uses ACP setup, account isolation, scoped MCP, mode, and exact fork 
   await f.runtime.startThread({ cwd: "/work", sandbox: "danger-full-access", runtimeWorkspaceRoots: ["/work", "/extra"],
     config: { mcp_servers: { corptie: { command: "node", args: ["mcp"], env: { SCOPE: "binding" } } } },
     developerInstructions: "Agent context" });
-  assert.equal(f.connections[0].options.env.CODEX_HOME, "/execution");
+  assert.equal(f.connections[0].options.env.CODEX_HOME, "/owner");
+  assert.deepEqual(await f.connections[0].options.executionAuthentication(), { type: "apiKey", apiKey: "fixture" });
   assert.equal(f.connections[0].options.env.CODEX_SQLITE_HOME, "/owner");
   assert.deepEqual(f.calls[0][1].mcpServers[0].env, [{ name: "SCOPE", value: "binding" }]);
   assert.deepEqual(f.calls[0][1].additionalDirectories, ["/extra"]);
@@ -112,6 +114,18 @@ test("pinned ACP native missing-rollout errors recover only the requested sessio
     assert.equal(f.connections[0].closed, true);
     assert.equal(f.runtime.sessions.size, 0);
   }
+});
+
+test("missing ancestor history preserves the diagnostic without replacing the resumed thread", async () => {
+  const ancestor = "01a11461-aa37-7d70-8cd0-468274840369";
+  const cause = Object.assign(new Error("Internal error"), { code: -32603,
+    data: { details: `invalid paginated history lineage for ${ancestor}: missing source rollout` } });
+  const f = fixture(() => { throw cause; });
+  await assert.rejects(f.runtime.resumeThread("s", { cwd: "/work" }), {
+    code: "PROVIDER_HISTORY_SOURCE_UNAVAILABLE", message: new RegExp(ancestor), cause, dispatchState: "not_sent"
+  });
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.connections[0].closed, true);
 });
 
 test("service tier switches use the speed option advertised by the pinned ACP adapter", async () => {
