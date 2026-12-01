@@ -26,6 +26,11 @@ export function createProviderRuntimeRegistryComposition({
     bindWorkspace: (input) => readProviderWorkspaceProof(input),
     inspectWorkspaceBinding: (input) => readProviderWorkspaceProof(input)
   });
+  async function selectCodexTurnConfiguration(reference, settings, selection) {
+    await codexRuntime.configureNextTurn(reference.providerSessionId, settings,
+      reference.metadata?.session?.status, () => prepareCodexProviderExecution(reference));
+    return updateCodexProviderConfiguration(reference, selection);
+  }
   return createAgentProviderRuntimeRegistry({
     claudeProvider: claudeProviderRuntime,
     codexOperations: {
@@ -56,17 +61,12 @@ export function createProviderRuntimeRegistryComposition({
       respondToApproval: respondCodexProviderApproval,
       respondToUserInput: respondCodexProviderUserInput,
       manageTurnChanges: manageCodexTurnChanges,
-      switchModel: async (reference, model) => {
-        await prepareCodexProviderExecution(reference);
-        await codexRuntime.updateThreadSettings(reference.providerSessionId, { model });
-        return updateCodexProviderConfiguration(reference, { currentModel: model });
-      },
-      switchReasoning: async (reference, reasoningLevel) => {
-        await prepareCodexProviderExecution(reference);
-        await codexRuntime.updateThreadSettings(reference.providerSessionId, { reasoningEffort: reasoningLevel });
-        return updateCodexProviderConfiguration(reference, { currentReasoningLevel: reasoningLevel });
-      },
-      switchServiceTier: async (reference, serviceTier) => {
+      switchModel: (reference, model) =>
+        selectCodexTurnConfiguration(reference, { model }, { currentModel: model }),
+      switchReasoning: (reference, reasoningLevel) =>
+        selectCodexTurnConfiguration(reference, { reasoningEffort: reasoningLevel }, { currentReasoningLevel: reasoningLevel }),
+      switchServiceTier: async (reference, serviceTier, context) => {
+        if (context?.modelSelectionReset) return selectCodexTurnConfiguration(reference, { serviceTier }, { currentServiceTier: serviceTier });
         await prepareCodexProviderExecution(reference);
         await codexRuntime.updateThreadSettings(reference.providerSessionId, { serviceTier });
         return updateCodexProviderConfiguration(reference, { currentServiceTier: serviceTier });

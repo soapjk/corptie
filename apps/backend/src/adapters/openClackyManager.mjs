@@ -42,6 +42,7 @@ export class OpenClackyManager {
     };
     this.ownedSessionIds = new Set();
     this.sessions = new Map();
+    this.nextTurnSettings = new Map();
     this.sockets = new Map();
     this.eventCursors = new Map();
     this.deliveryAcks = new Map();
@@ -267,6 +268,7 @@ export class OpenClackyManager {
     this.sockets.delete(sessionId);
     this.ownedSessionIds.delete(sessionId);
     this.sessions.delete(sessionId);
+    this.nextTurnSettings.delete(sessionId);
     this.eventCursors.delete(sessionId);
     this.activeTurns.delete(sessionId);
     this.pendingRecoveryContexts.delete(sessionId);
@@ -317,6 +319,12 @@ export class OpenClackyManager {
       throw openClackyPreDispatchRecoveryError(error, sessionId);
     }
     assertOpenClackySessionRunnable(session);
+    const selected = this.nextTurnSettings.get(sessionId);
+    if (selected) {
+      if (selected.currentModel) await this.patchSetting(sessionId, "model", { model_id: selected.currentModel });
+      if (selected.currentReasoningLevel) await this.patchSetting(sessionId, "reasoning_effort", { reasoning_effort: selected.currentReasoningLevel });
+      if (this.nextTurnSettings.get(sessionId) === selected) this.nextTurnSettings.delete(sessionId);
+    }
     const recoveryContext = this.pendingRecoveryContexts.get(sessionId) ?? null;
     const contextPrompt = mergeOpenClackyRuntimeInstructions(
       recoveryContext,
@@ -386,26 +394,37 @@ export class OpenClackyManager {
     return optionalText(payload?.current_id) ?? optionalText(models[0]?.id);
   }
 
-  async switchModel(sessionId, modelId) {
-    await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/model`, {
-      method: "PATCH",
-      body: { model_id: requiredText(modelId, "modelId") }
-    });
+  async selectSetting(sessionId, session, selection, endpoint, body) {
+    const summary = this.sessions.get(sessionId) ?? session;
+    if ([session?.status, summary?.status].some(status => status === "running" || status === "blocked")
+        || this.nextTurnSettings.has(sessionId)) {
+      const settings = { ...this.nextTurnSettings.get(sessionId), ...selection };
+      this.nextTurnSettings.set(sessionId, settings);
+      return { ...summary, external: { ...summary?.external, ...settings } };
+    }
+    await this.patchSetting(sessionId, endpoint, body);
     return this.refreshOne(sessionId);
   }
 
-  async switchReasoning(sessionId, reasoningLevel) {
-    await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/reasoning_effort`, {
-      method: "PATCH",
-      body: { reasoning_effort: requiredText(reasoningLevel, "reasoningLevel") }
-    });
-    return this.refreshOne(sessionId);
+  patchSetting(sessionId, endpoint, body) {
+    return this.request(`/api/sessions/${encodeURIComponent(sessionId)}/${endpoint}`, { method: "PATCH", body });
+  }
+
+  switchModel(sessionId, modelId, session) {
+    const value = requiredText(modelId, "modelId");
+    return this.selectSetting(sessionId, session, { currentModel: value }, "model", { model_id: value });
+  }
+
+  switchReasoning(sessionId, reasoningLevel, session) {
+    const value = requiredText(reasoningLevel, "reasoningLevel");
+    return this.selectSetting(sessionId, session, { currentReasoningLevel: value }, "reasoning_effort", { reasoning_effort: value });
   }
 
   async refreshOne(sessionId) {
     const payload = await this.request(`/api/sessions/${encodeURIComponent(sessionId)}`);
     const row = payload?.session ?? payload;
     const summary = openClackySessionSummary(row);
+    Object.assign(summary.external, this.nextTurnSettings.get(sessionId));
     this.sessions.set(sessionId, summary);
     return summary;
   }
@@ -526,6 +545,7 @@ export class OpenClackyManager {
     if (event.type === "session_update") {
       const row = event.session ?? { ...(this.sessions.get(sessionId)?.external?.raw ?? {}), ...event, id: sessionId };
       const summary = openClackySessionSummary(row);
+      Object.assign(summary.external, this.nextTurnSettings.get(sessionId));
       this.sessions.set(sessionId, summary);
     }
     const nextDetail = null;

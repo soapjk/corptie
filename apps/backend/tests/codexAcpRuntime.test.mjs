@@ -70,6 +70,30 @@ test("Codex prompt lifecycle carries final text, plan snapshots and exact approv
   await f.runtime.close();
 });
 
+test("busy selection leaves the current prompt alone and the next prompt uses its saved configuration", async () => {
+  const f = fixture();
+  await f.runtime.startThread({ cwd: "/work" });
+  const record = f.runtime.sessions.get("session");
+  const finish = Promise.withResolvers();
+  const calls = [];
+  record.conversation.configure = async (key, value) => calls.push([key, value]);
+  record.conversation.prompt = async () => {
+    calls.push(["prompt"]);
+    f.runtime.markStarted(record);
+    return finish.promise;
+  };
+  await f.runtime.startTurn("session", "first");
+  const done = record.turn.done;
+  const selection = { model: "next", reasoningEffort: "high" };
+  await f.runtime.configureNextTurn("session", selection, "running", () => assert.fail("unexpected reattach"));
+  assert.deepEqual(calls, [["prompt"]]);
+  finish.resolve({ stopReason: "end_turn" });
+  await done;
+  await f.runtime.startTurn("session", "second", selection);
+  assert.deepEqual(calls.slice(1), [["model", "next"], ["thought_level", "high"], ["prompt"]]);
+  await f.runtime.close();
+});
+
 test("only an identity-matched ACP not-found response enters binding recovery", async () => {
   for (const [code, id, expected] of [[-32002, "s", "PROVIDER_SESSION_UNAVAILABLE"], [-32002, "other", -32002], [-32603, "s", -32603]]) {
     const f = fixture(() => { throw Object.assign(new Error("load failed"), { code, data: { sessionId: id } }); });

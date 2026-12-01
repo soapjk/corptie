@@ -43,6 +43,25 @@ test("OpenClacky applies creation reasoning before returning the Session", async
   assert.deepEqual(patch.body, { reasoning_effort: "high" });
 });
 
+test("OpenClacky defers busy model and effort changes until the next dispatch", async () => {
+  const patches = [];
+  const manager = new OpenClackyManager({
+    WebSocket: FakeWebSocket,
+    fetch: async (_url, init = {}) => {
+      if (init.method === "PATCH") patches.push(JSON.parse(init.body));
+      return Response.json({ session: { id: "busy", status: "idle" } });
+    }
+  });
+  const busy = { status: "running", external: { sessionId: "busy" } };
+  await manager.switchModel("busy", "first", busy);
+  await manager.switchModel("busy", "latest", busy);
+  const result = await manager.switchReasoning("busy", "high", busy);
+  assert.equal(result.external.currentModel, "latest");
+  assert.deepEqual(patches, []);
+  await manager.send("busy", "continue");
+  assert.deepEqual(patches, [{ model_id: "latest" }, { reasoning_effort: "high" }]);
+});
+
 test("OpenClacky validates create/send state through REST and sends content through its realtime transport", async () => {
   FakeWebSocket.instances.length = 0;
   const requests = [];

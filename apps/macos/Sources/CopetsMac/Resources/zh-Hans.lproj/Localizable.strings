@@ -345,6 +345,7 @@
 "Load %lld earlier messages" = "加载更早的 %lld 条消息";
 "Session collaboration message from %@" = "来自 %@ 的会话协作消息";
 "Selected: %@" = "已选择：%@";
+"Model and reasoning changes apply next turn." = "模型和推理强度的更改将在下一轮生效。";
 "Reasoning: %@" = "推理强度：%@";
 "Reply..." = "回复…";
 "Reply" = "回复";

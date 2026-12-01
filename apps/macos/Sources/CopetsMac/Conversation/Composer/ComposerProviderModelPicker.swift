@@ -118,6 +118,10 @@ struct ComposerProviderModelPicker<Options: View>: View {
                     }
                 }
                 if current { options() }
+                if current, let session = context.session, session.status == .running || session.status == .blocked {
+                    Text(L10n("Model and reasoning changes apply next turn."))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 if let message = note ?? loadError { Text(message).font(.caption).textSelection(.enabled) }
             }.padding(10).frame(width: 240)
         }

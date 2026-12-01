@@ -375,7 +375,7 @@ test("Claude reasoning effort applies through the live Query and persists on the
   assert.equal(session.items.length, 0);
 });
 
-test("Claude rejects unsupported reasoning levels and rejects a switch during a running Turn", async () => {
+test("Claude rejects unsupported reasoning levels and applies busy selections at the next prompt", async () => {
   const manager = new ClaudeAgentManager();
   manager.start({ id: "claude-reasoning-guard", cwd: "/tmp/project", reasoningLevel: "not-a-level" });
   assert.equal(manager.get("claude-reasoning-guard").currentReasoningLevel, null);
@@ -385,12 +385,20 @@ test("Claude rejects unsupported reasoning levels and rejects a switch during a 
     /Unsupported Claude reasoning level/
   );
 
-  manager.get("claude-reasoning-guard").turnState = "running";
-  await assert.rejects(
-    () => manager.switchReasoning("claude-reasoning-guard", "high"),
-    (error) => error.code === "SESSION_BUSY"
-  );
-  assert.equal(manager.get("claude-reasoning-guard").currentReasoningLevel, null);
+  const session = manager.get("claude-reasoning-guard");
+  const calls = [];
+  session.query = {
+    configure: async (category, value) => calls.push([category, value]),
+    prompt: async () => { calls.push(["prompt"]); return { stopReason: "end_turn" }; }
+  };
+  session.turnState = "running";
+  await manager.switchModel(session.id, "selected");
+  await manager.switchReasoning(session.id, "medium");
+  await manager.switchReasoning(session.id, "high");
+  assert.deepEqual(calls, []);
+  session.turnState = "idle";
+  await manager.send(session.id, "continue");
+  assert.deepEqual(calls, [["model", "selected"], ["thought_level", "high"], ["prompt"]]);
 });
 
 test("Claude reasoning switch restores a persisted Session before applying the level", async () => {
