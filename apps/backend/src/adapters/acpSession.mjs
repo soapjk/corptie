@@ -47,7 +47,7 @@ export async function openAcpSession(connection, { cwd, sessionId, mcpServers = 
   if (!id || (fork && id === sessionId)) throw new Error(`Invalid ${method} session identity`);
   return {
     id, setup,
-    prompt: prompt => agent.request("session/prompt", { sessionId: id, prompt }),
+    prompt: (prompt, metadata) => agent.request("session/prompt", { sessionId: id, prompt, ...(metadata && { _meta: metadata }) }),
     cancel: () => agent.notify("session/cancel", { sessionId: id }),
     steer(prompt) {
       if (!handshake._meta?.steering?.supported) throw unsupported("steering");

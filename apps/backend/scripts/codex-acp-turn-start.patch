@@ -1,0 +1,15 @@
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -57455,5 +57455,12 @@
+             }
+             sessionState.currentTurnId = turnId;
+             pendingTurnStart?.resolve(turnId);
++            const requestTurnId = params._meta?.corptie?.turnId;
++            if (typeof requestTurnId === "string" && requestTurnId) {
++              void new ACPSessionConnection(this.connection, params.sessionId).update({
++                sessionUpdate: "session_info_update",
++                _meta: { corptie: { turnStarted: { turnId: requestTurnId, nativeTurnId: turnId } } }
++              }).catch(error => logger.error("Codex turn start notification failed", error));
++            }
+             if (cursor && liveCursorAnchor !== null && this.protocolVersion === 1) {
+               const cursorUpdate = forkCursorUpdate(turnId, liveCursorAnchor);
