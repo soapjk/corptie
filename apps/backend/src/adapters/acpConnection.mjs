@@ -1,5 +1,6 @@
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { spawnAcpProcess } from "./acpProcess.mjs";
+import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { Readable, Writable } from "node:stream";
@@ -8,8 +9,16 @@ import { ClientApp, ndJsonStream, PROTOCOL_VERSION } from "@agentclientprotocol/
 const require = createRequire(import.meta.url);
 const { version } = require("../../package.json");
 const presets = new Map([
-  ["codex-app-server", ["@agentclientprotocol/codex-acp", "CODEX_HOME", "CODEX_PATH"]],
-  ["claude-sdk", ["@agentclientprotocol/claude-agent-acp", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_EXECUTABLE"]]
+  ["codex-app-server", {
+    resolveManifest: () => require.resolve("@agentclientprotocol/codex-acp/package.json"),
+    accountDirectory: "CODEX_HOME",
+    executableKey: "CODEX_PATH"
+  }],
+  ["claude-sdk", {
+    resolveManifest: () => require.resolve("@agentclientprotocol/claude-agent-acp/package.json"),
+    accountDirectory: "CLAUDE_CONFIG_DIR",
+    executableKey: "CLAUDE_CODE_EXECUTABLE"
+  }]
 ]);
 
 // The caller supplies the credential adapter's complete environment. In particular,
@@ -20,10 +29,11 @@ export async function connectAcpAgent({
 }) {
   const preset = presets.get(providerId);
   if (!preset) throw new Error(`Unknown ACP provider: ${providerId}`);
-  const [name, accountDirectory, executableKey] = preset;
+  const { resolveManifest, accountDirectory, executableKey } = preset;
   if (!env?.[accountDirectory]) throw new Error(`Missing isolated ${accountDirectory}`);
-  const manifest = require.resolve(name + "/package.json");
-  const entry = Object.values(require(manifest).bin)[0];
+  const manifest = resolveManifest();
+  const { bin } = JSON.parse(await readFile(manifest, "utf8"));
+  const entry = Object.values(bin)[0];
   const app = new ClientApp().onNotification("session/update", ({ params }) => onUpdate(params));
   if (onPermission) app.onRequest("session/request_permission", onPermission);
   if (onElicitation) app.onRequest("elicitation/create", onElicitation);
