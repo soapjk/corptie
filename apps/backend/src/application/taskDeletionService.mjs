@@ -41,18 +41,12 @@ export class TaskDeletionService {
     }
   }
 
-  async stopChildExecution(taskId, {gitJobId} = {}) {
+  async stopChildExecution(taskId) {
     await this.cancelStartup?.(taskId);
     await this.backgroundProject?.cancelWakeups(taskId);
     for (const session of await this.store.listSessionsByTask(taskId)) {
       if (!this.stopSession) throw coded("CHILD_STOP_UNAVAILABLE", "缺少子会话停止能力。", 503);
       await this.stopSession(session.id);
-    }
-    const integration = gitJobId && await this.store.getWorktreeIntegrationJob(gitJobId);
-    if (this.backgroundProject && !["running","cancellation_requested","replanning"].includes(integration?.status)) {
-      const binding = await this.store.getTaskDeliveryBinding(taskId);
-      const tree = binding && await this.store.getGitWorktree(binding.worktree_id);
-      if (tree && !tree.isMain) await this.backgroundProject.stop(taskId, tree.canonicalPath || tree.path);
     }
   }
 

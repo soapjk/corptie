@@ -904,11 +904,14 @@ test('native reclamation skips file delivery and purges without a shadow or a co
   assert.equal(fact.reclamationRequested,true);
   assert.deepEqual(await f.service.store.command('requestNativeChildReclamation',[f.child.id,actor]),receipt);
   assert.equal(f.store.selectOne('SELECT COUNT(*) n FROM task_coordination_dispatches').n,0);
-  // A queued child action after reclamation admission must be stopped before capture.
+  // A queued child action after reclamation admission is stopped only after the delivery result is recorded.
   const queued=f.store.enqueueAgentTask({taskId:"op:queued-closeout",agentId:f.agent.agentId,sessionId:"session:child",
     kind:"user",priority:10,text:"later",source:{type:"desktop"}});
   f.deletion.stopSession=async sessionId=>{
     assert.equal(sessionId,"session:child");
+    const delivered = await f.service.repository.getOperation(operationId);
+    assert.equal(delivered.progress.codeDelivered, true);
+    assert.equal(delivered.phase, "cleanup");
     f.store.updateAgentTask(queued.taskId,{status:"cancelled"});
   };
   const final=await settled(f,operationId);
@@ -925,6 +928,20 @@ test('native reclamation skips file delivery and purges without a shadow or a co
   assert.ok(saved.completed_at);
   assert.equal((await history()).items[0].disposition,"reclaimed");
   assert.equal(await f.service.repository.getOperation(operationId),null);
+});
+
+test("a stop failure blocks reclamation after code delivery", async t => {
+  const f = await fixture(t);
+  f.deletion.stopSession = async () => {
+    throw Object.assign(new Error("Process identity cannot be observed."), {code:"RUN_PROCESS_IDENTITY_INDETERMINATE"});
+  };
+  const {operationId} = await f.service.store.command("requestNativeChildReclamation", [f.child.id,actor]);
+  const operation = await settled(f, operationId);
+  assert.equal(operation.state, "blocked");
+  assert.equal(operation.phase, "cleanup");
+  assert.equal(operation.progress.codeDelivered, true);
+  assert.equal(operation.errorCode, "RUN_PROCESS_IDENTITY_INDETERMINATE");
+  assert.ok(f.store.getTask(f.child.id));
 });
 
 for (const mode of ['manual','startup','new','compensatedSession']) test(`unbound failed startup retains every worktree (${mode})`, async t => {
