@@ -53,10 +53,21 @@ test("a stale schema version re-runs the migration pass", async () => {
       sessionKind: "projectChat", projectId: project.id, agentId: agent.agentId });
     store.db.run("DROP TRIGGER reject_work_chat_update");
     store.db.run("UPDATE sessions SET session_kind='workChat' WHERE id=?", [session.id]);
-    store.db.run(`PRAGMA user_version = ${EXPECTED_SCHEMA_VERSION - 1}`);
+    const guardName = "project_session_startup_binding_ready_guard";
+    const readGuard = () => store.selectOne(
+      "SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?", [guardName]
+    ).sql;
+    store.db.run(`DROP TRIGGER ${guardName}`);
+    store.db.run(`CREATE TRIGGER ${guardName} BEFORE UPDATE OF status ON project_session_startup_bindings
+      WHEN NEW.status='ready' AND NEW.tool_contract_hash IS NULL
+      BEGIN SELECT RAISE(ABORT, 'START_PROVIDER_ACTIVATION_PROOF_REQUIRED'); END`);
+    store.db.run("PRAGMA user_version = 19");
     assert.equal(store.migrate(), true, "a stale database must re-run the migration pass");
     assert.equal(store.getSession(session.id).sessionKind, "projectChat");
     assert.equal(store.getSession(session.id).projectId, project.id);
+    const migratedGuard = readGuard();
+    assert.doesNotMatch(migratedGuard, /tool_contract_hash/i);
+    assert.match(migratedGuard, /NEW\.activation_proof_json IS NULL/i);
     assert.throws(() => store.db.run("UPDATE sessions SET session_kind='workChat' WHERE id=?", [session.id]), /SESSION_KIND_INVALID/);
     assert.equal(Number(store.selectOne("PRAGMA user_version").user_version), EXPECTED_SCHEMA_VERSION);
     await store.close();
