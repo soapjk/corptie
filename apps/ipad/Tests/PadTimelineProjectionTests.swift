@@ -122,6 +122,23 @@ struct PadTimelineProjectionTests {
         #expect(workspace.displayEntries.map(\.id) == ["message:u", "process:t", "message:a", "message:pending"])
     }
 
+    @Test func terminalLocalInstructionsStayBeforeLaterSyncedTurns() {
+        let workspace = PadWorkspace()
+        workspace.selection = "session:ordering"
+        let earlier = ClientMessage(id: "earlier", text: "first", createdAt: "2026-12-01T09:00:00Z")
+        let later = ClientMessage(id: "later", text: "last", createdAt: "2026-12-01T09:00:01Z")
+        workspace.messages = [earlier]
+        workspace.outgoingMessages["session:ordering"] = [
+            ClientMessage(id: "stopped", text: "third", submissionState: .cancelled, createdAt: "2026-12-01T09:00:00.800Z"),
+            ClientMessage(id: "failed", text: "second", submissionState: .failed, createdAt: "2026-12-01T09:00:00.400Z")
+        ]
+        workspace.messages.append(later)
+        #expect(workspace.visibleMessages.map(\.id) == ["earlier", "failed", "stopped", "later"])
+        #expect(workspace.displayEntries.last?.id == "message:later")
+        workspace.acknowledgeOutgoing(localID: "failed", messageID: "accepted", sessionID: "session:ordering")
+        #expect(workspace.visibleMessages.map(\.id) == ["earlier", "accepted", "stopped", "later"])
+    }
+
     @Test func planRevisionsUpdateOneProcessCardAndOlderWindowsCannotRollItBack() throws {
         let name = "pad-plan-revision-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!

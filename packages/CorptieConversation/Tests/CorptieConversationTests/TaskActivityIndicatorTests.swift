@@ -23,6 +23,15 @@ struct TaskActivityIndicatorTests {
         #expect(animation.repeatCount.isInfinite)
         #expect(view.ring.strokeEnd == 0.75)
         #expect(view.ring.lineCap == CAShapeLayerLineCap.round)
+        CATransaction.flush()
+        func presentedAngle() throws -> Double {
+            let transform = try #require(view.ring.presentation()?.transform)
+            return atan2(transform.m12, transform.m11)
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        let initialAngle = try presentedAngle()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        #expect(abs(try presentedAngle() - initialAngle) > 0.1)
         let beginTime = animation.beginTime
         view.synchronizeAnimation()
         #expect(view.ring.animation(forKey: "runningRotation")?.beginTime == beginTime)

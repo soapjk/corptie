@@ -102,6 +102,8 @@ final class TaskRunningRingView: NSView {
 
     init() {
         super.init(frame: NSRect(x: 0, y: 0, width: 12, height: 12))
+        // Host the animated layer tree directly inside reusable outline cells.
+        layer = CALayer()
         wantsLayer = true
         ring.fillColor = nil
         ring.strokeColor = color.cgColor
@@ -119,8 +121,9 @@ final class TaskRunningRingView: NSView {
         if ring.superlayer !== layer {
             layer?.addSublayer(ring)
         }
-        ring.frame = bounds
-        ring.path = CGPath(ellipseIn: bounds.insetBy(dx: 1.75, dy: 1.75), transform: nil)
+        ring.bounds = CGRect(origin: .zero, size: bounds.size)
+        ring.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        ring.path = CGPath(ellipseIn: ring.bounds.insetBy(dx: 1.75, dy: 1.75), transform: nil)
         CATransaction.commit()
         synchronizeAnimation()
     }

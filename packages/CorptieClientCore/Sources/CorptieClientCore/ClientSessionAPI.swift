@@ -198,10 +198,10 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         options = try? container.decodeIfPresent([ClientApprovalOption].self, forKey: .options)
     }
 
-    public init(id: String, text: String, submissionState: ConversationProcessState? = nil) {
+    public init(id: String, text: String, submissionState: ConversationProcessState? = nil, createdAt: String? = nil) {
         self.id = id; self.text = text; type = "userMessage"
         turnId = submissionState == nil ? nil : "delivery:local:" + id
-        status = nil; createdAt = nil; queuePosition = nil
+        status = nil; self.createdAt = createdAt; queuePosition = nil
         switch submissionState {
         case .sending, .waiting: userMessageStatus = "queued"
         case .confirmingDelivery:
