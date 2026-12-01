@@ -39,17 +39,31 @@ test("permission approval grants only individually selected requested resources"
 });
 
 
-test("Claude supports multiple selections and custom answers and rejects repeated replies", async () => {
+test("Claude ACP forms accept typed selections and custom text and reject repeated replies", async () => {
   const manager = new ClaudeAgentManager();
   manager.start({ id: "claude:input" });
   const session = manager.get("claude:input");
-  const pending = manager.handleToolRequest(session, "AskUserQuestion", { questions: [
-    { question: "选功能", multiSelect: true, options: [{ label: "A" }, { label: "B" }] }
-  ] });
+  const pending = manager.handleElicitation(session, { mode: "form", message: "选功能",
+    requestedSchema: { type: "object", properties: {
+      feature: { type: "string", enum: ["A", "B"] }, other: { type: "string" }
+    }, required: ["feature", "other"] } });
   const itemId = session.items.at(-1).id;
-  manager.respondToUserInput(session.id, { itemId, answers: { "question-0": ["A", "B", "自定义"] } });
-  assert.equal((await pending).updatedInput.answers["选功能"], "A, B, 自定义");
+  manager.respondToUserInput(session.id, { itemId, answers: { "field-0": ["A"], "field-1": ["自定义"] } });
+  assert.deepEqual({ ...(await pending).content }, { feature: "A", other: "自定义" });
   assert.throws(() => manager.respondToUserInput(session.id, { itemId, answers: {} }), { code: "USER_INPUT_NOT_PENDING" });
+});
+
+test("Claude interaction projection preserves multiple selections and custom answers", async () => {
+  const manager = new ClaudeAgentManager();
+  manager.start({ id: "claude:multi" });
+  const session = manager.get("claude:multi");
+  const model = asyncQuestionInput({ type: "agentMessage", delivery: "async",
+    questions: [{ title: "选功能", options: ["A", "B"] }] });
+  model.questions[0].selectionMode = "multiple";
+  const pending = manager.waitForInteraction(session, model, input => input.answers);
+  manager.respondToUserInput(session.id, { itemId: session.items.at(-1).id,
+    answers: { "question-0": ["A", "B", "自定义"] } });
+  assert.deepEqual(await pending, { "question-0": ["A", "B", "自定义"] });
 });
 
 test("Claude elicitation cancellation releases callbacks; neutral notices do not expose auth output", async () => {

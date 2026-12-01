@@ -78,6 +78,17 @@ test("only an identity-matched ACP not-found response enters binding recovery", 
   }
 });
 
+test("pinned ACP native missing-rollout errors recover only the requested session", async () => {
+  for (const details of ["no rollout found for thread id s", "no rollout found for thread id other", "storage unavailable"]) {
+    const f = fixture(() => { throw Object.assign(new Error("Internal error"), { code: -32603, data: { details } }); });
+    await assert.rejects(f.runtime.resumeThread("s", { cwd: "/work" }), {
+      code: details === "no rollout found for thread id s" ? "PROVIDER_SESSION_UNAVAILABLE" : -32603
+    });
+    assert.equal(f.connections[0].closed, true);
+    assert.equal(f.runtime.sessions.size, 0);
+  }
+});
+
 test("service tier switches use the speed option advertised by the pinned ACP adapter", async () => {
   const setup = { sessionId: "session", configOptions: [{ id: "fast-mode", category: "speed", currentValue: "off" }] };
   const f = fixture((method, input) => method === "session/new" ? setup : {

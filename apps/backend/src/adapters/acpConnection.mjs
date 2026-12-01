@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawnAcpProcess } from "./acpProcess.mjs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { Readable, Writable } from "node:stream";
@@ -27,10 +27,11 @@ export async function connectAcpAgent({
   if (onPermission) app.onRequest("session/request_permission", onPermission);
   if (onElicitation) app.onRequest("elicitation/create", onElicitation);
   signal?.throwIfAborted();
-  const child = spawn(process.execPath, [join(dirname(manifest), entry)], {
+  const processHandle = spawnAcpProcess(process.execPath, [join(dirname(manifest), entry)], {
     cwd, env: executable ? { ...env, [executableKey]: executable } : env,
     stdio: ["pipe", "pipe", "ignore"], windowsHide: true
   });
+  const { child } = processHandle;
   const connection = app.connect(ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout)));
   let stopping = false;
   let failure;
@@ -43,12 +44,12 @@ export async function connectAcpAgent({
   const close = () => {
     stopping = true;
     connection.close();
-    child.kill();
+    return processHandle.stop();
   };
   signal?.addEventListener("abort", close, { once: true });
   void connection.closed.then(() => {
     signal?.removeEventListener("abort", close);
-    child.kill();
+    void processHandle.stop();
     if (!stopping) onDisconnect?.(failure ?? new Error("ACP connection closed"));
   });
   try {
@@ -56,7 +57,7 @@ export async function connectAcpAgent({
       protocolVersion: PROTOCOL_VERSION, clientInfo: { name: "corptie", version }, clientCapabilities
     }, { cancellationSignal: AbortSignal.timeout(timeoutMs), stopWaitingOnCancel: true });
     if (handshake.protocolVersion !== PROTOCOL_VERSION) throw new Error("Unsupported ACP protocol version");
-    return { agent: connection.agent, handshake, close, closed: connection.closed };
+    return { agent: connection.agent, handshake, close, closed: processHandle.closed };
   } catch (error) {
     close();
     throw error;

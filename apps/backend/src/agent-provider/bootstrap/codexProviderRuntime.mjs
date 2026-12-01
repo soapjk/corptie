@@ -121,7 +121,11 @@ export class CodexProviderRuntime {
       return record.summary;
     } catch (error) {
       record.connection?.close();
-      if (sessionId && !fork && error.code === -32002 && error.data?.sessionId === sessionId) {
+      // codex-acp 2.12.1 exposes the native missing-rollout error on resume,
+      // while load returns the ACP resource-not-found response.
+      const missing = (error.code === -32002 && error.data?.sessionId === sessionId)
+        || (error.code === -32603 && error.data?.details === `no rollout found for thread id ${sessionId}`);
+      if (sessionId && !fork && missing) {
         throw Object.assign(new Error("Codex session is missing", { cause: error }),
           { code: "PROVIDER_SESSION_UNAVAILABLE", safeToRetry: true, dispatchState: "not_sent" });
       }
