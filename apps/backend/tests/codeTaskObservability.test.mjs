@@ -1,3 +1,4 @@
+import { NativeDatabase } from "../src/store/nativeDatabase.mjs";
 import assert from "node:assert/strict";
 import { appendFile, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
@@ -634,4 +635,21 @@ test("Session erasure unlinks raw observation files, including on repeated clean
     f.service.eraseSessionFiles(f.identity.logicalSessionId);
     await assert.rejects(readFile(join(f.dataRoot,"observability","test","raw",manifest.objectId)),{code:"ENOENT"});
   } finally { await f.close(); }
+});
+
+
+test("an installed observation schema starts while another connection holds the write lock", async () => {
+  const f = await fixture({ suffix: "startup-write-lock" });
+  const writer = new NativeDatabase(f.store.dbPath);
+  writer.run("BEGIN IMMEDIATE");
+  try {
+    f.store.db.run("PRAGMA busy_timeout = 0");
+    const service = new CodeTaskObservabilityService({ store: f.store, environment: "test",
+      dataRootResolver: () => f.dataRoot, resolveArtifactPin: resolvedArtifactPin });
+    assert.doesNotThrow(() => service.initialize());
+  } finally {
+    writer.run("ROLLBACK");
+    writer.close();
+    await f.close();
+  }
 });

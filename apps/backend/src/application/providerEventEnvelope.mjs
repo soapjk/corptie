@@ -49,7 +49,7 @@ export function mapCodexProviderNotification({ message, binding, liveItems = [],
       : params.item ?? null)
   ), method);
   const type = item?.type === "userInput" && ["item/started", "item/completed"].includes(method)
-    ? "interaction.requested" : item?.type === "warning" ? "execution.notice" : codexEventType(method, params.item, turn);
+    ? "interaction.requested" : ["warning", "system", "error"].includes(item?.type) ? "execution.notice" : codexEventType(method, params.item, turn);
   if (!type) return null;
   // Terminal events must not carry items. Every item is already persisted by
   // its own incremental event; downstream consumers (choice parsing) read the

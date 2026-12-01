@@ -1,3 +1,4 @@
+import { acpNoticeItem } from "../../adapters/acpTimeline.mjs";
 import { mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
 import Ajv from "ajv";
 import { join } from "node:path";
@@ -277,6 +278,10 @@ export class CodexProviderRuntime {
     const turn = record.turn;
     if (!turn) return;
     const kind = update.sessionUpdate;
+    if (kind === "notice") {
+      this.emit(record, "item/completed", { item: { id: randomUUID(), ...acpNoticeItem(update) } });
+      return;
+    }
     if (["user_message_chunk", "agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan"].includes(kind)) this.markStarted(record);
     if (kind === "user_message_chunk" && !turn.userMessageId && update.messageId && update.content?.type === "text"
       && update.content.text === turn.userText) {

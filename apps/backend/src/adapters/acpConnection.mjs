@@ -1,3 +1,4 @@
+import { logError } from "../utils/errorDiagnostics.mjs";
 import { spawnAcpProcess } from "./acpProcess.mjs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
@@ -29,9 +30,32 @@ export async function connectAcpAgent({
   signal?.throwIfAborted();
   const processHandle = spawnAcpProcess(process.execPath, [join(dirname(manifest), entry)], {
     cwd, env: executable ? { ...env, [executableKey]: executable } : env,
-    stdio: ["pipe", "pipe", "ignore"], windowsHide: true
+    stdio: ["pipe", "pipe", "pipe"], windowsHide: true
   });
   const { child } = processHandle;
+  // Drain diagnostics independently of protocol stdout; reuse the host's
+  // redacted log sink rather than discarding agent startup/SQLite errors.
+  child.stderr.setEncoding("utf8");
+  let diagnostic = "";
+  let oversized = false;
+  const report = () => {
+    if (diagnostic && !oversized) logError("provider.acp.stderr", { message: diagnostic }, { providerId });
+    diagnostic = "";
+    oversized = false;
+  };
+  child.stderr.on("data", chunk => {
+    // Redact complete lines so a credential split across stream chunks is
+    // never logged in fragments. Bound buffering even for malformed stderr.
+    const parts = chunk.split("\n");
+    for (let i = 0; i < parts.length; i++) {
+      if (!oversized) {
+        diagnostic += parts[i];
+        if (diagnostic.length > 16_384) { diagnostic = ""; oversized = true; }
+      }
+      if (i < parts.length - 1) report();
+    }
+  });
+  child.stderr.once("end", report);
   const connection = app.connect(ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout)));
   let stopping = false;
   let failure;
@@ -54,7 +78,8 @@ export async function connectAcpAgent({
   });
   try {
     const handshake = await connection.agent.request("initialize", {
-      protocolVersion: PROTOCOL_VERSION, clientInfo: { name: "corptie", version }, clientCapabilities
+      protocolVersion: PROTOCOL_VERSION, clientInfo: { name: "corptie", version },
+      clientCapabilities: { ...clientCapabilities, session: { ...clientCapabilities.session, notices: {} } }
     }, { cancellationSignal: AbortSignal.timeout(timeoutMs), stopWaitingOnCancel: true });
     if (handshake.protocolVersion !== PROTOCOL_VERSION) throw new Error("Unsupported ACP protocol version");
     return { agent: connection.agent, handshake, close, closed: processHandle.closed };

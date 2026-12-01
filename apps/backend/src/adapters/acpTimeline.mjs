@@ -1,3 +1,9 @@
+// ACP notices are execution diagnostics, never model-authored answer text.
+export function acpNoticeItem(update) {
+  return { type: update.severity === "error" ? "error" : update.severity === "warning" ? "warning" : "system",
+    text: [update.title, update.description].filter(Boolean).join("\n"), status: "completed" };
+}
+
 // Project the protocol stream onto the existing conversation writer. Session
 // setup and replay happen before the live turn, so they never append history.
 export function projectAcpUpdate(manager, session, update) {
@@ -11,6 +17,10 @@ export function projectAcpUpdate(manager, session, update) {
   if (session.turnState === "idle") return;
   session.updatedAt = new Date().toISOString();
   const kind = update.sessionUpdate;
+  if (kind === "notice") {
+    manager.appendItem(session, acpNoticeItem(update));
+    return;
+  }
   if (kind === "agent_message_chunk" && update.content?.type === "text") {
     if (session.streamMessageId !== update.messageId) session.streamingAssistant = null;
     session.streamMessageId = update.messageId;
