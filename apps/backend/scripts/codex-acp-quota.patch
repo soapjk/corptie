@@ -1,0 +1,22 @@
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -59095,11 +59095,16 @@
+-if (process.argv[2] === "corptie-refresh-account") {
++if (["corptie-refresh-account", "corptie-read-quota"].includes(process.argv[2])) {
+   const native = startCodexConnection(process.env.CODEX_PATH, process.env, ["app-server", "-c", 'cli_auth_credentials_store="file"']);
+   const timer = setTimeout(() => native.process.kill("SIGKILL"), 20000);
+   try {
+     const client = new CodexAppServerClient(native.connection);
+     await client.initialize({ clientInfo: { name: "corptie", version: "1" }, capabilities: null });
+-    await client.accountRead({ refreshToken: true });
+-  } catch {
++    if (process.argv[2] === "corptie-read-quota") {
++      process.stdout.write(JSON.stringify(await client.accountRateLimitsRead()));
++    } else {
++      await client.accountRead({ refreshToken: true });
++    }
++  } catch (error) {
++    if (process.argv[2] === "corptie-read-quota") console.error(error.message);
+     process.exitCode = 1;
+   } finally {
+     clearTimeout(timer);

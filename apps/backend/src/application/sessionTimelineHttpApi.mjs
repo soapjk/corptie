@@ -3,7 +3,7 @@ import { DEFAULT_SESSION_HISTORY_WINDOW, MAX_SESSION_HISTORY_PAGE, normalizeSess
 
 export function handleSessionTimelineHttpRequest({
   request, response, url, store, sessionApplicationService, coordinationProgress,
-  getStoredSessionSnapshot, getTimelineReadPool, readSessionUsage,
+  getStoredSessionSnapshot, getTimelineReadPool, readSessionUsage, quotaMonitor,
   readSessionHistory, readSessionTimelineWindow, publishStateChangesIfNeeded,
   readJson, sendJson, unifiedErrorStatus
 }) {
@@ -98,6 +98,10 @@ export function handleSessionTimelineHttpRequest({
       sendJson(response, 400, { error: "Provider is required." });
     } else {
       Promise.resolve().then(async () => {
+        if (provider === quotaMonitor?.providerId) {
+          const quota = await quotaMonitor.read(model);
+          return sendJson(response, 200, { ...quota, context: null });
+        }
         const usage = await store.getProviderModelUsage(provider, model);
         const scope = usage?.account?.accountScope;
         const matches = typeof scope === "string" && scope.length > 0

@@ -3,7 +3,7 @@ import { loadSessionUsageSnapshot } from "./sessionUsageSnapshot.mjs";
 // Stored context usage is authoritative; account quota refresh goes through the
 // shared Session application service, never a concrete Provider transport.
 export function createSessionUsageReader({
-  store, sessionApplicationService, publishTimeline, resetForecastForSession, readOnly = false
+  store, sessionApplicationService, quotaMonitor, publishTimeline, resetForecastForSession, readOnly = false
 }) {
   const recent = new Map();
   const pending = new Map();
@@ -46,6 +46,16 @@ export function createSessionUsageReader({
       && storedContext.providerId === providerId
       && (storedContext.model ?? null) === model
       && (!storedContext.bindingId || !route?.bindingId || storedContext.bindingId === route.bindingId);
+    if (providerId === quotaMonitor?.providerId) {
+      const quota = await quotaMonitor.read(model);
+      if (requireFreshAccount && !quota.accountFresh) {
+        throw Object.assign(new Error("No current account quota snapshot"), { code: "ACCOUNT_USAGE_REFRESH_FAILED" });
+      }
+      return { ...quota, context: contextMatchesRoute ? storedContext.context : null, contextLoadFailed: false,
+        resetForecast: resetForecastForSession(session),
+        route: { providerId, model, bindingId: route?.bindingId ?? null,
+          routingVersion: route?.routingVersion ?? logical?.routingVersion ?? null } };
+    }
     const storedProviderModel = await store.getProviderModelUsage(providerId, model);
     const scope = readOnly ? null : await currentScope(sessionId, providerId);
     const key = scope ? JSON.stringify([providerId, scope, model]) : null;
@@ -95,6 +105,7 @@ export function createSessionUsageReader({
     const logical = await store.getLogicalSessionByLegacySessionId?.(sessionId);
     const providerId = logical?.activeBinding?.providerId ?? session.external?.provider ?? "unknown";
     const model = session.external?.currentModel ?? null;
+    if (providerId === quotaMonitor?.providerId) return (await quotaMonitor.read(model)).account;
     const account = (await store.getProviderModelUsage(providerId, model))?.account;
     const scope = readOnly ? null : await currentScope(sessionId, providerId);
     return account && (!scope || account.accountScope === scope) ? account : { available: false, provider: providerId, model };
