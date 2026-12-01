@@ -105,7 +105,7 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         XCTAssertFalse(result.projects.contains { $0.id == chat.id })
     }
 
-    func testShadowNestsUnderItsOwnerRegardlessOfOrderOrSharedTask() throws {
+    func testShadowIsHiddenWithOrWithoutItsOwner() throws {
         let parent = SessionRowModel(session: try session("parent", projectID: "p", taskID: "task"))
         let sibling = SessionRowModel(session: try session("other", projectID: "p", taskID: "task"))
         var shadow = try session("shadow", projectID: "p", taskID: "task")
@@ -115,9 +115,17 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         let child = SessionRowModel(session: try JSONDecoder().decode(TaskSession.self, from: JSONEncoder().encode(shadow)))
         let sections = ConsoleFlatSessionList<EmptyView>.partitionedRows([child, sibling, parent], sort: .standard)
         XCTAssertEqual(sections.projects.map(\.id), [sibling.id, parent.id])
-        XCTAssertEqual(sections.children[ConsoleNativeOutlineEntry.session(parent).id]?.map(\.id), [child.id])
+        let store = SessionIndexStore()
+        store.replaceAll(with: [shadow, parent.session])
+        XCTAssertEqual(store.rows.map(\.id), [parent.id])
+        XCTAssertEqual(store.taskSessionLookup.firstSession(for: "task")?.id, parent.id)
         let missingParent = ConsoleFlatSessionList<EmptyView>.partitionedRows([child], sort: .standard)
-        XCTAssertEqual(missingParent.projects.map(\.id), [child.id])
+        XCTAssertTrue(missingParent.projects.isEmpty)
+        shadow.shadowOwnerSessionId = nil
+        shadow.sessionPurpose = .coordinationShadow
+        let decoded = try JSONDecoder().decode(TaskSession.self, from: JSONEncoder().encode(shadow))
+        store.replaceAll(with: [decoded, parent.session])
+        XCTAssertEqual(store.rows.map(\.id), [parent.id])
     }
 
     func testChatAlwaysShowsFiveMostRecentAndShowMoreRevealsTheRest() throws {

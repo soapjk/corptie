@@ -75,7 +75,7 @@ struct TaskSessionLookup {
             if let old = byID[update.sessionID] {
                 if let id = old.taskId { tasks.insert(id) }
                 if let id = old.projectId { projects.insert(id) }
-                if old.taskId != update.session.taskId || chatProject(old) != chatProject(update.session) {
+                if old.taskId != update.session.taskId || chatProject(old) != chatProject(update.session) || old.isCoordinationShadow != update.session.isCoordinationShadow {
                     removeMembership(old); addMembership(update.session)
                 }
             } else { addMembership(update.session) }
@@ -94,6 +94,7 @@ struct TaskSessionLookup {
         session.resolvedSessionKind == .projectChat && session.archived != true ? session.projectId : nil
     }
     private mutating func addMembership(_ session: TaskSession) {
+        guard !session.isCoordinationShadow else { return }
         if let id = session.taskId { taskMembers[id, default: []].append(session.id) }
         if let id = chatProject(session) { projectChatMembers[id, default: []].append(session.id) }
     }
@@ -286,7 +287,10 @@ final class SessionIndexStore: ObservableObject {
     }
 
     var rows: [SessionRowModel] {
-        orderedIDs.compactMap { rowsByID[$0] }
+        orderedIDs.compactMap { id in
+            guard let row = rowsByID[id], !row.session.isCoordinationShadow else { return nil }
+            return row
+        }
     }
 
     func row(id: String) -> SessionRowModel? {

@@ -155,6 +155,8 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
         return projectId?.isEmpty == false ? .projectChat : .legacy
     }
 
+    var isCoordinationShadow: Bool { sessionPurpose == .coordinationShadow || shadowOwnerSessionId != nil }
+
     var hasValidProductClassification: Bool {
         resolvedSessionKind != .legacy
     }
@@ -269,6 +271,7 @@ extension TaskSession {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         boundParentTaskId = try values.decodeIfPresent(String.self, forKey: .boundParentTaskId)
+        sessionPurpose = try values.decodeIfPresent(SessionPurpose.self, forKey: .sessionPurpose)
         shadowOwnerSessionId = try values.decodeIfPresent(String.self, forKey: .shadowOwnerSessionId)
         verificationPause = try values.decodeIfPresent(ClientVerificationPause.self, forKey: .verificationPause)
         id = try values.decode(String.self, forKey: .id)

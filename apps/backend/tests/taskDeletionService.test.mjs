@@ -384,3 +384,22 @@ test("conflict cleanup preserves borrowed tasks and only deletes the job's dedic
     assert.deepEqual(requested,id === "borrowed" ? [] : [id]);
   }
 });
+
+test("replaying queued cleanup resumes the same claim after write admission timeout", async () => {
+  const { service } = fixture();
+  const actor = { type: "startup_cleanup", id: "startup:one" };
+  const operation = { taskId: "task:one", operationId: "deletion:one", state: "queued", input: { actor } };
+  let claims = 0;
+  service.store = {
+    readFailedTaskDeletion: () => null,
+    getTaskDeletionOperationByKey: () => operation,
+    getTaskDeletionOperation: () => operation,
+    claimTaskDeletionPass: () => {
+      if (++claims === 1) throw Object.assign(new Error("queue timeout"), { code: "STORE_QUEUE_TIMEOUT", outcome: "not_submitted" });
+      return { settled: { ...operation, state: "succeeded" } };
+    }
+  };
+  await Promise.all([1, 2].map(() => service.request(operation.taskId, { idempotencyKey: actor.id }, actor)));
+  assert.equal((await service.inFlight.get(operation.operationId)).state, "succeeded");
+  assert.equal(claims, 2);
+});
