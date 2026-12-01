@@ -14,6 +14,7 @@ import {
 export class ForkingWorkspaceTransitionManager {
   constructor(options) {
     this.store = options.store;
+    this.prepareCandidateAttachment = options.prepareCandidateAttachment;
     this.providerPort = options.providerPort;
     if (!this.providerPort) throw new TypeError("Workspace transition manager requires a Provider session port.");
     this.requiredInstructionSources = options.requiredInstructionSources
@@ -202,6 +203,10 @@ export class ForkingWorkspaceTransitionManager {
         worktreeId: target.worktreeId
       });
       const globalInstructionSources = await this.globalInstructionSources();
+      if (this.prepareCandidateAttachment) {
+        const attachment = await this.prepareCandidateAttachment(logical, newBindingId);
+        input = { ...input, ...attachment };
+      }
       const permission = logical.activeBinding.permissionSnapshot ?? {};
       const threadOptions = {
         instructionSources: requiredTargetSources,
@@ -464,6 +469,10 @@ export class ForkingWorkspaceTransitionManager {
     let handoffTurnId = null;
     let toolConfirmation = null;
     try {
+      if (this.prepareCandidateAttachment) {
+        const attachment = await this.prepareCandidateAttachment(logical, newBindingId);
+        input = { ...input, ...attachment };
+      }
       const threadOptions = {
         cwd: targetCwd,
         instructionSources: await this.requiredInstructionSources({ cwd: targetCwd, repositoryId: target.repositoryId, worktreeId: target.worktreeId }),

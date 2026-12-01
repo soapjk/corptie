@@ -567,8 +567,10 @@ test("prospective replacement bindings preserve the explicitly requested Tool do
     logicalSessionId: "logical:replacement",
     sessionKind: "legacy",
     desiredToolDomains: ["memory"]
-  });
+  }, { candidateBindingId: "binding:candidate" });
 
+  assert.equal(attachments[0].metadata.providerBindingId, "binding:candidate");
+  assert.equal(prepared.materialization.status, "pending_binding");
   assert.deepEqual(prepared.materialization.desiredDomains, ["memory"]);
   assert.equal(attachments.length, 1);
   assert.ok(Array.isArray(attachments[0].tools));

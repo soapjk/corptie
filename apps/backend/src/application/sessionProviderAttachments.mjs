@@ -23,14 +23,11 @@ export function createSessionProviderAttachments({
       ?? await ensureCollaborationAgentForSession(session);
     if (!agent?.agentId) return {};
     const metadata = await sessionToolMetadata(session);
-    if (options.prospectiveBinding === true) {
-      const logical = metadata.logicalSessionId
-        ? await store.getLogicalSession(metadata.logicalSessionId)
-        : null;
-      const current = logical?.activeBinding?.bindingId
+    if (options.candidateBindingId) {
+      const current = metadata.logicalSessionId && options.sourceBindingId
         ? await store.getSessionToolCatalogMaterialization(
-            logical.logicalSessionId,
-            logical.activeBinding.bindingId
+            metadata.logicalSessionId,
+            options.sourceBindingId
           )
         : null;
       delete metadata.providerBindingId;
@@ -44,7 +41,7 @@ export function createSessionProviderAttachments({
     const prepared = await toolHostService.prepareSession("codex-app-server", {
       actorId: agent.agentId,
       ...metadata
-    });
+    }, { candidateBindingId: options.candidateBindingId });
     return prepared?.providerAttachment ?? {};
   }
 

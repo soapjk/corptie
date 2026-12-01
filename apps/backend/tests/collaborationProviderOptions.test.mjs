@@ -46,7 +46,7 @@ test("Codex context is scoped to Session, Project and Task with loopback MCP con
 
 test("Claude preserves its attachment shape without a Provider-native plugin", async () => {
   const { options } = fixture();
-  const result = await options.claudeCollaborationRuntimeOptionsWithAgentContext("agent", { sessionId: "session" });
+  const result = await options.claudeCollaborationRuntimeOptionsWithAgentContext("agent", { sessionId: "session", providerBindingId: "binding" });
   assert.equal(result.systemPrompt.preset, "claude_code");
   assert.ok(result.systemPrompt.append.startsWith("Agent context\n\n"));
   // Skills arrive through the Corptie gateway; a Claude plugin would be a second
@@ -58,6 +58,15 @@ test("Claude preserves its attachment shape without a Provider-native plugin", a
   assert.equal(server.alwaysLoad, true);
   const detached = await options.claudeCollaborationRuntimeOptionsWithAgentContext("agent");
   assert.deepEqual(detached.mcpServers, {});
+});
+
+test("pre-binding attachments defer the gateway for both stdio providers", async () => {
+  const { options } = fixture();
+  const metadata = { sessionId: "session" };
+  const codex = await options.collaborationProviderRuntimeOptionsWithAgentContext("agent", metadata);
+  const claude = await options.claudeCollaborationRuntimeOptionsWithAgentContext("agent", metadata);
+  assert.deepEqual(codex.config.mcp_servers, {});
+  assert.deepEqual(claude.mcpServers, {});
 });
 
 test("authorized collaboration requests retain execution authority across Providers and Session kinds", async () => {
@@ -110,6 +119,7 @@ test("OpenClacky bootstrap includes the same collaboration execution authority a
     configuredOpenClackyBaseURL: "http://127.0.0.1:12345",
     corptieOpenClackyRuntimePaths: { runtimeRoot: "/runtime/openclacky" },
     store: { settings: () => ({}) },
+    eventStore: { readProviderIngressContext: async () => ({}) },
     collaborationAgentContextInstructions: async () => "Agent context"
   });
   for (const sessionKind of ["worker", "projectChat", "assistantChat"]) {

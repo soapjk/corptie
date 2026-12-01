@@ -2,7 +2,6 @@ export async function switchProviderWorkspaceRoute(reference, input, {
   resolveLogical,
   checkpointFor,
   transitionManager,
-  collaborationOptionsFor = async () => ({}),
   emitEvent,
   missingRouteMessage
 }) {
@@ -16,8 +15,7 @@ export async function switchProviderWorkspaceRoute(reference, input, {
     targetWorktreeId: input.targetWorkspaceId,
     activeTurnId: checkpoint.activeTurnId,
     lastCompletedTurnId: checkpoint.lastCompletedTurnId,
-    continuationPrompt: input.continuationPrompt,
-    ...await collaborationOptionsFor(sessionId)
+    continuationPrompt: input.continuationPrompt
   });
   emitEvent(
     result.status === "waitingForTurn"
@@ -33,7 +31,7 @@ export function createProviderWorkspaceSwitches({
   store, ensureLogicalRouteForCodexSession, sessionTransitionCheckpoint,
   workspaceTransitionManager, claudeWorkspaceTransitionManager,
   openClackyWorkspaceTransitionManager,
-  collaborationThreadOptionsForSession, emitEvent
+  emitEvent
 }) {
   async function resolveBoundLogical(reference) {
     const logical = (reference.logicalSessionId
@@ -53,7 +51,6 @@ export function createProviderWorkspaceSwitches({
       },
       checkpointFor: sessionTransitionCheckpoint,
       transitionManager: workspaceTransitionManager,
-      collaborationOptionsFor: collaborationThreadOptionsForSession,
       emitEvent,
       missingRouteMessage: "Session has no active workspace route."
     });

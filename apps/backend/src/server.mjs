@@ -990,6 +990,11 @@ async function workspaceHandoffModelWindow(providerId, model) {
 const workspaceTransitionManager = new ForkingWorkspaceTransitionManager({
   store: domainStore,
   providerPort: codexRuntime,
+  prepareCandidateAttachment: (logical, providerBindingId) =>
+    collaborationThreadOptionsForSession(logical.legacySessionId, {
+      candidateBindingId: providerBindingId,
+      sourceBindingId: logical.activeBinding.bindingId
+    }),
   sourceTimelineItems: storedTransitionTimelineItems,
   compressHandoff: compressWorkspaceHandoff,
   resolveModelWindow: workspaceHandoffModelWindow,

@@ -135,17 +135,14 @@ test("a removed logical route cannot be treated as an unbound legacy Session", a
   assert.deepEqual(f.calls, []);
 });
 
-test("restart awaits one coherent checkpoint after asynchronous tool preparation", async () => {
+test("restart passes the current checkpoint without preparing a source-binding attachment", async () => {
   const f = attachRoute(fixture());
-  f.lifecycle.collaborationThreadOptionsForSession = async () => {
-    f.state.checkpoint = { activeTurnId: "turn:new", lastCompletedTurnId: "turn:complete" };
-    return { fixture: true };
-  };
+  f.state.checkpoint = { activeTurnId: "turn:new", lastCompletedTurnId: "turn:complete" };
+  f.lifecycle.collaborationThreadOptionsForSession = () => assert.fail("attachment prepared before target binding");
   f.lifecycle.workspaceTransitionManager = { async restartSession(input) {
     assert.equal(input.activeTurnId, "turn:new");
     assert.equal(input.lastCompletedTurnId, "turn:complete");
     assert.equal(input.logicalSessionId, "logical:test");
-    assert.equal(input.fixture, true);
     return { status: "waitingForTurn", transition: {} };
   } };
   let emitted = false;
