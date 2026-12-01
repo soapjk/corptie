@@ -416,7 +416,18 @@ export class SessionApplicationService {
         ? { providerBindingId: reference.bindingId ?? reference.providerBindingId }
         : {})
     });
-    await this.#ensureRequiredDomains(materializationContext);
+    try {
+      await this.#ensureRequiredDomains(materializationContext);
+    } catch (error) {
+      if (!providerObservationCanBeRepaired(error)) throw error;
+      // Generated MCP receipts may only become observable after resuming the
+      // Provider with the prepared attachment. Use the same gate as dispatch.
+      const ready = await this.ensureActiveBindingToolsReady(sessionId, {
+        expectedProviderBindingId: reference.bindingId ?? reference.providerBindingId
+      });
+      assertSameBinding(reference, ready.reference);
+      assertSameToolScope(reference, ready.reference);
+    }
     const toolHost = this.toolHostService && actorId
       ? await this.toolHostService.prepareSession(reference.providerId, materializationContext)
       : null;

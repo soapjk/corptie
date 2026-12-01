@@ -630,7 +630,7 @@ test("existing Worker Session checks required domains after message admission", 
   }]);
 });
 
-test("empty-domain bindings still prove the baseline Tool Host materialization", async () => {
+test("binding readiness and execution preparation both prove baseline Tool Host materialization", async () => {
   const calls = [];
   let prepared = false;
   const pendingMaterialization = { status: "applying", record: { desiredVersion: "v1" } };
@@ -640,6 +640,7 @@ test("empty-domain bindings still prove the baseline Tool Host materialization",
     transport: "fake",
     capabilities: [
       AGENT_PROVIDER_CAPABILITIES.SESSION_RESUME,
+      AGENT_PROVIDER_CAPABILITIES.SESSION_EXECUTION_PREPARE,
       AGENT_PROVIDER_CAPABILITIES.TOOL_HOST_ATTACH
     ]
   }, {
@@ -647,6 +648,10 @@ test("empty-domain bindings still prove the baseline Tool Host materialization",
     resumeSession: async () => {
       calls.push("resume");
       return { id: "session:baseline" };
+    },
+    prepareExecution: async () => {
+      calls.push("prepareExecution");
+      return { prepared: true };
     }
   });
   const service = new SessionApplicationService({
@@ -676,17 +681,26 @@ test("empty-domain bindings still prove the baseline Tool Host materialization",
     },
     toolHostService: {
       async prepareSession(_providerId, _context, options) {
-        assert.strictEqual(options.preparedMaterialization, pendingMaterialization);
+        if (prepared) return { providerAttachment: {} };
+        assert.strictEqual(options?.preparedMaterialization, pendingMaterialization);
         calls.push("prepare");
+        return { providerAttachment: {}, materialization: pendingMaterialization };
+      },
+      async confirmPreparedSession() {
+        calls.push("confirm");
         prepared = true;
-        return { providerAttachment: {} };
       }
     }
   });
 
   await service.ensureActiveBindingToolsReady("logical:baseline");
 
-  assert.deepEqual(calls, ["gate", "prepare", "resume", "gate"]);
+  assert.deepEqual(calls, ["gate", "prepare", "resume", "confirm", "gate"]);
+
+  calls.length = 0;
+  prepared = false;
+  assert.deepEqual(await service.prepareExecution("logical:baseline"), { prepared: true });
+  assert.deepEqual(calls, ["gate", "gate", "prepare", "resume", "confirm", "gate", "prepareExecution"]);
 });
 
 test("permanent materialization errors do not trigger a second Provider application", async () => {
