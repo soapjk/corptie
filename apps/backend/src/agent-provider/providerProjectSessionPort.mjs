@@ -4,6 +4,8 @@
  */
 export class ProviderProjectSessionPort {
   constructor(options = {}) {
+    this.prepareSessionContext = options.prepareSessionContext;
+    this.warmSessionRuntime = options.warmSessionRuntime;
     this.create = options.createSession;
     this.workspaceBinding = options.workspaceBinding;
     this.activate = options.activateSession;

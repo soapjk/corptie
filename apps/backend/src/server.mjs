@@ -926,7 +926,7 @@ const { loadCodexModels, loadClaudeModels, invalidateProviderModels, modelCatalo
     selectedCredentialEnvironment(process.env, "claude-sdk", providerRuntimeSettings?.sources["claude-sdk"])) ?? process.env
 });
 const { ensureCodexSessionPermissions, resolvedNewCodexRuntimeConfig } = createCodexSessionConfiguration({
-  store:storeSettings, upsertManagedCodexSession, loadCodexModels,
+  store:storeSettings, upsertManagedCodexSession,
   readDefaultConfig: () => readCodexDefaultConfig(codexEnvironmentRegistry.current.home)
 });
 const codexRuntime = createCodexEnvironmentRuntime({
@@ -3189,6 +3189,7 @@ const {
 const { runProviderStartupMaintenance } = createProviderStartupMaintenance({
   resumeSessionPreparationsAtStartup: () => sessionBindingReadinessProbe.preparations.resumeAtStartup(),
   projectSessionStartupCoordinator, projectToolsetInitializer,
+  recoverSandboxTurns: () => projectSessionStartApplicationService.managedSandboxCoordinator.recoverPendingTurns(),
   environmentName, bundledAgentMemoryPath, collaborationMcpServerPath,
   codexRuntime, openClackyManager, emptyCodexBindingPreflight,
   toolBootstrapBindingPreflight, setProviderRuntimeReadiness,

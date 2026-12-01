@@ -51,7 +51,7 @@ export class WorktreeStartupPreparer {
       isDetached: prepared.isDetached,
       inventoryVersion: prepared.inventoryVersion,
       reused: true
-    } : await measureStartup(timing, "worktree.ensure-workspace", span => this.ensureWorkspace({ task, session: null,
+    } : await measureStartup(timing, "worktree.ensure-workspace", span => this.ensureWorkspace({ task, session: null, sessionContext: input.sessionContext,
       ...(span ? { startupTiming: span } : {}), ...(baseContext ? { baseContext } : {}) }));
     if (workspace.workspaceMode === "unborn-main") {
       throw coded("START_SOURCE_IDENTITY_UNAVAILABLE", "Unborn Repository has no commit/tree for a dedicated Project Session.", false);

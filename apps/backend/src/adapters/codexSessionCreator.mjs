@@ -7,6 +7,12 @@ import {
   normalizeCodexSandbox, normalizeCodexApprovalPolicy, withCodexSessionPermissions
 } from "../utils/codexPermissions.mjs";
 
+function isModelSelectionError(error) {
+  const code = String(error.data?.code ?? error.code ?? "").toLowerCase();
+  if (["model_not_found", "unsupported_model", "invalid_model", "unsupported_reasoning_effort"].includes(code)) return true;
+  return /(?:unknown|unsupported|invalid) (?:model(?: name)?|reasoning effort)\b|\b(?:model|reasoning effort) [^\n]{0,100}(?:is not supported|not found|does not exist)/i.test(error.message ?? "");
+}
+
 export function createCodexSessionCreator({
   collaborationCore, codexRuntime, resolvedNewCodexRuntimeConfig, loadCodexModels,
   collaborationThreadOptionsWithAgentContext, withPersistedCodexToolConfirmation,
@@ -50,7 +56,7 @@ async function createCodexProviderSessionNow(input = {}, forkSource = null) {
       modelProvider: input.modelProvider,
       ...providerThreadOptions,
       model: runtime.model,
-      ...(explicitConfig ? { config: { ...providerThreadOptions.config, model_reasoning_effort: effort } } : {}),
+      ...(runtime.reasoningLevel ? { config: { ...providerThreadOptions.config, model_reasoning_effort: runtime.reasoningLevel } } : {}),
       developerInstructions: [providerThreadOptions.developerInstructions, input.recoveryContext]
         .filter(Boolean).join("\n\n") || undefined
     };
@@ -64,7 +70,7 @@ async function createCodexProviderSessionNow(input = {}, forkSource = null) {
           })
         : await measureCurrentStartup("codex.thread-start", () => codexRuntime.startThread(threadOptions));
     } catch (error) {
-      if (explicitConfig) {
+      if (isModelSelectionError(error)) {
         // Preserve the original creation error and never replay a possibly accepted request.
         void measureCurrentStartup("codex.refresh-models-after-create-error", async () =>
           loadCodexModels({ refresh: true })).catch(() => {});

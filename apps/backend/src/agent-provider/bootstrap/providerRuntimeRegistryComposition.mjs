@@ -35,6 +35,7 @@ export function createProviderRuntimeRegistryComposition({
       connectComputerUseRuntime: (config, options) => connectCodexComputerUseRuntime(config,
         { ...options, ...(codexCommand ? { command: codexCommand } : {}) }),
       prepareSessionInput: prepareCodexProviderSessionInput,
+      warmSessionRuntime: () => codexRuntime.initialize(),
       createSession: createCodexProviderSession,
       forkSession: forkCodexSession,
       resumeSession: resumeCodexProviderSession,

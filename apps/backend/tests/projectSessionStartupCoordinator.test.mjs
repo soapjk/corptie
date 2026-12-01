@@ -312,7 +312,7 @@ test("an existing Worker Session rejects a second startup before side effects", 
   } finally { await cleanup(f); }
 });
 
-test("accepts the first Turn before committing a complete hash-verifiable StartupBindingReceipt", async () => {
+test("commits a hash-verifiable StartupBindingReceipt before admitting the first Turn", async () => {
   const f = await fixture();
   try {
     const result = await f.service.start(input());
@@ -329,7 +329,7 @@ test("accepts the first Turn before committing a complete hash-verifiable Startu
     assert.equal(f.service.verifyReceipt(result.receipt), true);
     assert.equal(f.calls.activate, 1);
     assert.deepEqual(
-      f.store.selectAll("SELECT event FROM project_session_startup_audit ORDER BY created_at, rowid").map((row) => row.event),
+      f.store.selectAll("SELECT event FROM project_session_startup_audit ORDER BY created_at, rowid").map((row) => row.event).filter(event => !event.startsWith("startup.effect_")),
       ["startup.allocated", "startup.worktree_prepared", "startup.session_bound", "startup.provider_bound", "startup.provider_activated", "startup.ready"]
     );
   } finally { await cleanup(f); }
@@ -431,12 +431,12 @@ test("initial Turn failure is explicit and the same idempotency key retries with
     assert.equal(f.store.getTask("task:one").execution_status, "idle");
     assert.equal(
       f.store.selectOne("SELECT state FROM project_session_startup_operations").state,
-      "provider_bound"
+      "ready"
     );
     assert.equal(f.calls.create, 1);
     const replay = await f.service.start(input());
     assert.equal(replay.status, "ready");
-    assert.equal(replay.idempotentReplay, false);
+    assert.equal(replay.idempotentReplay, true);
     assert.equal(replay.turnDispatch.status, "accepted");
     assert.equal(f.calls.create, 1);
     assert.equal(attempts, 2);
@@ -767,6 +767,11 @@ test("slow workspace and Provider preparation retain one creation identity witho
   const providerGate = new Promise(resolve => { releaseProvider = resolve; });
   const workspaceEntered = new Promise(resolve => { enteredWorkspace = resolve; });
   const providerEntered = new Promise(resolve => { enteredProvider = resolve; });
+  const warm = Promise.withResolvers();
+  f.service.providerProjectSessionPort.warmSessionRuntime = async () => {
+    await workspaceEntered;
+    warm.resolve();
+  };
   const prepare = f.service.prepareWorktree;
   const create = f.service.providerProjectSessionPort.createSession;
   const durations = {};
@@ -788,7 +793,7 @@ test("slow workspace and Provider preparation retain one creation identity witho
   try {
     const command = { ...input("start:controlled-slow"), dispatchInitialTurn: false };
     first = f.service.start(command);
-    await workspaceEntered;
+    await warm.promise;
     duplicate = f.service.start(command);
     assert.equal(f.calls.create, 0);
     assert.equal(f.store.getTask("task:one").current_session_id, null);

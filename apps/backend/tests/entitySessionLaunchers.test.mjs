@@ -18,7 +18,7 @@ function fixture() {
     agentProviderRegistry: { supports: () => false },
     environmentName: "development",
     resolveSessionProviderId: (id) => id === "known" ? "test-provider" : null,
-    createSessionThroughApplication: async (...args) => { calls.push(["create", ...args]); return { id: "created" }; }
+    createSessionThroughApplication: async (...args) => { calls.push(["create", ...args]); const session = { id: "created" }; return await args[3]?.(session) ?? session; }
   });
   return { calls, launchers,projectService };
 }

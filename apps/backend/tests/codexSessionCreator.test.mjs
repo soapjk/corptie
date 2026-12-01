@@ -1,4 +1,5 @@
 import test from "node:test";
+import { createCodexSessionConfiguration } from "../src/adapters/codexSessionConfiguration.mjs";
 import assert from "node:assert/strict";
 import { createCodexSessionCreator } from "../src/adapters/codexSessionCreator.mjs";
 import { CodexAppServerClient } from "../src/adapters/codexAppServer.mjs";
@@ -177,12 +178,14 @@ test("restricted native thread creation removes inherited MCP and built-in tools
 
 test("explicit selection reaches thread creation directly and only a failed create refreshes discovery", async () => {
   const attempts = [], refreshes = [];
-  const failure = new Error("provider rejected model");
+  const failure = new Error("unsupported model");
+  const timeout = new Error("provider request timed out");
   const creator = createCodexSessionCreator({
     collaborationCore: { getAgent: () => ({}) },
     codexRuntime: { startThread: async options => {
       attempts.push(options);
       if (attempts.length === 2) throw failure;
+      if (attempts.length === 3) throw timeout;
       return { thread: { id: "explicit" } };
     } },
     resolvedNewCodexRuntimeConfig: () => assert.fail("explicit selection cannot wait for discovery"),
@@ -199,4 +202,26 @@ test("explicit selection reaches thread creation directly and only a failed crea
   await assert.rejects(creator.create(input), error => error === failure);
   assert.deepEqual(refreshes, [{ refresh: true }]);
   assert.equal(attempts.length, 2);
+  await assert.rejects(creator.create(input), error => error === timeout);
+  assert.equal(refreshes.length, 1);
+});
+
+test("partial and default settings resolve locally, including simultaneous cold creations", async () => {
+  let reads = 0;
+  const defaults = {};
+  const configuration = createCodexSessionConfiguration({
+    store: { settings: () => ({ newSessionDefaults: defaults }) },
+    loadCodexModels: () => assert.fail("creation must not discover models"),
+    readDefaultConfig: async () => { reads++; return { model: "local", reasoningLevel: "low" }; }
+  });
+  const results = await Promise.all([{}, {model: "selected"}, {reasoningLevel: "high"}]
+    .map(input => configuration.resolvedNewCodexRuntimeConfig(input)));
+  assert.deepEqual(results, [
+    {model: "local", reasoningLevel: "low"}, {model: "selected", reasoningLevel: "low"},
+    {model: "local", reasoningLevel: "high"}
+  ]);
+  defaults.codexModel = "product";
+  defaults.codexReasoningLevel = "medium";
+  assert.deepEqual(await configuration.resolvedNewCodexRuntimeConfig(), { model: "product", reasoningLevel: "medium" });
+  assert.equal(reads, 3);
 });

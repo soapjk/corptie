@@ -9,7 +9,7 @@ import { ManagedSandboxStartupCoordinator } from "../src/application/managedSand
 import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 
-test("managed Sandbox starts a non-Git Task in an isolated copy and persists its ExecutionSpace", {timeout:15000}, async () => {
+for (const dispatchInitialTurn of [true, false]) test(`managed Sandbox persists its execution space before initial dispatch (dispatch=${dispatchInitialTurn})`, {timeout:15000}, async () => {
   const directory = await mkdtemp(join(tmpdir(), "corptie-managed-sandbox-"));
   const source = join(directory, "source");
   const dataRoot = join(directory, "data");
@@ -41,6 +41,7 @@ test("managed Sandbox starts a non-Git Task in an isolated copy and persists its
     const sessionStarted = Promise.withResolvers();
     const port = projectWorkspaceTestStore(store);
     let filesReady = false;
+    let dispatches = 0;
     const startupStore = Object.create(port);
     Object.defineProperty(startupStore, "recordManagedSandboxPrepared", {value: async (...args) => {
       // A serial implementation cannot finish this barrier.
@@ -68,7 +69,12 @@ test("managed Sandbox starts a non-Git Task in an isolated copy and persists its
         });
         return store.getSession("codex:sandbox");
       },
-      async activateSession() {
+      async activateSession(input) {
+        if (input.dispatchInitialTurn) {
+          dispatches++;
+          assert.equal(store.getTask(task.id).current_session_id, "codex:sandbox");
+          assert.equal(input.initialPrompt, "Start here");
+        }
         assert.equal(filesReady, true);
         await assert.rejects(access(join(createdCwd, ".git")), {code:"ENOENT"});
         return {
@@ -85,7 +91,7 @@ test("managed Sandbox starts a non-Git Task in an isolated copy and persists its
     const command = {
       taskId: task.id, assigneeAgentId: agent.agentId, expectedTaskVersion: task.resource_version,
       providerId: "codex-app-server", idempotencyKey: "plain-start",
-      sourceSessionId: "logical:source", dispatchInitialTurn: false
+      sourceSessionId: "logical:source", dispatchInitialTurn, ...(dispatchInitialTurn ? { initialPrompt: "Start here" } : {})
     };
     const authorization = {
       providerId: "codex-app-server", projectId: project.id, workspaceId: "workspace:plain",
@@ -106,6 +112,8 @@ test("managed Sandbox starts a non-Git Task in an isolated copy and persists its
     assert.equal(execution.strategy, "managedSandbox");
     assert.equal(store.getTask(task.id).current_session_id, "codex:sandbox");
     assert.equal((await coordinator.start(command, authorization)).idempotentReplay, true);
+    assert.equal(dispatches, dispatchInitialTurn ? 1 : 0);
+    assert.equal(started.turnDispatch.status, dispatchInitialTurn ? "accepted" : "deferred");
     store.markTaskDeletion(task.id, "deleting", null);
     await coordinator.cleanupForTaskDeletion(task.id);
     await assert.rejects(access(createdCwd));

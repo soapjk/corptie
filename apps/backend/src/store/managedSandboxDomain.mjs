@@ -35,9 +35,20 @@ class ManagedSandboxDatabase {
   const currentTask=this.store.getTask(command.taskId);if(Number(currentTask.resource_version)!==command.expectedTaskVersion||currentTask.current_session_id)throw coded('TASK_VERSION_CONFLICT','Task changed before Sandbox ready.',409);
   const now=this.clock();
   this.store.db.run("UPDATE execution_spaces SET status='ready',receipt_json=?,ready_at=?,updated_at=?,resource_version=resource_version+1 WHERE execution_space_id=? AND status='binding'",[stableJson(receipt),now,now,operationId]);requireSingleChange(this.store,'Sandbox ready claim changed.');
-  this.store.db.run("UPDATE tasks SET current_session_id=?,lifecycle_state='in_progress',execution_status=?,creation_state='ready',creation_error_code=NULL,main_agent_id=?,acceptance_assessment_json='{}',resource_version=resource_version+1,updated_at=? WHERE id=? AND resource_version=? AND lifecycle_state='todo' AND current_session_id IS NULL AND COALESCE(deletion_status,'')=''",[sessionId,command.dispatchInitialTurn===false?'idle':'running',command.assigneeAgentId,now,command.taskId,command.expectedTaskVersion]);requireSingleChange(this.store,'Sandbox Task claim changed.');
+  this.store.db.run("UPDATE tasks SET current_session_id=?,lifecycle_state='in_progress',execution_status=?,creation_state='ready',creation_error_code=NULL,main_agent_id=?,acceptance_assessment_json='{}',resource_version=resource_version+1,updated_at=? WHERE id=? AND resource_version=? AND lifecycle_state='todo' AND current_session_id IS NULL AND COALESCE(deletion_status,'')=''",[sessionId,'idle',command.assigneeAgentId,now,command.taskId,command.expectedTaskVersion]);requireSingleChange(this.store,'Sandbox Task claim changed.');
+  if (command.dispatchInitialTurn !== false) {
+    this.store.enqueueEventOutbox({ outboxId: operationId, topic: "sandbox-initial-turn", sessionId,
+      eventType: "dispatch", payload: { initialPrompt: command.initialPrompt ?? null }, createdAt: now });
+  }
   this.store.db.run('UPDATE agents SET current_session_id=?,updated_at=? WHERE agent_id=?',[sessionId,now,command.assigneeAgentId]);this.settle(effect,{ready:true});return this.#view(this.#row(operationId),false);
  }
+  pendingTurns() {
+    return this.store.selectAll("SELECT outbox_id AS id FROM event_outbox WHERE topic='sandbox-initial-turn' AND status='pending'");
+  }
+  settleTurn(id, errorCode) {
+    this.store.db.run("UPDATE event_outbox SET status=?, last_error=?, published_at=? WHERE outbox_id=? AND topic='sandbox-initial-turn' AND status!='published'",
+      [errorCode ? 'failed' : 'published', errorCode, this.clock(), id]);
+  }
   #assertNotDeleting(taskId) {
     if (!this.store.getTask(taskId) || this.store.getTask(taskId).deletion_status === "deleting") throw coded("START_CANCELLED_FOR_DELETION", "启动已因删除任务而中断。", 409);
   }
@@ -111,6 +122,8 @@ class ManagedSandboxDatabase {
       };
     }
     const receipt = JSON.parse(row.receipt_json);
+    const intent = receipt.initialTurnState === "pending" && this.store.selectOne(
+      "SELECT status,last_error FROM event_outbox WHERE outbox_id=? AND topic='sandbox-initial-turn'", [row.execution_space_id]);
     return {
       status: "ready",
       idempotentReplay,
@@ -124,8 +137,8 @@ class ManagedSandboxDatabase {
       session: this.store.getSession(row.session_id),
       task: this.store.getTask(row.task_id),
       turnDispatch: {
-        status: receipt.initialTurnState === "accepted" ? "accepted" : "deferred",
-        errorCode: null
+        status: intent ? (intent.status === "published" ? "accepted" : intent.status) : receipt.initialTurnState,
+        errorCode: intent?.last_error ?? null
       }
     };
   }
@@ -148,6 +161,9 @@ function requireSingleChange(store, message) {
 function safeMessage(error) { return String(error?.message ?? error ?? "Managed Sandbox startup failed.").replace(/\s+/g, " ").slice(0, 1000); }
 function coded(code, message, statusCode) { const error = new Error(message); error.code = code; error.statusCode = statusCode; return error; }
 export const managedSandboxDomainHandlers=Object.freeze({
+listManagedSandboxPendingTurns:(store,context)=>new ManagedSandboxDatabase(store,context).pendingTurns(),
+readManagedSandboxTurnPrompt:(store,context,id)=>store.selectOne("SELECT json_extract(payload_json,'$.initialPrompt') AS prompt FROM event_outbox WHERE topic='sandbox-initial-turn' AND outbox_id=?",[id]),
+settleManagedSandboxTurn:(store,context,...args)=>new ManagedSandboxDatabase(store,context).settleTurn(...args),
 allocateManagedSandboxStartup:(store,context,...args)=>new ManagedSandboxDatabase(store,context).allocate(...args),
 readManagedSandboxStartup:(store,context,...args)=>new ManagedSandboxDatabase(store,context).row(...args),
 readManagedSandboxReceipt:(store,context,...args)=>new ManagedSandboxDatabase(store,context).getReceipt(...args),

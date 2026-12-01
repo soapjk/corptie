@@ -28,7 +28,7 @@ export async function readCodexDefaultConfig(home = join(os.homedir(), ".codex")
   };
 }
 
-export function createCodexSessionConfiguration({ store, upsertManagedCodexSession, loadCodexModels, readDefaultConfig = readCodexDefaultConfig }) {
+export function createCodexSessionConfiguration({ store, upsertManagedCodexSession, readDefaultConfig = readCodexDefaultConfig }) {
   async function ensureCodexSessionPermissions(session) {
     if (!session) return session;
     const needsPermissions = !hasCodexSessionPermissions(session);
@@ -51,16 +51,11 @@ export function createCodexSessionConfiguration({ store, upsertManagedCodexSessi
   }
 
   async function resolvedNewCodexRuntimeConfig(input = {}) {
-    const [currentConfig, modelPayload] = await Promise.all([
-      measureCurrentStartup("codex.read-config", () => readDefaultConfig()),
-      measureCurrentStartup("codex.load-models", () => loadCodexModels()).catch(() => ({ models: [] }))
-    ]);
-    return resolveNewCodexRuntimeConfig({
-      request: input,
-      defaults: store.settings().newSessionDefaults,
-      currentConfig,
-      models: modelPayload.models
-    });
+    const defaults = store.settings().newSessionDefaults;
+    const configured = resolveNewCodexRuntimeConfig({ request: input, defaults });
+    if (configured.model && configured.reasoningLevel) return configured;
+    const currentConfig = await measureCurrentStartup("codex.read-config", () => readDefaultConfig());
+    return resolveNewCodexRuntimeConfig({ request: input, defaults, currentConfig });
   }
 
   return { ensureCodexSessionPermissions, resolvedNewCodexRuntimeConfig };
