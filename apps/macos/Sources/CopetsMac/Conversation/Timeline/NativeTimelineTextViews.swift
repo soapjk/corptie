@@ -79,10 +79,8 @@ final class NativeTimelineTextView: NSTextView, NSTextViewDelegate {
         lastReveal = link.targetTimestamp
         let text = storage.string as NSString
         let old = revealedCharacters
-        let count = max(1, (storage.length - old) / 8)
-        let target = min(storage.length, old + count)
-        guard target > old else { finishAppend(); return }
-        revealedCharacters = NSMaxRange(text.rangeOfComposedCharacterSequence(at: target - 1))
+        guard old < storage.length else { finishAppend(); return }
+        revealedCharacters = Self.nextRevealBoundary(in: text, after: old)
         let range = NSRange(location: old, length: revealedCharacters - old)
         if revealedCharacters >= storage.length {
             finishAppend()
@@ -90,6 +88,10 @@ final class NativeTimelineTextView: NSTextView, NSTextViewDelegate {
             manager.visibleGlyphEnd = manager.glyphIndexForCharacter(at: revealedCharacters)
             manager.invalidateDisplay(forCharacterRange: range)
         }
+    }
+
+    static func nextRevealBoundary(in text: NSString, after offset: Int) -> Int {
+        NSMaxRange(text.rangeOfComposedCharacterSequence(at: offset))
     }
 
     func finishAppend() {
