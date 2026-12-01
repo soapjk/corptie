@@ -41,7 +41,6 @@ export class ProviderSessionLifecycle {
   constructor(options = {}) {
     this.store = options.store;
     this.adapters = options.adapters ?? {};
-    this.collaborationThreadOptionsForSession = options.collaborationThreadOptionsForSession;
     this.workspaceTransitionManager = options.workspaceTransitionManager;
     this.workspaceRoutePreparationCache = options.workspaceRoutePreparationCache;
     this.assertWorkspaceRouteUsable = options.assertWorkspaceRouteUsable;
@@ -58,7 +57,7 @@ export class ProviderSessionLifecycle {
     this.now = options.now ?? (() => new Date().toISOString());
 
     const required = [
-      "store", "collaborationThreadOptionsForSession", "workspaceTransitionManager",
+      "store", "workspaceTransitionManager",
       "workspaceRoutePreparationCache", "assertWorkspaceRouteUsable",
       "prepareExternalDiff", "launchDiffTool", "writeTurnPatch",
       "safeTurnFileChanges", "turnDiffFor", "workspaceTransitionBlocksWork",
@@ -181,17 +180,6 @@ export class ProviderSessionLifecycle {
       throw error;
     }
     this.#assertReferenceRoute(reference, logical);
-    const currentTools = await this.store.getSessionToolCatalogMaterialization?.(
-      logical.logicalSessionId, logical.activeBinding?.bindingId
-    );
-    const preservingRecovery = (context.preserveContext === true
-      && context.replacementReason === "PROVIDER_TOOL_APPLICATION_UNCONFIRMED")
-      || currentTools?.lastErrorCode === "PROVIDER_TOOL_RECOVERY_REQUIRED"
-      || (currentTools?.exposurePlan?.surface === "restricted_gateway"
-        && currentTools.lastErrorCode === "PROVIDER_TOOL_APPLICATION_UNCONFIRMED");
-    const threadOptions = await this.collaborationThreadOptionsForSession(sessionId, preservingRecovery
-      ? { prospectiveBinding: true, purpose: "session-recovery" }
-      : {});
     const current = await this.store.readSessionTransitionContext(this.#contextInput(reference));
     this.#assertUnchangedRoute(reference, snapshot, current);
     const checkpoint = current.checkpoint;
@@ -200,8 +188,7 @@ export class ProviderSessionLifecycle {
       logicalSessionId: logical.logicalSessionId,
       activeTurnId: checkpoint.activeTurnId,
       lastCompletedTurnId: checkpoint.lastCompletedTurnId,
-      model: session.external?.currentModel,
-      ...threadOptions
+      model: session.external?.currentModel
     });
     await this.emitEvent(
       result.status === "waitingForTurn" ? "SessionRestartWaiting" : "SessionRestartCompleted",

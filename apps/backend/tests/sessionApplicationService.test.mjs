@@ -626,7 +626,7 @@ test("existing Worker Session checks required domains after message admission", 
   assert.deepEqual(calls, [["send", "tool availability is checked when needed"]]);
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(calls[1], ["ensure", "logical:worker", ["artifacts", "project-code"], {
-    turnExecutionId: null, purpose: "conversation-tool-advisory", activeTurn: true
+    turnExecutionId: null, purpose: "conversation-tool-advisory", activeTurn: true, allowPendingProviderObservation: true
   }]);
 });
 
@@ -798,7 +798,7 @@ test("an unconfirmed tool receipt does not block ordinary message admission", as
     resolveRequiredToolDomains: () => ["artifacts"],
     toolMaterializationPort: {
       async ensureDomainsApplied(_logicalSessionId, _domains, boundary) {
-        assert.equal(boundary.allowPendingProviderObservation, undefined);
+        assert.equal(boundary.allowPendingProviderObservation, true);
         throw Object.assign(new Error("Provider observation is still pending"), {
           code: "PROVIDER_TOOL_APPLICATION_UNCONFIRMED"
         });

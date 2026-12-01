@@ -130,6 +130,7 @@ export class ToolHostService {
       mcpServers: Object.freeze({}),
       metadata: Object.freeze({
         ...context,
+        ...(options.candidateBindingId ? { providerBindingId: options.candidateBindingId } : {}),
         purpose: context.purpose ?? "session",
         catalogVersion: materialization?.snapshot?.catalogVersion ?? null,
         exposurePlanHash: materialization?.plan?.exposurePlanHash ?? null,

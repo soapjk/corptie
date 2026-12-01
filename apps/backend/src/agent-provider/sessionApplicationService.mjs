@@ -869,7 +869,7 @@ export class SessionApplicationService {
         assertSameToolScope(reference, current);
         const session = current.metadata?.session ?? {};
         const context = this.#materializationContext({
-          purpose: "conversation-tool-advisory", activeTurn: true,
+          purpose: "conversation-tool-advisory", activeTurn: true, allowPendingProviderObservation: true,
           actorId: session.agentId, sessionId: current.sessionId,
           logicalSessionId: current.logicalSessionId, providerBindingId: current.bindingId,
           sessionKind: session.sessionKind, projectId: session.projectId, taskId: session.taskId

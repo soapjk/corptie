@@ -34,7 +34,10 @@ export function createSessionRecoveryComposition({
           taskId: attempt.taskId,
           desiredToolDomains: desiredToolDomainIds(attempt.toolCatalog)
         };
-        const preparedToolHost = await toolHostService.prepareSession(attempt.providerId, recoveryToolContext);
+        const bindingId = `binding:${randomUUID()}`;
+        const preparedToolHost = await toolHostService.prepareSession(attempt.providerId, recoveryToolContext, {
+          candidateBindingId: bindingId
+        });
         const recoveryContext = renderReplayManifestForProvider(manifest);
         const created = await sessionApplicationService.createSessionForRouteTransition(attempt.providerId, {
           title: storedSession?.title ?? "Recovered Session",
@@ -67,7 +70,7 @@ export function createSessionRecoveryComposition({
         return {
           providerThreadId,
           providerSessionId,
-          bindingId: `binding:${randomUUID()}`,
+          bindingId,
           sessionProjection: created,
           recoveryContextHash: stableRecoveryHash(recoveryContext),
           replayManifestHash: stableRecoveryHash(manifest)
@@ -86,7 +89,9 @@ export function createSessionRecoveryComposition({
           taskId: attempt.taskId,
           desiredToolDomains: desiredToolDomainIds(attempt.toolCatalog)
         };
-        const preparedToolHost = await toolHostService.prepareSession(attempt.providerId, recoveryToolContext);
+        const preparedToolHost = await toolHostService.prepareSession(attempt.providerId, recoveryToolContext, {
+          candidateBindingId: replacement.bindingId
+        });
         const providerAttachment = preparedToolHost.providerAttachment;
         try {
           await codexRuntime.inspectEmptyThreadForRouteCommit(replacement.providerThreadId, {
@@ -166,7 +171,9 @@ export function createSessionRecoveryComposition({
           taskId: attempt.taskId,
           desiredToolDomains: desiredToolDomainIds(attempt.toolCatalog)
         };
-        const preparedToolHost = await toolHostService.prepareSession(attempt.providerId, recoveryToolContext);
+        const preparedToolHost = await toolHostService.prepareSession(attempt.providerId, recoveryToolContext, {
+          candidateBindingId: replacement.bindingId
+        });
         const providerAttachment = preparedToolHost?.providerAttachment;
         return agentProviderRegistry.invoke(
           attempt.providerId,
@@ -201,7 +208,9 @@ export function createSessionRecoveryComposition({
           taskId: attempt.taskId,
           desiredToolDomains: desiredToolDomainIds(attempt.toolCatalog)
         };
-        const preparedToolHost = await toolHostService.prepareSession(attempt.providerId, recoveryToolContext);
+        const preparedToolHost = await toolHostService.prepareSession(attempt.providerId, recoveryToolContext, {
+          candidateBindingId: replacement.bindingId
+        });
         const providerAttachment = preparedToolHost?.providerAttachment;
         const reference = {
           sessionId: attempt.sessionId,

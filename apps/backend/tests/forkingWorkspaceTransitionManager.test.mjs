@@ -47,6 +47,10 @@ test("workspace transition waits for an active turn then atomically routes a for
   const manager = new ForkingWorkspaceTransitionManager({
     store: projectWorkspaceTestStore(fixture.store),
     providerPort,
+    prepareCandidateAttachment: async (logical, bindingId) => ({
+      config: { mcp_servers: { gateway: { env: { CORPTIE_PROVIDER_BINDING_ID: bindingId } } } },
+      dynamicToolMetadata: { logicalSessionId: logical.logicalSessionId }
+    }),
     requiredInstructionSources: async () => [
       fixture.rootInstructions,
       fixture.featureInstructions
@@ -80,6 +84,8 @@ test("workspace transition waits for an active turn then atomically routes a for
     assert.equal(result.logicalSession.activeThreadId, "thread-feature");
     assert.equal(result.logicalSession.activeWorkspaceId, "worktree:feature");
     assert.equal(result.logicalSession.routingVersion, 2);
+    assert.equal(calls[0].options.config.mcp_servers.gateway.env.CORPTIE_PROVIDER_BINDING_ID, result.logicalSession.activeBinding.bindingId);
+    assert.equal(calls[0].options.dynamicToolMetadata.providerBindingId, result.logicalSession.activeBinding.bindingId);
     assert.equal(calls[0].method, "fork");
     assert.equal(calls[0].options.lastTurnId, "turn-7");
     assert.equal(calls[0].options.deferGoalContinuation, true);
