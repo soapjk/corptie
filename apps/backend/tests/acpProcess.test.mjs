@@ -26,16 +26,23 @@ test("ACP shutdown releases a descendant even when it ignores SIGTERM", { skip: 
   } finally { await handle.stop(); }
 });
 
-test("process-group cleanup errors reject close instead of crashing the host", { skip: process.platform === "win32" }, async t => {
-  const handle = spawnAcpProcess(process.execPath, ["-e", "console.log('ready'); setInterval(()=>{},1000)"],
-    { stdio: ["pipe", "pipe", "ignore"] });
-  await once(handle.child.stdout, "data");
-  const kill = process.kill.bind(process);
-  t.mock.method(process, "kill", (pid, signal) => {
-    if (pid === -handle.child.pid) throw Object.assign(new Error("denied"), { code: "EPERM" });
-    return kill(pid, signal);
-  });
-  const exited = once(handle.child, "close");
-  await assert.rejects(handle.stop(), { code: "EPERM" });
-  await exited;
-});
+for (const code of ["ESRCH", "EPERM"]) {
+  test(`process-group reaping tolerates ${code} without rejecting close or crashing the host`,
+    { skip: process.platform === "win32" }, async t => {
+      const handle = spawnAcpProcess(process.execPath, ["-e", "console.log('ready'); setInterval(()=>{},1000)"],
+        { stdio: ["pipe", "pipe", "ignore"] });
+      await once(handle.child.stdout, "data");
+      const kill = process.kill.bind(process);
+      // Only the post-close SIGKILL reap races a reaped/reused PID; leave
+      // SIGTERM real so the adapter actually exits.
+      t.mock.method(process, "kill", (pid, signal) => {
+        if (pid === -handle.child.pid && signal === "SIGKILL") throw Object.assign(new Error("gone"), { code });
+        return kill(pid, signal);
+      });
+      const exited = once(handle.child, "close");
+      await handle.stop();
+      await exited;
+      // A rejection here is an unhandled rejection that kills the backend.
+      await handle.closed;
+    });
+}

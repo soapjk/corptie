@@ -93,7 +93,12 @@ export async function connectAcpAgent({
   let failure;
   const fail = error => {
     failure = error;
-    connection.close(error);
+    // The SDK surfaces a close(error) rejection through process.nextTick with
+    // no listener, which kills the whole backend. Connection teardown is a
+    // cleanup path: record the cause for onDisconnect, never let it escape.
+    try { void Promise.resolve(connection.close(error)).catch(closeError =>
+      logError("provider.acp.close", closeError, { providerId })); }
+    catch (closeError) { logError("provider.acp.close", closeError, { providerId }); }
   };
   child.once("error", fail);
   child.once("exit", (code, signal) => fail(new Error(`ACP process exited (${signal ?? code})`)));

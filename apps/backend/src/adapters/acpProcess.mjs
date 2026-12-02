@@ -8,14 +8,19 @@ export function spawnAcpProcess(command, args, options) {
   let stopping = false;
   let timer;
   let rejectClosed;
+  // Process-group reaping is best-effort cleanup. By the time `close` fires
+  // the OS has already reaped the group leader and its PID may be reused:
+  // kill(-pid) then returns ESRCH (gone) or EPERM (group not ours/leader gone).
+  // Neither means the shutdown failed -- above all it must never reject the
+  // shared `closed` promise, because an unobserved rejection on that promise
+  // takes down the whole backend (process.nextTick throw).
   const signal = value => {
     if (!child.pid) return;
     try { process.kill(group ? -child.pid : child.pid, value); }
     catch (error) {
-      if (error.code !== "ESRCH") {
-        rejectClosed(Object.assign(error, { message: `ACP process group ${child.pid} ${value}: ${error.message}` }));
-        child.kill(value);
-      }
+      if (error.code === "ESRCH" || error.code === "EPERM") return;
+      rejectClosed(Object.assign(error, { message: `ACP process group ${child.pid} ${value}: ${error.message}` }));
+      child.kill(value);
     }
   };
   const stop = () => {
