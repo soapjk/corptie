@@ -157,12 +157,12 @@ export class SessionEventRepository {
     // already supply authoritative, non-deleted Session ids, so keep that hot
     // path on the purpose-built partial index and avoid the redundant join.
     const rows = ids ? this.selectAll(
-      `SELECT events.session_id, MAX(events.created_at) AS last_message_at
-       FROM session_events events INDEXED BY idx_session_events_formal_message
-       WHERE ${formalMessageEventSQL("events")}
-         AND events.session_id IN (${ids.map(() => "?").join(", ")})
-       GROUP BY events.session_id`,
-      ids
+      `SELECT value AS session_id,
+          (SELECT events.created_at FROM session_events events INDEXED BY idx_session_events_formal_message
+           WHERE events.session_id=requested.value AND ${formalMessageEventSQL("events")}
+           ORDER BY events.created_at DESC LIMIT 1) AS last_message_at
+       FROM json_each(?) requested`,
+      [JSON.stringify(ids)]
     ) : this.selectAll(
       `SELECT events.session_id, MAX(events.created_at) AS last_message_at
        FROM session_events events INDEXED BY idx_session_events_formal_message
@@ -170,7 +170,7 @@ export class SessionEventRepository {
        WHERE ${formalMessageEventSQL("events")}
        GROUP BY events.session_id`
     );
-    return new Map(rows.map((row) => [row.session_id, row.last_message_at]));
+    return new Map(rows.filter(row => row.last_message_at != null).map(row => [row.session_id, row.last_message_at]));
   }
 
   listSessionMessageCursors(sessionIds = null) {

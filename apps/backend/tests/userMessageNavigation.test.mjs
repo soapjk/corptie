@@ -39,7 +39,7 @@ test("navigation covers full history by stable keysets with bounded previews and
   let pages = 0;
   while (true) {
     assert.ok(page.items.length <= 128);
-    assert.ok(page.scannedCount <= 1024);
+    assert.ok(page.scannedCount <= 128);
     assert.ok(Buffer.byteLength(JSON.stringify(page)) < 110_000);
     for (const item of page.items) {
       assert.ok([...item.preview].length <= 180);
@@ -68,18 +68,16 @@ test("sparse ranges, in-place edits, deletes, backfills and cross-provider sessi
   seed(store, 2200, 2100);
   const read = () => pool.readUserMessageNavigation({ sessionId: "one" });
   let page = await read();
-  assert.equal(page.scannedCount, 1024);
-  assert.deepEqual(page.items.map(i => i.id), ["m:00002100"]);
+  assert.equal(page.scannedCount, 2);
+  assert.deepEqual(page.items.map(i => i.id), ["m:00002100", "m:00000000"]);
   store.db.run("UPDATE session_items SET text='changed' WHERE session_id='one' AND id='m:00002100'");
   assert.equal((await read()).items[0].preview, "changed");
   store.db.run("DELETE FROM session_items WHERE session_id='one' AND id='m:00002100'");
   page = await read();
-  assert.equal(page.items.length, 0);
-  assert.ok(page.olderCursor, "empty pages must retain the path through a tool/model-only range");
-  const older = await pool.readUserMessageNavigation({ sessionId: "one", cursor: page.olderCursor });
-  assert.ok(older.olderCursor);
+  assert.deepEqual(page.items.map(i => i.id), ["m:00000000"]);
+  assert.equal(page.olderCursor, null);
   store.db.run("INSERT INTO session_items (turn_id,turn_status,title,session_id,id,type,text,created_at) VALUES ('turn','completed','','one','backfill','userMessage','','2020-01-01')");
-  const last = await pool.readUserMessageNavigation({ sessionId: "one", cursor: older.olderCursor });
+  const last = await read();
   assert.ok(last.items.some(i => i.id === "backfill" && i.preview === ""));
   assert.deepEqual((await pool.readUserMessageNavigation({ sessionId: "two" })).items, []);
 }));
@@ -121,12 +119,12 @@ for (const count of [1000, 10000, 100000]) {
       const start = performance.now();
       const page = await pool.readUserMessageNavigation({ sessionId: "one", cursor });
       samples.push(performance.now() - start);
-      assert.ok(page.scannedCount <= 1024 && page.items.length <= 128);
+      assert.ok(page.scannedCount <= 128 && page.items.length <= 128);
       maximumBytes = Math.max(maximumBytes, Buffer.byteLength(JSON.stringify(page)));
     }
     samples.sort((a,b) => a-b);
     console.log("NAVIGATION_BENCHMARK", JSON.stringify({ rows: count, samples: samples.length,
-      medianMs: samples[10], p95Ms: samples[18], maximumBytes, scanLimit: 1024, itemLimit: 128 }));
+      medianMs: samples[10], p95Ms: samples[18], maximumBytes, scanLimit: 128, itemLimit: 128 }));
   }));
 }
 

@@ -93,15 +93,17 @@ export class ClientStateDatabase {
       }
       const collection = ENTITY_COLLECTION[row.entityType];
       if (!collection) continue;
-      const entity = this.entityReader
-        ? this.entityReader(row.entityType, row.entityId)
-        : state[collection].find((candidate) => ENTITY_ID[collection](candidate) === row.entityId);
       if (row.operation === "delete") {
         deletes[collection].push(row.entityId);
         if (process.env.CORPTIE_DEBUG_STATE_SYNC) {
           console.log(`[state-sync] DELETE ${collection} ${row.entityId} (op=delete) rev=${currentRevision} after=${after}`);
         }
-      } else if (entity) {
+        continue;
+      }
+      const entity = this.entityReader
+        ? this.entityReader(row.entityType, row.entityId)
+        : state[collection].find((candidate) => ENTITY_ID[collection](candidate) === row.entityId);
+      if (entity) {
         upserts[collection].push(entity);
       } else {
         // Changes describe the product collection, not physical storage rows.

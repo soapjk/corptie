@@ -711,31 +711,19 @@ export class MemorySkillRepository {
   }
 
   readLatestMemoryHitRows(sessionId, position = null, limit = null) {
-    // Rank on the entries table instead of expanding selected_ids_json: it gives
-    // one row per (audit, memory) without touching any JSON, and the snapshot of
-    // a winning hit is a single small row rather than the whole audit body.
-    const params = [sessionId];
-    if (position) params.push(position[0], position[0], position[1]);
+    const page = position
+      ? `SELECT * FROM session_latest_memory_hits WHERE session_id=? AND created_at=? AND memory_id>?
+         UNION ALL SELECT * FROM session_latest_memory_hits WHERE session_id=? AND created_at<?`
+      : "SELECT * FROM session_latest_memory_hits WHERE session_id=?";
+    const params = position ? [sessionId,position[0],position[1],sessionId,position[0]] : [sessionId];
     if (limit !== null) params.push(limit);
-    return this.selectAll(`WITH ranked AS (
-      SELECT entries.memory_id AS memory_id, coalesce(audit.entry_set_id,audit.id) AS audit_id,
-        audit.rowid AS audit_rowid, audit.created_at AS created_at,
-        ROW_NUMBER() OVER (PARTITION BY entries.memory_id
-          ORDER BY audit.created_at DESC, audit.rowid DESC) AS rank
-      FROM memory_recall_audit AS audit
-      JOIN memory_recall_audit_entries AS entries ON entries.audit_id = coalesce(audit.entry_set_id,audit.id) AND entries.role = 'selected'
-      WHERE audit.session_id = ? AND audit.injection_status = 'provider_accepted'
-    ), winners AS MATERIALIZED (
-      SELECT memory_id, audit_id, audit_rowid, created_at FROM ranked WHERE rank = 1
-        ${position ? "AND (created_at < ? OR (created_at = ? AND memory_id > ?))" : ""}
-      ORDER BY created_at DESC, memory_id ${limit !== null ? "LIMIT ?" : ""}
-    )
-    SELECT winners.memory_id, entries.revision, audit.reason, winners.created_at
-    FROM winners
-    JOIN memory_recall_audit_entries AS entries
-      ON entries.role = 'selected' AND entries.audit_id = winners.audit_id AND entries.memory_id = winners.memory_id
-    JOIN memory_recall_audit AS audit ON audit.rowid = winners.audit_rowid
-    ORDER BY winners.created_at DESC, winners.memory_id`, params);
+    return this.selectAll(`WITH winners AS MATERIALIZED (
+      ${page} ORDER BY created_at DESC,memory_id ${limit === null ? "" : "LIMIT ?"})
+      SELECT w.memory_id,e.revision,a.reason,w.created_at FROM winners w
+      JOIN memory_recall_audit a ON a.id=w.audit_id
+      JOIN memory_recall_audit_entries e ON e.audit_id=COALESCE(a.entry_set_id,a.id)
+        AND e.role='selected' AND e.memory_id=w.memory_id
+      ORDER BY w.created_at DESC,w.memory_id`, params);
   }
 
   listSessionMemoryHitsPage(sessionId, { limit = 20, cursor = null } = {}) {

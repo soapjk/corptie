@@ -1,3 +1,4 @@
+import { installLatestMemoryHits } from "../src/store/migrations/latestMemoryHits.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
@@ -21,6 +22,7 @@ function fixture(t) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   db.exec(schemaSql);
+  installLatestMemoryHits({ run: sql => db.exec(sql) });
   const entries = () => db.prepare("SELECT audit_id, memory_id, position, revision FROM memory_recall_audit_entries WHERE role='selected' ORDER BY audit_id, position").all();
   const audit = (id) => db.prepare("SELECT * FROM memory_recall_audit WHERE id = ?").get(id);
   const repo = new MemorySkillRepository({
@@ -168,4 +170,16 @@ test("A recall recorded before snapshots existed still counts as a hit", (t) => 
   // must survive with an empty diagnostics object instead of disappearing.
   assert.deepEqual(repo.listSessionMemoryHits("s"),
     [{ memoryId: "legacy", reason: "old", lastHitAt: "01", diagnostics: {} }]);
+});
+
+test("revoking or deleting the latest accepted hit restores its predecessor", t => {
+  const {repo,add,db} = fixture(t);
+  add("s","01",["a"],"first");
+  const second = add("s","02",["a"],"second");
+  repo.updateMemoryRecallAuditInjection(second,"rejected");
+  assert.equal(repo.listSessionMemoryHits("s")[0].reason,"first");
+  repo.updateMemoryRecallAuditInjection(second,"provider_accepted");
+  assert.equal(repo.listSessionMemoryHits("s")[0].reason,"second");
+  db.prepare("DELETE FROM memory_recall_audit WHERE id=?").run(second);
+  assert.equal(repo.listSessionMemoryHits("s")[0].reason,"first");
 });

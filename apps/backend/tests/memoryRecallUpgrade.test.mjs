@@ -36,7 +36,13 @@ test("Schema upgrade moves stored recall snapshots into the entries table", asyn
   });
   // Rewind the audit to the pre-migration shape and step the schema back so the
   // next initialize() really runs the upgrade instead of skipping it.
-  store.db.run(`DROP TRIGGER memory_snapshot_insert;
+  store.db.run(`DROP TRIGGER memory_hit_audit_insert;
+    DROP TRIGGER memory_hit_audit_change;
+    DROP TRIGGER memory_hit_audit_delete;
+    DROP TABLE session_latest_memory_hits;
+    DROP INDEX idx_memory_hits_entry_set;
+    DELETE FROM data_migrations WHERE migration_id='session-latest-memory-hits-v1';
+    DROP TRIGGER memory_snapshot_insert;
     DROP TRIGGER memory_snapshot_edit;
     DROP TABLE memory_recall_audit_entries;
     DROP TABLE memory_versions;`);
