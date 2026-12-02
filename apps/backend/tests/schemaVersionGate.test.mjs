@@ -76,6 +76,26 @@ test("a stale schema version re-runs the migration pass", async () => {
   }
 });
 
+test("version 20 databases drop the required legacy startup task version", async () => {
+  const root = await mkdtemp(join(os.tmpdir(), "corptie-startup-version-"));
+  const store = new CorptieStore({
+    dbPath: join(root, "database", "corptie.sqlite"),
+    configPath: join(root, "config", "config.json"),
+    dataRoot: root
+  });
+  try {
+    await store.initialize();
+    store.db.run("ALTER TABLE project_session_startup_operations ADD COLUMN expected_task_version INTEGER NOT NULL");
+    store.db.run("PRAGMA user_version = 20");
+    assert.equal(store.migrate(), true);
+    const columns = store.selectAll("PRAGMA table_info(project_session_startup_operations)");
+    assert.equal(columns.some(column => column.name === "expected_task_version"), false);
+  } finally {
+    await store.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("worker ready handshake is free of receipt pruning and index DDL", async () => {
   const source = await readFile(new URL("../src/store/storeDomainWorker.mjs", import.meta.url), "utf8");
   const readyIndex = source.indexOf('parentPort.postMessage({ type: "ready" })');
