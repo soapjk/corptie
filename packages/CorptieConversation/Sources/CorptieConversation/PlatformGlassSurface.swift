@@ -1,5 +1,9 @@
 import SwiftUI
 
+public extension EnvironmentValues {
+    @Entry var solidConversationChrome = false
+}
+
 public enum PlatformGlassVariant: Sendable {
     case regular
     case clear
@@ -60,15 +64,33 @@ public extension View {
         variant: PlatformGlassVariant = .regular,
         enabled: Bool = true
     ) -> some View {
-        if #available(iOS 26.0, macOS 26.0, *) {
+        modifier(PlatformControlSurface(shape: shape, tint: tint, interactive: interactive,
+            fallbackUsesMaterial: fallbackUsesMaterial, variant: variant, enabled: enabled))
+    }
+}
+
+private struct PlatformControlSurface<S: Shape>: ViewModifier {
+    @Environment(\.solidConversationChrome) var solid
+    let shape: S
+    let tint: Color?
+    let interactive: Bool
+    let fallbackUsesMaterial: Bool
+    let variant: PlatformGlassVariant
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        if solid {
+            content.background(.background, in: shape)
+                .overlay(shape.stroke(Color.secondary.opacity(0.16), lineWidth: 1).allowsHitTesting(false))
+        } else if #available(iOS 26.0, macOS 26.0, *) {
             let glass: Glass = enabled ? (variant == .clear ? .clear : .regular) : .identity
             if let tint {
-                glassEffect(glass.tint(tint).interactive(interactive), in: shape)
+                content.glassEffect(glass.tint(tint).interactive(interactive), in: shape)
             } else {
-                glassEffect(glass.interactive(interactive), in: shape)
+                content.glassEffect(glass.interactive(interactive), in: shape)
             }
         } else if fallbackUsesMaterial {
-            background {
+            content.background {
                 shape.fill(.ultraThinMaterial)
                 if let tint { shape.fill(tint.opacity(0.12)) }
             }
@@ -77,7 +99,7 @@ public extension View {
                     .allowsHitTesting(false)
             }
         } else {
-            background {
+            content.background {
                 shape.fill((tint ?? Color.primary).opacity(tint == nil ? 0.08 : 0.14))
             }
             .overlay {

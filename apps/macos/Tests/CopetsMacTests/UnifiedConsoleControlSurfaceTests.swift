@@ -556,7 +556,7 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(conversation.contains(".frame(height: ComposerQuickMessagesBar.jumpControlSize)"))
         #expect(conversation.contains("onJumpToLatest: nil"))
         let slot = try #require(conversation.range(of: "if showsFloatingJumpControl {"))
-        let checklist = try #require(conversation.range(of: "PinnedExecutionChecklistCard(plan: plan,"))
+        let checklist = try #require(conversation.range(of: "ConversationToolStrip(sessionID:"))
         #expect(slot.lowerBound < checklist.lowerBound,
             "The jump slot must render before the checklist card")
         // Centred, separated from the checklist, floating over the transcript.

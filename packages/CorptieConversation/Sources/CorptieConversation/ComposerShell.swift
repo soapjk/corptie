@@ -230,13 +230,16 @@ public enum ComposerPalette {
 /// The system owns the Liquid Glass rendering on macOS/iOS 26; older systems
 /// retain a lightweight material surface without adding a separate backdrop.
 public struct ConversationGlassControlSurface: ViewModifier {
+    @Environment(\.solidConversationChrome) private var solid
     private let tint: Color?
 
     public init(tint: Color? = nil) { self.tint = tint }
 
     @ViewBuilder
     public func body(content: Content) -> some View {
-        if #available(macOS 26.0, iOS 26.0, *) {
+        if solid {
+            content.background((tint ?? Color.secondary).opacity(0.10), in: Circle())
+        } else if #available(macOS 26.0, iOS 26.0, *) {
             if let tint {
                 content.glassEffect(.regular.tint(tint.opacity(0.18)).interactive(), in: .circle)
             } else {
@@ -491,6 +494,7 @@ public struct ComposerActionGlyph: View {
 
 /// Label of the model menu: compact model name plus reasoning short code.
 public struct ComposerModelMenuLabel: View {
+    @Environment(\.solidConversationChrome) private var solid
     private let modelLabel: String
     private let reasoningShortLabel: String
     private let isBusy: Bool
@@ -515,7 +519,8 @@ public struct ComposerModelMenuLabel: View {
         let shape = RoundedRectangle(cornerRadius: ComposerShellMetrics.modelMenuCornerRadius,
                                      style: .continuous)
         if showsSurface {
-            if #available(macOS 26.0, iOS 26.0, *) {
+            if solid { labelContent.background(Color.secondary.opacity(0.10), in: shape) }
+            else if #available(macOS 26.0, iOS 26.0, *) {
                 labelContent.glassEffect(.regular.interactive(), in: shape)
             } else {
                 labelContent
