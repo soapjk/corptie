@@ -1,0 +1,47 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createAntigravityProvider } from "../src/agent-provider/providers/antigravityProvider.mjs";
+import { AgentProviderRegistry } from "../src/agent-provider/agentProviderRegistry.mjs";
+
+test("Antigravity probe launches native ACP and receives a streamed response", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "fake-agy-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const executable = join(dir, "agy");
+  await writeFile(executable, `#!/usr/bin/env node
+if (process.argv[2] !== "acp") process.exit(2);
+const emit = value => console.log(JSON.stringify({ jsonrpc: "2.0", ...value }));
+require("node:readline").createInterface({input: process.stdin}).on("line", line => {
+  const {id, method, params} = JSON.parse(line);
+  if (method === "initialize") emit({id, result:{protocolVersion:params.protocolVersion, agentCapabilities:{}}});
+  if (method === "session/new") emit({id,result:{sessionId:"session-1"}});
+  if (method === "session/prompt") {
+    emit({method:"session/update",params:{sessionId:params.sessionId,update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"OK"}}}});
+    emit({id,result:{stopReason:"end_turn"}});
+  }
+});
+`, { mode: 0o700 });
+  const events = [];
+  const settled = Promise.withResolvers();
+  const ingest = async (_reference, event) => {
+    events.push(event);
+    if (event.type.startsWith("turn.")) settled.resolve();
+  };
+  const provider = new AgentProviderRegistry([createAntigravityProvider({ executable, ingest })]).get("antigravity");
+  const session = await provider.createSession({ cwd: dir, title: "Offline test" });
+  const reference = { providerSessionId: session.external.sessionId };
+  t.after(() => provider.disconnectSession(reference));
+  const receipt = await provider.send(reference, "Hello");
+  await settled.promise;
+  assert.equal(events[0].payload.item.text, "OK");
+  assert.equal(events[0].turnId, receipt.turnId);
+  assert.equal(events[1].type, "turn.completed");
+  assert.deepEqual(await provider.testConnection(), { ok: true, provider: "antigravity" });
+});
+
+test("missing agy reports an actionable setup error", async () => {
+  const provider = createAntigravityProvider({ executable: "/missing-corptie-test-bin/agy" });
+  await assert.rejects(provider.testConnection(), { code: "ANTIGRAVITY_CLI_NOT_FOUND" });
+});

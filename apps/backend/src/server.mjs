@@ -1,3 +1,4 @@
+import { providerEnvelope } from "./application/providerEventEnvelope.mjs";
 import { readCurrentDirectUserEvidence } from "./application/directUserMessageEvidence.mjs";
 import { AGENT_PROVIDER_CAPABILITIES } from "./agent-provider/contracts.mjs";
 import { AsyncCollaborationCore, AsyncSessionChannelService, AsyncSessionChannelMailboxService,
@@ -1181,6 +1182,13 @@ const gitHubPushes = new GitHubPushManager({
   ensureCommitGate: assertRepositoryArtifactCommit
 });
 const agentProviderRegistry = createProviderRuntimeRegistryComposition({
+  async ingestNativeAcpEvent(reference, event) {
+    const context = await domainStore.readProviderIngressContext(reference.providerId, reference.providerSessionId);
+    const binding = context.binding;
+    if (!binding || (reference.bindingId && binding.bindingId !== reference.bindingId)) throw new Error("ACP Session binding changed");
+    const result = await providerEventIngestion.ingest(providerEnvelope(binding, event));
+    if (result.status === "applied") await handleCommittedProviderTerminalLifecycle(result);
+  },
   readProviderWorkspaceProof: input => domainStore.readProviderWorkspaceProof(input),
   store:domainStore, claudeProviderRuntime, codexRuntime, openClackyManager,
   openClackyToolHostAttachment, applyOpenClackyToolPlanAtTurnBoundary,

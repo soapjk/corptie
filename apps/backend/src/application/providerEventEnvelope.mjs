@@ -205,7 +205,7 @@ function providerFailureScope(turnId) {
   return turnId ? "turn" : "session";
 }
 
-function providerEnvelope(binding, event) {
+export function providerEnvelope(binding, event) {
   if (!binding?.bindingId || !binding.providerId || !binding.providerSessionId) {
     throw new Error("A complete Provider Binding is required to create an event envelope.");
   }

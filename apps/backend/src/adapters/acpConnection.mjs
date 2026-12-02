@@ -24,16 +24,10 @@ const presets = new Map([
 // The caller supplies the credential adapter's complete environment. In particular,
 // do not merge process.env back into it after conflicting credentials were removed.
 export async function connectAcpAgent({
-  providerId, env, cwd, executable, onUpdate, onPermission, onElicitation,
+  providerId, env, cwd, executable, launchArgs, onUpdate, onPermission, onElicitation,
   onDisconnect, signal, executionAuthentication, clientCapabilities = {}, timeoutMs = 30_000
 }) {
-  const preset = presets.get(providerId);
-  if (!preset) throw new Error(`Unknown ACP provider: ${providerId}`);
-  const { resolveManifest, accountDirectory, executableKey } = preset;
-  if (!env?.[accountDirectory]) throw new Error(`Missing isolated ${accountDirectory}`);
-  const manifest = resolveManifest();
-  const { bin } = JSON.parse(await readFile(manifest, "utf8"));
-  const entry = Object.values(bin)[0];
+  const launch = await resolveLaunch(providerId, env, executable, launchArgs);
   const app = new ClientApp().onNotification("session/update", ({ params }) => onUpdate(params));
   if (onPermission) app.onRequest("session/request_permission", onPermission);
   if (onElicitation) app.onRequest("elicitation/create", onElicitation);
@@ -46,8 +40,8 @@ export async function connectAcpAgent({
     delete childEnv.APP_SERVER_LOGS;
     delete childEnv.DEFAULT_AUTH_REQUEST;
   }
-  const processHandle = spawnAcpProcess(process.execPath, [join(dirname(manifest), entry)], {
-    cwd, env: executable ? { ...childEnv, [executableKey]: executable } : childEnv,
+  const processHandle = spawnAcpProcess(launch.command, launch.args, {
+    cwd, env: { ...childEnv, ...launch.overrides },
     stdio: externalAuth ? ["pipe", "pipe", "pipe", "ipc"] : ["pipe", "pipe", "pipe"], windowsHide: true
   });
   const { child } = processHandle;
@@ -125,4 +119,21 @@ export async function connectAcpAgent({
     close();
     throw authFailure ?? error;
   }
+}
+
+async function resolveLaunch(providerId, env, executable, launchArgs) {
+  if (Array.isArray(launchArgs)) {
+    return { command: executable, args: launchArgs, overrides: {} };
+  }
+  const preset = presets.get(providerId);
+  if (!preset) throw new Error(`Unknown ACP provider: ${providerId}`);
+  const { resolveManifest, accountDirectory, executableKey } = preset;
+  if (!env?.[accountDirectory]) throw new Error(`Missing isolated ${accountDirectory}`);
+  const manifest = resolveManifest();
+  const { bin } = JSON.parse(await readFile(manifest, "utf8"));
+  const entry = Object.values(bin)[0];
+  return {
+    command: process.execPath, args: [join(dirname(manifest), entry)],
+    overrides: executable ? { [executableKey]: executable } : {}
+  };
 }

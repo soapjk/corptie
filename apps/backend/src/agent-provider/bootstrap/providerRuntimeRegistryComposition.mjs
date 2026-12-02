@@ -1,8 +1,10 @@
+import { createNativeAcpProvider } from "../providers/nativeAcpProvider.mjs";
+import { nativeAcpAgents } from "../providers/antigravityProvider.mjs";
 import { createAgentProviderRuntimeRegistry } from "./agentProviderBootstrap.mjs";
 import { createOpenClackyProvider } from "../providers/openClackyProvider.mjs";
 
 export function createProviderRuntimeRegistryComposition({
-  readProviderWorkspaceProof,
+  ingestNativeAcpEvent, readProviderWorkspaceProof,
   store, claudeProviderRuntime, codexRuntime, openClackyManager,
   openClackyToolHostAttachment, applyOpenClackyToolPlanAtTurnBoundary,
   switchOpenClackyProviderWorkspace, prepareCodexProviderSessionInput,
@@ -106,6 +108,6 @@ export function createProviderRuntimeRegistryComposition({
       })
     },
     codexMetadata: { backgroundPermissionProfiles: ["read-only", "workspace-write"] },
-    additionalProviders: [openClackyProvider]
+    additionalProviders: [openClackyProvider, ...nativeAcpAgents.map(agent => createNativeAcpProvider({ ...agent, ingest: ingestNativeAcpEvent }))]
   });
 }
