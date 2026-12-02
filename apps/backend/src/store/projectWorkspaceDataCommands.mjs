@@ -314,7 +314,18 @@ export const projectWorkspaceDataHandlers={
    for(const row of claims)store.db.run("UPDATE host_effect_outbox SET status='published',published_at=?,payload_json=? WHERE outbox_id=? AND status='pending'",[completedAt,JSON.stringify({...JSON.parse(row.payload_json),outcome:'succeeded',evidence:{kind:'task_tombstone',taskId:task.id,resourceVersion:task.resource_version}}),row.outbox_id]);
    return {settled};
   }
-  const old=store.selectOne("SELECT outbox_id FROM host_effect_outbox WHERE topic='task-deletion-effects' AND json_extract(payload_json,'$.owner')=? AND status='pending' LIMIT 1",[operationId]);
+  const old=store.selectOne("SELECT outbox_id,payload_json FROM host_effect_outbox WHERE topic='task-deletion-effects' AND json_extract(payload_json,'$.owner')=? AND status='pending' LIMIT 1",[operationId]);
+  // Earlier versions held the entire cleanup pass when this precondition
+  // failed before any Provider stop was issued. Close only that known pass.
+  if(old && operation.stage==='outcome_unknown' && operation.errorCode==='TASK_DELETE_RECEIPT_MISSING'
+    && operation.errorMessage==='清理任务资源时缺少完成回执。Delivery outcome is unknown; no Provider stop was confirmed.'){
+   const message='会话停止前发现未核对的消息状态，请重试以重新检查。';
+   const settled=projectWorkspaceDataHandlers.settleTaskDeletionPass(store,JSON.parse(old.payload_json),{
+    state:'failed',stage:'cleanup',errorCode:'SESSION_DELIVERY_UNSETTLED',errorMessage:message,
+    retryable:true,completedAt:new Date().toISOString()});
+   store.markTaskDeletion(operation.taskId,'delete_failed',message);
+   return {settled};
+  }
   if(old)throw Object.assign(new Error('The prior task cleanup has no durable outcome; existing resources need inspection.'),{code:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN',outcome:'unknown',statusCode:409});
   const effect={effectId:`task-deletion-effect:${randomUUID()}`,claimId:randomUUID(),owner:operationId};
   store.enqueueEventOutbox({outboxId:effect.effectId,topic:'task-deletion-effects',eventType:'task-cleanup',createdAt:new Date().toISOString(),payload:{...effect,outcome:'executing'}});return effect;
@@ -410,11 +421,17 @@ export const projectWorkspaceDataHandlers={
  commitTaskDeletionSessionStop(store,scope){
   const route=store.getLogicalSessionByLegacySessionId(scope.sessionId);
   if(route?.activeBinding?.bindingId!==scope.bindingId||route?.routingVersion!==scope.routingVersion)fail('STALE_WORKSPACE_ROUTE');
-  if(!scope.active&&scope.deliveries.length)throw Object.assign(new Error('Delivery outcome is unknown; no Provider stop was confirmed.'),{code:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN',outcome:'unknown',statusCode:409});
   for(const previous of scope.deliveries){const current=store.getMessageDelivery(previous.delivery_id);
    if(!current||['completed','failed','cancelled','withdrawn'].includes(current.status))continue;
    if(current.sessionId!==scope.sessionId||current.providerTurnId!==previous.provider_turn_id)fail('SESSION_EXECUTION_CHANGED');
-   store.updateMessageDelivery(previous.delivery_id,{status:'cancelled'});
+   if(!scope.active){
+    const turn=store.selectOne(`SELECT t.execution_status FROM message_deliveries d
+     JOIN session_turns t ON t.session_id=d.session_id AND t.binding_id=d.binding_id
+      AND t.routing_version=d.routing_version AND t.turn_id=d.provider_turn_id
+     WHERE d.delivery_id=? AND t.execution_status IN ('completed','failed','cancelled')`,[previous.delivery_id]);
+    if(!turn)fail('SESSION_DELIVERY_UNSETTLED','消息仍在处理中，尚无对应轮次结束的记录，请稍后重试。');
+    store.updateMessageDelivery(previous.delivery_id,{status:turn.execution_status});
+   }else store.updateMessageDelivery(previous.delivery_id,{status:'cancelled'});
   }
   for(const previous of scope.running){const current=store.getAgentTask(previous.taskId);
    if(!current||current.status!=='running')continue;

@@ -250,3 +250,19 @@ test('pending question survives restart and excludes the conflict task from dele
    assert.equal((await store.getWorktreeIntegrationJob(id)).status,'completed');
  }finally{await f.close();}
 });
+
+test('recovery releases a deletion held before any Provider stop for explicit retry', async () => {
+ const f = await fixture();
+ try {
+  const operation = await f.store.beginTaskDeletionOperation('task:one', {actor:{type:'user', id:'user:local-macos'}}, 'delete:stale-delivery');
+  await f.store.claimTaskDeletionPass(operation.operationId);
+  await f.store.updateTaskDeletionOperation(operation.operationId, {state:'running',stage:'cleanup'});
+  await f.store.holdTaskDeletionOutcome(operation.operationId, 'Delivery outcome is unknown; no Provider stop was confirmed.');
+  const {settled} = await f.store.claimTaskDeletionPass(operation.operationId);
+  assert.equal(settled.errorCode, 'SESSION_DELIVERY_UNSETTLED');
+  assert.equal(settled.retryable, true);
+  assert.equal((await f.store.getTask('task:one')).deletion_status, 'delete_failed');
+ } finally {
+  await f.close();
+ }
+});
