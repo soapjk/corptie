@@ -7,6 +7,7 @@ import { once, EventEmitter } from "node:events";
 import { createServer } from "node:http";
 import { WebSocket } from "ws";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
+import { EXPECTED_SCHEMA_VERSION } from "../src/store/schemaVersion.mjs";
 import { readSessionSync } from "../src/store/sessionSyncRead.mjs";
 import { SessionSyncSocketServer } from "../src/application/sessionSyncSocket.mjs";
 
@@ -35,7 +36,7 @@ test("upgrading an existing version 16 database installs the sync journal withou
   assert.throws(() => readSessionSync(store, sessionId, null), /no such table: session_sync_changes/);
 
   assert.equal(store.migrate(), true);
-  assert.equal(store.selectOne("PRAGMA user_version").user_version, 17);
+  assert.equal(store.selectOne("PRAGMA user_version").user_version, EXPECTED_SCHEMA_VERSION);
   assert.equal(store.migrate(), false);
   const initial = readSessionSync(store, sessionId, null);
   assert.ok(JSON.stringify(initial.snapshot).includes("existing history"));

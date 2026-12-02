@@ -189,6 +189,22 @@ function input(key = "start:one") {
   };
 }
 
+test("upgrading v20 removes the required task version and allows child session startup", async () => {
+  const f = await fixture({ child: true });
+  try {
+    f.store.db.run("ALTER TABLE project_session_startup_operations ADD COLUMN expected_task_version INTEGER NOT NULL");
+    f.store.db.run("PRAGMA user_version = 20");
+
+    assert.equal(f.store.migrate(), true);
+    assert.equal(f.store.selectOne(
+      "SELECT name FROM pragma_table_info('project_session_startup_operations') WHERE name='expected_task_version'"
+    ), null);
+    const result = await f.service.start(input());
+    assert.equal(result.status, "ready");
+    assert.equal(result.turnDispatch.status, "accepted");
+  } finally { await cleanup(f); }
+});
+
 test("upgrading v19 permits a ready binding without a tool contract but still requires activation proof", async () => {
   const f = await fixture();
   try {
