@@ -391,7 +391,7 @@ struct SessionConversationSurface: View {
             if renderInputs?.retired == true {
                 Text(L10n("This conversation no longer exists."))
                     .foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else { conversationLayout }
+            } else { conversationLayout.environment(\.isLiquidGlass, false).environment(\.solidConversationChrome, true) }
         }
         .task(id: pageSubscriptionKey) {
             guard pageSubscriptionKey != nil, let session = selectedSession else { return }
@@ -705,61 +705,19 @@ struct SessionConversationSurface: View {
 
     }
 
-    private static let checklistBottomSpacing: CGFloat = 6
-    /// Match the visible checklist-to-chip gap, accounting for the process
-    /// card's existing exterior row inset. This belongs to the dock clearance,
-    /// so it also survives row reuse, streaming and window resizing.
-    private var checklistTranscriptSpacing: CGFloat {
-        hasPinnedChecklist ? Self.checklistBottomSpacing
-            + ConversationQuickMessages.chipVerticalInset - MessageCardMetrics.rowInset : 0
-    }
-
     private var floatingDock: some View {
         VStack(spacing: 0) {
-            if showsFloatingJumpControl {
-                if hasPinnedChecklist {
-                    Color.clear.frame(height: ComposerQuickMessagesBar.jumpControlSize + floatingJumpGap)
-                        .allowsHitTesting(false).accessibilityHidden(true)
-                } else { jumpControlSlot }
-            }
-            if hasPinnedChecklist, let plan = currentChecklist, plan.closed != true {
-                PinnedExecutionChecklistCard(plan: plan, deliveryControl: deliveryControl,
-                    jumpControl: showsFloatingJumpControl ? AnyView(jumpControlSlot) : nil,
-                    active: acceptsPresentationUpdates)
-                    .id(sessionId + ":" + plan.planId)
-                    .modifier(WorkbenchReadingLane(compact: compactComposer))
-                    .padding(.bottom, Self.checklistBottomSpacing)
-            }
-            if hasPinnedChecklist, currentChecklist == nil || currentChecklist?.closed == true {
-                HStack {
-                    Label("交付记录", systemImage: "tray.full")
-                    Spacer()
-                    deliveryControl
-                    Button {
-                        if let latest = deliveries.last { dismissedLatestDeliveryID = latest.id }
-                    } label: {
-                        Image(systemName: "xmark").frame(width: 22, height: 22)
+            if showsFloatingJumpControl { jumpControlSlot.padding(.bottom, floatingJumpGap) }
+            if !showsWelcome {
+                ConversationToolStrip(sessionID: sessionId, taskID: selectedSession?.taskId,
+                    plan: currentChecklist, hasDeliveries: hasPinnedChecklist && !deliveries.isEmpty,
+                    showsQuickMessages: showsDockQuickMessages, delivery: deliveryControl) {
+                        dockQuickMessages
                     }
-                    .buttonStyle(.plain)
-                    .help("关闭交付记录提醒")
-                    .accessibilityLabel("关闭交付记录提醒")
-                }
-                .font(.caption)
-                .padding(.horizontal, 10).frame(height: 36)
-                .platformGlassSurface(in: RoundedRectangle(cornerRadius: 14, style: .continuous), variant: .regular)
-                .overlay(alignment: .top) {
-                    if showsFloatingJumpControl { jumpControlSlot.offset(y: -(ComposerQuickMessagesBar.jumpControlSize + 8)) }
-                }
-                .modifier(WorkbenchReadingLane(compact: compactComposer))
-                .padding(.bottom, Self.checklistBottomSpacing)
-            }
-            if showsDockQuickMessages {
-                dockQuickMessages
+                    .id(sessionId)
                     .modifier(WorkbenchReadingLane(compact: compactComposer))
-                    .padding(.bottom, 4)
             }
         }
-        .padding(.top, checklistTranscriptSpacing)
     }
 
     /// Optional chrome occupies zero height when there is nothing to report:

@@ -64,8 +64,8 @@ struct SessionInterruptObservabilityTests {
         #expect(stopSource.contains("surface: .sessionDetailComposerControl"))
         #expect(stopSource.contains("session.executionTaskStatus == .running"))
         #expect(stopSource.contains("session.canInterruptNow"))
-        #expect(stopSource.contains(".disabled(!online)"))
-        #expect(rootSource.contains("SessionComposerStopSurface(session: session, online: online"))
+        #expect(stopSource.contains(".disabled(!online || stopping)"))
+        #expect(rootSource.contains("SessionComposerStopSurface(session: displayed, online: online"))
         for name in ["Conversation/ConversationHeader.swift", "WorkspaceMessagePanel.swift", "DetachedChatWindowManager.swift"] {
             #expect(try !source(named: name).contains("SessionHeaderStopButton"))
         }
@@ -75,7 +75,9 @@ struct SessionInterruptObservabilityTests {
     @Test
     func stopButtonUsesTintedCircleAndOnlyOccupiesSpaceWhileInterruptible() throws {
         let button = try source(named: "SessionComposerStopButton.swift")
-        #expect(button.contains(".background(Color.red.opacity(0.12), in: Circle())"))
+        #expect(button.contains(".background(tint.opacity(0.12), in: Circle())"))
+        #expect(button.contains("stopping ? .gray : .red"))
+        #expect(!button.contains("Text(L10n("))
         #expect(button.contains(".contentShape(Circle())"))
         #expect(!button.contains("conversationGlassControl"))
         #expect(!button.contains("strokeBorder"))

@@ -22,12 +22,14 @@ final class ConflictDecisionInbox {
 
 /// App-scoped observer; no dependency on the Worktree window or its polling task.
 @MainActor
+@Observable
 final class OperationNotificationManager {
     static let shared = OperationNotificationManager()
     let conflictDecisions = ConflictDecisionInbox()
     let preferences: OperationNotificationPreferences
     private let ledger: OperationNotificationLedger
     private let baseURL: URL
+    private(set) var noticesBySession: [String: [OperationNotificationEvent]] = [:]
     var visibleRepositoryID: String?
     var visibleJobID: String?
     var visibleSessionIDs: () -> Set<String> = { [] }
@@ -39,6 +41,12 @@ final class OperationNotificationManager {
         self.baseURL = baseURL
         preferences = OperationNotificationPreferences(defaults: defaults)
         ledger = OperationNotificationLedger(defaults: defaults, scope: baseURL.absoluteString)
+        refreshSessionNotices()
+    }
+
+    private func refreshSessionNotices() {
+        noticesBySession = Dictionary(grouping: ledger.results.reversed().filter { $0.sessionID != nil },
+                                      by: { $0.sessionID! })
     }
 
     func track(jobID: String, resourceName: String? = nil) { ledger.track(jobID: jobID, resourceName: resourceName) }
@@ -119,7 +127,9 @@ final class OperationNotificationManager {
     }
 
     func complete(_ event: OperationNotificationEvent, messageId: String? = nil) {
-        guard ledger.consume(event), preferences.allows(event),
+        guard ledger.consume(event) else { return }
+        refreshSessionNotices()
+        guard preferences.allows(event),
               event.outcome != .succeeded || Date().timeIntervalSince(event.occurredAt) < 86400,
               let center = SystemNotificationCenter.currentIfAvailable() else { return }
         Task {
