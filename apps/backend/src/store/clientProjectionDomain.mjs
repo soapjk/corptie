@@ -78,6 +78,14 @@ export function createClientProjectionDomain(store) {
    decorateSessionForClient:session=>({...session,__clientReadiness:facts(session)})});
   return {all,facts,projection,view};
  }
+ function entityProjection(input) {
+  return createClientControlPlaneDatabase({
+   store, environmentName:input.environment,
+   decorateSessionForClient: session => ({
+    ...session, __clientReadiness:context(input,[session]).facts(session)
+   })
+  });
+ }
  return {
   readSessionSyncSummaries(projectId, after) {
     const revision = store.selectOne(`SELECT CAST(COALESCE(MAX(revision),0) AS TEXT) AS revision
@@ -168,8 +176,8 @@ export function createClientProjectionDomain(store) {
   readClientStateRevision:()=>store.stateRevision(),
   readClientStateDiagnostics:()=>({revision:store.stateRevision(),oldestRevision:store.oldestStateChangeRevision(),consistencyIssues:store.stateConsistencyIssues()}),
   readClientControlPlaneSnapshot(input={}){const {projection}=context(input);return {revision:store.stateRevision(),state:projection.controlPlaneSnapshot()};},
-  readClientControlPlaneChanges(after,input={}){const {projection}=context(input);return new ClientStateDatabase({store,snapshot:projection.controlPlaneSnapshot,readEntity:projection.readControlPlaneEntity}).changesAfter(after);},
-  readClientControlPlaneEntity(type,id,input={}){return context(input).projection.readControlPlaneEntity(type,id);},
+  readClientControlPlaneChanges(after,input={}){const projection=entityProjection(input);return new ClientStateDatabase({store,snapshot:()=>context(input).projection.controlPlaneSnapshot(),readEntity:projection.readControlPlaneEntity}).changesAfter(after);},
+  readClientControlPlaneEntity(type,id,input={}){return entityProjection(input).readControlPlaneEntity(type,id);},
   readClientTaskProjection(id,input={}){const task=store.getTask(id);return task?context(input,[]).projection.presentTaskForClient(task):null;},
   readClientReadinessSnapshots(ids,input={}){
    if(!Array.isArray(ids)||ids.length>200)fail('CLIENT_PROJECTION_BATCH_INVALID','Readiness batch exceeds 200 Sessions.');

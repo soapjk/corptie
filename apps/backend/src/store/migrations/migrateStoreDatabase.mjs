@@ -1,3 +1,4 @@
+import { installLatestMemoryHits } from "./latestMemoryHits.mjs";
 import { partitionEventOutbox } from "./partitionEventOutbox.mjs";
 import { currentIntegrationJob } from "../../domain/worktreeIntegrationOccupancy.mjs";
 import { outstandingConflictCleanup } from "../repositories/repositoryIntegrationRepository.mjs";
@@ -486,6 +487,23 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
           AND COALESCE(json_extract(live.source_json,'$.messageId'),live.task_id)=message_deliveries.message_id);
       END`);
     installSessionErasure({ db, selectOne, runDataMigrationOnce });
+    db.run(`CREATE INDEX IF NOT EXISTS idx_navigation_users
+      ON session_items(session_id, created_at DESC, id DESC) WHERE type='userMessage';
+      CREATE INDEX IF NOT EXISTS idx_session_latest_settled_time
+      ON session_turns(session_id, COALESCE(ended_at,started_at,updated_at));
+      CREATE INDEX IF NOT EXISTS idx_navigation_replies
+      ON session_items(session_id, turn_id, created_at DESC, id DESC)
+      WHERE type='agentMessage' AND COALESCE(presentation_role,'') NOT IN ('commentary','reasoning')
+        AND COALESCE(presentation_text,text,'')<>'';
+      CREATE INDEX IF NOT EXISTS idx_summary_messages
+      ON session_items(session_id, created_at DESC, id DESC) WHERE type IN ('agentMessage','userMessage');
+      CREATE INDEX IF NOT EXISTS idx_provider_session_route
+      ON provider_thread_bindings(provider_id, provider_session_id, CASE state WHEN 'active' THEN 0 ELSE 1 END, routing_version DESC);
+      CREATE INDEX IF NOT EXISTS idx_ready_execution_space
+      ON execution_spaces(logical_session_id, updated_at DESC) WHERE status='ready';
+      CREATE INDEX IF NOT EXISTS idx_ready_session_startup
+      ON project_session_startup_operations(logical_session_id, updated_at DESC) WHERE state='ready';`);
+    runDataMigrationOnce("session-latest-memory-hits-v1", () => installLatestMemoryHits(db));
     report(7); // finalize
 
 }
