@@ -19,7 +19,7 @@ export function createSessionLaunchPreparationDomain(store){
       if(!inventory||inventory.repositoryId!==repositoryId||inventory.isMain===true||inventory.availability!=='available'
         ||resolve(inventory.canonicalPath||inventory.path)!==resolve(workspace?.path??''))
         fail('START_WORKTREE_INVENTORY_MISMATCH','Prepared Integration Worktree does not match the Task Repository inventory.');
-      const command = {taskId:task.id,assigneeAgentId,expectedTaskVersion:Number(task.resource_version??1),providerId,title,
+      const command = {taskId:task.id,assigneeAgentId,providerId,title,
         idempotencyKey,sourceSessionId,dispatchInitialTurn,...(initialPrompt?{initialPrompt}:{})};
       authorizeStartupDatabase(store, command);
       const startupOperationId=`startup:${createHash('sha256').update(`${task.id}\0${idempotencyKey}`).digest('hex').slice(0,32)}`;

@@ -814,7 +814,7 @@ struct CorptieTaskStartupReady: Codable {
 struct ProjectSessionStartRequest: Codable, Equatable {
     let taskId: String
     let assigneeRoleId: String
-    let expectedTaskVersion: Int
+
     let providerId: String
     let title: String?
     let idempotencyKey: String
@@ -824,7 +824,7 @@ struct ProjectSessionStartRequest: Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case taskId
         case assigneeRoleId = "assigneeAgentId"
-        case expectedTaskVersion
+
         case providerId
         case title
         case idempotencyKey

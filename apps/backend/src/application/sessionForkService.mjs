@@ -121,14 +121,13 @@ export class SessionForkService {
         const parent = (await this.store.getTask(source.session.taskId));
         const workspace = (await this.store.getTaskWorkspaceContext(parent));
         if (!workspace?.repository?.id) fail("FORK_WORKSPACE_UNSUPPORTED", "当前 Task 文件空间没有 Git Worktree，暂不能创建文件分支。");
-        const task = (await this.projectService.createTask({ id: taskId, projectId: parent.project_id,
+        await this.projectService.createTask({ id: taskId, projectId: parent.project_id,
           title: input.title,
 
           priority: input.priority ?? parent.priority,
-          mainAgentId: parent.main_agent_id }, { creationPending: true, creationOrigin: { originType: "direct_user", operationId: input.requestId } }));
-        const current = (await this.store.getTask(task.id));
+          mainAgentId: parent.main_agent_id }, { creationPending: true, creationOrigin: { originType: "direct_user", operationId: input.requestId } });
         const started = await this.startProjectSession({ taskId, assigneeAgentId: parent.main_agent_id,
-          expectedTaskVersion: Number(current.resource_version ?? 1), providerId: source.reference.providerId,
+          providerId: source.reference.providerId,
           title: input.title, idempotencyKey: `fork:${input.requestId}`,
           sourceSessionId: source.reference.logicalSessionId, dispatchInitialTurn: false,
           ...(source.session.external?.currentModel ? { model: source.session.external.currentModel } : {}),

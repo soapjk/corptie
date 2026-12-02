@@ -98,7 +98,7 @@ export const collaborationDynamicTools = Object.freeze([
     title: { type: "string", minLength: 1 },
 
     parent_task_id: { type: ["string", "null"], minLength: 1, description: "Explicit same-Project root Task; omit/null for independent creation." },
-    expected_parent_resource_version: { type: "integer", minimum: 1, description: "Deprecated optional compatibility field; ignored for creation." },
+
     priority: taskFieldsSchema.priority,
     agent_id: agentIdSchema,
     provider_id: { type: "string", minLength: 1, description: "Optional explicit Provider override. Omit to use the user's Task creation defaults, including configured model and reasoning. Do not infer this from the calling Session's Provider." },
@@ -116,7 +116,7 @@ export const collaborationDynamicTools = Object.freeze([
     }),
   tool("corptie_collaboration_tasks_create_batch", "Autonomously create 1-10 child Tasks and companion Worker Sessions in ONE call. The parent Session decides when and how many; no explicit user creation request, message/turn evidence, confirmation or total child quota is required. Worker may target only its bound root Task; Project Chat a root in its Project. No parent version is needed. Each item needs a stable idempotency_key; retry failed items with the SAME keys. Returns per-item success/failure and recovery; partial success is not rolled back. Never fall back to platform administration.", {
     parent_task_id: taskIdSchema,
-    expected_parent_resource_version: { type: "integer", minimum: 1 },
+
     logical_session_id: { type: "string", minLength: 1 },
     user_message_event_id: { type: "string", minLength: 1 },
     user_message_sequence: { type: "integer", minimum: 1 },
@@ -220,7 +220,7 @@ export async function callCollaborationDynamicTool(client, name, input = {}) {
     corptie_task_dispatch_retry: () => client.post("/internal/collaboration/tasks/dispatch/retry", { dispatchId: input.dispatch_id }),
     corptie_collaboration_tasks_create: () => client.post("/internal/collaboration/tasks", taskCreationBody(input)),
     corptie_collaboration_tasks_create_batch: () => client.post("/internal/collaboration/tasks/batch", compact({
-      parentTaskId: input.parent_task_id, expectedParentResourceVersion: input.expected_parent_resource_version,
+      parentTaskId: input.parent_task_id,
       logicalSessionId: input.logical_session_id, userMessageEventId: input.user_message_event_id,
       userMessageSequence: input.user_message_sequence, turnId: input.turn_id,
       items: input.items.map(taskCreationBody)
@@ -321,7 +321,7 @@ function compact(value) {
 function taskCreationBody(input) {
   return compact({ title: input.title,
 
-    parentTaskId: input.parent_task_id, expectedParentResourceVersion: input.expected_parent_resource_version,
+    parentTaskId: input.parent_task_id,
     priority: input.priority, agentId: input.agent_id, providerId: input.provider_id,
     artifactReference: input.artifact_reference ? { artifactId: input.artifact_reference.artifact_id,
       relation: input.artifact_reference.relation, required: input.artifact_reference.required,

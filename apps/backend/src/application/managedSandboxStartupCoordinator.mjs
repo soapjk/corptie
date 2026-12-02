@@ -86,7 +86,7 @@ export class ManagedSandboxStartupCoordinator {
       sourcePath,
       providerId: authorization.providerId,
       assigneeAgentId: command.assigneeAgentId,
-      expectedTaskVersion: command.expectedTaskVersion,
+
       idempotencyKey: command.idempotencyKey,
       dispatchInitialTurn: command.dispatchInitialTurn !== false,
       initialPromptHash: command.initialPrompt ? digest(command.initialPrompt) : null

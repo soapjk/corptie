@@ -195,7 +195,7 @@ class ProjectTaskDatabaseService {
       if(expected.sessionId!==session.id||logical?.legacySessionId!==session.id||logical.routingVersion!==expected.routingVersion||logical.activeBinding?.bindingId!==expected.bindingId||agent?.agentId!==expected.agentId)
         throw new TaskAcceptanceError('ACCEPTANCE_SOURCE_STALE','The authenticated Session route or Agent binding changed.');
     }
-    if(!evidence?.task || current.resource_version!==evidence.task.resource_version || current.revision!==evidence.task.revision || current.hierarchy_revision!==evidence.task.hierarchy_revision)
+    if(!evidence?.task || current.revision!==evidence.task.revision || current.hierarchy_revision!==evidence.task.hierarchy_revision)
       throw new TaskAcceptanceError("ACCEPTANCE_SOURCE_STALE","Task changed while validating acceptance.");
     const assessment=bindIntegrationAssessment(this.store,evidence.snapshot,buildAcceptanceAssessment(current,input));
     return this.store.updateTask(id,{acceptanceAssessment:assessment,lifecycleState:current.lifecycle_state});

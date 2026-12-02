@@ -15,11 +15,7 @@ export function migrateStartupOperations({ ensureColumn, selectAll, db, runDataM
         "ALTER TABLE project_session_startup_operations RENAME COLUMN actor_logical_session_id TO source_session_id"
       );
     }
-    ensureColumn(
-      "project_session_startup_operations",
-      "expected_task_version",
-      "INTEGER NOT NULL DEFAULT 1"
-    );
+    dropColumnIfExists("project_session_startup_operations", "expected_task_version");
     ensureColumn("project_session_startup_operations", "error_stage", "TEXT");
     ensureColumn("project_session_startup_operations", "requested_model", "TEXT");
     ensureColumn("project_session_startup_operations", "requested_reasoning_level", "TEXT");

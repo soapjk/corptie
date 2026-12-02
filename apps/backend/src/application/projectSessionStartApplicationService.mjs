@@ -88,7 +88,7 @@ export class ProjectSessionStartApplicationService {
     }
     try {
       await this.start({ taskId, sourceSessionId, assigneeAgentId: operation.assignee_agent_id,
-        expectedTaskVersion: Number(task.resource_version), providerId: operation.provider_id,
+        providerId: operation.provider_id,
         idempotencyKey: `retry:${startupOperationId}`, title: task.title,
         ...(operation.requested_model != null ? { model: operation.requested_model } : {}),
         ...(operation.requested_reasoning_level != null ? { reasoningLevel: operation.requested_reasoning_level } : {}),

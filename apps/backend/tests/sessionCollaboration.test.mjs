@@ -694,7 +694,7 @@ test("collaboration start delegates shared orchestration receipts and retries wi
     await assert.rejects(
       f.service.startTask(metadata, agent.agentId, {
         taskId: created.task.id, assigneeAgentId: agent.agentId, providerId: "codex-app-server",
-        expectedTaskVersion: 1, idempotencyKey: "start:one", sourceSessionId: "session:work-start"
+        idempotencyKey: "start:one", sourceSessionId: "session:work-start"
       }),
       (error) => error.code === "PROVIDER_UNAVAILABLE"
         && error.receipt?.taskId === created.task.id
@@ -718,7 +718,7 @@ test("collaboration start delegates shared orchestration receipts and retries wi
     };
     const started = await f.service.startTask(metadata, agent.agentId, {
       taskId: created.task.id, assigneeAgentId: agent.agentId, providerId: "codex-app-server",
-      expectedTaskVersion: 1, idempotencyKey: "start:one", sourceSessionId: "session:work-start"
+      idempotencyKey: "start:one", sourceSessionId: "session:work-start"
     });
     assert.equal(started.executionStatus, "running");
     assert.equal(started.session.sessionId, "session:launched");

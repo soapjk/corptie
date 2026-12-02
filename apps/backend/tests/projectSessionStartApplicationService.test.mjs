@@ -64,7 +64,7 @@ function command(patch = {}) {
   return {
     taskId: "task:one",
     assigneeAgentId: "agent:worker",
-    expectedTaskVersion: 1,
+
     providerId: "codex-app-server",
     idempotencyKey: "start:one",
     sourceSessionId: "session:source",
@@ -130,12 +130,9 @@ test("missing assignee and unknown legacy fields fail before coordinator allocat
   } finally { await cleanup(f); }
 });
 
-test("Task version conflict and Project authorization failures create no startup operation", async () => {
+test("Project authorization failures create no startup operation", async () => {
   const f = await fixture();
   try {
-    await assert.rejects(() => f.service.start(command({ expectedTaskVersion: 2 })), {
-      code: "TASK_VERSION_CONFLICT"
-    });
     const other = (await f.projectService.createProject({
       id: "work:other", name: "Other", contributorAgentIds: [f.worker.agentId]
     }));

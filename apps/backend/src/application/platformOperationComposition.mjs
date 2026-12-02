@@ -44,14 +44,14 @@ export function createPlatformOperationComposition({
     initializeProject: (input, options) => initialization.create(input, options),
     verifyCreatedProject: result => initialization.verify(result),
     createSession: async ({
-      agentId, providerId, taskId, expectedTaskVersion, title, prompt,
+      agentId, providerId, taskId, title, prompt,
       sourceSessionId, idempotencyKey
     }) => {
       if (taskId) {
         const started = await startProjectSession({
           taskId,
           assigneeAgentId: agentId,
-          expectedTaskVersion,
+
           providerId,
           title,
           idempotencyKey,

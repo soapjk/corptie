@@ -253,7 +253,7 @@ class ProjectSessionStartupDatabase {
 
   #allocate(input) {
     const command = decodeProjectSessionStartCommand(input);
-    const { taskId, assigneeAgentId, expectedTaskVersion, idempotencyKey, sourceSessionId } = command;
+    const { taskId, assigneeAgentId, idempotencyKey, sourceSessionId } = command;
     const task = this.store.getTask(taskId);
     if (!task) throw coded("START_REFERENCE_INVALID", "Task was not found.", 404, false);
     const projectId = namespaced(task.project_id, "project:", "projectId");
@@ -270,7 +270,7 @@ class ProjectSessionStartupDatabase {
       projectId,
       taskId,
       assigneeAgentId,
-      expectedTaskVersion,
+
       providerId,
       repositoryId,
       title: optionalText(command.title),
@@ -304,7 +304,13 @@ class ProjectSessionStartupDatabase {
         [taskId, idempotencyKey]
       );
       if (existing) {
-        if (existing.request_fingerprint !== fingerprint) {
+        const sameRequest = existing.project_id === projectId && existing.repository_id === repositoryId
+          && existing.source_session_id === sourceSessionId && existing.assignee_agent_id === assigneeAgentId
+          && existing.provider_id === providerId && existing.requested_title === normalized.title
+          && existing.requested_model === (command.model ?? null)
+          && existing.requested_reasoning_level === (command.reasoningLevel ?? null)
+          && existing.initial_prompt === initialPrompt && (existing.dispatch_initial_turn !== 0) === dispatchInitialTurn;
+        if (!sameRequest) {
           throw coded("START_IDEMPOTENCY_CONFLICT", "The startup idempotency key is already associated with different input.", 409, false);
         }
         result = existing;
@@ -344,13 +350,13 @@ class ProjectSessionStartupDatabase {
       const correlationId = `startup-correlation:${randomUUID()}`;
       this.store.db.run(
         `INSERT INTO project_session_startup_operations (
-          startup_operation_id, project_id, task_id, assignee_agent_id, expected_task_version, provider_id,
+          startup_operation_id, project_id, task_id, assignee_agent_id, provider_id,
           repository_id, source_session_id,
           idempotency_key, request_fingerprint, source, requested_title, requested_model, requested_reasoning_level,
           initial_prompt, dispatch_initial_turn, state,
           lease_owner, lease_expires_at, correlation_id, allocated_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'application', ?, ?, ?, ?, ?, 'allocated', ?, ?, ?, ?, ?)`,
-        [operationId, projectId, taskId, assigneeAgentId, expectedTaskVersion, providerId,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'application', ?, ?, ?, ?, ?, 'allocated', ?, ?, ?, ?, ?)`,
+        [operationId, projectId, taskId, assigneeAgentId, providerId,
           repositoryId, sourceSessionId, idempotencyKey, fingerprint,
           normalized.title, command.model ?? null, command.reasoningLevel ?? null,
           initialPrompt, dispatchInitialTurn ? 1 : 0, this.leaseOwner,
@@ -564,14 +570,13 @@ class ProjectSessionStartupDatabase {
         `UPDATE tasks SET current_session_id=?, lifecycle_state='in_progress', execution_status=?, creation_state='ready', creation_error_code=NULL,
          main_agent_id=?, acceptance_assessment_json='{}',
          resource_version=resource_version+1, updated_at=?
-         WHERE id=? AND resource_version=? AND lifecycle_state='todo'
+         WHERE id=? AND archived=0 AND lifecycle_state='todo'
            AND current_session_id IS NULL
            AND COALESCE(deletion_status, '')=''`,
         [session.id, operation.initial_turn_state === "accepted" ? "running" : "idle",
-          operation.assignee_agent_id, now, operation.task_id,
-          operation.expected_task_version]
+          operation.assignee_agent_id, now, operation.task_id]
       );
-      requireSingleRowChange(this.store, "Task version or lifecycle changed before ready commit.");
+      requireSingleRowChange(this.store, "Task ownership or lifecycle changed before ready commit.");
       this.store.bindTaskDeliveryWorktree?.({ taskId:operation.task_id,repositoryId:allocation.repositoryId,
         worktreeId:allocation.worktreeId,startupOperationId:operation.startup_operation_id,baseContext:allocation.baseContext ?? null });
       this.store.db.run("UPDATE agents SET current_session_id=?, updated_at=? WHERE agent_id=?", [
@@ -758,7 +763,7 @@ class ProjectSessionStartupDatabase {
     return {
       taskId: operation.task_id,
       assigneeAgentId: operation.assignee_agent_id,
-      expectedTaskVersion: operation.expected_task_version,
+
       providerId: operation.provider_id,
       title: operation.requested_title,
       ...(operation.requested_model ? { model: operation.requested_model } : {}),
@@ -1002,30 +1007,10 @@ export function authorizeStartupDatabase(store,input) {
     const task = store.getTask(command.taskId);
     if (!task) throw startContractError("TASK_NOT_FOUND", "Task was not found.");
     authorizeTaskSource(store, task, command.sourceSessionId);
-    const existing = store.selectOne(
-      `SELECT expected_task_version FROM project_session_startup_operations
-       WHERE task_id=? AND idempotency_key=?`,
-      [command.taskId, command.idempotencyKey]
-    );
-    const managedExisting = store.selectOne(
-      `SELECT request_fingerprint FROM execution_spaces
-       WHERE task_id=? AND idempotency_key=?`,
-      [command.taskId, command.idempotencyKey]
-    );
-    const idempotentReplay = (existing
-      && Number(existing.expected_task_version) === command.expectedTaskVersion)
-      || Boolean(managedExisting);
-    if (Number(task.resource_version ?? 1) !== command.expectedTaskVersion && !idempotentReplay) {
-      throw startContractError(
-        "TASK_VERSION_CONFLICT",
-        `Expected Task version ${command.expectedTaskVersion}, current version is ${task.resource_version ?? 1}.`
-      );
-    }
     const project = store.getProject(task.project_id);
     if (!project) throw startContractError("TASK_OUTSIDE_PROJECT", "Task Project was not found.");
     const agent = store.getAgent(command.assigneeAgentId);
     if (!agent) throw startContractError("AGENT_NOT_FOUND", "Assignee Agent was not found.");
-    if(!(project.contributorAgentIds??[]).includes(command.assigneeAgentId))throw startContractError('AGENT_OUTSIDE_PROJECT','Assignee Agent is not a contributor to this Project.');
     const workspaceContext = store.getTaskWorkspaceContext(task);
     const repositoryId = workspaceContext?.repository?.id;
     if (!workspaceContext?.workspace) {

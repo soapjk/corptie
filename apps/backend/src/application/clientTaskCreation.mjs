@@ -8,7 +8,7 @@ const legacyTaskFields = ["projectId", "title", "priority", "mainAgentId"];
 const taskFields = [...legacyTaskFields, "parentTaskId"];
 const providerFields = ["providerId", "model", "reasoningLevel"];
 const legacyFields = ["requestId", ...legacyTaskFields, ...providerFields];
-const fields = [...legacyFields, "parentTaskId", "expectedParentResourceVersion"];
+const fields = [...legacyFields, "parentTaskId"];
 
 /** Read-only, Project-scoped choices; never expose configuration, paths, or Provider envelopes. */
 export async function clientTaskCreationCatalog(api, identity, sourceID, query) {
@@ -64,10 +64,6 @@ export async function createClientTask(api, identity, sourceID, input, revalidat
       throw deviceError("INVALID_TASK_CREATION", 400);
     }
   }
-  if (input.expectedParentResourceVersion !== undefined && (!Number.isSafeInteger(input.expectedParentResourceVersion) || input.expectedParentResourceVersion < 1)) {
-    throw deviceError("INVALID_TASK_CREATION", 400);
-  }
-  if (input.expectedParentResourceVersion !== undefined && !input.parentTaskId) throw deviceError("INVALID_TASK_PARENT", 400);
   for (const key of ["mainAgentId", "providerId"]) {
     if (!input[key]?.trim()) throw deviceError("INVALID_TASK_CREATION", 400);
   }

@@ -8,7 +8,7 @@ struct StartupBindingReceiptTests {
         let request = ProjectSessionStartRequest(
             taskId: "task:one",
             assigneeRoleId: "agent:worker",
-            expectedTaskVersion: 3,
+
             providerId: "openclacky",
             title: "Worker",
             idempotencyKey: "start:one",
@@ -16,11 +16,11 @@ struct StartupBindingReceiptTests {
         )
         let object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
         #expect(Set(object.keys) == Set([
-            "taskId", "assigneeAgentId", "expectedTaskVersion", "providerId", "title",
+            "taskId", "assigneeAgentId", "providerId", "title",
             "idempotencyKey", "sourceSessionId"
         ]))
         #expect(object["assigneeAgentId"] as? String == "agent:worker")
-        #expect(object["expectedTaskVersion"] as? Int == 3)
+
         #expect(object["agentId"] == nil)
         #expect(object["requestedAgentId"] == nil)
     }

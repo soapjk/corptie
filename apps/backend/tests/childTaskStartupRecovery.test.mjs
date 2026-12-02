@@ -83,7 +83,7 @@ async function fixture(t, providerId = "codex-app-server") {
   });
   application = new ProjectSessionStartApplicationService({ store, coordinator: startup, providerRegistry: { supports: () => true } });
   const parentStart = await application.start({ taskId: parent.id, assigneeAgentId: role.agentId,
-    expectedTaskVersion: parent.resource_version, providerId, sourceSessionId: "logical:source",
+    providerId, sourceSessionId: "logical:source",
     idempotencyKey: "parent", dispatchInitialTurn: false });
   assert.equal(parentStart.status, "ready");
   const parentLogical = store.getLogicalSessionByLegacySessionId(parentStart.session.id);

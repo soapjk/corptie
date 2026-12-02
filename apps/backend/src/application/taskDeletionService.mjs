@@ -405,7 +405,7 @@ export class TaskDeletionService {
     if (plan.inspection?.recoveryTarget) return plan.inspection.recoveryTarget;
     const task = (await this.store.getTask(taskId));
     const binding = (await this.store.getTaskDeliveryBinding?.(taskId));
-    return { version: 1, taskId, taskResourceVersion:task.resource_version, parentTaskId: task.parent_task_id ?? null,
+    return { version: 1, taskId, parentTaskId: task.parent_task_id ?? null,
       repositoryId: plan.inspection?.repositoryId ?? null,
       worktreeId: plan.worktree?.worktreeId ?? null, path: plan.worktree?.path ?? null,
       branchName: plan.worktree?.branchName ?? null, headOid: plan.inspection?.worktree?.headOid ?? null,

@@ -108,15 +108,13 @@ test('the real writer commits derived Task, Session and route titles together', 
   assert.equal(await f.store.readInitialMessageTitleSnapshot(envelope), null);
 });
 
-test('Task version drift rejects an old title even when its temporary name is unchanged', { timeout: 40000 }, async t => {
+test('a priority change allows the pending title to be applied', { timeout: 40000 }, async t => {
   const f = await workerFixture(t);
   const before = await f.store.readInitialMessageTitleSnapshot(envelope);
-  await f.store.projectTaskUpdateTask('t', { autoTitleEnabled: true });
-  const changed = await f.store.getTask('t');
-  assert.notEqual(changed.resource_version, before.expected.task.resourceVersion);
-  assert.deepEqual(await f.store.commitInitialMessageTitle(before.expected, '过期标题'), { applied: false, reason: 'context_changed' });
-  assert.equal((await f.store.getTask('t')).title, '新任务_abc123');
-  assert.equal((await f.store.getLogicalSession('logical:title')).sessionName, '新任务_abc123');
+  await f.store.projectTaskUpdateTask('t', { priority: 'low' });
+  assert.equal((await f.store.commitInitialMessageTitle(before.expected, '生成标题')).applied, true);
+  assert.equal((await f.store.getTask('t')).title, '生成标题');
+  assert.equal((await f.store.getLogicalSession('logical:title')).sessionName, '生成标题');
 });
 
 test('a manual Session rename wins the real writer CAS while background generation is in flight', { timeout: 40000 }, async t => {

@@ -5,7 +5,6 @@ import CorptieClientCore
 
 struct PadTaskDraft: Codable {
     var parentTaskId: String?
-    var expectedParentResourceVersion: Int?
     var title = ""
     var roleID = ""
     var providerID = ""
@@ -74,8 +73,7 @@ final class PadTaskCreationState {
               options.providers.contains(where: { $0.id == draft.providerID && $0.available }),
               options.priorities.contains(draft.priority) else { return false }
         if draft.parentTaskId != nil {
-            guard options.taskHierarchyCapabilities?.supportsChildCreation == true,
-                  let revision = draft.expectedParentResourceVersion, revision > 0 else { return false }
+            guard options.taskHierarchyCapabilities?.supportsChildCreation == true else { return false }
         }
         let title = draft.title
         guard !title.isEmpty, title.utf16.count <= 512,
@@ -93,7 +91,7 @@ final class PadTaskCreationState {
     }
     func selectParent(_ parent: ClientTask?) {
         guard pending == nil,!submitting,parent == nil || parent?.projectId == projectID else {return}
-        draft.parentTaskId=parent?.id; draft.expectedParentResourceVersion=parent?.resourceVersion
+        draft.parentTaskId=parent?.id
     }
 
     func loadOptions(_ connection: PadConnection, refresh: Bool = false) async {
@@ -150,7 +148,7 @@ final class PadTaskCreationState {
             title: draft.title.trimmingCharacters(in: .whitespacesAndNewlines), mainRoleId: draft.roleID, providerId: draft.providerID)
         input.priority = draft.priority
         input.model = draft.model.isEmpty ? nil : draft.model
-        input.parentTaskId=draft.parentTaskId; input.expectedParentResourceVersion=draft.expectedParentResourceVersion
+        input.parentTaskId=draft.parentTaskId
         input.reasoningLevel = draft.reasoning.isEmpty ? nil : draft.reasoning
         do {
             let api = ClientSessionAPI(transport: try await connection.transport())

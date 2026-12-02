@@ -1301,8 +1301,8 @@ test("child Worktree starts from the parent's current files without a Git effect
     const child=store.createTask({id:"task:child",projectId:project.id,title:"Child",parentTaskId:parent.id},{},{expectedParentResourceVersion:parent.resource_version});
     const base={version:1,kind:"parent",rootTaskId:parent.id,parentTaskId:parent.id,parentWorktreeId:workspace.worktreeId,parentBindingRevision:1,hierarchyRevision:2,baseCommitOid:oid,baseTreeOid:tree};
     store.db.run(`INSERT INTO project_session_startup_operations
-      (startup_operation_id,project_id,task_id,assignee_agent_id,expected_task_version,provider_id,repository_id,source_session_id,idempotency_key,request_fingerprint,state,correlation_id,allocated_at,updated_at,worktree_base_context_json)
-      VALUES ('startup:child',?,?,?,1,'test',?,'session:test','child','child','allocated','test',?,?,?)`,[project.id,child.id,agent.agentId,f.repositoryId,now,now,JSON.stringify(base)]);
+      (startup_operation_id,project_id,task_id,assignee_agent_id,provider_id,repository_id,source_session_id,idempotency_key,request_fingerprint,state,correlation_id,allocated_at,updated_at,worktree_base_context_json)
+      VALUES ('startup:child',?,?,?,'test',?,'session:test','child','child','allocated','test',?,?,?)`,[project.id,child.id,agent.agentId,f.repositoryId,now,now,JSON.stringify(base)]);
     await git(["commit","--allow-empty","-m","main advanced"],f.repository);
     await git(["commit","--allow-empty","-m","parent advanced"],workspace.path);
     const mainHead=(await gitOutput(["rev-parse","HEAD"],f.repository)).trim();

@@ -207,7 +207,6 @@ export const projectTaskSchemaSql = `
         project_id TEXT NOT NULL,
         task_id TEXT NOT NULL,
         assignee_agent_id TEXT NOT NULL,
-        expected_task_version INTEGER NOT NULL,
         provider_id TEXT NOT NULL,
         repository_id TEXT NOT NULL,
         source_session_id TEXT NOT NULL,

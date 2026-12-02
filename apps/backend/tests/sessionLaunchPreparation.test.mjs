@@ -48,7 +48,7 @@ test('prepared launch commits its exact Task and Worktree claim before invoking 
     return {status:'ready',session:{id:'session:prepared'}};
   }}});
   assert.equal(result.id,'session:prepared');assert.equal(starts.length,1);
-  assert.equal(starts[0].taskId,f.task.id);assert.equal(starts[0].expectedTaskVersion,f.task.resource_version);
+  assert.equal(starts[0].taskId,f.task.id);
   assert.equal(starts[0].dispatchInitialTurn,false);
 });
 
@@ -67,11 +67,27 @@ test('competing prepared claims arbitrate in one writer transaction and retain t
   await assert.rejects(f.store.command('claimPreparedProjectSessionLaunch',[f.input]),{code:'START_TASK_STATE_CHANGED'});
 });
 
-test('an unknown prepared claim reply never starts or retries the external Session',async t=>{
+test('a lost prepared claim reply uses the committed result to start one Session',async t=>{
   const f=await fixture(t,{lostAck:true});let starts=0;
-  await assert.rejects(startPreparedProjectSession(f.input,{store:f.store,projectSessionStartApplicationService:{start:async()=>{starts++;return {session:{id:'unexpected'}};}}}),{code:"STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true});
-  assert.equal(starts,0);
+  const session = await startPreparedProjectSession(f.input, {store:f.store,
+    projectSessionStartApplicationService:{start:async command=>{
+      starts++;
+      assert.equal(command.taskId, f.task.id);
+      return {session:{id:'prepared'}};
+    }}});
+  assert.equal(session.id, 'prepared');
+  assert.equal(starts,1);
   assert.match(f.seed.getGitWorktree('worktree:prepared').createdByStartupOperationId,/^startup:/);
+});
+
+test('a committed claim without a recoverable result cannot start an external Session', async () => {
+  const lostResult = Object.assign(new Error('Claim result unavailable'), {
+    code: 'STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE', committed: true
+  });
+  await assert.rejects(startPreparedProjectSession({}, {
+    store: {command: async () => { throw lostResult; }},
+    projectSessionStartApplicationService: {start: () => assert.fail('No recovered claim')}
+  }), lostResult);
 });
 
 test('a Worker cannot claim a sibling conflict workspace; the Project Chat can recover the original claim', async t => {

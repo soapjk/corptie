@@ -70,10 +70,10 @@ async function fixture({ detached = false } = {}) {
 function seedAllocatedOperation(f, id, task = f.task) {
   const now = new Date().toISOString();
   f.store.db.run(`INSERT INTO project_session_startup_operations
-    (startup_operation_id,project_id,task_id,assignee_agent_id,expected_task_version,provider_id,repository_id,
+    (startup_operation_id,project_id,task_id,assignee_agent_id,provider_id,repository_id,
      source_session_id,idempotency_key,request_fingerprint,state,correlation_id,allocated_at,updated_at)
-    VALUES(?,?,?,?,?,'codex-app-server',?,'session:preparation',?,?,'allocated',?,?,?)`,
-    [id, task.project_id, task.id, "agent:worker", f.store.getTask(task.id).resource_version,
+    VALUES(?,?,?,?,'codex-app-server',?,'session:preparation',?,?,'allocated',?,?,?)`,
+    [id, task.project_id, task.id, "agent:worker",
       f.repositoryId, id, id, id, now, now]);
 }
 

@@ -89,7 +89,7 @@ for (const dispatchInitialTurn of [true, false]) test(`managed Sandbox persists 
       store:startupStore, providerProjectSessionPort, root: join(dataRoot, "execution-spaces")
     });
     const command = {
-      taskId: task.id, assigneeAgentId: agent.agentId, expectedTaskVersion: task.resource_version,
+      taskId: task.id, assigneeAgentId: agent.agentId,
       providerId: "codex-app-server", idempotencyKey: "plain-start",
       sourceSessionId: "logical:source", dispatchInitialTurn, ...(dispatchInitialTurn ? { initialPrompt: "Start here" } : {})
     };
