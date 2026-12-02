@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { ensureStoreWriteReceiptTable, pruneStoreWriteReceipts } from "../src/store/storeWriteReceipts.mjs";
 import { EventEmitter } from "node:events";
 import { NamedDatabaseQueue } from "../src/store/namedDatabaseWorkerPort.mjs";
 
@@ -122,4 +124,20 @@ test("a replay that also loses its response stops instead of looping", async () 
     // never a third mutation.
     assert.equal(attempts, 3);
   } finally { release(); await queue.close(); }
+});
+
+test("receipt cleanup releases the transaction between batches and preserves live receipts", async t => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  ensureStoreWriteReceiptTable(db);
+  const insert = db.prepare("INSERT INTO store_write_receipts VALUES(?, 'write', NULL, ?)");
+  const now = new Date().toISOString();
+  for (let n = 0; n < 100; n++) insert.run(String(n), "2000-01-01");
+  const prune = pruneStoreWriteReceipts(db);
+  const remaining = db.prepare("SELECT count(*) AS count FROM store_write_receipts").get().count;
+  assert.ok(remaining > 0 && remaining < 100);
+  assert.equal(db.isTransaction, false);
+  insert.run("live", now);
+  await prune;
+  assert.deepEqual(db.prepare("SELECT request_id FROM store_write_receipts").all().map(row => row.request_id), ["live"]);
 });

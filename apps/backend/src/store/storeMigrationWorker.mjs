@@ -47,14 +47,9 @@ try {
     store.db.run("PRAGMA optimize");
     await store.close({ checkpoint: false });
   } else if (workerData.operation === "repair") {
-    // Schema is already migrated by the awaited startup pass. Only bounded,
-    // idempotent cleanup runs here, off the readiness path. Receipt pruning is a
-    // large DELETE (hundreds of thousands of rows on a long-lived database) and
-    // must never share the single-slot write Worker's event loop: doing so blocks
-    // the startup's first write until the 10s execution deadline kills the
-    // backend. This detached Worker owns both cleanups after readiness.
+    // Share the WAL writer with normal traffic by pruning in short transactions.
     await store.initialize({ performMigrations: false, initializeRuntimeIndexes: false });
-    try { pruneStoreWriteReceipts(store); }
+    try { await pruneStoreWriteReceipts(store); }
     catch (error) { console.warn(`[store-receipts] pruning skipped: ${error?.message ?? error}`); }
     await repairDuplicateCoordinationSummaries(store);
     await store.close({ checkpoint: false });

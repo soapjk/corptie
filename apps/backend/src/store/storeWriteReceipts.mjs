@@ -1,3 +1,5 @@
+import { setTimeout as delay } from "node:timers/promises";
+
 // A lost writer response is decidable only if the commit left its own durable
 // evidence. Every committed mutation therefore records this receipt inside the
 // same SQLite transaction, so the two facts cannot diverge:
@@ -68,9 +70,21 @@ export function readStoreWriteReceipt(target, requestId) {
     resultJson: row.result_json, committedAt: row.committed_at } : null;
 }
 
-export function pruneStoreWriteReceipts(target, now = Date.now()) {
-  runStatement(target, "DELETE FROM store_write_receipts WHERE committed_at < ?",
-    [new Date(now - RECEIPT_RETENTION_MS).toISOString()]);
+export async function pruneStoreWriteReceipts(target, now = Date.now()) {
+  const cutoff = new Date(now - RECEIPT_RETENTION_MS).toISOString();
+  const batchSize = 32;
+  const db = connectionOf(target);
+  // Each statement commits independently. Give other connections a chance to
+  // acquire the writer lock before pruning the next group of receipt bodies.
+  for (;;) {
+    const result = runStatement(target, `DELETE FROM store_write_receipts WHERE rowid IN (
+      SELECT rowid FROM store_write_receipts WHERE committed_at < ?
+      ORDER BY committed_at LIMIT ?
+    )`, [cutoff, batchSize]);
+    const deleted = Number(result?.changes ?? db.getRowsModified());
+    if (deleted < batchSize) return;
+    await delay(25);
+  }
 }
 
 export { MAX_RECEIPT_RESULT_BYTES, RECEIPT_RETENTION_MS };

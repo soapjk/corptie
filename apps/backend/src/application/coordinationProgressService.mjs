@@ -77,8 +77,10 @@ export class CoordinationProgressService {
         SELECT c.rowid FROM verification_budget_charges c WHERE c.operation_id IN (
           SELECT d.operation_id UNION ALL
           SELECT continuation.task_id FROM agent_operations continuation
+          -- Operation IDs in JSON are strings. Remove the column affinity so SQLite
+          -- can seek the existing JSON expression index for each assignment.
           WHERE COALESCE(json_extract(continuation.source_json,'$.checklistContinuation.sourceOperationId'),
-                         json_extract(continuation.source_json,'$.verificationContinuation.sourceOperationId'))=d.operation_id
+                         json_extract(continuation.source_json,'$.verificationContinuation.sourceOperationId'))=+d.operation_id
         ) AND (c.executor_task_id IS NULL OR c.executor_task_id=d.target_task_id)
         ORDER BY c.created_at DESC,c.rowid DESC LIMIT 1)
       LEFT JOIN tasks t ON t.id=COALESCE(d.target_task_id,a.task_id) LEFT JOIN sessions s ON s.id=t.current_session_id LEFT JOIN coordination_shadow_reclamation r ON r.task_id=t.id
