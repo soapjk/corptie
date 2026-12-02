@@ -43,7 +43,7 @@ test("a task in host coordination keeps handling the user message during a works
   };
   service.resolveExecutionPolicy = () => "delegated-session";
   const receipt={turnId:"coordination:one",delivery:"accepted"};
-  service.coordinationTurns = {enabled:()=>true,send:async()=>receipt};
+  service.coordinationTurns = {admitMessage:()=>({coordinated:true}),send:async()=>receipt};
   assert.equal(await service.sendMessage("logical-a","继续",{source:{type:"desktop"}}),receipt);
   assert.deepEqual(calls,[]);
 });

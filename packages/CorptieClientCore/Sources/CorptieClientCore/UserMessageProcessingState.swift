@@ -110,8 +110,9 @@ public struct UserMessageStatusPresentation: Equatable, Sendable {
 
     public func inlineDeliveryDetail(languageCode: String) -> String? {
         switch kind {
+        case .preparing: return failureReason == nil ? nil : detail(languageCode: languageCode)
         case .deliveryFailed, .processingFailed, .processingPaused, .deliveryUnknown,
-             .deliveryBlocked, .preparing, .waitingToSend, .retrying, .retryStopped:
+             .deliveryBlocked, .waitingToSend, .retrying, .retryStopped:
             return detail(languageCode: languageCode)
         default:
             return nil
@@ -168,7 +169,7 @@ public struct UserMessageStatusPresentation: Equatable, Sendable {
         case .deliveryUnknown: return chinese ? "待确认" : "Unconfirmed"
         case .accepted: return chinese ? "已接收" : "Received"
         case .queued: return chinese ? "排队中" : "Queued"
-        case .preparing: return chinese ? "准备中" : "Preparing"
+        case .preparing: return chinese ? "提交中" : "Submitting"
         case .processing: return chinese ? "处理中" : "Processing"
         case .processingPaused: return chinese ? "执行已暂停" : "Execution paused"
         case .deliveryFailed: return chinese ? "发送失败" : "Send failed"
@@ -199,7 +200,7 @@ public struct UserMessageStatusPresentation: Equatable, Sendable {
             return chinese ? "\(label)，当前第 \(queuePosition) 位" : "\(label), position \(queuePosition)"
         }
         if kind == .preparing {
-            return chinese ? "正在准备执行环境；尚未交给模型处理。" : "Preparing the execution environment; the model has not started yet."
+            return chinese ? "正在提交消息，等待执行回执。" : "Submitting message and awaiting execution confirmation."
         }
         if kind == .deliveryUnknown {
             return chinese ? "送达状态尚未确认；为避免重复消息，不会自动重发。"

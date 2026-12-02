@@ -1082,13 +1082,13 @@ test("stop aborts only the host planner; an unresolved original execution is not
 test("native admission lease prevents an enable racing the ordinary send boundary", async t => {
   const f = await restrictedFixture(t);
   (await f.projectService.updateTask(f.parent.id, { coordinationEnabled: false }));
-  const release = (await f.turns.beginNative(f.reference()));
+  const { release } = await f.turns.admitMessage(f.reference());
   (await assert.rejects(async () => (await f.turns.assertCanEnable({ ...f.parent, current_session_id: f.source.sessionId })), { code: "COORDINATION_SWITCH_BUSY" }));
-  (await assert.rejects(async () => (await f.turns.beginNative(f.reference())), { code: "SESSION_BUSY" }));
+  (await assert.rejects(async () => (await f.turns.admitMessage(f.reference())), { code: "SESSION_BUSY" }));
   release();
   (await f.turns.assertCanEnable({ ...f.parent, current_session_id: f.source.sessionId }));
   (await f.projectService.updateTask(f.parent.id, { coordinationEnabled: true }));
-  (await assert.rejects(async () => (await f.turns.beginNative(f.reference())), { code: "COORDINATION_POLICY_CHANGED" }));
+  assert.equal((await f.turns.admitMessage(f.reference())).coordinated, true);
 });
 
 test("host tool policy denies before catalog, skill gateway or discovery can execute", async () => {

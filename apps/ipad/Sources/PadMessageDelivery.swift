@@ -44,6 +44,10 @@ extension PadWorkspace {
         var message = ReliableOutgoingMessage(serverID: connection.serverID, deviceID: deviceID,
             sessionID: sessionID, displaySessionID: displaySessionID, text: text, images: images, mentions: mentions)
         message.sessionSyncVersion = 1
+        if images.isEmpty {
+            projectReliableMessage(message, title: "发送中")
+            scrollRequest += 1
+        }
         do {
             try await messageOutbox.save(message)
             #if canImport(UIKit)
@@ -60,13 +64,17 @@ extension PadWorkspace {
                 drafts[displaySessionID] = ""; draftImages[displaySessionID] = []; draftMentions[displaySessionID] = []
             }
             projectReliableMessage(message, title: "已保存，等待发送")
-            scrollRequest += 1
+            if !images.isEmpty { scrollRequest += 1 }
             recordFormalMessageActivity(sessionID: displaySessionID, timestamp: message.createdAt)
             status = ""
             deliveryRevision += 1
             scheduleMessageDelivery(connection)
             Self.deliveryLog.info("Message saved: request=\(message.id, privacy: .public)")
         } catch {
+            if images.isEmpty {
+                outgoingMessages[displaySessionID]?.removeAll { $0.id == message.messageID }
+                outgoingStates.removeValue(forKey: message.messageID)
+            }
             status = "消息未保存，草稿已保留。请检查设备存储空间或稍后重试。"
         }
     }
@@ -145,7 +153,7 @@ extension PadWorkspace {
         }
         while !Task.isCancelled, deliveryKey(connection) == generation {
             let records: [ReliableOutgoingMessage]
-            do { records = try await messageOutbox.all().filter { $0.serverID == serverID && $0.deviceID == deviceID } }
+            do { records = try await messageOutbox.pendingRecords(serverID: serverID, deviceID: deviceID) }
             catch {
                 status = "待发送消息读取失败，已保留本地记录。请检查存储空间或重新打开 App。"
                 return

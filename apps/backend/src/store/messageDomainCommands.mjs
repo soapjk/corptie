@@ -105,9 +105,19 @@ export const messageDomainHandlers = Object.freeze({
     if (route?.archived || route?.activeBinding?.state !== "active"
         || ["bindingId", "routingVersion", "providerId", "providerSessionId"].some(key => route?.activeBinding?.[key] !== input.binding?.[key])
         || (route?.transitionState && !recoveryAdmission)) fail("STALE_WORKSPACE_ROUTE");
-    return store.createUserMessageDelivery(input);
+    const created = store.createUserMessageDelivery(input);
+    if (!input.source?.clientReceipt || !created.inserted) return created;
+    // The reliable sender receives its position at admission. Only active rows
+    // for this Session can precede a direct user operation; parent reports run last.
+    const slot = store.selectOne(`SELECT
+      EXISTS(SELECT 1 FROM agent_operations WHERE session_id=? AND status='running') AS busy,
+      1 + (SELECT count(*) FROM agent_operations WHERE session_id=? AND status='queued'
+        AND (priority > ? OR (priority = ? AND (created_at, task_id) < (?, ?)))
+        AND json_extract(source_json, '$.coordinationPurpose') IS NOT 'parent_report') AS position`,
+      [input.sessionId, input.sessionId, created.task.priority, created.task.priority, created.task.createdAt, created.task.taskId]);
+    return { ...created, hasRunningTask: Boolean(slot.busy), queuePosition: slot.position };
   },
-  beginMessageDispatch(store, { sessionId, deliveryId, reference, startedAt, auditRecords }) {
+  beginMessageDispatch(store, { sessionId, deliveryId, reference, startedAt, auditRecords, rerouteUnsent }) {
     const session = store.getSession(sessionId);
     if (!session || session.deletedAt || session.archived) return { allowed: false, code: "SESSION_UNAVAILABLE" };
     const route = store.getLogicalSessionByLegacySessionId(sessionId);
@@ -123,7 +133,14 @@ export const messageDomainHandlers = Object.freeze({
       WHERE session_id = ? AND delivery_id IS NOT ?
         AND status IN ('dispatching', 'accepted', 'processing') LIMIT 1`, [sessionId, deliveryId]);
     if (competingDispatch) return { allowed: false, code: "SESSION_BUSY" };
-    const delivery = deliveryId ? store.getMessageDelivery(deliveryId) : null;
+    let delivery = deliveryId ? store.getMessageDelivery(deliveryId) : null;
+    if (rerouteUnsent && delivery?.bindingId && reference.bindingId && delivery.bindingId !== reference.bindingId) {
+      if (delivery.sessionId !== sessionId || delivery.status !== "queued" || delivery.attemptCount !== 0
+          || delivery.lastAttemptAt || delivery.providerAcknowledgedAt || delivery.providerTurnId) {
+        return { allowed: false, code: "MESSAGE_DELIVERY_REROUTE_UNSAFE" };
+      }
+      delivery = store.rerouteUnsentMessageDelivery(deliveryId, reference);
+    }
     if (deliveryId && !delivery) return { allowed: false, code: "MESSAGE_DELIVERY_NOT_FOUND" };
     if (delivery) {
       if (delivery.sessionId !== sessionId || reference.bindingId && delivery.bindingId !== reference.bindingId

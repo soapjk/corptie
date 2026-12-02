@@ -726,8 +726,9 @@ export class SessionApplicationService {
           taskId: agentTask.taskId, source: { coordinationContinuation: agentTask.source.coordinationContinuation }
         } } });
       }
-      coordinated = await this.coordinationTurns?.enabled(reference, source);
-      if (!coordinated) releaseNativeAdmission = await this.coordinationTurns?.beginNative(reference, source);
+      const admission = await this.coordinationTurns?.admitMessage(reference, source);
+      coordinated = admission?.coordinated;
+      releaseNativeAdmission = admission?.release;
     } catch (error) {
       throw withDispatchStateNotSent(error);
     }

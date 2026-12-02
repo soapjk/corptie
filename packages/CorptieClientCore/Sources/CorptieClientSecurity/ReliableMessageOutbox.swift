@@ -78,6 +78,9 @@ public actor ReliableMessageOutbox {
     private var records: [String: ReliableOutgoingMessage] = [:]
     private var sizes: [String: Int] = [:]
     private var statusSizes: [String: Int] = [:]
+    // Only the currently connected device needs an ordered delivery list.
+    private var deliveryScope: (serverID: String, deviceID: String)?
+    private var deliveryRecords: [ReliableOutgoingMessage] = []
     private var loaded = false
     private var acknowledgements: [String: ReliableMessageAcknowledgement] = [:]
     private var acknowledgementsLoaded = false
@@ -98,9 +101,21 @@ public actor ReliableMessageOutbox {
 
     public func all() throws -> [ReliableOutgoingMessage] {
         try load()
-        return records.values.sorted {
-            $0.enqueuedAt == $1.enqueuedAt ? $0.id < $1.id : $0.enqueuedAt < $1.enqueuedAt
+        return records.values.sorted(by: Self.precedes)
+    }
+
+    private static func precedes(_ lhs: ReliableOutgoingMessage, _ rhs: ReliableOutgoingMessage) -> Bool {
+        lhs.enqueuedAt == rhs.enqueuedAt ? lhs.id < rhs.id : lhs.enqueuedAt < rhs.enqueuedAt
+    }
+
+    public func pendingRecords(serverID: String, deviceID: String) throws -> [ReliableOutgoingMessage] {
+        try load()
+        if deliveryScope?.serverID != serverID || deliveryScope?.deviceID != deviceID {
+            deliveryRecords = records.values.filter { $0.serverID == serverID && $0.deviceID == deviceID }
+                .sorted(by: Self.precedes)
+            deliveryScope = (serverID, deviceID)
         }
+        return deliveryRecords
     }
 
     public func save(_ message: ReliableOutgoingMessage) throws {
@@ -130,6 +145,9 @@ public actor ReliableMessageOutbox {
             try write(status, to: directory.appendingPathComponent(message.id + ".state"))
             sizes[message.id, default: 0] += delta; statusSizes[message.id] = status.count
             records[message.id] = message
+            if let index = deliveryRecords.firstIndex(where: { $0.id == message.id }) {
+                deliveryRecords[index] = message
+            }
             return
         } else if records.count >= Self.maximumMessages { throw ReliableOutboxError.full }
         let data = try AES.GCM.seal(JSONEncoder().encode(message), using: key!,
@@ -140,6 +158,10 @@ public actor ReliableMessageOutbox {
         let url = directory.appendingPathComponent(message.id + ".sealed")
         try write(data, to: url)
         records[message.id] = message; sizes[message.id] = data.count
+        if deliveryScope?.serverID == message.serverID && deliveryScope?.deviceID == message.deviceID {
+            let index = deliveryRecords.firstIndex { Self.precedes(message, $0) } ?? deliveryRecords.endIndex
+            deliveryRecords.insert(message, at: index)
+        }
     }
 
     private func write(_ data: Data, to url: URL) throws {
@@ -157,6 +179,7 @@ public actor ReliableMessageOutbox {
         let state = directory.appendingPathComponent(id + ".state")
         if FileManager.default.fileExists(atPath: state.path) { try FileManager.default.removeItem(at: state) }
         try FileManager.default.removeItem(at: directory.appendingPathComponent(id + ".sealed"))
+        deliveryRecords.removeAll { $0.id == id }
         records.removeValue(forKey: id); sizes.removeValue(forKey: id)
         statusSizes.removeValue(forKey: id)
     }
