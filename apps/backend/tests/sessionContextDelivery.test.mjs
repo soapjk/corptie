@@ -162,7 +162,8 @@ test("ordinary Codex follow-up reaches startTurn with zero application context",
   const { createCodexTurnDispatcher } = await import("../src/adapters/codexTurnDispatcher.mjs");
   const requests = [];
   const dispatcher = createCodexTurnDispatcher({
-    store: { getLogicalSessionByLegacySessionId: () => null, clearActiveChoicePrompt() {}, getSession: () => ({}) },
+    resolvePreparedWorkspaceRoute: () => null,
+    store: { readSessionExecutionContext: () => ({ session: {}, logicalSession: { activeBinding: reference, routingVersion: 1 } }), clearActiveChoicePrompt() {} },
     bumpChoiceGeneration() {}, ensureCodexSessionPermissions: session => session,
     collaborationThreadOptionsForSession: () => ({}),
     codexRuntime: { ensureThreadResumed() {}, startTurn(threadId, message, options) {

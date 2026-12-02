@@ -256,7 +256,6 @@ test("an unsent Delivery can move atomically to a recovered Provider binding", a
       agentId: "agent:one",
       text: "recover without duplication"
     });
-    store.updateMessageDelivery("delivery:recover", { status: "dispatching", attemptCount: 1 });
 
     const recovered = store.rerouteUnsentMessageDelivery("delivery:recover", {
       bindingId: "binding:recovered",
@@ -269,8 +268,11 @@ test("an unsent Delivery can move atomically to a recovered Provider binding", a
     assert.equal(recovered.providerId, "openclacky");
     assert.equal(recovered.providerSessionId, "clacky:recovered");
     assert.equal(recovered.routingVersion, 3);
-    assert.equal(recovered.status, "dispatching");
-    assert.equal(recovered.attemptCount, 1);
+    assert.equal(recovered.status, "queued");
+    assert.equal(recovered.attemptCount, 0);
+    store.updateMessageDelivery("delivery:recover", { status: "dispatching", attemptCount: 1 });
+    assert.throws(() => store.rerouteUnsentMessageDelivery("delivery:recover", binding),
+      { code: "MESSAGE_DELIVERY_REROUTE_UNSAFE" });
     assert.equal(store.getSessionItem("session:one", "message:recover").text, "recover without duplication");
   } finally {
     await store.close();

@@ -11,12 +11,111 @@ import { Readable } from "node:stream";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
 import { ClientDeviceAuthority, deviceError } from "../src/application/clientDeviceAuthority.mjs";
+import { acceptReliableMessage } from "../src/application/clientReliableMessages.mjs";
 import { ClientDeviceGateway } from "../src/application/clientDeviceGateway.mjs";
 
 const identity = { deviceId: "device:reliable" };
 const binding = { bindingId: "binding:reliable", providerId: "provider:test", providerSessionId: "thread:reliable", routingVersion: 1 };
 const input = () => ({ schemaVersion: 1, requestId: "reliable_request_1", createdAt: new Date().toISOString(), text: "Hello" });
 const digest = data => createHash("sha256").update(data).digest("hex");
+
+test("plain text reaches admission before a receipt read, and concurrent duplicates join it", async () => {
+  const admitted = Promise.withResolvers();
+  const releaseReceipt = Promise.withResolvers();
+  const body = input();
+  let submissions = 0, reads = 0;
+  const api = {
+    pruneExpiredReceipts() {},
+    reliableMessagesInFlight: new Map(), reliableAdmissions: new Map(), captureActiveMessageBinding: () => null,
+    admitReliableMessage: async id => { submissions++; admitted.resolve(id); },
+    messageStore: {
+      readReliableMessageIntent: async () => { reads++; return releaseReceipt.promise; },
+      pruneExpiredReliableMessageReceipts: async () => {}
+    }
+  };
+  const requests = [1, 2].map(() => acceptReliableMessage(api, identity, "logical:one", body));
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(submissions, 1);
+    assert.equal(await admitted.promise, "logical:one");
+    assert.equal(reads, 1);
+  } finally {
+    releaseReceipt.resolve({ receipt: { requestId: body.requestId, status: "accepted" } });
+    await Promise.all(requests);
+  }
+});
+
+test("an earlier attachment holds its Session admission order across devices but receipt publication does not", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const staging = Promise.withResolvers(), releaseImage = Promise.withResolvers();
+  const publishing = Promise.withResolvers(), releasePublish = Promise.withResolvers();
+  f.api.captureActiveMessageBinding = () => ({ sessionId: "session:reliable", assertCurrent() {} });
+  f.api.session = async () => ({ sessionId: "session:reliable", session: {} });
+  f.api.images = { available: () => true, import: async () => {
+    staging.resolve();
+    await releaseImage.promise;
+    return { managedPath: "managed:test.png", fileName: "test.png" };
+  } };
+  const attachment = { ...input(), text: "first", images: [{ fileName: "test.png", dataBase64: "aGVsbG8=" }] };
+  f.api.onReceiptChanged = async (device, receipt) => {
+    if (device === identity.deviceId && receipt.requestId === attachment.requestId) { publishing.resolve(); await releasePublish.promise; }
+  };
+  const first = f.api.reliableMessage(identity, "logical", attachment);
+  try {
+    await staging.promise;
+    const second = f.api.reliableMessage({ deviceId: "second-device" }, "session:reliable", { ...input(), text: "second" });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.store.listQueuedAgentTasksForSession("session:reliable").length, 0);
+    releaseImage.resolve();
+    await publishing.promise;
+    await second;
+    assert.deepEqual(f.store.listQueuedAgentTasksForSession("session:reliable").map(task => task.text), ["first", "second"]);
+  } finally {
+    releaseImage.resolve(); releasePublish.resolve(); await first;
+  }
+  assert.equal(f.api.reliableAdmissions.size, 0);
+});
+
+test("changing an active binding during attachment staging cannot deliver to its replacement", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  let current = true;
+  f.api.captureActiveMessageBinding = sessionId => ({ sessionId, assertCurrent() {
+    if (!current) throw Object.assign(new Error("route changed"), { code: "SESSION_BINDING_CHANGED" });
+  } });
+  f.api.images = { available: () => true, import: () => {
+    current = false;
+    return { managedPath: "managed:image.png", fileName: "image.png" };
+  } };
+  const body = { ...input(), images: [{ fileName: "image.png", dataBase64: "aGVsbG8=" }] };
+  await assert.rejects(f.api.reliableMessage(identity, "session:reliable", body), { code: "SESSION_BINDING_CHANGED" });
+  assert.deepEqual(f.store.listQueuedAgentTasksForSession("session:reliable"), []);
+  assert.equal(f.api.reliableAdmissions.size, 0);
+});
+
+test("fresh messages return their committed receipt while a single cleanup is outstanding", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const cleanup = Promise.withResolvers();
+  let reads = 0, prunes = 0;
+  const api = makeAPI(f.store);
+  await api.schemaReady;
+  const read = api.messageStore.readReliableMessageIntent;
+  api.messageStore = { ...api.messageStore,
+    readReliableMessageIntent(...args) { reads++; return read(...args); },
+    pruneExpiredReliableMessageReceipts() { prunes++; return cleanup.promise; }
+  };
+  try {
+    for (const requestId of ["fresh_message_one", "fresh_message_two"]) {
+      const result = await api.reliableMessage(identity, "session:reliable", { ...input(), requestId });
+      assert.equal(result.requestId, requestId);
+      assert.equal(result.status, "accepted");
+    }
+    assert.equal(reads, 0);
+    assert.equal(prunes, 1);
+  } finally { cleanup.resolve({ removed: 0 }); }
+});
 
 test("image chunks resume after restart, reject cross-device access and commit once through shared provider admission", async () => {
   const f = await fixture();

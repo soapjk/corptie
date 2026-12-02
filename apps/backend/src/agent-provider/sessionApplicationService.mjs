@@ -453,8 +453,8 @@ export class SessionApplicationService {
   // Readiness belongs to the concrete Session binding, not to its owning Task
   // or to the Provider process as a whole. Every adapter must implement the
   // same probe contract using its own authoritative protocol operation.
-  async probeBindingReadiness(sessionId, context = {}) {
-    const reference = await this.referenceFor(sessionId);
+  async probeBindingReadiness(sessionId, context = {}, resolvedReference) {
+    const reference = resolvedReference ?? await this.referenceFor(sessionId);
     if (context.reconcileOnly === true
         && this.registry.get(reference.providerId).descriptor.metadata?.bindingReadiness?.reconciliation !== "local-proof") {
       return { ready: false, reasonCode: "PROVIDER_RECONCILIATION_UNSUPPORTED" };
@@ -712,16 +712,21 @@ export class SessionApplicationService {
     }
   }
 
-  sendMessageWithClaim(sessionId, message, context, claim) {
-    return this.sendMessage(sessionId, message, context, claim);
+  sendMessageWithClaim(sessionId, message, context, claim, resolvedReference) {
+    return this.sendMessage(sessionId, message, context, claim, resolvedReference);
   }
 
-  async sendMessage(sessionId, message, context = {}, claim = null) {
+  async sendMessage(sessionId, message, context = {}, claim = null, resolvedReference = null) {
+    const preparedPolicy = resolvedReference?.preparedMessagePolicy;
     let reference;
     try {
-      reference = await this.referenceFor(sessionId);
+      reference = resolvedReference ? normalizeSessionReference(resolvedReference, sessionId) : await this.referenceFor(sessionId);
       assertTaskNotArchived(reference);
-      await this.assertMessageDispatchAllowed?.(reference, context);
+      // A prepared native route only assembles local context until the final
+      // authorization below. Delegated execution can materialize tools earlier.
+      if (!preparedPolicy || preparedPolicy.executionPolicy === "delegated-session") {
+        await this.assertMessageDispatchAllowed?.(reference, context, preparedPolicy);
+      }
     } catch (error) {
       throw withDispatchStateNotSent(error);
     }
@@ -729,7 +734,7 @@ export class SessionApplicationService {
     const agentTask = context.options?.agentTask;
     const source = agentTask?.source ?? context.source;
     try {
-      executionPolicy = await this.resolveExecutionPolicy({ reference, context });
+      executionPolicy = preparedPolicy ? preparedPolicy.executionPolicy : await this.resolveExecutionPolicy({ reference, context });
       if (agentTask?.source?.coordinationContinuation) {
         await this.coordinationTurns?.continuationFor?.(reference, { options: { agentTask: {
           taskId: agentTask.taskId, source: { coordinationContinuation: agentTask.source.coordinationContinuation }
@@ -742,7 +747,9 @@ export class SessionApplicationService {
       throw withDispatchStateNotSent(error);
     }
     if (coordinated) {
+      if (preparedPolicy) await this.assertMessageDispatchAllowed?.(reference, context, preparedPolicy);
       await claim?.([]);
+      context.assertDispatchCurrent?.();
       return this.coordinationTurns.send(reference, message, context);
     }
     const dispatchAuditRecords = claim || this.standaloneMemoryAudit ? [] : null;
@@ -772,9 +779,10 @@ export class SessionApplicationService {
         : null;
       logSessionMessageLatency(context.latencyTrace, "context_assembly_completed", { durationMs: Date.now() - assemblyStartedAt });
       dispatchReference = await this.referenceFor(prepared.requestedSessionId);
+      assertTaskNotArchived(dispatchReference);
       assertSameBinding(prepared, dispatchReference);
       assertSameToolScope(prepared, dispatchReference);
-      await this.assertMessageDispatchAllowed?.(dispatchReference, context);
+      await this.assertMessageDispatchAllowed?.(dispatchReference, context, preparedPolicy);
     } catch (error) {
       throw withDispatchStateNotSent(error);
     }
@@ -817,10 +825,11 @@ export class SessionApplicationService {
       if (await this.coordinationTurns?.enabled(dispatchReference, context.options?.agentTask?.source ?? context.source)) {
         contextReceipt.reject();
         await claim?.([]);
+        context.assertDispatchCurrent?.();
         return this.coordinationTurns.send(dispatchReference, message, context);
       }
       context.signal?.throwIfAborted();
-      if (claim) await claim(dispatchAuditRecords);
+      if (claim) await claim(dispatchAuditRecords, dispatchReference);
       else if (dispatchAuditRecords?.length) {
         await this.standaloneMemoryAudit.stage(reference.sessionId, dispatchAuditRecords);
         stagedIds = dispatchAuditRecords.map(record => record.id);

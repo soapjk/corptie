@@ -9,6 +9,7 @@ import { toolDefinitionsContractHash } from "./hostToolCatalog.mjs";
 export class SessionProviderSwitchCoordinator {
   constructor(options = {}) {
     this.store = options.store;
+    this.beginWorkspaceTransition = options.beginWorkspaceTransition ?? (input => this.store.beginWorkspaceTransition(input));
     this.registry = options.registry;
     this.resolveSessionReference = options.resolveSessionReference;
     this.createTargetSession = options.createTargetSession ?? null;
@@ -104,7 +105,7 @@ export class SessionProviderSwitchCoordinator {
 
     const active = this.hasActiveRun(reference.metadata?.session);
     const transitionId = input.transitionId || `provider-transition:${randomUUID()}`;
-    const transition = await this.store.beginWorkspaceTransition({
+    const transition = await this.beginWorkspaceTransition({
       transitionId,
       logicalSessionId: logical.logicalSessionId,
       transitionKind: "provider",

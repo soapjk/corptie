@@ -1,3 +1,6 @@
+import { messageDomainHandlers } from "./messageDomainCommands.mjs";
+import { runtimeQueueRunIdentity } from "../utils/agentWorkQueue.mjs";
+import { isInteractiveClientMessage } from "../application/conversationMessage.mjs";
 import { awaitingDispatchReceipt } from '../utils/dispatchDecision.mjs';
 import { isDirectUserMessageSource } from "../application/directUserTaskCreationAuthorization.mjs";
 import { childReclamationActive } from "./childReclamationActive.mjs";
@@ -10,17 +13,12 @@ import { dispatchBlocked, dispatchReady } from '../utils/dispatchDecision.mjs';
 import { redactInlineSecrets } from '../utils/providerRawMetadata.mjs';
 import { workspaceContinuationDomainHandlers as continuation } from './workspaceContinuationDomain.mjs';
 
-export function runtimeQueueRunIdentity(session, logical) {
-  return JSON.stringify([session?.status, session?.external?.activeTurnId, session?.rawStatus?.activeTurnId,
-    session?.external?.workspace?.continuationState, logical?.activeBinding?.bindingId,
-    logical?.routingVersion, logical?.transitionState]);
-}
 const terminalStatuses = new Set(['completed', 'failed', 'cancelled']);
 const attempted = task => Boolean(task?.source?.runtimeDispatchAttempted || task?.source?.mailboxDispatchAttempted || task?.targetTurnId);
 
 // A queue operation is a fixed command, not a read/modify/write sequence on HTTP.
 // External execution begins only after a durable intent has been acknowledged.
-export function createRuntimeQueueDomain(store, { core, mailbox, productEvents }) {
+export function createRuntimeQueueDomain(store, { core, mailbox, requests, productEvents }) {
   if (isMainThread) throw new Error('Runtime queue persistence requires a database Worker.');
   const emit = (type, task, extra = {}) => productEvents.recordProductEvent({ type,
     payload: { sessionId: task.sessionId, task, ...extra }, options: { sessionId: task.sessionId, source: task.source },
@@ -68,15 +66,15 @@ export function createRuntimeQueueDomain(store, { core, mailbox, productEvents }
     notify(task);
     return task;
   }
-  function policy(task, supportsNoTools = false) {
+  function policy(task, supportsNoTools = false, session = store.getSession(task.sessionId),
+      logical = store.getLogicalSessionByLegacySessionId(task.sessionId), boundRole) {
     if (awaitingDispatchReceipt(task) || task.status === 'queued' && attempted(task)) return dispatchBlocked('PROVIDER_RECEIPT_PENDING', 'blocked');
-    const session = store.getSession(task.sessionId), logical = store.getLogicalSessionByLegacySessionId(task.sessionId);
     if (!session || session.archived || session.deletedAt || session.status === 'deleted') return dispatchBlocked('RECIPIENT_SESSION_NOT_FOUND', 'blocked');
     if (session.taskId && childReclamationActive(store, session.taskId))
       return dispatchBlocked('CHILD_RECLAMATION_IN_PROGRESS','rejected','宿主已接管该子任务并正在回收。');
     if (logical?.transitionState) return dispatchBlocked('WORKSPACE_TRANSITION_IN_PROGRESS');
     if (logical && logical.activeBinding?.state !== 'active') return dispatchBlocked('MAILBOX_ROUTE_UNAVAILABLE', 'blocked');
-    const bound = core.getAgentForSession(task.sessionId);
+    const bound = boundRole ?? core.getAgentForSession(task.sessionId);
     if (!bound) return dispatchBlocked('SESSION_ROLE_UNBOUND', 'blocked');
     if (bound.agentId !== task.agentId) return dispatchBlocked('AGENT_WORK_BINDING_CHANGED', 'rejected');
     const registry = { supports: () => supportsNoTools,
@@ -130,6 +128,24 @@ export function createRuntimeQueueDomain(store, { core, mailbox, productEvents }
         dispatchBlock: { code: "RECEIPT_WAIT_ENDED", kind: "settled", message } } });
       emit("AgentWorkFailed", ended);
       return ended;
+    },
+    admitUserMessage(input, options = {}, onReserved) {
+      return messageDomainHandlers.admitUserMessage(store, input, options, options.claimIdle || options.requireBoundRole ? (session, logical) => {
+        const bound = core.getAgentForSession(session.id);
+        if (!bound || bound.agentId !== input.agentId) {
+          throw Object.assign(new Error("The Session role binding changed before admission."),
+            { code: "AGENT_WORK_BINDING_CHANGED", statusCode: 409 });
+        }
+        if (!options.claimIdle) return false;
+        const task = { taskId: input.messageId, sessionId: session.id, agentId: input.agentId, kind: "user",
+          text: input.text, source: input.source, createdAt: input.createdAt };
+        if (!isInteractiveClientMessage(task) || logical.transitionState || sessionHasActiveRun(session)
+            || store.selectOne("SELECT 1 FROM agent_operations WHERE session_id=? AND status IN ('queued','running') LIMIT 1", [session.id])
+            || store.listUnsettledSessionTurns(session.id).length
+            || store.selectOne("SELECT 1 FROM message_deliveries WHERE session_id=? AND status IN ('dispatching','accepted','processing') LIMIT 1", [session.id])) return false;
+        if (session.taskId && requests.accepts({ sessionId: session.id, logicalSessionId: logical.logicalSessionId }, input.source)) return false;
+        return policy(task, options.supportsNoTools, session, logical, bound).allowed;
+      } : null, onReserved);
     },
     readRuntimeQueueSnapshot(sessionId, taskIds = []) {
       if (!Array.isArray(taskIds) || taskIds.length > 1000) throw new Error('Runtime queue pages are bounded to 1000 operations.');
@@ -185,7 +201,7 @@ export function createRuntimeQueueDomain(store, { core, mailbox, productEvents }
     },
     claimIdleUserDispatch(expected, observedRun, supportsNoTools) {
       const task = match(expected);
-      if (!task || task.kind !== 'user' || task.source?.type !== 'desktop' || task.status !== 'queued') return null;
+      if (!isInteractiveClientMessage(task) || task.status !== 'queued') return null;
       const session = store.getSession(task.sessionId);
       const logical = store.getLogicalSessionByLegacySessionId(task.sessionId);
       if (runtimeQueueRunIdentity(session, logical) !== observedRun || sessionHasActiveRun(session)

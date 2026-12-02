@@ -81,7 +81,7 @@ const writes = [
   "issuePlatformConfirmation", "resolvePlatformConfirmation", "consumePlatformConfirmation",
   "initializeBenchmarkSchema", "ensureBuiltinComputerUse", "reconcileInterruptedSkillInstallations",
   "setAgentRegistrySkills",
-  "recordLegacyHistoryRepair", "importLegacyHistoryRepair", "failSessionRecoveryAttempt", "createAgent", "deleteAgent", "deleteSession", "invalidateProviderSessionProjections",
+  "recordLegacyHistoryRepair", "importLegacyHistoryRepair", "importMissingProviderTurns", "failSessionRecoveryAttempt", "createAgent", "deleteAgent", "deleteSession", "invalidateProviderSessionProjections",
   "claimDueScheduledSessionTasks", "createScheduledSessionRun", "createScheduledSessionTask", "recordScheduledSessionEvent", "updateScheduledSessionRun", "updateScheduledSessionTask",
   "sshWorkspaceRegisterConnection", "sshWorkspaceRegisterWorkspace", "sshWorkspaceRecordObservation", "sshWorkspaceRecordConnectionState",
   "adoptCompatibleSessionToolCatalogDefinition", "applySessionToolCatalogReceipt", "beginSessionToolCatalogRefresh", "cancelSessionToolCatalogMaterialization", "failSessionToolCatalogRefresh", "invalidateSessionToolCatalogAppliedProof", "markSessionToolCatalogRecoveryRequired", "recordSessionToolCatalogPendingReceipt", "writeSessionToolCatalogDesired",

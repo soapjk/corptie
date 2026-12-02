@@ -45,8 +45,10 @@ for (const ordering of ["events-first", "receipt-first", "terminal-before-receip
       // Stub the ACP prompt transport; keep the full delivery/projector path.
       let queued = 0;
       let finish;
+      let nativeTurnId;
       manager.ensureQueryStarted = async () => {
-        const conversation = { prompt: () => {
+        const conversation = { prompt: (_content, metadata) => {
+          nativeTurnId = metadata.corptie.turnId;
           queued++;
           if (ordering === "terminal-before-receipt") return Promise.resolve({ stopReason: "end_turn" });
           return new Promise(resolve => { finish = resolve; });
@@ -63,11 +65,12 @@ for (const ordering of ["events-first", "receipt-first", "terminal-before-receip
         now: () => new Date().toISOString(), emitEvent: () => {}, providerTurnResponseWatchdog: { watch: () => {} } });
       const result = await operation.sendUnifiedSessionMessage("session", "sent once", { type: "desktop", deliveryId: "delivery" },
         { fromAgentWorkQueue: true });
-      assert.equal(result.result.turnId, "delivery");
+      assert.match(nativeTurnId, /^[0-9a-f-]{36}$/);
+      assert.equal(result.result.turnId, nativeTurnId);
       assert.equal(result.result.bindingId, "binding");
       assert.equal(result.result.routingVersion, route.activeBinding.routingVersion);
       assert.equal(queued, 1);
-      assert.equal(store.getMessageDelivery("delivery").providerTurnId, "delivery");
+      assert.equal(store.getMessageDelivery("delivery").providerTurnId, nativeTurnId);
       for (const event of events.splice(0)) project(event);
       if (ordering !== "terminal-before-receipt") {
         finish({ stopReason: "end_turn" });
@@ -79,9 +82,9 @@ for (const ordering of ["events-first", "receipt-first", "terminal-before-receip
       }
       const delivery = store.getMessageDelivery("delivery");
       assert.equal(delivery.status, "completed");
-      assert.equal(delivery.providerTurnId, "delivery");
+      assert.equal(delivery.providerTurnId, nativeTurnId);
       assert.equal(store.getSessionItem("session", "message").status, "completed");
-      assert.equal(store.getSessionItem("session", "message").turnId, "delivery");
+      assert.equal(store.getSessionItem("session", "message").turnId, nativeTurnId);
       assert.equal(store.listUnsettledSessionTurns("session").length, 0);
       store.updateAgentTask(admitted.task.taskId, { status: "completed" });
       assert.equal(store.hasUnsettledSessionRuntimeWork("session"), false);

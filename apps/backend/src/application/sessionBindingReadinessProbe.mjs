@@ -13,9 +13,12 @@ export class SessionBindingReadinessProbe {
   constructor(options = {}) {
     this.resolveReference = options.resolveReference;
     this.probe = options.probe;
+    this.readRuntimeEpoch = options.readRuntimeEpoch;
     this.recoverMissing = options.recoverMissing;
     this.onChanged = options.onChanged ?? (() => {});
     this.states = new Map();
+    this.logicalIds = new Map();
+    this.routeWrites = new Map();
     this.inFlight = new Map();
     if (typeof this.resolveReference !== "function" || typeof this.probe !== "function") {
       throw new TypeError("Session binding readiness requires resolveReference() and probe().");
@@ -37,10 +40,58 @@ export class SessionBindingReadinessProbe {
     return record.readiness;
   }
 
+  activeReference(sessionId) {
+    const record = this.states.get(sessionId) ?? this.states.get(this.logicalIds.get(sessionId));
+    return record?.readiness === null && this.#runtimeCurrent(record.reference) ? record.reference : null;
+  }
+
+  #runtimeCurrent(reference) {
+    return !this.readRuntimeEpoch || this.readRuntimeEpoch(reference) === reference.readinessRuntimeEpoch;
+  }
+
+  #forget(logicalSessionId) {
+    const record = this.states.get(logicalSessionId);
+    if (record) this.logicalIds.delete(record.sessionId);
+    this.states.delete(logicalSessionId);
+  }
+
+  async withRouteWrite(logicalSessionId, write) {
+    this.routeWrites.set(logicalSessionId, (this.routeWrites.get(logicalSessionId) ?? 0) + 1);
+    this.#invalidateAttempts(attempt => (attempt.reference.logicalSessionId ?? attempt.reference.sessionId) === logicalSessionId);
+    this.#forget(logicalSessionId);
+    try {
+      return await write();
+    } finally {
+      const remaining = this.routeWrites.get(logicalSessionId) - 1;
+      if (remaining) this.routeWrites.set(logicalSessionId, remaining);
+      else this.routeWrites.delete(logicalSessionId);
+    }
+  }
+
+  #routeBlocked(reference) {
+    return this.routeWrites.has(reference.logicalSessionId ?? reference.sessionId)
+      || Boolean(reference.metadata?.logicalRoute?.transitionState);
+  }
+
+  dispatchGuard(reference) {
+    const session = reference.logicalSessionId ?? reference.sessionId;
+    const binding = reference.bindingId ?? reference.providerBindingId ?? reference.providerSessionId;
+    const verified = this.states.get(session);
+    return () => {
+      if (!verified || verified.bindingId !== binding || verified.routingVersion !== reference.routingVersion
+          || verified.readiness !== null || this.states.get(session) !== verified || !this.#runtimeCurrent(verified.reference)) {
+        throw Object.assign(new Error("Session binding changed before message submission."), {
+          code: "SESSION_BINDING_CHANGED", dispatchState: "not_sent"
+        });
+      }
+    };
+  }
+
   async verify(sessionId, options = {}) {
     const reference = await this.resolveReference(sessionId);
     const logicalSessionId = reference.logicalSessionId ?? reference.sessionId;
     const bindingId = reference.bindingId ?? reference.providerBindingId ?? reference.providerSessionId;
+    if (this.#routeBlocked(reference)) return supersededVerification();
     const key = `${logicalSessionId}:${bindingId}:${sessionReadinessStamp(reference)}:${options.reconcileOnly === true ? "reconcile" : "verify"}`;
     const cachedReadiness = this.readiness(logicalSessionId, bindingId);
     if (options.reuseReady === true && cachedReadiness === null
@@ -83,7 +134,7 @@ export class SessionBindingReadinessProbe {
       && attempt.bindingId === bindingId);
     const current = this.states.get(logicalSessionId);
     if (!current || current.bindingId !== bindingId) return false;
-    this.states.delete(logicalSessionId);
+    this.#forget(logicalSessionId);
     this.onChanged(current.sessionId);
     return true;
   }
@@ -95,7 +146,7 @@ export class SessionBindingReadinessProbe {
     this.#invalidateAttempts((attempt) => attempt.reference.providerId === providerId);
     for (const [logicalSessionId, record] of this.states) {
       if (record.providerId !== providerId) continue;
-      this.states.delete(logicalSessionId);
+      this.#forget(logicalSessionId);
       this.onChanged(record.sessionId);
     }
   }
@@ -116,9 +167,9 @@ export class SessionBindingReadinessProbe {
         logicalSessionId: reference.logicalSessionId ?? null,
         providerBindingId: bindingId,
         ...(options.reconcileOnly === true ? { reconcileOnly: true } : {})
-      });
-      const current = await this.resolveReference(reference.sessionId);
-      if (attempt.cancelled) return supersededVerification();
+      }, reference);
+      const current = await this.resolveReference(reference.sessionId, { prepareMessage: outcome?.ready !== false });
+      if (attempt.cancelled || this.#routeBlocked(current)) return supersededVerification();
       const currentBindingId = current.bindingId
         ?? current.providerBindingId
         ?? current.providerSessionId;
@@ -166,12 +217,18 @@ export class SessionBindingReadinessProbe {
   #set(reference, bindingId, readiness) {
     const logicalSessionId = reference.logicalSessionId ?? reference.sessionId;
     const current = this.states.get(logicalSessionId);
-    if (current?.bindingId === bindingId && current.readiness === readiness) return;
+    const stamp = sessionReadinessStamp(reference);
+    if (current?.bindingId === bindingId && current.readiness === readiness && current.stamp === stamp
+        && current.reference?.preparedMessagePolicy?.executionPolicy === reference.preparedMessagePolicy?.executionPolicy) return;
+    if (current?.sessionId !== reference.sessionId) this.#forget(logicalSessionId);
+    this.logicalIds.set(reference.sessionId, logicalSessionId);
     this.states.set(logicalSessionId, Object.freeze({
       sessionId: reference.sessionId,
       providerId: reference.providerId,
       bindingId,
-      stamp: sessionReadinessStamp(reference),
+      routingVersion: reference.routingVersion,
+      reference: readiness === null ? reference : null,
+      stamp,
       readiness
     }));
     this.onChanged(reference.sessionId);

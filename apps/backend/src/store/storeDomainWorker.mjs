@@ -162,7 +162,7 @@ handlers = {
   ...knowledge.handlers,
   ...createMemoryUserDomain(store),
   ...createSessionApplicationDomain(store, { core: coordination.services.core, productEvents }),
-  ...createRuntimeQueueDomain(store, { core: coordination.services.core, mailbox: coordination.services.mailbox, productEvents: workProductEvents }),
+  ...createRuntimeQueueDomain(store, { core: coordination.services.core, mailbox: coordination.services.mailbox, requests: coordination.services.requests, productEvents: workProductEvents }),
   ...createClientProjectionDomain(store),
   ...createClientInspectorDatabase(store, (sessionId, logicalSessionId) =>
     coordination.handlers.coordinationTurnState({ sessionId, logicalSessionId })),
@@ -300,7 +300,7 @@ handlers = {
   },
   ensureFirstRunAssistantGreeting: (...args) => { ensureFirstRunAssistantGreeting(store, ...args); return true; },
   getCoordinationRequestForUserOperation: taskId => getCoordinationRequestForUserOperation(store, taskId),
-  getSessionReferenceData: id => getSessionReferenceData(store, id),
+  getSessionReferenceData: (id, options) => getSessionReferenceData(store, id, options),
   getHistoricalSessionReferenceData: (...args) => getHistoricalSessionReferenceData(store, ...args)
 };
   for (const operation of Object.values(storeDomainOperations)) {
@@ -358,6 +358,11 @@ if (initialized) parentPort.on("message", message => {
     if (message.runtimeConfiguration != null) refreshRuntimeConfiguration(message.runtimeConfiguration);
     const execute = () => {
       if (message.method === "createUserMessageDelivery") assertMessageAdmission(message.args[0]);
+      if (message.method === "admitUserMessage" && message.args[1]?.claimIdle) {
+        return handlers.admitUserMessage(...message.args, reservation => {
+          parentPort.postMessage({ type: "activeMessageReserved", requestId: message.requestId, reservation });
+        });
+      }
       const result = handlers[operation.method]
         ? handlers[operation.method](...message.args)
         : store[operation.method](...message.args);

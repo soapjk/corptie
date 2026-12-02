@@ -9,7 +9,7 @@ import { openAcpSession } from "./acpSession.mjs";
 import { createdAtFromOrNow } from "../utils/timestamps.mjs";
 import { defaultWorkspacePath } from "../utils/workspacePaths.mjs";
 import { providerMessageWithSessionContext } from "../utils/sessionContextMessage.mjs";
-import { recoverClaudeSessionIdentity } from "./claudeSessionIdentity.mjs";
+import { readClaudeTurnsForReconciliation, recoverClaudeSessionIdentity } from "./claudeSessionIdentity.mjs";
 import { runClaudeBackgroundPrompt } from "./claudeBackgroundOperation.mjs";
 import { createClaudeTimelineWriter } from "./claudeTimelineWriter.mjs";
 import { timelineItem, timelineNotice } from "../domain/timelineItemContract.mjs";
@@ -250,6 +250,7 @@ export class ClaudeAgentManager {
     try {
       if (currentModel) await conversation.configure("model", currentModel);
       if (currentReasoningLevel) await conversation.configure("thought_level", currentReasoningLevel);
+      options.assertDispatchCurrent?.();
     } catch (error) {
       session.turnState = "idle";
       throw error;
@@ -258,9 +259,9 @@ export class ClaudeAgentManager {
     session.streamingAssistant = null;
     session.status = "running";
     session.phase = "input_sent";
-    const turnId = options.turnId ?? `${session.id}:turn:${session.nextTurnSeq++}`;
+    const turnId = randomUUID();
     session.currentTurnId = turnId;
-    if (options.turnId) session.nextTurnSeq += 1;
+    session.nextTurnSeq += 1;
     session.lastInputAt = new Date().toISOString();
     session.updatedAt = session.lastInputAt;
     if (options.localVisibility !== "status_only") {
@@ -276,7 +277,7 @@ export class ClaudeAgentManager {
       occurredAt: session.updatedAt
     });
     console.log(`[claude-acp] send queued id=${id} chars=${value.length}`);
-    session.queryTask = conversation.prompt(content).then(result => {
+    session.queryTask = conversation.prompt(content, { corptie: { turnId } }).then(result => {
       if (session.query !== conversation || session.interruptRequested) return;
       if (result.stopReason === "cancelled") {
         session.turnState = "idle";
@@ -549,6 +550,13 @@ export class ClaudeAgentManager {
     session.query?.close();
     session.query = null;
     return this.toSessionSummary(session);
+  }
+
+  readTurnsForReconciliation(reference) {
+    const session = this.get(reference.providerSessionId);
+    const external = reference.metadata?.session?.external;
+    return readClaudeTurnsForReconciliation({ configDirectory: this.environment()?.CLAUDE_CONFIG_DIR,
+      cwd: session?.cwd ?? external?.cwd, sessionId: session?.agentSessionId ?? external?.agentSessionId });
   }
 
   async delete(id, reference = {}) {

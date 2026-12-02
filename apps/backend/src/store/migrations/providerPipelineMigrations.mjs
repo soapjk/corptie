@@ -194,6 +194,7 @@ export function ensureProviderEventPipelineTables({ db, ensureColumn }) {
     WHERE usage_rank = 1;
   `);
   ensureSessionSyncJournal(db);
+  ensureColumn("session_turns", "native_turn_id", "TEXT");
   ensureColumn("provider_event_inbox", "event_fingerprint", "TEXT");
   ensureColumn(
     "provider_binding_cursors",

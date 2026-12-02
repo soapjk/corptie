@@ -11,6 +11,10 @@ export function isUserConversation(operation) {
   return isDirectUserOperation(operation) || isDirectUserMessageSource(source.type) || source.type === "dsh";
 }
 
+export function isInteractiveClientMessage(operation) {
+  return isUserConversation(operation) && ["desktop", "remote-client"].includes(operation.source.type);
+}
+
 export function normalizeConversationMessage(input) {
   if (typeof input === "string") return message(input, []);
   if (!input || typeof input !== "object" || Array.isArray(input)) {

@@ -130,6 +130,7 @@ function fixture() {
   const reference = { sessionId: session.id, logicalSessionId: "logical:1", bindingId: "new", providerId: "test" };
   const service = createSessionApplicationComposition({
     store: { selectAll: () => [],
+      assertSessionMessageDispatchAllowed: (ref, op) => calls.push(["dispatch-guard", ref.sessionId, op.kind]),
       getSession: () => session,
       runInTransaction: (operation) => operation(),
       rerouteUnsentMessageDelivery: (...args) => calls.push(["reroute", ...args]),
@@ -139,8 +140,6 @@ function fixture() {
     },
     agentProviderRegistry: {},
     sessionBindingRepository: { resolve: () => reference },
-    assertForkDispatchAllowed: (id) => calls.push(["fork-guard", id]),
-    assertSessionRecoveryMessageBoundary: (input) => calls.push(["recovery-guard", input]),
     recoverSession: async (input) => { calls.push(["recover", input]); return { toolCatalog: {} }; },
     requireSessionReference: () => reference,
     resolveContextReferences: async () => { throw new Error("unexpected context resolution"); },
@@ -150,12 +149,12 @@ function fixture() {
   return { service, calls, session, reference };
 }
 
-test("construction does not invoke later-created services and dispatch preserves both guards", async () => {
+test("construction is lazy and dispatch validates the operation in one Store call", async () => {
   const f = fixture();
   assert.deepEqual(f.calls, []);
   await f.service.assertMessageDispatchAllowed(f.reference);
   assert.deepEqual(f.calls, [
-    ["fork-guard", "session:1"], ["recovery-guard", f.reference]
+    ["dispatch-guard", "session:1", "user"]
   ]);
 });
 
@@ -421,7 +420,7 @@ function createSessionApplicationComposition(options) {
   const seed = options.store;
   const port = {
     readSessionExecutionPolicy: async () => null,
-    readTaskLifecycleDispatchBlocker: async () => null,
+    assertSessionMessageDispatchAllowed: (...args) => seed.assertSessionMessageDispatchAllowed?.(...args),
     readSessionDispatchContext: async ({ reference }) => {
       const session = seed.getSession(reference.sessionId);
       const task = session.taskId ? seed.getTask?.(session.taskId) : null;

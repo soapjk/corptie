@@ -100,8 +100,12 @@ test("authenticated relay peer shares LAN identity without rotating tokens; forg
     assert.notEqual(second.deviceId, registered.deviceId);
     const restored = new ClientDeviceAuthority(join(f.dir, "auth")); await restored.initialize();
     assert.equal(restored.authenticateCloudRelayPeer(cloudDeviceId).deviceId, grant.deviceId);
+    const originalRevision = a.messageGrantRevision(grant.deviceId);
     await a.revokeCloudDevice(cloudDeviceId);
     assert.throws(() => gateway.authenticateRequest(request(a.adminToken)), { code: "DEVICE_REVOKED" });
+    assert.throws(() => a.messageGrantRevision(grant.deviceId), { code: "DEVICE_REVOKED" });
+    await a.registerCloudRelayPeer({ cloudDeviceId, name: "Phone" });
+    assert.notEqual(a.messageGrantRevision(grant.deviceId), originalRevision);
   } finally { await f.close(); }
 });
 
@@ -256,7 +260,7 @@ test("real TLS route boundary and authenticated local approval", async () => {
       reliableCalls.push(input);
       return { schemaVersion: 1, sessionId, kind: "send", requestId: input.requestId, status: "accepted" };
     },
-    receipt(identity, requestId) { return { requestId, deviceId: identity.deviceId }; },
+    receipt(identity, requestId) { return { requestId, lookupKey: requestId, deviceId: identity.deviceId }; },
     capabilities() { return { schemaVersion: 1 }; },
     projectCreationOptions() { return { schemaVersion: 1, agents: [{ id: "agent:test", name: "Test" }] }; },
     chatCreation: {},
@@ -327,7 +331,7 @@ test("real TLS route boundary and authenticated local approval", async () => {
     },
     projectCommand(identity, projectId, command, input, revalidate) {
       assert.equal(revalidate().deviceId, identity.deviceId);
-      return { schemaVersion: 1, requestId: input.requestId, kind: `work_${command}`, status: "completed", entityResult: { projectId } };
+      return { schemaVersion: 1, requestId: input.requestId, kind: `project_${command}`, status: "completed", entityResult: { projectId } };
     }
   } });
   const remoteAgent = new https.Agent({ keepAlive: true });
@@ -628,6 +632,11 @@ test("real TLS route boundary and authenticated local approval", async () => {
     assert.equal(sent.status, 202);
     assert.equal(sent.body.kind, "send");
     assert.equal((await call("/client/v1/sessions/session%3Atest/stop", { token: creds.accessToken, method: "POST", value: { requestId: "stop_12345" } })).body.kind, "stop");
+    const syncReceipt = await call("/client/v1/commands/request_123?protocol=session-sync-v1", { token: creds.accessToken });
+    assert.equal(syncReceipt.status, 200);
+    assert.equal(syncReceipt.body.requestId, "request_123");
+    assert.equal(syncReceipt.body.lookupKey, "0615dc2be09b02eece14c810f0e94ab1f0b601850c6d12c1ea9bb02ba82f6082");
+    assert.equal((await call("/client/v1/commands/request_123?protocol=other", { token: creds.accessToken })).status, 403);
     assert.equal((await call("/client/v1/commands/request_123", { token: creds.accessToken })).body.requestId, "request_123");
     assert.equal((await call("/client/v1/events")).status, 401);
     const stream = await new Promise((resolve, reject) => {

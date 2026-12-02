@@ -1,6 +1,7 @@
 import { createNativeAcpProvider } from "../providers/nativeAcpProvider.mjs";
 import { nativeAcpAgents } from "../providers/antigravityProvider.mjs";
 import { createAgentProviderRuntimeRegistry } from "./agentProviderBootstrap.mjs";
+import { mapCodexThreadToLegacyTimelineItems } from "../../adapters/codexThreadProjection.mjs";
 import { createOpenClackyProvider } from "../providers/openClackyProvider.mjs";
 
 export function createProviderRuntimeRegistryComposition({
@@ -36,6 +37,12 @@ export function createProviderRuntimeRegistryComposition({
   return createAgentProviderRuntimeRegistry({
     claudeProvider: claudeProviderRuntime,
     codexOperations: {
+      ...(typeof codexRuntime.readThreadForLegacyHistoryRepair === "function" ? {
+        async readTurnsForReconciliation(reference) {
+          const { thread } = await codexRuntime.readThreadForLegacyHistoryRepair(reference.providerSessionId);
+          return { items: mapCodexThreadToLegacyTimelineItems(thread) };
+        }
+      } : {}),
       prepareSessionInput: prepareCodexProviderSessionInput,
       warmSessionRuntime: () => codexRuntime.initialize(),
       createSession: createCodexProviderSession,

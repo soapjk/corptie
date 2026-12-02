@@ -4,9 +4,9 @@ import Testing
 @testable import CorptieClientCore
 
 @Suite struct ClientImageUploadTests {
-    @Test(arguments: [false, true])
-    func largeImageResumesConfirmedChunksAndCommitsReferencesOnly(legacyRelay: Bool) async throws {
-        let probe = ImageUploadProbe(legacyRelay: legacyRelay)
+    @Test
+    func largeImageResumesConfirmedChunksAndCommitsReferencesOnly() async throws {
+        let probe = ImageUploadProbe()
         let api = ClientSessionAPI(transport: BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
             data: { try await probe.handle($0) }, bytes: { _ in throw URLError(.cancelled) }))
         let data = Data(repeating: 7, count: 7 * 1024 * 1024)
@@ -16,8 +16,9 @@ import Testing
                 createdAt: "now", text: "", images: [image], previousAttempts: 0)
             Issue.record("Injected lost chunk ACK must interrupt the attempt")
         } catch let error as URLError { #expect(error.code == .networkConnectionLost) }
+        #expect(await probe.submissions == 0)
         let receipt = try await api.reconcileOrDeliver(sessionId: "session", requestId: "request_image",
-            createdAt: "now", text: "", images: [image], previousAttempts: 1)
+            createdAt: "now", text: "", images: [image], previousAttempts: 0)
         #expect(receipt.status == "accepted")
         #expect(await probe.uploaded == data)
         #expect(await probe.offsets.filter { $0 == 0 }.count == 1)
@@ -37,8 +38,6 @@ import Testing
 }
 
 private actor ImageUploadProbe {
-    let legacyRelay: Bool
-    init(legacyRelay: Bool) { self.legacyRelay = legacyRelay }
     var uploaded = Data()
     var offsets: [Int] = []
     var maximumBody = 0
@@ -51,7 +50,7 @@ private actor ImageUploadProbe {
         var result: [String: Any]
         if path.contains("/commands/") {
             guard submissions > 0 else { throw ClientServiceFailure(statusCode: 404,
-                code: legacyRelay ? "LOCAL_BACKEND_UNAVAILABLE" : "COMMAND_NOT_FOUND") }
+                code: "COMMAND_NOT_FOUND") }
             result = receipt
         } else if path.hasSuffix("/capabilities") {
             result = ["schemaVersion": 1, "sessionId": "session", "readMessages": true,

@@ -16,7 +16,7 @@ import { resolveTaskCreationDefaults } from "../utils/newSessionDefaults.mjs";
 // enter through narrow deferred operations to preserve startup dependency order.
 export function createSessionApplicationComposition({
   store, chatResourceService, turnObservability, erasureDirectory, readSettings = () => ({}), agentProviderRegistry, sessionBindingRepository, toolHostService, toolMaterializationPort,
-  requiredToolDomainsForSession, assertForkDispatchAllowed, assertSessionRecoveryMessageBoundary,
+  requiredToolDomainsForSession,
   recoverSession, requireSessionReference, projectChatContextService, resolveContextReferences,
   artifactService, memoryRecallService, memoryTopicService, mcpAssignmentRevisionForAgent,
   resolveAssignedCapabilities = () => [], readVerificationContext = () => null,
@@ -59,13 +59,10 @@ export function createSessionApplicationComposition({
     resolveRequiredToolDomains: requiredToolDomainsForSession,
     resolveSessionReference: (sessionId) => sessionBindingRepository.resolve(sessionId),
     resolveSessionBinding: (sessionId, bindingId) => sessionBindingRepository.resolveBinding(sessionId, bindingId),
-    assertMessageDispatchAllowed: async (reference, context) => {
-      await assertForkDispatchAllowed(reference.sessionId);
+    assertMessageDispatchAllowed: (reference, context, policy) => {
       const operation = context?.options?.agentTask ?? { kind: "user", source: context?.source };
-      const blocker = await store.readTaskLifecycleDispatchBlocker(referenceIdentity(reference),
-        { kind: operation.kind, source: operation.source ?? null });
-      if (blocker) throw Object.assign(new Error(blocker.message), { code: "SESSION_BUSY", reason: blocker.reason, statusCode: 409 });
-      return assertSessionRecoveryMessageBoundary(reference);
+      return store.assertSessionMessageDispatchAllowed(referenceIdentity(reference),
+        { kind: operation.kind, source: operation.source ?? null }, policy ?? null);
     },
     recoverUnavailableSession: async ({ sessionId, reference, error, context }) => {
       if (!reference.logicalSessionId || !context.idempotencyKey) {
@@ -125,10 +122,11 @@ export function createSessionApplicationComposition({
       }
       const snapshot = await measure("dispatchSnapshot", () => store.readSessionDispatchContext({ reference: referenceIdentity(reference),
         includeTopicProfile: Boolean(memoryTopicService && !memoryTopicService.cachedProfile?.(reference.sessionId)),
-        messageContext: { message: normalizeConversationMessage(messageContext.message), source: messageContext.source ?? null } }));
+        messageContext: { message: normalizeConversationMessage(messageContext.message), source: messageContext.source ?? null,
+          hasReservedEvidence: Object.hasOwn(messageContext, "directUserIntentContext") } }));
       const { session, mentionContext, discussion } = snapshot;
       const directUserIntentContext = reference.providerId === "codex-app-server" && toolHostService?.readCurrentEvidence
-        ? null : snapshot.directUserIntentContext;
+        ? null : messageContext.directUserIntentContext ?? snapshot.directUserIntentContext;
       let memoryContext = null;
       let recallDecision = null;
       let globalPreferenceContext = null;

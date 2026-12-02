@@ -115,7 +115,7 @@ export class SessionPreparationCoordinator {
     catch (error) { this.storageError = error; }
   }
 
-  resumeAtStartup({ sleep = milliseconds => new Promise(resolve => {
+  resumeAtStartup({ onRestoredBinding, sleep = milliseconds => new Promise(resolve => {
     const timer = setTimeout(resolve, milliseconds); timer.unref?.();
   }) } = {}) {
     if (this.startupTask) return this.startupTask;
@@ -141,6 +141,7 @@ export class SessionPreparationCoordinator {
           try {
             const reference = await this.resolveReference(candidate.reference.sessionId);
             if (identity(reference) !== candidate.key) { summary.skipped++; continue; }
+            if (!backoff) onRestoredBinding?.(reference, candidate.createdAt);
             await this.start(candidate.reference.sessionId);
             summary.scheduled++;
           } catch { summary.skipped++; }

@@ -83,7 +83,7 @@ final class LoopbackImageDeliveryTests: XCTestCase {
         let pending = try await outbox.all()
         XCTAssertTrue(pending.isEmpty)
     }
-    func testInitialImageMessageResumesWithSameCommandAfterLostReceipt() async throws {
+    func testInitialImageMessageRecoversByReceiptAlone() async throws {
         actor Receiver {
             var ids: [String] = []
             var received: [Data] = []
@@ -101,7 +101,12 @@ final class LoopbackImageDeliveryTests: XCTestCase {
         let outbox = ReliableMessageOutbox(directory: root, key: SymmetricKey(size: .bits256))
         let receiver = Receiver()
         let sender = LoopbackMessageSender(outbox: outbox, synchronizedSend: { try await receiver.accept($0, $1) },
-                                           transport: { _ in throw URLError(.unsupportedURL) })
+                                           synchronizedReceipt: { record in
+            let data = try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "requestId": id,
+                "sessionId": record.sessionID, "kind": "send", "status": "accepted",
+                "updatedAt": "now", "messageId": "client:accepted"])
+            return try JSONDecoder().decode(ClientCommandReceipt.self, from: data)
+        }, transport: { _ in throw URLError(.unsupportedURL) })
         do {
             _ = try await sender.sendInitialMessage(baseURL: base, sessionID: "session", messageID: "message:" + id,
                 deliveryID: "delivery:" + id, text: "hello", managedPaths: [], images: [.init(fileName: "image.png", data: bytes)])
@@ -114,8 +119,8 @@ final class LoopbackImageDeliveryTests: XCTestCase {
         await sender.stopRecovery()
         let ids = await receiver.ids
         let images = await receiver.received
-        XCTAssertEqual(ids, [id, id])
-        XCTAssertEqual(images, [bytes, bytes])
+        XCTAssertEqual(ids, [id])
+        XCTAssertEqual(images, [bytes])
         let record = try await outbox.record(id: id)
         XCTAssertNil(record)
     }

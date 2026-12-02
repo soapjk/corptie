@@ -1,3 +1,9 @@
+export function runtimeQueueRunIdentity(session, logical) {
+  return JSON.stringify([session?.status, session?.external?.activeTurnId, session?.rawStatus?.activeTurnId,
+    session?.external?.workspace?.continuationState, logical?.activeBinding?.bindingId,
+    logical?.routingVersion, logical?.transitionState]);
+}
+
 export function shouldReportAgentWorkQueued({
   sessionHasActiveRun = false,
   hasRunningTask = false,

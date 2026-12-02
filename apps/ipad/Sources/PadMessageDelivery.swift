@@ -163,15 +163,6 @@ extension PadWorkspace {
             var nextWake = Date().addingTimeInterval(30)
             for var message in records {
                 guard !Task.isCancelled, deliveryKey(connection) == generation else { return }
-                // Older relays discarded GET error bodies, misclassifying an
-                // absent receipt as a permanent backend rejection. Recover only
-                // that transport failure; keep real rejections/cancellations.
-                if message.state == .rejected, message.errorCode == "LOCAL_BACKEND_UNAVAILABLE" {
-                    message.state = .waiting
-                    message.errorCode = nil
-                    message.nextAttemptAt = .distantPast
-                    do { try await messageOutbox.save(message) } catch { return }
-                }
                 if message.state == .accepted {
                     guard let messageID = message.authoritativeMessageID else {
                         projectReliableMessage(message, title: "旧请求需核对；不会自动重发")
@@ -216,10 +207,10 @@ extension PadWorkspace {
                 if message.nextAttemptAt > Date() && message.state != .blocked {
                     retryScheduled = true
                     nextWake = min(nextWake, message.nextAttemptAt)
-                    projectReliableMessage(message, title: "等待重试，将自动发送")
+                    projectReliableMessage(message, title: message.submissionStartedAt == nil ? "等待发送" : "等待核对发送结果")
                     continue
                 }
-                projectReliableMessage(message, title: "发送中")
+                projectReliableMessage(message, title: message.submissionStartedAt == nil ? "发送中" : "正在核对发送结果")
                 do {
                     let transport = try await connection.transport()
                     let api = ClientSessionAPI(transport: transport)
@@ -233,37 +224,17 @@ extension PadWorkspace {
                         validatedDeliveryIdentityScope = identityScope
                     }
                     guard !Task.isCancelled, deliveryKey(connection) == generation else { return }
-                    // Negotiated before enqueue; the immutable v1 endpoint is
-                    // safe to retry directly. An extra capabilities read adds
-                    // an RTT and can hide an accepted receipt after Session deletion.
                     let receipt: ClientCommandReceipt
-                    if message.sessionSyncVersion == 1 {
-                        receipt = try await api.sendSynchronized(using: connection.sessionSyncClient(outbox: messageOutbox), sessionID: message.sessionID,
+                    if message.submissionStartedAt != nil {
+                        receipt = try await api.synchronizedReceipt(commandID: message.id)
+                    } else {
+                        let client = await connection.sessionSyncClient(outbox: messageOutbox)
+                        message.submissionStartedAt = Date()
+                        try await messageOutbox.save(message)
+                        guard !Task.isCancelled, deliveryKey(connection) == generation else { return }
+                        receipt = try await api.sendSynchronized(using: client, sessionID: message.sessionID,
                             commandID: message.id, messageID: message.messageID, createdAt: message.createdAt,
                             text: message.text, images: message.images, mentions: message.mentions)
-                    } else if message.messageIdentityVersion != 2 {
-                        // No blind replay across the old shared relay identity.
-                        // Query only; absence cannot prove a previous request failed.
-                        do {
-                            receipt = try await api.receipt(requestId: message.id)
-                            if receipt.status != "accepted" {
-                                throw ClientServiceFailure(statusCode: 409, code: "LEGACY_MESSAGE_REQUIRES_RECONCILIATION")
-                            }
-                        }
-                        catch let failure as ClientServiceFailure where failure.statusCode == 404 {
-                            throw ClientServiceFailure(statusCode: 409, code: "LEGACY_MESSAGE_REQUIRES_RECONCILIATION")
-                        }
-                    } else {
-                        let displayedMessage = message
-                        receipt = try await api.reconcileOrDeliver(sessionId: message.sessionID, requestId: message.id,
-                            createdAt: message.createdAt, text: message.text, images: message.images,
-                            mentions: message.mentions, previousAttempts: message.attempts,
-                            onProgress: { [weak self, weak connection] title in
-                                await MainActor.run {
-                                    guard let self, let connection, self.deliveryKey(connection) == generation else { return }
-                                    self.projectReliableMessage(displayedMessage, title: title)
-                                }
-                            })
                     }
                     guard !Task.isCancelled, deliveryKey(connection) == generation else { return }
                     guard receipt.requestId == message.id, receipt.sessionId == message.sessionID,
@@ -341,7 +312,7 @@ extension PadWorkspace {
                         deliveryIssues[message.displaySessionID] = message.id
                     }
                     let title = message.state == .rejected ? "发送失败：\(message.errorCode ?? "请求被拒绝")"
-                        : message.state == .blocked ? (message.errorCode ?? "等待恢复连接授权") : "等待重试，将自动发送"
+                        : message.state == .blocked ? (message.errorCode ?? "等待恢复连接授权") : (message.submissionStartedAt == nil ? "等待发送" : "等待核对发送结果")
                     projectReliableMessage(message, title: title)
                     Self.deliveryLog.info("Message attempt deferred: request=\(message.id, privacy: .public), attempt=\(message.attempts), state=\(message.state.rawValue, privacy: .public) reason=\(ConnectionDiagnostic.failure(error), privacy: .public)")
                 }

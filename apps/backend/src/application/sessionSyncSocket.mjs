@@ -25,23 +25,25 @@ function publicError(error) {
   return { code, message: messages[code] ?? `操作未完成（${code}）。`, retryable: ["SYNC_UNAVAILABLE","RATE_LIMITED"].includes(code) };
 }
 
+export const sessionSyncRequestId = commandId => createHash("sha256").update(JSON.stringify(["session-sync-v1", commandId])).digest("hex");
+
 async function runCommand(gateway, identity, frame, authenticate, stopping) {
   const {commandId, sessionId, operation, params} = frame;
   if (!isId(commandId) || !isId(sessionId) || !params || typeof params !== "object" || Array.isArray(params)) fail("INVALID_COMMAND");
   if (!gateway.resourceWritesAllowed) fail("CAPABILITY_UNSUPPORTED");
   const api = gateway.sessionAPI;
   // The domain receipt identifiers have a narrower grammar than protocol IDs.
-  const requestId = createHash("sha256").update(JSON.stringify(["session-sync-v1", commandId])).digest("hex");
-  const resolved = await api.session(sessionId);
+  const requestId = sessionSyncRequestId(commandId);
   if (operation === "send") {
     const {clientMessageId, createdAt, text, mentions, imageUploadIds} = params;
     if (!isId(clientMessageId) || Object.keys(params).some(key => !["clientMessageId","createdAt","text","mentions","imageUploadIds"].includes(key))) fail("INVALID_COMMAND");
-    const result = await api.reliableMessage(identity, resolved.sessionId, {
+    const result = await api.reliableMessage(identity, sessionId, {
       schemaVersion: 1, requestId, createdAt: createdAt ?? new Date().toISOString(), text, mentions, imageUploadIds
     }, authenticate, { clientMessageId, createdAt, commandId });
     return { messageId: result.messageId, clientMessageId };
   }
   if (operation !== "interrupt" || !isId(params.turnId) || Object.keys(params).length !== 1) fail("INVALID_COMMAND");
+  const resolved = await api.session(sessionId);
   const turnId = params.turnId;
   const fingerprint = createHash("sha256").update(JSON.stringify([resolved.sessionId, turnId])).digest("hex");
   const principal = identity.deviceId;

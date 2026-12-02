@@ -39,7 +39,7 @@ export function approvalRequestIsCurrent(item, bindingId, input, source) {
 
 /** v1 text messaging + stop commands. Provider-neutral callbacks, durable at-most-once dispatch. */
 export class ClientSessionAPI {
-  constructor({ preparations = null, providerSettings = null, chatCreation = null, searchPage = null, deleteUserMessage = null, cancelQueuedMessage = null, quickMessages = null, userMessageNavigation = null, messageStore, imageUploads = null, store, readWindow, send, stop, actions, resolveSession = id => id, readSession = null, composer = null, images = null, schedule = null, conversationCommands = null, taskCreation = null, projectDiscussion = null, markRead = null, readiness = null, usage = null, cachedAccountUsage = null, accountScope = null, entityCommands = null, respondToApproval = null, respondToUserInput = null, respondToSessionChannelRequest = null, onReceiptChanged = null, inspector = null, admitReliableMessage = null }) {
+  constructor({ preparations = null, providerSettings = null, chatCreation = null, searchPage = null, deleteUserMessage = null, cancelQueuedMessage = null, quickMessages = null, userMessageNavigation = null, messageStore, imageUploads = null, store, readWindow, send, stop, actions, resolveSession = id => id, readSession = null, composer = null, images = null, schedule = null, conversationCommands = null, taskCreation = null, projectDiscussion = null, markRead = null, readiness = null, usage = null, cachedAccountUsage = null, accountScope = null, entityCommands = null, respondToApproval = null, respondToUserInput = null, respondToSessionChannelRequest = null, onReceiptChanged = null, inspector = null, captureActiveMessageBinding = () => null, admitReliableMessage = null }) {
     this.providerSettings = providerSettings;
     this.preparations = preparations;
     this.chatCreation = chatCreation;
@@ -47,6 +47,9 @@ export class ClientSessionAPI {
     this.cancelQueuedMessageHandler = cancelQueuedMessage;
     this.admitReliableMessage = admitReliableMessage;
     this.reliableMessagesInFlight = new Map();
+    this.reliableAdmissions = new Map();
+    this.nextReceiptCleanupAt = 0;
+    this.captureActiveMessageBinding = captureActiveMessageBinding;
     if (!messageStore) throw new TypeError("ClientSessionAPI requires an asynchronous message Store.");
     this.messageStore = messageStore ?? store;
     this._schemaReady = null;
@@ -629,10 +632,10 @@ export class ClientSessionAPI {
       switchReasoning: actions.switchReasoning ?? { available: false } };
   }
 
-  async receipt(identity, requestId) {
+  async receipt(identity, requestId, syncTarget = false) {
     await this.schemaReady;
     const principalKey = clientCommandPrincipalKey(identity);
-    const reliable = identity.kind === "local_user" ? null : await reliableReceipt(this.messageStore, identity, requestId);
+    const reliable = identity.kind === "local_user" ? null : await reliableReceipt(this.messageStore, identity, requestId, syncTarget);
     if (reliable) return reliable;
     const row = await this.messageStore.readClientCommandReceipt(principalKey, requestId);
     if (!row) throw deviceError("COMMAND_NOT_FOUND", 404);
@@ -711,6 +714,19 @@ export class ClientSessionAPI {
         rejected ? error.code ?? "INVALID_COMMAND_ARGUMENTS" : "COMMAND_OUTCOME_UNCERTAIN");
     } finally { this.inFlight.delete(key); }
     return this.receipt(identity, input.requestId);
+  }
+
+  pruneExpiredReceipts() {
+    const now = Date.now();
+    if (now < this.nextReceiptCleanupAt) return;
+    this.nextReceiptCleanupAt = Infinity;
+    this.messageStore.pruneExpiredReliableMessageReceipts(new Date(now - 86400000).toISOString()).then(
+      ({ removed }) => { this.nextReceiptCleanupAt = removed === 100 ? 0 : now + 60000; },
+      error => {
+        this.nextReceiptCleanupAt = now + 60000;
+        console.warn("[client-message] receipt cleanup deferred", error.code ?? error.name);
+      }
+    );
   }
 
   async reliableMessage(identity, sessionId, input, authenticate, syncIntent) {

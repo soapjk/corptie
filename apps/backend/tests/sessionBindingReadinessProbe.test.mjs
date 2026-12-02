@@ -176,3 +176,39 @@ test("a timeout is distinct from a missing Session and exposes no RPC details", 
   assert.match(result.readiness.message, /remote result is unknown/);
   assert.ok(!result.readiness.message.includes("private rpc metadata"));
 });
+
+test("invalidating and reverifying the same binding never revives an earlier dispatch guard", async () => {
+  const f = fixture();
+  const ref = { sessionId: "session:one", logicalSessionId: "logical:one", bindingId: "binding:one" };
+  await f.coordinator.verify(ref.sessionId);
+  const old = f.coordinator.dispatchGuard(ref);
+  old();
+  f.coordinator.invalidateProvider("provider:one");
+  assert.throws(old, { code: "SESSION_BINDING_CHANGED", dispatchState: "not_sent" });
+  await f.coordinator.verify(ref.sessionId);
+  assert.throws(old, { code: "SESSION_BINDING_CHANGED" });
+  f.coordinator.dispatchGuard(ref)();
+});
+
+test("a pending route write immediately withdraws the send proof until all writers settle", async () => {
+  const f = fixture();
+  const ref = { sessionId: "session:one", logicalSessionId: "logical:one", bindingId: "binding:one" };
+  await f.coordinator.verify(ref.sessionId);
+  const old = f.coordinator.dispatchGuard(ref);
+  assert.equal(f.coordinator.activeReference(ref.sessionId).bindingId, ref.bindingId);
+  assert.equal(f.coordinator.activeReference(ref.logicalSessionId).bindingId, ref.bindingId);
+  const pending = Promise.withResolvers();
+  const first = f.coordinator.withRouteWrite(ref.logicalSessionId, () => pending.promise);
+  await f.coordinator.withRouteWrite(ref.logicalSessionId, async () => {});
+  assert.equal(f.coordinator.activeReference(ref.sessionId), null);
+  try {
+    assert.throws(old, { code: "SESSION_BINDING_CHANGED" });
+    assert.equal((await f.coordinator.verify(ref.sessionId)).ready, false);
+    assert.equal(f.calls(), 1);
+  } finally {
+    pending.resolve();
+    await first;
+  }
+  assert.equal((await f.coordinator.verify(ref.sessionId)).ready, true);
+  assert.throws(old, { code: "SESSION_BINDING_CHANGED" });
+});

@@ -1,0 +1,11 @@
+--- a/dist/v1/acp-agent.js
++++ b/dist/v1/acp-agent.js
+@@ -1253,3 +1253,7 @@
+         const userMessage = promptToClaude(params);
+-        const promptUuid = randomUUID();
++        const suppliedUuid = params._meta?.corptie?.turnId;
++        if (suppliedUuid !== undefined && (typeof suppliedUuid !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(suppliedUuid))) {
++            throw RequestError.invalidParams({}, "Invalid Corptie prompt UUID");
++        }
++        const promptUuid = suppliedUuid ?? randomUUID();
+         userMessage.uuid = promptUuid;

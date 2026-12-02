@@ -1,4 +1,4 @@
-const reads = ["readSessionErasure", "listSessionErasures", "readSessionWorkspacePresentation", "readBoundTaskForActor", "readSessionExecutionPolicy", "readSessionDispatchContext", "readProjectChatContext", "readTaskLifecycleDispatchBlocker"];
+const reads = ["readSessionErasure", "listSessionErasures", "readSessionWorkspacePresentation", "readBoundTaskForActor", "readSessionExecutionPolicy", "readSessionDispatchContext", "readProjectChatContext", "assertSessionMessageDispatchAllowed"];
 const writes = ["drainSessionErasurePage", "advanceSessionErasure", "replaySessionErasure", "applyProviderChoicePrompt", "bindExistingManagedSessionAgent", "upsertManagedProviderSession", "commitManagedProviderWorkspaceProjection", "reviseBoundTaskForActor", "commitProviderSessionRoute", "persistCreatedProviderSession", "commitCreatedSessionReservation", "persistSessionModelConfiguration", "retireRepositoryWorktreeSessions", "removeSessionApplicationBinding", "rerouteUnsentMessageDelivery"];
 export const sessionApplicationDomainOperations = Object.freeze(Object.fromEntries([
   ...reads.map(method => [method, Object.freeze({ method, kind: "read" })]),

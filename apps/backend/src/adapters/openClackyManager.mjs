@@ -332,8 +332,13 @@ export class OpenClackyManager {
     );
     const turnId = context.turnId ?? `openclacky:turn:${randomUUID()}`;
     const content = providerMessageWithSessionContext(userMessage, contextPrompt);
-    this.activeTurns.set(sessionId, { turnId, hasAgentMessage: false });
     const socket = this.ensureSocket(sessionId);
+    if (context.assertDispatchCurrent) {
+      if (socket.readyState === 0) await waitForOpen(socket);
+      context.assertDispatchCurrent();
+      if (socket.readyState !== 1 || this.sockets.get(sessionId) !== socket) throw socketUnavailable();
+    }
+    this.activeTurns.set(sessionId, { turnId, hasAgentMessage: false });
     const accepted = this.sendSocket(sessionId, {
       type: "message",
       session_id: sessionId,
@@ -932,4 +937,21 @@ function isoTimestamp(value, fallback = new Date().toISOString()) {
 
 function safeJson(value) {
   try { return JSON.parse(value); } catch { return { error: value }; }
+}
+
+function socketUnavailable() {
+  return Object.assign(new Error("OpenClacky connection is unavailable."), { code: "PROVIDER_CONNECTION_UNAVAILABLE", dispatchState: "not_sent" });
+}
+
+function waitForOpen(socket) {
+  return new Promise((resolve, reject) => {
+    const finish = event => {
+      clearTimeout(timeout);
+      for (const name of ["open", "close", "error"]) socket.removeEventListener(name, finish);
+      if (event?.type === "open") resolve();
+      else reject(socketUnavailable());
+    };
+    const timeout = setTimeout(finish, 10000);
+    for (const name of ["open", "close", "error"]) socket.addEventListener(name, finish);
+  });
 }

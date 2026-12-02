@@ -221,11 +221,12 @@ test("Codex migration mapper preserves message identity, turn order and presenta
       status: "completed",
       createdAt: "2026-08-20T00:00:00.000Z",
       items: [
-        { id: "native:user", type: "userMessage", content: [{ type: "text", text: "hello" }] },
+        { id: "native:user", type: "userMessage", content: [{ type: "text", text: "internal rules" }, { type: "text", text: "hello" }] },
         { id: "native:assistant", type: "agentMessage", text: "hi", phase: "final_answer" }
       ]
     }]
   });
+  assert.ok(!JSON.stringify(items).includes("internal rules"));
   assert.deepEqual(items.map((item) => ({
     id: item.id,
     turnId: item.turnId,
@@ -236,4 +237,28 @@ test("Codex migration mapper preserves message identity, turn order and presenta
     { id: "native:user", turnId: "turn:legacy", type: "userMessage", presentationRole: null, text: "hello" },
     { id: "native:assistant", turnId: "turn:legacy", type: "agentMessage", presentationRole: "final_answer", text: "hi" }
   ]);
+});
+
+test("missing terminal Turn import checks the live route and is idempotent", async t => {
+  const { directory, store, sessionId } = await fixture();
+  t.after(async () => { await store.close(); await rm(directory, { recursive: true, force: true }); });
+  const bound = reference(sessionId);
+  store.createLogicalSessionRoute({ ...bound, providerThreadId: bound.providerSessionId,
+    legacySessionId: sessionId, boundCwd: directory });
+  const items = historyItems();
+  store.upsertSessionTurn({ sessionId, bindingId: bound.bindingId, routingVersion: bound.routingVersion, turnId: "later", executionStatus: "completed",
+    endedAt: "2099-12-01T00:00:00Z" });
+  assert.deepEqual(store.importMissingProviderTurns({ reference: { ...bound, routingVersion: 2 }, items }),
+    { imported: 0, stale: true });
+  // A live ACP turn uses a request correlation ID. Its native history can
+  // also use different item IDs for the same messages.
+  store.upsertSessionTurn({ sessionId, bindingId: bound.bindingId, routingVersion: bound.routingVersion,
+    turnId: "live-correlation", nativeTurnId: "already-recorded", executionStatus: "running" });
+  store.upsertSessionTurn({ sessionId, bindingId: bound.bindingId, routingVersion: bound.routingVersion,
+    turnId: "live-correlation", executionStatus: "completed" });
+  const sameTurn = items.map(item => ({ ...item, id: "different:" + item.id, turnId: "already-recorded" }));
+  assert.equal(store.importMissingProviderTurns({ reference: bound, items: [...items, ...sameTurn] }).imported, 1);
+  assert.equal(store.getSessionTurn(sessionId, bound.bindingId, "already-recorded"), null);
+  assert.equal(store.importMissingProviderTurns({ reference: bound, items }).imported, 0);
+  assert.equal(store.getSessionTurn(sessionId, bound.bindingId, items[0].turnId).execution_status, "completed");
 });

@@ -11,7 +11,11 @@ test("readiness stamps cover route/options/permissions/catalog but exclude unrel
   const stamp = sessionReadinessStamp(reference);
   assert.equal(sessionReadinessStamp({ ...reference, metadata: { session: { ...reference.metadata.session,
     title: "changed title", credential: "secret" } } }), stamp);
-  for (const patch of [{ routingVersion: 2 }, { readinessContractRevision: "tools:2" },
+  for (const field of ["agentId", "projectId", "taskId", "sessionKind", "archived", "deletedAt"]) {
+    assert.notEqual(sessionReadinessStamp({ ...reference, metadata: { session: {
+      ...reference.metadata.session, [field]: "changed" } } }), stamp);
+  }
+  for (const patch of [{ routingVersion: 2 }, { sessionId: "other" }, { providerSessionId: "other-native" }, { readinessContractRevision: "tools:2" },
     { metadata: { session: { external: { currentModel: "changed" } } } },
     { metadata: { session: { external: { permissions: { access: "changed" } } } } }]) {
     assert.notEqual(sessionReadinessStamp({ ...reference, ...patch }), stamp);
@@ -43,13 +47,18 @@ test("unsupported Providers reject reconciliation without launching queries or r
 test("cached readiness never crosses runtime epochs and accepts only proof from the current epoch", async () => {
   let epoch = "old", calls = 0;
   const probe = new SessionBindingReadinessProbe({
+    readRuntimeEpoch: () => epoch,
     resolveReference: async () => ({ sessionId: "one", logicalSessionId: "one", bindingId: "binding",
       providerId: "provider", readinessRuntimeEpoch: epoch }),
     probe: async () => { calls++; return { ready: true, runtimeEpoch: epoch }; }
   });
   assert.equal((await probe.verify("one")).ready, true);
   assert.equal((await probe.verify("one", { reuseReady: true })).cached, true);
+  const guard = probe.dispatchGuard(probe.activeReference("one"));
+  guard();
   epoch = "new";
+  assert.equal(probe.activeReference("one"), null);
+  assert.throws(guard, { code: "SESSION_BINDING_CHANGED" });
   assert.equal((await probe.verify("one", { reuseReady: true })).cached, undefined);
   assert.equal(calls, 2);
   probe.probe = async () => ({ ready: true, runtimeEpoch: "old" });

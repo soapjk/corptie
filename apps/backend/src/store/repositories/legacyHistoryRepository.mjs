@@ -160,6 +160,45 @@ export class LegacyHistoryRepository {
     });
   }
 
+  importMissingProviderTurns({ reference, items }) {
+    const { sessionId, bindingId, providerSessionId, providerId, routingVersion } = reference;
+    const normalized = normalizedLegacyHistoryItems(items);
+    const groups = Map.groupBy(normalized, item => item.turnId);
+    return this.runInTransaction(() => {
+      const route = this.selectOne(
+        `SELECT 1 FROM logical_sessions l JOIN provider_thread_bindings b
+           ON b.logical_session_id=l.logical_session_id AND b.provider_thread_id=l.active_thread_id
+         JOIN sessions s ON s.id=l.legacy_session_id
+         WHERE s.id=? AND s.deleted_at IS NULL AND s.archived=0 AND l.archived=0 AND l.deleted_at IS NULL
+           AND l.transition_state IS NULL AND l.routing_version=? AND b.state='active'
+           AND b.binding_id=? AND b.provider_id=? AND b.provider_session_id=?`,
+        [sessionId, routingVersion, bindingId, providerId, providerSessionId]);
+      if (!route) return { imported: 0, stale: true };
+      const recorded = new Set(this.selectAll(
+        `SELECT COALESCE(native_turn_id,turn_id) AS history_id FROM session_turns WHERE session_id=? AND binding_id=?
+           AND COALESCE(native_turn_id,turn_id) IN (SELECT value FROM json_each(?))`,
+        [sessionId, bindingId, JSON.stringify([...groups.keys()])]).map(row => row.history_id));
+      let imported = 0;
+      for (const [turnId, timeline] of groups) {
+        if (recorded.has(turnId)) continue;
+        const [turn] = deriveSessionTurnsFromItems(timeline);
+        if (!turn) continue;
+        // A live projection may already own an item under its local Turn ID.
+        // Keep the whole native Turn together, including on retries.
+        if (this.selectOne(`SELECT 1 FROM session_items WHERE session_id=?
+            AND id IN (SELECT value FROM json_each(?))
+            UNION ALL SELECT 1 FROM deleted_user_messages WHERE session_id=?
+            AND message_id IN (SELECT value FROM json_each(?)) LIMIT 1`,
+          [sessionId, JSON.stringify(timeline.map(item => item.id)), sessionId, JSON.stringify(timeline.map(item => item.id))])) continue;
+        for (const item of timeline) this.upsertTimelineItemProjection(sessionId, { ...item, bindingId });
+        this.upsertSessionTurn({ sessionId, bindingId, routingVersion, ...turn });
+        imported++;
+      }
+      if (imported) this.notifyTimelineDirty(sessionId);
+      return { imported, stale: false };
+    });
+  }
+
   rollbackLegacyHistoryRepair(sessionId, reason = "Operator-requested rollback") {
     const normalizedSessionId = requiredText(sessionId, "sessionId");
     const rollbackReason = requiredText(reason, "reason");

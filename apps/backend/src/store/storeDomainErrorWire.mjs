@@ -15,7 +15,7 @@ function fields(error) {
   if (error?.code === "START_TASK_SESSION_ALREADY_EXISTS" && typeof error.sessionId === "string") {
     result.sessionId = error.sessionId;
   }
-  for (const key of ["stage", "field", "expected"]) {
+  for (const key of ["stage", "field", "expected", "reason"]) {
     if (typeof error?.[key] === "string" && error[key].length <= 256) result[key] = error[key];
   }
   if (error?.outcome === "unknown") result.retryable = false;

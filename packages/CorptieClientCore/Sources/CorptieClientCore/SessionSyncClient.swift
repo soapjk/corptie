@@ -161,6 +161,10 @@ public actor SessionSyncClient {
 
     private func sendPending(_ id: String) {
         guard ready, let p = pending[id], p.sentOn != generation else { return }
+        if p.frame["operation"].text == "send", p.sentOn != nil {
+            fail(id, URLError(.networkConnectionLost))
+            return
+        }
         pending[id]?.sentOn = generation
         enqueue(p.frame)
     }

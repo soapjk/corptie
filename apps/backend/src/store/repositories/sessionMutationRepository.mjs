@@ -302,11 +302,12 @@ export class SessionMutationRepository {
   clearActiveChoicePrompt(sessionId) {
     const rawId = String(sessionId);
     this.db.run(
-      "UPDATE sessions SET active_choice_json = NULL, updated_at = ? WHERE id = ?",
+      "UPDATE sessions SET active_choice_json = NULL, updated_at = ? WHERE id = ? AND active_choice_json IS NOT NULL",
       [new Date().toISOString(), rawId]
     );
-    this.scheduleSave();
-    return this.getSession(rawId);
+    const changed = this.db.getRowsModified() > 0;
+    if (changed) this.scheduleSave();
+    return { changed };
   }
 
   deleteSession(id, { deferItems = false } = {}) {

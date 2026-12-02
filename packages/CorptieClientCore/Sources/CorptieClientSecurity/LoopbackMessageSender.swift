@@ -8,13 +8,16 @@ public enum LoopbackSubmissionError: Error { case awaitingConfirmation }
 /// remote clients. A transport failure never creates a new message identity.
 public actor LoopbackMessageSender {
     public typealias SynchronizedSend = @Sendable (ReliableOutgoingMessage, String) async throws -> String
+    public typealias SynchronizedReceipt = @Sendable (ReliableOutgoingMessage) async throws -> ClientCommandReceipt
+    private let synchronizedReceipt: SynchronizedReceipt?
     private let synchronizedSend: SynchronizedSend?
     private let makeOutbox: @Sendable () async throws -> ReliableMessageOutbox
     private var loadedOutbox: ReliableMessageOutbox?
     private let transport: @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
-    public init(outbox: ReliableMessageOutbox, synchronizedSend: SynchronizedSend? = nil,
+    public init(outbox: ReliableMessageOutbox, synchronizedSend: SynchronizedSend? = nil, synchronizedReceipt: SynchronizedReceipt? = nil,
                 transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = { try await URLSession.shared.data(for: $0) }) {
+        self.synchronizedReceipt = synchronizedReceipt
         self.synchronizedSend = synchronizedSend
         self.makeOutbox = { outbox }
         self.loadedOutbox = outbox
@@ -22,8 +25,9 @@ public actor LoopbackMessageSender {
     }
 
     #if os(macOS)
-    public init(directory: URL, credentialStore: MacAppCredentialStore, synchronizedSend: SynchronizedSend? = nil,
+    public init(directory: URL, credentialStore: MacAppCredentialStore, synchronizedSend: SynchronizedSend? = nil, synchronizedReceipt: SynchronizedReceipt? = nil,
                 transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = { try await URLSession.shared.data(for: $0) }) {
+        self.synchronizedReceipt = synchronizedReceipt
         self.synchronizedSend = synchronizedSend
         self.makeOutbox = {
             let key = try await credentialStore.cacheKey(purpose: "message-outbox", legacyDirectories: [directory])
@@ -140,9 +144,25 @@ public actor LoopbackMessageSender {
         defer { active.remove(record.id) }
         let payload = try JSONSerialization.jsonObject(with: Data(record.text.utf8)) as? [String: Any]
         guard let messageID = payload?["messageId"] as? String else { throw ReliableOutboxError.invalidIdentity }
-        if record.sessionSyncVersion == 1 {
+        guard var current = try await outbox.record(id: record.id), current.state == .waiting else {
+            throw LoopbackSubmissionError.awaitingConfirmation
+        }
+        if current.submissionStartedAt != nil, record.sessionSyncVersion == 1 {
+            guard let synchronizedReceipt else { throw LoopbackSubmissionError.awaitingConfirmation }
+            let receipt = try await synchronizedReceipt(record)
+            guard receipt.requestId == record.id, receipt.sessionId == record.sessionID,
+                  receipt.kind == "send", receipt.status == "accepted", let id = receipt.messageId else {
+                throw LoopbackSubmissionError.awaitingConfirmation
+            }
+            let data = try JSONEncoder().encode(["messageId": id])
+            try await outbox.remove(record.id)
+            return (data, HTTPURLResponse(url: baseURL, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        if current.submissionStartedAt == nil, record.sessionSyncVersion == 1 {
             guard let synchronizedSend else { throw LoopbackSubmissionError.awaitingConfirmation }
             do {
+                current.submissionStartedAt = Date()
+                try await outbox.save(current)
                 let acceptedID = try await synchronizedSend(record, messageID)
                 let data = try JSONEncoder().encode(["messageId": acceptedID])
                 try await outbox.remove(record.id)
@@ -156,7 +176,7 @@ public actor LoopbackMessageSender {
         }
         for attempt in 0..<3 {
             do {
-                if !fresh || attempt > 0 {
+                if current.submissionStartedAt != nil || !fresh || attempt > 0 {
                     var receipt = URLRequest(url: baseURL.appending(path: "sessions/\(record.sessionID)/messages/\(messageID)/receipt"))
                     receipt.timeoutInterval = 10
                     let (data, response) = try await transport(receipt)
@@ -169,9 +189,11 @@ public actor LoopbackMessageSender {
                         removeStagedImages(record)
                         return (data, response)
                     }
-                    guard http.statusCode == 404, receiptBody?["code"] as? String == "MESSAGE_NOT_RECEIVED" else { throw LoopbackSubmissionError.awaitingConfirmation }
+                    guard current.submissionStartedAt == nil, http.statusCode == 404, receiptBody?["code"] as? String == "MESSAGE_NOT_RECEIVED" else { throw LoopbackSubmissionError.awaitingConfirmation }
                 }
                 let outgoing = try await importingImages(record, request: request, baseURL: baseURL)
+                current.submissionStartedAt = Date()
+                try await outbox.save(current)
                 let result = try await transport(outgoing)
                 guard let received = result.1 as? HTTPURLResponse else { throw LoopbackSubmissionError.awaitingConfirmation }
                 do {

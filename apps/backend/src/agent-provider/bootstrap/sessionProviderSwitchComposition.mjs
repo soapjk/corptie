@@ -6,12 +6,12 @@ import { sessionHasActiveRun } from "../../utils/sessionPresentation.mjs";
 // Wiring for route replacement, not a new lifecycle authority. Provider-native
 // empty-thread proof remains narrowly scoped to the existing Codex protocol.
 export function createSessionProviderSwitchComposition({
-  store, agentProviderRegistry, sessionBindingRepository, collaborationCore,
+  beginWorkspaceTransition, store, agentProviderRegistry, sessionBindingRepository, collaborationCore,
   ensureCollaborationAgentForSession, toolHostService, sessionApplicationService,
   codexRuntime, prospectiveToolHostBinding, toolHostMaterializationCoordinator, emitEvent
 }) {
   return new SessionProviderSwitchCoordinator({
-    store,
+    beginWorkspaceTransition, store,
     registry: agentProviderRegistry,
     resolveSessionReference: (sessionId) => sessionBindingRepository.resolve(sessionId),
     hasActiveRun: (session) => sessionHasActiveRun(session),

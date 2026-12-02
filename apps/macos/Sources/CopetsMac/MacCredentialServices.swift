@@ -19,6 +19,9 @@ enum MacCredentialServices {
                 text: body.text, images: record.images, mentions: body.mentions ?? [])
             guard let id = receipt.messageId else { throw ClientConnectionError.invalidResponse }
             return id
+        }, synchronizedReceipt: { record in
+            let transport = try await DesktopSessionSync.authenticatedTransport()
+            return try await ClientSessionAPI(transport: transport).synchronizedReceipt(commandID: record.id)
         }
     )
     static var legacyRecoveryDirectories: [URL] {

@@ -1,6 +1,7 @@
 import { readdir, realpath } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
+import { userMessageWithoutSessionContext } from "../utils/sessionContextMessage.mjs";
 import { join } from "node:path";
 
 // Repair old missing identity metadata, never import Provider history into the
@@ -44,4 +45,51 @@ export async function recoverClaudeSessionIdentity({ configDirectory, cwd, logic
     }
     return matches.size === 1 ? [...matches][0] : null;
   } catch { return null; }
+}
+
+// Claude ACP assigns the prompt UUID to the SDK user message before enqueue.
+export async function readClaudeTurnsForReconciliation({ configDirectory, cwd, sessionId }) {
+  if (!configDirectory || !cwd || !/^[a-zA-Z0-9_-]+$/.test(sessionId ?? "")) {
+    throw new Error("Claude transcript identity is unavailable");
+  }
+  const canonicalCwd = await realpath(cwd);
+  const root = join(configDirectory, "projects");
+  const prefix = canonicalCwd.replace(/[^a-zA-Z0-9]/g, "-").slice(0, 100);
+  const paths = [];
+  for (const entry of await readdir(root, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !entry.name.startsWith(prefix)) continue;
+    const project = join(root, entry.name);
+    const name = sessionId + ".jsonl";
+    if ((await readdir(project, { withFileTypes: true })).some(file => file.name === name && file.isFile())) {
+      paths.push(join(project, name));
+    }
+  }
+  if (paths.length !== 1) throw new Error("Claude transcript could not be uniquely located");
+  const stream = createReadStream(paths[0], { encoding: "utf8" });
+  const lines = createInterface({ input: stream, crlfDelay: Infinity });
+  const parents = new Map(), items = [];
+  try {
+    for await (const line of lines) {
+      if (!line.trim()) continue;
+      const row = JSON.parse(line);
+      if (row.sessionId !== sessionId || row.cwd !== canonicalCwd || row.isSidechain || !row.uuid) continue;
+      const content = row.message?.content;
+      const blocks = Array.isArray(content) ? content : [];
+      const text = typeof content === "string" ? content : blocks.filter(b => b.type === "text").map(b => b.text).join("\n");
+      const prompt = row.type === "user" && !row.isMeta && !row.isCompactSummary
+        && !blocks.some(b => b.type === "tool_result") && (text || blocks.some(b => b.type === "image"));
+      const turnId = prompt ? row.uuid : parents.get(row.parentUuid);
+      if (!turnId || parents.has(row.uuid)) continue;
+      parents.set(row.uuid, turnId);
+      if (!prompt && (row.type !== "assistant" || !text)) continue;
+      const final = row.type === "assistant" && row.message?.stop_reason === "end_turn";
+      items.push({ id: row.uuid, turnId, title: prompt ? "User" : "Claude",
+        turnStatus: final ? "completed" : "inProgress", ...(final && { presentationRole: "final_answer" }), type: prompt ? "userMessage" : "agentMessage",
+        text: prompt ? userMessageWithoutSessionContext(text) : text, createdAt: row.timestamp });
+    }
+    return { items };
+  } finally {
+    lines.close();
+    stream.destroy();
+  }
 }

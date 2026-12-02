@@ -635,27 +635,21 @@ public struct ClientSessionAPI: Sendable {
         }
         return try await read(request)
     }
-    /// Small text retries use the durable idempotent endpoint directly, avoiding
-    /// an extra round trip. Attachments still query before uploading again.
     public func reconcileOrDeliver(sessionId: String, requestId: String, createdAt: String, text: String,
         images: [ClientDraftImage] = [], mentions: [ClientDraftMention] = [], previousAttempts: Int,
         onProgress: (@Sendable (String) async -> Void)? = nil) async throws -> ClientCommandReceipt {
-        if !images.isEmpty {
-            do { return try await receipt(requestId: requestId) }
-            catch let failure as ClientServiceFailure where failure.statusCode == 404 && failure.code == "COMMAND_NOT_FOUND" { }
-            catch let failure as ClientServiceFailure where failure.statusCode == 404 && failure.code == "LOCAL_BACKEND_UNAVAILABLE" {
-                // Old Mac relays lose the structured GET error body. This is
-                // NOT proof of absence: replay only the same immutable request
-                // through the negotiated idempotent upload/delivery protocol.
-                // An accepted request reconciles there without another send.
-            }
-        }
+        if previousAttempts > 0 { return try await receipt(requestId: requestId) }
         if !images.isEmpty {
             return try await uploadAndDeliver(sessionId: sessionId, requestId: requestId, createdAt: createdAt,
                 text: text, images: images, mentions: mentions, onProgress: onProgress)
         }
         return try await deliver(sessionId: sessionId, requestId: requestId, createdAt: createdAt,
             text: text, images: images, mentions: mentions)
+    }
+
+    public func synchronizedReceipt(commandID: String) async throws -> ClientCommandReceipt {
+        try await read(transport.endpoint.request(path: ["client", "v1", "commands", commandID],
+            query: [URLQueryItem(name: "protocol", value: "session-sync-v1")]))
     }
 
     public func receipt(requestId: String) async throws -> ClientCommandReceipt {
