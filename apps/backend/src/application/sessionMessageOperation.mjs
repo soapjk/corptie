@@ -232,28 +232,21 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     return { accepted: true, queued: false, requestId: request.request_id, sessionId: routedSessionId };
   }
   const deliveryId = source.deliveryId ?? options.agentTask?.source?.deliveryId ?? null;
-  if (deliveryId) {
-    const delivery = await beforeMessageDispatch(() => store.getMessageDelivery(deliveryId));
-    if (delivery?.bindingId && reference.bindingId && delivery.bindingId !== reference.bindingId) {
-      if (delivery.sessionId !== routedSessionId || delivery.status !== "queued" || delivery.attemptCount !== 0
-        || delivery.lastAttemptAt || delivery.providerAcknowledgedAt || delivery.providerTurnId) {
-        throw Object.assign(new Error("消息已有投递记录，无法在新的会话绑定中自动重发。"), { code: "MESSAGE_DELIVERY_REROUTE_UNSAFE", dispatchState: "unknown" });
-      }
-      await beforeMessageDispatch(() => store.rerouteUnsentMessageDelivery(deliveryId, databaseReference(reference)));
-    }
-  }
   // Recheck the live route, execution and delivery under the writer's transaction.
   // Only its committed dispatch claim permits the external Provider effect.
   let claim;
   const claimDispatch = async auditRecords => {
     try {
       claim = await store.beginMessageDispatch({ sessionId: routedSessionId, deliveryId,
-        reference: databaseReference(reference), startedAt: now(), auditRecords });
+        reference: databaseReference(reference), startedAt: now(), auditRecords, rerouteUnsent: true });
     } catch (error) {
       if (error.outcome === "not_submitted" || error.outcome === "unknown" || error.committed === true) {
         Object.assign(error, { stage: "message_dispatch_claim", dispatchState: "not_sent", deliveryId });
       }
       throw error;
+    }
+    if (claim.code === "MESSAGE_DELIVERY_REROUTE_UNSAFE") {
+      throw Object.assign(new Error("消息已有投递记录，无法在新的会话绑定中自动重发。"), { code: claim.code, dispatchState: "unknown" });
     }
     if (!claim.allowed) throw Object.assign(new Error("Queued message cannot enter Provider dispatch."), {
       code: claim.code, statusCode: 409,
@@ -410,6 +403,7 @@ function collaborationConfirmationReply(value) {
 async function resolvedConversationMessage(reference, input, latencyTrace) {
   const message = normalizeConversationMessage(input);
   const startedAt = Date.now();
+  if (!message.images.length) return message;
   logSessionMessageLatency(latencyTrace, "attachments_started", { count: message.images.length });
   const images = new Array(message.images.length);
   let next = 0;
@@ -443,7 +437,8 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
     throw error;
   }
   const activeRun = sessionHasActiveRun(session);
-  const hasRunningTask = Boolean(await store.getRunningAgentTaskForSession(session.id));
+  const reliable = Boolean(source.clientReceipt);
+  const alreadyRunning = !reliable && Boolean(await store.getRunningAgentTaskForSession(session.id));
   const logical = knownRoute ?? (reference?.logicalSessionId
     ? await store.getLogicalSession(reference.logicalSessionId)
     : await store.getLogicalSessionByLegacySessionId(session.id));
@@ -491,10 +486,10 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
       requestId: request.request_id, task: await store.getAgentTask(task.taskId) };
   }
   registerRuntimeQueuedWork(session.id, task.taskId);
-  const queuePosition = await runtimeQueuePosition(session.id, task.taskId, { newlyAdmitted: created.inserted === true });
+  const queuePosition = created.queuePosition ?? await runtimeQueuePosition(session.id, task.taskId, { newlyAdmitted: created.inserted === true });
   const reportAsQueued = shouldReportAgentWorkQueued({
     sessionHasActiveRun: activeRun,
-    hasRunningTask,
+    hasRunningTask: created.hasRunningTask ?? alreadyRunning,
     queuedTasksAhead: Math.max(0, queuePosition - 1)
   });
   logSessionMessageLatency(latencyTrace, "task_enqueued", { queuePosition });

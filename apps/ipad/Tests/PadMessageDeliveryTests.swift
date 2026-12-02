@@ -174,10 +174,11 @@ struct PadMessageDeliveryTests {
         let harness = DeliveryHarness(loseAcknowledgement: loseAcknowledgement)
         let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1:4311")!)
         let transport = BackendTransport(endpoint: endpoint, data: { request in try await harness.handle(request) },
-            bytes: { _ in throw URLError(.notConnectedToInternet) })
+            bytes: { _ in throw URLError(.notConnectedToInternet) },
+            sessionSyncSocket: { DeliverySocket(harness: harness) })
         let connection = PadConnection(transportOverride: transport, credentials: .init(serverId: "server", deviceId: "device",
             accessToken: "test", refreshToken: "test", accessExpiresAt: .greatestFiniteMagnitude, refreshExpiresAt: .greatestFiniteMagnitude))
-        connection.serverID = "server"; connection.connected = true
+        connection.serverID = "server"; connection.connected = false
         let outbox = ReliableMessageOutbox(directory: directory, key: SymmetricKey(size: .bits256))
         let name = "delivery-tests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!
@@ -194,10 +195,17 @@ struct PadMessageDeliveryTests {
             text: "second instruction", images: [], mentions: [], clearsDraft: false)
         let secondID = try #require(await outbox.all().last?.id)
         // Submission remains owned by the app even after leaving the scene.
+        connection.connected = true
+        workspace.scheduleMessageDelivery(connection)
         workspace.messageDeliverySceneChanged(active: false, connection: connection)
         for _ in 0..<400 {
             if try await outbox.all().isEmpty { break }
             try await Task.sleep(for: .milliseconds(10))
+        }
+        guard try await outbox.all().isEmpty else {
+            connection.disconnect()
+            Issue.record("Timed out waiting for both synchronized sends")
+            return
         }
         await workspace.messageDeliveryLifetime.waitForCurrentWorker()
         workspace.refreshWorker?.cancel()
@@ -303,6 +311,39 @@ private actor MigrationHarness {
     }
 }
 
+private final class DeliverySocket: SessionSyncSocket {
+    let harness: DeliveryHarness
+    private let input = AsyncStream<Data>.makeStream()
+
+    init(harness: DeliveryHarness) { self.harness = harness }
+
+    func send(_ text: String) async throws {
+        let frame = try JSONDecoder().decode(ClientInspectorValue.self, from: Data(text.utf8))
+        let response: [String: ClientInspectorValue]
+        switch frame["type"].text {
+        case "hello":
+            response = ["type": .string("ready"), "connectionId": .string("delivery-test"),
+                        "maxFrameBytes": .number(262144), "heartbeatMs": .number(15000)]
+        case "command":
+            let id = try #require(frame["commandId"].text)
+            let body = try #require(frame["params"]["text"].text)
+            guard await harness.synchronizedSend(id: id, text: body) else { close(); return }
+            response = ["type": .string("receipt"), "commandId": .string(id), "status": .string("accepted"),
+                        "sessionId": frame["sessionId"], "messageId": frame["params"]["clientMessageId"]]
+        default: return
+        }
+        input.continuation.yield(try JSONEncoder().encode(response))
+    }
+
+    func receive() async throws -> Data {
+        var iterator = input.stream.makeAsyncIterator()
+        guard let data = await iterator.next() else { throw URLError(.networkConnectionLost) }
+        return data
+    }
+
+    func close() { input.continuation.finish() }
+}
+
 private actor DeliveryHarness {
     let loseAcknowledgement: Bool
     var requestIDs: [String] = []
@@ -310,6 +351,12 @@ private actor DeliveryHarness {
     var accepted = Set<String>()
     var admissions: Int { accepted.count }
     init(loseAcknowledgement: Bool) { self.loseAcknowledgement = loseAcknowledgement }
+    func synchronizedSend(id: String, text: String) -> Bool {
+        requestIDs.append(id)
+        texts.append(text)
+        if loseAcknowledgement || requestIDs.count > 1 { accepted.insert(id) }
+        return requestIDs.count > 1
+    }
     func handle(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
         let path = request.url!.path
         var response: [String: Any]

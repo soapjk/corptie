@@ -5,6 +5,26 @@ import CorptieClientCore
 @testable import CorptieClientSecurity
 
 struct ReliableMessageOutboxTests {
+    @Test func pendingRecordsFollowDeviceOrderAndStateChanges() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ReliableMessageOutbox(directory: directory, key: SymmetricKey(size: .bits256))
+        var first = ReliableOutgoingMessage(serverID: "host", deviceID: "one", sessionID: "a", displaySessionID: "a", text: "first")
+        let other = ReliableOutgoingMessage(serverID: "host", deviceID: "two", sessionID: "b", displaySessionID: "b", text: "other")
+        let last = ReliableOutgoingMessage(serverID: "host", deviceID: "one", sessionID: "a", displaySessionID: "a", text: "last")
+        #expect(try await store.pendingRecords(serverID: "host", deviceID: "one").isEmpty)
+        for record in [last, other, first] { try await store.save(record) }
+        first.state = .blocked
+        try await store.save(first)
+        let pending = try await store.pendingRecords(serverID: "host", deviceID: "one")
+        let expected = try await store.all().filter { $0.deviceID == "one" }
+        #expect(pending.map(\.id) == expected.map(\.id))
+        #expect(pending.first { $0.id == first.id }?.state == .blocked)
+        try await store.remove(last.id)
+        #expect(try await store.pendingRecords(serverID: "host", deviceID: "one").map(\.id) == [first.id])
+        #expect(try await store.pendingRecords(serverID: "host", deviceID: "two").map(\.id) == [other.id])
+    }
+
     @Test func authoritativeDeletionIsScopedAndSurvivesRestart() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

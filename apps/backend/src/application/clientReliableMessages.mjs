@@ -9,7 +9,10 @@ export async function ensureReliableMessageSchema(store) {
 }
 
 export async function reliableReceipt(store, identity, requestId) {
-  const intent = await store.readReliableMessageIntent(identity.deviceId, requestId);
+  return receiptFromIntent(await store.readReliableMessageIntent(identity.deviceId, requestId));
+}
+
+function receiptFromIntent(intent) {
   if (intent.deleted) throw deviceError("MESSAGE_DELETED", 410);
   return intent.receipt;
 }
@@ -34,10 +37,11 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
     ? createHash("sha256").update(JSON.stringify([targetId, intentTime, input.text,
       ["uploads", uploadIds], (input.mentions ?? []).map(mention => [mention?.targetType, mention?.targetId, mention?.displayName])])).digest("hex") : null;
   if (referenceFingerprint) {
-    const { record: committed } = await api.messageStore.readReliableMessageIntent(identity.deviceId, input.requestId);
+    const intent = await api.messageStore.readReliableMessageIntent(identity.deviceId, input.requestId);
+    const committed = intent.record;
     if (committed) {
       if (committed.payload_hash !== referenceFingerprint) throw deviceError("IDEMPOTENCY_CONFLICT", 409);
-      return reliableReceipt(api.messageStore, identity, input.requestId);
+      return receiptFromIntent(intent);
     }
   }
   const images = input.images ?? [];
@@ -59,10 +63,11 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
   const fingerprint = referenceFingerprint ?? createHash("sha256").update(JSON.stringify([targetId, intentTime, input.text,
     images.map(image => [image.fileName, image.dataBase64]),
     mentions.map(mention => [mention.targetType, mention.targetId, mention.displayName])])).digest("hex");
-  const { record: existing, commandConflict } = await api.messageStore.readReliableMessageIntent(identity.deviceId, input.requestId);
+  const intent = await api.messageStore.readReliableMessageIntent(identity.deviceId, input.requestId);
+  const { record: existing, commandConflict } = intent;
   if (existing) {
     if (existing.payload_hash !== fingerprint) throw deviceError("IDEMPOTENCY_CONFLICT", 409);
-    return reliableReceipt(api.messageStore, identity, input.requestId);
+    return receiptFromIntent(intent);
   }
   if (commandConflict) throw deviceError("IDEMPOTENCY_CONFLICT", 409);
   const expiresAt = new Date(createdAt + reliableMessageLifetimeMs).toISOString();

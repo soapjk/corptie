@@ -80,12 +80,23 @@ export class CoordinationTurnService extends AsyncCoordinationPort {
     if(this.nativeAdmissions.has(reference.sessionId))throw failure('COORDINATION_SWITCH_BUSY','当前请求正在启动，请稍后重试开启协调模式。');
     if(!this.supported(reference.providerId))throw failure('COORDINATION_ISOLATION_UNSUPPORTED','当前 Provider 不支持强协调模式，未开启。');
   }
-  async beginNative(reference, source){
-    if(this.nativeAdmissions.has(reference.sessionId)||this.active.has(reference.sessionId))throw failure('SESSION_BUSY','当前会话正在受理另一轮执行。');
-    this.nativeAdmissions.add(reference.sessionId);
-    try{if(await this.enabled(reference, source))throw failure('COORDINATION_POLICY_CHANGED','协调策略正在生效，禁止启动普通开发执行。');}
-    catch(error){this.nativeAdmissions.delete(reference.sessionId);throw error;}
-    return ()=>this.nativeAdmissions.delete(reference.sessionId);
+  async admitMessage(reference, source) {
+    const id = reference.sessionId;
+    const available = !this.nativeAdmissions.has(id) && !this.active.has(id);
+    // Reserve before the asynchronous policy read so enabling coordination
+    // cannot slip between that read and admission to an ordinary turn.
+    if (available) this.nativeAdmissions.add(id);
+    try {
+      if (await this.enabled(reference, source)) {
+        if (available) this.nativeAdmissions.delete(id);
+        return { coordinated: true };
+      }
+      if (!available) throw failure('SESSION_BUSY','当前会话正在受理另一轮执行。');
+      return { coordinated: false, release: () => this.nativeAdmissions.delete(id) };
+    } catch (error) {
+      if (available) this.nativeAdmissions.delete(id);
+      throw error;
+    }
   }
   async policyChanged(taskId){
     for(const controller of this.active.values())if(controller.coordinationTaskId===taskId&&!controller.requestId&&!controller.shadowId)controller.policyChanged=true;

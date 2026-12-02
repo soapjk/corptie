@@ -58,6 +58,20 @@ async function fixture(options = {}) {
   }
 }
 
+test("reliable admission returns running status and queue position from the same write", async () => {
+  const f = await fixture({ claimedMessage: "active" });
+  try {
+    for (const position of [1, 2]) {
+      const input = f.input(String(position));
+      input.source.clientReceipt = { deviceId: "phone", requestId: String(position), payloadHash: "fixture",
+        acceptedAt: "2026-12-02T00:00:00Z", expiresAt: "2026-12-09T00:00:00Z" };
+      const admitted = await f.store.admitUserMessage(input);
+      assert.equal(admitted.queuePosition, position);
+      assert.equal(admitted.hasRunningTask, true);
+    }
+  } finally { await f.close(); }
+});
+
 test("ending an unconfirmed wait frees the running slot and never assigns an unidentified late turn to the next message", async () => {
   const f = await fixture({ claimedMessage: "old", missingReceipt: true });
   try {
