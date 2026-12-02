@@ -306,6 +306,11 @@ export class NamedDatabaseQueue {
       return;
     }
     if (message?.type === "fatal") { this.retire(slot, fromWire(message.error)); return; }
+    if (message?.type === "activeMessageReserved" && slot.current?.method === "admitUserMessage"
+        && message.requestId === slot.current.requestId) {
+      slot.current.options.onReserved?.(message.reservation);
+      return;
+    }
     if (message?.type !== "result" || message.requestId !== slot.current?.requestId) return;
     const request = slot.current;
     slot.current = null;

@@ -256,6 +256,7 @@ export class CodexProviderRuntime {
       }
       if (record.pendingInstructions && !input[localCommand]) content.unshift({ type: "text", text: record.pendingInstructions });
       protectLiteralPrompt(content, input[localCommand]);
+      input.assertDispatchCurrent?.();
       turn.dispatched = true;
       turn.dispatchedAt = Date.now();
       const result = record.conversation.prompt(content, { corptie: { turnId: turn.id } });
@@ -270,7 +271,7 @@ export class CodexProviderRuntime {
         if (record.turn === turn) record.turn = null;
       });
       await turn.accepted.promise;
-      return { turn: { id: turn.id } };
+      return { turn: { id: turn.id }, ...(turn.nativeTurnId && { nativeTurnId: turn.nativeTurnId }) };
     } catch (error) { if (record.turn === turn) record.turn = null; throw error; }
   }
 
@@ -302,7 +303,7 @@ export class CodexProviderRuntime {
     if (record.turn !== turn || !turn?.dispatched || turn.started) return;
     turn.started = true;
     this.freshThreadIds.delete(record.id);
-    this.emit(record, "turn/started", { turn: { id: turn.id, status: "inProgress" } });
+    this.emit(record, "turn/started", { turn: { id: turn.id, status: "inProgress", ...(turn.nativeTurnId && { nativeTurnId: turn.nativeTurnId }) } });
     turn.accepted.resolve();
   }
 
@@ -322,7 +323,7 @@ export class CodexProviderRuntime {
       if (item.type === "agentMessage" || item.type === "reasoning") this.emit(record, "item/completed", { item });
     }
     this.expirePermissions(record.id);
-    record.lastTurn = { id: turn.id, status, ...(error ? { error: { message: error.message } } : {}) };
+    record.lastTurn = { id: turn.id, status, ...(turn.nativeTurnId && { nativeTurnId: turn.nativeTurnId }), ...(error ? { error: { message: error.message } } : {}) };
     this.emit(record, "turn/completed", { turn: record.lastTurn });
     record.turn = null;
     return record.lastTurn;
@@ -336,7 +337,8 @@ export class CodexProviderRuntime {
     if (update.sessionUpdate === "session_info_update") {
       const receipt = update._meta?.corptie?.turnStarted;
       const turn = record.turn;
-      if (turn && receipt?.turnId === turn.id && typeof receipt.nativeTurnId === "string" && receipt.nativeTurnId) {
+      if (turn && receipt?.turnId === turn.id && typeof receipt.nativeTurnId === "string" && receipt.nativeTurnId.trim()) {
+        turn.nativeTurnId ??= receipt.nativeTurnId;
         this.markStarted(record, turn);
       }
       const info = update._meta?.jetbrains?.air;
@@ -551,33 +553,17 @@ export class CodexProviderRuntime {
     } finally { check.close(); }
   }
   async readThreadForLegacyHistoryRepair(id) {
-    // Explicit history repair is the only caller that consumes transcript replay.
-    const cwd = this.sessions.get(id)?.cwd ?? tmpdir();
-    const turns = [];
-    let turn;
-    const conn = await this.connect({ ...await this.connectionOptions({ cwd }),
-      onUpdate: ({ sessionId, update }) => {
-        if (sessionId !== id || update.content?.type !== "text") return;
-        const type = { user_message_chunk: "userMessage", agent_message_chunk: "agentMessage",
-          agent_thought_chunk: "reasoning" }[update.sessionUpdate];
-        if (!type) return;
-        if (!turn || type === "userMessage" && turn.items.at(-1)?.id !== update.messageId) {
-          turn = { id: update.messageId ?? randomUUID(), status: "completed", items: [] };
-          turns.push(turn);
-        }
-        let item = turn.items.at(-1);
-        if (!item || item.type !== type || (update.messageId && item.id !== update.messageId)) {
-          item = { id: update.messageId ?? randomUUID(), type, text: "", content: [] };
-          turn.items.push(item);
-        }
-        item.text += update.content.text;
-        if (type === "userMessage") item.content = [{ type: "text", text: item.text }];
-        if (type === "reasoning") item.content = [item.text];
-      } });
-    try {
-      await conn.agent.request("session/load", { sessionId: id, cwd, mcpServers: [] });
-      return { thread: { id, cwd, turns } };
-    } finally { conn.close(); }
+    const env = { ...await resolveOption(this.options.env), ...await resolveOption(this.options.storageEnvironment),
+      CODEX_PATH: await resolveOption(this.options.command) };
+    delete env.CORPTIE_ACP_ACCOUNT_AUTH;
+    delete env.APP_SERVER_LOGS;
+    const { stdout } = await runFile(process.execPath, [require.resolve("@agentclientprotocol/codex-acp"),
+      "corptie-read-thread", id], { env, timeout: 25_000, maxBuffer: 64 * 1024 * 1024 });
+    const result = JSON.parse(stdout);
+    if (result?.thread?.id !== id || !Array.isArray(result.thread.turns)) {
+      throw new Error("Codex returned an invalid thread history.");
+    }
+    return result;
   }
   async readThreadStoragePath(id) {
     const env = await resolveOption(this.options.storageEnvironment ?? this.options.env);

@@ -29,6 +29,7 @@ export const AGENT_PROVIDER_CAPABILITIES = Object.freeze({
   // pending in its current runtime. This permits binding verification, never
   // replaying a conversation message. Absence means keep quarantining.
   SESSION_BINDING_PROBE: "session.binding.probe",
+  TURN_HISTORY_RECONCILE: "turn.history.reconcile",
   TURN_EXECUTION_PROBE: "turn.execution.probe",
   SESSION_RECOVERY_STABILIZE: "session.recovery.stabilize",
   SESSION_FAILED_BINDING_RECOVERY: "session.failedBinding.recover",
@@ -83,6 +84,7 @@ export const AGENT_PROVIDER_METHOD_BY_CAPABILITY = Object.freeze({
   [AGENT_PROVIDER_CAPABILITIES.SESSION_RENAME]: "renameSession",
   [AGENT_PROVIDER_CAPABILITIES.SESSION_EXECUTION_PREPARE]: "prepareExecution",
   [AGENT_PROVIDER_CAPABILITIES.SESSION_BINDING_PROBE]: "probeBinding",
+  [AGENT_PROVIDER_CAPABILITIES.TURN_HISTORY_RECONCILE]: "readTurnsForReconciliation",
   [AGENT_PROVIDER_CAPABILITIES.TURN_EXECUTION_PROBE]: "probeTurnExecution",
   [AGENT_PROVIDER_CAPABILITIES.SESSION_RECOVERY_STABILIZE]: "stabilizeRecoverySession",
   [AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND]: "send",

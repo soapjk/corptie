@@ -8,9 +8,9 @@ const require = createRequire(import.meta.url);
 const manifest = require.resolve("@agentclientprotocol/codex-acp/package.json");
 if (require(manifest).version !== "2.12.1") throw new Error("Review the Codex ACP account patch before changing the adapter version.");
 const cwd = dirname(manifest);
-function applyPatch(name) {
+function applyPatch(name, packageDirectory = cwd) {
   const input = readFileSync(fileURLToPath(new URL(name, import.meta.url)));
-  const options = { cwd, input, stdio: ["pipe", "pipe", "pipe"] };
+  const options = { cwd: packageDirectory, input, stdio: ["pipe", "pipe", "pipe"] };
   try {
     execFileSync("patch", ["--dry-run", "--batch", "-R", "-f", "-p1"], options);
   } catch {
@@ -22,3 +22,8 @@ if (!readFileSync(join(cwd, "dist/index.js"), "utf8").includes('"corptie-read-qu
   applyPatch("./codex-acp-quota.patch");
 }
 applyPatch("./codex-acp-turn-start.patch");
+applyPatch("./codex-acp-read-thread.patch");
+
+const claudeManifest = require.resolve("@agentclientprotocol/claude-agent-acp/package.json");
+if (require(claudeManifest).version !== "0.113.0") throw new Error("Review the Claude prompt UUID patch before changing the adapter version.");
+applyPatch("./claude-acp-prompt-uuid.patch", dirname(claudeManifest));

@@ -47,8 +47,7 @@ test('busy session does not change tier; unsupported model resets before switchi
 test('dispatcher reads durable session tier rather than global defaults', async () => {
   let sent;
   const dispatcher = createCodexTurnDispatcher({
-    store: { getLogicalSessionByLegacySessionId: () => null, clearActiveChoicePrompt() {},
-      getSession: () => ({ external: { cwd: '/tmp', currentServiceTier: 'priority' } }) },
+    store: { readSessionExecutionContext: () => ({ session: { external: { cwd: '/tmp', currentServiceTier: 'priority' } } }), clearActiveChoicePrompt() {} },
     bumpChoiceGeneration() {}, ensureCodexSessionPermissions: async s => s,
     sessionWithLogicalWorkspace: s => s, collaborationThreadOptionsForSession: async () => ({}),
     codexRuntime: { ensureThreadResumed: async () => ({}), startTurn: async (_id, _text, options) => {

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { ClaudeAgentManager } from "../src/adapters/claudeAgentManager.mjs";
-import { recoverClaudeSessionIdentity } from "../src/adapters/claudeSessionIdentity.mjs";
+import { readClaudeTurnsForReconciliation, recoverClaudeSessionIdentity } from "../src/adapters/claudeSessionIdentity.mjs";
 
 test("Claude persists native identity at init and resumes exact identity after manager restart", async () => {
   const dir = await mkdtemp(join(tmpdir(), "claude-restart-"));
@@ -133,4 +133,26 @@ test("a cold Claude return resumes the saved native identity from its superseded
     storedSession: { id: "logical-session", external: { provider: "claude-sdk", agentSessionId: "sdk-native" } }
   });
   assert.equal(manager.get("claude-route").agentSessionId, "sdk-native");
+});
+
+
+test("Claude history keeps prompt UUIDs and traces replies through tool results", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "claude-history-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const cwd = await realpath(dir);
+  const project = join(dir, "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"));
+  await mkdir(project, { recursive: true });
+  const rows = [
+    { type: "user", uuid: "u", message: { content: "[[CORPTIE_CONTEXT_V1:3]]ctxhello" } },
+    { type: "assistant", uuid: "a", parentUuid: "u", message: { content: [{ type: "tool_use" }] } },
+    { type: "user", uuid: "r", parentUuid: "a", message: { content: [{ type: "tool_result" }] } },
+    { type: "assistant", uuid: "f", parentUuid: "r", message: { content: "done", stop_reason: "end_turn" } },
+    { type: "assistant", uuid: "other", parentUuid: "u", isSidechain: true, message: { content: "nested" } }
+  ];
+  await writeFile(join(project, "native.jsonl"), rows.map(row => JSON.stringify({ cwd, sessionId: "native", ...row })).join("\n"));
+  const input = { configDirectory: dir, cwd, sessionId: "native" };
+  const first = await readClaudeTurnsForReconciliation(input);
+  assert.deepEqual(await readClaudeTurnsForReconciliation(input), first);
+  assert.deepEqual(first.items.map(item => [item.id, item.turnId, item.text, item.turnStatus]),
+    [["u", "u", "hello", "inProgress"], ["f", "u", "done", "completed"]]);
 });

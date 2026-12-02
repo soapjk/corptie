@@ -18,13 +18,13 @@ export class AgentWorkQueueRepository {
     return this.enqueueAgentTaskWithResult(item).task;
   }
 
-  enqueueAgentTaskWithResult(item) {
+  enqueueAgentTaskWithResult(item, dispatchStartedAt = null) {
     const timestamp = createdAtFromOrNow(item.createdAt);
     this.db.run(
       `INSERT OR IGNORE INTO agent_operations (
         task_id, agent_id, session_id, kind, priority, text, source_json,
-        local_visibility, status, delivery_id, channel_delivery_id, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)`,
+        local_visibility, status, started_at, delivery_id, channel_delivery_id, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         item.taskId,
         item.agentId,
@@ -34,6 +34,8 @@ export class AgentWorkQueueRepository {
         item.text,
         JSON.stringify(item.source ?? {}),
         item.localVisibility ?? "normal",
+        dispatchStartedAt ? "running" : "queued",
+        dispatchStartedAt ?? null,
         item.deliveryId ?? null,
         item.channelDeliveryId ?? null,
         timestamp,

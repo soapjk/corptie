@@ -5,7 +5,7 @@ import Testing
 
 struct ReliableMessageReconciliationTests {
     @Test(arguments: [200, 404, 502])
-    func attachmentRetryQueriesOwnershipBeforeUploading(receiptStatus: Int) async throws {
+    func attemptedAttachmentOnlyReadsItsReceipt(receiptStatus: Int) async throws {
         let probe = ReconciliationProbe(status: receiptStatus)
         let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1")!)
         let api = ClientSessionAPI(transport: BackendTransport(endpoint: endpoint,
@@ -14,11 +14,11 @@ struct ReliableMessageReconciliationTests {
             let receipt = try await api.reconcileOrDeliver(sessionId: "session", requestId: "request_123",
                 createdAt: "2026-10-05T00:00:00Z", text: "tiny", images: [.init(fileName: "image.png", data: Data([1]))], previousAttempts: 1)
             #expect(receipt.status == "accepted")
-            #expect(receiptStatus != 502)
+            #expect(receiptStatus == 200)
         } catch {
-            #expect(receiptStatus == 502)
+            #expect(receiptStatus != 200)
         }
-        #expect(await probe.methods == (receiptStatus == 404 ? ["GET", "GET", "POST", "PUT", "POST"] : ["GET"]))
+        #expect(await probe.methods == ["GET"])
     }
 
     @Test func firstAttemptDoesNotAddAReceiptRoundTrip() async throws {
@@ -30,13 +30,13 @@ struct ReliableMessageReconciliationTests {
         #expect(await probe.methods == ["POST"])
     }
 
-    @Test func textRetryDoesNotAddAReceiptRoundTrip() async throws {
-        let probe = ReconciliationProbe(status: 502)
+    @Test func attemptedTextOnlyReadsItsReceipt() async throws {
+        let probe = ReconciliationProbe(status: 200)
         let api = ClientSessionAPI(transport: BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
             data: { request in try await probe.handle(request) }, bytes: { _ in throw URLError(.cancelled) }))
         _ = try await api.reconcileOrDeliver(sessionId: "session", requestId: "request_123",
             createdAt: "2026-10-05T00:00:00Z", text: "tiny", previousAttempts: 3)
-        #expect(await probe.methods == ["POST"])
+        #expect(await probe.methods == ["GET"])
     }
 }
 

@@ -1,15 +1,27 @@
+import { coordinationExecutionPolicy } from "../domain/coordinationDelegation.mjs";
 import { isMainThread } from "node:worker_threads";
 
 // One read transaction returns the route and its Session together. Provider
 // aliases/runtime capabilities are resolved by the caller from this data.
-export function getSessionReferenceData(store, requestedSessionId) {
+export function getSessionReferenceData(store, requestedSessionId, { includeReadinessContract = false, prepareMessage = false } = {}) {
   if (isMainThread) throw new Error("Session route reads require a database Worker.");
   const requested = typeof requestedSessionId === "string" ? requestedSessionId.trim() : "";
   if (!requested) return null;
   const logical = store.getLogicalSession(requested) ?? store.getLogicalSessionByLegacySessionId(requested);
   const sessionId = logical?.legacySessionId ?? requested;
   const session = store.getSession(sessionId);
-  return session ? { requestedSessionId: requested, sessionId, session, logical } : null;
+  if (!session) return null;
+  const data = { requestedSessionId: requested, sessionId, session, logical };
+  if (includeReadinessContract) {
+    const binding = logical?.activeBinding;
+    const tools = binding?.bindingId && store.getSessionToolCatalogMaterialization(logical.logicalSessionId, binding.bindingId);
+    data.readinessContractRevision = tools ? JSON.stringify([tools.appliedVersion, tools.appliedCatalogVersion,
+      tools.providerReceipt?.providerDefinitionsHash, tools.providerReceipt?.providerRevision]) : null;
+  }
+  if (prepareMessage && logical?.activeBinding?.state === "active" && !logical.transitionState) {
+    data.preparedMessagePolicy = { executionPolicy: coordinationExecutionPolicy(store, logical.logicalSessionId) };
+  }
+  return data;
 }
 
 export function getCoordinationRequestForUserOperation(store, taskId) {

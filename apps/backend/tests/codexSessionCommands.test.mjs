@@ -6,8 +6,7 @@ import { validateConversationSendReceipt } from "../src/agent-provider/contracts
 
 test("Codex native Turn acknowledgement exposes the shared send receipt without dropping native fields", async () => {
   const dispatcher = createCodexTurnDispatcher({
-    store: { getLogicalSessionByLegacySessionId: () => null, clearActiveChoicePrompt: () => {},
-      getSession: () => ({ external: { cwd: "/tmp" } }) },
+    store: { readSessionExecutionContext: () => ({ session: { external: { cwd: "/tmp" } } }), clearActiveChoicePrompt() {} },
     bumpChoiceGeneration: () => {}, ensureCodexSessionPermissions: async session => session,
     sessionWithLogicalWorkspace: session => session, collaborationThreadOptionsForSession: async () => ({}),
     codexRuntime: { ensureThreadResumed: async () => ({ alreadyLoaded: true }),
@@ -22,11 +21,54 @@ test("Codex native Turn acknowledgement exposes the shared send receipt without 
   assert.equal(receipt.nativeField, true);
 });
 
+test("prepared Codex Turn submits once with the database unavailable and checks revocation before sending", async () => {
+  let suspended = false, calls = 0;
+  const read = () => {
+    if (suspended) throw new Error("Unexpected store call after preparation");
+    return { session: {} };
+  };
+  const dispatcher = createCodexTurnDispatcher({
+    store: { readSessionExecutionContext: read },
+    ensureCodexSessionPermissions: () => ({ external: { cwd: "/tmp" } }),
+    collaborationThreadOptionsForSession: () => ({}),
+    codexRuntime: { ensureThreadResumed() {}, startTurn() { calls++; return { turn: { id: "t" } }; } }
+  });
+  const ref = { sessionId: "s", providerSessionId: "p" };
+  const allowed = await dispatcher.prepareCodexTurn(ref);
+  const revoked = await dispatcher.prepareCodexTurn(ref);
+  suspended = true;
+  await assert.rejects(revoked("hello", () => { throw new Error("revoked"); }), /revoked/);
+  assert.equal(calls, 0);
+  assert.equal((await allowed("hello", () => {})).turnId, "t");
+  await assert.rejects(allowed("hello", () => {}), { code: "MESSAGE_DELIVERY_ALREADY_CLAIMED" });
+  assert.equal(calls, 1);
+});
+
+test("ordinary Codex send starts while clearing the previous choice prompt is suspended", async () => {
+  const clear = Promise.withResolvers();
+  const order = [];
+  const dispatcher = createCodexTurnDispatcher({
+    store: { readSessionExecutionContext: () => ({ session: {} }),
+      clearActiveChoicePrompt() { order.push("clear"); return clear.promise; } },
+    bumpChoiceGeneration() {}, ensureCodexSessionPermissions: session => session,
+    collaborationThreadOptionsForSession: () => ({}),
+    codexRuntime: { ensureThreadResumed() {}, startTurn() { order.push("send"); return { turn: { id: "turn" } }; } }
+  });
+  const send = dispatcher.sendCodexProviderMessage({ sessionId: "s", providerSessionId: "p" }, "hello");
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(order, ["clear", "send"]);
+  } finally {
+    clear.resolve();
+    await send;
+  }
+});
+
 test("turn dispatch refuses a transitioning workspace before modifying choices or contacting the Provider", async () => {
   const calls = [];
   const dispatcher = createCodexTurnDispatcher({
     store: {
-      getLogicalSessionByLegacySessionId: () => ({ transitionState: "committingRoute" }),
+      readSessionExecutionContext: () => ({ session: {}, logicalSession: { transitionState: "committingRoute" } }),
       clearActiveChoicePrompt: () => calls.push("clear")
     },
     codexRuntime: { startTurn: async () => calls.push("start") },

@@ -1,3 +1,4 @@
+import { isInteractiveClientMessage } from "../application/conversationMessage.mjs";
 import { awaitingDispatchReceipt } from '../utils/dispatchDecision.mjs';
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { dispatchReady, dispatchBlocked } from "../utils/dispatchDecision.mjs";
@@ -113,6 +114,48 @@ export function createRuntimeAgentWorkQueue({
     }
     return { task, route: resolved };
   }
+  async function admitActiveUserMessage(input, reference, assertBindingCurrent) {
+    const session = reference.metadata.session;
+    const sessionId = session.id;
+    if (draining.has(sessionId) || queuedBySession.has(sessionId) || watchedSessions.has(sessionId)
+        || pendingSettlements.has(sessionId)) return store.admitUserMessage(input, { requireBoundRole: true });
+    draining.add(sessionId);
+    let dispatch, projectionFailed = false;
+    try {
+      const task = { kind: "user", sessionId, taskId: input.messageId, agentId: input.agentId, source: input.source, text: input.text };
+      const host = await hostDecision(task, { session });
+      if (!host.allowed) return await store.admitUserMessage(input, { requireBoundRole: true });
+      let projection;
+      const onReserved = ({ task, delivery, directUserIntentContext }) => {
+        if (dispatch) return;
+        const assertCurrent = () => {
+          if (projectionFailed) throw Object.assign(new Error("The message reservation was lost."),
+            { code: "COMMAND_OUTCOME_UNCERTAIN", dispatchState: "not_sent" });
+          assertBindingCurrent();
+        };
+        dispatch = dispatchClaimed(task, null, { reference, delivery, directUserIntentContext,
+          assertBindingCurrent: assertCurrent, projection }).catch(error => {
+          logError("agent-work.active-dispatch", error, { sessionId, taskId: task.taskId });
+        });
+      };
+      // The writer owns the exclusive claim before notifying us. Its remaining
+      // work (timeline, event and receipt commit) can run alongside the Provider.
+      projection = store.command("admitUserMessage",
+        [input, { claimIdle: true, supportsNoTools: host.supportsNoTools === true }], { onReserved });
+      return await projection;
+    } catch (error) {
+      projectionFailed = true;
+      if (dispatch) {
+        const uncertain = Object.assign(new Error("The message may already have reached the Provider."),
+          { code: "COMMAND_OUTCOME_UNCERTAIN", dispatchState: "unknown" });
+        throw uncertain;
+      }
+      throw error;
+    } finally {
+      if (dispatch) dispatch.finally(() => draining.delete(sessionId));
+      else draining.delete(sessionId);
+    }
+  }
   async function drainAgentWork(sessionId) {
     if (draining.has(sessionId)) return;
     draining.add(sessionId);
@@ -163,7 +206,7 @@ export function createRuntimeAgentWorkQueue({
     let next = null, claimed = null, host;
     for (const candidate of state.queued) {
       host = await hostDecision(candidate, state);
-      if (host.allowed && candidate.kind === 'user' && candidate.source?.type === 'desktop'
+      if (host.allowed && isInteractiveClientMessage(candidate)
           && !sessionHasActiveRun(state.session)) {
         claimed = await store.claimIdleUserDispatch(candidate, state.runIdentity, host.supportsNoTools === true);
         if (claimed) { next = claimed; break; }
@@ -223,13 +266,18 @@ export function createRuntimeAgentWorkQueue({
       }
       claimed = prepared.task;
     }
+    return dispatchClaimed(claimed, routed.route);
+  }
+  async function dispatchClaimed(claimed, deliveryRoute = null, activeAdmission = null) {
+    const sessionId = claimed.sessionId;
+    const latencyTrace = normalizeSessionMessageLatencyTrace(claimed.source?.latencyTrace ?? {}, { sessionId });
     watchedSessions.add(sessionId);
     forgetRuntimeQueuedWork(sessionId, claimed.taskId);
     logSessionMessageLatency(latencyTrace, 'task_claimed');
     try {
       let turnId = null;
       if (claimed.kind === 'collaboration') {
-        const delivered = await dispatchSessionChannelDelivery(claimed.deliveryId, routed.route);
+        const delivered = await dispatchSessionChannelDelivery(claimed.deliveryId, deliveryRoute);
         if (delivered?.status !== 'delivered') {
           const knownWaiting = ['pending', 'queued'].includes(delivered?.status);
           const result = await store.settleRuntimeQueueDispatch(claimed, {
@@ -241,7 +289,7 @@ export function createRuntimeAgentWorkQueue({
         turnId = delivered.targetTurnId;
       } else {
         const response = await sendUnifiedSessionMessage(claimed.sessionId, claimed.source?.messageContent ?? claimed.text,
-          claimed.source, { fromAgentWorkQueue: true, agentTask: claimed, latencyTrace });
+          claimed.source, { fromAgentWorkQueue: true, agentTask: claimed, latencyTrace, ...(activeAdmission && { activeAdmission }) });
         turnId = response.result?.turnId ?? response.result?.turn?.id ?? null;
       }
       await store.settleRuntimeQueueDispatch(claimed, { state: 'started', turnId });
@@ -258,10 +306,10 @@ export function createRuntimeAgentWorkQueue({
       const knownUnsent = ['not_dispatched', 'not_sent'].includes(error.dispatchState)
         || ['SESSION_BUSY', 'WORKSPACE_INSPECTION_TRANSIENT'].includes(error.code);
       const pause = error.code === 'PROVIDER_DISABLED' && knownUnsent;
-      const shouldRetry = knownUnsent && (pause || retry.shouldRetry);
+      const shouldRetry = !isInteractiveClientMessage(claimed) && !error.dispatchAttempted && knownUnsent && (pause || retry.shouldRetry);
       const message = error.stage === 'context_assembly' ? '准备消息上下文失败：' + error.message : error.message;
       const outcome = { state: shouldRetry ? 'not_dispatched' : knownUnsent ? 'failed' : 'unknown',
-        code: error.code, message, kind: pause ? 'paused' : 'waiting', unsentDeliveryId: error.unsentDeliveryId };
+        code: error.code, message, kind: pause ? 'paused' : 'waiting', unsentDeliveryId: error.unsentDeliveryId ?? (knownUnsent && activeAdmission ? activeAdmission.delivery.deliveryId : undefined) };
       const pending = { claimed, outcome, retryCount: retry.retryCount };
       pendingSettlements.set(sessionId, pending);
       try {
@@ -288,6 +336,6 @@ export function createRuntimeAgentWorkQueue({
     await Promise.all([drains, discoveryFlight]);
     await Promise.all(sessions().map(drainAgentWork));
   }
-  return { registerRuntimeQueuedWork, forgetRuntimeQueuedWork, moveRuntimeQueuedWork,
+  return { admitActiveUserMessage, registerRuntimeQueuedWork, forgetRuntimeQueuedWork, moveRuntimeQueuedWork,
     runtimeQueuePosition, drainAgentWork, tickAgentWorkQueue };
 }

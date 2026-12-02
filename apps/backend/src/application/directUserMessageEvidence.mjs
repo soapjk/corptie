@@ -6,11 +6,14 @@ export function buildDirectUserMessageEvidence(store, reference, context = {}) {
   const source = context.source;
   if (!source?.messageId || !reference.logicalSessionId) return null;
   const event = store.getSessionEvent(`user-message:${source.messageId}`);
-  if (directUserTaskCreationRejection(event)
-    || event.sessionId !== reference.sessionId
-    || event.payload?.message?.id !== source.messageId
-    || directUserTaskCreationRejection({ ...event, source })) return null;
-  const delivery = store.getMessageDelivery(event.payload?.deliveryId);
+  if (!event) return null;
+  return directUserMessageEvidenceForEvent(reference, source, event, store.getMessageDelivery(event.payload?.deliveryId));
+}
+
+export function directUserMessageEvidenceForEvent(reference, source, event, delivery) {
+  if (!reference.logicalSessionId || directUserTaskCreationRejection(event)
+      || event.sessionId !== reference.sessionId || event.payload?.message?.id !== source.messageId
+      || directUserTaskCreationRejection({ ...event, source })) return null;
   if (!delivery || delivery.sessionId !== reference.sessionId
     || delivery.messageId !== source.messageId
     || (source.deliveryId && source.deliveryId !== delivery.deliveryId)) return null;

@@ -3,7 +3,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createProviderDispatchTimeout, settleDispatchTimeout } from "../src/application/providerDispatchDeadline.mjs";
+import { createProviderDispatchTimeout } from "../src/application/providerDispatchDeadline.mjs";
+import { messageDomainHandlers } from "../src/store/messageDomainCommands.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 
 test("dispatch timeout rejects with not_dispatched state", async () => {
@@ -33,7 +34,7 @@ test("settleDispatchTimeout marks all state sources as failed", async () => {
     });
     assert.equal(created.delivery.status, "queued");
 
-    settleDispatchTimeout(store, () => {}, {
+    messageDomainHandlers.settleDispatchTimeout(store, {
       sessionId: "session:one", deliveryId: "delivery:one", messageId: "message:one",
       bindingId: binding.bindingId, routingVersion: binding.routingVersion,
       taskId: created.task.taskId, timestamp: new Date().toISOString(), message: "timed out"

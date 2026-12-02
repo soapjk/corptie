@@ -34,6 +34,19 @@ test("bootstrap does not advertise command execution without an implementation",
   assert.equal(registry.supports("codex-app-server", AGENT_PROVIDER_CAPABILITIES.CONVERSATION_COMMAND), false);
 });
 
+test("history reconciliation invokes only the registered reader for the bound thread", async () => {
+  const capability = AGENT_PROVIDER_CAPABILITIES.TURN_HISTORY_RECONCILE;
+  const reference = { providerSessionId: "thread" };
+  const history = { items: [{ id: "message", turnId: "native-turn" }] };
+  const registry = createAgentProviderRuntimeRegistry({
+    claudeProvider: createClaudeAcpProvider(recordingManager()),
+    codexOperations: { ...recordingCodexOperations(), send: () => assert.fail("unexpected send"),
+      readTurnsForReconciliation(bound) { assert.equal(bound, reference); return history; } }
+  });
+  assert.equal(registry.supports("codex-app-server", capability), true);
+  assert.equal(await registry.invoke("codex-app-server", capability, reference), history);
+});
+
 test("production bootstrap advertises and routes the implemented turn status probe", async () => {
   for (const supported of [false, true]) {
     const calls = [];

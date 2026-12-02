@@ -1,4 +1,4 @@
-import { sessionSyncPath, SessionSyncSocketServer } from "./sessionSyncSocket.mjs";
+import { sessionSyncRequestId, sessionSyncPath, SessionSyncSocketServer } from "./sessionSyncSocket.mjs";
 import { hasSessionRequestHeaders } from "../utils/sessionRequestHeaders.mjs";
 import { withDetailScope, refreshDetailScope } from "./detailRequestScope.mjs";
 import { messageImageResponse } from "./messageImageResponse.mjs";
@@ -173,7 +173,8 @@ export class ClientDeviceGateway {
       if(checklistRead&&[...url.searchParams.keys()].some(key=>key!=='planId'))throw deviceError('REQUEST_NOT_ALLOWED',403);
       const progressRead = /^\/client\/v1\/sessions\/[^/]+\/coordination-progress\/[^/]+$/.test(path) && request.method === "GET";
       if(progressRead && [...url.searchParams.keys()].some(key=>!["offset","assignment"].includes(key))) throw deviceError("REQUEST_NOT_ALLOWED",403);
-      if (url.search && !checklistRead && !progressRead && !resource && !search && !inventory && !taskHierarchy && !control && !eventV2 && !worktreeRepository
+      const syncReceipt = commandReceipt && request.method === "GET" && url.search === "?protocol=session-sync-v1";
+      if (url.search && !syncReceipt && !checklistRead && !progressRead && !resource && !search && !inventory && !taskHierarchy && !control && !eventV2 && !worktreeRepository
           && !/^\/client\/v1\/tasks\/[^/]+\/child-deliveries$/.test(path)
           && !(path === "/client/v1/provider-settings/task-creation" && request.method === "GET")
           && !(["messages", "tasks", "task-startup", "images", "resources", "usage"].includes(conversation?.[2]) && request.method === "GET")) {
@@ -666,7 +667,10 @@ export class ClientDeviceGateway {
         }
       }
       if (commandReceipt && request.method === "GET" && this.sessionAPI) {
-        return reply(response, 200, await this.sessionAPI.receipt(identity, commandReceipt[1]));
+        const id = commandReceipt[1];
+        const requestId = syncReceipt ? sessionSyncRequestId(id) : id;
+        const receipt = await this.sessionAPI.receipt(identity, requestId, syncReceipt);
+        return reply(response, 200, { ...receipt, requestId: id });
       }
       if (request.method === "GET" && inventory && this.readAPI) {
         return reply(response, 200, await this.readAPI.list(inventory[1], url.searchParams));

@@ -14,6 +14,7 @@ import {
 export class ForkingWorkspaceTransitionManager {
   constructor(options) {
     this.store = options.store;
+    this.beginWorkspaceTransition = options.beginWorkspaceTransition ?? (input => this.store.beginWorkspaceTransition(input));
     this.prepareCandidateAttachment = options.prepareCandidateAttachment;
     this.providerPort = options.providerPort;
     if (!this.providerPort) throw new TypeError("Workspace transition manager requires a Provider session port.");
@@ -106,7 +107,7 @@ export class ForkingWorkspaceTransitionManager {
     if (!activeTurnId && !lastCompletedTurnId) {
       throw new Error("A completed source turn is required before forking a workspace.");
     }
-    const transition = (await this.store.beginWorkspaceTransition({
+    const transition = (await this.beginWorkspaceTransition({
       transitionId,
       logicalSessionId: input.logicalSessionId,
       targetWorktreeId: target.worktreeId,
@@ -142,7 +143,7 @@ export class ForkingWorkspaceTransitionManager {
     if (!activeTurnId && !lastCompletedTurnId) {
       throw new Error("A completed source turn is required before restarting a session.");
     }
-    const transition = (await this.store.beginWorkspaceTransition({
+    const transition = (await this.beginWorkspaceTransition({
       transitionId,
       logicalSessionId: input.logicalSessionId,
       targetWorktreeId: logical.activeWorkspaceId,

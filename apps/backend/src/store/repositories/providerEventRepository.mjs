@@ -156,6 +156,7 @@ export class ProviderEventRepository {
     bindingId,
     routingVersion,
     turnId,
+    nativeTurnId = null,
     executionStatus,
     finalItemId = null,
     startedAt = null,
@@ -170,10 +171,11 @@ export class ProviderEventRepository {
       `INSERT INTO session_turns (
         session_id, binding_id, routing_version, turn_id, execution_status,
         final_item_id, started_at, ended_at, last_provider_sequence,
-        failure_json, sync_health, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        failure_json, sync_health, updated_at, native_turn_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(session_id, binding_id, turn_id) DO UPDATE SET
         routing_version=excluded.routing_version,
+        native_turn_id=COALESCE(session_turns.native_turn_id, excluded.native_turn_id),
         execution_status=CASE
           WHEN session_turns.execution_status IN ('completed', 'failed', 'cancelled') THEN session_turns.execution_status
           ELSE excluded.execution_status
@@ -203,7 +205,8 @@ export class ProviderEventRepository {
         providerSequence,
         failure == null ? null : JSON.stringify(failure),
         syncHealth,
-        timestamp
+        timestamp,
+        nativeTurnId
       ]
     );
   }

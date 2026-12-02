@@ -16,6 +16,7 @@ public struct ReliableOutgoingMessage: Codable, Sendable, Identifiable {
     public let images: [ClientDraftImage]
     public let mentions: [ClientDraftMention]
     public var state: State = .waiting
+    public var submissionStartedAt: Date?
     public var attempts = 0
     public var nextAttemptAt: Date = .distantPast
     public var errorCode: String?

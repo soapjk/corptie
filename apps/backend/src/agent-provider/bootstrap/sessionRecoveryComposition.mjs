@@ -11,12 +11,12 @@ import { desiredToolDomainIds } from "../../application/sessionToolBindingProjec
 // preserve its existing empty-thread and exact dynamic-tool proof requirements;
 // other Providers continue through registry capabilities and the shared port.
 export function createSessionRecoveryComposition({
-  store, agentProviderRegistry, runBackgroundAgent, toolHostService,
+  claimRecoveryBoundary, store, agentProviderRegistry, runBackgroundAgent, toolHostService,
   sessionApplicationService, codexRuntime, prospectiveToolHostBinding,
   toolHostMaterializationCoordinator, emitEvent
 }) {
   const sessionRecoveryCoordinator = new SessionRecoveryCoordinator({
-    store,
+    claimRecoveryBoundary, store,
     resolveProviderDescriptor: (providerId) => agentProviderRegistry.get(providerId).descriptor,
     compressHandoff: ({ attempt, source }) => compressSessionRecoveryHandoff(runBackgroundAgent, {
       source, cwd: attempt.boundCwd, providerId: attempt.providerId, sessionId: attempt.sessionId

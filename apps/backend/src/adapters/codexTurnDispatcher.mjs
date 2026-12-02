@@ -11,31 +11,39 @@ export function createCodexTurnDispatcher({
   ensureCodexSessionPermissions,
   collaborationThreadOptionsForSession
 }) {
-  async function sendCodexProviderMessage(reference, value, context = {}) {
-    const before = context.before ?? reference.metadata?.session;
+  async function prepareCodexTurn(reference, context = {}) {
     const options = context.options ?? context;
     const sessionId = reference.sessionId;
     const latencyTrace = normalizeSessionMessageLatencyTrace(context.latencyTrace ?? {}, {
       sessionId: reference.logicalSessionId ?? sessionId
     });
-    const logicalRoute = await store.getLogicalSessionByLegacySessionId(sessionId);
+    const snapshot = await store.readSessionExecutionContext({ sessionId, logicalSessionId: reference.logicalSessionId });
+    const logicalRoute = snapshot.logicalSession;
+    if (!snapshot.session || snapshot.session.archived || snapshot.session.deletedAt) {
+      throw Object.assign(new Error("Session is unavailable."), { code: "SESSION_UNAVAILABLE", dispatchState: "not_sent" });
+    }
     if (workspaceTransitionBlocksWork(logicalRoute)) {
       const error = new Error("The Session is switching workspaces; queued work will resume after the route commits.");
       error.code = "SESSION_BUSY";
       throw error;
     }
-    const threadId = logicalRoute?.activeThreadId ?? reference.providerSessionId;
+    if (reference.bindingId && (logicalRoute?.activeBinding?.bindingId !== reference.bindingId
+        || logicalRoute.activeBinding.providerSessionId !== reference.providerSessionId
+        || (reference.routingVersion != null && logicalRoute.routingVersion !== reference.routingVersion))) {
+      throw Object.assign(new Error("Session binding changed before Codex dispatch."), {
+        code: "SESSION_BINDING_CHANGED", dispatchState: "not_sent"
+      });
+    }
+    const threadId = reference.providerSessionId;
     const routeResolution = logicalRoute
-      ? await resolvePreparedWorkspaceRoute(logicalRoute, threadId)
+      ? await resolvePreparedWorkspaceRoute(snapshot, threadId)
       : null;
     const activeRoute = routeResolution?.route ?? null;
     logSessionMessageLatency(latencyTrace, "workspace_route_resolved", {
       cacheHit: routeResolution?.cacheHit === true
     });
-    bumpChoiceGeneration(sessionId);
-    await store.clearActiveChoicePrompt(sessionId);
     const permissionsStartedAt = Date.now();
-    const managed = await ensureCodexSessionPermissions(await store.getSession(sessionId) ?? before);
+    const managed = await ensureCodexSessionPermissions(snapshot.session);
     logSessionMessageLatency(latencyTrace, "permissions_resolved", {
       durationMs: Date.now() - permissionsStartedAt
     });
@@ -76,10 +84,8 @@ export function createCodexTurnDispatcher({
       durationMs: Date.now() - resumeStartedAt,
       skipped: resumeResult?.alreadyLoaded === true
     });
-    const turnStartedAt = Date.now();
-    logSessionMessageLatency(latencyTrace, "turn_start_requested");
     const turnRuntime = codexTurnRuntimeConfig(managed, options);
-    const result = await codexRuntime.startTurn(threadId, value, {
+    const turnOptions = {
       cwd: activeCwd,
       model: turnRuntime.model,
       reasoningEffort: turnRuntime.reasoningEffort,
@@ -95,13 +101,37 @@ export function createCodexTurnDispatcher({
         runtimeWorkspaceRoots,
         forceFullAccess: conflictResolutionSession
       })
-    });
-    logSessionMessageLatency(latencyTrace, "turn_start_accepted", {
-      durationMs: Date.now() - turnStartedAt,
-      turnId: result.turn?.id ?? null
-    });
-    return { ...result, turnId: result?.turn?.id, delivery: "accepted" };
+    };
+    let submitted = false;
+    return async (value, assertCurrent) => {
+      if (submitted) throw Object.assign(new Error("Codex Turn has already been submitted."), {
+        code: "MESSAGE_DELIVERY_ALREADY_CLAIMED"
+      });
+      assertCurrent();
+      submitted = true;
+      const turnStartedAt = Date.now();
+      logSessionMessageLatency(latencyTrace, "turn_start_requested");
+      const result = await codexRuntime.startTurn(threadId, value, { ...turnOptions, assertDispatchCurrent: assertCurrent });
+      logSessionMessageLatency(latencyTrace, "turn_start_accepted", {
+        durationMs: Date.now() - turnStartedAt, turnId: result.turn?.id ?? null
+      });
+      return { ...result, turnId: result?.turn?.id, delivery: "accepted" };
+    };
   }
 
-  return { sendCodexProviderMessage };
+  async function sendCodexProviderMessage(reference, value, context = {}) {
+    const submit = await prepareCodexTurn(reference, context);
+    context.assertDispatchCurrent?.();
+    bumpChoiceGeneration(reference.sessionId);
+    // Enqueue before new Turn events so a late clear cannot erase newer choices.
+    Promise.resolve(store.clearActiveChoicePrompt(reference.sessionId)).catch(error => {
+      console.warn("[codex-choice] clear failed", reference.sessionId, error.code ?? error.name);
+    });
+    return submit(value, () => {
+      context.signal?.throwIfAborted();
+      context.assertDispatchCurrent?.();
+    });
+  }
+
+  return { prepareCodexTurn, sendCodexProviderMessage };
 }

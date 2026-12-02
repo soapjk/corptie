@@ -94,7 +94,7 @@ struct SessionSyncTests {
         #expect(try cache.load("s") == nil)
     }
 
-    @Test func lostReceiptResendsSameCommandAndRejectionNamesOriginalBubble() async throws {
+    @Test func lostReceiptEndsTheSendWithoutReplayingOnReconnect() async throws {
         let first = TestSessionSocket(), second = TestSessionSocket()
         let pool = SocketPool([first, second])
         let client = SessionSyncClient(connect: { try await pool.open() }, history: { _, _ in throw CancellationError() })
@@ -106,16 +106,11 @@ struct SessionSyncTests {
         #expect(original?["commandId"].text == "stable")
         first.close()
         _ = try await second.handshake()
-        var resumed = second.outgoing.stream.makeAsyncIterator()
-        let replayed = await resumed.next()
-        #expect(replayed == original)
-        second.push(["type": .string("receipt"), "commandId": .string("stable"), "status": .string("rejected"),
-                     "error": .object(["code": .string("QUOTA"), "message": .string("无额度"), "retryable": .bool(false)])])
-        let receipt = try await sending.value
-        #expect(receipt.error?.code == "QUOTA")
-        for await view in handle.updates where view.rejectedCommands["stable"] != nil {
-            #expect(view.rejectedMessageIDs["stable"] == "m")
-            break
+        do {
+            _ = try await sending.value
+            Issue.record("Expected the interrupted send to report a lost connection")
+        } catch let error as URLError {
+            #expect(error.code == .networkConnectionLost)
         }
         await handle.close()
         await client.shutdown()

@@ -7,8 +7,8 @@ const reads = [
 ];
 const writes = [
   "transitionClientInteraction", "claimClientCommandReceipt", "settleClientCommandReceipt", "initializeReliableMessageSchema", "pruneExpiredReliableMessageReceipts", "admitUserMessage",
-  "beginMessageDispatch", "recordMessageDispatchReceipt", "recordMessageDispatchFailure",
-  "requeueProvenUnsentMessage", "completeParentStopMessage", "cancelQueuedUserMessage",
+  "stageActiveMessageAudits", "beginMessageDispatch", "settleDispatchTimeout", "recordMessageDispatchReceipt", "recordMessageDispatchFailure",
+  "completeParentStopMessage", "cancelQueuedUserMessage",
   "withdrawUnreceivedUserMessage", "deleteUnreceivedUserMessage", "rerouteUnsentMessageDelivery", "clearItems"
 ];
 export const messageDomainOperations = Object.freeze(Object.fromEntries([

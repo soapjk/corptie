@@ -4,7 +4,7 @@ import { SessionWorkspaceOperationService } from "./sessionWorkspaceOperationSer
 import { createSessionProviderSwitchComposition } from "../agent-provider/bootstrap/sessionProviderSwitchComposition.mjs";
 
 export function createSessionWorkspaceComposition({
-  store, databaseStore, agentProviderRegistry, sessionBindingRepository, collaborationCore,
+  beginWorkspaceTransition, store, databaseStore, agentProviderRegistry, sessionBindingRepository, collaborationCore,
   ensureCollaborationAgentForSession, toolHostService,
   sessionApplicationService, codexRuntime, prospectiveToolHostBinding,
   toolHostMaterializationCoordinator, gitWorkspaces, workspaceInventory,
@@ -16,7 +16,7 @@ export function createSessionWorkspaceComposition({
     onTransitionEvent: (type, payload) => emitEvent(type, payload, { sessionId: payload.sessionId })
   });
   const sessionProviderSwitchCoordinator = createSessionProviderSwitchComposition({
-    store, agentProviderRegistry, sessionBindingRepository, collaborationCore,
+    beginWorkspaceTransition, store, agentProviderRegistry, sessionBindingRepository, collaborationCore,
     ensureCollaborationAgentForSession, toolHostService, sessionApplicationService,
     codexRuntime, prospectiveToolHostBinding, toolHostMaterializationCoordinator, emitEvent
   });

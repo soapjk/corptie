@@ -78,12 +78,12 @@ export class MessageDeliveryRepository {
     }, { receiptReconciliation: true });
   }
 
-  insertUserMessageDelivery({ deliveryId, messageId, sessionId, binding, source, createdAt }) {
+  insertUserMessageDelivery({ deliveryId, messageId, sessionId, binding, source, createdAt, dispatchStartedAt = null }) {
     this.db.run(
       `INSERT OR IGNORE INTO message_deliveries (
         delivery_id, message_id, session_id, binding_id, routing_version,
-        provider_id, provider_session_id, status, source_json, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`,
+        provider_id, provider_session_id, status, attempt_count, last_attempt_at, source_json, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         deliveryId,
         messageId,
@@ -92,6 +92,9 @@ export class MessageDeliveryRepository {
         binding.routingVersion,
         binding.providerId,
         binding.providerSessionId,
+        dispatchStartedAt ? "dispatching" : "queued",
+        dispatchStartedAt ? 1 : 0,
+        dispatchStartedAt,
         JSON.stringify(source),
         createdAt,
         createdAt
@@ -205,7 +208,7 @@ export class MessageDeliveryRepository {
     return this.runInTransaction(() => {
       const current = this.getMessageDelivery(deliveryId);
       if (!current) return null;
-      if (!["queued", "dispatching"].includes(current.status)
+      if (current.status !== "queued" || current.attemptCount || current.lastAttemptAt
         || current.providerTurnId
         || current.providerAcknowledgedAt) {
         const error = new Error(`Message Delivery ${deliveryId} is no longer safe to reroute.`);

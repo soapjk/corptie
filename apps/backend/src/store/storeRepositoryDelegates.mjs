@@ -69,7 +69,7 @@ const foundationalDelegates = Object.freeze({
   ],
   legacyHistoryRepository: [
     "listLegacyHistoryRepairCandidates", "getLegacyHistoryRepair",
-    "recordLegacyHistoryRepair", "importLegacyHistoryRepair", "rollbackLegacyHistoryRepair"
+    "recordLegacyHistoryRepair", "importLegacyHistoryRepair", "importMissingProviderTurns", "rollbackLegacyHistoryRepair"
   ],
   automationRepository: [
     "createScheduledSessionTask", "getScheduledSessionTask", "listScheduledSessionTasks",

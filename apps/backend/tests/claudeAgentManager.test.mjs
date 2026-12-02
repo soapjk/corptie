@@ -513,9 +513,9 @@ test('ACP send preserves context, delivery identity, incremental text and final 
   } });
   const manager = new ClaudeAgentManager({ connect: peer.connect, onTurnSettled: event => settled.push(event) });
   manager.start({ id: 'one' });
-  const receipt = await manager.send('one', 'visible', { turnId: 'delivery', contextPrompt: 'private context' });
+  const receipt = await manager.send('one', 'visible', { contextPrompt: 'private context' });
   await manager.get('one').queryTask; await tick();
-  assert.equal(receipt.turnId, 'delivery');
+  assert.equal(peer.calls.find(call => call.method === 'session/prompt').params._meta.corptie.turnId, receipt.turnId);
   const prompt = peer.calls.find(call => call.method === 'session/prompt').params.prompt;
   assert.match(prompt.at(-1).text, /private context/);
   const items = manager.get('one').items;

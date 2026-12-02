@@ -198,6 +198,7 @@ export class ClientDeviceAuthority {
       const revoked = [];
       for (const device of state.devices) {
         if (device.authSource !== "cloud_account" || device.revoked || active.has(device.cloudDeviceId)) continue;
+        device.messageGrantRevision = (device.messageGrantRevision ?? 0) + 1;
         device.revoked = true;
         delete device.accessHash;
         delete device.refreshHash;
@@ -218,6 +219,7 @@ export class ClientDeviceAuthority {
       for (const device of state.devices) {
         if (device.authSource !== "cloud_account" || device.revoked
             || (cloudDeviceId !== null && device.cloudDeviceId !== cloudDeviceId)) continue;
+        device.messageGrantRevision = (device.messageGrantRevision ?? 0) + 1;
         device.revoked = true;
         delete device.accessHash;
         delete device.refreshHash;
@@ -270,6 +272,13 @@ export class ClientDeviceAuthority {
     return { deviceId: device.id, name: device.name, serverId: this.state.serverId };
   }
 
+  messageGrantRevision(deviceId) {
+    if (deviceId === "desktop-session-sync") return 0;
+    const device = this.state.devices.find(item => item.id === deviceId);
+    if (!device || device.revoked) throw deviceError("DEVICE_REVOKED", 403);
+    return device.messageGrantRevision ?? 0;
+  }
+
   canDeliverScheduledMessage(deviceId) {
     const device = this.state.devices.find(item => item.id === deviceId);
     return Boolean(device && !device.revoked && device.refreshExpiresAt > this.now());
@@ -279,6 +288,7 @@ export class ClientDeviceAuthority {
     await this.change(state => {
       const device = state.devices.find(d => d.id === id);
       if (!device) throw deviceError("DEVICE_NOT_FOUND", 404);
+      device.messageGrantRevision = (device.messageGrantRevision ?? 0) + 1;
       device.revoked = true;
       delete device.accessHash;
       delete device.refreshHash;

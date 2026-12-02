@@ -98,7 +98,7 @@ export class ProviderSessionLifecycle {
     const threadId = logicalRoute?.activeThreadId ?? reference.providerSessionId;
     const routeStartedAt = Date.now();
     const routeResolution = logicalRoute
-      ? await this.#resolvePreparedWorkspaceRoute(snapshot, threadId)
+      ? await this.resolvePreparedWorkspaceRoute(snapshot, threadId)
       : null;
     const routeDurationMs = Date.now() - routeStartedAt;
     const managed = await adapter.normalizePermissions(
@@ -279,7 +279,7 @@ export class ProviderSessionLifecycle {
     await execFileAsync("git", ["apply", "--reverse", "--whitespace=nowarn", patchPath], { cwd });
   }
 
-  async #resolvePreparedWorkspaceRoute(snapshot, threadId) {
+  async resolvePreparedWorkspaceRoute(snapshot, threadId) {
     const logicalRoute = snapshot.logicalSession;
     return this.workspaceRoutePreparationCache.resolve({
       logicalSession: logicalRoute,

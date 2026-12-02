@@ -17,6 +17,58 @@ test("a message previously held for a Git conflict dispatches once with its orig
   assert.equal(f.tasks.get("message").source.dispatchBlock, undefined);
 });
 
+test("paired client messages use the single idle claim and reach the sender once", async () => {
+  const f = fixture();
+  f.add("message", { source: { type: "remote-client", deviceId: "device", messageGrantRevision: 1 } });
+  let claims = 0;
+  const claim = f.deps.store.claimIdleUserDispatch;
+  f.deps.store.claimIdleUserDispatch = (...args) => { claims++; return claim(...args); };
+  await f.queue.drainAgentWork("session");
+  await f.queue.drainAgentWork("session");
+  assert.equal(claims, 1);
+  assert.equal(f.sends.length, 1);
+});
+
+test("active admission dispatches only the newly reserved operation and avoids queue discovery", async () => {
+  const f = fixture();
+  const sent = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const reference = { metadata: { session: f.state.session("session") } };
+  const input = { messageId: "one", sessionId: "session", agentId: "agent", source: { type: "remote-client" }, text: "instruction" };
+  const admitted = f.add("one", { source: input.source, status: "running" }, false);
+  f.deps.store.command = async (method, [, options], { onReserved }) => {
+    assert.equal(method, "admitUserMessage");
+    assert.equal(options.claimIdle, true);
+    onReserved({ task: admitted, delivery: { deliveryId: "delivery:one" } });
+    return { inserted: true, task: admitted };
+  };
+  f.deps.store.admitUserMessage = async () => ({ inserted: false, task: admitted });
+  const queue = createRuntimeAgentWorkQueue({ ...f.deps, sendUnifiedSessionMessage: async (...args) => {
+    sent.resolve(args); await release.promise;
+    return { result: { turnId: "t" } };
+  } });
+  try {
+    assert.equal((await queue.admitActiveUserMessage(input, reference)).inserted, true);
+    assert.equal((await sent.promise)[2].type, "remote-client");
+    assert.equal((await queue.admitActiveUserMessage(input, reference)).inserted, false);
+    await queue.drainAgentWork("session");
+    assert.equal(f.reads.length, 0);
+  } finally { release.resolve(); }
+});
+
+test("an active admission behind queued work keeps its place", async () => {
+  const f = fixture();
+  f.add("first", { source: { type: "desktop" } });
+  f.deps.store.admitUserMessage = async (input, options) => {
+    assert.deepEqual(options, { requireBoundRole: true });
+    return { task: f.add(input.messageId, { source: input.source }) };
+  };
+  const input = { messageId: "second", source: { type: "remote-client" } };
+  await f.queue.admitActiveUserMessage(input, { metadata: { session: f.state.session("session") } });
+  await f.queue.drainAgentWork("session");
+  assert.equal(f.sends[0][1], "first");
+});
+
 function fixture(overrides = {}) {
   // This is a host orchestration contract fixture. Transactional authorization
   // and compare-and-set races are exercised separately with the real Worker.
@@ -568,7 +620,7 @@ test('a timed-out settlement preserves the original failure and retries bookkeep
   assert.match(f.tasks.get('message').lastError,/准备消息上下文失败/);
 });
 
-test('proven pre-send failure reopens the same delivery together with its queue operation', async t => {
+test('a claimed user message fails once even when its error is known to precede native submission', async t => {
   const {store,task} = await workerQueueFixture(t);
   let attempts = 0;
   const deliveryId = 'delivery:queue';
@@ -581,10 +633,10 @@ test('proven pre-send failure reopens the same delivery together with its queue 
     return {result:{turnId:'new-turn'}};
   }});
   f.queue.registerRuntimeQueuedWork(task.sessionId,task.taskId);
+  await assert.rejects(f.queue.drainAgentWork(task.sessionId), { code: "STORE_QUEUE_TIMEOUT" });
+  assert.equal((await store.getAgentTask(task.taskId)).status, 'failed');
+  assert.equal((await store.getMessageDelivery(deliveryId)).status, 'failed');
   await f.queue.drainAgentWork(task.sessionId);
-  assert.equal((await store.getAgentTask(task.taskId)).status,'queued');
-  assert.equal((await store.getMessageDelivery(deliveryId)).status,'queued');
-  await f.queue.drainAgentWork(task.sessionId);
-  assert.equal((await store.getAgentTask(task.taskId)).targetTurnId,'new-turn');
-  assert.equal((await store.getMessageDelivery(deliveryId)).attemptCount,2);
+  assert.equal(attempts, 1);
+  assert.equal((await store.getMessageDelivery(deliveryId)).attemptCount, 1);
 });

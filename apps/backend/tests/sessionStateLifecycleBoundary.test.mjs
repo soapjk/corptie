@@ -75,7 +75,7 @@ test("Codex binding readiness preserves a live empty thread until its first Turn
   // guarded on both files.
   const source = await readFile(sourceURL, "utf8");
   const begin = source.indexOf("function prepareCodexProviderExecution");
-  const end = source.indexOf("function resolvePreparedWorkspaceRoute", begin);
+  const end = source.indexOf("function getUnifiedSessionSnapshot", begin);
   const body = source.slice(begin, end);
   assert.match(body, /providerSessionLifecycle\.prepareExecution/);
 

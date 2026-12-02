@@ -1,3 +1,4 @@
+import { directUserMessageEvidenceForEvent } from "../application/directUserMessageEvidence.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { isDirectUserMessageSource } from "../application/directUserTaskCreationAuthorization.mjs";
 import { createdAtFromOrNow } from "../utils/timestamps.mjs";
@@ -15,7 +16,7 @@ export function createUserMessageDelivery(store, {
   source = {},
   priority = 100,
   createdAt = createdAtFromOrNow()
-}) {
+}, { dispatchStartedAt = null, onReserved } = {}) {
   return store.runInTransaction(() => {
     if (store.selectOne("SELECT 1 FROM deleted_user_messages WHERE session_id=? AND message_id=?", [sessionId, messageId])) {
       throw Object.assign(new Error("Message was deleted."), { code: "MESSAGE_DELETED", status: 410 });
@@ -50,27 +51,23 @@ export function createUserMessageDelivery(store, {
       createdAt = new Date(Math.max(Date.parse(createdAt), Number.isFinite(previous) ? previous + 1 : 0)).toISOString();
     }
     const { inserted, delivery: existing } = store.messageDeliveryRepository.insertUserMessageDelivery({
-      deliveryId, messageId, sessionId, binding, source, createdAt
+      deliveryId, messageId, sessionId, binding, source, createdAt, dispatchStartedAt
     });
+    const work = store.enqueueAgentTaskWithResult({
+      taskId: messageId,
+      agentId,
+      sessionId,
+      kind: "user",
+      priority,
+      text,
+      source: { ...source, messageId, deliveryId, ...(dispatchStartedAt && { runtimeDispatchAttempted: true }) },
+      localVisibility: "normal",
+      createdAt
+    }, dispatchStartedAt).task;
+    if (!work) throw Object.assign(new Error("Session already owns a running operation."), { code: "SESSION_BUSY" });
     let outbox = null;
     if (inserted) {
       const images = Array.isArray(content?.images) ? content.images : [];
-      store.upsertTimelineItemProjection(sessionId, {
-        id: messageId,
-        bindingId: binding.bindingId,
-        turnId: `delivery:${deliveryId}`,
-        turnStatus: "inProgress",
-        type: "userMessage",
-        title,
-        text,
-        rawMetadataJSON: source.syncCommandId || images.length ? JSON.stringify({
-          ...(images.length && {images}), ...(source.syncCommandId && {
-            commandId: source.syncCommandId, clientMessageId: source.syncClientMessageId
-          })
-        }) : null,
-        status: "queued",
-        createdAt
-      });
       const event = store.appendSessionEvent({
         eventId: `user-message:${messageId}`,
         sessionId,
@@ -87,7 +84,28 @@ export function createUserMessageDelivery(store, {
         },
         createdAt
       });
-      outbox = store.enqueueEventOutbox({
+      if (dispatchStartedAt && onReserved) {
+        const evidence = directUserMessageEvidenceForEvent({ sessionId, logicalSessionId: binding.logicalSessionId },
+          work.source, event, existing);
+        onReserved({ task: work, delivery: existing, directUserIntentContext: evidence });
+      }
+      store.upsertTimelineItemProjection(sessionId, {
+        id: messageId,
+        bindingId: binding.bindingId,
+        turnId: `delivery:${deliveryId}`,
+        turnStatus: "inProgress",
+        type: "userMessage",
+        title,
+        text,
+        rawMetadataJSON: source.syncCommandId || images.length ? JSON.stringify({
+          ...(images.length && {images}), ...(source.syncCommandId && {
+            commandId: source.syncCommandId, clientMessageId: source.syncClientMessageId
+          })
+        }) : null,
+        status: dispatchStartedAt ? "dispatching" : "queued",
+        createdAt
+      });
+      if (!dispatchStartedAt) outbox = store.enqueueEventOutbox({
         outboxId: `message-delivery:${deliveryId}:queued`,
         topic: "provider-commands",
         sessionId,
@@ -99,17 +117,6 @@ export function createUserMessageDelivery(store, {
         store.enqueueCommittedMemoryMessage(sessionId, event.sequence);
       }
     }
-    const work = store.enqueueAgentTaskWithResult({
-      taskId: messageId,
-      agentId,
-      sessionId,
-      kind: "user",
-      priority,
-      text,
-      source: { ...source, messageId, deliveryId },
-      localVisibility: "normal",
-      createdAt
-    }).task;
     return {
       inserted,
       delivery: existing,

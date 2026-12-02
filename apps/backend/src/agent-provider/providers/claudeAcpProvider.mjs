@@ -78,6 +78,7 @@ export function createClaudeAcpProvider(manager, options = {}) {
     },
     capabilities: [
       AGENT_PROVIDER_CAPABILITIES.SESSION_CREATE,
+      ...(typeof manager.readTurnsForReconciliation === "function" ? [AGENT_PROVIDER_CAPABILITIES.TURN_HISTORY_RECONCILE] : []),
       ...(typeof manager.fork === "function" ? [AGENT_PROVIDER_CAPABILITIES.SESSION_FORK] : []),
       AGENT_PROVIDER_CAPABILITIES.SESSION_RESUME,
       AGENT_PROVIDER_CAPABILITIES.SESSION_BINDING_PROBE,
@@ -117,6 +118,9 @@ export function createClaudeAcpProvider(manager, options = {}) {
     ...(typeof options.prepareSessionInput === "function"
       ? { prepareSessionInput: options.prepareSessionInput }
       : {}),
+    ...(typeof manager.readTurnsForReconciliation === "function" ? {
+      readTurnsForReconciliation: reference => manager.readTurnsForReconciliation(reference)
+    } : {}),
     createSession: (input) => manager.start(input),
     ...(typeof manager.fork === "function" ? {
       forkSession: (input, context) => manager.fork(input, context),
@@ -141,9 +145,9 @@ export function createClaudeAcpProvider(manager, options = {}) {
     renameSession: (reference, title) => manager.rename(reference.providerSessionId, title),
     send: (reference, message, context = {}) => manager.send(reference.providerSessionId, message, {
       ...(context.source && typeof context.source === "object" ? context.source : {}),
+      ...(context.assertDispatchCurrent && { assertDispatchCurrent: context.assertDispatchCurrent }),
       delegatedWorktrees: context.sessionContext?.delegatedWorktrees,
       contextPrompt: context.sessionContext?.prompt ?? null,
-      turnId: context.idempotencyKey ?? null,
       localVisibility: "status_only"
     }),
     clearConversation: (reference) => manager.clear(reference.providerSessionId),

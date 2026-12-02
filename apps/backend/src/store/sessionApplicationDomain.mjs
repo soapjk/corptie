@@ -1,3 +1,4 @@
+import { sessionForkDomainHandlers } from "./sessionForkDomain.mjs";
 import { eraseSessionRows, eventErasurePredicates, fenceErasedBindings } from "./sessionErasure.mjs";
 import { childCreationSource } from "./childCreationSource.mjs";
 import { assignedConflictTargets } from "../application/worktreeExecutionBarrier.mjs";
@@ -123,7 +124,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     return { session, baseContext, mentionContext, hasEnabledReferences,
       ...(includeTopicProfile ? { topicProfile: store.getSessionMemoryTopics(session.id)?.profile ?? null } : {}),
       discussion: readWorkspaceDiscussionHandoff(store, session, messageContext.source?.messageId),
-      directUserIntentContext: buildDirectUserMessageEvidence(store, reference, messageContext) };
+      directUserIntentContext: messageContext.hasReservedEvidence ? null : buildDirectUserMessageEvidence(store, reference, messageContext) };
   }
   function preparePermanentDeletion(reference, logical, paged = false) {
     const session = store.getSession(reference.sessionId);
@@ -197,9 +198,20 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       if (sessionId != null && !session) fail("PROJECT_CHAT_SCOPE_CHANGED");
       return projectChat.build(projectId, session);
     },
-    readTaskLifecycleDispatchBlocker(reference, operation) {
-      currentRoute(reference);
-      return taskLifecycleDispatchBlocker(store, reference, operation);
+    assertSessionMessageDispatchAllowed(reference, operation, policy) {
+      sessionForkDomainHandlers.assertSessionForkDispatchReady(store, reference.sessionId);
+      const logical = currentRoute(reference);
+      if (logical.archived || logical.deletedAt) fail("SESSION_UNAVAILABLE");
+      const blocker = taskLifecycleDispatchBlocker(store, { ...reference, logicalSession: logical }, operation);
+      if (blocker) throw Object.assign(new Error(blocker.message),
+        { code: "SESSION_BUSY", reason: blocker.reason, statusCode: 409 });
+      if (logical.transitionState === "sessionRecovery") throw Object.assign(
+        new Error("The Session is recovering. Sending messages is temporarily unavailable."),
+        { code: "SESSION_BUSY", reason: "sessionRecovery", statusCode: 409 });
+      if (policy && coordinationExecutionPolicy(store, logical.logicalSessionId) !== policy.executionPolicy) {
+        fail("SESSION_BINDING_CHANGED");
+      }
+      return true;
     },
     commitProviderSessionRoute({ routeInput, snapshot = null }) {
       const existing = store.getLogicalSessionByLegacySessionId(routeInput.legacySessionId);

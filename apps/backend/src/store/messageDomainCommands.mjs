@@ -66,13 +66,16 @@ export const messageDomainHandlers = Object.freeze({
       [status, errorCode, new Date().toISOString(), result == null ? null : JSON.stringify(result), principal, requestId, status]);
     return { changed: store.db.getRowsModified() > 0 };
   },
-  readReliableMessageIntent(store, deviceId, requestId) {
-    const record = store.selectOne("SELECT * FROM client_message_receipts WHERE device_id=? AND request_id=?", [deviceId, requestId]);
+  readReliableMessageIntent(store, deviceId, requestId, syncTarget = false) {
     const messageId = `client:${createHash("sha256").update(`${deviceId}:${requestId}`).digest("hex")}`;
+    const record = syncTarget ? store.selectOne(`SELECT r.*, json_extract(op.source_json,'$.syncSessionId') AS syncSessionId
+      FROM client_message_receipts r LEFT JOIN agent_operations op ON op.task_id=? AND op.session_id=r.session_id
+      WHERE r.device_id=? AND r.request_id=?`, [messageId, deviceId, requestId])
+      : store.selectOne("SELECT * FROM client_message_receipts WHERE device_id=? AND request_id=?", [deviceId, requestId]);
     const deleted = Boolean(record && store.selectOne("SELECT 1 FROM deleted_user_messages WHERE session_id=? AND message_id=?", [record.session_id, messageId]));
     const commandConflict = Boolean(store.selectOne("SELECT request_id FROM client_command_receipts WHERE device_id=? AND request_id=?", [deviceId, requestId]));
     return { record, deleted, commandConflict, receipt: record ? {
-      schemaVersion: 1, requestId, sessionId: record.session_id, kind: "send", status: "accepted",
+      schemaVersion: 1, requestId, sessionId: record.syncSessionId ?? record.session_id, kind: "send", status: "accepted",
       errorCode: null, updatedAt: record.accepted_at, messageId
     } : null };
   },
@@ -81,7 +84,7 @@ export const messageDomainHandlers = Object.freeze({
       (SELECT rowid FROM client_message_receipts WHERE expires_at < ? LIMIT 100)`, [cutoff]);
     return { removed: store.db.getRowsModified() };
   },
-  admitUserMessage(store, input) {
+  admitUserMessage(store, input, { dispatchStartedAt = null } = {}, admitIdle = null, onReserved = null) {
     if (!input || typeof input !== "object") fail("MESSAGE_INPUT_INVALID", "Message input is required.", 400);
     if (input.source?.clientReceipt) {
       const receipt = input.source.clientReceipt;
@@ -105,7 +108,15 @@ export const messageDomainHandlers = Object.freeze({
     if (route?.archived || route?.activeBinding?.state !== "active"
         || ["bindingId", "routingVersion", "providerId", "providerSessionId"].some(key => route?.activeBinding?.[key] !== input.binding?.[key])
         || (route?.transitionState && !recoveryAdmission)) fail("STALE_WORKSPACE_ROUTE");
-    return store.createUserMessageDelivery(input);
+    return store.createUserMessageDelivery(input, { dispatchStartedAt: dispatchStartedAt ?? (admitIdle?.(session, route) ? input.createdAt : null), onReserved });
+  },
+  stageActiveMessageAudits(store, { sessionId, deliveryId, startedAt, auditRecords }) {
+    const session = store.getSession(sessionId);
+    const delivery = store.getMessageDelivery(deliveryId);
+    if (!session || session.archived || session.deletedAt || delivery?.sessionId !== sessionId
+        || delivery.status !== "dispatching" || delivery.lastAttemptAt !== startedAt) fail("MESSAGE_DELIVERY_CLOSED");
+    stageDispatchAudits(store, auditRecords, session, delivery, startedAt);
+    return true;
   },
   beginMessageDispatch(store, { sessionId, deliveryId, reference, startedAt, auditRecords }) {
     const session = store.getSession(sessionId);
@@ -126,14 +137,15 @@ export const messageDomainHandlers = Object.freeze({
     const delivery = deliveryId ? store.getMessageDelivery(deliveryId) : null;
     if (deliveryId && !delivery) return { allowed: false, code: "MESSAGE_DELIVERY_NOT_FOUND" };
     if (delivery) {
-      if (delivery.sessionId !== sessionId || reference.bindingId && delivery.bindingId !== reference.bindingId
-          || reference.routingVersion != null && delivery.routingVersion !== reference.routingVersion) {
-        return { allowed: false, code: "STALE_WORKSPACE_ROUTE" };
+      if (delivery.sessionId !== sessionId) return { allowed: false, code: "STALE_WORKSPACE_ROUTE" };
+      const attempted = delivery.attemptCount || delivery.lastAttemptAt || delivery.providerTurnId || delivery.providerAcknowledgedAt;
+      if (attempted || delivery.status !== "queued") {
+        return { allowed: false, code: attempted ? "MESSAGE_DELIVERY_ALREADY_CLAIMED" : "MESSAGE_DELIVERY_CLOSED", delivery };
       }
-      if (delivery.status !== "queued" || delivery.providerTurnId || delivery.providerAcknowledgedAt) {
-        const neverAttempted = !delivery.attemptCount && !delivery.lastAttemptAt
-          && !delivery.providerTurnId && !delivery.providerAcknowledgedAt;
-        return { allowed: false, code: neverAttempted ? "MESSAGE_DELIVERY_CLOSED" : "MESSAGE_DELIVERY_ALREADY_CLAIMED", delivery };
+      if (reference.bindingId && delivery.bindingId !== reference.bindingId) {
+        store.rerouteUnsentMessageDelivery(deliveryId, route.activeBinding);
+      } else if (reference.routingVersion != null && delivery.routingVersion !== reference.routingVersion) {
+        return { allowed: false, code: "STALE_WORKSPACE_ROUTE" };
       }
       const updated = store.updateMessageDelivery(deliveryId, { status: "dispatching",
         attemptCount: delivery.attemptCount + 1, lastAttemptAt: startedAt, lastError: null });
@@ -142,12 +154,41 @@ export const messageDomainHandlers = Object.freeze({
     }
     return { allowed: true, delivery: null };
   },
-  requeueProvenUnsentMessage(store, { sessionId, deliveryId }) {
-    const delivery = deliveryId ? store.getMessageDelivery(deliveryId) : null;
-    if (!delivery) return { requeued: true };
-    if (delivery.sessionId !== sessionId || delivery.providerTurnId || delivery.providerAcknowledgedAt
-        || !["queued", "dispatching"].includes(delivery.status)) return { requeued: false };
-    return { requeued: true, delivery: store.updateMessageDelivery(deliveryId, { status: "queued", lastError: null }) };
+  settleDispatchTimeout(store, input) {
+    const timestamp = input.timestamp ?? new Date().toISOString();
+    const message = input.message ?? "Provider did not start a turn in time. Please retry.";
+    const failure = { code: "PROVIDER_DISPATCH_TIMEOUT", message };
+    if (input.deliveryId) {
+      const current = store.getMessageDelivery(input.deliveryId);
+      if (current && ["queued", "dispatching"].includes(current.status)) {
+        store.updateMessageDelivery(input.deliveryId, { status: "failed", lastError: `${failure.code}: ${message}` });
+      }
+    }
+    if (input.messageId) {
+      store.db.run(`UPDATE session_items
+        SET status='failed', turn_status='failed',
+            raw_metadata_json=json_set(COALESCE(raw_metadata_json,'{}'),'$.dispatchFailure',json(?))
+        WHERE session_id=? AND id=? AND status IN ('queued','submitted','dispatching')`,
+        [JSON.stringify(failure), input.sessionId, input.messageId]);
+    }
+    if (input.bindingId) {
+      store.upsertSessionTurn({
+        sessionId: input.sessionId,
+        bindingId: input.bindingId,
+        routingVersion: input.routingVersion ?? null,
+        turnId: input.turnId ?? `delivery:${input.deliveryId ?? input.messageId}`,
+        executionStatus: "failed",
+        startedAt: timestamp,
+        endedAt: timestamp,
+        failure,
+        updatedAt: timestamp
+      });
+    }
+    if (input.taskId) {
+      store.db.run(`UPDATE agent_operations SET status='failed', last_error=?
+        WHERE task_id=? AND status IN ('queued','running')`, [`${failure.code}: ${message}`, input.taskId]);
+    }
+    return input.deliveryId ? store.getMessageDelivery(input.deliveryId) : null;
   },
   recordMessageDispatchFailure(store, { sessionId, deliveryId, status, message }) {
     if (!["queued", "failed"].includes(status)) fail("INVALID_DELIVERY_STATUS");
@@ -174,7 +215,7 @@ export const messageDomainHandlers = Object.freeze({
     let turn = bindingId ? store.getSessionTurn(sessionId, bindingId, result.turnId) : null;
     if (accepted && bindingId && !turn) {
       store.upsertSessionTurn({ sessionId, bindingId, routingVersion: binding?.routingVersion ?? reference.routingVersion,
-        turnId: result.turnId, executionStatus: "running", startedAt: timestamp, updatedAt: timestamp });
+        turnId: result.turnId, nativeTurnId: result.nativeTurnId, executionStatus: "running", startedAt: timestamp, updatedAt: timestamp });
       turn = store.getSessionTurn(sessionId, bindingId, result.turnId);
     }
     const taskId = operation?.taskId ?? current?.messageId;

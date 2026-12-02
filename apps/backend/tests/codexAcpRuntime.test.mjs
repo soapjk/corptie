@@ -108,7 +108,10 @@ test("native acceptance precedes output and a stopped prompt cannot start the ne
   notify(prompts[1].turnId, "native-next");
   notify(prompts[1].turnId, "native-next");
   assert.equal(starts().length, count + 1);
-  assert.equal((await next).turn.id, prompts[1].turnId);
+  assert.equal(starts().at(-1).params.turn.nativeTurnId, "native-next");
+  const receipt = await next;
+  assert.equal(receipt.turn.id, prompts[1].turnId);
+  assert.equal(receipt.nativeTurnId, "native-next");
   const nextDone = record.turn.done;
   await f.runtime.interruptTurn("session", prompts[1].turnId);
   prompts[1].result.resolve({ stopReason: "cancelled" });
@@ -340,4 +343,21 @@ test("only a live startup route can skip scoped resume on the first turn", async
     revokeStartupGateway("attempt", ticket);
     await f.runtime.close();
   }
+});
+
+test("revocation during native configuration prevents the ACP prompt", async t => {
+  const f = fixture();
+  t.after(() => f.runtime.close());
+  await f.runtime.startThread({ cwd: "/work" });
+  const configured = Promise.withResolvers(), release = Promise.withResolvers();
+  f.runtime.configure = async () => { configured.resolve(); await release.promise; };
+  let valid = true;
+  const send = f.runtime.startTurn("session", "hello", {
+    assertDispatchCurrent() { if (!valid) throw new Error("revoked"); }
+  });
+  await configured.promise;
+  valid = false;
+  release.resolve();
+  await assert.rejects(send, /revoked/);
+  assert.equal(f.calls.some(([method]) => method === "session/prompt"), false);
 });

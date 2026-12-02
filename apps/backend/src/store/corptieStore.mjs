@@ -863,8 +863,8 @@ export class CorptieStore {
     return this.messageDeliveryRepository.claimDispatchingMessageDeliveryForProviderTurn(sessionId, bindingId, providerTurnId, acknowledgedAt);
   }
 
-  createUserMessageDelivery(input) {
-    return commitUserMessageDelivery(this, input);
+  createUserMessageDelivery(input, options) {
+    return commitUserMessageDelivery(this, input, options);
   }
   assertAssignableAgent(agentId, field) {
     const agent = this.getAgent(agentId);

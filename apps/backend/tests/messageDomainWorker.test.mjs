@@ -1,3 +1,11 @@
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { WebSocket } from "ws";
+import { ClientDeviceGateway } from "../src/application/clientDeviceGateway.mjs";
+import { sessionSyncRequestId } from "../src/application/sessionSyncSocket.mjs";
+import { ClientSessionAPI } from "../src/application/clientSessionAPI.mjs";
+import { SessionApplicationService } from "../src/agent-provider/sessionApplicationService.mjs";
+import { createRuntimeAgentWorkQueue } from "../src/runtime/runtimeAgentWorkQueue.mjs";
 import {testWorkerAt} from "./helpers/testWorkerAt.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -5,8 +13,10 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { CollaborationCore } from "../src/collaboration/collaborationCore.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { ProviderEventProjector } from "../src/application/providerEventProjector.mjs";
+import { recoverStartupExecutionOffMainThread } from "../src/store/startupExecutionRecoveryRunner.mjs";
 import { AsyncCorptieStore } from "../src/store/asyncCorptieStore.mjs";
 import { createSessionMessageOperation } from "../src/application/sessionMessageOperation.mjs";
 
@@ -23,6 +33,7 @@ async function fixture(options = {}) {
     seed.upsertSession({ id: "session", title: "Messages", agentId: "agent", agent: "Agent", provider: "provider:test", status: "complete" });
     const route = seed.createLogicalSessionRoute({ logicalSessionId: "logical", legacySessionId: "session", bindingId: "binding",
       providerThreadId: "native", providerId: "provider:test", providerSessionId: "native", boundCwd: directory });
+    if (options.bindRole) new CollaborationCore(seed).bindSession({ agentId: "agent", sessionId: "session" });
     if (options.claimedMessage) {
       const id = options.claimedMessage;
       seed.createUserMessageDelivery({ deliveryId: `delivery:${id}`, messageId: `message:${id}`, sessionId: "session", binding: route.activeBinding,
@@ -41,6 +52,9 @@ async function fixture(options = {}) {
       error_code TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(device_id, request_id))`);
     await seed.close();
     store = new AsyncCorptieStore({ ...paths, readConcurrency: 1, startupTimeoutMs: 10000,
+      ...(options.writerGate ? { createWorker: workerData => testWorkerAt(
+        new URL("./fixtures/messageDomainDelayedAcknowledgementWorker.mjs", import.meta.url)
+      )({ ...workerData, writerGate: options.writerGate }) } : {}),
       ...(options.fault ? { createWorker: testWorkerAt(new URL("./fixtures/messageDomainDelayedAcknowledgementWorker.mjs", import.meta.url)),
         writeTimeoutMs: 250, config: { messageDomainTestFault: options.fault } } : {}) });
     await store.initialize();
@@ -122,6 +136,207 @@ function reliableInput(f, requestId = "request-one", images = []) {
 
 const claim = (f, input, reference = f.reference) => f.store.beginMessageDispatch({ sessionId: input.sessionId,
   deliveryId: input.deliveryId, reference, startedAt: new Date().toISOString() });
+
+test("active admission reserves one sender in its message transaction and leaves subsequent work queued", async t => {
+  const f = await fixture({ bindRole: true });
+  t.after(f.close);
+  const input = { ...reliableInput(f), createdAt: new Date().toISOString() };
+  const first = await f.store.admitUserMessage(input, { claimIdle: true });
+  assert.equal(first.inserted, true);
+  assert.equal(first.task.status, "running");
+  assert.equal(first.task.source.runtimeDispatchAttempted, true);
+  assert.equal(first.outbox, null);
+  assert.equal((await f.store.admitUserMessage(input, { claimIdle: true })).inserted, false);
+  const second = await f.store.admitUserMessage({ ...reliableInput(f, "following"), createdAt: input.createdAt }, { claimIdle: true });
+  assert.equal(second.task.status, "queued");
+  assert.ok(second.outbox);
+  assert.equal(first.delivery.status, "dispatching");
+  assert.equal(first.delivery.attemptCount, 1);
+  assert.equal((await claim(f, input)).allowed, false);
+});
+
+for (const rollback of [false, true]) test(`Session Sync sends once before its suspended SQLite transaction ${rollback ? "rolls back" : "commits"}`, { timeout: 15000 }, async t => {
+  const writerGate = new Int32Array(new SharedArrayBuffer(4));
+  const f = await fixture({ bindRole: true, writerGate });
+  t.after(f.close);
+  const audit = Promise.withResolvers(), started = Promise.withResolvers(), settled = Promise.withResolvers();
+  const { session, logical, preparedMessagePolicy } = await f.store.getSessionReferenceData("logical", { prepareMessage: true });
+  const reference = { ...f.reference, requestedSessionId: "logical", preparedMessagePolicy, metadata: { session, logicalRoute: logical } };
+  let sends = 0, audits = 0, routeReads = 0, authorizationReads = 0;
+  const store = new Proxy({}, { get(overrides, key) {
+    if (Object.hasOwn(overrides, key)) return overrides[key];
+    const value = f.store[key];
+    return typeof value === "function" ? value.bind(f.store) : value;
+  } });
+  store.stageActiveMessageAudits = async () => { audits++; await audit.promise; };
+  store.beginMessageDispatch = () => assert.fail("the admission transaction already owns this dispatch");
+  store.readRuntimeQueueSnapshot = () => assert.fail("active admission must not rediscover the queue");
+  store.settleRuntimeQueueDispatch = async (...args) => {
+    const result = await f.store.settleRuntimeQueueDispatch(...args);
+    settled.resolve(result);
+    return result;
+  };
+  const registry = {
+    supports: () => true,
+    invoke(_provider, _capability, target, message, context) {
+      context.assertDispatchCurrent();
+      sends++;
+      started.resolve({ target, message, evidence: context.directUserIntentContext });
+      return { turnId: "native-turn", delivery: "accepted" };
+    }
+  };
+  const service = new SessionApplicationService({ registry, resolveSessionReference: () => { routeReads++; return reference; },
+    resolveExecutionPolicy: () => assert.fail("prepared policy is already bound to this Session"),
+    assertMessageDispatchAllowed: (ref, context, policy) => {
+      authorizationReads++;
+      assert.deepEqual(policy, preparedMessagePolicy);
+      return store.assertSessionMessageDispatchAllowed(f.reference, { kind: "user", source: context.source }, policy);
+    },
+    resolveMessageContext: (_reference, context) => {
+      context.dispatchAuditRecords.push({ scope: { sessionId: session.id, agentId: session.agentId } });
+      return null;
+    }
+  });
+  const readiness = { activeReference: () => reference, dispatchGuard: () => () => {}, verify: () => ({ ready: true }) };
+  const queue = createRuntimeAgentWorkQueue({ store, sendUnifiedSessionMessage: (...args) => operation.sendUnifiedSessionMessage(...args) });
+  const operation = createSessionMessageOperation({ store, requireSessionReference: () => reference,
+    sessionBindingReadinessProbe: readiness, agentProviderRegistry: registry, sessionApplicationService: service,
+    collaborationCore: { getAgentForSession: () => assert.fail("role is verified in the reservation") },
+    admitActiveUserMessage: queue.admitActiveUserMessage, readDeviceMessageGrant: () => 1,
+    providerTurnResponseWatchdog: { watch() {} }, emitEvent() {}, now: () => new Date().toISOString()
+  });
+  const sessionAPI = new ClientSessionAPI({ store, messageStore: store, admitReliableMessage: operation.admitReliableMessage,
+    captureActiveMessageBinding: operation.captureActiveMessageBinding });
+  const token = "a".repeat(43);
+  const gateway = new ClientDeviceGateway({ state: { serverId: "test" }, checkAdmin: value => value === token }, { sessionAPI });
+  const server = createServer();
+  server.on("upgrade", (request, socket, head) => gateway.sessionSync.upgrade(request, socket, head));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const ws = new WebSocket(`ws://127.0.0.1:${server.address().port}/api/session-sync`, "corptie.session.v1",
+    { headers: { authorization: "Bearer " + token, "x-corptie-local-client": "desktop" } });
+  try {
+    await once(ws, "open");
+    async function exchange(frame) {
+      const response = once(ws, "message");
+      ws.send(JSON.stringify(frame));
+      return JSON.parse((await response)[0]);
+    }
+    assert.equal((await exchange({ type: "hello", version: 1 })).type, "ready");
+    const command = { type: "command", operation: "send", commandId: "direct-test", sessionId: "logical",
+      params: { clientMessageId: "local", createdAt: new Date().toISOString(), text: "hello" } };
+    const pendingReceipt = exchange(command);
+    const { target, message, evidence } = await started.promise;
+    assert.equal(Atomics.load(writerGate, 0), 1);
+    assert.equal(routeReads, 1, "only the final scope check needs a fresh route");
+    assert.equal(authorizationReads, 1);
+    assert.equal(await f.store.getRunningAgentTaskForSession("session"), null);
+    Atomics.store(writerGate, 0, rollback ? 3 : 2);
+    Atomics.notify(writerGate, 0);
+    const receipt = await pendingReceipt;
+    assert.equal(target.providerSessionId, reference.providerSessionId);
+    assert.equal(message.text, "hello");
+    assert.match(evidence.prompt, /logical_session_id="logical"/);
+    assert.equal(audits, 1);
+    if (rollback) {
+      assert.equal(receipt.error?.code, "COMMAND_OUTCOME_UNCERTAIN");
+      assert.equal((await exchange(command)).error?.code, "COMMAND_OUTCOME_UNCERTAIN");
+      assert.equal(sends, 1);
+      assert.equal(await f.store.getRunningAgentTaskForSession("session"), null);
+      return;
+    }
+    assert.equal(receipt.status, "accepted", JSON.stringify(receipt));
+    assert.equal((await exchange(command)).messageId, receipt.messageId);
+    const recovered = await sessionAPI.receipt({ deviceId: "desktop-session-sync" }, sessionSyncRequestId(command.commandId), true);
+    assert.equal(recovered.sessionId, command.sessionId);
+    assert.equal(recovered.messageId, receipt.messageId);
+    assert.equal(sends, 1);
+    audit.resolve();
+    assert.equal((await settled.promise).targetTurnId, "native-turn");
+  } finally {
+    Atomics.store(writerGate, 0, 2);
+    Atomics.notify(writerGate, 0);
+    audit.resolve();
+    ws.terminate();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test("prepared Session execution policy is scoped to the verified route and rejected after a scope mismatch", async t => {
+  const f = await fixture({ bindRole: true });
+  t.after(f.close);
+  const prepared = await f.store.getSessionReferenceData("logical", { includeReadinessContract: true, prepareMessage: true });
+  assert.deepEqual(prepared.preparedMessagePolicy, { executionPolicy: null });
+  const operation = { kind: "user", source: { type: "remote-client" } };
+  assert.equal(await f.store.assertSessionMessageDispatchAllowed(f.reference, operation, prepared.preparedMessagePolicy), true);
+  await assert.rejects(f.store.assertSessionMessageDispatchAllowed(f.reference, operation, { executionPolicy: "delegated-session" }),
+    { code: "SESSION_BINDING_CHANGED" });
+  await assert.rejects(f.store.assertSessionMessageDispatchAllowed({ ...f.reference, routingVersion: 809 }, operation, null),
+    { code: "SESSION_BINDING_CHANGED" });
+});
+
+test("a Session in recovery cannot issue or use a prepared message policy", async t => {
+  const f = await fixture({ recovery: true });
+  t.after(f.close);
+  const prepared = await f.store.getSessionReferenceData("logical", { prepareMessage: true });
+  assert.equal(prepared.preparedMessagePolicy, undefined);
+  await assert.rejects(f.store.assertSessionMessageDispatchAllowed(f.reference, { kind: "user" }, null),
+    { code: "SESSION_BUSY", reason: "sessionRecovery" });
+});
+
+test("an unbound role cannot reserve native execution", async t => {
+  const f = await fixture();
+  t.after(f.close);
+  const next = { ...reliableInput(f, "revoked"), createdAt: new Date().toISOString() };
+  for (const claimIdle of [true, false]) {
+    await assert.rejects(f.store.admitUserMessage(next, { claimIdle, requireBoundRole: true }),
+      { code: "AGENT_WORK_BINDING_CHANGED" });
+    assert.equal(await f.store.getMessageDelivery(next.deliveryId), null);
+  }
+});
+
+test("recording a live dispatch creates no runnable queue entry even after duplicate admission", async t => {
+  const f = await fixture();
+  t.after(f.close);
+  const input = reliableInput(f);
+  const dispatchStartedAt = new Date().toISOString();
+  const recorded = await f.store.admitUserMessage(input, { dispatchStartedAt });
+  assert.equal(recorded.task.status, "running");
+  assert.equal(recorded.task.source.runtimeDispatchAttempted, true);
+  assert.equal(recorded.outbox, null);
+  assert.equal(recorded.delivery.status, "dispatching");
+  assert.equal(recorded.delivery.attemptCount, 1);
+  assert.equal(recorded.delivery.lastAttemptAt, dispatchStartedAt);
+  assert.equal((await f.store.admitUserMessage(input)).inserted, false);
+  const snapshot = await f.store.readRuntimeQueueSnapshot(input.sessionId, [input.messageId]);
+  assert.deepEqual(snapshot.queued, []);
+  assert.equal(snapshot.running.taskId, input.messageId);
+  const result = await f.store.recordMessageDispatchReceipt({
+    sessionId: input.sessionId, deliveryId: input.deliveryId, reference: f.reference,
+    result: { delivery: "accepted", turnId: "native" }, timestamp: dispatchStartedAt
+  });
+  assert.equal(result.operationBound, true);
+  assert.equal((await f.store.getAgentTask(input.messageId)).targetTurnId, "native");
+});
+
+test("restart between a live dispatch and its receipt never requeues the message", async t => {
+  const f = await fixture();
+  t.after(f.close);
+  const input = reliableInput(f);
+  const dispatchStartedAt = new Date().toISOString();
+  await f.store.admitUserMessage(input, { dispatchStartedAt });
+  const other = reliableInput(f, "second-request");
+  await assert.rejects(f.store.admitUserMessage(other, { dispatchStartedAt }), { code: "SESSION_BUSY" });
+  assert.equal(await f.store.getMessageDelivery(other.deliveryId), null);
+  assert.equal((await f.store.readReliableMessageIntent("device", "second-request")).record, null);
+  const { queued } = await recoverStartupExecutionOffMainThread(f.paths);
+  assert.deepEqual(queued, []);
+  const delivery = await f.store.getMessageDelivery(input.deliveryId);
+  assert.equal(delivery.attemptCount, 1);
+  assert.notEqual(delivery.status, "queued");
+  const snapshot = await f.store.readRuntimeQueueSnapshot(input.sessionId, [input.messageId]);
+  assert.deepEqual(snapshot.queued, []);
+});
 
 test("message admission rechecks binding generation and commits no partial projection on refusal", async () => {
   const f = await fixture();

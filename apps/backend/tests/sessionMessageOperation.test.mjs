@@ -101,6 +101,21 @@ test("local context failures settle unsent deliveries without invalidating healt
   }
 });
 
+test("dispatching admitted chat text cannot approve a pending channel request", async () => {
+  const messages = [];
+  const { operation } = fixture({
+    sessionChannelService: { pendingRequestForSession: () => assert.fail("admitted chat cannot authorize a channel") },
+    sessionApplicationService: { sendMessage: async (_session, message) => {
+      messages.push(message.text);
+      return { turnId: "turn", delivery: "accepted" };
+    } },
+    store: { getLogicalSession: () => ({}), getAgentTask: () => null }
+  });
+  await operation.sendUnifiedSessionMessage("session", "确认", { type: "remote-client" },
+    { fromAgentWorkQueue: true });
+  assert.deepEqual(messages, ["确认"]);
+});
+
 test("ordinary user text is durably admitted without waiting for a Provider probe", async () => {
   const { operation, calls } = fixture();
   assert.deepEqual(await operation.sendUnifiedSessionMessage("session", "hello"), {
@@ -108,6 +123,30 @@ test("ordinary user text is durably admitted without waiting for a Provider prob
   });
   assert.deepEqual(calls.map(([name]) => name), ["persist", "register", "outbox", "event", "drain"]);
   assert.equal(calls[0][1].text, "hello");
+});
+
+test("queue reporting reads running work only when Session activity is inconclusive", async () => {
+  for (const [status, runningTask, position, expectedReads, expectedPosition] of [
+    ["running", null, 1, 0, 1],
+    ["complete", { taskId: "previous" }, 1, 1, 1],
+    ["complete", null, 1, 1, 0],
+    ["complete", null, 2, 1, 2]
+  ]) {
+    let reads = 0;
+    const session = { id: "session", status };
+    const { operation } = fixture({
+      requireSessionReference: () => ({ sessionId: session.id, bindingId: "binding", metadata: { session } }),
+      store: {
+        getRunningAgentTaskForSession: () => { reads += 1; return runningTask; },
+        createUserMessageDelivery: () => ({ task: { taskId: "new" } })
+      },
+      runtimeQueuePosition: () => position
+    });
+    const result = await operation.sendUnifiedSessionMessage(session.id, "hello");
+    assert.equal(reads, expectedReads);
+    assert.equal(result.queued, expectedPosition > 0);
+    assert.equal(result.queuePosition, expectedPosition);
+  }
 });
 
 test("authenticated parent stop bypasses the planner and ordinary work queue on desktop and paired clients", async () => {
@@ -425,6 +464,28 @@ test("unsupported coordination fails without falling back to native execution", 
   await assert.rejects(operation.sendUnifiedSessionMessage("session","instruction",{type:"desktop"},{fromAgentWorkQueue:true}),{code:"PROVIDER_CAPABILITY_UNSUPPORTED"});
 });
 
+test("active client admission reuses its verified route and skips the running-task presentation read", async () => {
+  const route = { activeBinding: { bindingId: "binding", state: "active" } };
+  const reference = { sessionId: "session", logicalSessionId: "logical", bindingId: "binding", providerId: "provider",
+    metadata: { session: { id: "session" }, logicalRoute: route } };
+  let referenceReads = 0;
+  const { operation, calls } = fixture({
+    runtimeQueuePosition() { assert.fail("reliable receipt does not include queue position"); },
+    requireSessionReference() { referenceReads++; return reference; },
+    sessionBindingReadinessProbe: { activeReference: id => id === "logical" ? reference : null },
+    store: { getRunningAgentTaskForSession: () => assert.fail("unneeded running task read"),
+      getLogicalSessionByLegacySessionId: () => route,
+      createUserMessageDelivery: () => ({ inserted: true, task: { taskId: "task" } }) }
+  });
+  const result = await operation.admitReliableMessage("logical", "hello", {
+    type: "remote-client", clientReceipt: { deviceId: "device", requestId: "request", payloadHash: "hash" }
+  });
+  assert.ok(result.accepted);
+  // The fixture's transaction reads its own authoritative Session.
+  assert.equal(referenceReads, 1);
+  assert.equal(calls.filter(([kind]) => kind === "drain").length, 1);
+});
+
 test("reliable admission persists during recovery without probing or dispatching", async () => {
   const calls = [];
   const { operation } = fixture({ store: {
@@ -439,7 +500,7 @@ test("reliable admission persists during recovery without probing or dispatching
   assert.equal(calls.length, 1);
 });
 
-test("a proven missing thread at dispatch retries once; uncertain sends never replay", async () => {
+test("a missing thread and an uncertain outcome each result in one send attempt", async () => {
   for (const disposition of ["not_sent", "unknown"]) {
     let sends = 0, probes = 0;
     let delivery = { status: "queued", attemptCount: 0 };
@@ -453,7 +514,7 @@ test("a proven missing thread at dispatch retries once; uncertain sends never re
     });
     await assert.rejects(operation.sendUnifiedSessionMessage("session", "hello", { type: "desktop", deliveryId: "d" },
       { fromAgentWorkQueue: true }), { code: "PROVIDER_SESSION_UNAVAILABLE" });
-    assert.equal(sends, disposition === "not_sent" ? 2 : 1);
+    assert.equal(sends, 1);
     assert.equal(probes, sends);
   }
 });
@@ -508,4 +569,26 @@ test("an ambiguous history delivery recovers for a new message and never replays
     /reached replacement probe/);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].context.idempotencyKey, "next");
+});
+
+test("revoking a device while a turn is preparing prevents submission after reauthorization", async () => {
+  const preparing = Promise.withResolvers(), resume = Promise.withResolvers();
+  let revision = 3, submissions = 0;
+  const { operation } = fixture({
+    readDeviceMessageGrant: () => revision,
+    sessionApplicationService: { sendMessage: async (_sessionId, _message, context) => {
+      preparing.resolve();
+      await resume.promise;
+      context.assertDispatchCurrent();
+      submissions++;
+    } }
+  });
+  const send = operation.sendUnifiedSessionMessage("session", "hello", {
+    type: "remote-client", deviceId: "device", messageGrantRevision: revision
+  }, { fromAgentWorkQueue: true });
+  await preparing.promise;
+  revision++;
+  resume.resolve();
+  await assert.rejects(send, { code: "DEVICE_REVOKED", dispatchState: "not_sent" });
+  assert.equal(submissions, 0);
 });

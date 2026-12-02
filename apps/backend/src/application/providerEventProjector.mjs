@@ -304,6 +304,7 @@ export class ProviderEventProjector {
         bindingId: event.bindingId,
         routingVersion: event.routingVersion,
         turnId: event.turnId,
+        nativeTurnId: event.payload?.turn?.nativeTurnId,
         executionStatus: turnStatus,
         finalItemId: finalItem?.id ?? null,
         startedAt: event.type === "turn.started" ? event.occurredAt ?? event.receivedAt : null,

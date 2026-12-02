@@ -88,7 +88,18 @@ export function mapCodexThreadToLegacyTimelineItems(thread) {
       if (!item || typeof item !== "object" || Array.isArray(item) || !item.id) {
         throw new TypeError("Codex legacy history repair encountered an invalid item.");
       }
-      const mapped = mapThreadItem(turn, item);
+      // Corptie prepends context blocks, then attachments, then the user's text.
+      // Store attachment types only; native history may carry full data URLs.
+      let visible = item;
+      if (item.type === "userMessage") {
+        const content = item.content ?? [];
+        const last = content.at(-1);
+        visible = { ...item, content: [
+          ...content.filter(block => ["image", "localImage"].includes(block.type)).map(block => ({ type: block.type })),
+          ...(last?.type === "text" ? [{ type: "text", text: last.text }] : [])
+        ] };
+      }
+      const mapped = mapThreadItem(turn, visible);
       if (mapped.type !== "taskComplete") items.push(mapped);
     }
   }

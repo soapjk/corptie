@@ -28,11 +28,16 @@ export function installDispatchMemoryAudit(db) {
     CREATE INDEX IF NOT EXISTS idx_dispatch_audit_snapshot ON memory_dispatch_audits(snapshot_id);`);
 }
 
-// Runs inside beginMessageDispatch's existing transaction, including on first use.
-export function stageDispatchAudits(store, records, session, delivery, createdAt) {
+export function assertDispatchAuditScope(records, session) {
   for (const r of records ?? []) {
     if (r.scope.sessionId !== session.id || ["agentId","projectId","taskId"].some(k =>
       (r.scope[k] ?? null) !== (session[k] ?? null))) throw new Error("Memory dispatch scope changed");
+  }
+}
+
+export function stageDispatchAudits(store, records, session, delivery, createdAt) {
+  assertDispatchAuditScope(records, session);
+  for (const r of records ?? []) {
     store.db.run("INSERT OR IGNORE INTO memory_dispatch_snapshots(id,manifest) VALUES (?,?)", [r.snapshotId, r.snapshot]);
     store.db.run(`INSERT INTO memory_dispatch_audits
       (id,session_id,delivery_id,attempt,snapshot_id,phase,mode,reason,scope,diagnostics,status,created_at)

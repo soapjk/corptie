@@ -415,7 +415,7 @@ function recoveryHandoffEntries({ attempt, visible, handoff, tailCount }) {
 }
 
 export class SessionRecoveryCoordinator {
-  constructor({ store, providerPort, resolveProviderDescriptor, compressHandoff = null, clock = () => new Date(), observe = () => {} }) {
+  constructor({ store, claimRecoveryBoundary, providerPort, resolveProviderDescriptor, compressHandoff = null, clock = () => new Date(), observe = () => {} }) {
     if (!store?.freezeSessionRecoveryAttempt
       || !store?.claimSessionRecoveryBoundary
       || !store?.replaceSessionRecoveryReplacement
@@ -427,6 +427,7 @@ export class SessionRecoveryCoordinator {
     }
     if (typeof resolveProviderDescriptor !== "function") throw new TypeError("resolveProviderDescriptor is required.");
     this.store = store;
+    this.claimRecoveryBoundary = claimRecoveryBoundary ?? (attempt => store.claimSessionRecoveryBoundary(attempt.attemptId));
     this.providerPort = providerPort;
     this.resolveProviderDescriptor = resolveProviderDescriptor;
     this.compressHandoff = typeof compressHandoff === "function" ? compressHandoff : null;
@@ -519,7 +520,7 @@ export class SessionRecoveryCoordinator {
       throw recoveryError("RECOVERY_CAPABILITY_STALE", "Provider recovery capabilities changed after the boundary was frozen.");
     }
     attempt = normalizeSessionRecoveryAttempt(
-      await this.store.claimSessionRecoveryBoundary(attempt.attemptId)
+      await this.claimRecoveryBoundary(attempt)
     );
     const recoveryHistory = typeof this.store.listSessionRecoveryEventSample === "function"
       ? await this.store.listSessionRecoveryEventSample(attempt.sessionId, attempt.boundarySequence)

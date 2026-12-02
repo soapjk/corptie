@@ -71,9 +71,6 @@ import { createCodexConversationClear } from "./adapters/codexConversationClear.
 import { createCodexSessionCommands } from "./adapters/codexSessionCommands.mjs";
 import { createCodexTurnDispatcher } from "./adapters/codexTurnDispatcher.mjs";
 import { createCodexSessionCreator } from "./adapters/codexSessionCreator.mjs";
-import {
-  mapCodexThreadToLegacyTimelineItems
-} from "./adapters/codexThreadProjection.mjs";
 import { parseChoiceStageWithConfiguredParser } from "./adapters/choiceParser.mjs";
 import { createCodexChoiceProjection } from "./adapters/codexChoiceProjection.mjs";
 import { createSessionApplicationComposition } from "./application/sessionApplicationComposition.mjs";
@@ -991,7 +988,10 @@ async function workspaceHandoffModelWindow(providerId, model) {
     return null;
   }
 }
+const beginWorkspaceTransition = input => sessionBindingReadinessProbe.withRouteWrite(input.logicalSessionId,
+  () => domainStore.beginWorkspaceTransition(input));
 const workspaceTransitionManager = new ForkingWorkspaceTransitionManager({
+  beginWorkspaceTransition,
   store: domainStore,
   providerPort: codexRuntime,
   prepareCandidateAttachment: (logical, providerBindingId) =>
@@ -1076,6 +1076,7 @@ const openClackyManager = createOpenClackyRuntimeManager({
   providerEventIngestion, handleCommittedProviderTerminalLifecycle, now
 });
 const openClackyWorkspaceTransitionManager = new ForkingWorkspaceTransitionManager({
+  beginWorkspaceTransition,
   store: domainStore,
   providerPort: new OpenClackyWorkspaceTransitionPort({
     store: domainStore,
@@ -1114,6 +1115,7 @@ const openClackyWorkspaceTransitionManager = new ForkingWorkspaceTransitionManag
   }
 });
 const claudeWorkspaceTransitionManager = new ForkingWorkspaceTransitionManager({
+  beginWorkspaceTransition,
   store: domainStore,
   providerPort: new ClaudeWorkspaceTransitionPort({
     store: domainStore,
@@ -1148,7 +1150,8 @@ const {
   invalidateWorkspaceRoute: (logicalSessionId) => workspaceRoutePreparationCache.invalidate(logicalSessionId)
 });
 const { sendCodexProviderMessage } = createCodexTurnDispatcher({
-  store: domainStore, codexRuntime, resolvePreparedWorkspaceRoute, bumpChoiceGeneration,
+  store: domainStore, codexRuntime, bumpChoiceGeneration,
+  resolvePreparedWorkspaceRoute: (snapshot, threadId) => providerSessionLifecycle.resolvePreparedWorkspaceRoute(snapshot, threadId),
   ensureCodexSessionPermissions, sessionWithLogicalWorkspace, collaborationThreadOptionsForSession
 });
 const { clearCodexAppServerSession } = createCodexConversationClear({
@@ -1483,12 +1486,10 @@ async function closeInteractiveReadPools() {
 const legacySessionHistoryRepairService = new LegacySessionHistoryRepairService({
   store: domainStore,
   resolveReference: requireAsyncSessionReference,
-  importers: new Map([
-    ["codex-app-server", async (reference) => {
-      const result = await codexRuntime.readThreadForLegacyHistoryRepair(reference.providerSessionId);
-      return { items: mapCodexThreadToLegacyTimelineItems(result?.thread) };
-    }]
-  ])
+  importers: new Map(agentProviderRegistry.descriptors()
+    .filter(({ id }) => agentProviderRegistry.supports(id, AGENT_PROVIDER_CAPABILITIES.TURN_HISTORY_RECONCILE))
+    .map(({ id }) => [id, reference => agentProviderRegistry.invoke(id,
+      AGENT_PROVIDER_CAPABILITIES.TURN_HISTORY_RECONCILE, reference)]))
 });
 const sessionApplicationService = createSessionApplicationComposition({
   chatResourceService, turnObservability, erasureDirectory: () => join(dataLocation.layout.stateDirectory, "session-erasures"),
@@ -1496,8 +1497,6 @@ const sessionApplicationService = createSessionApplicationComposition({
   store: domainStore, readSettings: () => storeSettings.settings(), agentProviderRegistry,
   sessionBindingRepository: { resolve: requireAsyncSessionReference, resolveBinding: requireAsyncSessionBinding }, toolHostService, toolMaterializationPort,
   requiredToolDomainsForSession,
-  assertForkDispatchAllowed: (sessionId) => sessionForkService.assertCanDispatch(sessionId),
-  assertSessionRecoveryMessageBoundary,
   recoverSession: (input) => sessionRecoveryCoordinator.recover(input),
   requireSessionReference: requireAsyncSessionReference, projectChatContextService,
   resolveContextReferences: (sessionId, options) => sessionContextReferenceService.resolve(sessionId, options),
@@ -1560,6 +1559,8 @@ sessionRuntimeReleaseService = new SessionRuntimeReleaseService({
   sessionService: sessionApplicationService
 });
 sessionRecoveryCoordinator = createSessionRecoveryComposition({
+  claimRecoveryBoundary: attempt => sessionBindingReadinessProbe.withRouteWrite(attempt.logicalSessionId,
+    () => domainStore.claimSessionRecoveryBoundary(attempt.attemptId)),
   store: domainStore, agentProviderRegistry, toolHostService,
   runBackgroundAgent: (input) => backgroundAgentService.run(input),
   sessionApplicationService, codexRuntime, prospectiveToolHostBinding,
@@ -1569,25 +1570,21 @@ const { toolBootstrapBindingPreflight, emptyCodexBindingPreflight } = createProv
   store: domainStore, toolHostMaterializationCoordinator, sessionRecoveryCoordinator,
   requireSessionReference: requireAsyncSessionReference, sessionApplicationService
 });
+const readSessionRuntimeEpoch = reference => agentProviderRegistry.get(reference.providerId).readinessEpoch?.(reference) ?? null;
 sessionBindingReadinessProbe = new SessionBindingReadinessProbe({
   // Composition precedes Store.initialize(); restore only during startup
   // maintenance (or the first admitted request) after the Store is open.
+  readRuntimeEpoch: readSessionRuntimeEpoch,
   preparationLimits: { deferRestore: true },
   preparationPersistence: {
     read: () => domainStore.getRuntimeState("session-preparations/v1"),
     write: snapshot => domainStore.setRuntimeState("session-preparations/v1", snapshot)
   },
-  resolveReference: async sessionId => {
-    const reference = await sessionApplicationService.referenceFor(sessionId);
-    const materialization = reference.logicalSessionId && reference.bindingId
-      ? await domainStore.getSessionToolCatalogMaterialization(reference.logicalSessionId, reference.bindingId) : null;
-    return { ...reference, readinessContractRevision: materialization ? JSON.stringify([
-      materialization.appliedVersion, materialization.appliedCatalogVersion,
-      materialization.providerReceipt?.providerDefinitionsHash, materialization.providerReceipt?.providerRevision
-    ]) : null,
-      readinessRuntimeEpoch: agentProviderRegistry.get(reference.providerId).readinessEpoch?.(reference) ?? null };
+  resolveReference: async (sessionId, { prepareMessage = false } = {}) => {
+    const reference = await requireAsyncSessionReference(sessionId, { includeLogicalRoute: true, includeReadinessContract: true, prepareMessage });
+    return { ...reference, readinessRuntimeEpoch: readSessionRuntimeEpoch(reference) };
   },
-  probe: (sessionId, context) => sessionApplicationService.probeBindingReadiness(sessionId, context),
+  probe: (sessionId, context, reference) => sessionApplicationService.probeBindingReadiness(sessionId, context, reference),
   recoverMissing: createAutomaticSessionRecovery({
     recover: async input => {
       const result = await sessionRecoveryCoordinator.recover(input);
@@ -1712,6 +1709,7 @@ const {
   sessionWorkspaceCoordinator, sessionProviderSwitchCoordinator,
   sessionWorktrees, sessionWorkspaceOperations: composedSessionWorkspaceOperations
 } = createSessionWorkspaceComposition({
+  beginWorkspaceTransition,
   store: domainStore, databaseStore: domainStore, agentProviderRegistry, sessionBindingRepository: {resolve: requireAsyncSessionReference}, collaborationCore,
   ensureCollaborationAgentForSession, toolHostService, sessionApplicationService,
   codexRuntime, prospectiveToolHostBinding, toolHostMaterializationCoordinator,
@@ -2095,7 +2093,7 @@ const feishuGateway = new FeishuGatewayManager({
 
 const {
   registerRuntimeQueuedWork, forgetRuntimeQueuedWork, moveRuntimeQueuedWork,
-  runtimeQueuePosition, drainAgentWork, tickAgentWorkQueue
+  admitActiveUserMessage, runtimeQueuePosition, drainAgentWork, tickAgentWorkQueue
 } = createRuntimeAgentWorkQueue({
   store: domainStore, collaborationCore, sessionChannelService, channelMailbox, sessionMailbox,
   providerDispatchDecision: (item, session) => {
@@ -2377,24 +2375,6 @@ function prepareCodexProviderExecution(reference, context = {}) {
 }
 
 
-async function resolvePreparedWorkspaceRoute(logicalRoute, threadId) {
-  const snapshot = await domainStore.readSessionExecutionContext({ sessionId: logicalRoute.legacySessionId, logicalSessionId: logicalRoute.logicalSessionId });
-  const worktree = snapshot.worktree;
-  logicalRoute = snapshot.logicalSession;
-  return workspaceRoutePreparationCache.resolve({
-    worktree,
-    logicalSession: logicalRoute,
-    providerThreadId: threadId,
-    resolve: () => assertWorkspaceRouteUsable({
-      worktree,
-      logicalSession: logicalRoute,
-      providerThreadId: threadId
-    })
-  });
-}
-
-
-
 async function getUnifiedSessionSnapshot(sessionId) {
   // Snapshot reads are strictly local and read-only. Provider callbacks
   // materialize state before publishing wake events.
@@ -2402,15 +2382,17 @@ async function getUnifiedSessionSnapshot(sessionId) {
 }
 
 
-async function requireAsyncSessionReference(sessionId, { includeLogicalRoute = false } = {}) {
-  const data = await domainStore.getSessionReferenceData(sessionId);
+async function requireAsyncSessionReference(sessionId, { includeLogicalRoute = false, includeReadinessContract = false, prepareMessage = false } = {}) {
+  const data = await domainStore.getSessionReferenceData(sessionId, { includeReadinessContract, prepareMessage });
   if (!data) throw Object.assign(new Error("Session not found."), { code: "SESSION_NOT_FOUND", statusCode: 404 });
   const { session, logical } = data;
   const binding = logical?.activeBinding;
   const providerId = binding?.providerId ?? agentProviderRegistry.resolveId(session.external?.provider, { useDefault: true });
   const providerSessionId = binding?.providerSessionId ?? session.external?.threadId ?? session.external?.sessionId ?? data.sessionId;
   if (!providerId || !providerSessionId) throw Object.assign(new Error("Session not found."), { code: "SESSION_NOT_FOUND", statusCode: 404 });
-  return { sessionId: data.sessionId, logicalSessionId: logical?.logicalSessionId ?? null,
+  return { ...(includeReadinessContract && { readinessContractRevision: data.readinessContractRevision }),
+    ...(prepareMessage && { preparedMessagePolicy: data.preparedMessagePolicy }),
+    sessionId: data.sessionId, logicalSessionId: logical?.logicalSessionId ?? null,
     requestedSessionId: data.requestedSessionId, bindingId: binding?.bindingId ?? null,
     providerId, providerSessionId, routingVersion: logical?.routingVersion ?? null,
     metadata: { session, ...(includeLogicalRoute && {logicalRoute: logical}), providerMetadata: binding?.providerMetadata ?? {}, legacySessionId: data.sessionId } };
@@ -2464,8 +2446,14 @@ const sessionMessageOperation = createSessionMessageOperation({
   resolveSessionChannelRequest, collaborationCore,
   sessionBindingReadinessProbe, sessionApplicationService, emitEvent, now,
   decorateSessionForClient, chatResourceService, providerTurnResponseWatchdog,
+  readDeviceMessageGrant: deviceId => {
+    if (!clientDeviceGateway) throw Object.assign(new Error("Device authority unavailable."), {
+      code: "DEVICE_AUTH_REQUIRED", dispatchState: "not_sent"
+    });
+    return clientDeviceGateway.authority.messageGrantRevision(deviceId);
+  },
   onTurnAccepted: (entry) => turnExecutionProbe.observe({ event: { ...entry, type: "turn.started" }, binding: entry }),
-  ensureCollaborationAgentForSession, registerRuntimeQueuedWork,
+  ensureCollaborationAgentForSession, admitActiveUserMessage, registerRuntimeQueuedWork,
   runtimeQueuePosition, publishProviderEventOutbox, scheduleAgentWorkDrain,
   stopChildren: createParentChildStop({store:domainStore, readOnly:developmentPreview, interrupt:interruptUnifiedSession,
     notifyChild: child => emitEvent("TaskChanged",{action:"child-paused-by-user",entity:child})}),
@@ -3148,6 +3136,7 @@ function startBackendRuntime() {
     readSessionWorktree: id => repositoryWorktreeStatusReader.worktreeDetail(id),
     setWorktreeAutoFollow: (id, input) => worktreeAutoFollowService.set(id, input),
     admitReliableMessage: sessionMessageOperation.admitReliableMessage,
+    captureActiveMessageBinding: sessionMessageOperation.captureActiveMessageBinding,
     interruptUnifiedSession, cancelQueuedUserMessage, deleteUserMessage, respondUnifiedSessionApproval, respondUnifiedSessionUserInput,
     resolveSessionChannelRequest,
     publishStateChangesIfNeeded, projectDiscussionService, sessionApplicationService,
@@ -3175,7 +3164,26 @@ const {
   workspaceTransitionRuntimeForLogicalSession
 });
 const { runProviderStartupMaintenance } = createProviderStartupMaintenance({
-  resumeSessionPreparationsAtStartup: () => sessionBindingReadinessProbe.preparations.resumeAtStartup(),
+  resumeSessionPreparationsAtStartup: () => sessionBindingReadinessProbe.preparations.resumeAtStartup({
+    onRestoredBinding(reference, preparedAt) {
+      const capability = AGENT_PROVIDER_CAPABILITIES.TURN_HISTORY_RECONCILE;
+      if (!agentProviderRegistry.supports(reference.providerId, capability)) return;
+      firstScreenMaintenance.runSerial(async () => {
+        const { items } = await agentProviderRegistry.invoke(reference.providerId, capability, reference);
+        const before = performance.timeOrigin;
+        const turnIds = new Set(items.filter(item => {
+          const time = Date.parse(item.createdAt);
+          return item.type === "userMessage" && time >= preparedAt && time < before;
+        }).map(item => item.turnId));
+        if (!turnIds.size) return;
+        const { sessionId, bindingId, providerId, providerSessionId, routingVersion } = reference;
+        await domainStore.importMissingProviderTurns({
+          reference: { sessionId, bindingId, providerId, providerSessionId, routingVersion },
+          items: items.filter(item => turnIds.has(item.turnId))
+        });
+      });
+    }
+  }),
   projectSessionStartupCoordinator, projectToolsetInitializer,
   recoverSandboxTurns: () => projectSessionStartApplicationService.managedSandboxCoordinator.recoverPendingTurns(),
   environmentName, bundledAgentMemoryPath, collaborationMcpServerPath,
