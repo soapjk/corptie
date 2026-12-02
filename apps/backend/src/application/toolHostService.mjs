@@ -516,7 +516,9 @@ export class ToolHostService {
       throw toolError("SESSION_TOOL_CATALOG_REFRESH_FAILED", "Prepared Tool Host is missing its exact Session binding and generation.");
     }
     const timeoutMs = Number(options.timeoutMs ?? 5_000);
-    const deadline = Date.now() + timeoutMs;
+    let deadline = Date.now() + timeoutMs;
+    let refresh = options.refresh;
+    let diagnostic;
     // Inspect at least once, including an already-applied preparation or zero timeout.
     while (true) {
       const record = await this.coordinator.store.getSessionToolCatalogMaterialization(logicalSessionId, providerBindingId);
@@ -529,7 +531,19 @@ export class ToolHostService {
         && record.providerReceipt?.appliedExposurePlanHash === expected.exposurePlan.exposurePlanHash) {
         return { ...prepared, materialization: { ...prepared.materialization, status: "applied", record } };
       }
-      if (["error", "canceled"].includes(record.status) || !(Date.now() < deadline)) break;
+      diagnostic = `Session ${logicalSessionId}, binding ${providerBindingId}, status ${record.status}, expected ${expected.desiredVersion}, applied ${record.appliedVersion ?? "none"}, receipt time ${record.appliedAt ?? "none"}`;
+      if (record.status === "error" || record.status === "canceled") {
+        throw toolError(record.lastErrorCode || (record.status === "canceled" ? "PROVIDER_TOOL_APPLICATION_CANCELED" : "SESSION_TOOL_CATALOG_REFRESH_FAILED"),
+          `${record.lastErrorSummary || "Tool preparation ended."} (${diagnostic})`, 409);
+      }
+      if (!(Date.now() < deadline)) {
+        if (!refresh || record.status !== "refreshing") break;
+        const retry = refresh;
+        refresh = null;
+        await retry();
+        deadline = Date.now() + timeoutMs;
+        continue;
+      }
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
     await this.coordinator.failPendingApplication(
@@ -539,7 +553,7 @@ export class ToolHostService {
       "Provider did not confirm the requested Tool materialization before the Turn gate timeout.",
       expected
     );
-    throw toolError("PROVIDER_TOOL_APPLICATION_UNCONFIRMED", "Provider did not confirm the requested Tool materialization.", 503);
+    throw toolError("PROVIDER_TOOL_APPLICATION_UNCONFIRMED", `Tool confirmation timed out. (${diagnostic})`, 503);
   }
 
   async #recordFailure(context, actorId, providerId, error, fallbackCode, serverNames = []) {

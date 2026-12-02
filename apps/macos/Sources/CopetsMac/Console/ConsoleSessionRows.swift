@@ -137,7 +137,7 @@ struct OutlineActivityLabel: View {
             .lineLimit(1)
             .fixedSize()
             .foregroundStyle(activity.needsAttention ? Color.orange : Color.secondary)
-            .help([L10n(activity.title), activity.reason].filter { !$0.isEmpty }.joined(separator: " · "))
+            .help([L10n(activity.title), activity.reason, activity.verificationAt ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
             .accessibilityHint(activity.reason)
     }
 }

@@ -1001,3 +1001,32 @@ test("retired deletion calls stage user confirmation through the fixed gateway w
   assert.equal(calls[1].arguments.child_task_id, "task:child");
   assert.equal(calls[1].scope.providerBindingId, "binding:parent");
 });
+
+test("a delayed tool receipt can complete the same preparation after one refresh", async () => {
+  const expected = preparedGenerationRecord();
+  let record = { ...expected, status: "refreshing" };
+  let refreshes = 0;
+  const service = new ToolHostService({
+    registry: new AgentProviderRegistry([]), catalog: new HostToolCatalog([]),
+    resolveInvocation: input => input,
+    coordinator: { store: { getSessionToolCatalogMaterialization: () => record } }
+  });
+  const prepared = { materialization: { record: expected } };
+  const result = await service.confirmPreparedSession(prepared, {
+    timeoutMs: 0,
+    refresh() {
+      refreshes++;
+      record = { ...record, status: "applied", appliedVersion: expected.desiredVersion,
+        appliedCatalogVersion: expected.desiredCatalogVersion,
+        providerReceipt: { appliedExposurePlanHash: expected.exposurePlan.exposurePlanHash } };
+    }
+  });
+  assert.equal(refreshes, 1);
+  assert.equal(result.materialization.status, "applied");
+  for (const status of ["error", "canceled"]) {
+    record = { ...expected, status, lastErrorCode: "TEST_TERMINAL" };
+    await assert.rejects(service.confirmPreparedSession(prepared, {
+      timeoutMs: 0, refresh: () => assert.fail("terminal records cannot be retried")
+    }), { code: "TEST_TERMINAL" });
+  }
+});
