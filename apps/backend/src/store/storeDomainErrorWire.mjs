@@ -12,6 +12,9 @@ function fields(error) {
   if (outcomes.has(error?.outcome)) result.outcome = error.outcome;
   if (dispatchStates.has(error?.dispatchState)) result.dispatchState = error.dispatchState;
   if (typeof error?.name === "string" && /^[A-Za-z][A-Za-z0-9]{0,79}$/.test(error.name)) result.name = error.name;
+  if (error?.code === "START_TASK_SESSION_ALREADY_EXISTS" && typeof error.sessionId === "string") {
+    result.sessionId = error.sessionId;
+  }
   for (const key of ["stage", "field", "expected"]) {
     if (typeof error?.[key] === "string" && error[key].length <= 256) result[key] = error[key];
   }

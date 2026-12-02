@@ -127,7 +127,7 @@ export const projectWorkspaceDataHandlers={
   if(!task||!parent||task.deletion_status||task.archived||parent.deletion_status||parent.archived||task.parent_task_id!==parent.id||task.project_id!==parent.project_id||tree?.isMain||binding?.repository_id!==input.repositoryId||binding.worktree_id!==input.worktreeId||(!input.reclaiming && binding.binding_revision!==input.bindingRevision)||(tree?.canonicalPath||tree?.path)!==input.path)fail('TASK_DELIVERY_BINDING_CHANGED');
   if(queries.readOtherTaskWorktreeOwner(store,input.worktreeId,task.id)||queries.readCompetingChildDelivery(store,task.id,input.operationId??'')||queries.readActiveRepositoryIntegrationJobs(store,input.repositoryId).some(job=>{const plan=JSON.parse(job.details_json).plan;return(plan.writeWorktreeIds??plan.items?.map(item=>item.worktreeId)??[]).includes(input.worktreeId);}))fail('REPOSITORY_BUSY');
   for(const logical of store.listLogicalSessionsByWorkspaceId(input.worktreeId))if((logical.taskId??store.getSession(logical.legacySessionId)?.taskId)!==task.id)fail('WORKTREE_IN_USE');
-  return {taskVersion:task.resource_version,parentVersion:parent.resource_version,bindingRevision:binding.binding_revision};
+  return {bindingRevision:binding.binding_revision};
  },
  recordTaskDeletionTarget(store,operationId,taskId,input){
   const operation=store.getTaskDeletionOperation(operationId),task=store.getTask(taskId);
@@ -206,7 +206,7 @@ export const projectWorkspaceDataHandlers={
  claimWorktreeForStartup(store,operationId,worktreeId,repositoryId){
   const operation=store.selectOne('SELECT * FROM project_session_startup_operations WHERE startup_operation_id=?',[operationId]);
   const task=operation&&store.getTask(operation.task_id),tree=store.getGitWorktree(worktreeId);
-  if(!operation||operation.state!=='allocated'||operation.repository_id!==repositoryId||!task||task.deletion_status||Number(task.resource_version)!==operation.expected_task_version||store.getTaskWorkspaceContext(task)?.repository?.id!==repositoryId||tree?.repositoryId!==repositoryId||tree.isMain)fail('START_READY_COMMIT_CONFLICT');
+  if(!operation||operation.state!=='allocated'||operation.repository_id!==repositoryId||!task||task.deletion_status||store.getTaskWorkspaceContext(task)?.repository?.id!==repositoryId||tree?.repositoryId!==repositoryId||tree.isMain)fail('START_READY_COMMIT_CONFLICT');
   if(tree.createdByStartupOperationId&&tree.createdByStartupOperationId!==operationId)fail('START_WORKTREE_COLLISION');
   store.db.run('UPDATE git_worktrees SET dedicated=1,created_by_startup_operation_id=? WHERE worktree_id=? AND repository_id=? AND (created_by_startup_operation_id IS NULL OR created_by_startup_operation_id=?)',[operationId,worktreeId,repositoryId,operationId]);
   if(store.db.getRowsModified()!==1)fail('START_WORKTREE_COLLISION');
@@ -384,18 +384,16 @@ export const projectWorkspaceDataHandlers={
  },
  beginAuthorizedTaskDeletion(store,taskId,input,key,options={}){
   if(!projectWorkspaceDataHandlers.readTaskDeletionAuthorization(store,input.actor,taskId))fail('TASK_DELETE_FORBIDDEN');
-  const task=store.getTask(taskId);
   if (input.actor?.type==='child_delivery') {
     const row=store.selectOne('SELECT progress_json FROM child_task_delivery_operations WHERE operation_id=?',[input.actor.id]);
     const retained=row && JSON.parse(row.progress_json).preserveStartup;
-    if (retained && (input.deleteWorktree!==false || unboundStartupId(store,task)!==retained.startupId)) fail('STARTUP_CLEANUP_SCOPE_CHANGED');
+    if (retained && (input.deleteWorktree!==false || unboundStartupId(store,store.getTask(taskId))!==retained.startupId)) fail('STARTUP_CLEANUP_SCOPE_CHANGED');
   }
-  if(!options.retryFailed&&input.target?.taskResourceVersion!=null&&task.resource_version!==input.target.taskResourceVersion)fail('TASK_DELETE_STATE_CONFLICT');
   return store.beginTaskDeletionOperation(taskId,input,key,options);
  },
- restoreCompletedTaskExecution(store,id,{task:expected,sessionId}){
+ restoreCompletedTaskExecution(store,id,{sessionId}){
   const task=store.getTask(id),session=store.getSession(sessionId);
-  if(!task||task.resource_version!==expected.resource_version||task.current_session_id!==sessionId||task.lifecycle_state!=='done'||!session||session.taskId!==id||session.deletedAt)fail('TASK_RESTORE_STATE_CHANGED');
+  if(!task||task.archived||task.deletion_status||task.current_session_id!==sessionId||task.lifecycle_state!=='done'||!session||session.taskId!==id||session.deletedAt)fail('TASK_RESTORE_STATE_CHANGED');
   return store.updateTask(id,{lifecycleState:'in_progress',executionStatus:'idle',acceptanceAssessment:null});
  },
  prepareTaskDeletionSessionStop(store,sessionId){

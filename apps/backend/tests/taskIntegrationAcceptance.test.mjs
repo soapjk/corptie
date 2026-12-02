@@ -117,7 +117,10 @@ function integrationJobs(f, { beforeMerge = null } = {}) {
       mainHeadOid: worktrees.find(tree => tree.isMain).headOid, worktrees };
   };
   const unused = async () => assert.fail("Clean parent-scoped operations must not auto-commit, spawn Sessions, or alter protection policy");
-  const jobs = new WorktreeIntegrationJobService({ store: projectWorkspaceTestStore(f.store), inspectRepository: inspect,
+  const observed = new Map();
+  const jobs = new WorktreeIntegrationJobService({ onEvent: (_type, {job}) => {
+    if (job) observed.set(job.id, job);
+  }, store: projectWorkspaceTestStore(f.store), inspectRepository: inspect,
     inspectCommitProtection: unused, commitChanges: unused, inspectCommitPolicyFiles: unused,
     ignoreCommitPolicyFile: unused, deleteCommitPolicyFile: unused, convertCommitPolicyFileToArtifact: unused,
     allowCommitPolicyFileTracking: unused, recoverGitOperation: unused,
@@ -140,6 +143,7 @@ function integrationJobs(f, { beforeMerge = null } = {}) {
     },
     inspectSyncWorktree: async ({ item }) => (await inspect()).worktrees.find(tree => tree.worktreeId === item.worktreeId),
     prepareConflictResolution: unused, inspectConflictResolution: unused, launchConflictResolution: unused });
+  jobs.observed = observed;
   jobs.hierarchy = f.hierarchy;
   jobs.integrationGraph.hierarchy = f.hierarchy;
   jobs.integrationGraph.acceptance = f.acceptance;
@@ -174,11 +178,11 @@ async function addStandalone(f, name) {
   return { path, worktreeId };
 }
 
-async function waitForTerminal(jobs, id) {
-  const deadline = Date.now() + 10000;
+async function waitForTerminal(jobs, id, timeout = 10000) {
+  const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
-    const job = await jobs.get(id);
-    if (["completed", "paused", "canceled"].includes(job.status)
+    const job = jobs.observed.get(id);
+    if (["completed", "paused", "canceled"].includes(job?.status)
       && !jobs.activeJobs.has(id) && !jobs.dispatchSafetyChecks.has(id)) return job;
     await new Promise(resolve => setTimeout(resolve, 10));
   }
@@ -640,12 +644,7 @@ test("one-click graph commits dirty children to their branches before any merge"
   jobs.inspectCommitProtection = async () => ({ privateFiles: [], localSymlinkPaths: [] });
   jobs.commitChanges = input => manager.commitIntegrationChanges(input);
   const { job } = await startGraph(f, jobs, sources.map(source => source.worktreeId));
-  const deadline = Date.now() + 60_000;
-  while (Date.now() < deadline) {
-    if (["completed", "paused"].includes((await jobs.get(job.id)).status) && !jobs.activeJobs.has(job.id)) break;
-    await new Promise(resolve => setTimeout(resolve, 20));
-  }
-  const result = await jobs.get(job.id);
+  const result = await waitForTerminal(jobs, job.id, 60_000);
   assert.ok(["completed", "paused"].includes(result.status), JSON.stringify({status:result.status,phase:result.phase,error:result.error}));
 
   for (const [index, source] of sources.entries()) {

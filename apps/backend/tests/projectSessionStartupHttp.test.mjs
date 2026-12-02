@@ -64,7 +64,7 @@ test("POST start returns only the authoritative ready receipt and polling expose
   let startInput = null;
   const started = await call("POST", "/tasks/task%3Aone/start", {
     taskId: "task:one",
-    assigneeAgentId: "agent:worker", expectedTaskVersion: 1,
+    assigneeAgentId: "agent:worker",
     providerId: "codex-app-server", idempotencyKey: "start:one", sourceSessionId: "session:source"
   }, {
     start: (input) => { startInput = input; return ready; }
@@ -106,7 +106,7 @@ test("logical Session startup-binding endpoint exposes the same ready receipt", 
 test("start API rejects client-selected Workspace identity fields", async () => {
   const result = await call("POST", "/tasks/task%3Aone/start", {
     taskId: "task:one",
-    assigneeAgentId: "agent:worker", expectedTaskVersion: 1, providerId: "codex-app-server",
+    assigneeAgentId: "agent:worker", providerId: "codex-app-server",
     idempotencyKey: "start:one", sourceSessionId: "session:source", worktreeId: "worktree:forged"
   }, { start: () => { throw new Error("must not run"); } });
   assert.equal(result.statusCode, 400);
@@ -120,7 +120,7 @@ test("start API returns a ready replay as 200 and rejects legacy Agent aliases",
   };
   const replay = await call("POST", "/tasks/task%3Aone/start", {
     taskId: "task:one",
-    assigneeAgentId: "agent:worker", expectedTaskVersion: 1,
+    assigneeAgentId: "agent:worker",
     providerId: "codex-app-server", idempotencyKey: "start:one", sourceSessionId: "session:source"
   }, { start: () => ({ ...ready, session: { id: "provider:one", taskId: "task:one" } }) });
   assert.equal(replay.statusCode, 200);

@@ -169,8 +169,8 @@ export class TaskIntegrationAcceptanceService {
     await this.requireApprovalTarget(taskId);
     if((await this.evaluateRequirement(taskId)).requirement==='none')throw fail("INTEGRATION_ACCEPTANCE_NOT_REQUIRED","No child code delivery requires approval.");
     const snapshot=await this.captureSnapshot(taskId,input,{revalidate});
-    const expectedTask=await this.store.getTask(taskId);await revalidate();
-    return (await this.store.prepareTaskIntegrationApproval({now:this.now().toISOString(),snapshot,expectedTask},taskId,input,userContext));
+    await revalidate();
+    return (await this.store.prepareTaskIntegrationApproval({now:this.now().toISOString(),snapshot},taskId,input,userContext));
   }  automatedVerification(task) {
     let assessment; try { assessment=JSON.parse(task.acceptance_assessment_json); } catch { return "unknown"; }
     if(assessment?.status==="passed") return "passed";

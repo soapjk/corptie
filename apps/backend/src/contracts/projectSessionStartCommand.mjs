@@ -2,7 +2,7 @@
 export const DESKTOP_TASK_CREATOR = "user:local-macos";
 
 export const PROJECT_SESSION_START_FIELDS = Object.freeze([
-  "taskId", "assigneeAgentId", "expectedTaskVersion", "providerId", "title",
+  "taskId", "assigneeAgentId", "providerId", "title",
   "idempotencyKey", "sourceSessionId", "dispatchInitialTurn", "initialPrompt", "model", "reasoningLevel"
 ]);
 
@@ -30,10 +30,6 @@ export function decodeProjectSessionStartCommand(input = {}) {
       : "INVALID_AGENT_ID",
     "assigneeAgentId"
   );
-  const expectedTaskVersion = Number(input.expectedTaskVersion);
-  if (!Number.isInteger(expectedTaskVersion) || expectedTaskVersion < 1) {
-    throw startContractError("TASK_VERSION_CONFLICT", "expectedTaskVersion must be a positive integer.");
-  }
   const sourceSessionId = text(input.sourceSessionId);
   if (!sourceSessionId || (!sourceSessionId.startsWith("session:") && !sourceSessionId.startsWith("logical:") && sourceSessionId !== DESKTOP_TASK_CREATOR)) {
     throw startContractError("SOURCE_SESSION_NOT_FOUND", "sourceSessionId must identify an authenticated logical Session.");
@@ -51,7 +47,7 @@ export function decodeProjectSessionStartCommand(input = {}) {
   return Object.freeze({
     taskId,
     assigneeAgentId,
-    expectedTaskVersion,
+
     providerId: requiredText(input.providerId, "PROVIDER_CAPABILITY_UNAVAILABLE", "providerId"),
     ...optionalSetting(input, "model"),
     ...optionalSetting(input, "reasoningLevel"),

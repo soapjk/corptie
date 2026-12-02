@@ -113,7 +113,7 @@ async function createTaskAndSessionOnce({
     const started = await startProjectSession({
       taskId,
       assigneeAgentId: agentId,
-      expectedTaskVersion: Number(pending.resource_version ?? pending.resourceVersion ?? 1),
+
       providerId: provider,
       ...(runtime.model != null ? { model: runtime.model } : {}),
       ...(runtime.reasoningLevel != null ? { reasoningLevel: runtime.reasoningLevel } : {}),

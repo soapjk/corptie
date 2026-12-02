@@ -951,9 +951,9 @@ for (const mode of ['manual','startup','new','compensatedSession']) test(`unboun
   const workspace=f.store.getTaskWorkspaceContext(task).workspace.workspaceId;
   f.store.db.run("INSERT INTO git_repositories(repository_id,workspace_id,common_git_dir,discovered_at,last_validated_at) VALUES('repo:legacy',?,'/tmp/test-legacy/.git',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",[workspace]);
   f.store.db.run("UPDATE tasks SET creation_state='failed' WHERE id=?",[task.id]);
-  f.store.db.run(`INSERT INTO project_session_startup_operations(startup_operation_id,project_id,task_id,assignee_agent_id,expected_task_version,
+  f.store.db.run(`INSERT INTO project_session_startup_operations(startup_operation_id,project_id,task_id,assignee_agent_id,
     provider_id,repository_id,source_session_id,idempotency_key,request_fingerprint,correlation_id,allocated_at,updated_at,state,error_stage,compensation_state)
-    VALUES('startup:legacy',?,?,?,1,'codex-app-server','repo:legacy','session:parent','key','fingerprint','correlation',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'failed_compensated','worktree_preparation','completed')`,
+    VALUES('startup:legacy',?,?,?,'codex-app-server','repo:legacy','session:parent','key','fingerprint','correlation',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'failed_compensated','worktree_preparation','completed')`,
     [f.project.id,task.id,f.agent.agentId]);
   const audit=(id,event,details)=>f.store.db.run(`INSERT INTO project_session_startup_audit(audit_id,startup_operation_id,event,correlation_id,resource_version,details_json,created_at)
     VALUES(?,'startup:legacy',?,'correlation',1,?,CURRENT_TIMESTAMP)`,[id,event,JSON.stringify(details)]);

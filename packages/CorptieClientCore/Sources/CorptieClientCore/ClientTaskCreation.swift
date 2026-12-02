@@ -10,7 +10,6 @@ public struct ClientTaskCreation: Codable, Sendable {
     public var model: String?
     public var reasoningLevel: String?
     public var parentTaskId: String?
-    public var expectedParentResourceVersion: Int?
 
     // Decode legacy requests, but new requests never use the parent's general
     // resource revision as a creation precondition.
@@ -45,7 +44,6 @@ public struct ClientTaskCreation: Codable, Sendable {
         case model
         case reasoningLevel
         case parentTaskId
-        case expectedParentResourceVersion
     }
 }
 
@@ -113,7 +111,6 @@ extension ClientTaskCreation {
         model = try values.decodeIfPresent(String.self, forKey: .model)
         reasoningLevel = try values.decodeIfPresent(String.self, forKey: .reasoningLevel)
         parentTaskId = try values.decodeIfPresent(String.self, forKey: .parentTaskId)
-        expectedParentResourceVersion = try values.decodeIfPresent(Int.self, forKey: .expectedParentResourceVersion)
     }
 }
 

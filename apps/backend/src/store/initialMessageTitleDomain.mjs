@@ -48,7 +48,7 @@ function snapshot(store, envelope) {
     // Route metadata guards against switching workspaces during generation.
     // Legacy Sessions without a logical route use their row timestamp instead.
     sessionUpdatedAt: logical ? null : row.updated_at, logical,
-    task: task ? { id: task.id, title: task.title, resourceVersion: task.resource_version,
+    task: task ? { id: task.id, title: task.title,
       autoTitleEnabled: task.auto_title_enabled, currentSessionId: task.current_session_id } : null };
   return { expected, session: { id: sessionId, title: session.title, taskId: session.taskId ?? null },
     messageText: String(event.payload?.message?.text ?? '').trim().slice(0, 4000) };

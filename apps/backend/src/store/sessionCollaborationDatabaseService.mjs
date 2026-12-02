@@ -126,7 +126,7 @@ export class SessionCollaborationDatabaseService {
   }
 
   prepareChildTasksBatch(metadata, actorId, input = {}, { dispatchWorkers = true } = {}) {
-    assertKnown(input, ["parentTaskId", "expectedParentResourceVersion", "logicalSessionId",
+    assertKnown(input, ["parentTaskId", "logicalSessionId",
       "userMessageEventId", "userMessageSequence", "turnId", "items"]);
     if (!Array.isArray(input.items) || input.items.length < 1 || input.items.length > 100) {
       throw coded("INVALID_TASK_BATCH_SIZE", "Each request accepts 1-100 items, admitted in groups of ten.", 400);
@@ -184,7 +184,7 @@ export class SessionCollaborationDatabaseService {
     const allocated=this.store.selectOne('SELECT startup_operation_id FROM project_session_startup_operations WHERE task_id=? AND idempotency_key=?',[task.id,`task-create:${input.idempotencyKey}`])
       ??this.store.selectOne('SELECT execution_space_id FROM execution_spaces WHERE task_id=? AND idempotency_key=?',[task.id,`task-create:${input.idempotencyKey}`]);
     const command=allocated&&saved?.startupCommand?saved.startupCommand:{taskId:task.id,assigneeAgentId:task.main_agent_id,
-      expectedTaskVersion:Number(task.resource_version??1),providerId:runtime.providerId,
+      providerId:runtime.providerId,
       ...(runtime.model!=null?{model:runtime.model}:{}),...(runtime.reasoningLevel!=null?{reasoningLevel:runtime.reasoningLevel}:{}),
       title:task.title,idempotencyKey:`task-create:${input.idempotencyKey}`,sourceSessionId:scope.logicalSessionId,dispatchInitialTurn:false};
     if(saved)this.store.db.run('UPDATE tasks SET creation_intent_json=? WHERE id=?',[JSON.stringify({...saved,startupCommand:command}),task.id]);
@@ -218,7 +218,7 @@ export class SessionCollaborationDatabaseService {
   // createTaskAndSession; child persistence additionally requires prepared intent.
   createTask(metadata, actorId, input = {}, creationAuthorization = null, prepared = null) {
     assertKnown(input, ["title", "priority", "agentId",
-      "parentTaskId", "expectedParentResourceVersion",
+      "parentTaskId",
       "providerId", "artifactReference", "fileReference", "logicalSessionId",
       "userMessageEventId", "userMessageSequence", "turnId", "idempotencyKey"]);
     const scope = this.#scope(metadata, actorId, { mutation: true });
@@ -308,12 +308,9 @@ export class SessionCollaborationDatabaseService {
 
   #assertCreationParent(scope, input) {
     if (input.parentTaskId == null) {
-      if (input.expectedParentResourceVersion != null) throw coded("INVALID_TASK_PARENT", "A parent version requires an explicit parent Task.", 400);
       return;
     }
     const id = required(input.parentTaskId, "parentTaskId");
-    // Deprecated transport input: accepted for old clients, never a creation fence.
-    if (input.expectedParentResourceVersion != null && (!Number.isSafeInteger(input.expectedParentResourceVersion) || input.expectedParentResourceVersion < 1)) throw coded("INVALID_TASK_PARENT", "Legacy parent version must be a positive integer.", 400);
     if (!scope.session.projectId || !["projectChat", "worker"].includes(scope.session.sessionKind)) throw coded("COLLABORATION_CREATE_FORBIDDEN", "A bound Project Session is required.", 403);
     if (scope.session.sessionKind === "worker" && id !== scope.session.taskId) throw coded("TASK_PARENT_OUTSIDE_SCOPE", "Worker can create children only under its own bound Task.", 403);
     const parent = this.store.getTask(id);
@@ -324,7 +321,7 @@ export class SessionCollaborationDatabaseService {
 
   #creationIntent(scope, input, authorization) {
     assertKnown(input, ["title", "priority", "agentId", "providerId",
-      "parentTaskId", "expectedParentResourceVersion", "artifactReference", "fileReference", "logicalSessionId",
+      "parentTaskId", "artifactReference", "fileReference", "logicalSessionId",
       "userMessageEventId", "userMessageSequence", "turnId", "idempotencyKey"]);
     this.#assertCreationSource(scope);
     this.#assertCreationParent(scope, input);
@@ -589,7 +586,7 @@ export class SessionCollaborationDatabaseService {
   prepareTaskStart(metadata,actorId,input={}) {
     assertStartKnown(input);const scope=this.#scope(metadata,actorId,{mutation:true});
     if(input.sourceSessionId!==scope.logicalSessionId)throw coded('SOURCE_SESSION_ACTOR_MISMATCH','Project Session command source does not match the authenticated Session.',403);
-    return {taskId:required(input.taskId,'task_id'),assigneeAgentId:input.assigneeAgentId,expectedTaskVersion:Number(input.expectedTaskVersion),
+    return {taskId:required(input.taskId,'task_id'),assigneeAgentId:input.assigneeAgentId,
       providerId:required(input.providerId,'provider_id'),title:optional(input.title),idempotencyKey:input.idempotencyKey,sourceSessionId:input.sourceSessionId};
   }
   completeTaskStart(metadata,actorId,input,started) {
@@ -727,7 +724,7 @@ export class SessionCollaborationDatabaseService {
       return {startupCommand:{
         taskId: task.id,
         assigneeAgentId: agent.agentId,
-        expectedTaskVersion: Number(task.resource_version ?? 1),
+
         providerId: this.store.settings?.().newSessionDefaults?.taskCreation?.providerId ?? this.defaultProviderId,
         title: task.title,
         idempotencyKey: `channel-request:${channelRequest.requestId}:start`,
@@ -886,7 +883,7 @@ function assertStartKnown(input) {
     throw coded("UNKNOWN_START_FIELD", "Project Session start input must be an object.");
   }
   const allowed = new Set([
-    "taskId", "assigneeAgentId", "providerId", "title", "expectedTaskVersion",
+    "taskId", "assigneeAgentId", "providerId", "title",
     "idempotencyKey", "sourceSessionId"
   ]);
   const unknown = Object.keys(input).filter((field) => !allowed.has(field));

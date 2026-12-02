@@ -324,7 +324,7 @@ async function establishProjectSession({ store, source }) {
       }), compensateSession: async () => {}
     }, compensateWorktree: async () => ({ removed: false }) });
   return coordinator.start({ taskId: task.id, assigneeAgentId: agent.agentId,
-    expectedTaskVersion: 1, providerId: "test-provider", idempotencyKey: "benchmark-startup",
+    providerId: "test-provider", idempotencyKey: "benchmark-startup",
     sourceSessionId: "session:benchmark-source" });
 }
 

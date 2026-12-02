@@ -83,8 +83,7 @@ test("batch creation maps references and routes exactly one HTTP request", async
   const calls = [];
   const client = { post: async (path, body) => { calls.push({ path, body }); return { status: "completed" }; } };
   await callCollaborationDynamicTool(client, "corptie_collaboration_tasks_create_batch", {
-    ...directUserEvidence, parent_task_id: "task:parent", expected_parent_resource_version: 5,
-    items: [{ title: "Child", agent_id: "agent:worker", idempotency_key: "batch:child",
+    ...directUserEvidence, parent_task_id: "task:parent", items: [{ title: "Child", agent_id: "agent:worker", idempotency_key: "batch:child",
       artifact_reference: { artifact_id: "artifact:plan", relation: "implementation_spec", required: true, version_policy: "fixed", version: 1 } }]
   });
   assert.equal(calls.length, 1);

@@ -195,7 +195,7 @@ export class ProjectSessionStartupCoordinator {
             taskId: operation.task_id,
             repositoryId: operation.repository_id,
             idempotencyKey: operation.idempotency_key,
-            expectedTaskVersion: operation.expected_task_version, startupTiming: span, sessionContext
+            startupTiming: span, sessionContext
           })), sessionContext, warmup]);
           if (prepared.status === "rejected") throw prepared.reason;
           allocation = prepared.value;
@@ -417,6 +417,11 @@ export class ProjectSessionStartupCoordinator {
     }
     try { return await record(value,effect); }
     catch(error) {
+      if (phase === "bind_provider" && !unknownOutcome(error)
+          && ["START_PROVIDER_CWD_MISMATCH", "START_PROVIDER_CONTEXT_MISMATCH"].includes(error.code)) {
+        await this.#database("resolveProjectSessionStartupEffect", effect, { rejected: true, code: error.code });
+        throw error;
+      }
       // The external effect returned but its evidence did not commit (or its
       // ACK was lost). Preserve the claim even for a local CAS conflict.
       error.outcome="unknown";
@@ -556,7 +561,7 @@ export class ProjectSessionStartupCoordinator {
     return {
       taskId: operation.task_id,
       assigneeAgentId: operation.assignee_agent_id,
-      expectedTaskVersion: operation.expected_task_version,
+
       providerId: operation.provider_id,
       title: operation.requested_title,
       ...(operation.requested_model ? { model: operation.requested_model } : {}),

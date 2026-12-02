@@ -165,7 +165,7 @@ export class PlatformOperationService {
 
   async #tasks(args, binding) {
     assertKnown(args, ["action", "task_id", "target_task_id", "project_id", "title", "agent_id", "provider_id", "dependency_type", "patch",
-      "logical_session_id", "user_message_event_id", "user_message_sequence", "turn_id", "idempotency_key", "expected_parent_resource_version"]);
+      "logical_session_id", "user_message_event_id", "user_message_sequence", "turn_id", "idempotency_key"]);
     switch (required(args.action, "action")) {
       case "list": return args.project_id ? this.projectService.listTasksByProject(args.project_id) : this.projectService.listTasks();
       case "get": return this.projectService.getTask(required(args.task_id, "task_id"));
@@ -213,7 +213,7 @@ export class PlatformOperationService {
         agentId: required(args.agent_id, "agent_id"),
         providerId: required(args.provider_id, "provider_id"),
         taskId: optional(args.task_id),
-        expectedTaskVersion: args.task_id ? positiveInteger(args.resource_version, "resource_version") : undefined,
+
         title: args.title ?? undefined,
         prompt: optional(args.prompt),
         sourceSessionId: binding.logicalSessionId ?? binding.actorSessionId,
@@ -314,7 +314,7 @@ export class PlatformOperationService {
           agentId: required(args.agent_id, "agent_id"),
           providerId: required(args.provider_id, "provider_id"),
           taskId: required(args.task_id, "task_id"),
-          expectedTaskVersion: positiveInteger(args.resource_version, "resource_version"),
+
           title: optional(args.title),
           prompt: null,
           sourceSessionId: binding.logicalSessionId ?? binding.actorSessionId,
@@ -358,7 +358,6 @@ function receiptTarget(tool, args, result) {
 function digest(value) { return createHash("sha256").update(stableJson(value)).digest("hex"); }
 function required(value, field) { const text = typeof value === "string" ? value.trim() : ""; if (!text) throw coded("INVALID_INPUT", `${field} is required.`); return text; }
 function optional(value) { const text = typeof value === "string" ? value.trim() : ""; return text || null; }
-function positiveInteger(value, field) { const result = Number(value); if (!Number.isInteger(result) || result < 1) throw coded("TASK_VERSION_CONFLICT", `${field} must be a positive integer.`); return result; }
 function array(value) { return Array.isArray(value) ? value : []; }
 function compact(value) { return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined)); }
 function plainObject(value, field) { if (!value || typeof value !== "object" || Array.isArray(value)) throw coded("INVALID_INPUT", `${field} must be an object.`); return value; }

@@ -1143,7 +1143,7 @@ final class EntityAPIClient: ObservableObject {
         let command = ProjectSessionStartRequest(
             taskId: taskId,
             assigneeRoleId: roleId,
-            expectedTaskVersion: task.resourceVersion,
+
             providerId: providerId,
             title: title,
             idempotencyKey: idempotencyKey,

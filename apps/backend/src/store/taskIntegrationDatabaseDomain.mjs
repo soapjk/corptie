@@ -23,7 +23,7 @@ export function bindIntegrationAssessment(store,snapshot,assessment) {
 import {randomBytes} from "node:crypto";
 import {isMainThread} from "node:worker_threads";
 class TaskIntegrationDatabase {
- constructor(store,context={}){if(isMainThread)throw new Error("Integration data requires database Worker.");this.store=store;this.now=()=>new Date(context.now);this.snapshot=context.snapshot;this.expectedTask=context.expectedTask;}
+ constructor(store,context={}){if(isMainThread)throw new Error("Integration data requires database Worker.");this.store=store;this.now=()=>new Date(context.now);this.snapshot=context.snapshot;}
  assertRevisions(graph){return assertIntegrationRevisions(this.store,graph);}
  validateSnapshotForAssessment(task,input){const row=this.store.selectOne("SELECT * FROM task_integration_snapshots WHERE snapshot_id=? AND task_id=?",[input.integrationSnapshotId,task.id]);if(!row)throw fail("INTEGRATION_ACCEPTANCE_REQUIRED");return JSON.parse(row.payload_json);}
  readStatus(taskId,{receiptId}){return {taskId,receiptId};}
@@ -67,7 +67,6 @@ class TaskIntegrationDatabase {
     if(!snapshot || snapshot.parentTaskId!==taskId) throw fail("INTEGRATION_ACCEPTANCE_REQUIRED");
     this.assertRevisions(snapshot);
     const task=this.store.getTask(taskId);
-    if(this.expectedTask && task.resource_version!==this.expectedTask.resource_version)throw fail("INTEGRATION_ACCEPTANCE_STALE");
     const intentId=`integration_user_intent:${hierarchyDigest([taskId,input.requestId])}`;
     const existing=this.store.selectOne("SELECT * FROM task_integration_acceptances WHERE receipt_id=? AND task_id=?",[intentId,taskId]);
     if(existing) {

@@ -901,7 +901,7 @@ export function handleEntityHttpRequest({
           ?? readSettings().newSessionDefaults?.taskCreation?.providerId ?? defaultSessionProviderId;
         const idempotencyKey = input.idempotencyKey ?? input.id;
         const { providerId: _providerId, sourceSessionId: _sourceSessionId,
-          model, reasoningLevel, expectedParentResourceVersion: _legacyParentVersion,
+          model, reasoningLevel,
           idempotencyKey: _idempotencyKey, ...taskInput } = input;
         const created = await createTaskAndSession({
           settings: readSettings,
@@ -1161,7 +1161,7 @@ export function handleEntityHttpRequest({
         const taskId = decodeURIComponent(taskStartMatch[1]);
         const input = await readJson(request);
         const allowed = new Set([
-          "taskId", "assigneeAgentId", "expectedTaskVersion", "providerId", "title",
+          "taskId", "assigneeAgentId", "providerId", "title",
           "idempotencyKey", "sourceSessionId", "dispatchInitialTurn", "initialPrompt",
           "model", "reasoningLevel"
         ]);
@@ -1227,7 +1227,7 @@ export function handleEntityHttpRequest({
         rejectSessionAvatarInput(input);
         const forbiddenStartFields = [
           "taskId", "agentId", "requestedAgentId", "assigneeAgentId",
-          "expectedTaskVersion", "idempotencyKey", "sourceSessionId"
+          "idempotencyKey", "sourceSessionId"
         ].filter((field) => Object.hasOwn(input, field));
         if (forbiddenStartFields.length > 0) {
           throw apiError(

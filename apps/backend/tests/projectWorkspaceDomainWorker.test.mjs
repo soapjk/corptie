@@ -34,7 +34,7 @@ async function fixture(fault=null, taskId="task:one", prepareSeed=null){
   const options={...paths,readConcurrency:1,startupTimeoutMs:10000,...(fault?{createWorker: testWorkerAt(new URL('./fixtures/messageDomainDelayedAcknowledgementWorker.mjs',import.meta.url)),writeTimeoutMs:250,config:{messageDomainTestFault:{method:fault,delayMs:1000}}}:{})};
   store=new AsyncCorptieStore(options);await store.initialize();
   const counts={prepare:0,create:0,bind:0,activate:0,compensate:0};
-  const input={taskId:task.id,sourceSessionId:'session:source',assigneeAgentId:'agent:worker',expectedTaskVersion:task.resource_version,providerId:'provider:test',idempotencyKey:'start-one'};
+  const input={taskId:task.id,sourceSessionId:'session:source',assigneeAgentId:'agent:worker',providerId:'provider:test',idempotencyKey:'start-one'};
   const allocation={repositoryId:'repository:one',worktreeId:'worktree:one',canonicalWorktreePath:path,headIdentity:{kind:'branch',branch:'task/one'},sourceCommitOid:oid,sourceTreeOid:treeOid,baseRef:'main',repositoryInventoryVersion:'inventory:one',workspaceResourceVersion:1,reused:false};
   const service=()=>new ProjectSessionStartupCoordinator({store,leaseOwner:'test-owner',authorizeStart:command=>store.authorizeProjectSessionStartup(command),
    prepareWorktree:async({startupOperationId})=>{counts.prepare++;return {...allocation,createdByStartupOperationId:startupOperationId};},
@@ -52,9 +52,9 @@ async function fixture(fault=null, taskId="task:one", prepareSeed=null){
  }catch(error){await seed.close().catch(()=>{});await store?.close().catch(()=>{});await rm(directory,{recursive:true,force:true});throw error;}
 }
 
-test('Project startup keeps authorization and version arbitration in the real writer',async()=>{
+test('Project startup keeps concurrent ownership arbitration in the real writer',async()=>{
  const f=await fixture();try{
-  await assert.rejects(f.store.allocateProjectSessionStartup(f.context,{...f.input,expectedTaskVersion:f.input.expectedTaskVersion+1}),{code:'TASK_VERSION_CONFLICT'});
+  await f.store.projectTaskUpdateTask(f.input.taskId,{title:'Updated_title'});
   const claims=await Promise.allSettled([f.store.allocateProjectSessionStartup(f.context,f.input),f.store.allocateProjectSessionStartup(f.context,{...f.input,idempotencyKey:'another'})]);
   assert.equal(claims.filter(value=>value.status==='fulfilled').length,1);
   assert.equal(claims.find(value=>value.status==='rejected').reason.code,'START_ALREADY_IN_PROGRESS');
@@ -136,6 +136,15 @@ test('lost runtime release claim resolves unknown and fences restore after resta
   await recovered.restore('assistant:release');
   assert.equal(resumes,1);
  }finally{await f.close();}
+});
+
+test('task metadata changes do not invalidate a deletion request', async t => {
+ const f = await fixture();
+ t.after(() => f.close());
+ const operation = await f.store.beginAuthorizedTaskDeletion('task:one', {
+   actor: {type:'user', id:'user:local-macos'}, target: {taskResourceVersion:0}
+ }, 'delete:metadata-change');
+ assert.equal(operation.state, 'queued');
 });
 
 test('lost Task tombstone ACK reconciles only its persisted cleanup owner after restart',async()=>{

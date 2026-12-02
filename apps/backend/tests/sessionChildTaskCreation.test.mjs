@@ -69,7 +69,7 @@ async function fixture(t, providerId = "codex-app-server") {
   // Match server order: collaboration is constructed before startup service.
   startupService = starter;
   const input = (patch = {}) => ({ title: "Child", agentId: agent.agentId, parentTaskId: root.id,
-    expectedParentResourceVersion: store.getTask(root.id).resource_version, ...evidence(), idempotencyKey: "child:one", ...patch });
+    ...evidence(), idempotencyKey: "child:one", ...patch });
   return { store, namedStore, core, projectService, project, root, agent, service, source, open, evidence, starts, starter, proofs, input };
 }
 
@@ -94,7 +94,7 @@ test("ordinary Worker creates and replays a child without platform administratio
     assert.equal((await f.service.createTaskAndSession(f.source, f.agent.agentId, input)).task.id, created.task.id);
     assert.equal(f.starts.length, 1);
     assert.equal(replay.task.creation_intent_json, undefined);
-    await assert.rejects(f.service.createTaskAndSession(f.source, f.agent.agentId, { ...input, parentTaskId: null, expectedParentResourceVersion: undefined }), { code: "IDEMPOTENCY_CONFLICT" });
+    await assert.rejects(f.service.createTaskAndSession(f.source, f.agent.agentId, { ...input, parentTaskId: null }), { code: "IDEMPOTENCY_CONFLICT" });
     await assert.rejects(f.service.createTaskAndSession(f.source, f.agent.agentId, { ...input, title: "Other" }), { code: "IDEMPOTENCY_CONFLICT" });
   });
 });
@@ -103,12 +103,11 @@ test("autonomous single and batch creation need no user message or turn evidence
   for(const provider of ["codex-app-server","claude-sdk","openclacky"]) await t.test(provider,async t=>{
     const f=await fixture(t,provider);
     const input={title:"Autonomous",agentId:f.agent.agentId,parentTaskId:f.root.id,
-      expectedParentResourceVersion:f.store.getTask(f.root.id).resource_version,idempotencyKey:"autonomous:one"};
+      idempotencyKey:"autonomous:one"};
     const single=await f.service.createTaskAndSession(f.source,f.agent.agentId,input);
     assert.equal(single.task.parentTaskId,f.root.id);
     const batch=await f.service.createChildTasksBatch(f.source,f.agent.agentId,{
-      parentTaskId:f.root.id,expectedParentResourceVersion:f.store.getTask(f.root.id).resource_version,
-      items:Array.from({length:3},(_,index)=>({title:`Autonomous_${index}`,agentId:f.agent.agentId,idempotencyKey:`autonomous:batch:${index}`}))});
+      parentTaskId:f.root.id,items:Array.from({length:3},(_,index)=>({title:`Autonomous_${index}`,agentId:f.agent.agentId,idempotencyKey:`autonomous:batch:${index}`}))});
     assert.equal(batch.succeeded,3);assert.equal(f.starts.length,4);
     assert.equal((await f.service.capabilities(f.source,f.agent.agentId)).taskCreation.requiresExplicitUserIntent,false);
     assert.ok(batch.results.every(item=>f.store.getTaskCreationOrigin(item.result.task.id).creationContextMessageId===null));
@@ -235,7 +234,6 @@ test("child tool schema and HTTP adapter preserve parent and exact authenticated
   const f = await fixture(t), input = f.input(), tool = collaborationDynamicTools.find(tool => tool.name === "corptie_collaboration_tasks_create");
   const validate = new Ajv({ strict: false }).compile(tool.inputSchema);
   const wire = { title: input.title, agent_id: input.agentId, parent_task_id: input.parentTaskId,
-    expected_parent_resource_version: input.expectedParentResourceVersion,
     idempotency_key: input.idempotencyKey};
   assert.equal(validate(wire), true);
   const bad = { ...wire }; delete bad.expected_parent_resource_version; assert.equal(validate(bad), true);
@@ -316,16 +314,14 @@ test("parent Sessions decide child count without a natural-language numeric quot
 });
 
 function batchInput(f, count = 3, prefix = "batch") {
-  return { parentTaskId: f.root.id, expectedParentResourceVersion: f.store.getTask(f.root.id).resource_version,
-    ...f.evidence(f.source, "请创建子任务来分工，具体数量你决定"),
+  return { parentTaskId: f.root.id, ...f.evidence(f.source, "请创建子任务来分工，具体数量你决定"),
     items: Array.from({ length: count }, (_, index) => ({ title: `Child_${prefix}_${index}`, agentId: f.agent.agentId,
       idempotencyKey: `${prefix}:${index}`})) };
 }
 
 test("batch schema, dynamic tool and HTTP endpoint create multiple children in one request", async t => {
   const f = await fixture(t), input = batchInput(f), definition = collaborationDynamicTools.find(tool => tool.name === "corptie_collaboration_tasks_create_batch");
-  const wire = { parent_task_id: input.parentTaskId, expected_parent_resource_version: input.expectedParentResourceVersion,
-    items: input.items.map(item => ({ title: item.title, agent_id: item.agentId, idempotency_key: item.idempotencyKey})) };
+  const wire = { parent_task_id: input.parentTaskId, items: input.items.map(item => ({ title: item.title, agent_id: item.agentId, idempotency_key: item.idempotencyKey})) };
   const validate = new Ajv({ strict: false }).compile(definition.inputSchema);
   assert.equal(validate(wire), true);
   assert.equal(validate({ ...wire, items: [] }), false);
@@ -433,9 +429,9 @@ for (const provider of ['codex-app-server','claude-sdk','openclacky']) test(`chi
  t.after(()=>{TaskWorktreeHierarchyService.prototype.validateCreate=original;});
  const created=await f.service.createTaskAndSession(f.source,f.agent.agentId,intent);
  assert.equal(created.task.parentTaskId,f.root.id);assert.equal(f.starts.length,1);
- const replay=await f.service.createTaskAndSession(f.source,f.agent.agentId,{...intent,expectedParentResourceVersion:999999});
+ const replay=await f.service.createTaskAndSession(f.source,f.agent.agentId,{...intent});
  assert.equal(replay.task.id,created.task.id);assert.equal(f.starts.length,1);
- const legacy=await f.service.createTaskAndSession(f.source,f.agent.agentId,{...intent,title:'Legacy_child',idempotencyKey:'legacy-version',expectedParentResourceVersion:1});
+ const legacy=await f.service.createTaskAndSession(f.source,f.agent.agentId,{...intent,title:'Legacy_child',idempotencyKey:'legacy-version'});
  assert.equal(legacy.task.parentTaskId,f.root.id);assert.equal(f.starts.length,2);
  const batch=await f.service.createChildTasksBatch(f.source,f.agent.agentId,{parentTaskId:f.root.id,
    items:[{title:'Batch_child_one',agentId:f.agent.agentId,idempotencyKey:'batch-one'},

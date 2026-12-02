@@ -36,9 +36,8 @@ export function createProjectChatOperationDomain(store){
   }
   if(tool==='corptie_project_task_start'){
    const task=taskIn(project,args.task_id),agentId=text(args.agent_id,'agent_id');
-   if(!project.contributorAgentIds.includes(agentId))fail('AGENT_OUTSIDE_PROJECT');
-   if(!Number.isInteger(args.resource_version)||args.resource_version<1)fail('TASK_VERSION_CONFLICT');
-   return {taskId:task.id,assigneeAgentId:agentId,expectedTaskVersion:args.resource_version,
+   if(!store.getAgent(agentId))fail('AGENT_NOT_FOUND');
+   return {taskId:task.id,assigneeAgentId:agentId,
     providerId:args.provider_id??store.settings().newSessionDefaults?.taskCreation?.providerId??store.defaultProviderId,
     ...(args.title?{title:args.title}:{}),idempotencyKey:text(args.idempotency_key,'idempotency_key'),sourceSessionId:session.id};
   }

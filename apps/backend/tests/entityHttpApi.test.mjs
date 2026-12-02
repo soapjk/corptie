@@ -94,7 +94,7 @@ function projectSessionStartRequest(task, assigneeAgentId, providerId, suffix, t
     body: {
       taskId: task.id,
       assigneeAgentId,
-      expectedTaskVersion: Number(task.resource_version ?? task.resourceVersion ?? 1),
+
       providerId,
       ...(title ? { title } : {}),
       idempotencyKey: `start:${suffix}`,

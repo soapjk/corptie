@@ -184,7 +184,7 @@ async function fixture(overrides = {}) {
 
 function input(key = "start:one") {
   return {
-    taskId: "task:one", assigneeAgentId: "agent:worker", expectedTaskVersion: 1,
+    taskId: "task:one", assigneeAgentId: "agent:worker",
     providerId: "codex-app-server", idempotencyKey: key, sourceSessionId: "session:source"
   };
 }
@@ -407,7 +407,7 @@ test("Store exposes only the Revision 2 startup authority and no legacy start ta
       f.store.selectAll("PRAGMA table_info(project_session_startup_operations)").map((column) => column.name)
     );
     assert.equal(startupColumns.has("assignee_agent_id"), true);
-    assert.equal(startupColumns.has("expected_task_version"), true);
+    assert.equal(startupColumns.has("expected_task_version"), false);
     assert.equal(startupColumns.has("source_session_id"), true);
     assert.equal(startupColumns.has("requested_agent_id"), false);
     const legacyColumns = new Set([
@@ -524,19 +524,22 @@ test("restart recovery dispatches a ready receipt whose initial Turn was not dur
 });
 
 test("different idempotency keys cannot create concurrent startup operations for one Task", async () => {
-  let release;
-  const gate = new Promise((resolve) => { release = resolve; });
-  const f = await fixture({ createSession: async () => gate });
+  const entered = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  const f = await fixture({ createSession: async () => {
+    entered.resolve();
+    await gate.promise;
+  } });
   try {
-    const first = f.service.start(input("start:first"));
-    await new Promise((resolve) => setImmediate(resolve));
+    const first = assert.rejects(f.service.start(input("start:first")), { code: "START_SESSION_CREATION_FAILED" });
+    await entered.promise;
     await assert.rejects(async () => f.service.start(input("start:second")), {
       code: "START_ALREADY_IN_PROGRESS"
     });
     assert.equal(f.store.selectOne("SELECT COUNT(*) AS count FROM project_session_startup_operations").count, 1);
     const error = new Error("stop first"); error.code = "PROVIDER_UNAVAILABLE";
-    release(Promise.reject(error));
-    await assert.rejects(() => first, { code: "START_SESSION_CREATION_FAILED" });
+    gate.reject(error);
+    await first;
   } finally { await cleanup(f); }
 });
 
@@ -597,7 +600,7 @@ test("receipt write failure rolls back ready state atomically", async () => {
       f.store.selectOne("SELECT state FROM project_session_startup_operations").state,
       "ready"
     );
-    assert.equal(f.calls.activate, 1);
+    assert.equal(f.calls.activate, 0, "The first turn must wait for the ready receipt");
   } finally { await cleanup(f); }
 });
 
@@ -729,11 +732,11 @@ test("backend reopen recovers an expired worktree_prepared lease without duplica
     const allocation = { ...f.allocation, createdByStartupOperationId: operationId };
     f.store.db.run(
       `INSERT INTO project_session_startup_operations (
-        startup_operation_id, project_id, task_id, assignee_agent_id, expected_task_version, provider_id,
+        startup_operation_id, project_id, task_id, assignee_agent_id, provider_id,
         repository_id, source_session_id, idempotency_key, request_fingerprint, source, state, worktree_id,
         allocation_json, lease_owner, lease_expires_at, correlation_id, allocated_at,
         worktree_prepared_at, updated_at, resource_version
-      ) VALUES (?, 'work:one', 'task:one', 'agent:worker', 1, 'codex-app-server',
+      ) VALUES (?, 'work:one', 'task:one', 'agent:worker', 'codex-app-server',
         'repository:one', 'session:source', 'start:crashed', 'fingerprint', 'test', 'worktree_prepared',
         'worktree:one', ?, 'dead-process', '2026-08-30T00:00:00.001Z', 'correlation:crash', ?, ?, ?, 2)`,
       [operationId, JSON.stringify(allocation), now, now, now]

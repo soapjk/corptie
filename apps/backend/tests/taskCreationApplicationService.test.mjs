@@ -91,7 +91,7 @@ test("creation starts with the committed post-event version, not the returned sn
     ...f, taskInput: { projectId: "work:one", title: "New", mainAgentId: "agent:worker" },
     sourceSessionId: "session:source", providerId: "provider:test", idempotencyKey: "post-event"
   });
-  assert.equal(f.startCommands[0].expectedTaskVersion, 2);
+  assert.equal(Object.hasOwn(f.startCommands[0], "expectedTaskVersion"), false);
   assert.equal(f.startCommands[0].dispatchInitialTurn, false);
 });
 
