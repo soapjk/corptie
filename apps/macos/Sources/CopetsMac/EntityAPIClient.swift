@@ -446,7 +446,7 @@ final class EntityAPIClient: ObservableObject {
             }
             notificationID = accepted.operation.operationId
             var operation = accepted.operation
-            while operation.state == "queued" || operation.state == "running" {
+            while ["queued", "running"].contains(operation.state) && operation.stage != "outcome_unknown" {
                 try await Task.sleep(for: .milliseconds(350))
                 let statusURL = baseURL.appending(path: "task-deletion-operations/\(operation.operationId)")
                 let (statusData, statusResponse) = try await URLSession.shared.data(from: statusURL)
