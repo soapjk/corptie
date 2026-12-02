@@ -3,6 +3,23 @@ import XCTest
 @testable import CorptieMac
 
 final class ConsoleProjectIconTests: XCTestCase {
+    func testWebFrontendIconWithAndWithoutHTMLDeclaration() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let assets = root.appendingPathComponent("web/public")
+        try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = ConsoleProjectIconSource(avatar: nil, root: root.path)
+        let favicon = assets.appendingPathComponent("favicon.svg")
+        try Data(#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24"/></svg>"#.utf8)
+            .write(to: favicon)
+        let conventional = await ConsoleProjectIconLoader().image(for: source)
+        XCTAssertNotNil(conventional)
+        try FileManager.default.moveItem(at: favicon, to: assets.appendingPathComponent("brand.svg"))
+        try Data("<link rel='icon' href='/brand.svg'>".utf8).write(to: root.appendingPathComponent("web/index.html"))
+        let declared = await ConsoleProjectIconLoader().image(for: source)
+        XCTAssertNotNil(declared)
+    }
+
     func testDeclarationFallbackAndCorptieAppIcon() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

@@ -39,24 +39,33 @@ actor ConsoleProjectIconLoader {
         for name in Self.candidates {
             if let file = local(name), let image = thumbnail(file) { return image }
         }
-        for name in ["index.html", "public/index.html", "src/index.html"] {
-            guard let file = local(name), let handle = try? FileHandle(forReadingFrom: file) else { continue }
-            defer { try? handle.close() }
-            guard let data = try? handle.read(upToCount: 128 * 1024) else { continue }
-            let html = String(decoding: data, as: UTF8.self)
-            for tag in html.matches(of: #/(?i)<link\b[^<>]*>/#) {
-                let text = tag.output
-                guard text.contains(#/(?i)\brel\s*=\s*["'](?:shortcut\s+)?icon["']/#),
-                      let match = text.firstMatch(of: #/(?i)\bhref\s*=\s*["']([^"'?#]+)/#) else { continue }
-                let href = String(match.1)
-                guard !href.contains(":"), !href.hasPrefix("//") else { continue }
-                let relative = String(href.drop(while: { $0 == "/" }))
-                for candidate in ["public/" + relative, relative] {
-                    if let file = local(candidate), let image = thumbnail(file) { return image }
+        func declaredIcon(prefix: String) -> CGImage? {
+            for name in ["index.html", "public/index.html", "src/index.html"] {
+                guard let file = local(prefix + name), let handle = try? FileHandle(forReadingFrom: file) else { continue }
+                defer { try? handle.close() }
+                guard let data = try? handle.read(upToCount: 128 * 1024) else { continue }
+                let html = String(decoding: data, as: UTF8.self)
+                for tag in html.matches(of: #/(?i)<link\b[^<>]*>/#) {
+                    let text = tag.output
+                    guard text.contains(#/(?i)\brel\s*=\s*["'](?:shortcut\s+)?icon["']/#),
+                          let match = text.firstMatch(of: #/(?i)\bhref\s*=\s*["']([^"'?#]+)/#) else { continue }
+                    let href = String(match.1)
+                    guard !href.contains(":"), !href.hasPrefix("//") else { continue }
+                    let relative = String(href.drop(while: { $0 == "/" }))
+                    for candidate in ["public/" + relative, relative] {
+                        if let file = local(prefix + candidate), let image = thumbnail(file) { return image }
+                    }
                 }
             }
+            return nil
         }
-        return local("web/favicon.png").flatMap(thumbnail)
+        if let image = declaredIcon(prefix: "") { return image }
+        guard let web = local("web"), (try? web.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { return nil }
+        if let image = declaredIcon(prefix: "web/") { return image }
+        for name in ["public/favicon.svg", "public/favicon.ico", "public/favicon.png", "favicon.png", "favicon.svg", "favicon.ico"] {
+            if let file = local("web/" + name), let image = thumbnail(file) { return image }
+        }
+        return nil
     }
 
     private func thumbnail(_ file: URL) -> CGImage? {
