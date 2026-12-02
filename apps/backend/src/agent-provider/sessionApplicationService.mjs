@@ -382,7 +382,16 @@ export class SessionApplicationService {
       );
     }
     if (toolHost?.materialization?.status === "applying") {
-      await this.toolHostService.confirmPreparedSession(toolHost);
+      await this.toolHostService.confirmPreparedSession(toolHost, {
+        refresh: async () => {
+          const current = await this.referenceFor(options.lookupSessionId ?? reference.sessionId);
+          assertSameBinding(reference, current);
+          assertSameToolScope(reference, current);
+          assertExpectedBinding(current, options);
+          providerSession = await this.registry.invoke(reference.providerId,
+            AGENT_PROVIDER_CAPABILITIES.SESSION_RESUME, current, { ...readinessContext, toolHost });
+        }
+      });
     }
     const materialization = await this.#ensureDomains(readinessContext, desiredDomains);
     const current = await this.referenceFor(options.lookupSessionId ?? reference.sessionId);

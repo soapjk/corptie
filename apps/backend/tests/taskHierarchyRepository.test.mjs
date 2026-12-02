@@ -224,6 +224,9 @@ test("sidebar follows creation before allocation, blocked recovery and purge thr
       [id,child.id,createdAt,JSON.stringify({phase:state==="idle"?"execution":"verification",state,verificationAt})]);
   }
   assert.equal(summary(child.id).activity.state,"idle");
+  store.db.run("INSERT INTO verification_budgets(instruction_id,task_id,session_id,limit_count,created_at) VALUES('instruction',?,'session',3,'01')",[child.id]);
+  store.db.run("INSERT INTO verification_budget_charges(instruction_id,execution_id,status,created_at,executor_task_id) VALUES('instruction','check','passed','05',?)",[child.id]);
+  assert.deepEqual(summary(child.id).activity,{phase:"verification",state:"passed",reason:"",verificationAt:"05"});
   store.db.run(`INSERT INTO child_task_delivery_operations
     (operation_id,child_task_id,parent_task_id,project_id,approval_operation_id,snapshot_json,actor_json,state,phase,error_code,error_message,created_at,updated_at)
     VALUES ('delivery:pause',?,?,?,'approval','{}','{}','waiting','code','CHILD_PAUSED_BY_USER','恢复自动推进','now','now')`,[child.id,root.id,project.id]);

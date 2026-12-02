@@ -17,6 +17,7 @@ export function readChildOutlineActivity(selectAll, ids) {
       json_extract(j.details_json,'$.conflictResolution.decisionNotice.messageId') message_id,
       json_extract(j.details_json,'$.conflictResolution.decisionNotice.body') question,
       json_extract(op.progress_json,'$.preserveStartup.startupId') retained_startup,op.phase AS delivery_phase,op.state AS delivery_state,op.error_code AS delivery_error_code,COALESCE(op.error_message,op.error_code) AS delivery_error,
+      charge.status AS verification_status,charge.created_at AS verification_at,json_extract(a.state_json,'$.verificationAt') AS assignment_verification_at,
       json_extract(a.state_json,'$.phase') AS assignment_phase,json_extract(a.state_json,'$.state') AS assignment_state,
       json_extract(a.state_json,'$.reclamationRequested') AS reclaim_requested,substr(json_extract(a.state_json,'$.reason'),1,512) AS assignment_reason
     FROM tasks t LEFT JOIN sessions s ON s.id=t.current_session_id LEFT JOIN child_reclamation_receipts cr ON cr.task_id=t.id LEFT JOIN coordination_shadow_reclamation r ON r.task_id=t.id
@@ -26,6 +27,9 @@ export function readChildOutlineActivity(selectAll, ids) {
     LEFT JOIN coordination_progress_assignments a ON a.rowid=(SELECT rowid FROM coordination_progress_assignments
       WHERE task_id=t.id AND state_json IS NOT NULL
       ORDER BY MAX(created_at,COALESCE(json_extract(state_json,'$.verificationAt'),'')) DESC,created_at DESC,rowid DESC LIMIT 1)
+    LEFT JOIN verification_budget_charges charge ON charge.rowid=(SELECT rowid FROM verification_budget_charges
+      WHERE instruction_id IN (SELECT instruction_id FROM verification_budgets WHERE task_id=t.id)
+        AND (executor_task_id=t.id OR executor_task_id IS NULL) ORDER BY created_at DESC,rowid DESC LIMIT 1)
     WHERE t.parent_task_id IS NOT NULL AND (t.id IN (${params}) OR
       t.parent_task_id IN (${params}))
       AND (t.deletion_status IS NOT 'deleted' OR r.task_id IS NOT NULL OR cr.phase='purge')`,
@@ -62,11 +66,19 @@ export function readChildOutlineActivity(selectAll, ids) {
       phase = row.assignment_phase === "preparation" ? "execution" : row.assignment_phase;
       state = row.assignment_state;
       reason = row.assignment_reason;
+      if (!row.reclaim_requested && row.verification_status === "passed" &&
+          row.verification_at >= (row.assignment_verification_at || "") &&
+          (phase === "verification" || (phase === "execution" && state === "idle"))) {
+        phase = "verification";
+        state = "passed";
+        reason = "";
+      }
       if (row.reclaim_requested && !["delivery","reclamation"].includes(phase)) phase = "reclamation_request";
     } else if (row.session_status === "running") {
       phase = "execution"; state = "running";
     } else continue;
     const activity = {phase:phase || "execution",state,reason:String(reason || "").slice(0,512)};
+    if (phase === "verification") activity.verificationAt = state === "passed" ? row.verification_at : row.assignment_verification_at;
     if (phase === "code_delivery" || phase === "conflict_resolution") {
       if (row.conflict_session) {
         activity.phase = "conflict_resolution";

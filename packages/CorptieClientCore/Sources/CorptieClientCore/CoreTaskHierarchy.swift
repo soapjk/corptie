@@ -24,6 +24,7 @@ public struct ChildOutlineActivity: Codable, Sendable, Hashable {
     public let state: String
     public let reason: String
 
+    public var verificationAt: String? = nil
     public var jobId: String? = nil
     public var sessionId: String? = nil
     public var messageId: String? = nil
@@ -35,6 +36,7 @@ public struct ChildOutlineActivity: Codable, Sendable, Hashable {
         if state == "accepted" { return "已验收" }
         if state == "delivered" { return phase == "reclamation_request" ? "已回收" : "已交付" }
         switch (phase, state) {
+        case ("verification", "passed"): return "最近验证通过"
         case ("verification", "queued"): return "验证待启动"
         case ("verification", "running"): return "验证中"
         case ("verification", "blocked"): return "验证受阻"
