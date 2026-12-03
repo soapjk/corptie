@@ -10,11 +10,12 @@ export class TaskRepository {
     return this.selectAll(`SELECT d.dispatch_id AS dispatchId,d.target_task_id AS taskId,
       COALESCE(substr(t.title,1,120),'准备子任务') AS title,
       CASE WHEN d.status='running' AND s.status='blocked' THEN 'blocked' ELSE d.status END AS status,d.error_code AS errorCode,d.error_message AS errorMessage
-      FROM task_coordination_dispatches d LEFT JOIN tasks t ON t.id=d.target_task_id LEFT JOIN sessions s ON s.id=t.current_session_id
+      FROM task_coordination_dispatches d LEFT JOIN task_presentation t ON t.id=d.target_task_id LEFT JOIN sessions s ON s.id=t.current_session_id
       WHERE d.parent_task_id=? ORDER BY d.created_at DESC,d.dispatch_id LIMIT ?`, [parentTaskId, Math.max(1, Math.min(20, limit))]);
   }
-  constructor({ hierarchy, getDatabase, selectOne, selectAll, runInTransaction, scheduleSave, getProject, getWorkspace, getGitRepositoryForWorkspace, listSessionsByTask, hasPendingScheduledWakeForTask, recordRejectedTaskCompletionBypass, getSession, getSessionEvent, assertAssignableAgent }) {
+  constructor({ hierarchy, renameSession, getDatabase, selectOne, selectAll, runInTransaction, scheduleSave, getProject, getWorkspace, getGitRepositoryForWorkspace, listSessionsByTask, hasPendingScheduledWakeForTask, recordRejectedTaskCompletionBypass, getSession, getSessionEvent, assertAssignableAgent }) {
     this.hierarchy = hierarchy;
+    this.renameSession = renameSession;
     this.getDatabase = getDatabase;
     this.selectOne = selectOne;
     this.selectAll = selectAll;
@@ -55,12 +56,11 @@ export class TaskRepository {
     this.runInTransaction(() => {
       this.hierarchy.assertParentForCreate({ ...normalized, ...constraints });
       this.db.run(
-        `INSERT INTO tasks (id, project_id, title, priority, lifecycle_state, main_agent_id, auto_title_enabled, created_at, updated_at, parent_task_id, creation_state, processing_source, processing_job_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO tasks (id, project_id, priority, lifecycle_state, main_agent_id, auto_title_enabled, created_at, updated_at, parent_task_id, creation_state, processing_source, processing_job_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           id,
           normalized.projectId,
-          normalized.title,
           normalized.priority ?? "medium",
           normalized.lifecycleState ?? "todo",
           normalized.mainAgentId ?? null,
@@ -80,6 +80,7 @@ export class TaskRepository {
         [id, origin.originType, origin.creatorSessionId, origin.creationContextTaskId,
           origin.creationContextMessageId, origin.operationId, now]
       );
+      this.db.run("INSERT INTO task_start_title_inputs VALUES (?,?)", [id, normalized.title]);
       if (normalized.parentTaskId) this.hierarchy.bumpHierarchyRevision(normalized.parentTaskId);
     });
     this.scheduleSave();
@@ -125,7 +126,7 @@ export class TaskRepository {
   listTasks(options = {}) {
     const includeCompleted = options.includeCompleted !== false;
     return this.selectAll(
-      `SELECT * FROM tasks
+      `SELECT * FROM task_presentation
        WHERE COALESCE(deletion_status, '') <> 'deleted' AND creation_state='ready'
          ${includeCompleted ? "" : "AND lifecycle_state <> 'done'"}
        ORDER BY created_at ASC`
@@ -134,7 +135,7 @@ export class TaskRepository {
 
   listTasksByProject(projectId) {
     return this.selectAll(
-      `SELECT * FROM tasks
+      `SELECT * FROM task_presentation
        WHERE project_id = ? AND COALESCE(deletion_status, '') <> 'deleted' AND creation_state='ready'
        ORDER BY created_at ASC`,
       [projectId]
@@ -158,7 +159,7 @@ export class TaskRepository {
     const completionRankSQL = "CASE WHEN tasks.lifecycle_state = 'done' THEN 1 ELSE 0 END";
     const rows = this.selectAll(
       `SELECT tasks.*, ${completionRankSQL} AS completion_rank
-       FROM tasks
+       FROM task_presentation AS tasks
        WHERE COALESCE(tasks.deletion_status, '') <> 'deleted' AND tasks.creation_state='ready'
          ${projectId ? "AND tasks.project_id = ?" : ""}
          ${queryTerms.length ? `AND (${queryTerms.map(() => "tasks.title LIKE ? ESCAPE '\\'").join(" OR ")})` : ""}
@@ -198,7 +199,7 @@ export class TaskRepository {
 
   getTask(id) {
     return this.selectOne(
-      `SELECT * FROM tasks WHERE id = ? AND COALESCE(deletion_status, '') <> 'deleted'`,
+      `SELECT * FROM task_presentation WHERE id = ? AND COALESCE(deletion_status, '') <> 'deleted'`,
       [id]
     );
   }
@@ -215,7 +216,7 @@ export class TaskRepository {
 
   getTaskBySessionId(sessionId) {
     return this.selectOne(
-      `SELECT * FROM tasks
+      `SELECT * FROM task_presentation
        WHERE current_session_id = ? AND COALESCE(deletion_status, '') <> 'deleted'`,
       [sessionId]
     );
@@ -293,30 +294,42 @@ export class TaskRepository {
     }
     this.assertTaskAssociations(prospective, project);
     const has = (key) => Object.prototype.hasOwnProperty.call(normalized, key);
-    this.db.run(
-      `UPDATE tasks SET title=?,
-        priority=?, lifecycle_state=?, main_agent_id=?, auto_title_enabled=?, coordination_enabled=?,
-        execution_status=?, acceptance_assessment_json=?, resource_version=resource_version+1,
-        updated_at=? WHERE id=?`,
-      [
-        has("title") ? normalized.title : current.title,
-        has("priority") ? normalized.priority : current.priority,
-        has("lifecycleState") ? normalized.lifecycleState : current.lifecycle_state,
-        has("mainAgentId") ? normalized.mainAgentId : current.main_agent_id,
-        has("autoTitleEnabled") ? (normalized.autoTitleEnabled ? 1 : 0) : current.auto_title_enabled,
-        has("coordinationEnabled") ? (normalized.coordinationEnabled ? 1 : 0) : current.coordination_enabled,
-        Object.prototype.hasOwnProperty.call(internalPatch, "executionStatus")
-          ? internalPatch.executionStatus
-          : (current.execution_status ?? "idle"),
-        Object.prototype.hasOwnProperty.call(internalPatch, "acceptanceAssessment")
-          ? JSON.stringify(internalPatch.acceptanceAssessment ?? {})
-          : (current.acceptance_assessment_json ?? "{}"),
-        createdAtFromOrNow(),
-        id,
-      ]
-    );
-    this.scheduleSave();
-    return this.getTask(id);
+    return this.runInTransaction(() => {
+      if (has("title")) {
+        const sessionId = normalized.titleSessionId ?? current.title_session_id;
+        if (sessionId) {
+          const session = this.getSession(sessionId);
+          if (session?.taskId !== id || session.projectId !== current.project_id) {
+            throw storeDomainError("TASK_SESSION_REQUIRED", "Session does not belong to this Task.", 409);
+          }
+          this.renameSession(sessionId, normalized.title);
+        } else {
+          this.db.run("INSERT INTO task_start_title_inputs VALUES (?,?) ON CONFLICT(task_id) DO UPDATE SET requested_title=excluded.requested_title", [id, normalized.title]);
+        }
+      }
+      this.db.run(
+        `UPDATE tasks SET priority=?, lifecycle_state=?, main_agent_id=?, auto_title_enabled=?, coordination_enabled=?,
+          execution_status=?, acceptance_assessment_json=?, resource_version=resource_version+1,
+          updated_at=? WHERE id=?`,
+        [
+          has("priority") ? normalized.priority : current.priority,
+          has("lifecycleState") ? normalized.lifecycleState : current.lifecycle_state,
+          has("mainAgentId") ? normalized.mainAgentId : current.main_agent_id,
+          has("autoTitleEnabled") ? (normalized.autoTitleEnabled ? 1 : 0) : current.auto_title_enabled,
+          has("coordinationEnabled") ? (normalized.coordinationEnabled ? 1 : 0) : current.coordination_enabled,
+          Object.prototype.hasOwnProperty.call(internalPatch, "executionStatus")
+            ? internalPatch.executionStatus
+            : (current.execution_status ?? "idle"),
+          Object.prototype.hasOwnProperty.call(internalPatch, "acceptanceAssessment")
+            ? JSON.stringify(internalPatch.acceptanceAssessment ?? {})
+            : (current.acceptance_assessment_json ?? "{}"),
+          createdAtFromOrNow(),
+          id,
+        ]
+      );
+      this.scheduleSave();
+      return this.getTask(id);
+    });
   }
 
   getTaskSnapshot(snapshotId) {

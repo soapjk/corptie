@@ -43,7 +43,7 @@ export class TaskDeletionRepository {
         operation = existing;
         return;
       }
-      const task = this.selectOne("SELECT * FROM tasks WHERE id=?", [id]);
+      const task = this.selectOne("SELECT * FROM task_presentation WHERE id=?", [id]);
       if (!task || task.deletion_status === "deleted") {
         const error = new Error(`Task not found: ${id}`);
         error.code = "TASK_NOT_FOUND";
@@ -73,6 +73,11 @@ export class TaskDeletionRepository {
         error.statusCode = 409;
         throw error;
       }
+      // A reserved chat has no Provider resource to reclaim. Retire it with
+      // the deletion claim so cleanup never tries to delete a nonexistent thread.
+      this.db.run(`UPDATE sessions SET deleted_at=?,updated_at=? WHERE task_id=? AND deleted_at IS NULL
+        AND json_extract(raw_json,'$.awaitingStartupBinding')=1 AND NOT EXISTS
+        (SELECT 1 FROM logical_sessions l WHERE l.legacy_session_id=sessions.id)`, [timestamp,timestamp,id]);
       if (existing) {
         this.db.run(
           `UPDATE task_deletion_operations SET state='queued', stage='freezing',

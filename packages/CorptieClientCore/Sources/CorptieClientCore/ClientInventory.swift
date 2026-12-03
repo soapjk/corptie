@@ -185,7 +185,7 @@ public struct ClientInventory: Sendable {
     public init(transport: BackendTransport) { self.transport = transport }
     public func projects(cursor: String? = nil) async throws -> ClientInventoryPage<ClientProject> { try await page("projects", cursor: cursor) }
     public func tasks(cursor: String? = nil) async throws -> ClientInventoryPage<ClientTask> { try await page("tasks", cursor: cursor) }
-    public func sessions(cursor: String? = nil) async throws -> ClientInventoryPage<ClientSession> { try await page("sessions", cursor: cursor) }
+    public func sessions(cursor: String? = nil, archived: Bool = false) async throws -> ClientInventoryPage<ClientSession> { try await page("sessions", cursor: cursor, archived: archived) }
     /// Raw managed avatar bytes for an active Project (`nil` when the host has none). Callers decode off-main.
     public func projectAvatar(id: String) async throws -> (data: Data, contentType: String?)? {
         let request = try transport.endpoint.request(path: ["client", "v1", "projects", id, "avatar"])
@@ -196,8 +196,9 @@ public struct ClientInventory: Sendable {
             return nil
         }
     }
-    private func page<Item>(_ kind: String, cursor: String?) async throws -> ClientInventoryPage<Item> {
-        let query = [URLQueryItem(name: "limit", value: "50")] + (cursor.map { [URLQueryItem(name: "cursor", value: $0)] } ?? [])
+    private func page<Item>(_ kind: String, cursor: String?, archived: Bool = false) async throws -> ClientInventoryPage<Item> {
+        var query = [URLQueryItem(name: "limit", value: "50")] + (cursor.map { [URLQueryItem(name: "cursor", value: $0)] } ?? [])
+        if archived { query.append(URLQueryItem(name: "archived", value: "true")) }
         let request = try transport.endpoint.request(path: ["client", "v1", kind], query: query)
         let (data, _) = try await transport.data(for: request)
         let result = try JSONDecoder().decode(ClientInventoryPage<Item>.self, from: data)

@@ -50,6 +50,7 @@ export class TaskSummaryRepository {
     const timeline = this.store.selectOne("SELECT revision FROM session_timeline_revisions WHERE session_id=?", [session.id]);
     const basis = {
       taskID, taskRevision: Number(task.revision ?? 1), sessionID: session.id,
+      titleRevision: this.store.selectOne("SELECT title_revision FROM sessions WHERE id=?", [session.id]).title_revision,
       timelineRevision: Number(timeline?.revision ?? 0),
       definitionHash: taskSummaryDefinitionHash(task),
       executionStatus: session.executionStatus ?? session.status,
@@ -123,11 +124,8 @@ export class TaskSummaryRepository {
         if (summary.suggestedTitle.length > 64) throw new Error("Suggested title exceeds limit.");
         if (task.title !== summary.suggestedTitle) {
           titleChange = { from: task.title, to: summary.suggestedTitle };
-          // Local product-owned projection, not a tool granted to the background
-          // Session. Same transaction and stale-result checks as the summary.
-          // Do not touch updated_at or trigger another summary generation.
-          this.store.db.run("UPDATE tasks SET title=?, resource_version=resource_version+1 WHERE id=?",
-            [summary.suggestedTitle, claim.taskID]);
+          // Commit the rename with the summary after checking its Session revision.
+          this.store.renameSession(claim.basis.sessionID, summary.suggestedTitle);
         }
       }
       let previous;

@@ -80,7 +80,7 @@ function fixture() {
     getTask: () => ({ title: "现有标题", auto_title_enabled: 1, user_summary_json: null }),
     db: { run: (sql, parameters) => writes.push({ sql, parameters }) }
   });
-  const claim = { taskID: "task:1", generation: 2, operationID: "summary:2", basis: { hash: "basis:2" } };
+  const claim = { taskID: "task:1", generation: 2, operationID: "summary:2", basis: { hash: "basis:2", sessionID: "session:1" } };
   repository.get = () => ({ generation: 2, operation_id: "summary:2", status: "running" });
   repository.basis = () => claim.basis;
   repository.publish = (...values) => published.push(values);
@@ -104,9 +104,9 @@ test("automatic title and summary publish together with post-rename basis and au
   const task = { title: "旧标题" };
   repository.store.getTask = () => task;
   repository.basis = () => ({ ...claim.basis, hash: task.title === "旧标题" ? "basis:2" : "renamed" });
-  repository.store.db.run = (sql, parameters) => {
-    writes.push({ sql, parameters });
-    if (sql.startsWith("UPDATE tasks SET title=")) task.title = parameters[0];
+  repository.store.renameSession = (id, title) => {
+    assert.equal(id, claim.basis.sessionID);
+    task.title = title;
   };
   assert.equal(repository.complete(claim, { suggestedTitle: "新标题" }), true);
   assert.equal(task.title, "新标题");

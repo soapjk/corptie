@@ -20,7 +20,7 @@ export function readChildOutlineActivity(selectAll, ids) {
       charge.status AS verification_status,charge.created_at AS verification_at,json_extract(a.state_json,'$.verificationAt') AS assignment_verification_at,
       json_extract(a.state_json,'$.phase') AS assignment_phase,json_extract(a.state_json,'$.state') AS assignment_state,
       json_extract(a.state_json,'$.reclamationRequested') AS reclaim_requested,substr(json_extract(a.state_json,'$.reason'),1,512) AS assignment_reason
-    FROM tasks t LEFT JOIN sessions s ON s.id=t.current_session_id LEFT JOIN child_reclamation_receipts cr ON cr.task_id=t.id LEFT JOIN coordination_shadow_reclamation r ON r.task_id=t.id
+    FROM task_presentation t LEFT JOIN sessions s ON s.id=t.current_session_id LEFT JOIN child_reclamation_receipts cr ON cr.task_id=t.id LEFT JOIN coordination_shadow_reclamation r ON r.task_id=t.id
     LEFT JOIN child_task_delivery_operations op ON op.rowid=(SELECT rowid FROM child_task_delivery_operations
       WHERE child_task_id=t.id AND state<>'superseded' ORDER BY created_at DESC,rowid DESC LIMIT 1)
     LEFT JOIN worktree_integration_jobs j ON op.phase='code' AND j.id=json_extract(op.progress_json,'$.gitJobId')
@@ -108,7 +108,7 @@ export function readChildOutlineActivity(selectAll, ids) {
       json_extract(d.request_json,'$.creation.title') AS title FROM task_coordination_dispatches d
     WHERE d.parent_task_id IN (${params}) AND d.target_task_id IS NULL AND json_extract(d.request_json,'$.action')='create'
       AND d.status NOT IN ('completed','cancelled','failed')
-      AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.created_by_session_id=d.source_session_id AND t.idempotency_key='coordination:'||d.dispatch_id)
+      AND NOT EXISTS (SELECT 1 FROM task_presentation t WHERE t.created_by_session_id=d.source_session_id AND t.idempotency_key='coordination:'||d.dispatch_id)
     ORDER BY d.created_at,d.rowid`,ids);
   for (const row of unbound) {
     const state = ["blocked","failed","unknown"].includes(row.status) ? "blocked" : row.status === "waiting_workspace" ? "waiting_dependency" : "preparing";

@@ -83,7 +83,7 @@ export class CoordinationProgressService {
                          json_extract(continuation.source_json,'$.verificationContinuation.sourceOperationId'))=+d.operation_id
         ) AND (c.executor_task_id IS NULL OR c.executor_task_id=d.target_task_id)
         ORDER BY c.created_at DESC,c.rowid DESC LIMIT 1)
-      LEFT JOIN tasks t ON t.id=COALESCE(d.target_task_id,a.task_id) LEFT JOIN sessions s ON s.id=t.current_session_id LEFT JOIN coordination_shadow_reclamation r ON r.task_id=t.id
+      LEFT JOIN task_presentation t ON t.id=COALESCE(d.target_task_id,a.task_id) LEFT JOIN sessions s ON s.id=t.current_session_id LEFT JOIN coordination_shadow_reclamation r ON r.task_id=t.id
       LEFT JOIN child_reclamation_receipts cr ON cr.task_id=t.id
       LEFT JOIN session_mailbox_messages mm ON mm.message_id=d.mailbox_message_id AND cr.task_id IS NULL
       LEFT JOIN session_mailbox_messages report ON report.message_id=d.report_message_id

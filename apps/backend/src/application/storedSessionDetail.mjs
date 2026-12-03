@@ -18,6 +18,7 @@ export function storedSessionDetail({ summary, storedDetail }) {
 }
 
 function providerUnavailableReason(summary) {
+  if (summary?.awaitingStartupBinding) return summary.sendUnavailableReason;
   if (summary?.status === "failed") {
     const failure = summary.sendUnavailableReason ?? summary.summary;
     if (typeof failure === "string" && failure.trim()) return failure.trim();

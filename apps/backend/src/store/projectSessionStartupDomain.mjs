@@ -1,3 +1,4 @@
+import { reserveStartupSession, failReservedSession } from "./startupSessionIdentity.mjs";
 import { childReclamationActive } from "./childReclamationActive.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
@@ -167,6 +168,7 @@ class ProjectSessionStartupDatabase {
     this.store.db.run(`UPDATE project_session_startup_operations SET state=?,error_code=?,compensation_state=?,compensation_result_json=?,failed_at=?,resource_version=?,lease_owner=NULL,lease_expires_at=NULL,updated_at=? WHERE startup_operation_id=? AND state='compensating' AND resource_version=?`,[manualRequired?'failed_manual_cleanup':'failed_compensated',errorCode,result.status,canonicalJson(result),now,nextVersion,now,operation.startup_operation_id,latest.resource_version]);
     requireSingleRowChange(this.store,"Startup compensation result lost its claim.");
     this.store.db.run(`UPDATE tasks SET creation_error_code=CASE WHEN creation_state='pending' THEN ? ELSE creation_error_code END,creation_state=CASE WHEN creation_state='pending' THEN 'failed' ELSE creation_state END,execution_status=CASE WHEN current_session_id=? THEN 'idle' ELSE execution_status END,lifecycle_state=CASE WHEN current_session_id=? THEN 'todo' ELSE lifecycle_state END,updated_at=?,current_session_id=CASE WHEN current_session_id=? THEN NULL ELSE current_session_id END,main_agent_id=CASE WHEN current_session_id=? THEN NULL ELSE main_agent_id END WHERE id=?`,[errorCode,operation.legacy_session_id,operation.legacy_session_id,now,operation.legacy_session_id,operation.legacy_session_id,operation.task_id]);
+    failReservedSession(this.store, latest.reserved_session_id, errorCode);
     this.#insertAudit(latest,manualRequired?'startup.compensation_failed':'startup.compensation_completed',latest.resource_version,nextVersion,result);
     return this.#operation(operation.startup_operation_id);
   }
@@ -285,7 +287,7 @@ class ProjectSessionStartupDatabase {
     const operationId = `startup:${sha256(`${taskId}\0${idempotencyKey}`).slice(0, 32)}`;
     let result;
     this.store.runInTransaction(() => {
-      const currentTask = this.store.selectOne("SELECT * FROM tasks WHERE id=?", [taskId]);
+      const currentTask = this.store.selectOne("SELECT * FROM task_presentation WHERE id=?", [taskId]);
       if (!currentTask || currentTask.deletion_status === "deleted") {
         throw coded("START_REFERENCE_INVALID", "Task was not found.", 404, false);
       }
@@ -365,6 +367,11 @@ class ProjectSessionStartupDatabase {
       result = this.store.selectOne(
         "SELECT * FROM project_session_startup_operations WHERE startup_operation_id=?", [operationId]
       );
+      const reserved = reserveStartupSession(this.store, { task: currentTask, projectId, agentId: assigneeAgentId,
+        providerId, title: normalized.title });
+      this.store.db.run("UPDATE project_session_startup_operations SET reserved_session_id=? WHERE startup_operation_id=?",
+        [reserved, operationId]);
+      result.reserved_session_id = reserved;
       this.#insertAudit(result, "startup.allocated", null, 1, {});
     });
     this.store.scheduleSave();

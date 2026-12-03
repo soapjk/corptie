@@ -118,7 +118,7 @@ export function migrateChildOutlineActivity(db) {
     ["coordination_shadow_reclamation","task_id",["phase","last_error"]],
     ["child_task_delivery_operations","child_task_id",["phase","state","error_code","error_message"]],
     ["task_coordination_dispatches","parent_task_id",["target_task_id","status","error_code","error_message"]],
-    ["tasks","parent_task_id",["creation_state","creation_error_code","deletion_status","lifecycle_state","title"]]
+    ["tasks","parent_task_id",["creation_state","creation_error_code","deletion_status","lifecycle_state"]]
   ]) {
     for (const event of ["INSERT","UPDATE","DELETE"]) {
       const ref = event === "DELETE" ? "OLD" : "NEW";

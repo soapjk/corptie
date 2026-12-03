@@ -2,7 +2,7 @@ import {isMainThread} from 'node:worker_threads';
 export class ChildTaskReclamationDatabaseService {
   constructor({store,effect}){if(isMainThread)throw new Error('Child reclamation requires the central database Worker.');Object.assign(this,{store,effect});}
   prepare(taskId){
-    const task=this.store.selectOne('SELECT * FROM tasks WHERE id=?',[taskId]),recovery=this.store.selectOne('SELECT * FROM coordination_shadow_reclamation WHERE task_id=?',[taskId]);
+    const task=this.store.selectOne('SELECT * FROM task_presentation WHERE id=?',[taskId]),recovery=this.store.selectOne('SELECT * FROM coordination_shadow_reclamation WHERE task_id=?',[taskId]);
     const receipt=this.store.selectOne('SELECT * FROM child_reclamation_receipts WHERE task_id=?',[taskId]);
     if(receipt?.completed_at || !recovery && !receipt)return null;
     if(!task?.parent_task_id||task.deletion_status!=='deleted')throw Object.assign(new Error('Child deletion is not complete.'),{code:'CHILD_RECLAMATION_NOT_READY'});
@@ -45,7 +45,8 @@ export class ChildTaskReclamationDatabaseService {
       this.store.db.run("DELETE FROM coordination_decisions WHERE plan_id IN (SELECT plan_id FROM execution_checklist_plans WHERE task_id=?)",[taskId]);
       this.store.db.run("DELETE FROM execution_checklist_plans WHERE task_id=?",[taskId]);
       this.store.db.run("DELETE FROM execution_checklists WHERE task_id=?", [taskId]);
-      this.store.db.run("UPDATE tasks SET title='' WHERE id=?", [taskId]);
+      this.store.db.run("DELETE FROM task_start_title_inputs WHERE task_id=?", [taskId]);
+      this.store.db.run("DELETE FROM task_title_migration_audit WHERE task_id=?", [taskId]);
       this.store.db.run(`UPDATE task_coordination_dispatches SET
         request_json=CASE WHEN target_task_id=? AND json_extract(request_json,'$.action')='request_reclamation'
           THEN '{"action":"request_reclamation"}' ELSE '{}' END,

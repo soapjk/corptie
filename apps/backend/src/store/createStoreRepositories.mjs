@@ -121,6 +121,7 @@ export function createStoreRepositories({ getDatabase, getSshWorkspaces, environ
     });
     const taskRepository = new TaskRepository({
       hierarchy: taskHierarchyRepository,
+      renameSession: (id, title) => sessionMutationRepository.renameSession(id, title),
       getDatabase: () => getDatabase(),
       selectOne: (...args) => ports.selectOne(...args),
       selectAll: (...args) => ports.selectAll(...args),

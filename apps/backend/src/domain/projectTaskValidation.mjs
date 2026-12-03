@@ -15,7 +15,7 @@ const TASK_CREATE_FIELDS = [
 
 const TASK_UPDATE_FIELDS = [...TASK_CREATE_FIELDS.filter(
   (field) => field !== "id" && field !== "projectId" && field !== "parentTaskId"
-), "coordinationEnabled"];
+), "coordinationEnabled", "titleSessionId"];
 
 export const ENTITY_FIELD_ALLOWLISTS = Object.freeze({
   projectCreate: Object.freeze(PROJECT_CREATE_FIELDS),
@@ -108,6 +108,10 @@ export function validateTaskInput(input, operation = "create") {
   const normalized = { ...input };
   if (has(input, "id")) normalized.id = string(input.id, "id", { nonEmpty: true });
   if (has(input, "projectId")) normalized.projectId = string(input.projectId, "projectId", { nonEmpty: true, trim: true });
+  if (has(input, "titleSessionId")) {
+    if (!has(input, "title")) throw new EntityValidationError("TITLE_REQUIRED", "title", "Session title", input.title);
+    normalized.titleSessionId = string(input.titleSessionId, "titleSessionId", { nonEmpty: true, trim: true });
+  }
   if (has(input, "parentTaskId")) {
     normalized.parentTaskId = optionalString(input.parentTaskId, "parentTaskId", { trim: true });
     if (normalized.parentTaskId && !/^task:[^\s]+$/u.test(normalized.parentTaskId)) {
