@@ -868,7 +868,11 @@ class TGFlipableTableView : NSTableView, CALayerDelegate {
         super.viewDidEndLiveResize()
         if liveWidth != frame.width {
             liveWidth = frame.width
-            table?.layoutItems()
+            if let table, table.resizesRowFramesInPlace {
+                table.scheduleStaleRowsLayout()
+            } else {
+                table?.layoutItems()
+            }
         }
     }
     
@@ -1382,23 +1386,25 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
     open override func layout() {
         super.layout()
         
-        let primaryStickRows = self.primaryStickRows
-        let secondaryStickRows = self.secondaryStickRows
-        let stickRowsVersion = self.stickRowsVersion
-        self.beginTableUpdates()
-        let item = TableRowItem(.zero, stableId: arc4random64())
-        let _ = self.addItem(item: item)
-        self.remove(at: self.count - 1)
-        self.endTableUpdates()
-        if self.stickRowsVersion == stickRowsVersion &+ 2 {
-            if let primaryStickRows {
-                self.primaryStickRows = primaryStickRows
-            }
-            if let secondaryStickRows {
-                self.secondaryStickRows = secondaryStickRows
+        if !resizesRowFramesInPlace {
+            let primaryStickRows = self.primaryStickRows
+            let secondaryStickRows = self.secondaryStickRows
+            let stickRowsVersion = self.stickRowsVersion
+            self.beginTableUpdates()
+            let item = TableRowItem(.zero, stableId: arc4random64())
+            let _ = self.addItem(item: item)
+            self.remove(at: self.count - 1)
+            self.endTableUpdates()
+            if self.stickRowsVersion == stickRowsVersion &+ 2 {
+                if let primaryStickRows {
+                    self.primaryStickRows = primaryStickRows
+                }
+                if let secondaryStickRows {
+                    self.secondaryStickRows = secondaryStickRows
+                }
             }
         }
-        
+
         if let emptyView = emptyView, let superview = superview {
             emptyView.frame = bounds
             emptyView.centerX(y: superview.frame.height - emptyView.frame.height)
@@ -1422,7 +1428,25 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
     }
     
     
+    /// Chat rows reflow their mounted content in layout and only need geometry invalidation.
+    public var resizesRowFramesInPlace = false
+
     func layoutIfNeeded(with range:NSRange, oldWidth:CGFloat) {
+        if resizesRowFramesInPlace {
+            var changed = IndexSet()
+            for index in range.min ..< range.max {
+                let item = self.item(at: index)
+                let height = item.heightValue
+                _ = item.makeSize(frame.width, oldWidth: oldWidth)
+                if height != item.heightValue { changed.insert(index) }
+                if let view = item.view {
+                    view.setFrameSize(NSSize(width: frame.width, height: item.heightValue))
+                }
+            }
+            if !changed.isEmpty { tableView.noteHeightOfRows(withIndexesChanged: changed) }
+            for listener in scrollListeners { listener.handler(scrollPosition().current) }
+            return
+        }
         
         
         let visibleItems = self.visibleItems()
@@ -4957,7 +4981,8 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
     }
     
     open override func setFrameSize(_ newSize: NSSize) {
-        let visible = visibleItems()
+        guard frame.size != newSize else { return }
+        let visible = frame.width != newSize.width && !inLiveResize ? visibleItems() : []
         let oldWidth = frame.width
         let oldHeight = frame.height
         super.setFrameSize(newSize)
@@ -4971,7 +4996,7 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
                     self.tableView.setFrameSize(NSSize(width: frame.width, height: self.tableView.frame.height))
                     self.layoutIfNeeded(with: self.visibleRows(), oldWidth: oldWidth)
                 }
-            } else if oldHeight != frame.height {
+            } else if oldHeight != frame.height && !resizesRowFramesInPlace {
                 self.reloadHeightItems()
             }
         }
@@ -4987,14 +5012,45 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
 
     private var staleRowsLayout: DispatchWorkItem?
 
-    private func scheduleStaleRowsLayout() {
+    fileprivate func scheduleStaleRowsLayout() {
         staleRowsLayout?.cancel()
         let work = DispatchWorkItem { [weak self] in
             self?.staleRowsLayout = nil
-            self?.layoutStaleRows()
+            if let self, self.resizesRowFramesInPlace {
+                self.layoutStaleChatRows(from: 0, width: self.frame.width)
+            } else {
+                self?.layoutStaleRows()
+            }
         }
         staleRowsLayout = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: work)
+    }
+
+    private func layoutStaleChatRows(from start: Int, width: CGFloat) {
+        guard !inLiveResize, frame.width == width, width > 0, start < list.count else { return }
+        let deadline = CACurrentMediaTime() + 0.002
+        let visible = visibleItems()
+        var changed = IndexSet()
+        var index = start
+        repeat {
+            let item = list[index]
+            if item.oldWidth > 0, item.oldWidth != width {
+                let previousHeight = item.heightValue
+                _ = item.makeSize(width, oldWidth: item.oldWidth)
+                if previousHeight != item.heightValue { changed.insert(index) }
+            }
+            index += 1
+        } while index < list.count && CACurrentMediaTime() < deadline
+        if !changed.isEmpty {
+            tableView.noteHeightOfRows(withIndexesChanged: changed)
+            saveScrollState(visible)
+        }
+        if index < list.count {
+            let next = index
+            let work = DispatchWorkItem { [weak self] in self?.layoutStaleChatRows(from: next, width: width) }
+            staleRowsLayout = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.016, execute: work)
+        }
     }
 
     private func layoutStaleRows() {
