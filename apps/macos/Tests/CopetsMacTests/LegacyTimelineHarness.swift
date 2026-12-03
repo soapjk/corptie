@@ -1,3 +1,4 @@
+@testable import CorptieMac
 import AppKit
 import SwiftUI
 import CorptieConversation
@@ -2300,17 +2301,62 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
     }
 }
 
-@MainActor
-func conversationReadingLane(viewportWidth: CGFloat, centers: Bool) -> CGRect {
-    let lane = centers
-        ? WorkbenchStyle.lane(viewportWidth: viewportWidth)
-        : CGRect(x: 0, y: 0, width: viewportWidth, height: 0)
-    let laneWidth = min(viewportWidth, max(120, lane.width))
-    let laneMinX = centers ? (viewportWidth - laneWidth) / 2 : 0
-    // Row content reserves its own leading gutter. Rebase that gutter into
-    // the viewport margin so reply edges meet the composer's outer lane.
-    // Grow only to the left: right-aligned user messages keep their edge.
-    let leadingGutter = centers ? min(ReplyLeadingLayout.contentLeading, laneMinX) : 0
-    let tableWidth = laneWidth + leadingGutter
-    return CGRect(x: laneMinX - leadingGutter, y: 0, width: tableWidth, height: 0)
+
+extension AppKitChatTimelineView {
+    typealias Coordinator = AppKitChatTimelineCoordinator
+    static func makeTableView() -> NSTableView {
+        let tableView = IntrinsicHeightTableView()
+        // Modern macOS otherwise chooses the inset table style. That inset is
+        // outside the column: a viewport-wide chat column is shifted right and
+        // its trailing edge gets clipped. Cards own their spacing, so the table
+        // itself must stay edge-to-edge.
+        tableView.style = .plain
+        tableView.headerView = nil
+        tableView.backgroundColor = .clear
+        tableView.gridStyleMask = []
+        tableView.intercellSpacing = NSSize(width: 0, height: 2)
+        tableView.rowHeight = 100 // SDK estimate for unmounted rows.
+        tableView.usesAutomaticRowHeights = true
+        tableView.selectionHighlightStyle = .none
+        tableView.allowsEmptySelection = true
+        tableView.focusRingType = .none
+        tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        let column = NSTableColumn(identifier: Coordinator.columnIdentifier)
+        column.resizingMask = .autoresizingMask
+        column.minWidth = 0
+        column.maxWidth = CGFloat.greatestFiniteMagnitude
+        tableView.addTableColumn(column)
+        return tableView
+    }
+
+    static func makeScrollView(tableView: NSTableView) -> NSScrollView {
+        let scrollView = FirstLayoutRestoringScrollView()
+        scrollView.forcesOverlayScrollers = true
+        scrollView.contentView = NSClipView()
+        scrollView.automaticallyAdjustsContentInsets = false
+        scrollView.drawsBackground = false
+        scrollView.hasVerticalScroller = true
+        scrollView.verticalScroller = TimelineIntentScroller()
+        ProjectNavigationScrollStyle.configure(scrollView)
+        scrollView.contentView.drawsBackground = false
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.verticalScrollElasticity = .none
+        scrollView.horizontalScrollElasticity = .none
+        let documentView = TimelineScrollDocumentView()
+        documentView.autoresizingMask = [.width]
+        // Width-autoresizing is the default; the coordinator switches it off
+        // only for the centred reading lane, where it owns the table's origin.
+        tableView.autoresizingMask = [.width]
+        documentView.addSubview(tableView)
+        scrollView.documentView = documentView
+        return scrollView
+    }
+
+}
+
+/// The table owns only message rows. Its enclosing document owns scrollable
+/// clearance under the overlaid header and composer.
+final class TimelineScrollDocumentView: NSView {
+    override var isFlipped: Bool { true }
 }

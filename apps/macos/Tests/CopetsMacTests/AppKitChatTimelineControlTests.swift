@@ -7,14 +7,13 @@ import CorptieConversation
 
 @MainActor
 final class AppKitChatTimelineControlTests: XCTestCase {
-    #if canImport(TGUIKit)
     func testTelegramJumpRemovesTurnReadingSpaceBeforeShowingLatest() async throws {
         let history = (0..<16).map { row(id: "jump-\($0)", text: "历史消息") }
         let latest = row(id: "new-turn", text: "新的问题", nativeStyle: .user, messageDate: Date())
         func page(_ rows: [AppKitChatTimelineRow], command: Int) -> some View {
             AppKitChatTimelineView(sessionID: "jump-gap", rows: rows, scrollToBottomRevision: command,
                 followsLatest: .constant(false), onToggleExpansion: { _ in }, bottomClearance: 48)
-                .timelinePrototypeIfAvailable().frame(width: 480, height: 420)
+                .frame(width: 480, height: 420)
         }
         let host = NSHostingView(rootView: page(history, command: 0))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 420),
@@ -52,7 +51,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         let history = (0..<48).map { row(id: "wheel-\($0)", text: String(repeating: "历史消息 ", count: 60)) }
         let page = AppKitChatTimelineView(sessionID: "wheel", rows: history,
             scrollToBottomRevision: 0, followsLatest: .constant(true), onToggleExpansion: { _ in })
-            .timelinePrototypeIfAvailable().frame(width: 520, height: 360)
+            .frame(width: 520, height: 360)
         let host = NSHostingView(rootView: page)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 360),
                               styleMask: [.borderless], backing: .buffered, defer: false)
@@ -98,7 +97,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         let page = AppKitChatTimelineView(sessionID: "table-width", rows: [reply],
             scrollToBottomRevision: 0, followsLatest: .constant(true), onToggleExpansion: { _ in },
             reservesVerticalScrollerGutter: true, centersReadingLane: true)
-            .timelinePrototypeIfAvailable().environment(\.conversationSkin, .codexFlat)
+            .environment(\.conversationSkin, .codexFlat)
         let host = NSHostingView(rootView: page)
         host.sizingOptions = []
         host.autoresizingMask = [.width, .height]
@@ -134,7 +133,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
                 followsLatest: .constant(false), onToggleExpansion: { _ in },
                 initialPosition: .init(rowID: "entry-10", offset: 7, absoluteScrollY: 0, followsLatest: false),
                 navigationRowID: target, navigationRevision: target == nil ? 0 : 1)
-                .timelinePrototypeIfAvailable().frame(width: 480, height: 360)
+                .frame(width: 480, height: 360)
         }
         func table(in view: NSView) -> NSTableView? {
             if let table = view as? NSTableView { return table }
@@ -162,7 +161,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         func timeline(_ session: String, _ rows: [AppKitChatTimelineRow]) -> some View {
             AppKitChatTimelineView(sessionID: session, rows: rows, scrollToBottomRevision: 0,
                 followsLatest: .constant(false), onToggleExpansion: { _ in })
-                .timelinePrototypeIfAvailable().frame(width: 520, height: 360)
+                .frame(width: 520, height: 360)
         }
         func findTable(in view: NSView) -> NSTableView? {
             if let table = view as? NSTableView { return table }
@@ -197,7 +196,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         func timeline(_ rows: [AppKitChatTimelineRow], jump: Int, clearance: CGFloat = 0) -> some View {
             AppKitChatTimelineView(sessionID: "telegram-prototype", rows: rows,
                 scrollToBottomRevision: jump, followsLatest: .constant(false), onToggleExpansion: { _ in }, bottomClearance: clearance)
-                .timelinePrototypeIfAvailable()
+
                 .frame(width: 520, height: 360)
         }
         let history = (0..<90).map { row(id: "message-\($0)", text: "**Reply \($0)**\n\n" + String(repeating: "可换行的消息 ", count: 18)) }
@@ -250,7 +249,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
                               geometry: .init(pixelWidth: 1400, pixelHeight: 550))]
         reply.showsReplyActions = true
         let page = AppKitChatTimelineView(sessionID: "image-layout", rows: [reply], scrollToBottomRevision: 0,
-            followsLatest: .constant(true), onToggleExpansion: { _ in }).timelinePrototypeIfAvailable()
+            followsLatest: .constant(true), onToggleExpansion: { _ in })
             .environment(\.conversationSkin, .codexFlat)
         let host = NSHostingView(rootView: page)
         host.sizingOptions = []
@@ -290,7 +289,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
             return AppKitChatTimelineView(sessionID: "process-sizing",
                 rows: [process, row(id: "body", text: "正文第一行")], scrollToBottomRevision: 0,
                 followsLatest: .constant(true), onToggleExpansion: { _ in })
-                .timelinePrototypeIfAvailable().frame(width: 500, height: 500)
+                .frame(width: 500, height: 500)
         }
         func descendant<T: NSView>(_ root: NSView, _ type: T.Type) -> T? {
             if let match = root as? T { return match }
@@ -314,7 +313,6 @@ final class AppKitChatTimelineControlTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(table.rect(ofRow: 2).height + 1, cell.fittingSize.height)
         }
     }
-    #endif
 
     func testUserMessageWidthIsLimitedToTwoThirdsOfContentLane() {
         let message = AppKitChatTimelineRow(id: "user-width", contentRevision: 0,

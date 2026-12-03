@@ -194,7 +194,7 @@ struct MainWindowResizeLayoutTests {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
         let file = macos.appendingPathComponent(
-            "Sources/CopetsMac/Conversation/Timeline/AppKitChatTimelineCoordinator.swift")
+            "Tests/CopetsMacTests/LegacyTimelineHarness.swift")
         let source = try String(contentsOf: file, encoding: .utf8)
         // .common contains NSEventTrackingRunLoopMode: a repeating timer
         // registered there fires on every window drag / live resize frame and
@@ -473,7 +473,7 @@ struct MainWindowResizeLayoutTests {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .appendingPathComponent("Sources/CopetsMac")
-        let coordinator = try String(contentsOf: root.appendingPathComponent("Conversation/Timeline/AppKitChatTimelineCoordinator.swift"), encoding: .utf8)
+        let coordinator = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("LegacyTimelineHarness.swift"), encoding: .utf8)
         let sharedCell = try String(contentsOf: root.appendingPathComponent("MacSharedMessageTextCard.swift"), encoding: .utf8)
 
         var detail = ChatPerformanceFixture.make(configuration: .init(turnCount: 2, rawItemCount: 12, longMessageCharacters: 64)).detail

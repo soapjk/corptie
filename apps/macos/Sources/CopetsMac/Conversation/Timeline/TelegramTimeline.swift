@@ -1,21 +1,9 @@
 import SwiftUI
 import CorptieConversation
-
-extension AppKitChatTimelineView {
-    @ViewBuilder func timelinePrototypeIfAvailable() -> some SwiftUI.View {
-        #if canImport(TGUIKit)
-        TelegramTimelinePrototype(input: self)
-        #else
-        self
-        #endif
-    }
-}
-
-#if canImport(TGUIKit)
 import CorptieClientCore
 @preconcurrency import TGUIKit
 
-private struct TelegramTimelinePrototype: NSViewRepresentable {
+struct TelegramTimeline: NSViewRepresentable {
     let input: AppKitChatTimelineView
     @Environment(\.conversationSkin) private var skin
 
@@ -38,7 +26,7 @@ private struct TelegramTimelinePrototype: NSViewRepresentable {
 
         @objc func prepareHistoryFrame() { appendHistory?() }
 
-        func scheduleHistory(in table: TableView, makeItem: @escaping (Int) -> PrototypeItem) {
+        fileprivate func scheduleHistory(in table: TableView, makeItem: @escaping (Int) -> TelegramTimelineItem) {
             guard remainingPrefix > 0 else { return }
             appendHistory = { [weak self, weak table] in
                 guard let self, let table else { return }
@@ -92,7 +80,7 @@ private struct TelegramTimelinePrototype: NSViewRepresentable {
                 let range = table.visibleRows()
                 guard range.location != NSNotFound, range.length > 0 else { return }
                 let index = min(table.count, NSMaxRange(range)) - 1
-                guard index > 0, let item = table.optionalItem(at: index) as? PrototypeItem else { return }
+                guard index > 0, let item = table.optionalItem(at: index) as? TelegramTimelineItem else { return }
                 let rect = table.rectOf(index: index)
                 let viewport = table.clipView.bounds
                 let position = AppKitChatTimelinePosition(rowID: item.row.id,
@@ -107,7 +95,7 @@ private struct TelegramTimelinePrototype: NSViewRepresentable {
             positionPublication = publication
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: publication)
         }
-        let bottom = PrototypeBottomItem(.zero, stableId: 0)
+        fileprivate let bottom = TelegramTimelineBottomItem(.zero, stableId: 0)
         var readingSpace: ChatReadingSpace?
 
         func applyClearance(_ value: CGFloat, to table: TableView) {
@@ -119,7 +107,7 @@ private struct TelegramTimelinePrototype: NSViewRepresentable {
             }
         }
 
-        fileprivate let measurement = PrototypeRowMeasurement()
+        fileprivate let measurement = TelegramTimelineRowMeasurement()
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: TableView, context: Context) -> CGSize? {
@@ -131,7 +119,7 @@ private struct TelegramTimelinePrototype: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> TableView {
-        let table = PrototypeTableView(frame: NSRect(x: 0, y: 0, width: 480, height: 320), isFlipped: false)
+        let table = TelegramTimelineTableView(frame: NSRect(x: 0, y: 0, width: 480, height: 320), isFlipped: false)
         table.mergesSaveVisibleInOneGroup = true
         table.getBackgroundColor = { .clear }
         let state = context.coordinator
@@ -224,8 +212,8 @@ private struct TelegramTimelinePrototype: NSViewRepresentable {
             var deleted: [Int] = []
             var inserted: [(Int, TableRowItem)] = []
             var updated: [(Int, TableRowItem)] = []
-            func item(_ index: Int) -> PrototypeItem {
-                PrototypeItem(row: next[index], width: table.bounds.width > 0 ? table.bounds.width : 480, input: input, skin: skin,
+            func item(_ index: Int) -> TelegramTimelineItem {
+                TelegramTimelineItem(row: next[index], width: table.bounds.width > 0 ? table.bounds.width : 480, input: input, skin: skin,
                               measurement: measurement)
             }
             let openingAtTail = newSession && input.initialPosition?.followsLatest != false &&
@@ -301,7 +289,7 @@ private struct TelegramTimelinePrototype: NSViewRepresentable {
                 let rowInput = input
                 let appearance = skin
                 state.scheduleHistory(in: table) { [weak table] index in
-                    PrototypeItem(row: rows[index], width: max(1, table?.bounds.width ?? 1), input: rowInput,
+                    TelegramTimelineItem(row: rows[index], width: max(1, table?.bounds.width ?? 1), input: rowInput,
                                   skin: appearance, measurement: measurement)
                 }
             }
@@ -345,7 +333,7 @@ private struct TelegramTimelinePrototype: NSViewRepresentable {
     }
 }
 
-private final class PrototypeTableView: TableView {
+private final class TelegramTimelineTableView: TableView {
     var didLayoutViewport: ((TableView) -> Void)?
     override func layout() {
         super.layout()
@@ -353,19 +341,19 @@ private final class PrototypeTableView: TableView {
     }
 }
 
-private final class PrototypeBottomItem: TableRowItem, @unchecked Sendable {
+private final class TelegramTimelineBottomItem: TableRowItem, @unchecked Sendable {
     var clearance: CGFloat = 0
     var readingHeight: CGFloat = 0
     override var height: CGFloat { clearance + readingHeight }
 }
 
-// This prototype creates, measures and merges its items exclusively on the AppKit thread.
+// The timeline creates, measures and merges its items exclusively on the AppKit thread.
 @MainActor
-fileprivate final class PrototypeRowMeasurement {
+fileprivate final class TelegramTimelineRowMeasurement {
     private var shared: AppKitSharedMessageTextCell?
     private var native: AppKitChatNativeTextCell?
 
-    func height(of item: PrototypeItem, width: CGFloat) -> CGFloat {
+    func height(of item: TelegramTimelineItem, width: CGFloat) -> CGFloat {
         let view: NSTableCellView & AppKitChatRowRendering
         if MacSharedMessageTextCard.supports(item.row) {
             view = item.cell(width: width, reusing: shared)
@@ -384,24 +372,24 @@ fileprivate final class PrototypeRowMeasurement {
     }
 }
 
-fileprivate final class PrototypeItem: TableRowItem, @unchecked Sendable {
+fileprivate final class TelegramTimelineItem: TableRowItem, @unchecked Sendable {
     let row: AppKitChatTimelineRow
     let baseDirectory: String?
     let toggle: (String) -> Void
     let action: (AppKitChatTimelineRow.Action) -> Void
     let skin: ConversationSkin
     let centersReadingLane: Bool
-    private let measurement: PrototypeRowMeasurement
+    private let measurement: TelegramTimelineRowMeasurement
     private var measuredImageGeometries: [MessageImageGeometry?] = []
     private var measuredLaneWidth: CGFloat?
     private var measured: CGFloat = 1
     override var height: CGFloat { measured }
     override var accessibilityLabel: String? { row.title.isEmpty ? row.nativeText : row.title }
     override var accessibilityIncludesChildren: Bool { true }
-    override func viewClass() -> AnyClass { PrototypeRow.self }
+    override func viewClass() -> AnyClass { TelegramTimelineRow.self }
 
     @MainActor init(row: AppKitChatTimelineRow, width: CGFloat, input: AppKitChatTimelineView,
-                    skin: ConversationSkin, measurement: PrototypeRowMeasurement) {
+                    skin: ConversationSkin, measurement: TelegramTimelineRowMeasurement) {
         self.row = row
         baseDirectory = input.baseDirectory
         toggle = input.onToggleExpansion
@@ -414,7 +402,7 @@ fileprivate final class PrototypeItem: TableRowItem, @unchecked Sendable {
     }
 
     @MainActor func cell(width: CGFloat, reusing existing: (NSTableCellView & AppKitChatRowRendering)? = nil) -> NSTableCellView & AppKitChatRowRendering {
-        let identifier = NSUserInterfaceItemIdentifier("corptie.prototype")
+        let identifier = NSUserInterfaceItemIdentifier("corptie.telegramTimeline")
         let cell: NSTableCellView & AppKitChatRowRendering
         if MacSharedMessageTextCard.supports(row) {
             cell = existing as? AppKitSharedMessageTextCell ?? AppKitSharedMessageTextCell(identifier: identifier)
@@ -460,11 +448,11 @@ fileprivate final class PrototypeItem: TableRowItem, @unchecked Sendable {
     }
 }
 
-private final class PrototypeRow: TableRowView {
+private final class TelegramTimelineRow: TableRowView {
     private var content: (NSTableCellView & AppKitChatRowRendering)?
     override func set(item: TableRowItem, animated: Bool) {
         super.set(item: item, animated: animated)
-        guard let model = item as? PrototypeItem else { return }
+        guard let model = item as? TelegramTimelineItem else { return }
         let lane = model.readingLane(viewportWidth: bounds.width)
         let view = model.cell(width: max(1, lane.width), reusing: content)
         if model.row.images.isEmpty {
@@ -494,7 +482,7 @@ private final class PrototypeRow: TableRowView {
 
     override func layout() {
         super.layout()
-        guard let model = item as? PrototypeItem, let content else { return }
+        guard let model = item as? TelegramTimelineItem, let content else { return }
         let lane = model.readingLane(viewportWidth: bounds.width)
         let frame = NSRect(x: lane.minX, y: 0, width: lane.width, height: bounds.height)
         guard content.frame != frame else { return }
@@ -504,4 +492,3 @@ private final class PrototypeRow: TableRowView {
         content.frame = frame
     }
 }
-#endif

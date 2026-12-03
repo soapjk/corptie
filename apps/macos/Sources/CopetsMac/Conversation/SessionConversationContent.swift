@@ -892,7 +892,7 @@ struct SessionConversationSurface: View {
                 trailingScrollerExtension: 0,
                 centersReadingLane: !compactComposer
             )
-            .timelinePrototypeIfAvailable()
+
             .modifier(WorkbenchTimelineViewport())
             .sheet(item: $pendingFork) { selection in
                 SessionForkSheet(selection: selection, backendClient: backendClient)
