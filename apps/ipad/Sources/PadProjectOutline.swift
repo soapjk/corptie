@@ -2,11 +2,27 @@ import SwiftUI
 import CorptieClientCore
 import CorptieConversation
 
-/// Sidebar outline of the iPad workbench. Structure, metrics and leaf views are the
-/// macOS `projectOutlineList` (Chat group card → Project group cards); only the data source
-/// (device inventory) and the touch affordances (larger hit
-/// shapes) differ. Rows read pre-indexed sets from `PadWorkspace` so a render never
-/// scans the inventory.
+/// Visible task order is prepared when the inventory or hierarchy changes.
+private struct PadProjectRows {
+    let rows: [ClientTask]
+    let previewEnd: Int
+    let rootCount: Int
+
+    init(_ rows: [ClientTask]) {
+        self.rows = rows
+        var roots = 0
+        var end = rows.endIndex
+        for index in rows.indices where rows[index].parentTaskId == nil {
+            roots += 1
+            if roots == ProjectOutlineTaskDisclosurePolicy.defaultVisibleCount + 1 {
+                end = index
+            }
+        }
+        previewEnd = end
+        rootCount = roots
+    }
+}
+
 struct PadProjectOutline: View {
     @State private var syncSummaries = SessionSyncProjectSummaries()
     let connection: PadConnection
@@ -26,7 +42,7 @@ struct PadProjectOutline: View {
     @AppStorage("corptie.mobile.projectOutlineView") private var viewMode = "groups"
     @State private var orderedProjects: [ClientProject] = []
     @State private var orderedTasks: [ClientTask] = []
-    @State private var tasksByProject: [String: [ClientTask]] = [:]
+    @State private var tasksByProject: [String: PadProjectRows] = [:]
     @State private var expandedParentIDs: Set<String> = []
     @State private var hierarchyProjection = PadTaskOutlineHierarchy()
     @State private var revealedSelection: String?
@@ -91,8 +107,7 @@ struct PadProjectOutline: View {
                             Text(projectNames[task.projectId] ?? "项目")
                                 .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                         }
-                        .padding(8)
-                        .modifier(ProjectGroupCardSurface())
+                        .padding(.horizontal, 8)
                         .background(ProjectOutlineSelectionBackground(isSelected:
                             showsPersistentSelection
                                 && (workspace.sessionIDByTaskID[task.id].map { $0 == workspace.selection } ?? false)))
@@ -188,7 +203,7 @@ struct PadProjectOutline: View {
         hierarchyProjection = PadTaskOutlineHierarchy(filtered: orderedTasks, inventory: workspace.tasks,
             expanded: expandedParentIDs, searching: !query.isEmpty)
         orderedTasks = hierarchyProjection.tasks
-        tasksByProject = Dictionary(grouping: orderedTasks, by: \.projectId)
+        tasksByProject = Dictionary(grouping: orderedTasks, by: \.projectId).mapValues(PadProjectRows.init)
         if !query.isEmpty || showingArchived {
             orderedProjects = orderedProjects.filter {
                 tasksByProject[$0.id] != nil || (!showingArchived && $0.name.localizedCaseInsensitiveContains(query))
@@ -340,7 +355,6 @@ struct PadProjectOutline: View {
                 }
             }
         }
-        .modifier(ProjectGroupCardSurface())
     }
 
     private func toggleChat() {
@@ -374,21 +388,15 @@ struct PadProjectOutline: View {
 
     private func projectGroup(_ project: ClientProject) -> some View {
         let isExpanded = expandedProjectIDs.contains(project.id) || hasSearch
-        let tasks = tasksByProject[project.id] ?? []
-        let roots = tasks.filter { $0.parentTaskId == nil }
-        let visibleTaskCount = ProjectOutlineTaskDisclosurePolicy.visibleCount(
-            totalCount: roots.count,
-            showsAll: fullyExpandedProjectIDs.contains(project.id),
-            isSearching: hasSearch,
-            isShowingArchive: showingArchived
-        )
-        let hiddenTaskCount = roots.count - visibleTaskCount
-        let visibleRootIDs = Set(roots.prefix(visibleTaskCount).map(\.id))
-        let visibleTasks = tasks.filter { visibleRootIDs.contains(hierarchyProjection.rootByTaskID[$0.id] ?? $0.id) }
-        return VStack(alignment: .leading, spacing: 2) {
+        let group = tasksByProject[project.id]
+        let showsAll = fullyExpandedProjectIDs.contains(project.id) || hasSearch || showingArchived
+        let rows = group?.rows ?? []
+        let end = showsAll ? rows.endIndex : (group?.previewEnd ?? 0)
+        let hiddenTaskCount = showsAll ? 0 : max(0, (group?.rootCount ?? 0) - ProjectOutlineTaskDisclosurePolicy.defaultVisibleCount)
+        return LazyVStack(alignment: .leading, spacing: 0) {
             projectHeader(project, isExpanded: isExpanded)
             if isExpanded {
-                ForEach(visibleTasks) { task in
+                ForEach(rows[..<end]) { task in
                     let sessionID = workspace.sessionIDByTaskID[task.id]
                     hierarchyTaskRow(task, sessionID: sessionID)
                         .padding(.leading, ConsoleProjectOutlineMetrics.childIndent)
@@ -401,8 +409,7 @@ struct PadProjectOutline: View {
                 }
             }
         }
-        .modifier(ProjectGroupCardSurface())
-        // Lazy per-card fetch; the store dedups by (project, updatedAt) so re-appearance is free.
+        // Lazy project avatar fetch; the store dedups by (project, updatedAt) so re-appearance is free.
         .onChange(of: project.updatedAt, initial: true) { projectAvatars.ensure(project, connection: connection) }
     }
 
@@ -542,11 +549,6 @@ struct PadProjectOutline: View {
         let expanded = hasSearch || expandedParentIDs.contains(task.id)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
-                if task.parentTaskId != nil {
-                    Image(systemName: "arrow.turn.down.right")
-                        .font(.caption2).foregroundStyle(.tertiary)
-                        .frame(width: 20).accessibilityHidden(true)
-                }
                 taskRow(task, sessionID: sessionID)
                     .frame(minHeight: 44)
                 if !showingArchived, let activity = task.hierarchy?.activity,

@@ -563,6 +563,11 @@ struct PadTaskOutlineHierarchy {
     }
 }
 
+struct PadProcessRows {
+    let steps: [ConversationExecutionStep]
+    let phases: [ExecutionPhase]
+}
+
 @MainActor @Observable
 final class PadWorkspace {
     var projects: [ClientProject] = []
@@ -694,7 +699,7 @@ final class PadWorkspace {
     private(set) var tailDisplayRevision: UInt64 = 0
     private(set) var processPresentations: [String: ConversationProcessPresentation] = [:]
     private(set) var activeProcessEntryID: String?
-    private(set) var processSteps: [String: [ConversationExecutionStep]] = [:]
+    private(set) var processRows: [String: PadProcessRows] = [:]
     private(set) var processCommentaryIDs: [String: Set<String>] = [:]
     private(set) var processReplyBounds: [String: ConversationReplyProgressProjection.ReplyBounds] = [:]
     private(set) var replyQuestions: [String: String] = [:]
@@ -1010,6 +1015,7 @@ final class PadWorkspace {
             ($0.id, String(($0.presentationText ?? $0.text).prefix(180)))
         }, uniquingKeysWith: { _, latest in latest })
         if replyQuestions != questions { replyQuestions = questions }
+        let previousEntryByID = previousEntries.isEmpty ? [:] : displayEntryByID
         displayEntries = nextEntries
         displayEntryByID = Dictionary(nextEntries.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         // Keep only current source aliases plus one previous visible generation.
@@ -1025,13 +1031,19 @@ final class PadWorkspace {
         if processReplyBounds != projection.boundsByRowID { processReplyBounds = projection.boundsByRowID }
         if tailChanged { tailDisplayRevision &+= 1 }
         let now = Date()
-        rebuildProcessPresentations(now: now)
+        rebuildProcessPresentations(now: now, previousEntries: previousEntryByID)
     }
 
-    private func rebuildProcessPresentations(now: Date) {
-        processSteps = Dictionary(displayEntries.compactMap { entry in
+    private func rebuildProcessPresentations(now: Date, previousEntries: [String: ConversationEntry<ClientMessage>]) {
+        let previousRows = processRows
+        processRows = Dictionary(displayEntries.compactMap { entry in
             guard case let .process(_, items) = entry.kind else { return nil }
-            return (entry.id, ConversationExecutionProjection.steps(for: items))
+            if let previous = previousEntries[entry.id], case let .process(_, priorItems) = previous.kind,
+               priorItems == items, let rows = previousRows[entry.id] {
+                return (entry.id, rows)
+            }
+            let steps = ConversationExecutionProjection.steps(for: items)
+            return (entry.id, PadProcessRows(steps: steps, phases: ExecutionPhase.project(steps)))
         }, uniquingKeysWith: { _, latest in latest })
         processCommentaryIDs = Dictionary(displayEntries.compactMap { entry in
             guard case let .process(_, items) = entry.kind else { return nil }
@@ -1043,7 +1055,7 @@ final class PadWorkspace {
             guard case let .process(_, items) = entry.kind else { return nil }
             let state = entry.processReplyState ?? ConversationProcessPresentation.state(for: items)
             let currentStepTitle: String? = if state == .running,
-                                               let lastStep = processSteps[entry.id]?.last {
+                                               let lastStep = processRows[entry.id]?.steps.last {
                 if let plan = lastStep.plan {
                     plan.steps.first(where: { $0.status == "inProgress" })?.text
                         ?? plan.steps.first(where: { $0.status == "pending" })?.text

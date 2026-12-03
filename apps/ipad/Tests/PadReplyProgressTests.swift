@@ -20,20 +20,20 @@ import CorptieClientCore
         let other = try activity("b:1", child: "b", event: "started", status: "running")
         workspace.messages = [started]
         let processID = try #require(workspace.displayEntries.first?.id)
-        #expect(workspace.processSteps[processID]?.first?.state == .running)
+        #expect(workspace.processRows[processID]?.steps.first?.state == .running)
         workspace.messages = [started, other, done, done]
-        let steps = try #require(workspace.processSteps[processID])
+        let steps = try #require(workspace.processRows[processID]?.steps)
         #expect(steps.map(\.id) == ["subagent:a", "subagent:b"])
         #expect(steps.first?.subagent?.activities.count == 2)
         #expect(steps.first?.state == .completed)
         #expect(workspace.processPresentations[processID]?.subagentCount == 2)
         workspace.messages = [started, other, done, followup]
         #expect(workspace.displayEntries.first?.id == processID)
-        #expect(workspace.processSteps[processID]?.first?.id == "subagent:a")
-        #expect(workspace.processSteps[processID]?.first?.state == .unknown)
-        #expect(workspace.processSteps[processID]?.first?.subagent?.latest.event == "interacted")
+        #expect(workspace.processRows[processID]?.steps.first?.id == "subagent:a")
+        #expect(workspace.processRows[processID]?.steps.first?.state == .unknown)
+        #expect(workspace.processRows[processID]?.steps.first?.subagent?.latest.event == "interacted")
         workspace.selection = "session:b"
-        #expect(workspace.processSteps.isEmpty)
+        #expect(workspace.processRows.isEmpty)
     }
 
     private func message(_ id: String, type: String = "agentMessage", role: String? = "commentary",
@@ -56,7 +56,7 @@ import CorptieClientCore
             workspace.messages = [tool, try message("answer", role: "final_answer", status: status,
                 date: "2026-10-31T00:00:10.234Z")]
             #expect(workspace.processPresentations["process:turn"]?.state == expected)
-            #expect(workspace.processSteps["process:turn"]?.map(\.id) == ["tool"])
+            #expect(workspace.processRows["process:turn"]?.steps.map(\.id) == ["tool"])
             #expect(workspace.activeProcessEntryID == nil)
             #expect(workspace.processPresentations["process:turn"]?.duration == "9s")
         }
@@ -78,7 +78,7 @@ import CorptieClientCore
         #expect(bookmark.sourceMessageID == "latest")
         #expect(bookmark.minY == -12)
         #expect(workspace.processCommentaryIDs["process:commentary:old"] == ["old", "latest"])
-        #expect(workspace.processSteps["process:commentary:old"]?.map(\.detail) == [old.text, latest.text])
+        #expect(workspace.processRows["process:commentary:old"]?.steps.map(\.detail) == [old.text, latest.text])
         workspace.selection = "session:b"
         #expect(workspace.timelineRowAliases.isEmpty)
         #expect(workspace.processReplyBounds.isEmpty)
@@ -118,6 +118,6 @@ import CorptieClientCore
         #expect(workspace.displayEntries.count == 3)
         #expect(workspace.displayEntries.first?.id == "message:user")
         #expect(!workspace.hasHiddenDisplayHistory)
-        #expect(workspace.processSteps.values.first?.count == 100)
+        #expect(workspace.processRows.values.first?.steps.count == 100)
     }
 }

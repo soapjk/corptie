@@ -282,7 +282,7 @@ struct PadComposer<Header: View>: View {
                 }
                 .disabled(!canScheduleMessage)
             } label: {
-                ComposerActionGlyph(systemName: "ellipsis", tint: ComposerPalette.secondaryText,
+                ComposerActionGlyph(systemName: "paperclip", tint: ComposerPalette.secondaryText,
                                     weight: .semibold, showsSurface: false)
                     .contentShape(Circle().inset(by: -8))
             }
@@ -516,46 +516,11 @@ private struct PadModelMenu: View {
         configuration?.switchReasoning.available == true ? (currentModel?.reasoningLevels ?? []) : []
     }
 
+    @State private var isPresented = false
+
     var body: some View {
-        Menu {
-            if let configuration {
-                ForEach(configuration.models) { model in
-                    Button {
-                        Task { await workspace.configureComposer(connection, update: ["model": model.id]) }
-                    } label: {
-                        if model.id == currentModelID { Label(model.name, systemImage: "checkmark") } else { Text(model.name) }
-                    }
-                    .disabled(!configuration.switchModel.available)
-                }
-                Divider()
-                if configuration.switchReasoning.available {
-                    Menu {
-                        if reasoningLevels.isEmpty {
-                            Text("No reasoning options")
-                        } else {
-                            ForEach(reasoningLevels, id: \.self) { level in
-                                Button {
-                                    Task { await workspace.configureComposer(connection, update: ["reasoningLevel": level]) }
-                                } label: {
-                                    if level == currentReasoningLevel {
-                                        Label(ComposerModelLabel.reasoningTitle(level), systemImage: "checkmark")
-                                    } else {
-                                        Text(ComposerModelLabel.reasoningTitle(level))
-                                    }
-                                }
-                            }
-                        }
-                    } label: {
-                        Label("Reasoning: \(ComposerModelLabel.reasoningTitle(currentReasoningLevel))", systemImage: "brain")
-                    }
-                    .disabled(reasoningLevels.isEmpty || workspace.configuringComposer)
-                }
-            }
-            Button {
-                Task { await workspace.configureComposer(connection) }
-            } label: {
-                Label("Reload models", systemImage: "arrow.clockwise")
-            }
+        Button {
+            isPresented = true
         } label: {
             ComposerModelMenuLabel(
                 modelLabel: currentModelLabel,
@@ -568,14 +533,76 @@ private struct PadModelMenu: View {
             )
         }
         .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .disabled(configuration != nil && !ComposerModelLabel.menuEnabled(
-            canSwitchModel: configuration?.switchModel.available == true,
-            canSwitchReasoning: configuration?.switchReasoning.available == true,
-            isSwitchingModel: workspace.configuringComposer,
-            isSwitchingReasoning: workspace.configuringComposer))
         .accessibilityLabel(currentModelLabel)
+        .accessibilityHint("打开模型与推理设置")
         .accessibilityIdentifier("conversation-composer-model")
+        .popover(isPresented: $isPresented) {
+            NavigationStack {
+                List {
+                    Section("模型") {
+                        if let configuration {
+                            ForEach(configuration.models) { model in
+                                option(model.name, icon: "cpu", selected: model.id == currentModelID) {
+                                    await workspace.configureComposer(connection, update: ["model": model.id])
+                                }
+                            }
+                            .disabled(!configuration.switchModel.available)
+                        }
+                        if configuration?.models.isEmpty != false {
+                            Text(workspace.configuringComposer ? "正在加载模型…" : "暂无可用模型")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if !reasoningLevels.isEmpty {
+                        Section("推理强度") {
+                            ForEach(reasoningLevels, id: \.self) { level in
+                                option(ComposerModelLabel.reasoningTitle(level), icon: "brain",
+                                       selected: level == currentReasoningLevel) {
+                                    await workspace.configureComposer(connection, update: ["reasoningLevel": level])
+                                }
+                            }
+                        }
+                    }
+                }
+                .disabled(workspace.configuringComposer)
+                .navigationTitle("模型设置")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("刷新模型", systemImage: "arrow.clockwise") {
+                            Task { await workspace.configureComposer(connection) }
+                        }
+                        .disabled(workspace.configuringComposer)
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") { isPresented = false }
+                    }
+                }
+            }
+            .frame(idealWidth: 360, idealHeight: 440)
+            .presentationCompactAdaptation(.sheet)
+            .presentationDetents([.medium, .large])
+        }
+        .onChange(of: workspace.selection) { isPresented = false }
+    }
+
+    private func option(_ title: String, icon: String, selected: Bool,
+                        action: @escaping @MainActor () async -> Void) -> some View {
+        Button {
+            guard !selected else { return }
+            Task { await action() }
+        } label: {
+            HStack {
+                Label(title, systemImage: icon)
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .foregroundStyle(.primary)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
