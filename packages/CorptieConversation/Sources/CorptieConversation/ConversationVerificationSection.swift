@@ -65,6 +65,7 @@ struct ConversationVerificationSection: View {
                             Button { Task { await loadMore(budget) } } label: { Text("读取更早记录", bundle: .module) }.disabled(loadingRecords)
                         }
                         } }.frame(maxHeight: 200)
+                            .fixedSize(horizontal: false, vertical: true)
                         if loadingRecords { ProgressView().controlSize(.small) }
                         if let recordsError { Text(recordsError).font(.caption).foregroundStyle(.secondary) }
                     } label: { Text("验证记录", bundle: .module).font(.caption) }

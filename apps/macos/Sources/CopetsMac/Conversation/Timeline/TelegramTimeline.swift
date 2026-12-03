@@ -442,7 +442,9 @@ fileprivate final class TelegramTimelineItem: TableRowItem, @unchecked Sendable 
 
     @MainActor init(row: AppKitChatTimelineRow, width: CGFloat, input: AppKitChatTimelineView,
                     skin: ConversationSkin, measurement: TelegramTimelineRowMeasurement) {
-        self.row = row
+        var scopedRow = row
+        if scopedRow.sessionID == nil { scopedRow.sessionID = input.sessionID }
+        self.row = scopedRow
         baseDirectory = input.baseDirectory
         toggle = input.onToggleExpansion
         action = input.onAction
@@ -503,9 +505,13 @@ fileprivate final class TelegramTimelineItem: TableRowItem, @unchecked Sendable 
 private final class TelegramTimelineRow: TableRowView {
     private var content: (NSTableCellView & AppKitChatRowRendering)?
     override func set(item: TableRowItem, animated: Bool) {
+        let sameItem = self.item === item
         super.set(item: item, animated: animated)
         guard let model = item as? TelegramTimelineItem else { return }
         let lane = model.readingLane(viewportWidth: bounds.width)
+        let frame = NSRect(x: lane.minX, y: 0, width: lane.width, height: bounds.height)
+        // A repeated SDK assignment of the identical immutable text item needs no new host root.
+        if sameItem, model.row.images.isEmpty, let content, content.frame == frame { return }
         let view = model.cell(width: max(1, lane.width), reusing: content)
         if model.row.images.isEmpty {
             view.onImageGeometryChanged = nil
@@ -528,7 +534,6 @@ private final class TelegramTimelineRow: TableRowView {
             addSubview(view)
             content = view
         }
-        let frame = NSRect(x: lane.minX, y: 0, width: lane.width, height: bounds.height)
         if view.frame != frame { view.frame = frame }
     }
 

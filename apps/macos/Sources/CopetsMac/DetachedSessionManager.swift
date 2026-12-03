@@ -1174,6 +1174,7 @@ private struct DetachedCollaborationConfirmationCard: View {
                 }
             }
             .frame(maxHeight: 150)
+            .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 8) {
                 Button(action: approve) {

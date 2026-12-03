@@ -198,33 +198,41 @@ final class NativePlanChecklistHeightCache {
         plan.checklistSummary
     }
 
+    func taskHeight(of plan: ConversationExecutionPlan, columns: Int, expanded: Bool) -> CGFloat {
+        // Both heights are prepared together on data/width changes. A
+        // disclosure click is a constant-time lookup, not a list scan or
+        // an offscreen render of every item.
+        let key = plan.planId + ":" + String(columns)
+        sequence &+= 1
+        if var cached = taskEntries[key], cached.revision == plan.revision {
+            cached.access = sequence
+            taskEntries[key] = cached
+            return expanded ? cached.expanded : cached.collapsed
+        }
+        let heights = TaskExecutionChecklist.heights(plan: plan, columns: columns)
+        let entry = TaskEntry(revision: plan.revision, collapsed: heights.collapsed,
+                              expanded: heights.expanded, summary: Self.summaryText(for: plan), access: sequence)
+        taskEntries[key] = entry
+        taskPreparationCount += 1
+        if taskEntries.count > 64, let oldest = taskEntries.min(by: { $0.value.access < $1.value.access })?.key {
+            taskEntries.removeValue(forKey: oldest)
+        }
+        return expanded ? entry.expanded : entry.collapsed
+    }
+
     func summary(of plan: ConversationExecutionPlan, width: CGFloat) -> String {
-        _ = height(of: plan, width: width)
-        let key = plan.planId + ":" + String(TaskExecutionChecklist.columns(for: width))
+        return summary(of: plan, columns: TaskExecutionChecklist.columns(for: width))
+    }
+
+    func summary(of plan: ConversationExecutionPlan, columns: Int) -> String {
+        _ = taskHeight(of: plan, columns: columns, expanded: false)
+        let key = plan.planId + ":" + String(columns)
         return taskEntries[key]?.summary ?? "执行清单"
     }
 
     func height(of plan: ConversationExecutionPlan, width: CGFloat, expanded: Bool = false) -> CGFloat {
         if plan.taskId != nil {
-            // Both heights are prepared together on data/width changes. A
-            // disclosure click is a constant-time lookup, not a list scan or
-            // an offscreen render of every item.
-            let key = plan.planId + ":" + String(TaskExecutionChecklist.columns(for: width))
-            sequence &+= 1
-            if var cached = taskEntries[key], cached.revision == plan.revision {
-                cached.access = sequence
-                taskEntries[key] = cached
-                return expanded ? cached.expanded : cached.collapsed
-            }
-            let heights = TaskExecutionChecklist.heights(plan: plan, width: width)
-            let entry = TaskEntry(revision: plan.revision, collapsed: heights.collapsed,
-                                  expanded: heights.expanded, summary: Self.summaryText(for: plan), access: sequence)
-            taskEntries[key] = entry
-            taskPreparationCount += 1
-            if taskEntries.count > 64, let oldest = taskEntries.min(by: { $0.value.access < $1.value.access })?.key {
-                taskEntries.removeValue(forKey: oldest)
-            }
-            return expanded ? entry.expanded : entry.collapsed
+            return taskHeight(of: plan, columns: TaskExecutionChecklist.columns(for: width), expanded: expanded)
         }
         let key = Key(widthBucket: Int((width * 2).rounded()), lifecycle: plan.lifecycle,
             explanation: plan.explanation, totalCount: plan.steps.count,

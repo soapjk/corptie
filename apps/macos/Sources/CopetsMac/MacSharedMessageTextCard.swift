@@ -649,7 +649,7 @@ private struct MacExecutionPlanCard: View {
     var body: some View {
         Group {
             if let taskID = plan.taskId {
-                DesktopExecutionChecklistContent(plan: plan, taskID: taskID, width: cardWidth - 28, canEdit: plan.closed != true,
+                DesktopExecutionChecklistContent(plan: plan, taskID: taskID, columns: TaskExecutionChecklist.columns(for: cardWidth - 28), canEdit: plan.closed != true,
                     isExpanded: expanded, onToggleExpansion: toggle, observesAssignments: plan.closed != true)
             } else {
                 IntrinsicCappedContent(maximumHeight: 300, content: ExecutionPlanChecklist(plan: plan))
@@ -1207,15 +1207,17 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
     }
 }
 
-private struct IntrinsicCappedContent<Content: View>: View {
+struct IntrinsicCappedContent<Content: View>: View {
     let maximumHeight: CGFloat
     let content: Content
     var body: some View {
         ViewThatFits(in: .vertical) {
             content.fixedSize(horizontal: false, vertical: true)
             ScrollView { content.frame(maxWidth: .infinity, alignment: .leading) }
+                .frame(height: maximumHeight)
         }
         .frame(maxHeight: maximumHeight)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 

@@ -101,10 +101,12 @@ struct ProviderSelectionDropdown<Rows: View>: View {
             ViewThatFits(in: .vertical) {
                 VStack(alignment: .leading, spacing: 0) { rows() }.fixedSize(horizontal: false, vertical: true)
                 ScrollView { LazyVStack(alignment: .leading, spacing: 0) { rows() } }
+                    .frame(height: 324)
             }
             .padding(8)
             .frame(width: 350)
             .frame(maxHeight: 340)
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

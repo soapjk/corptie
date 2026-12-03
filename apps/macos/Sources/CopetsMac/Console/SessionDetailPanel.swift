@@ -183,7 +183,7 @@ struct SessionDetailPanel: View {
     }
 
     private var sessionCard: some View {
-        ConversationDetailDashboard(fixedContentWidth: railWidth - 24) {
+        ConversationDetailDashboard {
             sessionDetailContent
             if isPresentationActive {
                 SessionAbilityPanel(sessionID: session.id, logicalSessionID: session.external?.logicalSessionId)
@@ -196,26 +196,23 @@ struct SessionDetailPanel: View {
         }
     }
 
-    private var sessionDetailContent: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            ConversationServerDetail(scope: "\(CorptieAppEnvironment.backendBaseURL):\(session.id)", sessionID: session.id,
-                context: ClientDetailContext(sessionKind: session.resolvedSessionKind.rawValue, taskID: session.taskId, projectID: session.projectId),
-                actions: nativeDetailNavigation,
-                coordinator: { selected, canonical in try await detailCoordinator(selected: selected, canonicalSessionID: canonical) },
-                onPresentationChanged: { richDetailReady = $0 },
-                repository: backendClient.detailBusinessRepository,
-                displayScope: ClientDetailBusinessScope(serverID: CorptieAppEnvironment.backendBaseURL.absoluteString,
-                    ownerID: backendClient.detailBusinessOwnerID, principalID: "local-user", sessionID: session.id,
-                    taskID: session.taskId, projectID: session.projectId),
-                presentationRepository: detailPresentation,
-                adapters: detailAdapters, activity: activity,
-                api: { [baseURL = CorptieAppEnvironment.backendBaseURL] in
-                    ClientDetailAPI(transport: try BackendTransport(endpoint: BackendEndpoint(baseURL)), route: .desktop)
-                })
-                .id(session.id)
-            if richDetailReady == false { nativeDetailContent }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    @ViewBuilder private var sessionDetailContent: some View {
+        ConversationServerDetail(scope: "\(CorptieAppEnvironment.backendBaseURL):\(session.id)", sessionID: session.id,
+            context: ClientDetailContext(sessionKind: session.resolvedSessionKind.rawValue, taskID: session.taskId, projectID: session.projectId),
+            actions: nativeDetailNavigation,
+            coordinator: { selected, canonical in try await detailCoordinator(selected: selected, canonicalSessionID: canonical) },
+            onPresentationChanged: { richDetailReady = $0 },
+            repository: backendClient.detailBusinessRepository,
+            displayScope: ClientDetailBusinessScope(serverID: CorptieAppEnvironment.backendBaseURL.absoluteString,
+                ownerID: backendClient.detailBusinessOwnerID, principalID: "local-user", sessionID: session.id,
+                taskID: session.taskId, projectID: session.projectId),
+            presentationRepository: detailPresentation,
+            adapters: detailAdapters, activity: activity,
+            api: { [baseURL = CorptieAppEnvironment.backendBaseURL] in
+                ClientDetailAPI(transport: try BackendTransport(endpoint: BackendEndpoint(baseURL)), route: .desktop)
+            })
+            .id(session.id)
+        if richDetailReady == false { nativeDetailContent }
     }
     private var detailAdapters: ConversationDetailAdapters {
         let task = displayValues.tasks.first { $0.id == session.taskId }

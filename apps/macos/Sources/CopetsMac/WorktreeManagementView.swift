@@ -2055,6 +2055,7 @@ private struct CompletedWorktreeJobView: View {
                         }
                     }
                     .frame(maxHeight: 180)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .font(.caption)
@@ -3018,6 +3019,7 @@ private struct WorktreeIntegrationPlanReview: View {
                 }
             }
             .frame(maxHeight: 420)
+            .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button(L10n("Cancel"), role: .cancel) {
                     client.discardCandidateReview()

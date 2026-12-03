@@ -11,14 +11,12 @@ public struct ConversationDetailContentHeightKey: PreferenceKey {
 /// One scroll owner for both platform Detail rails.
 public struct ConversationDetailDashboard<Content: View>: View {
     private let content: Content
-    private let fixedContentWidth: CGFloat?
     #if os(macOS)
     @State private var scrollRouter = DetailScrollRouter()
     #endif
 
-    public init(fixedContentWidth: CGFloat? = nil, @ViewBuilder content: () -> Content) {
+    public init(@ViewBuilder content: () -> Content) {
         self.content = content()
-        self.fixedContentWidth = fixedContentWidth
     }
 
     public var body: some View {
@@ -48,7 +46,6 @@ public struct ConversationDetailDashboard<Content: View>: View {
                 .environment(\.detailScrollRouter, scrollRouter)
                 #endif
         }
-        .environment(\.detailFixedContentWidth, fixedContentWidth)
         .coordinateSpace(name: "conversation.detail.rail")
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(WorkbenchCanvasSurface.color)
@@ -109,7 +106,8 @@ public struct ConversationDetailModuleSurface: ViewModifier {
                         .modifier(DetailScrollOwnerRegistration())
                         #endif
                 }
-                .frame(height: 360)
+                .frame(maxHeight: 360)
+                .fixedSize(horizontal: false, vertical: true)
             case .content:
                 ConversationDetailBoundedScroll(maximumHeight: 360) { padded }
             case nil:

@@ -157,6 +157,7 @@ struct CorptieTaskDeletionConfirmationView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxHeight: 600)
+            .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
                 Button(L10n("取消"), role: .cancel, action: onCancel)

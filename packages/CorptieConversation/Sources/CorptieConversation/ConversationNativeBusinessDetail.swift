@@ -2,7 +2,6 @@ import SwiftUI
 import CorptieClientCore
 
 struct ConversationNativeBusinessDetail: View {
-    @Environment(\.detailFixedContentWidth) private var fixedContentWidth
     let store: ClientDetailBusinessStore
     var commandStore: ClientDetailBusinessStore? = nil
     private var operationStore: ClientDetailBusinessStore { commandStore ?? store }
@@ -84,7 +83,6 @@ struct ConversationNativeBusinessDetail: View {
                 })
             }
         }
-        .frame(width: fixedContentWidth)
     }
     private func viewport(for card: ClientDetailBusinessCard) -> DetailCardViewport {
         if case .hits(let list) = card.payload, list.items.count > 4 { return .pagedCollection }
@@ -458,7 +456,8 @@ private struct NativeBusinessCard: View {
         } else if count > 4 || card.nextCursor != nil || longContent {
             ScrollView(.vertical) {
                 LazyVStack(alignment: .leading, spacing: 12) { windowNotice; rows(); pageTail }
-            }.frame(height: 280)
+            }.frame(maxHeight: 280)
+                .fixedSize(horizontal: false, vertical: true)
         } else { VStack(alignment: .leading, spacing: 12) { windowNotice; rows(); pageTail } }
     }
     @ViewBuilder private var windowNotice: some View {

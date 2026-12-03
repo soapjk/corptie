@@ -1328,7 +1328,8 @@ private struct McpAssignmentToolView: View {
                             }
                         }
                     }
-                    .frame(height: 240)
+                    .frame(maxHeight: 240)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
             }
             if let error = model.errorMessage {
