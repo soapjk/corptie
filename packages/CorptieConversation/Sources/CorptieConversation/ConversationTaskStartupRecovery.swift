@@ -22,32 +22,75 @@ public struct ConversationTaskStartupRecovery: View {
         self.openParent = openParent; self.localize = localize
     }
     public var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(localize("启动状态与恢复")).font(.title3.weight(.semibold))
+                Spacer()
+                if busy { ProgressView().controlSize(.small) }
+            }
+            .padding(20)
+
+            ViewThatFits(in: .vertical) {
+                recoveryContent.fixedSize(horizontal: false, vertical: true)
+                ScrollView { recoveryContent }
+            }
+
+            Divider()
+            HStack {
+                Button { Task { await load(nil) } } label: {
+                    Label(localize("刷新状态"), systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.borderless)
+                .disabled(busy)
+                Spacer()
+                Button(localize("关闭")) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+        }
+        .frame(idealWidth: 420)
+        .task(id: taskId) { await load(nil) }
+        .onAppear { active = true }
+        .onDisappear { active = false }
+    }
+    private var recoveryContent: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(localize("启动状态与恢复")).font(.headline)
-            if busy { ProgressView() }
             if let value {
-                Text(localize(value.status == "ready" ? "会话已就绪" : value.status == "pending"
-                    ? "正在准备工作区与会话" : value.status == "failed"
-                    ? "Task 已保存，但会话未启动。" : "尚未找到可恢复的启动记录。"))
-                if value.error != nil {
-                    Text(localize(value.reasonKey)).foregroundStyle(.secondary)
-                    Text(value.error!.code).font(.caption.monospaced()).textSelection(.enabled)
-                }
-                if let cleanup = value.cleanupFailure {
-                    Text(localize(cleanup.reasonKey))
-                    if let code = cleanup.code {
-                        Text(verbatim: code).font(.caption.monospaced()).textSelection(.enabled)
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: value.status == "ready" ? "checkmark.circle" :
+                        value.status == "failed" ? "exclamationmark.triangle" : "clock")
+                        .foregroundStyle(value.status == "failed" ? Color.orange : Color.secondary)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(localize(value.status == "ready" ? "会话已就绪" : value.status == "pending"
+                            ? "正在准备工作区与会话" : value.status == "failed"
+                            ? "Task 已保存，但会话未启动。" : "尚未找到可恢复的启动记录。"))
+                            .font(.headline)
+                        if let error = value.error {
+                            Text(localize(value.reasonKey))
+                            Text(verbatim: error.code).font(.caption.monospaced())
+                        }
+                        if let cleanup = value.cleanupFailure {
+                            Text(localize(cleanup.reasonKey))
+                            if let code = cleanup.code { Text(verbatim: code).font(.caption.monospaced()) }
+                        }
                     }
+                    .textSelection(.enabled)
                 }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
                 if let sessionId = value.sessionId, value.status == "ready" {
                     Button(localize("打开会话")) { openSession(sessionId); dismiss() }
+                        .buttonStyle(.borderedProminent)
                 }
                 if value.canRetry, let operation = value.startupOperationId {
                     Button(localize("重试启动")) { Task { await load(operation) } }
                         .accessibilityIdentifier("task.startup.retry")
                 }
                 if let cleanup = value.cleanup {
-                    Text(localize(cleanup.statusTitle))
+                    Text(localize(cleanup.statusTitle)).font(.subheadline)
                     if let code = cleanup.errorCode { Text(verbatim: code).font(.caption.monospaced()) }
                     if cleanup.state == "failed", cleanup.retryable {
                         Button(localize("重试清理")) { Task { await load(cleanup.operationId) } }
@@ -66,22 +109,17 @@ public struct ConversationTaskStartupRecovery: View {
                 }
                 if let parent = value.parentTaskId, let openParent {
                     Button(localize("打开父任务")) { openParent(parent); dismiss() }
+                        .buttonStyle(.borderless)
                 }
             }
-            if let failure { Text(failure).foregroundStyle(.secondary) }
-            HStack {
-                Button(localize("刷新状态")) { Task { await load(nil) } }
-                Spacer()
-                Button(localize("关闭")) { dismiss() }
-            }
+            if let failure { Text(failure).foregroundStyle(.secondary).textSelection(.enabled) }
         }
-        .padding(20)
-        .frame(idealWidth: 400)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20)
+        .padding(.bottom, 18)
         .disabled(busy)
-        .task(id: taskId) { await load(nil) }
-        .onAppear { active = true }
-        .onDisappear { active = false }
     }
+
     @MainActor private func reclaim(preserving startup: (id: String, operation: String)? = nil) async {
         guard !busy else { return }
         busy = true
