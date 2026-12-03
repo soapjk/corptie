@@ -487,16 +487,17 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         }
     }
 
-    func testStreamingBurstRevealsOneCompleteCharacterAtATime() {
-        let characters = ["新", "👩🏽‍💻", "字"] + Array(repeating: "文", count: 30)
-        let text = characters.joined() as NSString
-        var offset = 0
-        for character in characters {
-            let next = NativeTimelineTextView.nextRevealBoundary(in: text, after: offset)
-            XCTAssertEqual(text.substring(with: NSRange(location: offset, length: next - offset)), character)
-            offset = next
+    func testStreamingGlyphOpacityRisesContinuouslyAndSettles() {
+        let samples = [-0.02, 0, 0.045, 0.09, 0.135, 0.18, 1].map {
+            NativeTimelineTextView.appendOpacity(elapsed: $0)
         }
-        XCTAssertEqual(offset, text.length)
+        XCTAssertEqual(samples.prefix(2), [0, 0])
+        XCTAssertGreaterThan(samples[2], 0)
+        XCTAssertLessThan(samples[2], samples[3])
+        XCTAssertEqual(samples[3], 0.5, accuracy: 0.001)
+        XCTAssertGreaterThan(samples[4], samples[3])
+        XCTAssertLessThan(samples[4], 1)
+        XCTAssertEqual(samples.suffix(2), [1, 1])
     }
 
     func testPlainStreamingAppendRetainsContainerMenuAndCoalescesLayout() async throws {

@@ -40,65 +40,95 @@ final class NativeTimelineTextView: NSTextView, NSTextViewDelegate {
 
     // The complete text remains available to TextKit for wrapping, selection and copy.
     private final class AppendLayoutManager: NSLayoutManager {
-        var visibleGlyphEnd: Int?
+        struct Fade {
+            let glyph: Int
+            let start: CFTimeInterval
+        }
+        var fades: [Fade] = []
+        var frameTime: CFTimeInterval = 0
+
         override func drawGlyphs(forGlyphRange range: NSRange, at origin: NSPoint) {
-            let drawn = visibleGlyphEnd.map { NSIntersectionRange(range, NSRange(location: 0, length: $0)) } ?? range
-            if drawn.length > 0 { super.drawGlyphs(forGlyphRange: drawn, at: origin) }
+            guard let first = fades.first, let last = fades.last,
+                  NSMaxRange(range) > first.glyph, range.location <= last.glyph,
+                  let context = NSGraphicsContext.current?.cgContext else {
+                super.drawGlyphs(forGlyphRange: range, at: origin)
+                return
+            }
+            var cursor = range.location
+            for fade in fades where NSLocationInRange(fade.glyph, range) {
+                if cursor < fade.glyph {
+                    super.drawGlyphs(forGlyphRange: NSRange(location: cursor, length: fade.glyph - cursor), at: origin)
+                }
+                context.saveGState()
+                context.setAlpha(NativeTimelineTextView.appendOpacity(elapsed: frameTime - fade.start))
+                super.drawGlyphs(forGlyphRange: NSRange(location: fade.glyph, length: 1), at: origin)
+                context.restoreGState()
+                cursor = fade.glyph + 1
+            }
+            if cursor < NSMaxRange(range) {
+                super.drawGlyphs(forGlyphRange: NSRange(location: cursor, length: NSMaxRange(range) - cursor), at: origin)
+            }
         }
     }
 
     private var revealLink: CADisplayLink?
-    private var revealedCharacters = 0
-    private var lastReveal: CFTimeInterval = 0
+    nonisolated private static let fadeDuration: CFTimeInterval = 0.18
+
+    nonisolated static func appendOpacity(elapsed: CFTimeInterval) -> CGFloat {
+        let progress = min(1, max(0, elapsed / fadeDuration))
+        return progress * progress * (3 - 2 * progress)
+    }
 
     func presentAppend(from start: Int) {
-        guard let manager = layoutManager as? AppendLayoutManager,
+        guard let storage = textStorage, start < storage.length,
+              let manager = layoutManager as? AppendLayoutManager,
               let window, window.occlusionState.contains(.visible), !window.inLiveResize,
               !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty, selectedRange().length == 0,
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             finishAppend()
             return
         }
+        let range = manager.glyphRange(forCharacterRange: NSRange(location: start, length: storage.length - start), actualCharacterRange: nil)
+        let end = NSMaxRange(range)
+        // Bound both draw cost and lag when the provider flushes a large burst.
+        let lower = max(range.location, end - 64)
+        let now = CACurrentMediaTime()
+        manager.fades.removeAll { $0.glyph < end - 64 || $0.glyph >= lower }
+        let onset = max(now, manager.fades.last?.start ?? now)
+        let stagger = min(0.012, max(0, now + 0.09 - onset) / Double(max(1, end - lower - 1)))
+        for glyph in lower..<end {
+            manager.fades.append(.init(glyph: glyph, start: onset + Double(glyph - lower) * stagger))
+        }
+        manager.frameTime = now
         if revealLink == nil {
-            revealedCharacters = start
-            lastReveal = CACurrentMediaTime()
             revealLink = displayLink(target: self, selector: #selector(advanceAppend(_:)))
             revealLink?.add(to: .main, forMode: .common)
         }
-        manager.visibleGlyphEnd = manager.glyphIndexForCharacter(at: revealedCharacters)
     }
 
     @objc private func advanceAppend(_ link: CADisplayLink) {
-        guard let storage = textStorage, let manager = layoutManager as? AppendLayoutManager,
+        guard let manager = layoutManager as? AppendLayoutManager,
+              let first = manager.fades.first, let last = manager.fades.last,
               let window, !window.inLiveResize, window.occlusionState.contains(.visible),
-              !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty, selectedRange().length == 0 else {
+              !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty, selectedRange().length == 0,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             finishAppend()
             return
         }
-        guard link.targetTimestamp - lastReveal >= 0.014 else { return }
-        lastReveal = link.targetTimestamp
-        let text = storage.string as NSString
-        let old = revealedCharacters
-        guard old < storage.length else { finishAppend(); return }
-        revealedCharacters = Self.nextRevealBoundary(in: text, after: old)
-        let range = NSRange(location: old, length: revealedCharacters - old)
-        if revealedCharacters >= storage.length {
-            finishAppend()
-        } else {
-            manager.visibleGlyphEnd = manager.glyphIndexForCharacter(at: revealedCharacters)
-            manager.invalidateDisplay(forCharacterRange: range)
+        manager.frameTime = link.targetTimestamp
+        manager.fades.removeAll { link.targetTimestamp - $0.start >= Self.fadeDuration }
+        manager.invalidateDisplay(forGlyphRange: NSRange(location: first.glyph, length: last.glyph - first.glyph + 1))
+        if manager.fades.isEmpty {
+            link.invalidate()
+            revealLink = nil
         }
-    }
-
-    static func nextRevealBoundary(in text: NSString, after offset: Int) -> Int {
-        NSMaxRange(text.rangeOfComposedCharacterSequence(at: offset))
     }
 
     func finishAppend() {
         guard let link = revealLink else { return }
         link.invalidate()
         revealLink = nil
-        (layoutManager as? AppendLayoutManager)?.visibleGlyphEnd = nil
+        (layoutManager as? AppendLayoutManager)?.fades.removeAll()
         needsDisplay = true
     }
 
