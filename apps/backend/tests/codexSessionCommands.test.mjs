@@ -192,3 +192,23 @@ test("configuration updates preserve unrelated session state", async () => {
   assert.equal(updated.capabilities.canSwitchModel, true);
   assert.equal(f.calls[0][0], "upsert");
 });
+
+test("initial tool confirmation preserves a live startup gateway and timeout refresh reattaches", async () => {
+  const resumed = [];
+  const reference = { sessionId: "s", providerSessionId: "native", bindingId: "b" };
+  const commands = createCodexSessionCommands({
+    store: { getSession: () => ({ external: { cwd: "/workspace" } }) },
+    codexRuntime: {
+      hasFreshStartupGateway(...identity) {
+        assert.deepEqual(identity, ["native", "/workspace", ["/workspace"], "s", "b"]);
+        return true;
+      },
+      ensureThreadResumed(id) { resumed.push(id); }
+    }
+  });
+  const context = { toolHost: { materialization: { status: "applying" }, providerAttachment: {} } };
+  await commands.resumeCodexProviderSession(reference, context);
+  assert.deepEqual(resumed, []);
+  await commands.resumeCodexProviderSession(reference, { ...context, retryToolRefresh: true });
+  assert.deepEqual(resumed, ["native"]);
+});

@@ -474,6 +474,7 @@ test("active client admission reuses its verified route and skips the running-ta
     requireSessionReference() { referenceReads++; return reference; },
     sessionBindingReadinessProbe: { activeReference: id => id === "logical" ? reference : null },
     store: { getRunningAgentTaskForSession: () => assert.fail("unneeded running task read"),
+      selectOne: sql => sql.includes("AS busy") ? { busy: 0, position: 1 } : null,
       getLogicalSessionByLegacySessionId: () => route,
       createUserMessageDelivery: () => ({ inserted: true, task: { taskId: "task" } }) }
   });
@@ -591,4 +592,18 @@ test("revoking a device while a turn is preparing prevents submission after reau
   resume.resolve();
   await assert.rejects(send, { code: "DEVICE_REVOKED", dispatchState: "not_sent" });
   assert.equal(submissions, 0);
+});
+
+test("conflict instructions retain their prompt in reliable delivery before tool preparation", async () => {
+  const { operation, calls } = fixture({
+    sessionBindingReadinessProbe: { verify: () => assert.fail("admission must not probe tools") }
+  });
+  const source = { type: "worktree-integration", messageId: "integration-conflict:step",
+    deliveryId: "delivery:integration-conflict:step", localVisibility: "normal" };
+  const result = await operation.admitReliableMessage("session", "Merge source-head into target-head", source);
+  assert.equal(result.accepted, true);
+  assert.equal(calls[0][0], "persist");
+  assert.equal(calls[0][1].text, "Merge source-head into target-head");
+  assert.equal(calls[0][1].deliveryId, source.deliveryId);
+  assert.ok(calls.some(([kind]) => kind === "drain"));
 });

@@ -1030,3 +1030,27 @@ test("a delayed tool receipt can complete the same preparation after one refresh
     }), { code: "TEST_TERMINAL" });
   }
 });
+
+test("a committed receipt during the first store read wakes the gate without polling", async () => {
+  const { EventEmitter } = await import("node:events");
+  const receiptEvents = new EventEmitter();
+  const expected = preparedGenerationRecord();
+  let reads = 0;
+  const service = new ToolHostService({
+    registry: new AgentProviderRegistry([]), catalog: new HostToolCatalog([]),
+    coordinator: { receiptEvents, store: {
+      getSessionToolCatalogMaterialization() {
+        if (++reads === 1) {
+          receiptEvents.emit(expected.providerBindingId);
+          return { ...expected, status: "refreshing" };
+        }
+        return { ...expected, status: "applied", appliedVersion: expected.desiredVersion,
+          appliedCatalogVersion: expected.desiredCatalogVersion,
+          providerReceipt: { appliedExposurePlanHash: expected.exposurePlan.exposurePlanHash } };
+      }
+    } }
+  });
+  await service.confirmPreparedSession({ materialization: { record: expected } });
+  assert.equal(reads, 2);
+  assert.equal(receiptEvents.listenerCount(expected.providerBindingId), 0);
+});

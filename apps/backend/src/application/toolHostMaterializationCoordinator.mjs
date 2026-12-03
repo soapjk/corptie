@@ -1,4 +1,5 @@
 import { catalogPermission } from "./platformCatalogPermission.mjs";
+import { EventEmitter } from "node:events";
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { buildToolExposurePlan } from "./toolExposurePlan.mjs";
@@ -30,6 +31,7 @@ export function matchesToolMaterializationGeneration(record, expected) {
 
 export class ToolHostMaterializationCoordinator {
   constructor(options = {}) {
+    this.receiptEvents = new EventEmitter();
     this.store = options.store;
     this.catalog = options.catalog;
     this.providerPort = options.providerPort;
@@ -640,7 +642,10 @@ export class ToolHostMaterializationCoordinator {
       providerReceipt: receipt,
       appliedAt: receipt.appliedAt
     }, current.resourceVersion);
-    if (applied) return applied;
+    if (applied) {
+      this.receiptEvents.emit(binding.providerBindingId);
+      return applied;
+    }
     const winner = await this.store.getSessionToolCatalogMaterialization(binding.logicalSessionId, binding.providerBindingId);
     if (winner?.status === "applied" && winner.appliedVersion === receipt.appliedVersion) return winner;
     this.#emit("MATERIALIZATION_RECEIPT_STALE", { binding, receiptId: receipt.receiptId });

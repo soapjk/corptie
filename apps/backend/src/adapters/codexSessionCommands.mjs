@@ -113,6 +113,10 @@ export function createCodexSessionCommands({
       refreshMcp: context.toolHost?.materialization?.status === "applying",
       ...(cwd ? { cwd, runtimeWorkspaceRoots: previous.external?.runtimeWorkspaceRoots ?? [cwd] } : {})
     };
+    if (runtimeOptions.refreshMcp && !context.retryToolRefresh && !context.forceProviderResume
+      && context.purpose !== "session-unarchive" && codexRuntime.hasFreshStartupGateway?.(
+        reference.providerSessionId, cwd, runtimeOptions.runtimeWorkspaceRoots, reference.sessionId, reference.bindingId
+      )) return previous;
     if (context.purpose === "session-unarchive") {
       await codexRuntime.unarchiveThread(reference.providerSessionId);
     }

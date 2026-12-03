@@ -1936,21 +1936,6 @@ const { repositoryWorktreeIntegrationService, worktreeIntegrationJobService } = 
   admitReliableSessionMessage: (...args) => sessionMessageOperation.admitReliableMessage(...args),
   reclaimConflictTask: job => taskDeletionService.requestConflictCleanup(job),
   stopConflictTask: job => taskDeletionService.stopIntegrationConflictSession(job),
-  prepareConflictSession: async sessionId => {
-    try {
-      return await sessionApplicationService.prepareExecution(sessionId);
-    } catch (error) {
-      if (!["PROVIDER_SESSION_UNAVAILABLE", "PROVIDER_EMPTY_THREAD_UNRECOVERABLE"].includes(error?.code)) throw error;
-      const reference = await requireAsyncSessionReference(sessionId);
-      await sessionRecoveryCoordinator.recover({
-        logicalSessionId: reference.logicalSessionId,
-        providerId: reference.providerId,
-        idempotencyKey: `integration-binding-recovery:${reference.bindingId}`,
-        reason: error.code
-      });
-      return sessionApplicationService.prepareExecution(sessionId);
-    }
-  },
   emitEvent, presentTaskForClient,
   authorizeAutomaticFollow: job => worktreeAutoFollowService?.authorizes(job) ?? false
 });

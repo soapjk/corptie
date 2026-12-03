@@ -1749,3 +1749,35 @@ test("Session application service rejects unresolved logical Sessions", async ()
     (error) => error instanceof SessionNotFoundError && error.code === "SESSION_NOT_FOUND"
   );
 });
+
+test("new generated MCP Sessions attach before creation and claim only their own committed binding", async () => {
+  const { readStartupGateway, finishStartupGateway } = await import("../src/application/startupGatewayAttachment.mjs");
+  for (const sessionKind of ["projectChat", "assistantChat", "worker"]) {
+    let ticket;
+    const service = new SessionApplicationService({
+      resolveSessionReference: () => null,
+      registry: {
+        get: () => ({ probeToolSchemaCapabilities: () => ({ capabilityRevision: "test", generatedMcpRefresh: true }) }),
+        supports: () => true,
+        async invoke(_provider, capability, input) {
+          assert.equal(capability, AGENT_PROVIDER_CAPABILITIES.SESSION_CREATE);
+          assert.equal(input.toolHost.providerAttachment, ticket);
+          assert.equal(readStartupGateway(ticket), null);
+          return { id: "new" };
+        },
+        decorateSession: (_provider, session) => session
+      },
+      toolHostService: { prepareSession(_provider, context) {
+        ticket = context.startupGatewayTicket;
+        assert.ok(ticket);
+        return { providerAttachment: ticket };
+      } },
+      bindCreatedSession: () => ({ sessionId: "new", bindingId: "new-binding" })
+    });
+    await service.createSession("provider", { sessionKind }, {
+      actorId: "agent", expectedOwnerBindingId: "parent-binding", deferToolHostFinalization: true
+    });
+    assert.deepEqual(readStartupGateway(ticket), { sessionId: "new", providerBindingId: "new-binding" });
+    finishStartupGateway(ticket);
+  }
+});
