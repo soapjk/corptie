@@ -5,6 +5,15 @@ import CorptieConversation
 struct ConversationToolStrip<QuickMessages: View>: View {
     enum Tool: String {
         case checklist = "清单", children = "子任务", quick = "快捷消息", notices = "通知"
+
+        var symbol: String {
+            switch self {
+            case .checklist: "checklist"
+            case .children: "list.bullet.indent"
+            case .quick: "text.bubble"
+            case .notices: "bell"
+            }
+        }
     }
 
     let sessionID: String
@@ -23,18 +32,23 @@ struct ConversationToolStrip<QuickMessages: View>: View {
     var body: some View {
         let count = parent?.hierarchy?.childCount ?? 0
         let notices = (inbox.noticesBySession[sessionID] ?? [])
-        HStack(spacing: 6) {
-            if let plan, plan.closed != true {
-                pill(.checklist, "\(plan.completedCount ?? 0)/\(plan.steps.count)")
-            } else if hasDeliveries { pill(.checklist) }
-            if count > 0 {
-                pill(.children, "\(count)", running: (parent?.hierarchy?.runningChildCount ?? 0) > 0)
+        VStack(alignment: .leading, spacing: 6) {
+            if let selected { card(selected) }
+            HStack(spacing: 6) {
+                if let plan, plan.closed != true {
+                    pill(.checklist, "\(plan.completedCount ?? 0)/\(plan.steps.count)")
+                } else if hasDeliveries { pill(.checklist) }
+                if count > 0 {
+                    pill(.children, "\(count)", running: (parent?.hierarchy?.runningChildCount ?? 0) > 0)
+                }
+                if showsQuickMessages { pill(.quick) }
+                if !notices.isEmpty { pill(.notices, "\(notices.count)") }
+                Spacer(minLength: 0)
             }
-            if showsQuickMessages { pill(.quick) }
-            if !notices.isEmpty { pill(.notices, "\(notices.count)") }
-            Spacer(minLength: 0)
+            .font(.caption.weight(.medium))
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("快捷按钮")
         }
-        .font(.caption.weight(.medium))
         .padding(.bottom, 4)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
@@ -43,6 +57,9 @@ struct ConversationToolStrip<QuickMessages: View>: View {
         Button { selected = selected == tool ? nil : tool } label: {
             HStack(spacing: 4) {
                 if running { ProgressView().controlSize(.mini) }
+                Image(systemName: tool.symbol)
+                    .imageScale(.small)
+                    .accessibilityHidden(true)
                 Text(tool.rawValue)
                 if !badge.isEmpty { Text(badge).monospacedDigit() }
             }
@@ -52,32 +69,49 @@ struct ConversationToolStrip<QuickMessages: View>: View {
             .overlay(Capsule().strokeBorder(.secondary.opacity(0.18)))
         }
         .buttonStyle(.plain)
-        .popover(isPresented: Binding(get: { selected == tool }, set: { open in
-            if !open && selected == tool { selected = nil }
-        }), arrowEdge: .top) {
-            VStack(alignment: .leading, spacing: 10) {
+        .onDisappear { if selected == tool { selected = nil } }
+    }
+
+    private func card(_ tool: Tool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        return VStack(alignment: .leading, spacing: 10) {
+            if tool == .quick {
+                HStack(alignment: .top, spacing: 8) {
+                    quickMessages().environment(\.wrapsConversationQuickMessages, true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    closeButton
+                }
+            } else {
                 HStack {
                     Text(tool.rawValue).font(.headline)
                     Spacer()
-                    Button { selected = nil } label: { Image(systemName: "xmark") }
-                        .buttonStyle(.plain).accessibilityLabel("关闭")
+                    closeButton
                 }
                 panel(tool)
             }
-            .padding(12).frame(width: max(190, min(600, width)))
-            .background(Color(nsColor: .textBackgroundColor))
-            .environment(\.solidConversationChrome, true)
         }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: .textBackgroundColor), in: shape)
+        .overlay(shape.strokeBorder(.secondary.opacity(0.16)).allowsHitTesting(false))
+        .shadow(color: .black.opacity(0.08), radius: 3, y: 1)
+        .environment(\.solidConversationChrome, true)
+    }
+
+    private var closeButton: some View {
+        Button { selected = nil } label: { Image(systemName: "xmark") }
+            .buttonStyle(.plain).accessibilityLabel("关闭")
+            .keyboardShortcut(.cancelAction)
     }
 
     @ViewBuilder private func panel(_ tool: Tool) -> some View {
         switch tool {
-        case .quick: quickMessages()
+        case .quick: EmptyView()
         case .checklist:
             if let plan, plan.closed != true, let taskID {
                 ScrollView {
                     DesktopExecutionChecklistContent(plan: plan, taskID: taskID,
-                        width: max(190, min(600, width)) - 24, isExpanded: true, deliveryControl: delivery)
+                        width: max(1, width - 28), isExpanded: true, deliveryControl: delivery)
                 }.frame(maxHeight: 260).fixedSize(horizontal: false, vertical: true)
             } else { delivery }
         case .children:
