@@ -76,7 +76,7 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
     const plan = await f.invoke("corptie_execution_checklist_manage", { action: "get" });
     assert.equal(plan.checklist.lifecycle, "not_created");
     const gateway = await f.invoke(TOOL_RESTRICTED_GATEWAY, {
-      tool: "corptie_project_code_snapshot", arguments: {}, expected_catalog_version: f.catalog.snapshot().catalogVersion
+      tool: "corptie_project_code_snapshot", arguments: {}
     });
     assert.equal(gateway.logicalSessionId, "logical:contract");
     assert.equal(f.domainCalls(), 2);

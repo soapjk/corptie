@@ -4,7 +4,7 @@ import { performance } from "node:perf_hooks";
 import { HostToolCatalog } from "../src/application/hostToolCatalog.mjs";
 import { scheduledSessionTaskDynamicTools } from "../src/application/scheduledSessionTaskDynamicTools.mjs";
 import { domainDiscoveryProfile } from "../src/application/toolDiscoveryContracts.mjs";
-import { buildToolExposurePlan } from "../src/application/toolExposurePlan.mjs";
+import { ToolHostService } from "../src/application/toolHostService.mjs";
 
 export async function runToolHostFirstCallBenchmark(iterations = 100) {
   let created = 0;
@@ -13,34 +13,28 @@ export async function runToolHostFirstCallBenchmark(iterations = 100) {
     tools: scheduledSessionTaskDynamicTools,
     execute: ({ arguments: args }) => ({ automationId: `automation:${++created}`, ...args })
   }]);
-  const context = { actorId: "agent:benchmark", metadata: { logicalSessionId: "logical:benchmark" } };
+  const context = { actorId: "agent:benchmark", metadata: { logicalSessionId: "logical:benchmark", providerBindingId: "binding:benchmark" } };
   const catalogVersion = catalog.snapshot().catalogVersion;
   const searchDurations = [];
   const callDurations = [];
   let schemaValidationFailures = 0;
   let discovered;
-  let plan;
+  const service = new ToolHostService({ catalog, registry: {}, resolveInvocation: input => input });
 
-  // Cold protocol: catalog search -> domain load/materialization -> one business call.
+  // Cold protocol: catalog search -> one authorized gateway call.
   for (let index = 0; index < iterations; index += 1) {
     const started = performance.now();
     const profile = domainDiscoveryProfile("scheduled-tasks");
     assert.ok(profile.aliases.includes("automation") && profile.aliases.includes("计划任务"));
-    discovered = catalog.domainContract(context, "scheduled-tasks", { catalogVersion });
+    discovered = catalog.domainContract(context, "scheduled-tasks", { catalogVersion, surface: "restricted_gateway" });
     searchDurations.push(performance.now() - started);
   }
-  plan = buildToolExposurePlan({
-    catalog,
-    context,
-    desiredDomains: ["scheduled-tasks"],
-    capabilities: { restrictedGateway: true, capabilityRevision: "benchmark:first-call:1" },
-    phase: "refresh"
-  });
   const input = discovered.tools.find((tool) => tool.canonicalName === discovered.recommendedTool).minimalExample;
   for (let index = 0; index < iterations; index += 1) {
     const started = performance.now();
     try {
-      await catalog.execute({ ...context, tool: discovered.recommendedTool, arguments: input });
+      await service.execute({ ...context, tool: discovered.invocation.gatewayTool,
+        arguments: { tool: discovered.recommendedTool, arguments: input } });
     } catch (error) {
       if (error?.code === "TOOL_ARGUMENT_SCHEMA_INVALID") schemaValidationFailures += 1;
       throw error;
@@ -51,18 +45,18 @@ export async function runToolHostFirstCallBenchmark(iterations = 100) {
 
   const result = Object.freeze({
     iterations,
-    firstSuccessfulCallSteps: 3,
+    firstSuccessfulCallSteps: 2,
     loadedBusinessCallSteps: 1,
     schemaValidationFailures,
     catalogSearchDurationMs: stats(searchDurations),
     businessCallDurationMs: stats(callDurations),
     discoveredDomain: discovered.domainId,
     recommendedTool: discovered.recommendedTool,
-    deliverySurface: plan.surface
+    deliverySurface: discovered.invocation.mode
   });
   assert.equal(result.discoveredDomain, "scheduled-tasks");
   assert.equal(result.recommendedTool, "corptie_automations_create");
-  assert.ok(result.firstSuccessfulCallSteps <= 3);
+  assert.ok(result.firstSuccessfulCallSteps <= 2);
   assert.equal(result.loadedBusinessCallSteps, 1);
   assert.equal(result.schemaValidationFailures, 0);
   return result;

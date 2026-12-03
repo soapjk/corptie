@@ -304,38 +304,24 @@ export class ToolHostService {
       };
     }
     if (input.tool === TOOL_RESTRICTED_GATEWAY) {
-      const scope = exactScope(input);
+      exactScope(input);
       const canonicalName = requiredText(input.arguments?.tool, "tool");
-      const expectedCatalogVersion = requiredText(input.arguments?.expected_catalog_version, "expected_catalog_version");
-      if (!this.catalog.entry(canonicalName) && this.skillMcpGateway) {
+      const entry = this.catalog.entry(canonicalName);
+      if (!entry && this.skillMcpGateway) {
         return this.skillMcpGateway.execute({
           ...input,
           tool: canonicalName,
           arguments: input.arguments?.arguments ?? {}
-        }, { expectedCatalogVersion });
+        }, { expectedCatalogVersion: input.arguments?.expected_catalog_version });
       }
-      const snapshot = this.catalog.snapshot();
-      const applied = await this.coordinator.assertCanonicalToolApplied(
-        scope.logicalSessionId, scope.providerBindingId, canonicalName, "restricted_gateway"
-      );
-      // A Provider may retain the catalog version returned by an earlier Turn
-      // while the Session boundary has already adopted a newer catalog. The
-      // restricted gateway ABI is stable and the current canonical schema is
-      // validated again below, so an unrelated catalog update must not abort
-      // the business call. Fail closed only when this exact Session has not
-      // applied the current catalog generation.
-      if (snapshot.catalogVersion !== expectedCatalogVersion
-        && applied.record?.appliedCatalogVersion !== snapshot.catalogVersion) {
-        const error = toolError(
-          "TOOL_CATALOG_STALE",
-          "The Tool Host catalog changed and this Session has not applied the current generation; search again before calling the gateway.",
-          409
-        );
-        error.expectedCatalogVersion = expectedCatalogVersion;
-        error.currentCatalogVersion = snapshot.catalogVersion;
-        throw error;
+      if (!entry?.eligibleSurfaces.includes("restricted_gateway")
+        || !this.catalog.entries(input, { domains: [entry.domainId] }).includes(entry)) {
+        throw toolError("SESSION_TOOL_FORBIDDEN", "This tool is unavailable through the current Session gateway.", 403);
       }
-      return this.catalog.execute({ ...input, tool: canonicalName, arguments: input.arguments?.arguments ?? {} });
+      return this.catalog.execute({
+        ...input, tool: canonicalName, arguments: input.arguments?.arguments ?? {},
+        invocationSurface: "restricted_gateway"
+      });
     }
     if (this.coordinator) {
       const entry = this.catalog.entry(input.tool);

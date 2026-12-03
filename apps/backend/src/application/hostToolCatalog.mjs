@@ -8,9 +8,9 @@ export const TOOL_HOST_CONTRACT_REVISION = "th2";
 export const TOOL_CATALOG_SEARCH = "corptie_tool_catalog_search";
 export const TOOL_DOMAIN_LOAD = "corptie_tool_domain_load";
 export const TOOL_RESTRICTED_GATEWAY = "corptie_tool_call";
-export const TOOL_HOST_BOOTSTRAP_ABI_REVISION = "tool-host-bootstrap:2";
-export const TOOL_HOST_BOOTSTRAP_CONTRACT_REVISION = "tool-host-contract:1";
-export const TOOL_HOST_BOOTSTRAP_GUIDANCE_REVISION = "tool-host-guidance:2";
+export const TOOL_HOST_BOOTSTRAP_ABI_REVISION = "tool-host-bootstrap:3";
+export const TOOL_HOST_BOOTSTRAP_CONTRACT_REVISION = "tool-host-contract:2";
+export const TOOL_HOST_BOOTSTRAP_GUIDANCE_REVISION = "tool-host-guidance:3";
 export const TOOL_HOST_BOOTSTRAP_COMPATIBILITY_EPOCH = 1;
 export const TOOL_DELIVERY_SURFACES = Object.freeze([
   "native_dynamic", "generated_authenticated_mcp", "restricted_gateway"
@@ -41,7 +41,7 @@ const BOOTSTRAP_TOOLS = Object.freeze([
 
 export const RESTRICTED_GATEWAY_DEFINITION = Object.freeze({
   name: TOOL_RESTRICTED_GATEWAY,
-  description: "Call one Tool Host canonical tool from an applied authorized domain. Use the complete canonical inputSchema and minimalExample returned by catalog search or domain load for arguments.",
+  description: "Call one Tool Host canonical tool authorized for the current Session without loading a domain. Use the complete canonical inputSchema and minimalExample returned by catalog search or domain load for arguments.",
   inputSchema: Object.freeze({
     type: "object",
     properties: Object.freeze({
@@ -49,7 +49,7 @@ export const RESTRICTED_GATEWAY_DEFINITION = Object.freeze({
       arguments: { type: "object", additionalProperties: true },
       expected_catalog_version: { type: "string", minLength: 1, maxLength: 200 }
     }),
-    required: Object.freeze(["tool", "arguments", "expected_catalog_version"]),
+    required: Object.freeze(["tool", "arguments"]),
     additionalProperties: false
   }),
   deferLoading: false
@@ -63,8 +63,8 @@ export const TOOL_HOST_BOOTSTRAP_ABI_DEFINITIONS = Object.freeze([
 // Changing this value is a deliberate Provider bootstrap ABI migration. CI
 // recomputes it from the three entry definitions so ordinary Tool additions
 // cannot silently force every existing Provider binding to be replaced.
-export const TOOL_HOST_BOOTSTRAP_SCHEMA_HASH = "271bf54a6dcf48623938937de25af17dc383ab3705feb3a40213418b840035ec";
-export const TOOL_HOST_BOOTSTRAP_CONTRACT_HASH = "0716b25882249ffd01a4a31ee9effaa5ef6d46a71e02457c6713e4ca48fcddf2";
+export const TOOL_HOST_BOOTSTRAP_SCHEMA_HASH = "5b870e13abf762e37f2a04e95365e35dc0c30a3af0394094ccb3a0420a12d75b";
+export const TOOL_HOST_BOOTSTRAP_CONTRACT_HASH = "27fb0d66616631a1f8bc9f8e22629eb3c173a7678db61bac00406bc68fa10442";
 
 // Definition hashes are exact Provider payload identities. This registry does
 // not claim that an old payload was refreshed; it only records audited wire-

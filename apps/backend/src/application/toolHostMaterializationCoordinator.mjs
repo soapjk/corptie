@@ -333,6 +333,12 @@ export class ToolHostMaterializationCoordinator {
     const started = performance.now();
     const binding = await this.#binding(input.logicalSessionId, input.providerBindingId);
     const snapshot = this.catalog.snapshot();
+    const record = await this.store.getSessionToolCatalogMaterialization(binding.logicalSessionId, binding.providerBindingId);
+    const surface = record?.exposurePlan?.surface ?? buildToolExposurePlan({
+      catalog: this.catalog, context: catalogContext(binding),
+      capabilities: await this.providerPort.probeToolSchemaCapabilities(binding)
+    }).surface;
+    const gateway = surface === "restricted_gateway";
     const domains = [];
     let domainOrder = 0;
     for (const [domainId, entries] of this.catalog.domains(catalogContext(binding))) {
@@ -346,7 +352,8 @@ export class ToolHostMaterializationCoordinator {
       })), input);
       if (rankedTools.length === 0) continue;
       const domainContract = this.catalog.domainContract(catalogContext(binding), domainId, {
-        catalogVersion: snapshot.catalogVersion
+        catalogVersion: snapshot.catalogVersion,
+        surface: gateway ? "restricted_gateway" : null
       });
       const score = rankedTools.reduce((maximum, tool) => Math.max(maximum, tool.score), 0);
       const tools = rankedTools.map(({ entry }) => entry);

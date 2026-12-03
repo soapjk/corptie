@@ -375,39 +375,23 @@ test("restricted gateway accepts an older caller catalog version after the Sessi
   assert.deepEqual(result, { ok: true });
 });
 
-test("restricted gateway rejects an older caller version when the Session generation is also stale", async () => {
+test("restricted gateway calls a known authorized tool without loading a domain or searching", async () => {
   const catalog = new HostToolCatalog([{
-    id: "memory",
-    domainId: "memory",
-    tools: memoryDynamicTools,
+    id: "memory", domainId: "memory", tools: memoryDynamicTools,
+    authorize: ({ actorId }) => actorId === "agent:memory",
     execute: () => ({ ok: true })
   }]);
   const service = new ToolHostService({ resolveInvocation: input => input,
-    registry: new AgentProviderRegistry([]),
-    catalog,
-    coordinator: {
-      assertCanonicalToolApplied: () => ({
-        owner: { surface: "restricted_gateway" },
-        record: { appliedCatalogVersion: "th2:previous" }
-      })
-    }
+    registry: new AgentProviderRegistry([]), catalog, coordinator: {}
   });
-
-  await assert.rejects(service.execute({
+  const input = {
     actorId: "agent:memory",
-    metadata: {
-      logicalSessionId: "logical:memory",
-      providerBindingId: "binding:memory"
-    },
+    metadata: { logicalSessionId: "logical:memory", providerBindingId: "binding:memory" },
     tool: "corptie_tool_call",
-    arguments: {
-      tool: "corptie_memory_get",
-      arguments: { memory_id: "memory:one" },
-      expected_catalog_version: "th2:previous"
-    }
-  }), (error) => error.code === "TOOL_CATALOG_STALE"
-    && error.expectedCatalogVersion === "th2:previous"
-    && error.currentCatalogVersion === catalog.snapshot().catalogVersion);
+    arguments: { tool: "corptie_memory_get", arguments: { memory_id: "memory:one" } }
+  };
+  assert.deepEqual(await service.execute(input), { ok: true });
+  await assert.rejects(service.execute({ ...input, actorId: "agent:other" }), { code: "SESSION_TOOL_FORBIDDEN" });
 });
 
 test("fixed Tool Host bootstrap discovers and calls hot-assigned Skill MCP tools", async () => {

@@ -229,7 +229,7 @@ test("Project Chat search/load applies on demand and gateway dispatch reasserts 
       }
     });
     assert.deepEqual(result, { artifacts: [] });
-    assert.equal(assertions, 1);
+    assert.equal(assertions, 0);
   } finally {
     value.store.close();
     await rm(value.directory, { recursive: true, force: true });

@@ -109,7 +109,7 @@ export const artifactDynamicTools = Object.freeze([
 export async function callArtifactDynamicTool(service, input = {}, options = {}) {
   const args = input.arguments ?? {};
   const logicalSessionId = input.metadata?.logicalSessionId ?? input.metadata?.sessionId;
-  if (options.toolMaterializationPort) {
+  if (options.toolMaterializationPort && input.invocationSurface !== "restricted_gateway") {
     await options.toolMaterializationPort.assertCanonicalToolApplied(logicalSessionId, input.tool);
   }
   const context = {

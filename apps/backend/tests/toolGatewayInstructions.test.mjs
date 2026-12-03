@@ -16,7 +16,7 @@ test("startup and Turn share the same Provider-neutral gateway routing contract"
   assert.match(TOOL_GATEWAY_INSTRUCTIONS, /Do not invoke that business name as a native tool/);
   assert.match(TOOL_GATEWAY_INSTRUCTIONS, /fully qualified names from the live tool inventory/);
   assert.match(TOOL_GATEWAY_INSTRUCTIONS, /use the MCP tool for search, domain load and call/);
-  assert.match(TOOL_GATEWAY_INSTRUCTIONS, /domain invocation.expectedCatalogVersion/);
+  assert.match(TOOL_GATEWAY_INSTRUCTIONS, /without searching or loading/);
   assert.match(TOOL_GATEWAY_INSTRUCTIONS, /does not.*grant authorization/);
 });
 

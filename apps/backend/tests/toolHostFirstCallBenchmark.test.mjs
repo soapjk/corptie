@@ -15,13 +15,14 @@ test("real catalog search and per-turn map remain bounded without Provider work"
   ]);
   const binding = { logicalSessionId: "logical:bench", providerBindingId: "binding:bench", state: "active",
     isCurrent: true, sessionKind: "assistantChat", sessionId: "session:bench", agentId: "agent:bench" };
-  const coordinator = new ToolHostMaterializationCoordinator({ store: {}, catalog, providerPort: {}, resolveBinding: async () => binding });
+  const coordinator = new ToolHostMaterializationCoordinator({ store: { getSessionToolCatalogMaterialization: () => ({ exposurePlan: { surface: "restricted_gateway" } }) }, catalog, providerPort: {}, resolveBinding: async () => binding });
   const durations = [];
   for (let i = 0; i < 100; i++) {
     const start = performance.now();
     const result = await coordinator.search({ ...binding, intent: "创建独立Task并指定Agent", domainHint: "tasks" });
     durations.push(performance.now() - start);
     assert.equal(result.domains[0].recommendedTool, "corptie_collaboration_tasks_create");
+    assert.equal(result.domains[0].invocation.mode, "restricted_gateway");
     assert.ok(Buffer.byteLength(JSON.stringify(result)) < 65_536);
   }
   durations.sort((a, b) => a - b);
@@ -34,7 +35,7 @@ test("real catalog search and per-turn map remain bounded without Provider work"
 
 test("cold and loaded Automation discovery benchmark stays within the first-call round-trip budget", async () => {
   const result = await runToolHostFirstCallBenchmark(20);
-  assert.equal(result.firstSuccessfulCallSteps, 3);
+  assert.equal(result.firstSuccessfulCallSteps, 2);
   assert.equal(result.loadedBusinessCallSteps, 1);
   assert.equal(result.schemaValidationFailures, 0);
   assert.equal(result.discoveredDomain, "scheduled-tasks");

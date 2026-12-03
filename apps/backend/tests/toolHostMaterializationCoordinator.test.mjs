@@ -260,7 +260,7 @@ test("description-only definition upgrades adopt the existing Provider contract 
   }
 });
 
-test("the audited v1 bootstrap definition receipt upgrades by contract without replacing Codex", async () => {
+test("legacy gateway receipts require fresh proof when the required gateway arguments change", async () => {
   const value = await fixture({
     capability: {
       bootstrapAttach: true,
@@ -299,10 +299,9 @@ test("the audited v1 bootstrap definition receipt upgrades by contract without r
       providerBindingId: "binding:worker"
     });
     assert.equal(result.status, "applied");
-    assert.equal(value.applyCount, 1);
-    assert.equal(result.record.exposurePlan.definitionFreshness, "stale_compatible");
-    assert.equal(result.record.providerReceipt.providerDefinitionsHash, legacyReceipt.providerDefinitionsHash);
-    assert.equal(result.record.providerReceipt.providerContractHash, undefined);
+    assert.equal(value.applyCount, 2);
+    assert.equal(result.record.providerReceipt.providerContractHash, result.plan.providerContractHash);
+    assert.notEqual(result.record.providerReceipt.providerDefinitionsHash, legacyReceipt.providerDefinitionsHash);
   } finally {
     value.store.close();
     await rm(value.directory, { recursive: true, force: true });
