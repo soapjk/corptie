@@ -515,6 +515,7 @@ struct FirstRunProviderConfigurationViewport<Content: View>: View {
             .frame(height: 300)
         }
         .frame(maxHeight: 300, alignment: .top)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 

@@ -19,6 +19,31 @@ final class TaskExecutionChecklistTimelineTests: XCTestCase {
                 "updatedAt": "2026-11-04T00:00:00Z", "steps": steps]]
         return try JSONDecoder().decode(CodexThreadItem.self, from: JSONSerialization.data(withJSONObject: fields))
     }
+    func testBoundedLazyScrollFitsShortContentAndCapsLongContent() {
+        for count in [1, 3, 100] {
+            let view = ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(0..<count, id: \.self) { _ in Color.clear.frame(height: 24) }
+                }
+            }.frame(maxHeight: 200).fixedSize(horizontal: false, vertical: true)
+            let host = NSHostingController(rootView: view)
+            XCTAssertEqual(host.sizeThatFits(in: CGSize(width: 320, height: 900)).height,
+                CGFloat(min(count * 24, 200)), accuracy: 1)
+        }
+    }
+
+    func testCappedContentUsesNaturalHeightInTallRow() {
+        for cap: CGFloat in [160, 300] {
+            for height: CGFloat in [72, cap, cap + 100] {
+                let view = IntrinsicCappedContent(maximumHeight: cap,
+                    content: Color.clear.frame(height: height))
+                let host = NSHostingController(rootView: view)
+                XCTAssertEqual(host.sizeThatFits(in: CGSize(width: 480, height: 900)).height,
+                    min(cap, height), accuracy: 1)
+            }
+        }
+    }
+
     func testCollapsedHeaderWithPauseOrResumeFitsOneLine() throws {
         var plan = try XCTUnwrap(item(count: 2).executionPlan)
         for paused in [false, true] {

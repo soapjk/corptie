@@ -215,6 +215,7 @@ struct ConversationDetailBoundedScroll<Content: View>: View {
                     #endif
             }.frame(height: maximumHeight)
         }.frame(maxHeight: maximumHeight, alignment: .top)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 

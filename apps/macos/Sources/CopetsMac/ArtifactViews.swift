@@ -344,6 +344,7 @@ private struct ArtifactDetailView: View {
                 }.padding(16)
             }
             .frame(maxHeight: 210)
+            .fixedSize(horizontal: false, vertical: true)
             Divider()
             contentPage
                 .padding(16)

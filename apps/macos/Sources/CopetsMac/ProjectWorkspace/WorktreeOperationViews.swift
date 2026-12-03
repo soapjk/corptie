@@ -69,6 +69,7 @@ struct RepositoryIntegrationConflictCorptieTaskConfirmationView: View {
                 }
             }
             .frame(maxHeight: 180)
+            .fixedSize(horizontal: false, vertical: true)
 
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
                 GridRow {

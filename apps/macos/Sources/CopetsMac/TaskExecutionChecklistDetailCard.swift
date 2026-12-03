@@ -166,7 +166,7 @@ struct PinnedExecutionChecklistCard: View {
             ? Self.height(plan: plan, width: width, expanded: true) : 36
         ScrollView(.vertical) {
             if let taskID = plan.taskId {
-                DesktopExecutionChecklistContent(plan: plan, taskID: taskID, width: width - 20,
+                DesktopExecutionChecklistContent(plan: plan, taskID: taskID, columns: TaskExecutionChecklist.columns(for: width - 20),
                     isExpanded: expanded, onToggleExpansion: toggleExpansion, compact: true, deliveryControl: deliveryControl)
                     .padding(.horizontal, 10).padding(.vertical, 8)
                     // Probe the floating card's own scroll content, never the
@@ -179,7 +179,7 @@ struct PinnedExecutionChecklistCard: View {
         // first layout; neither can reopen it during disclosure animation.
         .scrollDisabled(!expanded)
         .scrollIndicators(allowsIndicator ? .automatic : .hidden)
-        .frame(height: Self.height(plan: plan, width: width, expanded: expanded))
+        .frame(height: expanded ? expandedHeight : 36)
         .frame(maxWidth: 780)
         .onGeometryChange(for: CGFloat.self) { max(148, $0.size.width) } action: { width = $0 }
         .platformGlassSurface(in: RoundedRectangle(cornerRadius: 14, style: .continuous), variant: .regular)
@@ -191,7 +191,7 @@ struct PinnedExecutionChecklistCard: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: expanded)
         // Native ideal size changes only at expansion start / collapse end.
         // The interpolated card stays bottom-aligned inside that safe envelope.
-        .frame(height: expanded || disclosureVisibility.retainsExpandedEnvelope ? expandedHeight : 36, alignment: .bottom)
+        .frame(height: expandedHeight, alignment: .bottom)
         // Keep the native envelope discrete even though the disclosure uses an
         // explicit completion transaction. Only the inner card animates above.
         .transaction { $0.animation = nil }
@@ -233,7 +233,7 @@ struct TaskExecutionChecklistDetailCard: View {
             if plan?.closed != true {
                 Group {
                     if let plan {
-                        DesktopExecutionChecklistContent(plan: plan, taskID: taskID, width: width, canEdit: writesAllowed, compact: true, observesAssignments: false)
+                        DesktopExecutionChecklistContent(plan: plan, taskID: taskID, columns: TaskExecutionChecklist.columns(for: width), canEdit: writesAllowed, compact: true, observesAssignments: false)
                     } else {
                         VStack(alignment: .leading, spacing: 8) {
                             Label("执行清单", systemImage: "list.bullet.clipboard").font(.system(size: 12, weight: .semibold))
@@ -285,7 +285,8 @@ struct TaskExecutionChecklistDetailCard: View {
 struct DesktopExecutionChecklistContent: View {
     let plan: ConversationExecutionPlan
     let taskID: String
-    let width: CGFloat
+    let columns: Int
+    var maximumScrollHeight: CGFloat?
     var canEdit = true
     var isExpanded: Bool? = nil
     var onToggleExpansion: (() -> Void)? = nil
@@ -295,9 +296,16 @@ struct DesktopExecutionChecklistContent: View {
     @State private var assignmentRefresh: Task<Void, Never>?
     @State private var savedPlan: ConversationExecutionPlan?
     var body: some View {
-        TaskExecutionChecklist(plan: currentPlan, width: width, canEdit: canEdit, headerAccessory: deliveryControl,
+        if let maximumScrollHeight {
+            ScrollView { checklist }
+                .frame(height: min(maximumScrollHeight, NativePlanChecklistHeightCache.shared.taskHeight(
+                    of: currentPlan, columns: columns, expanded: true)))
+        } else { checklist }
+    }
+    private var checklist: some View {
+        TaskExecutionChecklist(plan: currentPlan, columns: columns, canEdit: canEdit, headerAccessory: deliveryControl,
                                isExpanded: isExpanded, onToggleExpansion: onToggleExpansion,
-                               compactSummary: compact ? NativePlanChecklistHeightCache.shared.summary(of: currentPlan, width: width) : nil, openAssignment: { assignment in
+                               compactSummary: compact ? NativePlanChecklistHeightCache.shared.summary(of: currentPlan, columns: columns) : nil, openAssignment: { assignment in
                                    guard let childID = assignment.taskId, let childSessionID = assignment.sessionId else { return }
                                    AppTabRouter.shared.openTaskSession(taskId: childID, sessionId: childSessionID, source: .userSelection)
                                }) { command in
@@ -332,7 +340,10 @@ struct DesktopExecutionChecklistContent: View {
             accept(response.checklist)
         }
     }
-    private var currentPlan: ConversationExecutionPlan { savedPlan?.planId == plan.planId ? savedPlan ?? plan : plan }
+    private var currentPlan: ConversationExecutionPlan {
+        guard let savedPlan, savedPlan.planId == plan.planId, savedPlan.revision >= plan.revision else { return plan }
+        return savedPlan
+    }
     private func accept(_ next: ConversationExecutionPlan?) {
         guard let next, next.planId == plan.planId, next.revision >= currentPlan.revision else { return }
         savedPlan = next

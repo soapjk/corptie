@@ -720,7 +720,7 @@ struct UnifiedConsoleControlSurfaceTests {
         let detailStart = try #require(source.range(of: "private var sessionDetailContent:", range: cardStart.upperBound..<source.endIndex))
         let combined = source[cardStart.lowerBound..<detailStart.lowerBound]
 
-        #expect(combined.contains("ConversationDetailDashboard(fixedContentWidth: railWidth - 24) {"))
+        #expect(combined.contains("ConversationDetailDashboard {"))
         #expect(!combined.contains("link.badge.plus"))
         #expect(!combined.contains("ScrollView {"))
         #expect(!source.contains("Text(session.title)"))

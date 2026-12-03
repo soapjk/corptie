@@ -5,7 +5,7 @@ import CorptieClientCore
 /// commands, never independent fonts, markers or row styling.
 public struct TaskExecutionChecklist: View {
     public let plan: ConversationExecutionPlan
-    public let width: CGFloat
+    private let columns: Int
     public var canEdit: Bool
     public var headerAccessory: AnyView?
     public var isExpanded: Bool?
@@ -28,7 +28,13 @@ public struct TaskExecutionChecklist: View {
     }
     public init(plan: ConversationExecutionPlan, width: CGFloat, canEdit: Bool = true, headerAccessory: AnyView? = nil,
                 isExpanded: Bool? = nil, onToggleExpansion: (() -> Void)? = nil, compactSummary: String? = nil, openAssignment: ((ConversationExecutionPlan.Assignment) -> Void)? = nil, submit: @escaping (ExecutionChecklistCommand) async throws -> Void) {
-        self.plan = plan; self.width = width; self.canEdit = canEdit; self.submit = submit
+        self.init(plan: plan, columns: Self.columns(for: width), canEdit: canEdit, headerAccessory: headerAccessory,
+                  isExpanded: isExpanded, onToggleExpansion: onToggleExpansion, compactSummary: compactSummary,
+                  openAssignment: openAssignment, submit: submit)
+    }
+    public init(plan: ConversationExecutionPlan, columns: Int, canEdit: Bool = true, headerAccessory: AnyView? = nil,
+                isExpanded: Bool? = nil, onToggleExpansion: (() -> Void)? = nil, compactSummary: String? = nil, openAssignment: ((ConversationExecutionPlan.Assignment) -> Void)? = nil, submit: @escaping (ExecutionChecklistCommand) async throws -> Void) {
+        self.plan = plan; self.columns = max(1, min(3, columns)); self.canEdit = canEdit; self.submit = submit
         self.headerAccessory = headerAccessory
         self.isExpanded = isExpanded; self.onToggleExpansion = onToggleExpansion; self.openAssignment = openAssignment; self.compactSummary = compactSummary
     }
@@ -39,7 +45,10 @@ public struct TaskExecutionChecklist: View {
     /// Prepare both extents when the plan/width changes, before a disclosure
     /// click. No text measurement or full-list rendering is needed to expand.
     public static func heights(plan: ConversationExecutionPlan, width: CGFloat) -> (collapsed: CGFloat, expanded: CGFloat) {
-        let columns = columns(for: width)
+        heights(plan: plan, columns: columns(for: width))
+    }
+    public static func heights(plan: ConversationExecutionPlan, columns: Int) -> (collapsed: CGFloat, expanded: CGFloat) {
+        let columns = max(1, min(3, columns))
         var full: CGFloat = 0, preview: CGFloat = 0, row = 0
         for first in stride(from: 0, to: plan.steps.count, by: columns) {
             var height: CGFloat = 20
@@ -61,7 +70,6 @@ public struct TaskExecutionChecklist: View {
     private var isClosed: Bool { plan.closed == true }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var expanded: Bool { isExpanded ?? showsAll }
-    private var columns: Int { Self.columns(for: width) }
     private var grid: [GridItem] { Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .topLeading), count: columns) }
     private var completed: Int { plan.completedCount ?? 0 }
     public var body: some View {

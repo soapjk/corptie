@@ -52,6 +52,7 @@ public struct WorktreeErrorDetailsView: View {
                     .modifier(DetailScrollOwnerRegistration())
                     #endif
                 }.frame(maxHeight: 260)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .task(id: diagnosticText) {
@@ -117,6 +118,7 @@ public struct GitEffectReviewSheet: View {
                     .modifier(DetailScrollOwnerRegistration())
                     #endif
                 }.frame(maxHeight: 280)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(.red) }
             HStack {
@@ -353,6 +355,7 @@ public struct ConversationWorktreeCard: View {
                             .modifier(DetailScrollOwnerRegistration())
                             #endif
                     }.frame(maxHeight: 140)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 if let error { Text(error).font(.caption).foregroundStyle(.red) }
                 HStack {

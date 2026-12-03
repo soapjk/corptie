@@ -27,7 +27,8 @@ struct ConversationStampedParagraph: View {
                             #if os(macOS)
                             .modifier(DetailScrollOwnerRegistration())
                             #endif
-                    }.frame(height: 240)
+                    }.frame(maxHeight: 240)
+                        .fixedSize(horizontal: false, vertical: true)
                 } else {
                     paragraph.lineLimit(expanded.wrappedValue ? nil : 3)
                         .fixedSize(horizontal: false, vertical: true)

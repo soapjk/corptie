@@ -83,9 +83,12 @@ struct SessionDetailHostSwitcher: NSViewControllerRepresentable {
             trim(to: 2)
             entry = makeEntry(session: session, scope: scope, revision: revision, buildRoot: buildRoot)
         }
+        if current !== entry {
+            entry.host.view.frame = view.bounds
+            entry.host.view.autoresizingMask = [.width, .height]
+            entry.host.view.isHidden = false
+        }
         current = entry; entry.lastUsed = sequence
-        entry.host.view.frame = view.bounds
-        entry.host.view.isHidden = false
         refreshVisibility()
         trim(to: 3)
     }
@@ -108,6 +111,7 @@ struct SessionDetailHostSwitcher: NSViewControllerRepresentable {
         if let responder = view.window?.firstResponder as? NSView, responder.isDescendant(of: entry.host.view) {
             view.window?.makeFirstResponder(nil)
         }
+        entry.host.view.autoresizingMask = []
         entry.host.view.isHidden = true; current = nil
         if entry.handle.retired || entry.handle.legacy || !entry.handle.store.selected { disposeEntry(entry) }
     }
@@ -170,7 +174,6 @@ struct SessionDetailHostSwitcher: NSViewControllerRepresentable {
     weak var owner: SessionDetailHostController?
     override var fittingSize: NSSize { NSSize(width: bounds.width > 0 ? bounds.width : 280, height: bounds.height > 0 ? bounds.height : 700) }
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
-    override func layout() { super.layout(); owner?.current?.host.view.frame = bounds }
     override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); owner?.observeWindow(window) }
     override func viewDidHide() { super.viewDidHide(); owner?.refreshVisibility() }
     override func viewDidUnhide() { super.viewDidUnhide(); owner?.refreshVisibility() }

@@ -227,6 +227,7 @@ private struct SessionSettingsView: View {
                             }
                         }
                         .frame(maxHeight: 105)
+                        .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }

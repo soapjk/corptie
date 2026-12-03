@@ -20,11 +20,3 @@ extension EnvironmentValues {
         set { self[DetailCardViewportKey.self] = newValue }
     }
 }
-
-private struct DetailFixedContentWidthKey: EnvironmentKey { static let defaultValue: CGFloat? = nil }
-extension EnvironmentValues {
-    var detailFixedContentWidth: CGFloat? {
-        get { self[DetailFixedContentWidthKey.self] }
-        set { self[DetailFixedContentWidthKey.self] = newValue }
-    }
-}

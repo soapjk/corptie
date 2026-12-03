@@ -685,6 +685,7 @@ struct RoleExpandedCardViewport<Content: View>: View {
             .accessibilityIdentifier("role-expanded-scroll")
         }
         .frame(maxWidth: .infinity, maxHeight: 560, alignment: .topLeading)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -830,6 +831,7 @@ struct FlowTags: View {
                     }
                 }
             }.frame(maxHeight: 260)
+                .fixedSize(horizontal: false, vertical: true)
         }.padding(16).frame(minWidth: 260, idealWidth: 320, maxWidth: 380)
     }
 }

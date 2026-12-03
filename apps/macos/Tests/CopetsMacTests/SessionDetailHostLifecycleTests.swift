@@ -179,12 +179,13 @@ import CorptieConversation
         let old = try XCTUnwrap(controller.current?.host.view)
         let original = old.frame
         try seed(repository, scope("b")); present(controller, "b")
-        controller.view.frame.size.height = 600
+        controller.view.setFrameSize(NSSize(width: 310, height: 600))
         controller.view.needsLayout = true; controller.view.layoutSubtreeIfNeeded()
         XCTAssertEqual(old.frame, original)
-        XCTAssertEqual(controller.current?.host.view.frame.height, 600)
+        XCTAssertEqual(controller.current?.host.view.frame, controller.view.bounds)
         present(controller, "a")
-        XCTAssertEqual(old.frame.height, 600)
+        XCTAssertTrue(old === controller.current?.host.view)
+        XCTAssertEqual(old.frame, controller.view.bounds)
     }
     private func settle() async { try? await Task.sleep(for: .milliseconds(160)) }
 }

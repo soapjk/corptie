@@ -25,21 +25,16 @@ struct ConversationToolStrip<QuickMessages: View>: View {
     @ViewBuilder let quickMessages: () -> QuickMessages
     @ObservedObject private var entities = EntityAPIClient.shared
     @State private var selected: Tool?
-    @State private var width: CGFloat = 320
+    @State private var columns = 1
     private var parent: CorptieTask? { taskID.flatMap(entities.task) }
     private let inbox = OperationNotificationManager.shared
 
     var body: some View {
         let count = parent?.hierarchy?.childCount ?? 0
         let notices = (inbox.noticesBySession[sessionID] ?? [])
-        // Prepare the bounded scroll viewport when plan data or column count changes.
-        let checklistHeight = plan.flatMap { plan -> CGFloat? in
-            guard plan.closed != true, plan.taskId != nil else { return nil }
-            return min(260, NativePlanChecklistHeightCache.shared.height(
-                of: plan, width: max(1, width - 28), expanded: true))
-        }
+        let _ = prepareCollapsedChecklist()
         VStack(alignment: .leading, spacing: 6) {
-            if let selected { card(selected, checklistHeight: checklistHeight) }
+            if let selected { card(selected) }
             HStack(spacing: 6) {
                 if let plan, plan.closed != true {
                     pill(.checklist, "\(plan.completedCount ?? 0)/\(plan.steps.count)")
@@ -56,7 +51,12 @@ struct ConversationToolStrip<QuickMessages: View>: View {
             .accessibilityLabel("快捷按钮")
         }
         .padding(.bottom, 4)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .onGeometryChange(for: Int.self) { TaskExecutionChecklist.columns(for: $0.size.width - 28) } action: { columns = $0 }
+    }
+
+    private func prepareCollapsedChecklist() {
+        guard selected != .checklist, let plan, plan.closed != true, plan.taskId != nil else { return }
+        _ = NativePlanChecklistHeightCache.shared.taskHeight(of: plan, columns: columns, expanded: true)
     }
 
     private func pill(_ tool: Tool, _ badge: String = "", running: Bool = false) -> some View {
@@ -78,7 +78,7 @@ struct ConversationToolStrip<QuickMessages: View>: View {
         .onDisappear { if selected == tool { selected = nil } }
     }
 
-    private func card(_ tool: Tool, checklistHeight: CGFloat?) -> some View {
+    private func card(_ tool: Tool) -> some View {
         let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
         return VStack(alignment: .leading, spacing: 10) {
             if tool == .quick {
@@ -93,7 +93,7 @@ struct ConversationToolStrip<QuickMessages: View>: View {
                     Spacer()
                     closeButton
                 }
-                panel(tool, checklistHeight: checklistHeight)
+                panel(tool)
             }
         }
         .padding(14)
@@ -112,15 +112,13 @@ struct ConversationToolStrip<QuickMessages: View>: View {
             .keyboardShortcut(.cancelAction)
     }
 
-    @ViewBuilder private func panel(_ tool: Tool, checklistHeight: CGFloat?) -> some View {
+    @ViewBuilder private func panel(_ tool: Tool) -> some View {
         switch tool {
         case .quick: EmptyView()
         case .checklist:
             if let plan, plan.closed != true, let taskID {
-                ScrollView {
-                    DesktopExecutionChecklistContent(plan: plan, taskID: taskID,
-                        width: max(1, width - 28), isExpanded: true, deliveryControl: delivery)
-                }.frame(height: checklistHeight)
+                DesktopExecutionChecklistContent(plan: plan, taskID: taskID, columns: columns,
+                    maximumScrollHeight: 260, isExpanded: true, deliveryControl: delivery)
             } else { delivery }
         case .children:
             if let parent { ConversationChildList(parent: parent, close: { selected = nil }) }

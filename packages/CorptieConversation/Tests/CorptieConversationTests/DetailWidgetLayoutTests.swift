@@ -9,6 +9,17 @@ import AppKit
 
 @MainActor struct DetailWidgetLayoutTests {
     #if os(macOS)
+    @Test func pagedDetailSurfaceFitsContentIncludingInsets() {
+        for height: CGFloat in [32, 480] {
+            let card = Color.clear.frame(height: height)
+                .modifier(ConversationDetailModuleSurface())
+                .environment(\.detailCardViewport, .pagedCollection)
+            let host = NSHostingController(rootView: card)
+            let fitted = host.sizeThatFits(in: CGSize(width: 320, height: 900))
+            #expect(abs(fitted.height - min(height + 32, 360)) <= 1)
+        }
+    }
+
     @Test func firstCardStartsWithinFourPointsOfDetailViewport() async throws {
         let host = NSHostingView(rootView: ConversationDetailDashboard {
             VStack {

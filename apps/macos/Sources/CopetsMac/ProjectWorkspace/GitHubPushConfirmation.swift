@@ -262,6 +262,7 @@ private struct GitHubPushConfirmationView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxHeight: 210)
+            .fixedSize(horizontal: false, vertical: true)
 
             if preparation.dirty {
                 CommitMessageEditor(
