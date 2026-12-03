@@ -115,7 +115,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         XCTAssertEqual(outline.numberOfRows, 3, "Show more changes must not be mistaken for layout-only updates")
     }
 
-    func testNativeSubtaskDisclosureAnimatesAndKeepsLongChildrenVirtualized() throws {
+    func testSubtaskDisclosureKeepsOtherProjectsOutOfTheAnimationAndLongChildrenVirtualized() throws {
         _ = NSApplication.shared
         let state = State(), session = try motionSession()
         state.expanded = true
@@ -136,8 +136,10 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         let parentRow = try XCTUnwrap(outline.rowView(atRow: 1, makeIfNecessary: true))
         XCTAssertFalse(parentRow.subviews.contains { $0.identifier == NSOutlineView.disclosureButtonIdentifier && !$0.isHidden })
         XCTAssertTrue(outline.frameOfOutlineCell(atRow: 1).isEmpty, "The left disclosure is hidden when a row supplies its trailing toggle")
+        let viewportY = outline.visibleRect.minY
         state.taskExpanded = true
-        XCTAssertGreaterThan(motionPositions(next).count, 2)
+        XCTAssertLessThanOrEqual(motionPositions(next).count, 2)
+        XCTAssertEqual(outline.visibleRect.minY, viewportY, accuracy: 1)
         XCTAssertTrue(state.taskExpanded)
         XCTAssertEqual(outline.numberOfRows, 1_003)
         let parentCell = try XCTUnwrap(outline.view(atColumn: 0, row: 1, makeIfNecessary: true))
@@ -149,7 +151,8 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         let reads = state.childReads
         XCTAssertLessThan(state.mounted.count, 100)
         state.taskExpanded = false
-        XCTAssertGreaterThan(motionPositions(next).count, 2)
+        XCTAssertLessThanOrEqual(motionPositions(next).count, 2)
+        XCTAssertEqual(outline.visibleRect.minY, viewportY, accuracy: 1)
         XCTAssertFalse(state.taskExpanded)
         XCTAssertEqual(state.childReads, reads, "Disclosure must reuse prepared children, not reread them")
         XCTAssertEqual(next.frame.minY, initialY, accuracy: 1)

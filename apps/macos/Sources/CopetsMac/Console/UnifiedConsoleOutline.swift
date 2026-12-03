@@ -36,8 +36,9 @@ extension UnifiedConsoleView {
 
     var projectOutlineList: some View {
         ConsoleNativeOutline(groups: { navigationOutlineGroups }, presentation: ConsoleOutlinePresentationStamp(
-            entityRevision: entityGroupingRevision, sessionRevision: sessionIndexStore.contentRevision,
-            archiveRevision: archivedSessionIndexStore.contentRevision,
+            entityRevision: entityGroupingRevision,
+            sessionRevision: sessionIndexStore.contentRevision &+ (searchText.isEmpty ? 0 : sessionIndexStore.filterRevision),
+            archiveRevision: archivedSessionIndexStore.contentRevision &+ (searchText.isEmpty ? 0 : archivedSessionIndexStore.filterRevision),
             projectionCount: outlineProjectionStore.computationCount, projectionKey: outlineProjectionStore.preparedKey,
             selectedSessionID: selectionController.presentationSessionID, selectedTaskID: selectedTaskId,
             selectedProjectID: selectedProjectId, online: backendClient.isOnline,
@@ -102,7 +103,7 @@ extension UnifiedConsoleView {
             usesSectionStyle: true, allowsCollapse: false,
             showsDisclosureIndicator: false, showsRowDisclosureIndicator: true,
             rowTrailingDisclosureIndicator: { owner($0)?.rowTrailingDisclosureIndicator?($0) ?? false },
-            structureRevision: outlineProjectionStore.computationCount &+ Int(truncatingIfNeeded: visibleSessionIndexStore.groupingRevision),
+            structureRevision: projectGroups.map(\.structureRevision).hashValue,
             dataRevision: outlineProjectionStore.computationCount &+ Int(truncatingIfNeeded: visibleSessionIndexStore.groupingRevision),
             rowHeight: { entry in
                 if case .task = entry { return ConsoleSessionItemLayout.listedTask.height }
@@ -146,6 +147,10 @@ extension UnifiedConsoleView {
                 return parent
             }
             let children = Dictionary(grouping: workers, by: parentSessionID)
+            func hasChildren(_ entry: ConsoleNativeOutlineEntry) -> Bool {
+                guard case .session(let row) = entry else { return false }
+                return children[row.id] != nil
+            }
             let rootRows = children[nil] ?? []
             let visibleCount = ProjectOutlineTaskDisclosurePolicy.visibleCount(totalCount: rootRows.count,
                 showsAll: outlineFullyExpandedProjectIDs.contains(project.id) || navigationMode == .sessionList,
@@ -163,8 +168,10 @@ extension UnifiedConsoleView {
                 rows: rows, isExpanded: outlineProjectIsExpanded(project.id),
                 allowsCollapse: !queryIsActive,
                 showsDisclosureIndicator: false, showsRowDisclosureIndicator: true,
+                rowTrailingDisclosureIndicator: hasChildren,
                 expansionChanged: { outlineProjectExpandedBinding(project.id).wrappedValue = $0 },
-                structureRevision: outlineProjectionStore.computationCount &+ Int(truncatingIfNeeded: visibleSessionIndexStore.groupingRevision), dataRevision: outlineProjectionStore.computationCount &+ Int(truncatingIfNeeded: visibleSessionIndexStore.groupingRevision),
+                structureRevision: children.filter { $0.key != nil }.mapValues { $0.map(\.id) }.hashValue,
+                dataRevision: outlineProjectionStore.computationCount &+ Int(truncatingIfNeeded: visibleSessionIndexStore.groupingRevision),
                 rowHeight: { $0.sessionRowHeight ?? 30 },
                 childRows: { entry in
                     guard case .session(let row) = entry else { return [] }
@@ -178,10 +185,7 @@ extension UnifiedConsoleView {
                         expandedParentTaskIDs.insert(id)
                         if let task = entityClient.task(id) { Task { await entityClient.loadTaskChildren(task) } }
                     } else { expandedParentTaskIDs.remove(id) }
-                }, rowIsExpandable: { entry in
-                    guard case .session(let row) = entry else { return false }
-                    return children[row.id] != nil
-                }, projectOrderDrop: { sourceID, after in
+                }, rowIsExpandable: hasChildren, projectOrderDrop: { sourceID, after in
                     outlineProjectionStore.moveProject(sourceID, relativeTo: project.id, after: after)
                 }))
         }
@@ -208,11 +212,18 @@ extension UnifiedConsoleView {
         Button {
             outlineFullyExpandedProjectIDs.insert(projectID)
         } label: {
-            Label("展开其余 \(hiddenCount) 个 Task", systemImage: "chevron.down")
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.secondary)
-                .padding(.vertical, 4)
-                .contentShape(Rectangle())
+            HStack {
+                Text("展开其余 \(hiddenCount) 个 Task")
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.down")
+                    .frame(width: 24)
+            }
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(.secondary)
+            .padding(.leading, ConsoleSessionItemLayout.compactLeadingInset + ConsoleSessionItemLayout.titleLeadingInset)
+            .padding(.trailing, 4)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .consoleHoverFeedback()

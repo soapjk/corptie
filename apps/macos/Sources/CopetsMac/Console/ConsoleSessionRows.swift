@@ -186,6 +186,7 @@ enum ConsoleSessionItemLayout {
     case chat, compact, projectDiscussion, groupedTask, listedTask
 
     static let compactLeadingInset: CGFloat = 8
+    static let titleLeadingInset: CGFloat = 9
 
     static func resolve(kind: SessionKind, showsProject: Bool, discussionBranch: String? = nil) -> Self {
         switch kind {
@@ -370,7 +371,7 @@ struct ConsoleSessionListItem: View {
                 }
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, 9)
+                .padding(.leading, ConsoleSessionItemLayout.titleLeadingInset)
                 .padding(.trailing, trailingAction == nil ? (inProjectOutline ? 13 : 9) : 0)
                 .padding(.vertical, inProjectOutline ? 0 : (layout == .chat || layout == .listedTask ? 2 : 6))
                 .frame(height: inProjectOutline ? layout.height : nil)

@@ -43,7 +43,7 @@ struct ConsoleSidebarSessionRow<MenuContent: View>: View {
     var body: some View {
         ConsoleSessionRow(isSelected: isSelected, runningChildren: runningChildren, task: task, projectName: projectName, showsHoverFeedback: false, isActive: isActive,
             row: row, selectionRequested: select, menuContent: menuContent)
-            .consoleOutlineRowSurface(isSelected: isSelected, leadingInset: row.session.resolvedSessionKind == .assistantChat ? ConsoleSessionItemLayout.compactLeadingInset : 16,
+            .consoleOutlineRowSurface(isSelected: isSelected, leadingInset: ConsoleSessionItemLayout.compactLeadingInset,
                 nativeRowHeight: ConsoleSessionItemLayout.resolve(kind: row.session.resolvedSessionKind, showsProject: projectName != nil, discussionBranch: row.session.external?.workspace?.branchName).height)
     }
 }

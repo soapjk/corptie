@@ -118,7 +118,7 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
     var readiness: SessionReadiness? = nil
     var notReadyReason: SessionNotReadyReason? = nil
     let progress: Double
-    let summary: String
+    var summary: String
     let suggestedOptions: [CodexApprovalOption]?
     let suggestedPrompt: String?
     let activityStatus: String?

@@ -148,14 +148,29 @@ struct TaskSessionLookup {
 @MainActor
 final class SessionRowModel: ObservableObject, Identifiable {
     let id: String
-    @Published private(set) var session: TaskSession
-    private(set) var listTitle: String
+    private(set) var session: TaskSession
+    @Published private(set) var listTitle: String
     private(set) var changedFields: SessionChangedFields = []
 
     init(session: TaskSession) {
         id = session.id
         self.session = session
         listTitle = Self.makeListTitle(for: session)
+    }
+
+    /// Timeline sync still needs the newest cursor even when the sidebar has
+    /// exactly the same content. Compare the whole snapshot to keep mixed updates.
+    func applyTimelineUpdate(_ patch: SessionContentPatch) -> Bool {
+        guard patch.session.timelineRevision != session.timelineRevision
+            || (session.status == .running && session.summary != patch.session.summary) else { return false }
+        var next = session
+        next.timelineRevision = patch.session.timelineRevision
+        next.summary = patch.session.summary
+        if session.lastMessageAt != nil { next.updatedAt = patch.session.updatedAt }
+        guard next == patch.session else { return false }
+        changedFields = patch.changedFields
+        session = next
+        return true
     }
 
     func apply(_ patch: SessionContentPatch) {
@@ -339,8 +354,18 @@ final class SessionIndexStore: ObservableObject {
     func apply(_ patch: SessionCollectionPatch, authoritativeSessions: [TaskSession]) {
         if patch.hasStructuralChanges || !patch.updated.isEmpty {
             taskSessionLookup.apply(patch, sessions: authoritativeSessions)
-            contentRevision &+= 1
         }
+        var searchContentChanged = false
+        let listUpdates = patch.updated.filter { update in
+            guard let row = rowsByID[update.sessionID] else { return true }
+            let summaryChanged = row.session.summary != update.session.summary
+            guard row.applyTimelineUpdate(update) else { return true }
+            if summaryChanged { searchContentChanged = true }
+            return false
+        }
+        if searchContentChanged { filterRevision &+= 1 }
+        guard patch.hasStructuralChanges || !listUpdates.isEmpty else { return }
+        contentRevision &+= 1
         updateOutlineSummaries(patch)
         if isReordering {
             applyContentOnly(authoritativeSessions)
@@ -357,7 +382,7 @@ final class SessionIndexStore: ObservableObject {
         for insertion in patch.inserted {
             rowsByID[insertion.session.id] = SessionRowModel(session: insertion.session)
         }
-        for contentPatch in patch.updated {
+        for contentPatch in listUpdates {
             let previous = rowsByID[contentPatch.sessionID]?.session
             if !contentPatch.changedFields.intersection([.status, .attention, .identity, .ordering]).isEmpty
                 || previous?.lastAgentMessageSequence != contentPatch.session.lastAgentMessageSequence

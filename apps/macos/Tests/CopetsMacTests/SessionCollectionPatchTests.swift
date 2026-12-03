@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 @testable import CorptieMac
@@ -691,6 +692,37 @@ struct SessionCollectionPatchTests {
     }
 
     @Test
+    func streamingTimelineKeepsSidebarMountedUntilItsContentChanges() throws {
+        let store = SessionIndexStore()
+        var session = makeSession(id: "stream", title: "Chat", sessionKind: .assistantChat, status: .running, lastMessageAt: "2026-08-12T00:00:00Z")
+        store.replaceAll(with: [session])
+        let row = try #require(store.row(id: session.id))
+        var publications = 0
+        let observer = row.objectWillChange.sink { publications += 1 }
+        defer { observer.cancel() }
+        let content = store.contentRevision
+        let grouping = store.groupingRevision
+        let filter = store.filterRevision
+        for revision in 1...20 {
+            session.summary = "Chunk \(revision)"
+            session.updatedAt = "2026-08-12T00:01:\(revision)Z"
+            session.timelineRevision = (revision + 1) / 2
+            store.replaceAll(with: [session])
+        }
+        #expect(store.filterRevision > filter)
+        #expect(row.session.summary == "Chunk 20")
+        #expect(row.session.timelineRevision == 10)
+        #expect(publications == 0)
+        #expect(store.groupingRevision == grouping)
+        #expect(store.contentRevision == content)
+        let renamed = makeSession(id: "stream", title: "Renamed", sessionKind: .assistantChat, timelineRevision: 21)
+        store.replaceAll(with: [renamed])
+        #expect(publications == 1)
+        #expect(row.session.title == "Renamed")
+        #expect(store.contentRevision == content + 1)
+    }
+
+    @Test
     func readReceiptResponseClearsUnreadImmediatelyWithoutClearingConcurrentMessages() {
         let unread = makeSession(
             id: "logical-session",
@@ -900,6 +932,7 @@ struct SessionCollectionWirePatchTests {
 
 private func makeSession(
     id: String,
+    title: String? = nil,
     summary: String = "Summary",
     roleId: String? = nil,
     sessionKind: SessionKind? = nil,
@@ -917,7 +950,7 @@ private func makeSession(
 ) -> TaskSession {
     TaskSession(
         id: id,
-        title: id,
+        title: title ?? id,
         agent: "Codex",
         roleId: roleId,
         sessionKind: sessionKind,

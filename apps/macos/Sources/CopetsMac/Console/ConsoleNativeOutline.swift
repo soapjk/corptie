@@ -184,7 +184,9 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
                 guard let group, !group.isSection else { return }
                 let expanded = node.row.map(group.rowIsExpanded) ?? group.isExpanded
                 if outline.isItemExpanded(node) != expanded {
-                    let target = initial || rootIDsChanged || parent.reduceMotion ? outline : outline.animator()
+                    // Animating a nested disclosure slides every subsequent project in the shared outline.
+                    let animateGroup = node.group != nil && !initial && !rootIDsChanged && !parent.reduceMotion
+                    let target = animateGroup ? outline.animator() : outline
                     if expanded { target.expandItem(node) } else { target.collapseItem(node) }
                 }
                 if expanded {
