@@ -1,3 +1,4 @@
+import { logSessionMessageLatency } from "../utils/sessionMessageLatency.mjs";
 import { createHash } from "node:crypto";
 import { deviceError } from "./clientDeviceAuthority.mjs";
 import { parseSlashCommand } from "../commands/unifiedCommands.mjs";
@@ -20,6 +21,7 @@ function receiptFromIntent(intent) {
 
 /** Only ordinary chat: no schedule, slash command, or implicit authorization reply. */
 export async function acceptReliableMessage(api, identity, targetId, input, authenticate = () => identity, syncIntent = null) {
+  const receivedAt = Date.now();
   if (!api.admitReliableMessage) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
   if (!input || Array.isArray(input) || input.schemaVersion !== 1
       || Object.keys(input).some(key => !["schemaVersion", "requestId", "createdAt", "text", "images", "imageUploadIds", "mentions"].includes(key))
@@ -57,6 +59,9 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
     images.map(image => [image.fileName, image.dataBase64]),
     mentions.map(mention => [mention.targetType, mention.targetId, mention.displayName])])).digest("hex");
   const expiresAt = new Date(createdAt + reliableMessageLifetimeMs).toISOString();
+  const trace = syncIntent && { traceId: syncIntent.clientMessageId, sessionId: targetId,
+    clientClickedAtMs: Date.parse(syncIntent.createdAt), serverReceivedAtMs: receivedAt };
+  logSessionMessageLatency(trace, "server_request_received", {}, { atMs: receivedAt });
   const key = `${identity.deviceId}:${input.requestId}`;
   console.info(`[client-message] request=${input.requestId} phase=received`);
   const running = api.reliableMessagesInFlight.get(key);
@@ -121,6 +126,7 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
       { type: "remote-client", deviceId: identity.deviceId,
         messageId: `client:${createHash("sha256").update(key).digest("hex")}`, clientReceipt: receipt,
         ...(syncIntent && {syncCommandId: syncIntent.commandId, syncClientMessageId: syncIntent.clientMessageId, syncSessionId: targetId}) });
+      logSessionMessageLatency(trace, "reliable_admission_completed");
       releaseAdmission();
       const result = admitted?.inserted && admitted.task
         ? { schemaVersion: 1, requestId: input.requestId, sessionId: admitted.task.sessionId,

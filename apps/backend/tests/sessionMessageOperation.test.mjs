@@ -1,3 +1,4 @@
+import { SessionBindingReadinessProbe } from "../src/application/sessionBindingReadinessProbe.mjs";
 import test from "node:test";
 import { messageDomainTestAdapter } from "./helpers/messageDomainTestAdapter.mjs";
 import assert from "node:assert/strict";
@@ -607,3 +608,29 @@ test("conflict instructions retain their prompt in reliable delivery before tool
   assert.equal(calls[0][1].deliveryId, source.deliveryId);
   assert.ok(calls.some(([kind]) => kind === "drain"));
 });
+
+for (const providerId of [CODEX_ACP_PROVIDER_ID, CLAUDE_ACP_PROVIDER_ID, OPENCLACKY_PROVIDER_ID]) {
+  test(providerId + " dispatch joins the open page preparation before calling the adapter", async () => {
+    const reference = { sessionId: "session", logicalSessionId: "logical", bindingId: "binding", providerId,
+      metadata: { session: { id: "session", status: "complete" } } };
+    let release, entered;
+    const blocked = new Promise(resolve => { release = resolve; });
+    const probing = new Promise(resolve => { entered = resolve; });
+    let probes = 0, sends = 0;
+    const readiness = new SessionBindingReadinessProbe({ resolveReference: async () => reference,
+      probe: async () => { probes++; entered(); await blocked; return { ready: true }; } });
+    const { operation } = fixture({ requireSessionReference: () => reference, sessionBindingReadinessProbe: readiness,
+      store: { getLogicalSession: () => ({}), upsertSessionTurn: () => {}, getAgentTask: () => null },
+      sessionApplicationService: { sendMessage: async () => { sends++; return { turnId: "turn", delivery: "accepted" }; } } });
+    const page = readiness.warmForOpen("logical");
+    await probing;
+    const sending = operation.sendUnifiedSessionMessage("session", "hello", { type: "desktop" }, { fromAgentWorkQueue: true });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(sends, 0);
+    release();
+    assert.equal((await page).ready, true);
+    await sending;
+    assert.equal(probes, 1);
+    assert.equal(sends, 1);
+  });
+}

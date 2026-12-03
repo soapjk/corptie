@@ -106,3 +106,11 @@ test("preparation endpoints are additive, async and cancel exact attempts only",
   };
   assert.equal((await f.dispatch("/sessions/public/preparation").result).status, 429);
 });
+
+test("opening a message page calls only transient warmup", async () => {
+  const f = fixture();
+  f.dependencies.sessionBindingReadinessProbe.warmForOpen = async id => { f.calls.push(id); return { ready: true, cached: true }; };
+  const request = f.dispatch("/sessions/chat%3Aone/actions/warm-message");
+  assert.deepEqual(await request.result, { status: 200, body: { ready: true } });
+  assert.deepEqual(f.calls, ["chat:one"]);
+});

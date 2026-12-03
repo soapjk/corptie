@@ -159,7 +159,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   }
   const bindingVerification = activeAdmission || hostExecution || discussion ? { ready: true }
     : await beforeMessageDispatch(() => sessionBindingReadinessProbe.verify(routedSessionId, {
-      reuseReady: true, triggerDeliveryId: source.deliveryId ?? options.agentTask?.source?.deliveryId ?? null
+      reuseReady: true, logicalSessionId: reference.logicalSessionId, triggerDeliveryId: source.deliveryId ?? options.agentTask?.source?.deliveryId ?? null
     }));
   logSessionMessageLatency(latencyTrace, "binding_verification_completed", { durationMs: Date.now() - bindingStartedAt });
   if (bindingVerification.ready !== true) {

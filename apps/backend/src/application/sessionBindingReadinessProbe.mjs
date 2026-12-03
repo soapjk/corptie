@@ -20,6 +20,8 @@ export class SessionBindingReadinessProbe {
     this.logicalIds = new Map();
     this.routeWrites = new Map();
     this.inFlight = new Map();
+    this.messagePreparations = new Map();
+    this.canWarm = options.canWarm ?? (() => true);
     if (typeof this.resolveReference !== "function" || typeof this.probe !== "function") {
       throw new TypeError("Session binding readiness requires resolveReference() and probe().");
     }
@@ -87,15 +89,48 @@ export class SessionBindingReadinessProbe {
     };
   }
 
+  async warmForOpen(sessionId) {
+    if (this.activeReference(sessionId)) return { ready: true, cached: true };
+    const started = Date.now();
+    const result = await this.#prepareMessage(sessionId, { warming: true });
+    console.info("[session-open-warmup]", JSON.stringify({ sessionId, startedAtMs: started,
+      durationMs: Date.now() - started, ready: result.ready, skipped: result.skipped === true }));
+    return result;
+  }
+
+  #prepareMessage(sessionId, options) {
+    const existing = this.messagePreparations.get(sessionId) ?? this.messagePreparations.get(options.logicalSessionId);
+    if (existing) return existing;
+    const keys = new Set([sessionId]);
+    if (options.logicalSessionId) keys.add(options.logicalSessionId);
+    const flight = this.#verifyResolved(sessionId, options).finally(() => {
+      for (const key of keys) this.messagePreparations.delete(key);
+    });
+    for (const key of keys) this.messagePreparations.set(key, flight);
+    return flight;
+  }
+
   async verify(sessionId, options = {}) {
+    if (!options.reuseReady) return this.#verifyResolved(sessionId, options);
+    const prepared = await this.#prepareMessage(sessionId, options);
+    // A page can skip speculative work. An actual delivery still uses the
+    // ordinary verification/recovery contract for that binding.
+    if (prepared.skipped || prepared.needsRecovery) return this.#prepareMessage(sessionId, options);
+    return prepared;
+  }
+
+  async #verifyResolved(sessionId, options) {
     const reference = await this.resolveReference(sessionId);
     const logicalSessionId = reference.logicalSessionId ?? reference.sessionId;
     const bindingId = reference.bindingId ?? reference.providerBindingId ?? reference.providerSessionId;
     if (this.#routeBlocked(reference)) return supersededVerification();
-    const key = `${logicalSessionId}:${bindingId}:${sessionReadinessStamp(reference)}:${options.reconcileOnly === true ? "reconcile" : "verify"}`;
+    if (options.warming && (!this.canWarm(reference) || this.readiness(logicalSessionId, bindingId)))
+      return { ready: false, skipped: true };
+    const stamp = sessionReadinessStamp(reference);
+    const key = `${logicalSessionId}:${bindingId}:${stamp}:${options.reconcileOnly === true ? "reconcile" : "verify"}`;
     const cachedReadiness = this.readiness(logicalSessionId, bindingId);
     if (options.reuseReady === true && cachedReadiness === null
-        && this.states.get(logicalSessionId)?.stamp === sessionReadinessStamp(reference)) {
+        && this.states.get(logicalSessionId)?.stamp === stamp) {
       return Object.freeze({ ready: true, readiness: null, outcome: null, cached: true });
     }
     const existing = this.inFlight.get(key);
@@ -107,8 +142,8 @@ export class SessionBindingReadinessProbe {
     // briefly replaces the macOS composer with its read-only state after every
     // message. A missing, changed, or previously failed binding still exposes
     // VERIFYING until the probe settles.
-    if (this.readiness(logicalSessionId, bindingId) !== null
-        || this.states.get(logicalSessionId)?.stamp !== sessionReadinessStamp(reference)) {
+    if (!options.warming && (cachedReadiness !== null
+        || this.states.get(logicalSessionId)?.stamp !== stamp)) {
       this.#set(reference, bindingId, VERIFYING);
     }
     const attempt = { reference, bindingId, cancelled: false, promise: null };
@@ -179,19 +214,21 @@ export class SessionBindingReadinessProbe {
           "SESSION_BINDING_CHANGED",
           "The Provider Session binding changed while it was being verified. Please retry."
         );
-        this.#set(current, currentBindingId, readiness);
+        if (!options.warming) this.#set(current, currentBindingId, readiness);
         return Object.freeze({ ready: false, readiness });
       }
       if (outcome?.ready === false) {
         const readiness = unavailable(outcome.reasonCode ?? "PROVIDER_RESUME_OUTCOME_UNKNOWN",
           "The previous Provider operation cannot yet be confirmed. No message was resent.");
-        this.#set(reference, bindingId, readiness);
+        if (!options.warming) this.#set(reference, bindingId, readiness);
         return Object.freeze({ ready: false, readiness, outcome: outcome ?? null });
       }
-      this.#set(current, bindingId, null);
+      this.#set(current, bindingId, null, !options.warming);
       return Object.freeze({ ready: true, readiness: null, outcome: outcome ?? null });
     } catch (error) {
       if (attempt.cancelled) return supersededVerification();
+      if (options.warming && isMissingProviderSession(error))
+        return { ready: false, needsRecovery: true };
       if (!options.recoveryAttempted && this.recoverMissing && isMissingProviderSession(error)) {
         this.#set(reference, bindingId, unavailable("BINDING_RECOVERING", "原执行线程已丢失，正在根据历史上下文自动恢复。"));
         try {
@@ -199,7 +236,7 @@ export class SessionBindingReadinessProbe {
           const current = await this.resolveReference(reference.sessionId);
           const nextBindingId = current.bindingId ?? current.providerBindingId ?? current.providerSessionId;
           if (nextBindingId === bindingId) throw Object.assign(new Error("恢复未产生新的会话绑定。"), { code: "SESSION_RECOVERY_INCOMPLETE" });
-          const result = await this.verify(reference.sessionId, { ...options, recoveryAttempted: true, reconcileOnly: false });
+          const result = await this.#verifyResolved(reference.sessionId, { ...options, recoveryAttempted: true, reconcileOnly: false });
           return Object.freeze({ ...result, recoveredBindingId: nextBindingId });
         } catch (cause) {
           error = cause;
@@ -209,12 +246,12 @@ export class SessionBindingReadinessProbe {
         error?.code ?? "PROVIDER_SESSION_UNAVAILABLE",
         providerUnavailableMessage(error)
       );
-      this.#set(reference, bindingId, readiness);
+      if (!options.warming) this.#set(reference, bindingId, readiness);
       return Object.freeze({ ready: false, readiness });
     }
   }
 
-  #set(reference, bindingId, readiness) {
+  #set(reference, bindingId, readiness, notify = true) {
     const logicalSessionId = reference.logicalSessionId ?? reference.sessionId;
     const current = this.states.get(logicalSessionId);
     const stamp = sessionReadinessStamp(reference);
@@ -231,7 +268,7 @@ export class SessionBindingReadinessProbe {
       stamp,
       readiness
     }));
-    this.onChanged(reference.sessionId);
+    if (notify) this.onChanged(reference.sessionId);
   }
 }
 

@@ -382,6 +382,15 @@ struct SessionConversationSurface: View {
         return session.id + "|" + SessionTimelineBindingReconciler.routeIdentity(of: session)
     }
 
+    private var messageWarmupKey: String? {
+        guard let session = selectedSession, session.isReady, session.archived != true,
+              session.actions?.send.available != false, displayedOnline, renderInputs?.retired != true,
+              renderInputs?.historicalThreadID == nil,
+              backendClient.selectedSession?.id != session.id || backendClient.viewingHistoricalThreadId == nil,
+              backendClient.settings?.developmentPreview == false else { return nil }
+        return pageSubscriptionKey
+    }
+
     private var accountPreparationKey: String? {
         selectedSession?.notReadyReason?.code == "CODEX_ACCOUNT_RESUME_REQUIRED" ? sessionId : nil
     }
@@ -396,6 +405,13 @@ struct SessionConversationSurface: View {
         .task(id: pageSubscriptionKey) {
             guard pageSubscriptionKey != nil, let session = selectedSession else { return }
             await backendClient.observeSessionPage(session)
+        }
+        .task(id: messageWarmupKey) {
+            guard messageWarmupKey != nil, let session = selectedSession, !Task.isCancelled else { return }
+            var request = URLRequest(url: backendClient.baseURL.appending(path: "sessions/\(session.id)/actions/warm-message"))
+            request.httpMethod = "POST"
+            // Admission stays available if the network or the speculative prepare fails.
+            _ = try? await URLSession.shared.data(for: request)
         }
         .task(id: accountPreparationKey) { await prepareCurrentExecutionAccount() }
     }

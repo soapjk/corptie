@@ -1583,6 +1583,13 @@ sessionBindingReadinessProbe = new SessionBindingReadinessProbe({
   // Composition precedes Store.initialize(); restore only during startup
   // maintenance (or the first admitted request) after the Store is open.
   readRuntimeEpoch: readSessionRuntimeEpoch,
+  canWarm: reference => {
+    const { session, logicalRoute } = reference.metadata;
+    return !developmentPreview && !session.archived && !session.deletedAt
+      && logicalRoute?.activeBinding?.state === "active" && !logicalRoute.archived && !logicalRoute.deletedAt
+      && agentProviderRegistry.supports(reference.providerId, AGENT_PROVIDER_CAPABILITIES.SESSION_BINDING_PROBE)
+      && typeof session.superAgentEnabled === "boolean" && !sessionApplicationService.coordinationTurns.enabled(reference);
+  },
   preparationLimits: { deferRestore: true },
   preparationPersistence: {
     read: () => domainStore.getRuntimeState("session-preparations/v1"),
