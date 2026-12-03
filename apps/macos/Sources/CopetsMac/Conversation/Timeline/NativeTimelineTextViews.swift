@@ -79,6 +79,16 @@ final class NativeTimelineTextView: NSTextView, NSTextViewDelegate {
         return progress * progress * (3 - 2 * progress)
     }
 
+    func replaceMessageText(_ text: NSAttributedString, animateAppend: Bool) {
+        let previousLength = textStorage?.length ?? 0
+        let appended = animateAppend && text.length > previousLength
+            && (previousLength == 0 || (text.string as NSString).compare(string, options: .literal,
+                range: NSRange(location: 0, length: previousLength)) == .orderedSame)
+        if !appended && (!animateAppend || text.string != string) { finishAppend() }
+        textStorage?.setAttributedString(text)
+        if appended { presentAppend(from: previousLength) }
+    }
+
     func presentAppend(from start: Int) {
         guard let storage = textStorage, start < storage.length,
               let manager = layoutManager as? AppendLayoutManager,
