@@ -403,3 +403,19 @@ test("replaying queued cleanup resumes the same claim after write admission time
   assert.equal((await service.inFlight.get(operation.operationId)).state, "succeeded");
   assert.equal(claims, 2);
 });
+
+test("only confirmed deletion releases managed processes before removing the Worktree", async () => {
+  const f = fixture({ inspection: { status: "available", worktree: {
+    worktreeId: "w", path: "/repo-one", mergedIntoMain: true
+  } } });
+  f.service.backgroundProject = {
+    inspect: async () => ({ processes: [] }),
+    cancelWakeups: async () => {},
+    releaseManaged: async (taskId, path) => f.calls.push(["release", taskId, path])
+  };
+  await f.service.inspect("task:one");
+  assert.deepEqual(f.calls, []);
+  await f.service.delete("task:one");
+  assert.deepEqual(f.calls.find(([name]) => name === "release"), ["release", "task:one", "/repo-one"]);
+  assert.ok(f.calls.findIndex(([name]) => name === "release") < f.calls.findIndex(([name]) => name === "remove"));
+});

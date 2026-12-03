@@ -48,6 +48,7 @@ export async function openAcpConversation(options, setup, connect = connectAcpAg
     return {
       ...session,
       close: connection.close,
+      managedProcesses: connection.managedProcesses,
       async configure(category, value) {
         const option = config.find(entry => entry.category === category);
         if (!option) throw Object.assign(new Error(`Unavailable ACP option: ${category}`), { code: "CAPABILITY_UNSUPPORTED" });

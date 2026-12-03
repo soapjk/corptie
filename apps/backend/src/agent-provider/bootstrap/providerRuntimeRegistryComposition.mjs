@@ -57,6 +57,7 @@ export function createProviderRuntimeRegistryComposition({
       prepareExecution: prepareCodexProviderExecution,
       stabilizeRecoverySession: stabilizeCodexRecoverySession,
       deleteSession: deleteCodexProviderSession,
+      worktreeProcesses: (reference, options) => codexRuntime.worktreeProcesses(reference.providerSessionId, options),
       disconnectSession: (reference) => codexRuntime.archiveThread(reference.providerSessionId),
       restartSession: restartCodexProviderSession,
       renameSession: renameCodexProviderSession,

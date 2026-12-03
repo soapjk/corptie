@@ -300,3 +300,16 @@ test("a stalled shared transition times out and releases the queue for other ses
     && error.dispatchState === "not_dispatched");
   assert.equal(resumeCount, 0);
 });
+
+test("deletion inspection uses only an already attached thread environment", async t => {
+  const f = fixture(); t.after(() => f.runtime.close());
+  const options = { path: "/work", release: false };
+  assert.deepEqual(await f.runtime.worktreeProcesses("missing", options), []);
+  assert.equal(f.clients.length, 0);
+  const old = await f.runtime.startThread({});
+  f.registry.current = f.native;
+  await f.runtime.worktreeProcesses(old.thread.id, options);
+  assert.equal(f.calls.at(-1).method, "worktreeProcesses");
+  assert.equal(f.calls.at(-1).storage, "/old");
+  assert.equal(f.clients.length, 1);
+});

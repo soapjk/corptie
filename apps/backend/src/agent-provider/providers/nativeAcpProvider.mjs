@@ -16,7 +16,7 @@ export function createNativeAcpProvider({ id, displayName, executable, args, env
     id, displayName, transport: "acp",
     capabilities: [AGENT_PROVIDER_CAPABILITIES.CONNECTION_TEST, AGENT_PROVIDER_CAPABILITIES.SESSION_CREATE,
       AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND, AGENT_PROVIDER_CAPABILITIES.CONVERSATION_INTERRUPT,
-      AGENT_PROVIDER_CAPABILITIES.SESSION_DISCONNECT]
+      AGENT_PROVIDER_CAPABILITIES.SESSION_WORKTREE_PROCESSES, AGENT_PROVIDER_CAPABILITIES.SESSION_DISCONNECT]
   }, {
     async createSession(input) {
       const state = { turn: null };
@@ -67,6 +67,17 @@ export function createNativeAcpProvider({ id, displayName, executable, args, env
       if (state?.turn && (!context?.expectedExecution?.turnId || context.expectedExecution.turnId === state.turn.id)) {
         await state.session.cancel();
       }
+    },
+    async worktreeProcesses(reference, { path, release }) {
+      const id = reference.providerSessionId;
+      const state = sessions.get(id);
+      const pids = await state?.session.managedProcesses?.(path) ?? [];
+      if (!state || sessions.get(id) !== state || state.turn) return [];
+      if (release && pids.length) {
+        sessions.delete(id);
+        await state.session.close();
+      }
+      return pids;
     },
     async disconnectSession(reference) {
       const state = sessions.get(reference.providerSessionId);

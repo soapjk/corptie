@@ -33,11 +33,16 @@ require("node:readline").createInterface({input: process.stdin}).on("line", line
   const session = await provider.createSession({ cwd: dir, title: "Offline test" });
   const reference = { providerSessionId: session.external.sessionId };
   t.after(() => provider.disconnectSession(reference));
+  const pids = await provider.worktreeProcesses(reference, { path: dir });
+  assert.equal(pids.length, 1);
+  assert.deepEqual(await provider.worktreeProcesses({ providerSessionId: "other" }, { path: dir }), []);
   const receipt = await provider.send(reference, "Hello");
   await settled.promise;
   assert.equal(events[0].payload.item.text, "OK");
   assert.equal(events[0].turnId, receipt.turnId);
   assert.equal(events[1].type, "turn.completed");
+  assert.deepEqual(await provider.worktreeProcesses(reference, { path: dir, release: true }), pids);
+  assert.deepEqual(await provider.worktreeProcesses(reference, { path: dir }), []);
   assert.deepEqual(await provider.testConnection(), { ok: true, provider: "antigravity" });
 });
 

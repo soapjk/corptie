@@ -6,7 +6,7 @@ import { worktreeProcessDetails } from '../utils/worktreeProcessDetails.mjs';
 const exec = promisify(execFile);
 const error = (code, message) => Object.assign(new Error(message), { code, statusCode: 409 });
 
-export function createTaskDeletionBackgroundWork({ store, probe = worktreeProcesses, supervisor = new ProcessSupervisor(), processOwner = workspaceProcessOwner, describe = worktreeProcessDetails, groups = async () => {
+export function createTaskDeletionBackgroundWork({ store, managedProcesses = async () => [], probe = worktreeProcesses, supervisor = new ProcessSupervisor(), processOwner = workspaceProcessOwner, describe = worktreeProcessDetails, groups = async () => {
   const { stdout } = await exec('/bin/ps', ['-axo', 'pid=,pgid='], { timeout: 5000, maxBuffer: 4 * 1024 * 1024 });
   return new Map(stdout.trim().split('\n').map(line => line.trim().split(/\s+/).map(Number)));
 } }) {
@@ -17,6 +17,9 @@ export function createTaskDeletionBackgroundWork({ store, probe = worktreeProces
   async function inspect(taskId, path, { details = true } = {}) {
     let processes = await probe(path);
     if (!processes.length) return { processes: [], owners: [], canStop: false };
+    const managed = new Set(await managedProcesses(taskId, path, false));
+    processes = processes.filter(p => !managed.has(p.pid));
+    if (!processes.length) return { processes, owners: [], canStop: false };
     const processGroups = await groups();
     const owners = [];
     for (const automation of await store.readTaskDeletionAutomations(taskId)) {
@@ -43,7 +46,7 @@ export function createTaskDeletionBackgroundWork({ store, probe = worktreeProces
     const hasOwner = p => owners.some(owner => owner.pid === p.pid || owner.pgid && processGroups.get(p.pid) === owner.pgid);
     if (processes.some(p => !hasOwner(p))) {
       // Resolve stale cwd entries only when they would otherwise block cleanup.
-      processes = await probe(path);
+      processes = (await probe(path)).filter(p => !managed.has(p.pid));
     }
     const processDetails = details ? await describe(processes) : [];
     for (const detail of processDetails) {
@@ -55,6 +58,7 @@ export function createTaskDeletionBackgroundWork({ store, probe = worktreeProces
   }
   return {
     inspect,
+    releaseManaged: (taskId, path) => managedProcesses(taskId, path, true),
     async stop(taskId, path) {
       const state = await inspect(taskId, path, { details: false });
       if (!state.processes.length) return;

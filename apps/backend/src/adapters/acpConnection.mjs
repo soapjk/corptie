@@ -1,3 +1,4 @@
+import { managedAcpProcesses } from "./acpManagedProcesses.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { spawnAcpProcess } from "./acpProcess.mjs";
 import { readFile } from "node:fs/promises";
@@ -114,7 +115,7 @@ export async function connectAcpAgent({
     }, { cancellationSignal: AbortSignal.timeout(timeoutMs), stopWaitingOnCancel: true });
     if (externalAuth && !suppliedAccount) throw new Error("Codex ACP 未确认当前执行账号。");
     if (handshake.protocolVersion !== PROTOCOL_VERSION) throw new Error("Unsupported ACP protocol version");
-    return { agent: connection.agent, handshake, close, closed: processHandle.closed };
+    return { agent: connection.agent, handshake, close, managedProcesses: path => managedAcpProcesses({ child, cwd, providerId, executable }, path), closed: processHandle.closed };
   } catch (error) {
     close();
     throw authFailure ?? error;
