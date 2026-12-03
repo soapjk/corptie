@@ -1,11 +1,6 @@
 // swift-tools-version: 6.0
 
 import PackageDescription
-import Foundation
-
-// A developer-only build may supply a prepared local TGUIKit checkout.
-let timelineKit = ProcessInfo.processInfo.environment["CORPTIE_TGUIKIT_PACKAGE"]
-
 let package = Package(
     name: "CorptieMac",
     defaultLocalization: "en",
@@ -20,9 +15,10 @@ let package = Package(
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
         .package(path: "../../packages/CorptieClientCore"),
         .package(path: "../../packages/CorptieConversation"),
+        .package(path: "../../packages/TGUIKit"),
         .package(url: "https://github.com/gonzalezreal/swift-markdown-ui", from: "2.4.1"),
         .package(url: "https://github.com/tevelee/SwiftUI-Flow", exact: "3.1.1")
-    ] + (timelineKit.map { [.package(name: "TGUIKit", path: $0)] } ?? []),
+    ],
     targets: [
         .executableTarget(
             name: "CorptieComputerUse",
@@ -46,10 +42,11 @@ let package = Package(
                 .product(name: "CorptieClientCore", package: "CorptieClientCore"),
                 .product(name: "CorptieClientSecurity", package: "CorptieClientCore"),
                 .product(name: "CorptieConversation", package: "CorptieConversation"),
+                .product(name: "TGUIKit", package: "TGUIKit"),
                 "RectanglePacking",
                 .product(name: "MarkdownUI", package: "swift-markdown-ui"),
                 .product(name: "Flow", package: "SwiftUI-Flow")
-            ] + (timelineKit == nil ? [] : [.product(name: "TGUIKit", package: "TGUIKit")]),
+            ],
             path: "Sources/CopetsMac",
             exclude: [
                 "Resources/AppIcon.icns",

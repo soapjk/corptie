@@ -207,17 +207,17 @@ struct ConsoleOverlayScrollerTests {
             .deletingLastPathComponent()
             .appendingPathComponent("Sources/CopetsMac")
         let conversation = try String(contentsOf: root.appendingPathComponent("Conversation/SessionConversationContent.swift"), encoding: .utf8)
-        let coordinator = try String(contentsOf: root.appendingPathComponent("Conversation/Timeline/AppKitChatTimelineCoordinator.swift"), encoding: .utf8)
+        let coordinator = try String(contentsOf: root.appendingPathComponent("Conversation/Timeline/TelegramTimeline.swift"), encoding: .utf8)
         let scrollViews = try String(contentsOf: root.appendingPathComponent("Conversation/Timeline/TimelineScrollViews.swift"), encoding: .utf8)
         let content = try String(contentsOf: root.appendingPathComponent("AppKitChatTimelineView.swift"), encoding: .utf8)
 
         #expect(conversation.contains(".modifier(WorkbenchTimelineViewport())"))
         #expect(conversation.contains("reservesVerticalScrollerGutter: !compactComposer"))
         #expect(conversation.contains("centersReadingLane: !compactComposer"))
-        #expect(coordinator.contains("WorkbenchStyle.lane(viewportWidth: viewportWidth)"))
-        #expect(coordinator.contains("tableView.frame = laneFrame"))
-        #expect(coordinator.contains("centersReadingLane && reservesVerticalScrollerGutter"))
-        #expect(content.contains("context.coordinator.setCentersReadingLane(centersReadingLane)"))
+        #expect(content.contains("WorkbenchStyle.lane(viewportWidth: viewportWidth)"))
+        #expect(coordinator.contains("model.readingLane(viewportWidth: bounds.width)"))
+        #expect(coordinator.contains("input.centersReadingLane && input.reservesVerticalScrollerGutter"))
+        #expect(content.contains("TelegramTimeline(input: self)"))
         #expect(scrollViews.contains("guard trailingScrollerExtension > 0 else { return }"))
     }
 }
