@@ -54,7 +54,9 @@ export function projectAcpUpdate(manager, session, update) {
     };
     return;
   }
-  if (session.turnState === "idle") return;
+  const previousTool = update.sessionUpdate === "tool_call_update" && update.toolCallId
+    ? session.items.findLast(item => item.toolUseId === update.toolCallId) : null;
+  if (session.turnState === "idle" && !previousTool) return;
   session.updatedAt = new Date().toISOString();
   const kind = update.sessionUpdate;
   if (kind === "notice") {
@@ -85,10 +87,12 @@ export function projectAcpUpdate(manager, session, update) {
     return;
   }
   if (kind !== "tool_call" && kind !== "tool_call_update") return;
-  session.streamingAssistant = null;
-  session.acpThought = null;
+  if (!previousTool || previousTool.turnId === session.currentTurnId) {
+    session.streamingAssistant = null;
+    session.acpThought = null;
+  }
   const id = session.currentTurnId + ":tool:" + update.toolCallId;
-  const previous = session.items.findLast(item => item.id === id);
+  const previous = previousTool ?? session.items.findLast(item => item.id === id);
   const content = update.content?.map(acpToolContentText).filter(Boolean).join("\n");
   const status = update.status ?? previous?.status ?? "pending";
   if (previous) {
@@ -96,7 +100,7 @@ export function projectAcpUpdate(manager, session, update) {
     previous.text = content || previous.text;
     previous.status = status;
     manager.emitProviderEvent(session, { type: status === "completed" ? "tool.completed"
-      : status === "failed" ? "tool.failed" : "tool.progress", item: { ...previous } });
+      : status === "failed" ? "tool.failed" : "tool.progress", turnId: previous.turnId, item: { ...previous } });
   } else {
     manager.appendItem(session, { id, title: update.title ?? "Tool", type: update.kind === "execute"
       ? "commandExecution" : "mcpToolCall", toolUseId: update.toolCallId, text: content ?? "", status });

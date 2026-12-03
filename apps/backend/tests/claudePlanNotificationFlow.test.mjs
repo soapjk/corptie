@@ -37,3 +37,21 @@ test("disabled ACP plans stay disabled while notices remain diagnostics", () => 
   assert.equal(session.items[0].type, "warning");
   assert.match(session.items[0].text, /Connection retry/);
 });
+
+test("late ACP completion updates the original tool without splitting the current assistant message", async () => {
+  const events = [];
+  const manager = new ClaudeAgentManager({ onProviderEvent: event => events.push(event) });
+  manager.start({ id: "late" });
+  const session = manager.get("late");
+  session.turnState = "running";
+  session.currentTurnId = "first";
+  projectAcpUpdate(manager, session, { sessionUpdate: "tool_call", toolCallId: "search", title: "Search" });
+  session.currentTurnId = "second";
+  session.streamingAssistant = { id: "commentary" };
+  projectAcpUpdate(manager, session, { sessionUpdate: "tool_call_update", toolCallId: "search", status: "completed" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(events.at(-1).turnId, "first");
+  assert.equal(session.items.length, 1);
+  assert.equal(session.items[0].status, "completed");
+  assert.equal(session.streamingAssistant.id, "commentary");
+});

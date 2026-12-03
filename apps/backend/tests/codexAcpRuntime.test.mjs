@@ -387,3 +387,38 @@ test("ACP asynchronous questions remain message-mode cards after turn completion
   assert.equal(card.userInput.isBlocking, false);
   assert.equal(card.status, "pending");
 });
+
+test("a late tool result stays with the settled reply while the next prompt awaits acceptance", async t => {
+  const prompts = [];
+  const f = fixture(method => {
+    if (method !== "session/prompt") return;
+    const prompt = Promise.withResolvers();
+    prompts.push(prompt);
+    return prompt.promise;
+  });
+  t.after(() => f.runtime.close());
+  await f.runtime.startThread({ cwd: "/work" });
+  const record = f.runtime.sessions.get("session");
+  const update = payload => f.connections[0].options.onUpdate({ sessionId: "session", update: payload });
+  const first = f.runtime.startTurn("session", "first");
+  await new Promise(resolve => setImmediate(resolve));
+  update({ sessionUpdate: "tool_call", toolCallId: "search", title: "Search", status: "in_progress" });
+  const owner = (await first).turn.id;
+  const done = record.turn.done;
+  prompts[0].resolve({ stopReason: "end_turn" });
+  await done;
+
+  const next = f.runtime.startTurn("session", "next");
+  await new Promise(resolve => setImmediate(resolve));
+  update({ sessionUpdate: "tool_call_update", toolCallId: "search", status: "completed", rawOutput: "found" });
+  assert.equal(f.events.at(-1).params.turnId, owner);
+  assert.equal(f.events.at(-1).params.item.tool, "Search");
+  assert.equal(f.runtime.liveItemForThread("session", "search").turnStatus, "completed");
+  assert.equal(record.turn.items.size, 0);
+  assert.equal(record.turn.started, undefined);
+  update({ sessionUpdate: "tool_call", toolCallId: "new-search", title: "New search" });
+  assert.equal(f.events.at(-1).params.turnId, (await next).turn.id);
+  const nextDone = record.turn.done;
+  prompts[1].resolve({ stopReason: "end_turn" });
+  await nextDone;
+});

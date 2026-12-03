@@ -269,8 +269,11 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
             let process = try XCTUnwrap(entries.first(where: \.isProcessGroup))
             let row = builder().nativeAppKitRow(process, expandedTurnIds: [])
             XCTAssertEqual(row.processState, .running)
-            XCTAssertEqual(row.processStartedAt, ISO8601DateFormatter.corptieThreadItemDate(from: input.processStartedAt!))
-            if items.count > 1 {
+            if items.count == 1 {
+                XCTAssertNil(row.processStartedAt)
+                XCTAssertEqual(row.processSummaryText(now: now, advancing: true, languageCode: "en"), "Working")
+            } else {
+                XCTAssertEqual(row.processStartedAt, ISO8601DateFormatter.corptieThreadItemDate(from: input.processStartedAt!))
                 XCTAssertTrue(row.processSummaryText(now: now, advancing: true, languageCode: "en").contains("1m 16s"))
             }
         }
@@ -906,6 +909,7 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
         let projection = builder()
         let collapsed = projection.nativeAppKitRow(entry, expandedTurnIds: [])
         XCTAssertEqual(collapsed.expandableTurnId, entry.processDisclosureID)
+        XCTAssertNil(collapsed.processCurrentStepTitle)
         XCTAssertFalse(collapsed.isExpanded)
         XCTAssertTrue(MacSharedMessageTextCard.supportsProcess(collapsed))
 
@@ -949,6 +953,12 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
         XCTAssertEqual(first.id, second.id)
         XCTAssertTrue(first.isPendingInteraction)
         XCTAssertEqual(first.actions.count, 2)
+        for action in first.actions {
+            guard case .ptyChoice(_, let choiceID) = action.kind else {
+                return XCTFail("Approval buttons must respond to the original decision request")
+            }
+            XCTAssertEqual(choiceID, "message:one")
+        }
         XCTAssertFalse(second.isPendingInteraction)
         XCTAssertTrue(second.actions.isEmpty)
     }

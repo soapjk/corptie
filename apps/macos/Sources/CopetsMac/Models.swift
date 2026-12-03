@@ -1486,11 +1486,25 @@ struct WithdrawnUserMessage: Decodable, Equatable, Sendable {
     let images: [ChatImageReference]
 }
 
+/// Decode historical approval rows into the same decision type used by current backends.
+@propertyWrapper
+struct TimelineItemType: Decodable, Equatable, Sendable {
+    let wrappedValue: String
+
+    init(wrappedValue: String) {
+        self.wrappedValue = wrappedValue == "approval" ? "choice" : wrappedValue
+    }
+
+    init(from decoder: Decoder) throws {
+        self.init(wrappedValue: try decoder.singleValueContainer().decode(String.self))
+    }
+}
+
 struct CodexThreadItem: Identifiable, Decodable, Equatable, Sendable {
     let id: String
     let turnId: String
     let turnStatus: String
-    let type: String
+    @TimelineItemType var type: String
     let title: String
     let text: String
     let options: [CodexApprovalOption]?

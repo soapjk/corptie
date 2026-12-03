@@ -14,7 +14,7 @@ import { migrateDispatchReadIndexes } from "./dispatchReadIndexes.mjs";
 import { migrateExecutionChecklist } from "./executionChecklistMigrations.mjs";
 import { migrateVerificationBudget, migrateSessionVerificationBudgets } from "./verificationBudgetMigrations.mjs";
 import { migrateSessionMailbox } from "./sessionMailboxMigrations.mjs";
-import { unifyDecisionItemTypes, archiveLegacyProviderNoise } from "./sessionHistoryMigrations.mjs";
+import { unifyDecisionItemTypes, archiveLegacyProviderNoise, repairLateToolTurnOwners } from "./sessionHistoryMigrations.mjs";
 import { migrateChannelMailbox } from "./channelMailboxMigrations.mjs";
 import { migrateTaskProjectionColumns, migrateTaskCreationOrigins, migrateTaskLifecycleGuards } from "./taskEvolutionMigrations.mjs";
 import { migrateArtifactTaxonomy } from "./artifactTaxonomyMigrations.mjs";
@@ -506,6 +506,7 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
       CREATE INDEX IF NOT EXISTS idx_ready_session_startup
       ON project_session_startup_operations(logical_session_id, updated_at DESC) WHERE state='ready';`);
     runDataMigrationOnce("session-latest-memory-hits-v1", () => installLatestMemoryHits(db));
+    runDataMigrationOnce("late-tool-turn-owners-v1", () => repairLateToolTurnOwners({ db, selectAll }));
     report(7); // finalize
 
 }

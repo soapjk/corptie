@@ -43,9 +43,12 @@ final class AppKitChatTimelineControlTests: XCTestCase {
     func testTelegramJumpRemovesTurnReadingSpaceBeforeShowingLatest() async throws {
         let history = (0..<16).map { row(id: "jump-\($0)", text: "历史消息") }
         let latest = row(id: "new-turn", text: "新的问题", nativeStyle: .user, messageDate: Date())
+        var followsLatest = true
+        let binding = Binding(get: { followsLatest }, set: { followsLatest = $0 })
+        let process = row(id: "reply-step", text: "处理中")
         func page(_ rows: [AppKitChatTimelineRow], command: Int) -> some View {
             AppKitChatTimelineView(sessionID: "jump-gap", rows: rows, scrollToBottomRevision: command,
-                followsLatest: .constant(false), onToggleExpansion: { _ in }, bottomClearance: 48)
+                followsLatest: binding, onToggleExpansion: { _ in }, topClearance: 24, bottomClearance: command == 0 ? 48 : 32)
                 .frame(width: 480, height: 420)
         }
         let host = NSHostingView(rootView: page(history, command: 0))
@@ -56,7 +59,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         defer { window.orderOut(nil) }
         window.layoutIfNeeded()
         await settleMainQueue()
-        host.rootView = page(history + [latest], command: 0)
+        host.rootView = page(history + [latest, process], command: 0)
         window.layoutIfNeeded()
         await settleMainQueue()
         func findTable(_ view: NSView) -> NSTableView? {
@@ -69,12 +72,17 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         let table = try XCTUnwrap(findTable(host))
         let clip = try XCTUnwrap(table.enclosingScrollView?.contentView)
         XCTAssertGreaterThan(table.rect(ofRow: 0).height, 48)
+        XCTAssertEqual(clip.bounds.maxY - table.rect(ofRow: 2).maxY, 34, accuracy: 1)
+        XCTAssertNil(table.layer?.animation(forKey: "readingSpaceGlide"))
         clip.scroll(to: CGPoint(x: 0, y: 120))
-        host.rootView = page(history + [latest], command: 1)
+        await settleMainQueue()
+        XCTAssertFalse(followsLatest)
+        host.rootView = page(history + [latest, process], command: 1)
         window.layoutIfNeeded()
         await settleMainQueue()
         for _ in 0..<20 {
-            XCTAssertEqual(table.rect(ofRow: 1).minY - clip.bounds.minY, 48, accuracy: 1)
+            XCTAssertEqual(table.rect(ofRow: 1).minY - clip.bounds.minY, 32, accuracy: 1)
+            XCTAssertTrue(followsLatest)
             XCTAssertNil(table.layer?.animation(forKey: "readingSpaceGlide"))
             try await Task.sleep(for: .milliseconds(16))
         }

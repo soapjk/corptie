@@ -223,7 +223,7 @@ export function createRuntimeAgentWorkQueue({
     if (!next) return;
     const routed = await route(next);
     if (!routed) return;
-    const latencyTrace = normalizeSessionMessageLatencyTrace(next.source?.latencyTrace ?? {}, { sessionId });
+    const latencyTrace = normalizeSessionMessageLatencyTrace(next.source?.latencyTrace ?? {}, { sessionId, traceId: next.source?.syncClientMessageId });
     logSessionMessageLatency(latencyTrace, 'task_dequeued');
     if (!claimed) {
       if (sessionHasActiveRun(state.session)) {
@@ -273,7 +273,7 @@ export function createRuntimeAgentWorkQueue({
   }
   async function dispatchClaimed(claimed, deliveryRoute = null, activeAdmission = null) {
     const sessionId = claimed.sessionId;
-    const latencyTrace = normalizeSessionMessageLatencyTrace(claimed.source?.latencyTrace ?? {}, { sessionId });
+    const latencyTrace = normalizeSessionMessageLatencyTrace(claimed.source?.latencyTrace ?? {}, { sessionId, traceId: claimed.source?.syncClientMessageId });
     watchedSessions.add(sessionId);
     const selectedMode = selectedModes.get(claimed.taskId);
     forgetRuntimeQueuedWork(sessionId, claimed.taskId);

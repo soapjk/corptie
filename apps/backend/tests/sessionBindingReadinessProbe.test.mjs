@@ -212,3 +212,44 @@ test("a pending route write immediately withdraws the send proof until all write
   assert.equal((await f.coordinator.verify(ref.sessionId)).ready, true);
   assert.throws(old, { code: "SESSION_BINDING_CHANGED" });
 });
+
+test("page opens and first dispatch share the cold read and probe; a warm reopen has no store activity", async () => {
+  let reads = 0, probes = 0, notifications = 0;
+  let release;
+  const blocked = new Promise(resolve => { release = resolve; });
+  const reference = { sessionId: "chat", logicalSessionId: "logical", bindingId: "binding", routingVersion: 1 };
+  const service = new SessionBindingReadinessProbe({
+    resolveReference: async () => { reads++; await blocked; return reference; },
+    probe: async () => { probes++; return { ready: true }; },
+    onChanged: () => notifications++,
+    preparationLimits: { deferRestore: true },
+    preparationPersistence: { read: () => assert.fail("warmup read persistence"), write: () => assert.fail("warmup wrote persistence") }
+  });
+  const first = service.warmForOpen("chat");
+  const second = service.warmForOpen("chat");
+  const send = service.verify("chat", { reuseReady: true });
+  assert.equal(reads, 1);
+  release();
+  for (const result of await Promise.all([first, second, send])) assert.equal(result.ready, true);
+  assert.equal(probes, 1);
+  assert.equal(reads, 2); // initial cold route plus the existing post-probe binding check
+  assert.equal((await service.warmForOpen("chat")).cached, true);
+  assert.equal((await service.warmForOpen("logical")).cached, true);
+  assert.equal(reads, 2);
+  assert.equal(notifications, 0);
+});
+
+test("speculative preparation cannot replace a missing thread or publish a verifying state", async () => {
+  let calls = 0;
+  const service = new SessionBindingReadinessProbe({
+    resolveReference: async id => ({ sessionId: id, bindingId: "b" }),
+    canWarm: ref => ref.sessionId !== "host-executed",
+    probe: async () => { calls++; throw Object.assign(new Error("thread not found"), { code: "THREAD_NOT_FOUND" }); },
+    recoverMissing: () => assert.fail("page open attempted recovery"),
+    onChanged: () => assert.fail("page open published a durable projection")
+  });
+  assert.equal((await service.warmForOpen("host-executed")).skipped, true);
+  assert.equal((await service.warmForOpen("history")).ready, false);
+  assert.equal(calls, 1);
+  assert.equal(service.readiness("history", "b"), undefined);
+});

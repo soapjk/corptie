@@ -277,10 +277,6 @@ struct ConversationNativeRowBuilder {
                 } else {
                     processCurrentStepTitle = L10n(NativeExecutionTimelineProjection.title(for: last))
                 }
-            } else if processState == .failed {
-                // Only advertise details that exist. An empty reply with no
-                // reported reason would otherwise promise a panel that is blank.
-                processCurrentStepTitle = hasProcessDetails ? L10n("展开查看失败原因与诊断") : nil
             }
             showsHeader = false
             contextTimestamp = ""

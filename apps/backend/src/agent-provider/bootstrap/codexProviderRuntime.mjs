@@ -353,16 +353,17 @@ export class CodexProviderRuntime {
       this.emit(record, "thread/tokenUsage/updated", { tokenUsage: record.usage });
       return;
     }
+    const kind = update.sessionUpdate;
+    if (kind === "tool_call" || kind === "tool_call_update") return this.updateTool(record, update);
     const turn = record.turn;
     if (!turn) return;
-    const kind = update.sessionUpdate;
     const plan = acpPlanSnapshot(turn, update);
     if (kind === "notice") {
       this.emit(record, "item/completed", { item: { id: randomUUID(), ...acpNoticeItem(update) } });
       return;
     }
     if (kind === "user_message_chunk") this.markStarted(record, turn);
-    if (["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update"].includes(kind) || plan) this.markProgress(record);
+    if (["agent_message_chunk", "agent_thought_chunk"].includes(kind) || plan) this.markProgress(record);
     if (kind === "user_message_chunk" && !turn.userMessageId && update.messageId && update.content?.type === "text"
       && update.content.text === turn.userText) {
       turn.userMessageId = update.messageId;
@@ -393,23 +394,32 @@ export class CodexProviderRuntime {
           turn.dirty.clear();
         }, 120);
       }
-    } else if (kind === "tool_call" || kind === "tool_call_update") {
-      const id = update.toolCallId;
-      const previous = turn.items.get(id);
-      const changes = update.content?.filter(part => part.type === "diff").map(part => ({
-        path: part.path, kind: { type: "update" }, diff: part.newText
-      }));
-      const output = update.content?.map(acpToolContentText).filter(Boolean).join("\n");
-      const type = changes?.length ? "fileChange" : previous?.type ?? (update.kind === "execute" ? "commandExecution" : "mcpToolCall");
-      const item = { ...previous, id, type, status: update.status ?? previous?.status,
-        tool: update.title ?? previous?.tool, arguments: update.rawInput ?? previous?.arguments,
-        ...(type === "commandExecution" ? { command: update.rawInput?.command ?? previous?.command ?? update.title,
-          aggregatedOutput: output || previous?.aggregatedOutput } : {}),
-        ...(changes?.length ? { changes } : {}),
-        ...(update.rawOutput !== undefined || output ? { result: update.rawOutput ?? output } : {}) };
-      turn.items.set(id, item);
-      this.emit(record, ["completed", "failed"].includes(item.status) ? "item/completed" : "item/started", { item });
     }
+  }
+
+  updateTool(record, update) {
+    const id = update.toolCallId;
+    const turn = record.turn;
+    // ACP tool updates carry a call ID, but can arrive after prompt settlement.
+    const cached = this.liveItemForThread(record.id, id);
+    const turnId = cached?.turnId ?? turn?.id;
+    if (!turnId) return;
+    const current = turn?.id === turnId;
+    if (current) this.markProgress(record);
+    const previous = (current && turn.items.get(id)) || (cached && JSON.parse(cached.rawMetadataJSON).payload);
+    const changes = update.content?.filter(part => part.type === "diff").map(part => ({
+      path: part.path, kind: { type: "update" }, diff: part.newText
+    }));
+    const output = update.content?.map(acpToolContentText).filter(Boolean).join("\n");
+    const type = changes?.length ? "fileChange" : previous?.type ?? (update.kind === "execute" ? "commandExecution" : "mcpToolCall");
+    const item = { ...previous, id, type, status: update.status ?? previous?.status,
+      tool: update.title ?? previous?.tool, arguments: update.rawInput ?? previous?.arguments,
+      ...(type === "commandExecution" ? { command: update.rawInput?.command ?? previous?.command ?? update.title,
+        aggregatedOutput: output || previous?.aggregatedOutput } : {}),
+      ...(changes?.length ? { changes } : {}),
+      ...(update.rawOutput !== undefined || output ? { result: update.rawOutput ?? output } : {}) };
+    if (current) turn.items.set(id, item);
+    this.emit(record, ["completed", "failed"].includes(item.status) ? "item/completed" : "item/started", { turnId, item });
   }
 
   elicitation(record, { params, signal }) {

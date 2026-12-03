@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { NativeDatabase } from "../src/store/nativeDatabase.mjs";
-import { migrateSessionItemIdentity } from "../src/store/migrations/sessionHistoryMigrations.mjs";
+import { migrateSessionItemIdentity, repairLateToolTurnOwners } from "../src/store/migrations/sessionHistoryMigrations.mjs";
 
 test("legacy item identity migration rolls back failed copy, restores foreign keys and retries idempotently", () => {
   const db = new NativeDatabase(":memory:");
@@ -48,4 +48,24 @@ test("legacy item identity migration rolls back failed copy, restores foreign ke
   } finally {
     db.close();
   }
+});
+
+test("repair moves a misplaced tool to its attested settled turn and leaves ambiguous history alone", t => {
+  const db = new NativeDatabase(":memory:");
+  t.after(() => db.close());
+  db.run(`CREATE TABLE session_turns(session_id,binding_id,turn_id,started_at,ended_at,execution_status);
+    CREATE TABLE session_items(session_id,binding_id,id,turn_id,created_at,type,turn_status);
+    CREATE TABLE provider_event_inbox(session_id,binding_id,item_id,turn_id,event_type,status,received_at);
+    CREATE INDEX idx_provider_event_inbox_binding_sequence ON provider_event_inbox(binding_id);
+    INSERT INTO session_turns VALUES ('s','b','one','01','05','completed'),('s','b','two','06',NULL,'running');
+    INSERT INTO session_items VALUES ('s','b','search','two','03','mcpToolCall','running'),
+      ('s','b','unknown','two','03','mcpToolCall','running');
+    INSERT INTO provider_event_inbox VALUES ('s','b','search','one','tool.started','applied','03'),
+      ('s','other','unknown','one','tool.started','applied','03');`);
+  const repair = () => repairLateToolTurnOwners({ db, selectAll: db.all.bind(db) });
+  repair();
+  repair();
+  assert.deepEqual(db.all("SELECT turn_id,turn_status FROM session_items ORDER BY id"), [
+    { turn_id: "one", turn_status: "completed" }, { turn_id: "two", turn_status: "running" }
+  ]);
 });

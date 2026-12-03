@@ -1015,13 +1015,8 @@ struct ThreadItemView: View {
     }
 
     private var shouldShowOptions: Bool {
-        guard item.status != "selected" else {
-            return false
-        }
-        guard let options = item.options, !options.isEmpty else {
-            return item.type == "choice"
-        }
-        return item.type == "choice" || item.type == "agentMessage"
+        nativeTimelineAllowsChoiceActions(type: item.type, status: item.status)
+            && (item.type == "choice" || item.options?.isEmpty == false)
     }
 
     @ViewBuilder

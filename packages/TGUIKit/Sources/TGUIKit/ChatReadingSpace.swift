@@ -455,6 +455,28 @@ public final class ChatReadingSpace {
         update()
     }
 
+    /// Position the bottom-up chat table after an explicit send or jump. Spacer
+    /// geometry and the clip origin must agree before presenting the next frame.
+    public func positionChat(at submission: AnyHashable?) {
+        guard let table else { return }
+        performing += 1
+        defer { performing -= 1 }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        cancelGlides()
+        if let submission { begin(anchor: submission) } else { end() }
+        table.layoutSubtreeIfNeeded()
+        let clip = table.clipView
+        var origin: CGFloat = 0
+        if let submission, let item = table.item(stableId: submission) {
+            origin = max(0, table.rectOf(item: item).maxY - clip.bounds.height
+                + table.contentInsets.top + ChatReadingSpace.gap)
+        }
+        clip.updateBounds(to: CGPoint(x: clip.bounds.minX, y: origin), cancel: true)
+        table.reflectScrolledClipView(clip)
+    }
+
     public func transfer(to id: AnyHashable) {
         guard anchor != nil, anchor != id else {
             return

@@ -558,7 +558,7 @@ private func automationEventLabel(_ type: String) -> String {
 }
 
 func nativeTimelineAllowsChoiceActions(type: String, status: String?) -> Bool {
-    switch type {
+    switch TimelineItemType(wrappedValue: type).wrappedValue {
     case "choice":
         // A historical or uncertain approval must never offer a second submission.
         return status == "pending"

@@ -88,7 +88,8 @@ export class CodexLiveThreadCache {
         id: params.item.id ?? `${threadId}:${items.size}`,
         status: params.item.status ?? (method === "item/completed" ? "completed" : "inProgress")
       });
-      item.turnStatus = "inProgress";
+      const previous = items.get(item.id);
+      if (previous?.turnId === item.turnId) item.turnStatus = previous.turnStatus;
       items.set(item.id, item);
       return;
     }

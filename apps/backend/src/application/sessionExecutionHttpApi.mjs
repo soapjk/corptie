@@ -50,6 +50,13 @@ export function handleSessionExecutionHttpRequest({
   request, response, url, sessionApplicationService, sessionBindingReadinessProbe,
   sendJson, unifiedErrorStatus
 }) {
+  const warmup = url.pathname.match(/^\/sessions\/([^/]+)\/actions\/warm-message$/);
+  if (request.method === "POST" && warmup) {
+    sessionBindingReadinessProbe.warmForOpen(decodeURIComponent(warmup[1]))
+      .then(({ ready }) => sendJson(response, 200, { ready }))
+      .catch(error => sendJson(response, unifiedErrorStatus(error), { code: error.code ?? "SESSION_NOT_READY" }));
+    return true;
+  }
   const preparationMatch = url.pathname.match(/^\/sessions\/([^/]+)\/preparation(?:\/([^/]+)\/cancel)?$/);
   if (preparationMatch && sessionBindingReadinessProbe?.preparations
       && ((request.method === "GET" && !preparationMatch[2]) || request.method === "POST")) {

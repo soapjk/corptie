@@ -45,8 +45,20 @@ struct TelegramTimeline: NSViewRepresentable {
             historyFrame = link
             link.add(to: .main, forMode: .default)
         }
-        var nearTop: (() -> Void)?
+        var nearTop: ((TableView) -> Void)?
         var reportLatest: ((Bool) -> Void)?
+        private var latestReportScheduled = false
+
+        func scheduleLatestReport(in table: TableView) {
+            guard !latestReportScheduled else { return }
+            latestReportScheduled = true
+            DispatchQueue.main.async { [weak self, weak table] in
+                guard let self else { return }
+                latestReportScheduled = false
+                if let table { reportLatest?(table.isAtBottom) }
+            }
+        }
+
         var positionChanged: ((AppKitChatTimelinePosition) -> Void)?
         var positionPublication: DispatchWorkItem?
         var lastPosition: AppKitChatTimelinePosition?
@@ -149,12 +161,11 @@ struct TelegramTimeline: NSViewRepresentable {
         table.clipView.keepsOverscroll = { [weak table] in table?.liveScrolling == true }
         table.setScrollHandler { [weak table, weak state] position in
             guard let table, table.window != nil, NSMaxRange(position.visibleRows) >= table.count else { return }
-            if state?.remainingPrefix == 0 { state?.nearTop?() }
+            if state?.remainingPrefix == 0 { state?.nearTop?(table) }
         }
         table.scrollDidUpdate = { [weak table, weak state] _ in
             guard let table else { return }
-            let latest = table.isAtBottom
-            state?.reportLatest?(latest)
+            state?.scheduleLatestReport(in: table)
             state?.schedulePosition(in: table)
         }
         return table
@@ -176,7 +187,13 @@ struct TelegramTimeline: NSViewRepresentable {
     func updateNSView(_ table: TableView, context: Context) {
         let state = context.coordinator
         state.positionChanged = input.onPositionChange
-        state.nearTop = input.hasMoreHistory ? input.onNearTop : nil
+        state.nearTop = input.hasMoreHistory ? { table in
+            if !table.isAtBottom {
+                input.onNearTop()
+            } else if table.documentSize.height <= table.clipView.bounds.height {
+                input.onUnderfilledHistory()
+            }
+        } : nil
         let follow = input.$followsLatest
         state.reportLatest = { latest in
             if follow.wrappedValue != latest { follow.wrappedValue = latest }
@@ -207,7 +224,7 @@ struct TelegramTimeline: NSViewRepresentable {
             state.navigationRevision = nil
             state.turnRevision = nil
         }
-        var firstSubmissionAnchor: String?
+        var submissionAnchor: String?
         let jump = state.bottomCommand != input.scrollToBottomRevision
         let atBottom = table.isAtBottom
         let presentationChanged = state.skin != skin || state.baseDirectory != input.baseDirectory
@@ -295,11 +312,12 @@ struct TelegramTimeline: NSViewRepresentable {
             }
             if input.awaitsFirstSubmission,
                let user = inserted.first(where: { next[$0.0].nativeStyle == .user }) {
-                firstSubmissionAnchor = next[user.0].id
-            } else if !newSession, let newest = next.last, newest.nativeStyle == .user,
-               let timestamp = newest.messageDate, abs(timestamp.timeIntervalSinceNow) < 120,
-               inserted.last?.0 == next.count - 1 {
-                state.readingSpace?.begin(anchor: newest.id)
+                submissionAnchor = next[user.0].id
+            } else if !newSession, let userIndex = inserted.lastIndex(where: { next[$0.0].nativeStyle == .user }),
+                      let timestamp = next[inserted[userIndex].0].messageDate, abs(timestamp.timeIntervalSinceNow) < 120,
+                      inserted.count - userIndex == next.count - inserted[userIndex].0 {
+                // A single delivery may already include the reply's process row.
+                submissionAnchor = next[inserted[userIndex].0].id
             }
             state.models = input.rows
             if state.remainingPrefix > 0 {
@@ -318,21 +336,16 @@ struct TelegramTimeline: NSViewRepresentable {
         }
         // Apply explicit navigation after reading-space settlement. A merge
         // preserves the previous reading anchor, including for an empty diff.
-        if jump && !newSession {
-            // An explicit jump ends the temporary space reserved for a new turn.
-            // Settle its row and cancel its presentation glides before positioning.
+        if (jump && !newSession) || submissionAnchor != nil {
+            // Resolve the user command against the merged rows and settled spacer.
             state.initialRestorePending = false
             state.pendingPosition = nil
-            state.readingSpace?.reset()
-        }
-        if jump || newSession {
+            state.readingSpace?.positionChat(at: jump && !newSession ? nil : submissionAnchor)
+            state.scheduleLatestReport(in: table)
+        } else if newSession {
             table.scroll(to: .down(false))
         }
-        if let firstSubmissionAnchor {
-            state.initialRestorePending = false
-            state.readingSpace?.begin(anchor: firstSubmissionAnchor)
-            table.scroll(to: .top(id: firstSubmissionAnchor, innerId: nil, animated: false,
-                                  focus: .init(focus: false), inset: 0))
+        if submissionAnchor != nil && input.awaitsFirstSubmission {
             input.onFirstSubmissionPositioned()
         }
         if state.initialRestorePending, !input.rows.isEmpty {
@@ -342,6 +355,12 @@ struct TelegramTimeline: NSViewRepresentable {
             } else {
                 state.initialRestorePending = false
             }
+        }
+        if jump && !newSession {
+            // A previous search or turn target may only now be present in the table.
+            state.searchRevision = input.searchRowRevision
+            state.navigationRevision = input.navigationRevision
+            state.turnRevision = input.scrollToTurnRevision
         }
         func navigate(_ id: String?, revision: Int, previous: inout Int?) {
             guard previous != revision, let id, table.item(stableId: id) != nil else { return }

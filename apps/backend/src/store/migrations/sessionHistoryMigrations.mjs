@@ -270,3 +270,34 @@ export function migrateSessionItemIdentity({ selectAll, db }) {
     db.run("PRAGMA foreign_keys = ON");
   }
 }
+
+// An ACP completion used to inherit whichever prompt was active on arrival.
+// A timestamp narrows the candidates; only a uniquely attested start can move a row.
+export function repairLateToolTurnOwners({ db, selectAll }) {
+  const candidates = selectAll(`SELECT i.session_id, i.binding_id, i.id, i.turn_id, t.started_at
+    FROM session_turns t CROSS JOIN session_items i
+    ON i.session_id=t.session_id AND i.turn_id=t.turn_id AND i.created_at<t.started_at
+    WHERE i.binding_id=t.binding_id AND i.type IN ('commandExecution','fileChange','mcpToolCall','webSearch')`);
+  // The inbox is indexed by binding, not item. Read it once per affected
+  // binding even when a large imported history has many early timestamps.
+  for (const [bindingId, items] of Map.groupBy(candidates, item => item.binding_id)) {
+    const starts = selectAll(`SELECT e.session_id, e.item_id, e.turn_id, MIN(e.received_at) AS received_at,
+        t.execution_status, t.ended_at
+      FROM provider_event_inbox e INDEXED BY idx_provider_event_inbox_binding_sequence JOIN session_turns t
+        ON t.session_id=e.session_id AND t.binding_id=e.binding_id AND t.turn_id=e.turn_id
+      WHERE e.binding_id=? AND e.item_id IN (SELECT value FROM json_each(?))
+        AND e.event_type='tool.started' AND e.status='applied'
+      GROUP BY e.session_id,e.item_id,e.turn_id`, [bindingId, JSON.stringify(items.map(item => item.id))]);
+    const startsByItem = Map.groupBy(starts, start => start.item_id);
+    for (const item of items) {
+      const owners = startsByItem.get(item.id)?.filter(start =>
+        start.session_id === item.session_id && start.received_at < item.started_at);
+      if (owners?.length !== 1) continue;
+      const [owner] = owners;
+      if (owner.turn_id === item.turn_id || !owner.ended_at || owner.ended_at > item.started_at
+          || !['completed','failed','cancelled'].includes(owner.execution_status)) continue;
+      db.run("UPDATE session_items SET turn_id=?, turn_status=? WHERE session_id=? AND id=? AND turn_id=?",
+        [owner.turn_id, owner.execution_status, item.session_id, item.id, item.turn_id]);
+    }
+  }
+}
