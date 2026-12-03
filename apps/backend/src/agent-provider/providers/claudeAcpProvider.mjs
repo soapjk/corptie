@@ -83,7 +83,7 @@ export function createClaudeAcpProvider(manager, options = {}) {
       AGENT_PROVIDER_CAPABILITIES.SESSION_RESUME,
       AGENT_PROVIDER_CAPABILITIES.SESSION_BINDING_PROBE,
       AGENT_PROVIDER_CAPABILITIES.SESSION_DELETE,
-      AGENT_PROVIDER_CAPABILITIES.SESSION_DISCONNECT,
+      AGENT_PROVIDER_CAPABILITIES.SESSION_WORKTREE_PROCESSES, AGENT_PROVIDER_CAPABILITIES.SESSION_DISCONNECT,
       AGENT_PROVIDER_CAPABILITIES.SESSION_RENAME,
       AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND,
       AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND_IMAGE,
@@ -141,6 +141,7 @@ export function createClaudeAcpProvider(manager, options = {}) {
       return { ...result, runtimeEpoch: readinessEpoch(reference) };
     },
     deleteSession: (reference) => manager.delete(reference.providerSessionId, reference),
+    worktreeProcesses: (reference, options) => manager.worktreeProcesses(reference.providerSessionId, options),
     disconnectSession: (reference) => manager.disconnect(reference.providerSessionId),
     renameSession: (reference, title) => manager.rename(reference.providerSessionId, title),
     send: (reference, message, context = {}) => manager.send(reference.providerSessionId, message, {

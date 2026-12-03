@@ -583,6 +583,15 @@ export class ClaudeAgentManager {
     return true;
   }
 
+  async worktreeProcesses(id, { path, release }) {
+    const session = this.get(id);
+    const query = session?.query;
+    const pids = await query?.managedProcesses?.(path) ?? [];
+    if (!session || session.query !== query || session.turnState !== "idle" || session.currentTurnId) return [];
+    if (release && pids.length) await this.closeIdleQuery(session);
+    return pids;
+  }
+
   async disconnect(id) {
     const session = this.get(id);
     if (!session) return { status: "disconnected" };

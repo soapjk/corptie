@@ -422,7 +422,6 @@ export class TaskDeletionService {
     // Freeze scheduling before asking a Provider/startup operation to stop.
     (await this.store.markTaskDeletion(taskId, "deleting", null));
     await this.backgroundProject?.cancelWakeups(taskId);
-    if (input.stopRunning && plan.worktree?.path) await this.backgroundProject?.stop(taskId, plan.worktree.path);
     if (input.cancelIntegration) {
       for (const blocker of plan.blockers.filter(b => b.code === "ACTIVE_WORKTREE_INTEGRATION_JOB")) {
         if (blocker.jobId && this.cancelIntegration) await this.cancelIntegration(blocker.jobId, { actor, taskId });
@@ -434,6 +433,8 @@ export class TaskDeletionService {
         if (await readSessionCleanupReason(this.store, session)) await this.stopSession(session.id);
       }
     }
+    if (plan.worktree?.path) await this.backgroundProject?.releaseManaged?.(taskId, plan.worktree.path);
+    if (input.stopRunning && plan.worktree?.path) await this.backgroundProject?.stop(taskId, plan.worktree.path);
     const related = [...new Set([...(await this.#children(taskId)), ...(input.deleteAssociatedTasks ? (await this.#associatedTasks(plan.worktree?.worktreeId, taskId)) : [])])];
     // Authorize the complete set before deleting any member. A parent Session
     // cannot turn a shared-worktree option into authority over an unrelated Task.

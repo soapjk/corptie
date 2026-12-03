@@ -55,6 +55,7 @@ export function createCodexAcpProvider(operations, options = {}) {
       AGENT_PROVIDER_CAPABILITIES.SESSION_RESUME,
       AGENT_PROVIDER_CAPABILITIES.SESSION_DELETE,
       AGENT_PROVIDER_CAPABILITIES.SESSION_RESTART,
+      ...(typeof operations.worktreeProcesses === "function" ? [AGENT_PROVIDER_CAPABILITIES.SESSION_WORKTREE_PROCESSES] : []),
       ...(typeof operations.disconnectSession === "function"
         ? [AGENT_PROVIDER_CAPABILITIES.SESSION_DISCONNECT]
         : []),

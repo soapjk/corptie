@@ -607,6 +607,13 @@ export class CodexProviderRuntime {
   }
   setThreadName(id, title) { return this.request(id, "session/set_title", { title }); }
   clearThreadGoal(id) { return this.request(id, "_session/goal", { action: "clear" }); }
+  async worktreeProcesses(id, { path, release }) {
+    const record = this.sessions.get(id);
+    const pids = await record?.conversation.managedProcesses?.(path) ?? [];
+    if (this.sessions.get(id) !== record || record?.turn) return [];
+    if (release && pids.length) await this.release(record);
+    return pids;
+  }
   async deleteThread(id) { await this.request(id, "session/delete"); await this.release(this.sessions.get(id)); }
   async archiveThread(id) {
     await this.request(id, "_session/archive");

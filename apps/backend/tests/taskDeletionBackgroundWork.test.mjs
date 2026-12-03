@@ -149,3 +149,22 @@ test('a cwd entry that disappears during inspection cannot block cleanup', async
   await f.service.stop('task', '/work');
   assert.deepEqual(f.signals, []);
 });
+
+test('preview omits only managed Session PIDs and never releases a connection', async () => {
+  const releases = [];
+  const service = createTaskDeletionBackgroundWork({
+    store: { readTaskDeletionAutomations: async () => [] },
+    managedProcesses: async (id, path, release) => {
+      assert.equal(id, 'target'); assert.equal(path, '/work');
+      if (release) releases.push(id);
+      return [10, 11, 12];
+    },
+    probe: async () => [10, 11, 12, 13].map(pid => ({ pid, path: '/work' })),
+    describe: async processes => processes, groups: async () => new Map(), processOwner: async () => false
+  });
+  const preview = await service.inspect('target', '/work');
+  assert.deepEqual(preview.processDetails.map(p => p.pid), [13]);
+  assert.deepEqual(releases, []);
+  await service.releaseManaged('target', '/work');
+  assert.deepEqual(releases, ['target']);
+});

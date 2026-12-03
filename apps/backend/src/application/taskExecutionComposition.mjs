@@ -12,7 +12,20 @@ export function createTaskExecutionComposition({
 }) {
   const taskDeletionService = new TaskDeletionService({
     store,
-    backgroundProject: createTaskDeletionBackgroundWork({ store }),
+    backgroundProject: createTaskDeletionBackgroundWork({ store,
+      managedProcesses: async (taskId, path, release) => {
+        const sessions = await store.listSessionsByTask(taskId);
+        const pids = [];
+        for (const session of sessions) {
+          try { pids.push(...await sessionApplicationService.worktreeProcesses(session.id, { path, release })); }
+          catch (error) {
+            // Legacy or already-erased bindings cannot prove ownership.
+            if (release && !["SESSION_NOT_FOUND", "AGENT_PROVIDER_NOT_FOUND"].includes(error.code)) throw error;
+          }
+        }
+        return pids;
+      }
+    }),
     cancelStartup: cancelTaskStartup,
     cleanupExecutionSpaces: cleanupTaskExecutionSpaces,
     cancelIntegration: cancelTaskIntegration,

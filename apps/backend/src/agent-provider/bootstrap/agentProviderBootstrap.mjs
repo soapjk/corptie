@@ -52,7 +52,8 @@ export function createAgentProviderRuntimeRegistry(options = {}) {
     ...(typeof options.codexOperations?.executeCommand === "function"
       ? [AGENT_PROVIDER_CAPABILITIES.CONVERSATION_COMMAND]
       : []),
-    ...(typeof options.codexOperations?.disconnectSession === "function"
+    ...(typeof options.codexOperations?.worktreeProcesses === "function" ? [AGENT_PROVIDER_CAPABILITIES.SESSION_WORKTREE_PROCESSES] : []),
+      ...(typeof options.codexOperations?.disconnectSession === "function"
       ? [AGENT_PROVIDER_CAPABILITIES.SESSION_DISCONNECT]
       : []),
     ...(typeof options.codexOperations?.bindWorkspace === "function"

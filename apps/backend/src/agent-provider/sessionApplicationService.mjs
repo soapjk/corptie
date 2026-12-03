@@ -614,6 +614,13 @@ export class SessionApplicationService {
     }
   }
 
+  async worktreeProcesses(sessionId, options) {
+    const reference = await this.referenceFor(sessionId);
+    const capability = AGENT_PROVIDER_CAPABILITIES.SESSION_WORKTREE_PROCESSES;
+    if (!this.registry.supports(reference.providerId, capability)) return [];
+    return this.registry.invoke(reference.providerId, capability, reference, options);
+  }
+
   async disconnectSession(sessionId, context = {}) {
     this.invalidateSessionContext(sessionId);
     const reference = await this.referenceFor(sessionId);
