@@ -12,6 +12,15 @@ final class ConsoleNativeOutlineView: NSOutlineView {
     }
 }
 
+private final class ConsoleTrailingDisclosureRow: NSTableRowView {
+    override func didAddSubview(_ subview: NSView) {
+        super.didAddSubview(subview)
+        if subview.identifier == NSOutlineView.disclosureButtonIdentifier {
+            subview.isHidden = true
+        }
+    }
+}
+
 /// Plain SwiftUI buttons otherwise consume an inactive window's first click
 /// just activating the window. Keep row reuse and first-click navigation alike.
 private final class ConsoleOutlineHostingView: NSHostingView<AnyView> {
@@ -307,6 +316,15 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
 
         func outlineView(_ outlineView: NSOutlineView, shouldCollapseItem item: Any) -> Bool {
             (item as? Node)?.group?.allowsCollapse ?? true
+        }
+
+        func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
+            guard let node = item as? Node, node.row != nil,
+                  (outlineView as? ConsoleNativeOutlineView)?.showsDisclosure(item) == false else { return nil }
+            let id = NSUserInterfaceItemIdentifier("trailing-disclosure-row")
+            let row = outlineView.makeView(withIdentifier: id, owner: self) as? ConsoleTrailingDisclosureRow ?? ConsoleTrailingDisclosureRow()
+            row.identifier = id
+            return row
         }
 
         func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
