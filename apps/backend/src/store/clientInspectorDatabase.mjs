@@ -4,7 +4,7 @@ import { focusTasks, recentRecalls, memoryHits, memoryPage } from "./detailBusin
 import {detailSessionMetadata} from "../application/detailSessionMetadata.mjs";
 import { getSessionReferenceData } from "./sessionReferenceDomain.mjs";
 import { deviceError } from "../application/clientDeviceAuthority.mjs";
-import { presentMemory, createUserMemory, reviewExtractedMemory } from "../application/memoryOperationService.mjs";
+import { userPreferenceScopePatch, presentMemory, createUserMemory, reviewExtractedMemory } from "../application/memoryOperationService.mjs";
 import { validateMemoryClassification, parseMemoryClassification } from "../application/memoryTaxonomy.mjs";
 import { presentMemoryRecallAudit } from "../application/memoryRecallService.mjs";
 import { validateMemoryInput } from "../application/memoryUserValidation.mjs";
@@ -93,7 +93,7 @@ export function createClientInspectorDatabase(store, coordinationState) {
       switch (action) {
       case "memory.create": {
         const input = { ownerType: task ? "task" : "project", ownerId: task?.id ?? scope.projectId,
-          kind: fields.kind, content: fields.content, tags: tags(fields.tags), sourceSessionId: sessionId,
+          kind: fields.kind, content: fields.content, preferenceScope: fields.preferenceScope, tags: tags(fields.tags), sourceSessionId: sessionId,
           ...validateMemoryClassification({ ...fields, ownerType: task ? "task" : "project" }) };
         validateMemoryInput(input, store);
         return presentMemory(createUserMemory(store, input, scope.actor.id));
@@ -125,6 +125,7 @@ export function createClientInspectorDatabase(store, coordinationState) {
           if (memory.revoked_at) throw deviceError("MEMORY_REVOKED", 409);
           if (typeof fields.content !== "string" || !fields.content.trim()) throw deviceError("INVALID_MEMORY_CONTENT", 400);
           patch.content = fields.content.trim(); patch.tags = tags(fields.tags);
+          Object.assign(patch, userPreferenceScopePatch(memory, patch.content, fields.preferenceScope));
           Object.assign(patch, validateMemoryClassification({ ...parseMemoryClassification(memory),
             ...fields, ownerType: memory.owner_type, kind: memory.kind }));
         } else {

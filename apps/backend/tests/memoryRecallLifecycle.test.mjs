@@ -379,15 +379,15 @@ test("automatically applied Memory reaches a Provider turn and its Session Detai
     assert.deepEqual(f.store.listMemoryRecallAudit({ sessionId }), []);
     await drainDispatchAudits(store);
     assert.match(providerContext.prompt, /以后提交代码前先运行本地测试/);
-    const audit = f.store.listMemoryRecallAudit({ sessionId })[0];
+    const audit = f.store.listMemoryRecallAudit({ sessionId }).find(a => a.selectedIds.includes(candidate.id));
     const presented = presentMemoryRecallAudit(f.store, audit);
-    assert.equal(presented.phase, "startup");
+    assert.equal(presented.phase, "applicable_preference");
     assert.equal(presented.injectionStatus, "provider_accepted");
     assert.equal(presented.selectedEntries[0].content, "以后提交代码前先运行本地测试");
     await service.sendMessage(sessionId, { text: "提交之前怎么验证？" });
     await drainDispatchAudits(store);
-    const nextAudit = f.store.listMemoryRecallAudit({ sessionId })[0];
-    assert.equal(nextAudit.phase, "turn");
+    const nextAudit = f.store.listMemoryRecallAudit({ sessionId }).find(a => a.id !== audit.id && a.selectedIds.includes(candidate.id));
+    assert.equal(nextAudit.phase, "applicable_preference");
     assert.equal(presentMemoryRecallAudit(f.store, nextAudit).injectionStatus, "provider_accepted");
   } finally {
     await f.store.close();
@@ -512,8 +512,8 @@ test("applicable preferences honor Project and Task scope and delivery context",
   try {
     const base = { kind:"preference", content:"Batch tests", appliesTo:["development"], deliveryMode:"applicable_preference" };
     f.store.createMemory({...base, ownerType:"global", ownerId:"user:local"});
-    f.store.createMemory({...base, ownerType:"project", ownerId:f.scope.projectId});
-    f.store.createMemory({...base, ownerType:"task", ownerId:f.scope.taskId, sourceSessionId:f.scope.sessionId});
+    f.store.createMemory({...base, content:"Project exception", ownerType:"project", ownerId:f.scope.projectId});
+    f.store.createMemory({...base, content:"Task exception", ownerType:"task", ownerId:f.scope.taskId, sourceSessionId:f.scope.sessionId});
     const service = new MemoryRecallService({store:f.store,hubService:new HubService({store:f.store})});
     const contexts = {contexts:["development"]};
     assert.deepEqual(service.applicablePreferences(f.scope, contexts).memories.map(m=>m.owner_type), ["global","project","task"]);
@@ -555,7 +555,7 @@ test("reliable sends share immutable preference versions while audit projection 
     createRecallProjectChat(f, id, f.scope.projectId);
     f.store.db.run("UPDATE sessions SET status='complete' WHERE id=?", [id]);
     const preferences = Array.from({length: 40}, (_, i) => memory(f.store, {
-      ownerType: "global", ownerId: "user:local", kind: "preference", content: `dispatch preference ${i}`,
+      id: "dispatch-" + String(i).padStart(2, "0"), ownerType: "global", ownerId: "user:local", kind: "preference", content: `dispatch preference ${i}`,
       appliesTo: ["all"], deliveryMode: "applicable_preference"
     }));
     const { store, recallService, sessionBindingRepository } = recallDispatchPorts(f.store);
@@ -602,10 +602,76 @@ test("reliable sends share immutable preference versions while audit projection 
       ["revised preference",preferences[0].content,preferences[0].content]);
     assert.ok(audits.every(a=>a.diagnostics.injection.status==="provider_accepted"));
     assert.equal(f.store.getMemory(preferences[0].id).usage_count,3);
-    assert.equal(f.store.selectOne("SELECT COUNT(*) AS n FROM memory_recall_audit_entries WHERE audit_id=? AND role='selected'",[sets[0].snapshot_id]).n,40);
+    assert.equal(f.store.selectOne("SELECT COUNT(*) AS n FROM memory_recall_audit_entries WHERE audit_id=? AND role='selected'",[sets[0].snapshot_id]).n,16);
     assert.equal(await reopened.hasDispatchAuditWork(),false);
   } finally {
     await f.store.close();
     await rm(f.directory,{recursive:true,force:true});
   }
+});
+
+test("reliable dispatch switches scoped rules without reintroducing an excluded preference through recall", async () => {
+  const f = await fixture();
+  try {
+    const id = "session:preference-switch";
+    createRecallProjectChat(f, id, f.scope.projectId);
+    const add = (content, options = {}) => memory(f.store, { kind: "preference", ownerType: "project",
+      ownerId: f.scope.projectId, content, appliesTo: ["development"], deliveryMode: "applicable_preference", ...options });
+    const general = add("开发改完再集中测试");
+    f.store.runInTransaction(() => {
+      for (let i = 0; i < 501; i++) add("归档时保留流水号 " + i, { sourceType: "extracted", autoApplied: true });
+    });
+    const scoped = (content, preferenceScope, more = {}) => add(content, { sourceType: "extracted", autoApplied: true,
+      structuredJson: { extraction: { role: "user", evidence: content, preferenceScope } }, ...more });
+    const button = scoped("消息列表展开按钮放在右边", { module:["消息列表"], workflow:["展开"] }, {confidence:0.5});
+    const queue = scoped("投递队列需要幂等入队", { module:["投递队列"] });
+    const mobile = scoped("iOS 消息列表展开按钮使用原生交互", { platform:["ios"], module:["消息列表"] }, {deliveryMode:"on_demand"});
+    const { store, recallService, sessionBindingRepository } = recallDispatchPorts(f.store);
+    const prompts = [];
+    const registry = new AgentProviderRegistry([new CallbackAgentProvider({
+      id:"test-provider", displayName:"Test", transport:"test", capabilities:[AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND]
+    }, { send: async (_ref, _msg, context) => {
+      prompts.push(context.sessionContext.prompt);
+      return { delivery:"accepted", turnId:"turn:" + prompts.length };
+    } })]);
+    const service = createSessionApplicationComposition({ store, agentProviderRegistry:registry,
+      sessionBindingRepository, memoryRecallService:recallService,
+      memoryTopicService:{cachedProfile:()=>({contexts:["development"],keywords:["消息列表","iOS"]})},
+      assertForkDispatchAllowed:()=>{}, assertSessionRecoveryMessageBoundary:()=>{},
+      resolveContextReferences: async()=>null, mcpAssignmentRevisionForAgent:()=>null, emitEvent:()=>{} });
+    for (const text of ["为什么这个展开按钮还在左边？","现在看后端投递队列","iOS 消息列表展开交互"]) {
+      await service.sendMessage(id,{text});
+    }
+    await drainDispatchAudits(store);
+    for (const [i, selected] of [[0,[button,general]],[1,[queue,general]],[2,[mobile,button,general]]]) {
+      for (const entry of [button,queue,mobile,general]) assert.equal(prompts[i].includes(entry.content),selected.includes(entry));
+      assert.ok(!prompts[i].includes("流水号"));
+    }
+    const audits = f.store.listMemoryRecallAudit({sessionId:id}).filter(row=>row.phase==="applicable_preference");
+    assert.equal(audits.length,3);
+    assert.ok(audits.every(row=>row.diagnostics.selectedBytes<=12288 && row.diagnostics.candidatesRead<10));
+  } finally { await f.store.close(); await rm(f.directory,{recursive:true,force:true}); }
+});
+
+test("byte budget retains the task exception, collapses duplicate text and refreshes a manual scope edit", async () => {
+  const f = await fixture();
+  try {
+    const recall = new MemoryRecallService({store:f.store, hubService:new HubService({store:f.store})});
+    const save = (content, options = {}) => memory(f.store, { kind:"preference", deliveryMode:"applicable_preference",
+      appliesTo:["all"], ownerType:"project", ownerId:f.scope.projectId, content, ...options });
+    save("验证".repeat(3000));
+    const general = save("先集中测试");
+    const exception = save("当前任务逐项测试", {ownerType:"task", ownerId:f.scope.taskId, sourceSessionId:f.scope.sessionId});
+    save("先集中测试", {ownerType:"global", ownerId:"user:local"});
+    const scoped = save("仅在支付页面启用确认", { structuredJson:{preferenceScope:{module:["支付页面"]}} });
+    const withoutAgent = {...f.scope, agentId:null};
+    let result = recall.applicablePreferences(withoutAgent, {}, "打开支付页面");
+    assert.deepEqual(new Set(result.selectedIds),new Set([general.id, exception.id, scoped.id]));
+    assert.equal(result.diagnostics.duplicate,1);
+    assert.equal(result.diagnostics.overBudget,1);
+    f.store.updateMemory(scoped.id, {content:"仅在结算页面启用确认",structuredJson:{preferenceScope:{module:["结算页面"]}}});
+    assert.ok(!recall.applicablePreferences(withoutAgent, {}, "打开支付页面").selectedIds.includes(scoped.id));
+    result = recall.applicablePreferences(withoutAgent, {}, "打开结算页面");
+    assert.ok(result.selectedIds.includes(scoped.id));
+  } finally { await f.store.close(); await rm(f.directory,{recursive:true,force:true}); }
 });

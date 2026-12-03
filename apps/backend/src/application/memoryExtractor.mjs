@@ -1,4 +1,5 @@
 // A model decides which conversational statements deserve durable memory.
+import { validatedPreferenceScope } from "./preferenceSelection.mjs";
 import { normalizeMemoryLexicalText } from "./memoryLexicalNormalization.mjs";
 import { validateMemoryClassification } from "./memoryTaxonomy.mjs";
 import { admittedClaim, readIndependentChoice, retentionBasis, supportsLegacyPreference } from "./memoryRetention.mjs";
@@ -474,6 +475,7 @@ function validateDecision(item, batch, scope, byId) {
     evidenceRanges: evidenceRanges.map(({ range }) => range),
     scopeEvidence: scopeRanges.map(({ range }) => range), sources: [...sources.values()],
     kind, confidence, conflict: item.conflict, userEvidence, classification,
+    preferenceScope: kind === "preference" ? validatedPreferenceScope(item.preferenceScope, anchor.range.quote) : null,
     retention: basis ? { basis, evidenceIndex: item.retention.evidenceIndex } : null };
 }
 
@@ -527,7 +529,7 @@ function canRevise(current, candidate, sessionId) {
 
 function extractionEvidence(candidate, sessionId) {
   const { event } = candidate;
-  return { evidence: candidate.evidence, evidenceRanges: candidate.evidenceRanges,
+  return { ...(candidate.preferenceScope && { preferenceScope: candidate.preferenceScope }), evidence: candidate.evidence, evidenceRanges: candidate.evidenceRanges,
     scopeEvidence: candidate.scopeEvidence, rationale: candidate.rationale,
     sessionId, eventId: event.eventId, eventSequence: event.sequence, eventCreatedAt: event.createdAt,
     role: event.role, scopeRationale: candidate.scopeRationale,

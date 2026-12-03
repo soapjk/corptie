@@ -3,7 +3,7 @@ import { validateMemoryClassification } from "./memoryTaxonomy.mjs";
 // 记忆字段校验：ownerType/ownerId/kind/content 必填，缺失即 400（防 owner_id=null 撞 NOT NULL）。
 export function validateMemoryInput(input = {}, store) {
   rejectUnknownFields(input, new Set(["ownerType", "ownerId", "kind", "content", "tags", "sourceSessionId",
-    "primaryTopic", "secondaryTopics", "keywords", "appliesTo", "deliveryMode"]));
+    "primaryTopic", "secondaryTopics", "keywords", "appliesTo", "deliveryMode", "preferenceScope"]));
   const required = [
     ["ownerType", input.ownerType],
     ["ownerId", input.ownerId],

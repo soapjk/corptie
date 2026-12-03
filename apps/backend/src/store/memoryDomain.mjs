@@ -37,17 +37,11 @@ export function createMemoryDomain(store) {
     readMemoryExtractionCandidates: input => { extractor.resolveExecutionScope(input.sessionId, input); return store.readExtractionCandidates(input); },
     readMemoryExtractionProgress: (sessionId, backfill) => { extractor.resolveExecutionScope(sessionId); return extractor.extractionProgress(sessionId, backfill); },
     readLegacyMemoryClassificationPage: () => extractor.readLegacyClassificationPage(),
-    readDispatchPreferences: (scope, profile) => {
+    readDispatchPreferences: (scope, profile, intent) => {
       assertScope(store, scope);
-      const now = Date.now();
-      const rows = store.selectAll(`SELECT id,snapshot_revision,owner_type,content,created_at,kind,delivery_mode,
-        promotion_status,trust_level,source_type,applies_to_json,expires_at FROM memories
-        WHERE kind='preference' AND delivery_mode='applicable_preference' AND revoked_at IS NULL
-          AND ((owner_type='global' AND owner_id='user:local') OR (owner_type='project' AND owner_id=?)
-            OR (owner_type='task' AND owner_id=?))`, [scope.projectId ?? null, scope.taskId ?? null]);
-      const visible = rows.filter(row => !row.expires_at || Date.parse(row.expires_at) > now);
-      return recall.selectApplicablePreferences(scope, profile, visible).map(({id, snapshot_revision, owner_type, content}) =>
-        ({id, snapshot_revision, owner_type, content}));
+      const { selected, diagnostics } = recall.selectPreferences(scope, profile, intent);
+      return { selected: selected.map(({id, snapshot_revision, owner_type, content}) =>
+        ({id, snapshot_revision, owner_type, content})), diagnostics };
     },
     stageStandaloneMemoryAudit: (sessionId, records) => {
       stageDispatchAudits(store, records, requireSession(store, sessionId), null, new Date().toISOString());
@@ -61,7 +55,7 @@ export function createMemoryDomain(store) {
     },
     hasDispatchAuditWork: () => hasDispatchAuditWork(store),
     projectDispatchAudit: () => { projectDispatchAudit(store); return true; },
-    readMemoryRecallSnapshot: scope => recallSnapshot(store, scope),
+    readMemoryRecallSnapshot: (scope, omitPreferences) => recallSnapshot(store, scope, omitPreferences),
     readMemoryStartupRecall: sessionId => store.hasMemoryStartupRecall(sessionId) || Boolean(store.selectOne(
       "SELECT 1 FROM memory_dispatch_audits WHERE session_id=? AND phase='startup' AND status IN ('not_selected','provider_accepted') LIMIT 1", [sessionId])),
     readMemoryEmbeddingSnapshot: stamp => matchingMemory(store, stamp) ? store.getMemoryEmbedding(stamp.id) : null,
@@ -87,7 +81,7 @@ export function createMemoryDomain(store) {
       const candidates = input.candidates.map(stamp => matchingMemory(store, stamp)).filter(visibleNow);
       return recall.recordDecision({ ...input, selected, candidates });
     },
-    commitMemoryApplicablePreferences: (scope, profile) => { assertScope(store, scope); return recall.applicablePreferences(scope, profile); },
+    commitMemoryApplicablePreferences: (scope, profile, intent) => { assertScope(store, scope); return recall.applicablePreferences(scope, profile, intent); },
     commitMemoryInjection: ({ id, status }) => {
       if (!id) return false;
       if (!["context_included", "provider_accepted", "not_selected", "provider_rejected", "dispatch_failed", "context_omitted"].includes(status)) fail("MEMORY_INJECTION_STATUS_INVALID");
@@ -193,16 +187,17 @@ function assertScopeProof(store, scope, proof) {
   const current = scopeProofFor(store, scope);
   if (proof != null && current !== proof) fail("MEMORY_SCOPE_MISMATCH");
 }
-function visible(store, scope) {
+function visible(store, scope, omitPreferences) {
   const owners = [["task", scope.taskId], ["project", scope.projectId], ["global", "user:local"], ["agent", scope.agentId]].filter(([, id]) => id);
   const now = new Date().toISOString();
   return owners.flatMap(([type, id]) => store.selectAll(`SELECT * FROM memories
     WHERE owner_type=? AND owner_id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)
+    ${omitPreferences === true ? "AND kind != 'preference'" : ""}
     ORDER BY confidence DESC, id LIMIT 500`, [type, id, now]));
 }
-function recallSnapshot(store, scope = {}) {
+function recallSnapshot(store, scope = {}, omitPreferences = false) {
   assertScope(store, scope);
-  return { memories: visible(store, scope) };
+  return { memories: visible(store, scope, omitPreferences) };
 }
 function matchingMemory(store, stamp) {
   const current = stamp?.id ? store.getMemory(stamp.id) : null;
