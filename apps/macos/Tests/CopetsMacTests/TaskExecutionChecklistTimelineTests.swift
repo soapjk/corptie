@@ -192,7 +192,7 @@ final class TaskExecutionChecklistTimelineTests: XCTestCase {
             syncNewSessionDefaults: {}, loadProviders: {}, loadAutomations: {},
             selectedSession: { nil }, loadScheduledTasks: { _ in }, repositoryStatus: { _ in }, terminalAutomation: { _ in },
             automationRefresh: { _ in }, workspaceSwitched: { _ in }, workspaceSwitchFailed: { _ in },
-            usageEvent: { _ in }, inventoryEvent: { _ in }, sessionCleared: { _ in }))
+            usageEvent: { _ in }, inventoryEvent: { _ in }, timelineChanged: { _ in }, sessionCleared: { _ in }))
         var received: ConversationExecutionPlan?
         let subscription = NotificationCenter.default.publisher(for: .executionChecklistChanged).sink { note in
             received = note.userInfo?["checklist"] as? ConversationExecutionPlan

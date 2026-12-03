@@ -162,7 +162,7 @@ struct MessageMemoryMarkerTests {
             syncNewSessionDefaults: {}, loadProviders: {}, loadAutomations: {},
             selectedSession: { nil }, loadScheduledTasks: { _ in }, repositoryStatus: { _ in }, terminalAutomation: { _ in },
             automationRefresh: { _ in }, workspaceSwitched: { _ in }, workspaceSwitchFailed: { _ in },
-            usageEvent: { _ in }, inventoryEvent: { _ in }, sessionCleared: { _ in }))
+            usageEvent: { _ in }, inventoryEvent: { _ in }, timelineChanged: { _ in }, sessionCleared: { _ in }))
         var received: MessageMemorySourcesChanged?
         let observation = NotificationCenter.default.publisher(for: .messageMemorySourcesChanged).sink {
             received = $0.object as? MessageMemorySourcesChanged

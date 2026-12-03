@@ -151,6 +151,28 @@ struct SessionSyncTests {
         #expect(page.messages[1].processingError == error.message)
     }
 
+    @Test func changedSessionIsWarmBeforeItsFirstPageOpens() async throws {
+        let background = TestSessionSocket(), foreground = TestSessionSocket()
+        let pool = SocketPool([background, foreground])
+        let client = SessionSyncClient(connect: { try await pool.open() }, history: { _, _ in throw CancellationError() })
+        await client.preloadChangedSession("s1")
+        let sub = try await background.handshake()
+        let message = try json(#"{"id":"m","type":"agentMessage","text":"已经收到"}"#)
+        background.push(["type": .string("snapshot"), "subscriptionId": .string(sub),
+                         "revision": .string("81"), "snapshot": .object(["items": .array([message])])])
+        background.push(["type": .string("caughtUp"), "subscriptionId": .string(sub), "revision": .string("81")])
+        // Completing the one-shot preload retires its socket.
+        for await _ in background.outgoing.stream {}
+        let page = await client.openSession("s1")
+        var updates = page.updates.makeAsyncIterator()
+        let cached = await updates.next()
+        #expect(cached?.revision == "81")
+        #expect(cached?.messages.first?.text == "已经收到")
+        _ = try await foreground.handshake(after: "81")
+        await page.close()
+        await client.shutdown()
+    }
+
     @Test func observersShareConnectionAndReconnectDiscardsPartialBatch() async throws {
         let first = TestSessionSocket(), second = TestSessionSocket()
         let pool = SocketPool([first, second])

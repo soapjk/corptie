@@ -212,6 +212,12 @@ extension PadWorkspace {
                     case .control(let snapshot):
                         directControlSnapshot = snapshot
                         controlRevision += 1
+                    case .timelineChanged(let id):
+                        if !isSelectedTimeline(id) {
+                            let client = await connection.sessionSyncClient(outbox: messageOutbox)
+                            guard realtimeGeneration == generation, !Task.isCancelled else { return }
+                            await client.preloadChangedSession(id)
+                        }
                     case .timelineSnapshot, .timelineDelta:
                         // The visible page subscribes through Session Sync.
                         break

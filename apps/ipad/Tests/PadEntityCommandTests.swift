@@ -23,6 +23,18 @@ struct PadEntityCommandTests {
         #expect(restored.pending == nil)
         #expect(restored.outcome?.result?.sessionId == "session:new")
     }
+    @Test func chatCreationFailureReportsHostCodeAndRetainsSingleAttempt() async throws {
+        let (state, connection, defaults, name) = try fixture()
+        defer { defaults.removePersistentDomain(forName: name) }
+        EntityProtocol.mode = "chat-uncertain"
+        await state.run(connection, target: .chats, kind: "chat_create", label: "新建 Chat") { api, requestID in
+            try await api.createChat(.init(requestId: requestID, title: "新对话", roleId: "agent:a", providerId: "provider:a"))
+        }
+        #expect(state.pending == nil && state.outcome?.result == nil)
+        #expect(state.notice.contains("CHAT_CREATION_UNCERTAIN"))
+        #expect(EntityProtocol.posts == 1)
+    }
+
     @Test func pendingProjectCommandPreservesRequestAndEntityID() throws {
         let data = Data(#"{"requestID":"r","kind":"project_delete","target":{"project":{"_0":"work:original"}},"label":"删除项目"}"#.utf8)
         let record = try JSONDecoder().decode(PadEntityCommandState.Pending.self, from: data)
@@ -187,6 +199,11 @@ private final class EntityProtocol: URLProtocol, @unchecked Sendable {
             let status = mode == "busy" ? "rejected" : mode == "chat-completed" ? "completed" : mode
             var value: [String: Any] = ["schemaVersion": 1, "requestId": id, "sessionId": "", "kind": mode == "chat-completed" ? "chat_create" : "task_archive",
                 "status": status, "updatedAt": "now"]
+            if mode == "chat-uncertain" {
+                value["kind"] = "chat_create"
+                value["status"] = "unknown"
+                value["errorCode"] = "CHAT_CREATION_UNCERTAIN"
+            }
             if mode == "busy" { value["errorCode"] = "TASK_ARCHIVE_BUSY" }
             if mode == "completed" { value["entityResult"] = ["taskId": "task:a", "archived": true] }
             if mode == "chat-completed" { value["entityResult"] = ["sessionId": "session:new", "title": "Chat"] }

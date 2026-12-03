@@ -90,7 +90,7 @@ final class PadEntityCommandState {
                 PadOperationNotifications.shared.track(operation, kind: "task_delete")
                 PadOperationNotifications.shared.recover(connection: connection)
             }
-            accept(receipt)
+            if pending?.requestID == requestID { accept(receipt) }
             return receipt
         } catch {
             guard matches(connection) else { return nil }
@@ -159,6 +159,10 @@ final class PadEntityCommandState {
             // Durable on the host as uncertain; it will not change, so stop polling and tell the user to check.
             outcome = Outcome(pending: pending, status: "unknown", errorCode: receipt.errorCode, result: nil)
             self.pending = nil; flush()
+            if pending.kind == "chat_create" {
+                notice = "Mac 未能确认会话创建完成（\(receipt.errorCode ?? "CHAT_CREATION_UNCERTAIN")）。请先核对会话列表，再决定是否重新创建。"
+                return
+            }
             notice = "\(pending.label)的结果不确定，请刷新列表核对；未重复执行。"
         default:
             notice = "正在执行\(pending.label)…"

@@ -1,3 +1,4 @@
+import { logError } from "../utils/errorDiagnostics.mjs";
 import { createHash } from "node:crypto";
 import { deviceError, pairedDeviceActor } from "./clientDeviceAuthority.mjs";
 import { validateEntityName } from "../domain/projectTaskValidation.mjs";
@@ -352,6 +353,7 @@ export async function executeClientCommand(api, identity, revalidateIdentity, { 
     await api.update(principalKey, requestId, "completed", null, result);
   } catch (error) {
     if (error.code === "INVALID_CREDENTIAL") throw error;
+    if (kind === "chat_create") logError("client.chat.create", error, { requestId });
     const rejected = executionErrorsAreUnknown ? null : rejection(error);
     // A 4xx host code is a definite refusal before side effects; anything else may have partially applied.
     await api.update(principalKey, requestId, rejected ? "rejected" : "unknown", rejected?.code ?? uncertainCode);

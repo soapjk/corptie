@@ -30,7 +30,7 @@ export async function createClientChat(api, identity, input, revalidateIdentity)
       if (!options.providers.some(provider => provider.id === fields.providerId && provider.available)) {
         throw deviceError("PROVIDER_CAPABILITY_UNAVAILABLE", 409);
       }
-      const session = await api.chatCreation.create({ agent, providerId: fields.providerId, title: fields.title, ...(fields.model ? { model: fields.model } : {}), ...(fields.title === "新对话" ? { autoUniqueTitle: true } : {}) });
+      const session = await api.chatCreation.create({ agent, deferToolHostFinalization: true, providerId: fields.providerId, title: fields.title, ...(fields.model ? { model: fields.model } : {}), ...(fields.title === "新对话" ? { autoUniqueTitle: true } : {}) });
       if (!session?.id) throw deviceError("CHAT_CREATION_UNCERTAIN", 503);
       return { sessionId: session.id, title: session.title ?? fields.title };
     } });

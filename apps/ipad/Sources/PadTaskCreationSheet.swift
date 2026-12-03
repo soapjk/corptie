@@ -179,6 +179,7 @@ struct PadConversationCreationPage: View {
     @State private var chatModels: [TaskCreationSettings.Model] = []
     @State private var issue = ""
     @State private var busy = false
+    @State private var creationAlert: String?
     @State private var submitted = false
     @State private var importing = false
     @State private var pickingImages = false
@@ -283,9 +284,17 @@ struct PadConversationCreationPage: View {
             if submitted, pending == nil, !busy, taskState?.result == nil { submitted = false }
         }
         .onChange(of: taskState?.result?.sessionId) { _, id in completed(id) }
+        .alert("会话创建未完成", isPresented: Binding(get: { creationAlert != nil }, set: { if !$0 { creationAlert = nil } })) {
+            Button("好") { creationAlert = nil }
+        } message: {
+            Text(creationAlert ?? "")
+        }
         .onChange(of: commands.outcome) { _, outcome in
             if projectID == nil, outcome?.pending.kind == "chat_create" {
-                if outcome?.status == "rejected" { submitted = false }
+                if outcome?.status != "completed" {
+                    submitted = false
+                    creationAlert = commands.notice
+                }
                 else { completed(outcome?.result?.sessionId) }
             }
             if outcome?.pending.kind == "project_create", let id = outcome?.result?.projectId {
@@ -422,7 +431,10 @@ struct PadConversationCreationPage: View {
                 }
                 busy = false
                 if let id = receipt?.entityResult?.sessionId { completed(id) }
-                else if commands.pending == nil { submitted = false }
+                else if commands.pending == nil {
+                    submitted = false
+                    if !commands.notice.isEmpty { creationAlert = commands.notice }
+                }
             }
         }
     }
