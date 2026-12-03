@@ -460,6 +460,9 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
             processButtonTopConstraint, processButtonBottomConstraint
         ])
         imageStack.arrangedSubviews.forEach { imageStack.removeArrangedSubview($0); $0.removeFromSuperview() }
+        let animateAppend = row.nativeStyle == .agent && !row.isCollaboration
+            && renderedRow?.sessionID == row.sessionID && representedRowID == row.id
+            && label.selectedRange().length == 0
         label.endTextSelection()
         renderedRow = row
         renderedWidth = availableWidth
@@ -475,7 +478,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         let isCollaborationPreview = row.isCollaboration && row.expandableTurnId != nil && !row.isExpanded
         label.textContainer?.maximumNumberOfLines = isCollaborationPreview ? 2 : 0
         label.textContainer?.lineBreakMode = isCollaborationPreview ? .byTruncatingTail : .byWordWrapping
-        label.textStorage?.setAttributedString(layout.attributedText)
+        label.replaceMessageText(layout.attributedText, animateAppend: animateAppend)
         if !row.rawStatusText.isEmpty && rawStatusScrollView.superview == nil {
             cardView.addSubview(rawStatusScrollView)
             NSLayoutConstraint.activate([

@@ -1261,11 +1261,8 @@ struct MeasuredMessageText: NSViewRepresentable {
                         && NSMaxRange(range) <= next.length
                         && previous.substring(with: range) == next.substring(with: range)
                 }
-            let append = animatesAppend && selectionIdentity != nil && context.coordinator.selectionIdentity == selectionIdentity
-                && previous.length > 0 && next.length > previous.length && next.hasPrefix(previous as String)
-            if !append && (!sameText || context.coordinator.selectionIdentity != selectionIdentity) { view.finishAppend() }
-            view.textStorage?.setAttributedString(text)
-            if append { view.presentAppend(from: previous.length) }
+            view.replaceMessageText(text, animateAppend: animatesAppend && selectionIdentity != nil
+                && context.coordinator.selectionIdentity == selectionIdentity)
             view.invalidateIntrinsicContentSize()
             if sameText || unchangedSelection { view.selectedRanges = selection }
             context.coordinator.text = text
