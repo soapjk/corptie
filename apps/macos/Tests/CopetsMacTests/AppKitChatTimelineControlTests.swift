@@ -7,6 +7,39 @@ import CorptieConversation
 
 @MainActor
 final class AppKitChatTimelineControlTests: XCTestCase {
+    func testFirstSubmissionStaysAtTopAcrossCreationHandoff() async throws {
+        let first = row(id: "submission", text: "第一条消息", nativeStyle: .user)
+        let reply = row(id: "reply", text: "正在处理")
+        func page(_ session: String, _ rows: [AppKitChatTimelineRow], creating: Bool) -> some View {
+            AppKitChatTimelineView(sessionID: session, rows: rows, scrollToBottomRevision: 0,
+                followsLatest: .constant(true), onToggleExpansion: { _ in }, awaitsFirstSubmission: creating)
+                .frame(width: 480, height: 480)
+        }
+        let host = NSHostingView(rootView: page("draft", [first], creating: true))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 480),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        func table(in view: NSView) -> NSTableView? {
+            if let table = view as? NSTableView { return table }
+            return view.subviews.lazy.compactMap { table(in: $0) }.first
+        }
+        for (session, rows, creating) in [("draft", [first], true), ("created", [first, reply], true),
+                                           ("history", [first], false)] {
+            host.rootView = page(session, rows, creating: creating)
+            window.layoutIfNeeded()
+            await settleMainQueue()
+            let list = try XCTUnwrap(table(in: host))
+            if creating {
+                let clip = try XCTUnwrap(list.enclosingScrollView?.contentView)
+                XCTAssertEqual(clip.bounds.maxY - list.rect(ofRow: rows.count).maxY, 10, accuracy: 1)
+            } else {
+                XCTAssertLessThanOrEqual(list.rect(ofRow: 0).height, 1)
+            }
+        }
+    }
+
     func testTelegramJumpRemovesTurnReadingSpaceBeforeShowingLatest() async throws {
         let history = (0..<16).map { row(id: "jump-\($0)", text: "历史消息") }
         let latest = row(id: "new-turn", text: "新的问题", nativeStyle: .user, messageDate: Date())

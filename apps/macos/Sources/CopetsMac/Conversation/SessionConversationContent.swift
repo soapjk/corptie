@@ -890,7 +890,13 @@ struct SessionConversationSurface: View {
                 bottomClearance: 0,
                 reservesVerticalScrollerGutter: !compactComposer,
                 trailingScrollerExtension: 0,
-                centersReadingLane: !compactComposer
+                centersReadingLane: !compactComposer,
+                awaitsFirstSubmission: !compactComposer && SessionViewportController.shared.pendingCreationSessionID == sessionId,
+                onFirstSubmissionPositioned: {
+                    if SessionViewportController.shared.pendingCreationSessionID == sessionId {
+                        SessionViewportController.shared.pendingCreationSessionID = nil
+                    }
+                }
             )
 
             .modifier(WorkbenchTimelineViewport())

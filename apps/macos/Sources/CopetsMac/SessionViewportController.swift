@@ -15,6 +15,7 @@ final class SessionViewportController: ObservableObject {
     static let shared = SessionViewportController()
 
     @Published private var hydrationRevision: UInt64 = 0
+    var pendingCreationSessionID: String?
     private let hotCapacity: Int
     private let repository: SessionTimelinePositionRepository?
     private var positions: [String: AppKitChatTimelinePosition] = [:]

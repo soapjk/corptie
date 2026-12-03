@@ -41,6 +41,8 @@ struct AppKitChatTimelineView: View {
     /// table in the centred reading lane. Compact/floating hosts keep the old
     /// full-width table and their own narrow viewport.
     var centersReadingLane = false
+    var awaitsFirstSubmission = false
+    var onFirstSubmissionPositioned: () -> Void = {}
 
     nonisolated static func rowIndex(forTurnID turnID: String, in rows: [AppKitChatTimelineRow]) -> Int? {
         rows.firstIndex(where: {
