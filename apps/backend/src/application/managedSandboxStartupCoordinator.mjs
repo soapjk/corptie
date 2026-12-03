@@ -104,7 +104,7 @@ export class ManagedSandboxStartupCoordinator {
       (await this.#assertNotDeleting(command.taskId));
       if (!session) {
         const create = span => this.providerProjectSessionPort.createSession({
-          ...command, startupOperationId: operationId, startupTiming: span,
+          ...command, reservedSessionId: row.reserved_session_id, startupOperationId: operationId, startupTiming: span,
           projectId: authorization.projectId, taskTitle: task.title, workspaceId, executionStrategy: "managedSandbox",
           workspace: { canonicalWorktreePath: rootPath, canonicalExecutionPath: rootPath },
           trustedContext: this.#trustedContext(row, rootPath)
@@ -183,7 +183,7 @@ export class ManagedSandboxStartupCoordinator {
     } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
       if(session?.id && (await this.#row(operationId))?.status!=='ready') {
-        await this.#effect(operationId,'compensate-session',()=>this.providerProjectSessionPort.compensateSession({sessionId:session.id,startupOperationId:operationId,errorCode:error.code??'START_MANAGED_SANDBOX_FAILED'}),async (_,claim)=>(await this.#database('settleManagedSandboxEffect',claim,{compensated:true})));
+        await this.#effect(operationId,'compensate-session',()=>this.providerProjectSessionPort.compensateSession({reservedSessionId:row.reserved_session_id,sessionId:session.id,startupOperationId:operationId,errorCode:error.code??'START_MANAGED_SANDBOX_FAILED'}),async (_,claim)=>(await this.#database('settleManagedSandboxEffect',claim,{compensated:true})));
       }
       await this.#database('recordManagedSandboxFailure',operationId,{code:error.code??'START_MANAGED_SANDBOX_FAILED',message:safeMessage(error)});
       throw error;

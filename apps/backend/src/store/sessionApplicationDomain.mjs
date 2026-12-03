@@ -32,7 +32,16 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     return agent;
   }
   function upsertManagedProviderSession(session, preferredAgentId = null) {
-    const stored = store.getSession(session.id);
+    let stored = store.getSession(session.id);
+    if (!stored) {
+      const providerId = session.external?.provider ?? session.provider;
+      const nativeId = session.external?.threadId ?? session.external?.sessionId ?? session.id;
+      const route = store.getLogicalSessionByProviderSessionId(providerId, nativeId);
+      if (route?.legacySessionId) {
+        session = { ...session, id: route.legacySessionId };
+        stored = store.getSession(session.id);
+      }
+    }
     const managed = mergeStoredSessionPresentation(session, stored);
     const sessionKind = stored?.sessionKind ?? managed.sessionKind;
     if (!isProductSessionKind(sessionKind)) return null;
@@ -102,7 +111,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
           assignedConflicts,
           delegatedWorktrees: delegation
             ? delegatedWorktreePaths(store,task,session.external?.cwd ?? session.cwd) : undefined,
-          children: store.selectAll(`SELECT ${childCreationSource} AS createdBySessionId,id,substr(title,1,120) AS title,current_session_id AS sessionId,lifecycle_state AS state,execution_status AS executionStatus FROM tasks WHERE parent_task_id=? AND COALESCE(deletion_status,'')<>'deleted' ORDER BY updated_at DESC LIMIT 20`, [task.id]),
+          children: store.selectAll(`SELECT ${childCreationSource} AS createdBySessionId,id,substr(title,1,120) AS title,current_session_id AS sessionId,lifecycle_state AS state,execution_status AS executionStatus FROM task_presentation AS tasks WHERE parent_task_id=? AND COALESCE(deletion_status,'')<>'deleted' ORDER BY updated_at DESC LIMIT 20`, [task.id]),
           dispatches: store.selectAll("SELECT dispatch_id AS dispatchId,target_task_id AS taskId,status,error_code AS errorCode FROM task_coordination_dispatches WHERE parent_task_id=? ORDER BY created_at DESC LIMIT 20", [task.id])
         } : null,
         artifactReferences: [...store.listArtifactReferences({ taskId: task.id, requiredOnly: true }),
@@ -374,6 +383,21 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       const binding = logical?.activeBinding;
       preparePermanentDeletion({...reference,providerId:binding?.providerId,providerSessionId:binding?.providerSessionId,
         bindingId:binding?.bindingId},logical);
+    },
+    resetStartupSessionBinding(reference, reason) {
+      return store.runInTransaction(() => {
+        const {sessionId} = reference;
+        if (!store.selectOne("SELECT 1 FROM task_start_sessions WHERE session_id=?", [sessionId])) fail("SESSION_BINDING_CHANGED");
+        const logical = currentRoute(reference, {allowMissing:true});
+        if (logical) {
+          store.deleteLogicalSessionByLegacySessionId(sessionId);
+          store.db.run("UPDATE logical_sessions SET legacy_session_id=NULL WHERE logical_session_id=? AND deleted_at IS NOT NULL", [logical.logicalSessionId]);
+        }
+        core.detachSession(sessionId);
+        store.db.run("UPDATE sessions SET status='failed',summary=?,cwd=NULL,raw_json=? WHERE id=? AND deleted_at IS NULL",
+          [reason, JSON.stringify({awaitingStartupBinding:true, sendUnavailableReason:reason}), sessionId]);
+        store.scheduleSave();
+      });
     },
     removeSessionApplicationBinding(reference, permanent = false, paged = false) {
       if (permanent) {

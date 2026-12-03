@@ -190,7 +190,7 @@ export async function clientTaskCommand(api, identity, taskId, command, input, r
       switch (command) {
         case "update": {
           const updated = await commands.updateTask(current.id, fields);
-          return { taskId: current.id, title: updated?.title ?? fields.title ?? current.title };
+          return { taskId: current.id, title: fields.title ?? updated?.title ?? current.title };
         }
         case "archive": {
           const updated = await commands.setTaskArchived(current.id, fields.archived);
@@ -242,9 +242,10 @@ async function validateTaskCommand(api, task, command, input) {
   const code = "INVALID_TASK_COMMAND";
   switch (command) {
     case "update": {
-      knownFields(input, ["requestId", "title", "priority", "mainAgentId", "autoTitleEnabled", "coordinationEnabled"], code);
+      knownFields(input, ["requestId", "title", "titleSessionId", "priority", "mainAgentId", "autoTitleEnabled", "coordinationEnabled"], code);
       const fields = {};
       if ("title" in input) fields.title = name(input.title, "title", "Task", code);
+      if ("titleSessionId" in input) fields.titleSessionId = entityId(input.titleSessionId, code);
       if ("autoTitleEnabled" in input) {
         if (typeof input.autoTitleEnabled !== "boolean") throw deviceError(code, 400);
         fields.autoTitleEnabled = input.autoTitleEnabled;

@@ -47,6 +47,7 @@ export function withResolvedSessionActions(session, registry) {
 }
 
 export function sessionActionAvailability(action, session, providerOrDescriptor, capability = ACTION_CAPABILITIES[action]) {
+  if (session.awaitingStartupBinding) return unavailable("SESSION_NOT_READY", true);
   if (action === "switchProvider") {
     // Provider switching is a backend session-level operation (fork to a target
     // Provider), not a capability of the current Provider. It is offered whenever

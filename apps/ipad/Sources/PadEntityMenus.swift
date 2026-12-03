@@ -7,7 +7,7 @@ enum PadEntityRoute: Identifiable {
     case createChat
     case createProject
     case editProject(ClientProject)
-    case renameTask(ClientTask)
+    case renameTask(ClientTask, ClientSession?)
     case editTask(ClientTask)
     case deleteTask(ClientTask)
     case deleteProject(ClientProject)
@@ -17,7 +17,7 @@ enum PadEntityRoute: Identifiable {
         case .createChat: return "create-chat"
         case .createProject: return "create-project"
         case .editProject(let project): return "edit-project-\(project.id)"
-        case .renameTask(let t): return "rename-task-\(t.id)"
+        case .renameTask(let t, let session): return "rename-task-\(session?.id ?? t.id)"
         case .editTask(let t): return "edit-task-\(t.id)"
         case .deleteTask(let t): return "delete-task-\(t.id)"
         case .deleteProject(let project): return "delete-project-\(project.id)"
@@ -312,6 +312,7 @@ struct PadEditProjectSheet: View {
 struct PadRenameTaskSheet: View {
     let connection: PadConnection
     let commands: PadEntityCommandState
+    let session: ClientSession?
     let task: ClientTask
     let onFinished: () -> Void
     @State private var title: String
@@ -320,12 +321,13 @@ struct PadRenameTaskSheet: View {
     @State private var commandNotice: String?
     @Environment(\.dismiss) private var dismiss
 
-    init(connection: PadConnection, commands: PadEntityCommandState, task: ClientTask, onFinished: @escaping () -> Void) {
+    init(connection: PadConnection, commands: PadEntityCommandState, task: ClientTask, session: ClientSession?, onFinished: @escaping () -> Void) {
         self.connection = connection
         self.commands = commands
         self.task = task
+        self.session = session
         self.onFinished = onFinished
-        _title = State(initialValue: task.title)
+        _title = State(initialValue: session?.title ?? task.title)
         _autoTitleEnabled = State(initialValue: task.autoTitleEnabled)
     }
 
@@ -357,7 +359,7 @@ struct PadRenameTaskSheet: View {
                             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
                             let receipt = await commands.run(connection, target: .task(task.id), kind: "task_update", label: "重命名 Task") { api, requestID in
                                 var req = ClientTaskUpdate(requestId: requestID)
-                                if title != task.title { req.title = trimmed }
+                                if title != (session?.title ?? task.title) { req.title = trimmed; req.titleSessionId = session?.id }
                                 req.autoTitleEnabled = autoTitleEnabled
                                 return try await api.taskCommand(taskId: task.id, command: .update, body: req)
                             }
@@ -370,7 +372,7 @@ struct PadRenameTaskSheet: View {
                             }
                         }
                     }
-                    .disabled(submitting || commands.isBusy || (title != task.title && !EntityTitlePolicy.isValid(title)))
+                    .disabled(submitting || commands.isBusy || (title != (session?.title ?? task.title) && !EntityTitlePolicy.isValid(title)))
                 }
             }
         }

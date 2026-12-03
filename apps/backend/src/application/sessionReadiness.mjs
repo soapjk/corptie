@@ -48,6 +48,7 @@ export function resolveSessionReadiness(session, context = {}) {
   if (session.archived === true || context.logicalSession?.archived === true) {
     return notReady("SESSION_ARCHIVED", "This Session is archived and cannot accept messages.", false);
   }
+  if (session.awaitingStartupBinding) return notReady("SESSION_NOT_READY", session.sendUnavailableReason ?? "Session 正在准备工作环境。", true);
   if (context.readOnly === true) {
     return notReady("SESSION_READ_ONLY", "This Session is read-only.", false);
   }

@@ -36,7 +36,7 @@ export function beginParentChildStop(store, scope, command, occurredAt) {
   }
   const existing = operation.executionEvidence?.parentChildStop;
   if (existing?.results) return existing;
-  const children = store.selectAll("SELECT * FROM tasks WHERE parent_task_id=? ORDER BY created_at,id", [parent.id])
+  const children = store.selectAll("SELECT * FROM task_presentation WHERE parent_task_id=? ORDER BY created_at,id", [parent.id])
     .filter(child => availableChild(child, parent));
   const selected = command.selector === null ? children :
     children.filter(child => child.id === command.selector || child.title === command.selector);

@@ -36,6 +36,27 @@ for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) {
   });
 }
 
+test("Worker remains the same visible Session when a worktree finishes preparing", async () => {
+  const f = await fixture();
+  try {
+    const prepare = f.service.prepareWorktree;
+    let pendingID;
+    f.service.prepareWorktree = async args => {
+      const [pending] = f.store.listSessionsByTask(f.task.id);
+      assert.ok(pending.awaitingStartupBinding);
+      pendingID = pending.id;
+      assert.equal(f.store.getTask(f.task.id).current_session_id, null);
+      f.store.updateTask(f.task.id, {titleSessionId:pendingID, title:"准备期间改名"});
+      return prepare(args);
+    };
+    const result = await f.service.start({ ...input(), dispatchInitialTurn: false });
+    assert.equal(result.status, "ready");
+    assert.equal(f.store.getTask(f.task.id).current_session_id, pendingID);
+    assert.deepEqual(f.store.listSessionsByTask(f.task.id).map(s => [s.id,s.title]), [[pendingID,"准备期间改名"]]);
+    assert.equal(f.store.getLogicalSessionByLegacySessionId(pendingID).activeBinding.providerSessionId,"provider:worker:1");
+  } finally { await cleanup(f); }
+});
+
 async function fixture(overrides = {}) {
   const directory = await mkdtemp(join(tmpdir(), "corptie-authoritative-startup-"));
   const store = new CorptieStore({ dbPath: join(directory, "db.sqlite"), configPath: join(directory, "config.json") });
@@ -87,18 +108,19 @@ async function fixture(overrides = {}) {
     repositoryInventoryVersion: "inventory:one", workspaceResourceVersion: 1,
     createdByStartupOperationId: null, reused: false
   };
-  const createSession = overrides.createSession ?? (async ({ providerId, workspace, model, reasoningLevel }) => {
+  const createSession = overrides.createSession ?? (async ({ providerId, workspace, model, reasoningLevel, reservedSessionId }) => {
     overrides.observeSettings?.({ model, reasoningLevel });
     calls.create += 1;
-    const id = `provider:worker:${calls.create}`;
-    store.createSession({
-      id, title: task.title, provider: providerId, agentId: agent.agentId,
+    const nativeID = `provider:worker:${calls.create}`;
+    const id = reservedSessionId ?? nativeID;
+    store.upsertSession({
+      id, status: "completed", title: task.title, provider: providerId, agentId: agent.agentId,
       sessionKind: "worker", projectId: project.id, taskId: task.id,
       cwd: workspace.canonicalWorktreePath, deferTaskProjection: true
     });
     store.createLogicalSessionRoute({
       logicalSessionId: `session:worker:${calls.create}`, legacySessionId: id,
-      providerThreadId: `thread:${calls.create}`, providerSessionId: id,
+      providerThreadId: `thread:${calls.create}`, providerSessionId: nativeID,
       providerId, boundCwd: workspace.canonicalWorktreePath, sessionName: task.title
     });
     core.bindSession({ agentId: agent.agentId, sessionId: id });

@@ -53,7 +53,10 @@ export class ClientInventoryDatabase {
   }
   list(kind, parameters) {
     if (!Object.hasOwn(projectors, kind)) throw deviceError("ROUTE_NOT_AVAILABLE", 404);
-    if ([...parameters.keys()].some(key => !["limit", "cursor"].includes(key))
+    const archiveFlag = parameters.get("archived");
+    if (archiveFlag !== null && (kind !== "sessions" || !["true","false"].includes(archiveFlag) || parameters.getAll("archived").length !== 1)) throw deviceError("INVALID_QUERY", 400);
+    const archived = archiveFlag === "true";
+    if ([...parameters.keys()].some(key => !["limit", "cursor", "archived"].includes(key))
         || parameters.getAll("limit").length > 1 || parameters.getAll("cursor").length > 1) throw deviceError("INVALID_QUERY", 400);
     const rawLimit = parameters.get("limit") ?? "50";
     if (!/^[1-9][0-9]?$|^100$/.test(rawLimit)) throw deviceError("INVALID_LIMIT", 400);
@@ -65,14 +68,14 @@ export class ClientInventoryDatabase {
         if (!/^[A-Za-z0-9_-]{1,2048}$/.test(encoded)) throw new Error();
         const value = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
         cursor = value.position;
-        if (value.kind !== kind || value.version !== 1 || typeof cursor?.id !== "string" || cursor.id.length > 512
+        if ((value.archived ?? false) !== archived || value.kind !== kind || value.version !== 1 || typeof cursor?.id !== "string" || cursor.id.length > 512
           || typeof cursor.updatedAt !== "string" || cursor.updatedAt.length > 64
           || (kind === "tasks" && ![0, 1].includes(cursor.completionRank))) throw new Error();
       } catch { throw deviceError("INVALID_CURSOR", 400); }
     }
     const page = kind === "projects" ? this.store.listClientProjectPage({ limit, cursor })
       : kind === "tasks" ? this.store.listTaskPage({ limit, cursor, includeCompleted: true })
-        : this.store.listSessionPage({ limit, cursor, archived: false });
+        : this.store.listSessionPage({ limit, cursor, archived });
     // One wake / read-cursor query per page instead of one per row.
     const context = { readVerificationPause:this.readVerificationPause,pendingWakeTaskIds: new Set(), messageCursors: new Map(), messageTimes: new Map() };
     if (kind === "tasks") context.hierarchySummaries = this.store.hierarchySummaries?.(page.items.map(row => row.id));
@@ -86,7 +89,7 @@ export class ClientInventoryDatabase {
       context.messageTimes = this.store.listLatestSessionMessageTimes(page.items.map(row => row.id));
     }
     return { schemaVersion: 1, items: page.items.map(row => projectors[kind](row, this.store, context)), hasMore: page.hasMore,
-      nextCursor: page.nextCursor ? Buffer.from(JSON.stringify({ version: 1, kind, position: page.nextCursor })).toString("base64url") : null };
+      nextCursor: page.nextCursor ? Buffer.from(JSON.stringify({ version: 1, kind, archived, position: page.nextCursor })).toString("base64url") : null };
   }
 
   /** Complete device-safe resident state for the push stream. Pagination remains

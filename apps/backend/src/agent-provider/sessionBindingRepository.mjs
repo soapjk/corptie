@@ -19,7 +19,7 @@ export class SessionBindingRepository {
     // an indexed point read; constructing the complete Session collection here
     // turns active background sync into an N-by-N query loop.
     const session = this.store.getSession(legacySessionId);
-    if (!session) return null;
+    if (!session || session.awaitingStartupBinding) return null;
     const binding = logical?.activeBinding ?? null;
     const providerId = binding?.providerId ?? providerIdForLegacySession(session, this.resolveProviderId);
     const providerSessionId = binding?.providerSessionId

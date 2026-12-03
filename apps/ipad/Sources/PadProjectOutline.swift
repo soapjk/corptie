@@ -2,27 +2,6 @@ import SwiftUI
 import CorptieClientCore
 import CorptieConversation
 
-/// Visible task order is prepared when the inventory or hierarchy changes.
-private struct PadProjectRows {
-    let rows: [ClientTask]
-    let previewEnd: Int
-    let rootCount: Int
-
-    init(_ rows: [ClientTask]) {
-        self.rows = rows
-        var roots = 0
-        var end = rows.endIndex
-        for index in rows.indices where rows[index].parentTaskId == nil {
-            roots += 1
-            if roots == ProjectOutlineTaskDisclosurePolicy.defaultVisibleCount + 1 {
-                end = index
-            }
-        }
-        previewEnd = end
-        rootCount = roots
-    }
-}
-
 struct PadProjectOutline: View {
     @State private var syncSummaries = SessionSyncProjectSummaries()
     let connection: PadConnection
@@ -41,12 +20,16 @@ struct PadProjectOutline: View {
     @AppStorage("corptie.mobile.projectOutlineSort") private var sortRaw = PadOutlineSort.standard.rawValue
     @AppStorage("corptie.mobile.projectOutlineView") private var viewMode = "groups"
     @State private var orderedProjects: [ClientProject] = []
-    @State private var orderedTasks: [ClientTask] = []
-    @State private var tasksByProject: [String: PadProjectRows] = [:]
+    @State private var archivedSessions: [ClientSession] = []
+    @State private var archiveLoaded = false
     @State private var expandedParentIDs: Set<String> = []
     @State private var hierarchyProjection = PadTaskOutlineHierarchy()
     @State private var revealedSelection: String?
     @State private var projectNames: [String: String] = [:]
+    @State private var rootWorkerIDs = Set<String>()
+    @State private var workerSessions: [ClientSession] = []
+    @State private var workersByProject: [String: [ClientSession]] = [:]
+    @State private var taskMetadata: [String: ClientTask] = [:]
     @State private var visibleChats: [ClientSession] = []
     @State private var isSearching = false
     @State private var searchText = ""
@@ -95,22 +78,16 @@ struct PadProjectOutline: View {
                         .accessibilityIdentifier("server-connection-status")
                 }
                 if !showingArchived { chatGroup }
-                if showingArchived && orderedTasks.isEmpty {
+                if showingArchived && archiveLoaded && workerSessions.isEmpty {
                     Text("没有归档 Task")
                         .font(.caption).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity).padding()
                 }
                 if viewMode == "tasks" {
-                    ForEach(orderedTasks) { task in
-                        VStack(alignment: .leading, spacing: 2) {
-                            hierarchyTaskRow(task, sessionID: workspace.sessionIDByTaskID[task.id])
-                            Text(projectNames[task.projectId] ?? "项目")
-                                .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                        .padding(.horizontal, 8)
-                        .background(ProjectOutlineSelectionBackground(isSelected:
-                            showsPersistentSelection
-                                && (workspace.sessionIDByTaskID[task.id].map { $0 == workspace.selection } ?? false)))
+                    ForEach(workerSessions) { session in
+                        workerRow(session)
+                        Text(session.projectId.flatMap { projectNames[$0] } ?? "项目")
+                            .font(.caption2).foregroundStyle(.secondary)
                     }
                 } else {
                     ForEach(orderedProjects) { project in projectGroup(project) }
@@ -137,6 +114,27 @@ struct PadProjectOutline: View {
                    String(connection.connected), String(isActive)]) {
             guard isActive, connection.connected, let project = selectedProjectID else { return }
             await syncSummaries.observe(project: project, client: connection.sessionSyncClient(outbox: workspace.messageOutbox))
+        }
+        .task(id: [String(showingArchived), connection.address, connection.automationNotificationScope,
+                   String(connection.connected), String(isActive), String(workspace.tasks.filter(\.archived).count)]) {
+            archivedSessions = []
+            archiveLoaded = false
+            rebuildOrder()
+            guard isActive, showingArchived, connection.connected else { return }
+            await connection.perform(independent: true) {
+                let api = ClientInventory(transport: try await connection.transport())
+                var cursor: String?
+                var sessions: [ClientSession] = []
+                repeat {
+                    let page = try await api.sessions(cursor: cursor, archived: true)
+                    guard !Task.isCancelled else { return }
+                    sessions.append(contentsOf: page.items)
+                    cursor = page.nextCursor
+                } while cursor != nil
+                archivedSessions = sessions
+                archiveLoaded = true
+                rebuildOrder()
+            }
         }
         .safeAreaInset(edge: .top, spacing: 0) { outlineToolbar }
         .background(WorkbenchCanvasSurface.color)
@@ -171,7 +169,7 @@ struct PadProjectOutline: View {
         .onChange(of: viewMode) { _, _ in rebuildOrder() }
         .onChange(of: searchText) { _, _ in rebuildOrder() }
         .onChange(of: showingArchived) { _, _ in rebuildOrder() }
-        .onChange(of: workspace.independentSessions) { _, _ in rebuildOrder() }
+        .onChange(of: workspace.sessions) { _, _ in rebuildOrder() }
         .onChange(of: workspace.latestSessionActivityByProject) { _, activity in
             guard sort == .updated else { return }
             rebuildOrder()
@@ -195,18 +193,46 @@ struct PadProjectOutline: View {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         orderedProjects = sort.projects(workspace.projects, latestSessionActivity: workspace.latestSessionActivityByProject)
         projectNames = Dictionary(workspace.projects.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
-        orderedTasks = sort.tasks(workspace.tasks, latestSessionActivity: workspace.latestSessionActivityByTask,
+        let orderedTasks = sort.tasks(workspace.tasks, latestSessionActivity: workspace.latestSessionActivityByTask,
                                  showingArchived: showingArchived).filter {
             query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
                     || (projectNames[$0.projectId] ?? "").localizedCaseInsensitiveContains(query)
         }
         hierarchyProjection = PadTaskOutlineHierarchy(filtered: orderedTasks, inventory: workspace.tasks,
             expanded: expandedParentIDs, searching: !query.isEmpty)
-        orderedTasks = hierarchyProjection.tasks
-        tasksByProject = Dictionary(grouping: orderedTasks, by: \.projectId).mapValues(PadProjectRows.init)
+        taskMetadata = Dictionary(workspace.tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, newer in newer })
+        let matching = (showingArchived ? archivedSessions : workspace.sessions).filter { session in
+            guard session.sessionKind == "worker", (session.sessionPurpose ?? .ordinary) == .ordinary,
+                  let projectID = session.projectId else { return false }
+            return query.isEmpty || session.title.localizedCaseInsensitiveContains(query)
+                || projectNames[projectID]?.localizedCaseInsensitiveContains(query) == true
+        }
+        let sorted = sort.ordered(matching, id: { $0.id }, title: { $0.title },
+                                  updatedAt: { $0.updatedAt }, activityAt: { $0.lastMessageAt })
+        let visibleIDs = Set(sorted.map(\.id))
+        let children = Dictionary(grouping: sorted) { session -> String? in
+            guard !showingArchived, let taskID = session.taskId, let parentTaskID = taskMetadata[taskID]?.parentTaskId,
+                  let parent = taskMetadata[parentTaskID]?.currentSessionId, parent != session.id,
+                  visibleIDs.contains(parent) else { return nil }
+            return parent
+        }
+        let roots = children[nil] ?? []
+        rootWorkerIDs = Set(roots.map(\.id))
+        var ordered: [ClientSession] = []
+        var visited = Set<String>()
+        func append(_ session: ClientSession) {
+            guard visited.insert(session.id).inserted else { return }
+            ordered.append(session)
+            if hasSearch || session.taskId.map(expandedParentIDs.contains) == true {
+                for child in children[session.id] ?? [] { append(child) }
+            }
+        }
+        for root in roots { append(root) }
+        workerSessions = ordered
+        workersByProject = Dictionary(grouping: workerSessions, by: { $0.projectId ?? "" })
         if !query.isEmpty || showingArchived {
             orderedProjects = orderedProjects.filter {
-                tasksByProject[$0.id] != nil || (!showingArchived && $0.name.localizedCaseInsensitiveContains(query))
+                workersByProject[$0.id] != nil || (!showingArchived && $0.name.localizedCaseInsensitiveContains(query))
             }
         }
         let chats = showingArchived ? [] : workspace.independentSessions.filter {
@@ -368,7 +394,7 @@ struct PadProjectOutline: View {
         } label: {
             HStack(spacing: ProjectOutlineMetrics.rowSpacing) {
                 SessionExecutionDot(state: SessionExecutionState(executionStatus: syncSummaries.summary(for: session.id)?.executionStatus ?? session.executionStatus))
-                Text(syncSummaries.summary(for: session.id)?.title ?? session.title)
+                Text(session.title)
                     .font(rowFont)
                     .lineLimit(1)
                 Spacer(minLength: 0)
@@ -386,27 +412,30 @@ struct PadProjectOutline: View {
 
     // MARK: Project group
 
+    @ViewBuilder private func workerRow(_ session: ClientSession) -> some View {
+        if let task = session.taskId.flatMap({ taskMetadata[$0] }) {
+            hierarchyTaskRow(task, session: session)
+        } else {
+            sessionRow(session)
+        }
+    }
+
     private func projectGroup(_ project: ClientProject) -> some View {
         let isExpanded = expandedProjectIDs.contains(project.id) || hasSearch
-        let group = tasksByProject[project.id]
         let showsAll = fullyExpandedProjectIDs.contains(project.id) || hasSearch || showingArchived
-        let rows = group?.rows ?? []
-        let end = showsAll ? rows.endIndex : (group?.previewEnd ?? 0)
-        let hiddenTaskCount = showsAll ? 0 : max(0, (group?.rootCount ?? 0) - ProjectOutlineTaskDisclosurePolicy.defaultVisibleCount)
         return LazyVStack(alignment: .leading, spacing: 0) {
             projectHeader(project, isExpanded: isExpanded)
             if isExpanded {
-                ForEach(rows[..<end]) { task in
-                    let sessionID = workspace.sessionIDByTaskID[task.id]
-                    hierarchyTaskRow(task, sessionID: sessionID)
+                let workers = workersByProject[project.id] ?? []
+                let roots = workers.indices.filter { rootWorkerIDs.contains(workers[$0].id) }
+                let limit = ProjectOutlineTaskDisclosurePolicy.defaultVisibleCount
+                let visible = showsAll || roots.count <= limit ? workers.count : roots[limit]
+                ForEach(workers.prefix(visible)) { session in
+                    workerRow(session)
                         .padding(.leading, ConsoleProjectOutlineMetrics.childIndent)
-                        .background(ProjectOutlineSelectionBackground(
-                            isSelected: showsPersistentSelection
-                                && sessionID != nil && workspace.selection == sessionID))
+                        .background(ProjectOutlineSelectionBackground(isSelected: showsPersistentSelection && workspace.selection == session.id))
                 }
-                if hiddenTaskCount > 0 {
-                    showAllTasksButton(projectID: project.id, hiddenCount: hiddenTaskCount)
-                }
+                if workers.count > visible { showAllTasksButton(projectID: project.id, hiddenCount: roots.count - limit) }
             }
         }
         // Lazy project avatar fetch; the store dedups by (project, updatedAt) so re-appearance is free.
@@ -543,13 +572,13 @@ struct PadProjectOutline: View {
         .accessibilityLabel("展开全部 Task，还剩 \(hiddenCount) 个")
     }
 
-    private func hierarchyTaskRow(_ task: ClientTask, sessionID: String?) -> some View {
+    private func hierarchyTaskRow(_ task: ClientTask, session: ClientSession) -> some View {
         let count = max(task.hierarchy?.childCount ?? 0, hierarchyProjection.childCountByParent[task.id] ?? 0)
         let parent = count > 0
         let expanded = hasSearch || expandedParentIDs.contains(task.id)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
-                taskRow(task, sessionID: sessionID)
+                taskRow(task, session: session)
                     .frame(minHeight: 44)
                 if !showingArchived, let activity = task.hierarchy?.activity,
                    activity.phase == "conflict_resolution", let target = activity.sessionId {
@@ -627,7 +656,8 @@ struct PadProjectOutline: View {
                 .font(.caption).foregroundStyle(.secondary).frame(minHeight: 44)
         }
     }
-    private func taskRow(_ task: ClientTask, sessionID: String?) -> some View {
+    private func taskRow(_ task: ClientTask, session: ClientSession) -> some View {
+        let sessionID: String? = session.id
         // Use the same activity projection that drives the running Project title.
         let activity = workspace.activityByTaskID[task.id]
             ?? .resolve(hasBinding: sessionID != nil, sessionExecutionStatus: nil,
@@ -648,7 +678,7 @@ struct PadProjectOutline: View {
                 if !isDeleting && reclamation == nil {
                     TaskActivityIndicator(activity: activity, lifecycleState: task.lifecycleState, isActive: isActive)
                 }
-                Text(task.title)
+                Text(session.title)
                     .font(rowFont)
                     .lineLimit(1)
                 if task.hasPendingScheduledWake {
@@ -673,7 +703,7 @@ struct PadProjectOutline: View {
         .accessibilityValue(Text(LocalizedStringKey(isDeleting ? "回收中" : reclamation?.title ?? activity.labelKey)))
         .accessibilityIdentifier("project-task-\(task.id)")
         .contextMenu {
-            if sessionID == nil && task.deletionStatus == nil {
+            if (sessionID == nil || task.currentSessionId == nil) && task.deletionStatus == nil {
                 Button("启动状态与恢复", systemImage: "arrow.clockwise") { startupRecoveryTask = task }
             }
             if task.hierarchy?.canCreateChild == true {
@@ -683,7 +713,7 @@ struct PadProjectOutline: View {
                 Button("打开父任务",systemImage:"arrow.turn.up.left") {onOpenSession(sessionID)}
             }
             Button {
-                onEntityRoute(.renameTask(task))
+                onEntityRoute(.renameTask(task, session))
             } label: {
                 Label("重命名", systemImage: "pencil")
             }

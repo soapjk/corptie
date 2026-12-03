@@ -1,6 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {join,resolve} from 'node:path';
 import {isMainThread} from 'node:worker_threads';
+import { reserveStartupSession, failReservedSession } from './startupSessionIdentity.mjs';
 import {authorizeStartupDatabase} from './projectSessionStartupDomain.mjs';
 class ManagedSandboxDatabase {
  constructor(store,{root,now}){if(isMainThread)throw new Error('Sandbox data requires database Worker.');this.store=store;this.root=root;this.clock=()=>now;}
@@ -15,6 +16,7 @@ class ManagedSandboxDatabase {
  released(id){const row=this.#row(id);if(this.store.getTask(row.task_id)?.deletion_status!=='deleting')throw coded('TASK_DELETE_FORBIDDEN','Task must be deleting.',403);return this.#update(id,{status:'released'});}
  failure(id,error){const row=this.#row(id);if(row.status==='ready')return row;
   if(this.pendingEffect(id))throw Object.assign(coded('WORKSPACE_EFFECT_OUTCOME_UNKNOWN','Sandbox has an unresolved external effect.',409),{outcome:'unknown'});
+  failReservedSession(this.store,row.reserved_session_id,error.message);
   this.store.db.run("UPDATE tasks SET creation_state='failed',creation_error_code=? WHERE id=? AND creation_state='pending'",[error.code,row.task_id]);return this.#update(id,{status:'prepareFailed',errorCode:error.code,errorMessage:error.message});
  }
  pendingEffect(id){return this.store.selectOne("SELECT outbox_id FROM host_effect_outbox WHERE topic='sandbox-startup-effects' AND json_extract(payload_json,'$.owner')=? AND status='pending' LIMIT 1",[id]);}
@@ -84,6 +86,9 @@ class ManagedSandboxDatabase {
       [operationId, authorization.projectId, command.taskId, workspaceId, rootPath, sourcePath,
         revision, command.idempotencyKey, fingerprint, now, now]
     );
+    const reserved = reserveStartupSession(this.store, { task: this.store.getTask(command.taskId),
+      projectId: authorization.projectId, agentId: command.assigneeAgentId, providerId: command.providerId, title: command.title });
+    this.store.db.run("UPDATE execution_spaces SET reserved_session_id=? WHERE execution_space_id=?", [reserved, operationId]);
     this.store.scheduleSave();
     return this.#row(operationId);
   }

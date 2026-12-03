@@ -37,27 +37,10 @@ extension UnifiedConsoleView {
     }
 
     func archivedWorkerSessionList(_ project: Project) -> some View {
-        let archivedTasks = archivedTasks(for: project.id)
-        let taskIDs = Set(archivedTasks.map(\.id))
-        let rows = searchFilteredRows.filter { row in
-            guard row.session.resolvedSessionKind == .worker else { return false }
-            guard !taskIDs.contains(row.session.taskId ?? "") else { return false }
-            if row.session.projectId == project.id { return true }
-            guard let taskId = row.session.taskId else { return false }
-            return entityClient.tasks.first(where: { $0.id == taskId })?.projectId == project.id
-        }
+        let rows = outlineWorkerRowsByProjectID[project.id] ?? []
         return List {
-            ForEach(hierarchyTasks(archivedTasks)) { task in
-                hierarchyTaskRow(task)
-            }
-            if rows.isEmpty && archivedTasks.isEmpty {
-                Text(L10n("No Archived Sessions"))
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(rows) { row in
-                    sessionRow(row)
-                }
-            }
+            if rows.isEmpty { Text(L10n("No Archived Sessions")).foregroundStyle(.secondary) }
+            ForEach(rows) { row in sessionRow(row) }
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
@@ -65,8 +48,7 @@ extension UnifiedConsoleView {
     }
 
     func activeProjectTaskList(_ project: Project) -> some View {
-        let visible = hierarchyTasks(visibleProjectTasks)
-        let visibleIDs = Set(visible.map(\.id))
+        let rows = outlineWorkerRowsByProjectID[project.id] ?? []
         return List {
             Section {
                 if let row = projectChatRows.first {
@@ -80,14 +62,7 @@ extension UnifiedConsoleView {
             }
 
             Section {
-                ForEach(visible) { task in
-                    hierarchyTaskRow(task)
-                    if expandedParentTaskIDs.contains(task.id) {
-                        ForEach((task.hierarchy?.pendingChildren ?? []).filter { !visibleIDs.contains($0.id) }) { child in
-                            pendingChildRow(child, parent: task).padding(.leading, CGFloat((task.hierarchy?.depth ?? 0) + 1) * 24)
-                        }
-                    }
-                }
+                ForEach(rows) { row in sessionRow(row) }
             } header: {
                 Text(L10n("Tasks"))
             }
@@ -197,7 +172,7 @@ extension UnifiedConsoleView {
         let rowView = Group {
             if let session, let row = sessionIndexStore.row(id: session.id)
                 ?? archivedSessionIndexStore.row(id: session.id) {
-                ConsoleObservedSessionItem(row: row, title: task.title, task: task, projectName: projectName,
+                ConsoleObservedSessionItem(row: row, title: row.session.title, task: task, projectName: projectName,
                     showsHoverFeedback: showsHoverFeedback,
                     isSelected: selectedTaskId == task.id, isActive: sidebarState.isSelected) {
                         openTask(task, session: row.session)
@@ -249,7 +224,7 @@ extension UnifiedConsoleView {
     ) -> some View {
         let currentSession = sessionIndexStore.taskSessionLookup.currentSession(for: task)
         TaskFixedDisplayMenuItem(task: task)
-        if session == nil && task.deletionStatus == nil {
+        if (session == nil || task.currentSessionId == nil) && task.deletionStatus == nil {
             Button(L10n("启动状态与恢复"), systemImage: "arrow.clockwise") { taskStartupRecoveryTarget = .init(id: task.id, parentTaskId: task.parentTaskId, projectId: task.projectId) }
         }
         if task.hierarchy?.canCreateChild == true {
@@ -260,7 +235,7 @@ extension UnifiedConsoleView {
         }
         Divider()
         Button(L10n("Rename Task"), systemImage: "pencil") {
-            taskPendingRename = task
+            if let session { sessionPendingRename = session } else { taskPendingRename = task }
         }
         .disabled(task.deletionStatus == "deleting")
         Button(L10n("编辑"), systemImage: "square.and.pencil") {

@@ -91,6 +91,19 @@ test("Project creation shares services, validates contributors and returns repla
   } finally { await f.close(); }
 });
 
+test("renaming a device list row targets that Session even after its Task starts another Worker", async () => {
+  const f = await fixture();
+  try {
+    f.store.createSession({id:"session:later", title:"Later", projectId:"work:test", taskId:f.task.id});
+    const receipt = await f.make().taskCommand(tasks, f.task.id, "update",
+      {requestId:"rename_history_0001", title:"History", titleSessionId:"session:task"});
+    assert.equal(receipt.status, "completed");
+    assert.equal(f.store.getSession("session:task").title, "History");
+    assert.equal(f.store.getSession("session:later").title, "Later");
+    assert.equal(f.store.getTask(f.task.id).title, "Later");
+  } finally { await f.close(); }
+});
+
 test("management projections are available to every paired device and mirror the desktop menu gates", async () => {
   const f = await fixture();
   try {
@@ -101,7 +114,7 @@ test("management projections are available to every paired device and mirror the
 
     const management = await api.taskManagement(tasks, f.task.id);
     assert.equal(management.schemaVersion, 1);
-    assert.deepEqual(management.task, { id: f.task.id, projectId: "work:test", title: "Task",
+    assert.deepEqual(management.task, { id: f.task.id, projectId: "work:test", title: "Worker",
        priority: "medium", lifecycleState: "todo", archived: false,
       autoTitleEnabled: true, coordinationEnabled: false, mainAgentId: "agent:test", deletionStatus: null });
     assert.deepEqual(management.agents, [{ id: "agent:test", name: "Test" }]);

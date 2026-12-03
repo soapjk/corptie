@@ -25,7 +25,7 @@ export class ProjectChatContextService {
           || route.activeBinding?.state !== "active") throw serviceError("PROJECT_CHAT_SCOPE_CHANGED", "The Project Chat authorization changed.");
     }
     const allTaskCount = this.store.selectOne("SELECT COUNT(*) n FROM tasks WHERE project_id=? AND COALESCE(deletion_status,'')<>'deleted' AND creation_state='ready'",[project.id]).n;
-    const tasks = this.store.selectAll("SELECT id,title,priority,lifecycle_state,main_agent_id,current_session_id FROM tasks WHERE project_id=? AND COALESCE(deletion_status,'')<>'deleted' AND creation_state='ready' ORDER BY created_at ASC,id LIMIT ?",[project.id,MAX_TASKS]);
+    const tasks = this.store.selectAll("SELECT id,title,priority,lifecycle_state,main_agent_id,current_session_id FROM task_presentation WHERE project_id=? AND COALESCE(deletion_status,'')<>'deleted' AND creation_state='ready' ORDER BY created_at ASC,id LIMIT ?",[project.id,MAX_TASKS]);
     const workspaceId = project.workspaceId;
     const contributorAgentIds = project.contributorAgentIds.slice(0, 80);
     const workspaceRows = [{

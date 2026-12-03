@@ -318,7 +318,7 @@ export class TaskCoordinationDatabaseService {
   }
   deliverChildInstruction(scope, row, request) {
     const id = row.dispatch_id;
-    const child = this.store.selectOne("SELECT * FROM tasks WHERE id=?", [row.target_task_id]);
+    const child = this.store.selectOne("SELECT * FROM task_presentation WHERE id=?", [row.target_task_id]);
     requireAccess(scope,"manage_descendant",child,this.store);
     let code;
     if (child.deletion_status === "deleted") code = "CHILD_TASK_RECLAIMED";

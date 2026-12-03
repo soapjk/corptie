@@ -136,6 +136,7 @@ public struct ClientProjectLocalState: Decodable, Sendable, Equatable {
 /// Closed command bodies; the host rejects unknown keys, so each command only
 /// carries the fields the matching macOS action edits.
 public struct ClientTaskUpdate: Codable, Sendable, Equatable {
+    public var titleSessionId: String?
     public let requestId: String
     public var title: String?
     public var autoTitleEnabled: Bool?
@@ -147,7 +148,7 @@ public struct ClientTaskUpdate: Codable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case requestId
         case title
-        case autoTitleEnabled
+        case autoTitleEnabled, titleSessionId
         case coordinationEnabled
         case priority
         case mainRoleId = "mainAgentId"

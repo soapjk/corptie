@@ -266,10 +266,14 @@ export function createSessionApplicationComposition({
     } : null,
     observeMemoryDispatch: async (recall, status) => await memoryRecallService.markInjection?.(recall, status),
     bindCreatedSession: async ({ providerId, session, input, context }) => {
-      const created = await store.persistCreatedProviderSession({ providerId, session,
+      const productSession = context.reservedSessionId ? {
+        ...session, id: context.reservedSessionId,
+        external: { ...session.external, sessionId: session.external?.sessionId ?? session.external?.threadId ?? session.id }
+      } : session;
+      const created = await store.persistCreatedProviderSession({ providerId, session: productSession,
         input: { actorId: input.toolHost?.actorId ?? context.actorId ?? null, sessionKind: input.sessionKind },
         context: creationScope(context) });
-      const logical = await ensureLogicalRouteForProviderSession(session, providerId, {
+      const logical = await ensureLogicalRouteForProviderSession(productSession, providerId, {
         instructionSources: input.instructionSources,
         runtimeWorkspaceRoots: input.runtimeWorkspaceRoots,
         approvalPolicy: input.approvalPolicy,
@@ -282,9 +286,12 @@ export function createSessionApplicationComposition({
       const bound = await store.commitCreatedSessionReservation(reference, creationScope(context));
       return { ...reference, session: bound ?? created };
     },
+    resolveRenameReference: id => requireSessionReference(id, { storedRead: true }),
     persistRenamedSession: ({ reference, title }) => store.renameSession(reference.sessionId, title),
     persistModelSelection: input => store.persistSessionModelConfiguration({ ...input, reference: referenceIdentity(input.reference) }),
-    removeSessionBinding: ({ reference }) => store.removeSessionApplicationBinding(referenceIdentity(reference))
+    removeSessionBinding: ({ reference, context }) => context?.reservedSessionId === reference.sessionId
+      ? store.resetStartupSessionBinding(referenceIdentity(reference), context.reason ?? "Session 启动失败。")
+      : store.removeSessionApplicationBinding(referenceIdentity(reference))
   });
   sessionApplicationService.replaySessionErasures = erasure.replay;
   return sessionApplicationService;

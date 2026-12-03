@@ -239,7 +239,7 @@ export class SessionReadRepository {
     const projectedProvider = row.projection_provider_id ?? row.provider;
     const isCodexAppServer = projectedProvider === "codex-app-server";
     const publicId = row.id;
-    const threadId = row.projection_provider_thread_id
+    const threadId = rawStatus.awaitingStartupBinding ? null : row.projection_provider_thread_id
       ?? rawStatus.threadId
       ?? (isCodexAppServer ? String(row.id).replace(/^codex:/, "") : row.id);
     const displayStatus = status;
@@ -310,7 +310,8 @@ export class SessionReadRepository {
       syncHealth,
       progress: displayStatus === "running" || displayStatus === "blocked" ? Number(row.progress) : 1,
       summary: row.summary,
-      canSend: logicalIdentity?.transition_state === "sessionRecovery" ? false : undefined,
+      awaitingStartupBinding: rawStatus.awaitingStartupBinding === true,
+      canSend: rawStatus.awaitingStartupBinding || logicalIdentity?.transition_state === "sessionRecovery" ? false : undefined,
       sendUnavailableReason: logicalIdentity?.transition_state === "sessionRecovery"
         ? "Session recovery is in progress. Sending messages is temporarily unavailable."
         : rawStatus.sendUnavailableReason ?? null,
@@ -331,7 +332,7 @@ export class SessionReadRepository {
       taskId: row.task_id ?? null,
       capabilities: {
         ...normalizedStoredProviderCapabilities(projectedProvider, displayStatus, rawStatus.capabilities),
-        ...(logicalIdentity?.transition_state === "sessionRecovery" ? { canSend: false } : {})
+        ...(rawStatus.awaitingStartupBinding || logicalIdentity?.transition_state === "sessionRecovery" ? { canSend: false } : {})
       },
       rawStatus,
       external: {
