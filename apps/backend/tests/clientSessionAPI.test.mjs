@@ -175,7 +175,7 @@ test("history pages honor byte budgets and retain complete oversized single item
   try {
     const source = Array.from({ length: 40 }, (_, index) => ({ id: String(index), type: "agentMessage", text: "x".repeat(10000) }));
     const api = new ClientSessionAPI({ store: f.store, ...callbacks,
-      readWindow: async () => ({ revision: 5, hasEarlier: false, items: source }) });
+      readWindow: async () => ({ revision: 5, hasEarlier: false, items: source, authoritativeItemIds: source.map(item => item.id) }) });
     const page = await api.messages(identity, "session:test", new URLSearchParams());
     assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 128 * 1024);
     assert.equal(page.items.at(-1).id, "39");
@@ -210,8 +210,8 @@ test("background snapshots and usage-only deltas carry durable usage without Pro
     assert.equal(background.composer, null);
     assert.equal(usageReads, 0);
     assert.equal(composerReads, 0);
-    assert.equal(windowRequests[0].before, 200,
-      "resident push warms the same wide bounded source window used by desktop presentation");
+    assert.equal(windowRequests[0].before, 48,
+      "resident push warms the same bounded source window used by desktop presentation");
 
     api.store.sessionTimelineChangesAfter = () => ({ snapshotRequired: false, baseRevision: 3,
       revision: 3, currentRevision: 3, hasMore: false, changes: [] });

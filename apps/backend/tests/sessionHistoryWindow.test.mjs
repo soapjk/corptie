@@ -11,11 +11,11 @@ const items = (count) => Array.from({ length: count }, (_, index) => ({ id: `ite
 
 test("session snapshot keeps only the newest bounded history window", () => {
   const result = windowSessionItems(items(450));
-  assert.equal(result.items.length, 200);
-  assert.equal(result.items[0].id, "item-250");
+  assert.equal(result.items.length, 48);
+  assert.equal(result.items[0].id, "item-402");
   assert.equal(result.items.at(-1).id, "item-449");
   assert.equal(result.hasMoreHistory, true);
-  assert.equal(result.historyItemsCount, 250);
+  assert.equal(result.historyItemsCount, 402);
 });
 
 test("small session snapshot remains complete", () => {

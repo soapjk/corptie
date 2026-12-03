@@ -6,7 +6,6 @@ import scenarios from "./fixtures/session-sync-v1.json" with {type: "json"};
 import { once, EventEmitter } from "node:events";
 import { createServer } from "node:http";
 import { WebSocket } from "ws";
-import { EXPECTED_SCHEMA_VERSION } from "../src/store/schemaVersion.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { EXPECTED_SCHEMA_VERSION } from "../src/store/schemaVersion.mjs";
 import { readSessionSync } from "../src/store/sessionSyncRead.mjs";

@@ -12,7 +12,7 @@ enum TimelineAnchorWindowLoadResult: Equatable {
 @MainActor
 final class SessionTimelineHistoryController: ObservableObject {
     @Published private(set) var earlierHistoryLoadStateBySessionID: [String: EarlierHistoryLoadState] = [:]
-    private static let historyPageSize = 200
+    private static let historyPageSize = 48
     private var timelineWindowLoadSessionIDs = Set<String>()
     private var earlierHistoryLoadSessionIDs = Set<String>()
     private let baseURL: URL

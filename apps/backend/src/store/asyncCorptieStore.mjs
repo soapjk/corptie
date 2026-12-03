@@ -48,7 +48,16 @@ export class AsyncCorptieStore {
   #openQueues() {
     this.#queueGeneration++;
     const options = this.#options;
+    const maintenance = new Set([
+      "readMemoryExtractionCandidates", "readLegacyMemoryClassificationPage", "readPendingArtifactSearchBodies",
+      "synchronizeMailboxQueuePage", "drainArtifactIndexJobs", "memorySchedulerFinishMemoryExtractionJob"
+    ]);
+    const interactive = new Set([
+      "admitUserMessage", "settleRuntimeQueueDispatch", "beginMessageDispatch", "getSessionReferenceData",
+      "readStoreWriteReceipt", "stageActiveMessageAudits"
+    ]);
     const common = {
+      schedulingClass: method => interactive.has(method) ? "interactive" : maintenance.has(method) ? "maintenance" : "normal",
       ...options, metadata: this.metadata,
       createWorker: options.createWorker ?? (workerData => new Worker(new URL("./storeDomainWorker.mjs", import.meta.url), { workerData })),
       // A lost write response is settled from its durable receipt, and that

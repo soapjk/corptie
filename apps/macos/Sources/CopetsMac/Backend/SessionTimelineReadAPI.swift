@@ -57,6 +57,25 @@ struct SessionTimelineReadAPI {
         }
     }
 
+    func withdrawnMessage(sessionID: String, messageID: String) async throws -> WithdrawnUserMessage {
+        let url = baseURL.appending(path: "sessions/\(sessionID)/timeline/window")
+            .appending(queryItems: [
+                URLQueryItem(name: "anchorKind", value: "item"),
+                URLQueryItem(name: "anchor", value: messageID),
+                URLQueryItem(name: "before", value: "1"),
+                URLQueryItem(name: "after", value: "1")
+            ])
+        let (data, response) = try await urlSession.data(from: url)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            throw BackendError.message(errorMessage(data) ?? "无法读取已撤回消息的原文。")
+        }
+        let window = try JSONDecoder().decode(SessionTimelineWindowResponse.self, from: data)
+        guard let original = window.items.first(where: { $0.id == messageID })?.withdrawnMessage else {
+            throw BackendError.message("无法读取已撤回消息的原文。")
+        }
+        return original
+    }
+
     func fetchStoredDetail(
         for session: TaskSession
     ) async -> Result<(detail: SessionTimelineSnapshot, timelineRevision: Int), Error> {

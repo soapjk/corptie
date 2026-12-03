@@ -189,7 +189,7 @@ export async function clientTaskCommand(api, identity, taskId, command, input, r
       if (current.deletion_status === "deleting") throw Object.assign(new Error("TASK_DELETING"), { code: "TASK_DELETING", status: 409 });
       switch (command) {
         case "update": {
-          const updated = await commands.updateTask(current.id, fields);
+          const updated = await commands.updateTask(current.id, fields, current);
           return { taskId: current.id, title: updated?.title ?? fields.title ?? current.title };
         }
         case "archive": {

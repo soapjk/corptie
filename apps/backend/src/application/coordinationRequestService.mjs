@@ -11,6 +11,15 @@ export class CoordinationRequestService extends AsyncCoordinationPort {
     this.queue=new BackgroundOperationQueue({concurrency,maxPending:64,perOwnerLimit:Math.max(2,concurrency-1)});
     this.running=new Map();this.preparing=new Map();
   }
+  accepts(reference, source = {}, selectedMode) {
+    const session = reference.metadata?.session;
+    if (typeof session?.superAgentEnabled !== "boolean") {
+      return this.store.query("coordinationRequestAccepts", [reference, source]);
+    }
+    return session.superAgentRole === "ordinary"
+      && (selectedMode ?? this.turns.enabled(reference, source))
+      && !["mailbox_event", "session_channel", "automation", "background"].includes(source.type);
+  }
   executeRequestEffect({requestId}) {
     if(this.running.has(requestId))return this.running.get(requestId);
     const controller=new AbortController();this.preparing.set(requestId,controller);

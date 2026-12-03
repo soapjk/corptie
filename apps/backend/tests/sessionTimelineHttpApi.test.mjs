@@ -80,7 +80,7 @@ test("history and anchor windows retain bounded page sizes and defaults", async 
   await f.dispatch("/sessions/public/timeline/window?anchorKind=turn&anchor=turn-id&before=2.8&after=9999&limit=invalid").result;
   assert.deepEqual(f.calls[1], ["window", "public", { anchorKind: "turn", anchorId: "turn-id", before: 2, after: 200, limit: 200 }]);
   await f.dispatch("/sessions/public/timeline/window").result;
-  assert.deepEqual(f.calls[2], ["window", "public", { anchorKind: "item", anchorId: null, before: 40, after: 40, limit: 200 }]);
+  assert.deepEqual(f.calls[2], ["window", "public", { anchorKind: "item", anchorId: null, before: 40, after: 40, limit: 48 }]);
 });
 
 test("read receipts commit before deferred state publishing and failures do not publish", async () => {

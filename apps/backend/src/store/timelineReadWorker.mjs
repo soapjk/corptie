@@ -56,6 +56,7 @@ function execute(operation, input) {
     case "storedTimelineSnapshot": {
       const window = store.getLatestTimelineItemWindow(input.sessionId, {
         limit: input.limit,
+        reason: "history.storedSnapshot",
         provider: input.provider
       });
       return {

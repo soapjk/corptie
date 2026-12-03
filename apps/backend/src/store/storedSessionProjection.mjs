@@ -5,8 +5,10 @@ export function sessionProjectionSelectSQL() {
     projection_task.processing_source AS processing_source,
     CASE WHEN projection_task.current_session_id=sessions.id AND projection_task.archived=0
       THEN projection_task.parent_task_id END AS bound_parent_task_id,
-    COALESCE((SELECT sh.main_session_id FROM coordination_shadow_sessions sh WHERE sh.shadow_session_id=projection_logical.logical_session_id),
-      (SELECT rq.main_session_id FROM coordination_requests rq WHERE rq.shadow_session_id=projection_logical.logical_session_id)) AS projection_shadow_owner,
+    projection_task.coordination_enabled AS super_agent_enabled,
+    projection_task.current_session_id AS mode_owner_session_id,
+    (SELECT sh.main_session_id FROM coordination_shadow_sessions sh WHERE sh.shadow_session_id=projection_logical.logical_session_id) AS projection_summary_owner,
+    (SELECT rq.main_session_id FROM coordination_requests rq WHERE rq.shadow_session_id=projection_logical.logical_session_id) AS projection_request_owner,
     projection_logical.logical_session_id AS projection_logical_session_id,
     projection_logical.transition_state AS projection_transition_state,
     projection_logical.routing_version AS projection_routing_version,

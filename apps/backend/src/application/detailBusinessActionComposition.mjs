@@ -16,7 +16,7 @@ export function createLocalDetailBusinessActionService({ commandAPI, documentSer
       recoverCoordinationShadow: (...args) => projectService.recoverCoordinationShadow?.(...args),
       controlCoordinationRequest: (...args) => projectService.controlCoordinationRequest?.(...args),
       assertCoordinationCanEnable: task => projectService.assertCoordinationCanEnable?.(task),
-      updateTask: (id, fields) => projectService.updateTask(id, fields) }) });
+      updateTask: (id, fields, task) => projectService.updateTask(id, fields, task) }) });
 }
 
 /** One host-owned action profile, never inferred from an ActionRequest. A

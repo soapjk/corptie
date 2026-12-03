@@ -57,7 +57,7 @@ test("concurrent stored Timeline snapshots do not block backend health", { timeo
       if (response.status !== 200) {
         assert.fail(`stored snapshot returned ${response.status}: ${await response.text()}\n${backend.debugOutput}`);
       }
-      return response.arrayBuffer();
+      return response.json();
     }));
     const healthLatencies = [];
     while (performance.now() - startedAt < 1_000) {
@@ -75,7 +75,7 @@ test("concurrent stored Timeline snapshots do not block backend health", { timeo
       `[perf] 12 concurrent wide Timeline snapshots ${elapsed.toFixed(1)}ms; `
       + `maximum health latency ${maximumHealthLatency.toFixed(1)}ms`
     );
-    assert.ok(payloads.every((payload) => payload.byteLength > 1_000_000));
+    assert.ok(payloads.every(payload => payload.session.items.length === 48 && payload.session.hasMoreHistory));
     assert.ok(elapsed < 10_000, `12 wide Session snapshots took ${elapsed.toFixed(1)}ms`);
     assert.ok(
       maximumHealthLatency < 1_000,
@@ -83,7 +83,8 @@ test("concurrent stored Timeline snapshots do not block backend health", { timeo
     );
   } finally {
     backend.kill("SIGTERM");
-    await waitForExit(backend).catch(() => {});
+    const forceExit = setTimeout(() => backend.kill("SIGKILL"), 3000);
+    try { await waitForExit(backend); } finally { clearTimeout(forceExit); }
     await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

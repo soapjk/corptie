@@ -74,7 +74,7 @@ function captureActiveMessageBinding(sessionId, identity) {
 }
 
 async function sendUnifiedSessionMessage(sessionId, input, source = { type: "desktop" }, options = {}) {
-  const { activeAdmission, ...sendOptions } = options;
+  const { activeAdmission, selectedMode, ...sendOptions } = options;
   activeAdmission?.assertBindingCurrent();
   if (!options.fromAgentWorkQueue && !options.agentTask) source = captureDeviceGrant(source);
   const message = normalizeConversationMessage(input);
@@ -130,7 +130,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   logSessionMessageLatency(latencyTrace, "binding_verification_started");
   // Coordination executes through BackgroundAgent, not this Session's native
   // conversation thread. An empty historical thread has no resumable rollout.
-  const hostExecution = await beforeMessageDispatch(() =>
+  const hostExecution = activeAdmission?.superAgentEnabled ?? selectedMode ?? await beforeMessageDispatch(() =>
     sessionApplicationService.coordinationTurns?.enabled(reference, options.agentTask?.source ?? source)) === true;
   if (hostExecution && !sessionApplicationService.coordinationTurns.supported(reference.providerId)) {
     throw Object.assign(new Error("Provider does not support background coordination execution."), {
@@ -262,7 +262,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   if (options.fromAgentWorkQueue !== true) {
     return enqueueUserAgentWork(before, message, source, latencyTrace, reference);
   }
-  if (options.agentTask && await beforeMessageDispatch(() => sessionApplicationService.coordinationRequests?.accepts(reference, source))) {
+  if (options.agentTask && (hostExecution || !sessionApplicationService.coordinationTurns) && await beforeMessageDispatch(() => sessionApplicationService.coordinationRequests?.accepts(reference, source, hostExecution))) {
     const request = await sessionApplicationService.coordinationRequests.admit(reference, message, source,
       await beforeMessageDispatch(() => store.getMessageDelivery(source.deliveryId ?? options.agentTask.source?.deliveryId)), options.agentTask);
     return { accepted: true, queued: false, requestId: request.request_id, sessionId: routedSessionId };
@@ -313,7 +313,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   try {
     result = await withProviderDispatchDeadline((async () => {
       const resolved = await resolvedConversationMessage(reference, message, latencyTrace);
-      const context = { before, latencyTrace, ...(activeAdmission && { directUserIntentContext: activeAdmission.directUserIntentContext }), options: sendOptions, source, submit: options.submit, idempotencyKey: deliveryId, assertDispatchCurrent };
+      const context = { before, latencyTrace, superAgentEnabled: hostExecution, ...(activeAdmission && { directUserIntentContext: activeAdmission.directUserIntentContext }), options: sendOptions, source, submit: options.submit, idempotencyKey: deliveryId, assertDispatchCurrent };
       const sendReceipt = deferClaim
         ? await sessionApplicationService.sendMessageWithClaim(sessionId, resolved, context, claimDispatch, activeAdmission?.reference)
         : await sessionApplicationService.sendMessage(sessionId, resolved, context);
@@ -531,7 +531,9 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
     source: persistedSource,
     createdAt: now()
   };
-  const created = active ? await admitActiveUserMessage(admission, reference, sessionBindingReadinessProbe.dispatchGuard(reference))
+  const mode = reference && sessionApplicationService.coordinationTurns
+    ? await sessionApplicationService.coordinationTurns.enabled(reference, source) : undefined;
+  const created = active ? await admitActiveUserMessage(admission, reference, sessionBindingReadinessProbe.dispatchGuard(reference), mode)
     : await store.admitUserMessage(admission);
   logSessionMessageLatency(latencyTrace, "admission_committed");
   delete persistedSource.clientReceipt;
@@ -547,14 +549,14 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
     if (created.outbox) publishProviderEventOutbox([created.outbox]);
     return finishParentStop(reference, task, stop);
   }
-  if (reference && await sessionApplicationService.coordinationRequests?.accepts(reference, source)) {
+  if (reference && mode !== false && await sessionApplicationService.coordinationRequests?.accepts(reference, source, mode)) {
     const request = await sessionApplicationService.coordinationRequests.admit(reference, message, persistedSource,
       await store.getMessageDelivery(deliveryId), task);
     if (created.outbox) publishProviderEventOutbox([created.outbox]);
     return { accepted: true, queued: false, queuePosition: 0, sessionId: session.id,
       requestId: request.request_id, task: await store.getAgentTask(task.taskId) };
   }
-  registerRuntimeQueuedWork(session.id, task.taskId);
+  registerRuntimeQueuedWork(session.id, task.taskId, mode);
   const queuePosition = created.queuePosition ?? (source.clientReceipt ? null : await runtimeQueuePosition(session.id, task.taskId, { newlyAdmitted: created.inserted === true }));
   logSessionMessageLatency(latencyTrace, "task_enqueued", { queuePosition });
   if (created.outbox) publishProviderEventOutbox([created.outbox]);

@@ -205,7 +205,7 @@ export function handleSessionTimelineHttpRequest({
     );
     const limit = normalizeSessionHistoryLimit(
       url.searchParams.get("limit") ?? DEFAULT_SESSION_HISTORY_WINDOW,
-      DEFAULT_SESSION_HISTORY_WINDOW
+      MAX_SESSION_HISTORY_PAGE
     );
     readSessionTimelineWindow(sessionId, { anchorKind, anchorId, before, after, limit })
       .then((result) => sendJson(response, 200, result))

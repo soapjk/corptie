@@ -49,7 +49,7 @@ export class DatabaseWorkerPool {
   }
 
   readTimelineHistoryPage(input) {
-    return this.#enqueue("timelineHistoryPage", input);
+    return this.#singleFlight("timelineHistoryPage", input);
   }
 
   readTimelineWindow(input) {

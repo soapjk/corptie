@@ -1896,6 +1896,7 @@ projectService.recoverCoordinationShadow = async mainId => {
   await taskCoordinationService.scheduleReports();
   return { recovered: Boolean(result), shadow: await shadowSessionService.summary(mainId) };
 };
+projectService.setSessionMode = (...args) => sessionApplicationService.coordinationTurns.setSessionMode(...args);
 projectService.assertCoordinationCanEnable = task => sessionApplicationService.coordinationTurns.assertCanEnable(task);
 projectService.onCoordinationChanged = async taskId => {
   await sessionApplicationService.coordinationTurns.policyChanged(taskId);

@@ -1,3 +1,4 @@
+import { DEFAULT_SESSION_HISTORY_WINDOW } from "./sessionHistoryWindow.mjs";
 import { publicClientMessage } from "./publicClientMessage.mjs";
 import { imageVariant, deliverImageVariant } from "./messageImagePreview.mjs";
 import { unifiedSearch } from "../store/unifiedSearch.mjs";
@@ -220,7 +221,7 @@ export class ClientSessionAPI {
     const returnedIDs = new Set(items.map((item) => item.id));
     const authoritativeItemIds = window.authoritativeItemIds?.filter((id) => returnedIDs.has(id));
     const supplementalItemIds = window.supplementalItemIds?.filter((id) => returnedIDs.has(id));
-    const authoritativeBefore = window.authoritativeItemIds?.[0] ?? items[0]?.id ?? null;
+    const authoritativeBefore = authoritativeItemIds?.[0] ?? items[0]?.id ?? null;
     const result = {
       schemaVersion: authoritativeItemIds ? 2 : 1,
       sessionId,
@@ -257,11 +258,7 @@ export class ClientSessionAPI {
         };
       }
     }
-    // Match the desktop repository window: keep a wider bounded source window
-    // resident, then let each client expose the last 20 semantic message
-    // weights. A 50-row raw window can collapse to only one or two cards when
-    // a turn contains many reasoning/tool events.
-    const messages = await this.messageWindow(sessionId, { limit: 200 });
+    const messages = await this.messageWindow(sessionId, { limit: DEFAULT_SESSION_HISTORY_WINDOW });
     const capabilities = await this.capabilities(identity, sessionId);
     let composer = null;
     if (includeDetail) {

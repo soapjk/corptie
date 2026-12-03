@@ -20,14 +20,17 @@ export function createRuntimeAgentWorkQueue({
   // A claimed operation is no longer queued, but its Session must remain
   // observable until a durable outcome releases it. This is recovery interest,
   // never permission to dispatch the operation again.
+  const selectedModes = new Map();
   const pendingSettlements = new Map();
   const watchedSessions = new Set();
-  function registerRuntimeQueuedWork(sessionId, taskId) {
+  function registerRuntimeQueuedWork(sessionId, taskId, selectedMode) {
     if (!sessionId || !taskId) return;
+    if (typeof selectedMode === "boolean") selectedModes.set(taskId, selectedMode);
     const ids = queuedBySession.get(sessionId) ?? new Set();
     ids.add(taskId); queuedBySession.set(sessionId, ids);
   }
   function forgetRuntimeQueuedWork(sessionId, taskId) {
+    selectedModes.delete(taskId);
     const ids = queuedBySession.get(sessionId);
     if (!ids) return;
     ids.delete(taskId); if (!ids.size) queuedBySession.delete(sessionId);
@@ -114,7 +117,7 @@ export function createRuntimeAgentWorkQueue({
     }
     return { task, route: resolved };
   }
-  async function admitActiveUserMessage(input, reference, assertBindingCurrent) {
+  async function admitActiveUserMessage(input, reference, assertBindingCurrent, superAgentEnabled) {
     const session = reference.metadata.session;
     const sessionId = session.id;
     if (draining.has(sessionId) || queuedBySession.has(sessionId) || watchedSessions.has(sessionId)
@@ -133,7 +136,7 @@ export function createRuntimeAgentWorkQueue({
             { code: "COMMAND_OUTCOME_UNCERTAIN", dispatchState: "not_sent" });
           assertBindingCurrent();
         };
-        dispatch = dispatchClaimed(task, null, { reference, delivery, directUserIntentContext,
+        dispatch = dispatchClaimed(task, null, { reference, delivery, directUserIntentContext, superAgentEnabled,
           assertBindingCurrent: assertCurrent, projection }).catch(error => {
           logError("agent-work.active-dispatch", error, { sessionId, taskId: task.taskId });
         });
@@ -272,6 +275,7 @@ export function createRuntimeAgentWorkQueue({
     const sessionId = claimed.sessionId;
     const latencyTrace = normalizeSessionMessageLatencyTrace(claimed.source?.latencyTrace ?? {}, { sessionId });
     watchedSessions.add(sessionId);
+    const selectedMode = selectedModes.get(claimed.taskId);
     forgetRuntimeQueuedWork(sessionId, claimed.taskId);
     logSessionMessageLatency(latencyTrace, 'task_claimed');
     try {
@@ -289,7 +293,7 @@ export function createRuntimeAgentWorkQueue({
         turnId = delivered.targetTurnId;
       } else {
         const response = await sendUnifiedSessionMessage(claimed.sessionId, claimed.source?.messageContent ?? claimed.text,
-          claimed.source, { fromAgentWorkQueue: true, agentTask: claimed, latencyTrace, ...(activeAdmission && { activeAdmission }) });
+          claimed.source, { fromAgentWorkQueue: true, agentTask: claimed, selectedMode, latencyTrace, ...(activeAdmission && { activeAdmission }) });
         turnId = response.result?.turnId ?? response.result?.turn?.id ?? null;
       }
       await store.settleRuntimeQueueDispatch(claimed, { state: 'started', turnId });

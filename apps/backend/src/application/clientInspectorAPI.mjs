@@ -241,7 +241,7 @@ export class ClientInspectorAPI {
         if (fields.mainAgentId && !((await this.databaseStore.getProject(scope.projectId))?.contributorAgentIds ?? []).includes(fields.mainAgentId)) {
           throw deviceError("AGENT_OUTSIDE_PROJECT", 403);
         }
-        return this.updateTask(task.id, fields);
+        return this.updateTask(task.id, fields, task);
       }
       case "task.reclaimWorktree": {
         if (!task) throw deviceError("TASK_REQUIRED", 409);

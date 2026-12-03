@@ -1,3 +1,4 @@
+import { requiresCoordinationReview } from "../domain/coordinationDelegation.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { CoordinationReadService, COORDINATION_READ_QUERY_SCHEMA, COORDINATION_READ_TOOLS } from "./coordinationReadService.mjs";
 import { AsyncCoordinationPort, installCoordinationMethods } from "./asyncCoordinationServices.mjs";
@@ -61,6 +62,7 @@ export class CoordinationTurnService extends AsyncCoordinationPort {
     for(const value of Object.values(this.timing))if(!Number.isInteger(value)||value<1)throw new TypeError('Invalid coordination timing policy.');
     this.now=options.now??Date.now;this.schedule=options.schedule??setTimeout;this.cancelTimer=options.cancelTimer??clearTimeout;
     this.readOnly=new CoordinationReadService({store:options.store,mailbox:options.dispatch.mailbox,contextRead:options.contextRead,artifacts:options.artifacts,checklists:options.checklists,verificationBudget:options.dispatch.verificationBudget});
+    this.modeChanges = new Map();
     this.active=new Map();this.nativeAdmissions=new Set();
   }
   supported(providerId){try{return this.registry.supports(providerId,AGENT_PROVIDER_CAPABILITIES.BACKGROUND_PROMPT)&&this.registry.get(providerId).descriptor.metadata?.backgroundExecutionPolicies?.includes('no-tools')===true;}catch{return false;}}
@@ -80,14 +82,39 @@ export class CoordinationTurnService extends AsyncCoordinationPort {
     if(this.nativeAdmissions.has(reference.sessionId))throw failure('COORDINATION_SWITCH_BUSY','当前请求正在启动，请稍后重试开启协调模式。');
     if(!this.supported(reference.providerId))throw failure('COORDINATION_ISOLATION_UNSUPPORTED','当前 Provider 不支持强协调模式，未开启。');
   }
-  async admitMessage(reference, source) {
+  setSessionMode(taskId, sessionId, enabled) {
+    const previous = this.modeChanges.get(taskId);
+    const change = { sessionId, enabled, previous };
+    this.modeChanges.set(taskId, change);
+    return committed => {
+      if (committed) delete change.previous;
+      else change.rejected = true;
+      let latest = this.modeChanges.get(taskId);
+      while (latest?.rejected) latest = latest.previous;
+      if (latest) this.modeChanges.set(taskId, latest);
+      else this.modeChanges.delete(taskId);
+    };
+  }
+  enabled(reference, source = null) {
+    const session = reference.metadata?.session;
+    if (typeof session?.superAgentEnabled !== "boolean") {
+      // Internal recovery references predating a prepared Session snapshot.
+      return this.store.query("coordinationTurnEnabled", [reference, source]);
+    }
+    if (session.superAgentRole === "request") return false;
+    if (session.superAgentRole === "summary") return requiresCoordinationReview(source);
+    const changed = this.modeChanges.get(session.taskId);
+    return changed && (changed.sessionId ?? session.modeOwnerSessionId) === reference.sessionId
+      ? changed.enabled : session.superAgentEnabled;
+  }
+  async admitMessage(reference, source, selectedMode) {
     const id = reference.sessionId;
     const available = !this.nativeAdmissions.has(id) && !this.active.has(id);
     // Reserve before the asynchronous policy read so enabling coordination
     // cannot slip between that read and admission to an ordinary turn.
     if (available) this.nativeAdmissions.add(id);
     try {
-      if (await this.enabled(reference, source)) {
+      if (selectedMode ?? await this.enabled(reference, source)) {
         if (available) this.nativeAdmissions.delete(id);
         return { coordinated: true };
       }

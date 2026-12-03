@@ -62,7 +62,7 @@ export function startClientDeviceGateway({
         providers: () => agentProviderRegistry.descriptors().map(descriptor => ({ id: descriptor.id, name: descriptor.displayName,
           available: [AGENT_PROVIDER_CAPABILITIES.SESSION_CREATE, AGENT_PROVIDER_CAPABILITIES.SESSION_RESUME,
             AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND].every(capability => agentProviderRegistry.supports(descriptor.id, capability)) })),
-        switchProvider: switchSessionProvider, updateTask: (id, fields) => projectService.updateTask(id, fields),
+        switchProvider: switchSessionProvider, updateTask: (id, fields, task) => projectService.updateTask(id, fields, task),
         inspectTaskWorktree, reclaimTaskWorktree, readSessionWorktree, setWorktreeAutoFollow,
         importFile: inspectorFileImporter({ store, references: sessionContextReferenceService, artifacts: artifactService }) }),
       send: sendUnifiedSessionMessage, admitReliableMessage, captureActiveMessageBinding, stop: interruptUnifiedSession,
@@ -192,7 +192,7 @@ export function startClientDeviceGateway({
         createProject: input => projectInitializationService.createForClient(input),
         inspectProjectLocalState: projectId => projectInitializationService.localState(projectId),
         repairProjectLocalState: projectId => projectInitializationService.localState(projectId, { repair: true }),
-        updateTask: (taskId, patch) => projectService.updateTask(taskId, patch),
+        updateTask: (taskId, patch, task) => projectService.updateTask(taskId, patch, task),
         setTaskArchived: async (taskId, archived) => {
           const task = await setTaskArchivedForEntityRoutes(taskId, archived);
           projectService.emit("TaskChanged", task, archived ? "archived" : "unarchived");

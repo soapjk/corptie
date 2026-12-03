@@ -1,3 +1,4 @@
+import { DEFAULT_SESSION_HISTORY_WINDOW } from "../application/sessionHistoryWindow.mjs";
 import { supportsMessageAppend } from "../contracts/sessionSyncWire.mjs";
 import { publicClientMessage } from "../application/publicClientMessage.mjs";
 import { publicTurnFailureMessage } from "../domain/providerFailureText.mjs";
@@ -114,7 +115,7 @@ export function readSessionSync(store, sessionId, after) {
     }
   }
   const session = store.getSession(sessionId);
-  const window = store.getLatestTimelineItemWindow(sessionId, { limit: 100, provider: session.external?.provider });
+  const window = store.getLatestTimelineItemWindow(sessionId, { limit: DEFAULT_SESSION_HISTORY_WINDOW, reason: after == null ? "history.syncOpen" : "history.syncGap", provider: session.external?.provider });
   const turns = store.selectAll("SELECT * FROM session_turns WHERE session_id=? ORDER BY updated_at DESC LIMIT 100", [sessionId]).reverse();
   const active = turns.findLast(turn => ["running","blocked"].includes(turn.execution_status))?.turn_id
     ?? session.external?.activeTurnId;

@@ -883,8 +883,8 @@ export class CorptieStore {
     return agent;
   }
 
-  selectAll(sql, params = []) {
-    return this.db.all(sql, params, queryCallerSource());
+  selectAll(sql, params = [], source) {
+    return this.db.all(sql, params, source ?? queryCallerSource());
   }
 
   selectOne(sql, params = []) {

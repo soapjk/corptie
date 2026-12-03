@@ -771,7 +771,7 @@ export class SessionApplicationService {
           taskId: agentTask.taskId, source: { coordinationContinuation: agentTask.source.coordinationContinuation }
         } } });
       }
-      const admission = await this.coordinationTurns?.admitMessage(reference, source);
+      const admission = await this.coordinationTurns?.admitMessage(reference, source, context.superAgentEnabled);
       coordinated = admission?.coordinated;
       releaseNativeAdmission = admission?.release;
     } catch (error) {
@@ -853,7 +853,7 @@ export class SessionApplicationService {
     try {
       // A toggle that raced asynchronous context/tool preparation must not
       // admit one last unrestricted execution.
-      if (await this.coordinationTurns?.enabled(dispatchReference, context.options?.agentTask?.source ?? context.source)) {
+      if (context.superAgentEnabled === undefined && await this.coordinationTurns?.enabled(dispatchReference, context.options?.agentTask?.source ?? context.source)) {
         contextReceipt.reject();
         await claim?.([]);
         context.assertDispatchCurrent?.();

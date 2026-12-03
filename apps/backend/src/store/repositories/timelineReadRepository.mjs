@@ -333,10 +333,10 @@ export class TimelineReadRepository {
   }
 
   latestTimelineRowsWithConversationBoundaries(sessionId, pageLimit) {
-    return this.latestTimelineWindowWithConversationBoundaries(sessionId, pageLimit).rows;
+    return this.latestTimelineWindowWithConversationBoundaries(sessionId, pageLimit, "history.items").rows;
   }
 
-  latestTimelineWindowWithConversationBoundaries(sessionId, pageLimit) {
+  latestTimelineWindowWithConversationBoundaries(sessionId, pageLimit, reason) {
     const columns = `id, turn_id, ${TURN_STATUS_COLUMN}, type, title, text, options_json,
                      raw_metadata_json, binding_id, presentation_role, presentation_text,
                      status, created_at`;
@@ -354,7 +354,7 @@ export class TimelineReadRepository {
          LIMIT ?
        )
        ORDER BY created_at ASC, id ASC`,
-      [sessionId, pageLimit]
+      [sessionId, pageLimit], reason
     );
     const representedTurns = [...new Set(baseRows
       .filter((row) => row.type !== "userMessage" && row.type !== "agentMessage")
@@ -563,9 +563,9 @@ export class TimelineReadRepository {
     };
   }
 
-  getLatestTimelineItemWindow(sessionId, { limit = 200, provider = "" } = {}) {
+  getLatestTimelineItemWindow(sessionId, { limit = 200, provider = "", reason = "history.latest" } = {}) {
     const pageLimit = Math.floor(Math.max(1, Math.min(200, Number(limit) || 200)));
-    const timelineWindow = this.latestTimelineWindowWithConversationBoundaries(sessionId, pageLimit);
+    const timelineWindow = this.latestTimelineWindowWithConversationBoundaries(sessionId, pageLimit, reason);
     const { rows, authoritativeItemIds, supplementalItemIds } = timelineWindow;
     // An existing Session with no Timeline items still has a valid, fully
     // authoritative local window. Returning null used to route the read into

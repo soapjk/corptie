@@ -50,13 +50,40 @@ export class ProjectApplicationService {
     let result=await this.#call("projectTaskGetTask",...args);
     return result;
   }
-  async updateTask(...args) {
-    if (args[1]?.coordinationEnabled === true && this.assertCoordinationCanEnable) {
-      const current = await this.getTask(args[0]);
-      if (!current.coordination_enabled) await this.assertCoordinationCanEnable(current);
+  #modeSelections = new Map();
+  async updateTask(id, patch, knownTask) {
+    if (typeof patch?.coordinationEnabled !== "boolean") return this.#saveTask(id, patch);
+    // Sequence selection/validation, not persistence: a slow write cannot hold
+    // the Session's mode lock or delay dispatch after a selection is admitted.
+    const select = async () => {
+      let task = knownTask;
+      if (patch.coordinationEnabled && this.assertCoordinationCanEnable) {
+        task ??= await this.getTask(id);
+        if (!task.coordination_enabled) await this.assertCoordinationCanEnable(task);
+      }
+      const finishMode = this.setSessionMode?.(id, task?.current_session_id, patch.coordinationEnabled);
+      return { saving: this.#saveTask(id, patch, finishMode) };
+    };
+    const previous = this.#modeSelections.get(id);
+    const selection = previous ? previous.catch(() => {}).then(select) : select();
+    this.#modeSelections.set(id, selection);
+    try {
+      const { saving } = await selection;
+      return await saving;
+    } finally {
+      if (this.#modeSelections.get(id) === selection) this.#modeSelections.delete(id);
     }
-    const result = await this.#call("projectTaskUpdateTask", ...args);
-    if (result.refusal) throw Object.assign(new Error(result.refusal.message), result.refusal);
+  }
+  async #saveTask(id, patch, finishMode) {
+    let result;
+    try {
+      result = await this.#call("projectTaskUpdateTask", id, patch);
+      if (result.refusal) throw Object.assign(new Error(result.refusal.message), result.refusal);
+    } catch (error) {
+      if (error.outcome !== "unknown") finishMode?.(false);
+      throw error;
+    }
+    finishMode?.(true);
     if (result.coordinationChanged) await this.onCoordinationChanged?.(result.value.id);
     if (!result.unchanged) this.emit("TaskChanged", result.value, "updated");
     return result.value;

@@ -1167,11 +1167,7 @@ struct SessionConversationSurface: View {
                     else {
                         // The public timeline only exposes the withdrawal marker.
                         // Read editable content locally on explicit user action.
-                        let result = try await backendClient.fetchStoredDetail(for: target).get()
-                        guard let original = result.detail.items.first(where: { $0.id == messageID })?.withdrawnMessage else {
-                            throw BackendError.message("无法读取已撤回消息的原文。")
-                        }
-                        message = original
+                        message = try await backendClient.withdrawnMessage(sessionID: target.id, messageID: messageID)
                     }
                     guard acceptsPresentationUpdates, selectedSession?.id == target.id else { return }
                     let draft = composerDraftRepository.draft(for: target.id)

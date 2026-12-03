@@ -96,7 +96,9 @@ export class NamedDatabaseQueue {
     if (options.signal?.aborted) return Promise.reject(notSubmitted("STORE_CANCELLED", "The database operation was cancelled."));
     // A receipt lookup is how the port recovers a lost write response, so it may
     // not be dropped just because user traffic filled the queue.
-    if (!options.internal && this.queue.length >= this.options.capacity) return Promise.reject(notSubmitted("STORE_QUEUE_FULL", "The database queue is full."));
+    const schedulingClass = this.options.schedulingClass?.(method) ?? "normal";
+    const queueLimit = schedulingClass === "maintenance" ? Math.max(1, this.options.capacity - 1) : this.options.capacity;
+    if (!options.internal && this.queue.length >= queueLimit) return Promise.reject(notSubmitted("STORE_QUEUE_FULL", "The database queue is full."));
     const operationKind = options.kind ?? this.options.operationKind?.(method) ?? this.kind;
     if (!["read", "write"].includes(operationKind)) {
       return Promise.reject(notSubmitted("STORE_OPERATION_UNSUPPORTED", "The operation has no declared execution kind."));
@@ -106,7 +108,7 @@ export class NamedDatabaseQueue {
       return Promise.reject(notSubmitted("STORE_REQUEST_ID_INVALID", "A bounded request identity is required."));
     }
     return new Promise((resolve, reject) => {
-      const request = { requestId, method, kind: operationKind, internal: options.internal === true,
+      const request = { requestId, method, schedulingClass, kind: operationKind, internal: options.internal === true,
         replayed: options.replayed === true,
         args: structuredClone(args), runtimeConfiguration: options.runtimeConfiguration == null ? undefined : structuredClone(options.runtimeConfiguration), options, resolve, reject, settled: false };
       request.finish = (error, result) => {
@@ -157,8 +159,19 @@ export class NamedDatabaseQueue {
         }
       }
       if (!slot.ready || slot.current || slot.retiring) continue;
+      let next = 0;
+      if (this.queue[0].schedulingClass === "maintenance") {
+        // Leave one reader available to interactive work. On the single writer,
+        // only overtake deferrable maintenance; ordinary writes retain FIFO.
+        const busy = this.slots.filter(worker => worker?.current).length;
+        const reserveReader = this.kind === "read" && this.slots.length > 1 && busy >= this.slots.length - 1;
+        const foreground = this.queue.findIndex(request => request.schedulingClass !== "maintenance");
+        if (foreground >= 0) next = foreground;
+        else if (reserveReader) continue;
+      }
       slot.worker.ref?.();
-      const request = slot.current = this.queue.shift();
+      const [request] = this.queue.splice(next, 1);
+      slot.current = request;
       request.slot = slot;
       clearTimeout(request.queueTimer);
       request.queueWaitMs = Date.now() - request.queuedAt;

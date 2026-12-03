@@ -251,3 +251,35 @@ test("database Worker errors retain the originating SQLite diagnostics", () => {
   assert.equal(restored.errcode, 5);
   assert.equal(restored.errstr, original.errstr);
 });
+
+test("memory extraction leaves a reader for message dispatch and its receipt", async () => {
+  const workers = [], submitted = [];
+  const queue = new NamedDatabaseQueue({
+    kind: "read", size: 2, capacity: 4, metadata: {},
+    schedulingClass: method => method === "extract" ? "maintenance" : "interactive",
+    createWorker() {
+      const worker = new EventEmitter();
+      worker.terminate = async () => {};
+      worker.postMessage = message => submitted.push({ worker, message });
+      workers.push(worker);
+      setImmediate(() => worker.emit("message", { type: "ready" }));
+      return worker;
+    }
+  });
+  const finish = index => {
+    const { worker, message } = submitted[index];
+    worker.emit("message", { type: "result", requestId: message.requestId,
+      payload: new TextEncoder().encode(JSON.stringify({ value: message.method })) });
+  };
+  try {
+    await queue.initialize();
+    const a = queue.request("extract", []), b = queue.request("extract", []);
+    const interactive = queue.request("session", []);
+    assert.deepEqual(submitted.map(x => x.message.method), ["extract", "session"]);
+    finish(1);
+    assert.equal(await interactive, "session");
+    finish(0);
+    finish(2);
+    await Promise.all([a,b]);
+  } finally { await queue.close(); }
+});

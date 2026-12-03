@@ -896,6 +896,10 @@ final class BackendClient: ObservableObject {
         SessionTimelineRepository.shared.rebindProviderIdentity(for: session)
     }
 
+    func withdrawnMessage(sessionID: String, messageID: String) async throws -> WithdrawnUserMessage {
+        try await timelineReadAPI.withdrawnMessage(sessionID: sessionID, messageID: messageID)
+    }
+
     func fetchStoredDetail(
         for session: TaskSession
     ) async -> Result<(detail: SessionTimelineSnapshot, timelineRevision: Int), Error> {
