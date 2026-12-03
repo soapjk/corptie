@@ -1,3 +1,4 @@
+import { acpContentText } from "../../adapters/acpTimeline.mjs";
 import { randomUUID } from "node:crypto";
 import { logError } from "../../utils/errorDiagnostics.mjs";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -22,8 +23,8 @@ export function createNativeAcpProvider({ id, displayName, executable, args, env
       const session = await openAcpConversation({ ...launch, cwd: input.cwd,
         onDisconnect: () => sessions.delete(state.session?.id),
         onUpdate(update) {
-          if (state.turn && update.sessionUpdate === "agent_message_chunk" && update.content?.type === "text") {
-            state.turn.text += update.content.text;
+          if (state.turn && update.sessionUpdate === "agent_message_chunk" && acpContentText(update.content)) {
+            state.turn.text += acpContentText(update.content);
           }
         }
       }, { cwd: input.cwd });
@@ -46,6 +47,10 @@ export function createNativeAcpProvider({ id, displayName, executable, args, env
         try {
           const result = await state.session.prompt([{ type: "text", text: prompt }]);
           if (result.stopReason === "cancelled") terminal = "turn.cancelled";
+          else if (result.stopReason !== "end_turn") {
+            terminal = "turn.failed";
+            error = "ACP: " + result.stopReason;
+          }
           if (turn.text) {
             const item = { id: turn.id + ":answer", turnId: turn.id, type: "agentMessage", text: turn.text, status: "completed" };
             await ingest(reference, { turnId: turn.id, type: "assistant.message.completed", itemId: item.id, payload: { item } });
@@ -78,8 +83,8 @@ export function createNativeAcpProvider({ id, displayName, executable, args, env
           signal: AbortSignal.timeout(30_000),
           onPermission: () => ({ outcome: { outcome: "cancelled" } }),
           onUpdate(update) {
-            if (update.sessionUpdate === "agent_message_chunk" && update.content?.type === "text") {
-              reply += update.content.text;
+            if (update.sessionUpdate === "agent_message_chunk" && acpContentText(update.content)) {
+              reply += acpContentText(update.content);
             }
           }
         }, { cwd });

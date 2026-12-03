@@ -277,6 +277,7 @@ export class ClaudeAgentManager {
       occurredAt: session.updatedAt
     });
     console.log(`[claude-acp] send queued id=${id} chars=${value.length}`);
+    session.acpPlans = new Map();
     session.queryTask = conversation.prompt(content, { corptie: { turnId } }).then(result => {
       if (session.query !== conversation || session.interruptRequested) return;
       if (result.stopReason === "cancelled") {
@@ -284,6 +285,8 @@ export class ClaudeAgentManager {
         session.phase = "ready";
         session.status = "complete";
         this.notifyTurnSettled(session, { turnId, status: "cancelled" });
+      } else if (result.stopReason !== "end_turn") {
+        throw new Error("ACP: " + result.stopReason);
       } else {
         this.settleClaudeResult(session, { turnId, succeeded: true });
       }

@@ -33,14 +33,18 @@ export function acpMcpServers(servers = {}) {
 // the attachment. Ignore transcript replay while attaching a stored session.
 export async function openAcpConversation(options, setup, connect = connectAcpAgent) {
   let session;
+  let config;
   const connection = await connect({ ...options,
     onUpdate: ({ sessionId, update }) => {
-      if (session && sessionId === session.id) options.onUpdate?.(update);
+      if (!session || sessionId !== session.id) return;
+      if (update.sessionUpdate === "config_option_update") config = update.configOptions;
+      if (update.sessionUpdate === "current_mode_update" && session.setup.modes) session.setup.modes.currentModeId = update.currentModeId;
+      options.onUpdate?.(update);
     }
   });
   try {
     session = await openAcpSession(connection, setup);
-    let config = session.setup.configOptions ?? [];
+    config = session.setup.configOptions ?? [];
     return {
       ...session,
       close: connection.close,

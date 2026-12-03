@@ -361,3 +361,29 @@ test("revocation during native configuration prevents the ACP prompt", async t =
   await assert.rejects(send, /revoked/);
   assert.equal(f.calls.some(([method]) => method === "session/prompt"), false);
 });
+
+test("ACP asynchronous questions remain message-mode cards after turn completion", async t => {
+  const prompt = Promise.withResolvers();
+  const f = fixture(method => method === "session/prompt" ? prompt.promise : undefined);
+  t.after(() => f.runtime.close());
+  await f.runtime.startThread({ cwd: "/work" });
+  const pending = f.runtime.startTurn("session", "ask");
+  await new Promise(resolve => setImmediate(resolve));
+  const options = f.connections[0].options;
+  const update = payload => options.onUpdate({ sessionId: "session", update: payload });
+  update({ sessionUpdate: "agent_message_chunk", messageId: "ask-1", content: { type: "text", text: "Choose" } });
+  await pending;
+  const done = f.runtime.sessions.get("session").turn.done;
+  await options.onElicitation({ params: { sessionId: "session", mode: "form",
+    _meta: { codex: { delivery: "async", messageId: "ask-1", questions: [{title: "Choose", options: ["A", "B"]}] } } } });
+  update({sessionUpdate: "plan_update", plan: {type: "items", planId: "p", entries: [{content: "check", status: "pending"}]}});
+  update({sessionUpdate: "plan_removed", planId: "p"});
+  assert.deepEqual(f.events.filter(e => e.method === "turn/plan/updated").map(e => e.params.plan.length), [1, 0]);
+  prompt.resolve({ stopReason: "end_turn" });
+  await done;
+  const card = f.runtime.liveItemForThread("session", "ask-1");
+  assert.equal(card.type, "userInput");
+  assert.equal(card.userInput.responseMode, "message");
+  assert.equal(card.userInput.isBlocking, false);
+  assert.equal(card.status, "pending");
+});

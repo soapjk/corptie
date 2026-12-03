@@ -1,5 +1,5 @@
 import { readStartupGateway } from "../../application/startupGatewayAttachment.mjs";
-import { acpNoticeItem } from "../../adapters/acpTimeline.mjs";
+import { acpNoticeItem, acpContentText, acpToolContentText, acpPlanSnapshot } from "../../adapters/acpTimeline.mjs";
 import { mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -8,7 +8,7 @@ import Ajv from "ajv";
 import { join } from "node:path";
 import { runCodexStateOperation } from "../../runtime/codexStateWorkerRunner.mjs";
 import { codexUserInputItem } from "../../adapters/codexUserInput.mjs";
-import { elicitationInput, elicitationResponse } from "../../application/structuredInteraction.mjs";
+import { asyncQuestionInput, elicitationInput, elicitationResponse } from "../../application/structuredInteraction.mjs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { acpMcpServers, acpPromptContent, openAcpConversation } from "../../adapters/acpConversation.mjs";
@@ -263,7 +263,8 @@ export class CodexProviderRuntime {
       this.schedulePendingRetryCheck(record, turn);
       turn.done = result.then(reply => {
         this.markStarted(record, turn);
-        return this.finish(record, turn, reply.stopReason === "end_turn" ? "completed" : reply.stopReason === "cancelled" ? "interrupted" : "failed");
+        return this.finish(record, turn, reply.stopReason === "end_turn" ? "completed" : reply.stopReason === "cancelled" ? "interrupted" : "failed",
+          ["end_turn", "cancelled"].includes(reply.stopReason) ? undefined : new Error("ACP: " + reply.stopReason));
       }, error => {
         if (turn.started) return this.finish(record, turn, "failed", error);
         clearTimeout(turn.retryTimer);
@@ -355,26 +356,26 @@ export class CodexProviderRuntime {
     const turn = record.turn;
     if (!turn) return;
     const kind = update.sessionUpdate;
+    const plan = acpPlanSnapshot(turn, update);
     if (kind === "notice") {
       this.emit(record, "item/completed", { item: { id: randomUUID(), ...acpNoticeItem(update) } });
       return;
     }
     if (kind === "user_message_chunk") this.markStarted(record, turn);
-    if (["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan"].includes(kind)) this.markProgress(record);
+    if (["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update"].includes(kind) || plan) this.markProgress(record);
     if (kind === "user_message_chunk" && !turn.userMessageId && update.messageId && update.content?.type === "text"
       && update.content.text === turn.userText) {
       turn.userMessageId = update.messageId;
       this.emit(record, "item/started", { item: { id: update.messageId, type: "userMessage", content: [update.content] } });
-    } else if (kind === "plan") {
-      this.emit(record, "turn/plan/updated", { plan: update.entries.map(entry => ({
-        step: entry.content, status: entry.status === "in_progress" ? "inProgress" : entry.status
-      })), providerEventId: randomUUID() });
-    } else if (["agent_message_chunk", "agent_thought_chunk"].includes(kind) && update.content?.type === "text") {
+    } else if (plan) {
+      this.emit(record, "turn/plan/updated", { plan: plan.steps.map(({text, status}) => ({ step: text, status })),
+        explanation: plan.explanation, providerEventId: randomUUID() });
+    } else if (["agent_message_chunk", "agent_thought_chunk"].includes(kind) && acpContentText(update.content)) {
       const type = kind === "agent_message_chunk" ? "agentMessage" : "reasoning";
       const id = update.messageId ?? turn.id + ":" + type;
       const item = turn.items.get(id) ?? { id, type, text: "" };
       const first = !turn.items.has(id);
-      item.text += update.content.text;
+      item.text += acpContentText(update.content);
       if (type === "reasoning") item.content = [item.text];
       if (type === "agentMessage") item.phase = update._meta?.jetbrains?.air?.phase ?? "final_answer";
       turn.items.set(id, item);
@@ -398,8 +399,7 @@ export class CodexProviderRuntime {
       const changes = update.content?.filter(part => part.type === "diff").map(part => ({
         path: part.path, kind: { type: "update" }, diff: part.newText
       }));
-      const output = update.content?.filter(part => part.type === "content" && part.content?.type === "text")
-        .map(part => part.content.text).join("\n");
+      const output = update.content?.map(acpToolContentText).filter(Boolean).join("\n");
       const type = changes?.length ? "fileChange" : previous?.type ?? (update.kind === "execute" ? "commandExecution" : "mcpToolCall");
       const item = { ...previous, id, type, status: update.status ?? previous?.status,
         tool: update.title ?? previous?.tool, arguments: update.rawInput ?? previous?.arguments,
@@ -415,7 +415,27 @@ export class CodexProviderRuntime {
   elicitation(record, { params, signal }) {
     if (!record.turn || (params.sessionId && params.sessionId !== record.id) || signal?.aborted) return { action: "cancel" };
     let interaction;
-    try { interaction = elicitationInput(params); } catch { return { action: "cancel" }; }
+    try {
+      const source = params._meta?.codex;
+      if (params.mode === "form" && source?.delivery === "async") {
+        // Preserve the native message identity: replay and live delivery
+        // must address the same durable, independently answerable card.
+        const item = { ...record.turn.items.get(source.messageId), id: source.messageId,
+          type: "agentMessage", phase: "final_answer", delivery: "async", questions: source.questions };
+        const model = asyncQuestionInput(item);
+        if (!model || !item.id) throw new Error("异步问题缺少消息标识或问题定义。");
+        item.text ??= model.questions.map(q => q.question).join("\n");
+        record.turn.items.set(item.id, item);
+        this.emit(record, "item/completed", { item });
+        // Corptie answers message-mode cards through the Session queue.
+        // Release the transient form without sending a second answer.
+        return { action: "cancel" };
+      }
+      interaction = elicitationInput(params);
+    } catch (error) {
+      this.emit(record, "item/completed", { item: { id: randomUUID(), type: "warning", text: error.message, status: "completed" } });
+      return { action: "cancel" };
+    }
     this.markProgress(record);
     const requestId = randomUUID();
     const item = codexUserInputItem(record.id, { interaction, requestId, params: { turnId: record.turn.id } });

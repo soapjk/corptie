@@ -45,13 +45,22 @@ export function elicitationInput(request) {
   if (schema.additionalProperties != null && typeof schema.additionalProperties !== "boolean") throw interactionError("暂不支持动态字段。");
   if (!Array.isArray(required) || required.some(key => !Object.hasOwn(schema.properties, key))) throw interactionError();
   const questions = Object.entries(schema.properties).map(([key, field], i) => {
-    if (!field || Object.keys(field).some(k => !["type", "title", "description", "enum", "enumNames", "default", "minLength", "maxLength", "minimum", "maximum", "format"].includes(k))) throw interactionError("表单字段含暂不支持的约束。");
+    if (!field || Object.keys(field).some(k => !["type", "title", "description", "enum", "enumNames", "default", "minLength", "maxLength", "minimum", "maximum", "format", "_meta", "oneOf"].includes(k))) throw interactionError("表单字段含暂不支持的约束。");
     if (!["string", "number", "integer", "boolean"].includes(field.type)) throw interactionError("暂不支持嵌套表单或数组字段。");
     if (field.enum != null && (!Array.isArray(field.enum) || !field.enum.length || field.enum.some(v => typeof v !== (field.type === "integer" ? "number" : field.type)))) throw interactionError("无效的枚举字段。");
     if (field.format && !["email", "uri", "date", "date-time"].includes(field.format)) throw interactionError("暂不支持该字段格式。");
-    const labels = field.enum ? field.enum.map(String) : field.type === "boolean" ? ["true", "false"] : null;
+    let choices;
+    if (field.oneOf !== undefined) {
+      if (field.type !== "string" || field.enum != null || !Array.isArray(field.oneOf) || !field.oneOf.length
+        || field.oneOf.some(option => !option || typeof option.const !== "string"
+          || Object.keys(option).some(key => !["const", "title", "description"].includes(key)))) {
+        throw interactionError("不支持的选项结构。");
+      }
+      choices = field.oneOf.map(option => option.const);
+    }
+    const labels = choices ?? (field.enum ? field.enum.map(String) : field.type === "boolean" ? ["true", "false"] : null);
     return question(`field-${i}`, [field.title ?? key, field.description, i === 0 ? text : null].filter(Boolean).join("\n"), labels,
-      { required: required.includes(key) });
+      { required: required.includes(key), isSecret: field._meta?.codex?.isSecret === true });
   });
   const input = publicUserInput({ schemaVersion: 1, kind: "form", isBlocking: true, canCancel: true, questions });
   if (!input) throw interactionError("表单超出支持的字段数量或长度。");

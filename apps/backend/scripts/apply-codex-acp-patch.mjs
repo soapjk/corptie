@@ -23,6 +23,7 @@ if (!readFileSync(join(cwd, "dist/index.js"), "utf8").includes('"corptie-read-qu
 }
 applyPatch("./codex-acp-turn-start.patch");
 applyPatch("./codex-acp-read-thread.patch");
+applyPatch("./codex-acp-async-question.patch");
 
 const claudeManifest = require.resolve("@agentclientprotocol/claude-agent-acp/package.json");
 if (require(claudeManifest).version !== "0.113.0") throw new Error("Review the Claude prompt UUID patch before changing the adapter version.");

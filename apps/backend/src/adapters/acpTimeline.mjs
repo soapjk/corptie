@@ -1,3 +1,43 @@
+// Preserve textual resource contents and identify binary blocks without
+// copying base64 payloads into timeline text.
+export function acpContentText(block) {
+  switch (block?.type) {
+    case "text": return block.text;
+    case "resource_link": return [block.name, block.uri].filter(Boolean).join(" · ");
+    case "resource": return block.resource?.text ?? block.resource?.uri;
+    case "image": return "[图片 · " + block.mimeType + "]";
+    case "audio": return "[音频 · " + block.mimeType + "]";
+    default: return "";
+  }
+}
+
+export function acpToolContentText(part) {
+  switch (part.type) {
+    case "content": return acpContentText(part.content);
+    case "diff": return part.path;
+    case "terminal": return part.terminalId;
+    case "session": return part.sessionId;
+    default: return "";
+  }
+}
+
+export function acpPlanSnapshot(owner, update) {
+  const kind = update.sessionUpdate;
+  if (!["plan", "plan_update", "plan_removed"].includes(kind)) return null;
+  const plans = owner.acpPlans ??= new Map();
+  if (kind === "plan") plans.clear();
+  if (kind === "plan_removed") plans.delete(update.planId);
+  else plans.set(update.plan?.planId ?? "", update.plan ?? { type: "items", entries: update.entries });
+  const steps = [];
+  const descriptions = [];
+  for (const plan of plans.values()) {
+    if (plan.type === "markdown") descriptions.push(plan.content);
+    else for (const entry of plan.entries ?? []) steps.push({ text: entry.content,
+      status: entry.status === "in_progress" ? "inProgress" : entry.status });
+  }
+  return { operation: "replace", steps, explanation: descriptions.join("\n\n") || null };
+}
+
 // ACP notices are execution diagnostics, never model-authored answer text.
 export function acpNoticeItem(update) {
   return { type: update.severity === "error" ? "error" : update.severity === "warning" ? "warning" : "system",
@@ -21,29 +61,27 @@ export function projectAcpUpdate(manager, session, update) {
     manager.appendItem(session, acpNoticeItem(update));
     return;
   }
-  if (kind === "agent_message_chunk" && update.content?.type === "text") {
+  if (kind === "agent_message_chunk" && acpContentText(update.content)) {
     if (session.streamMessageId !== update.messageId) session.streamingAssistant = null;
     session.streamMessageId = update.messageId;
-    manager.updateStreamingAssistant(session, (session.streamingAssistant?.text ?? "") + update.content.text,
+    manager.updateStreamingAssistant(session, (session.streamingAssistant?.text ?? "") + acpContentText(update.content),
       { providerMessageId: update.messageId });
     return;
   }
-  if (kind === "agent_thought_chunk" && update.content?.type === "text") {
+  if (kind === "agent_thought_chunk" && acpContentText(update.content)) {
     const previous = session.acpThought;
     if (previous && previous.turnId === session.currentTurnId && previous.messageId === update.messageId) {
-      previous.item.text += update.content.text;
+      previous.item.text += acpContentText(update.content);
       manager.emitProviderEvent(session, { type: "assistant.message.delta", item: { ...previous.item } });
     } else {
-      const item = manager.appendItem(session, { type: "reasoning", canonical: { text: update.content.text } });
+      const item = manager.appendItem(session, { type: "reasoning", canonical: { text: acpContentText(update.content) } });
       session.acpThought = { messageId: update.messageId, turnId: session.currentTurnId, item };
     }
     return;
   }
-  if (kind === "plan") {
+  if (["plan", "plan_update", "plan_removed"].includes(kind)) {
     if (manager.structuredPlanEvents === false) return;
-    manager.emitProviderEvent(session, { type: "plan.updated", plan: { operation: "replace",
-      steps: update.entries.map(entry => ({ text: entry.content,
-        status: entry.status === "in_progress" ? "inProgress" : entry.status })) } });
+    manager.emitProviderEvent(session, { type: "plan.updated", plan: acpPlanSnapshot(session, update) });
     return;
   }
   if (kind !== "tool_call" && kind !== "tool_call_update") return;
@@ -51,8 +89,7 @@ export function projectAcpUpdate(manager, session, update) {
   session.acpThought = null;
   const id = session.currentTurnId + ":tool:" + update.toolCallId;
   const previous = session.items.findLast(item => item.id === id);
-  const content = update.content?.flatMap(part => part.type === "content" && part.content.type === "text"
-    ? [part.content.text] : part.type === "diff" ? [part.path] : part.type === "terminal" ? [part.terminalId] : []).join("\n");
+  const content = update.content?.map(acpToolContentText).filter(Boolean).join("\n");
   const status = update.status ?? previous?.status ?? "pending";
   if (previous) {
     previous.title = update.title ?? previous.title;
