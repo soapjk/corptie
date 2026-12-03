@@ -18,7 +18,7 @@ struct CreationConversationTimeline<Footer: View>: View {
                             ChatTimelineImage(managedPath: $0.path, displayURL: $0, originalPath: $0.path)
                         })
                 ], scrollToBottomRevision: 0, followsLatest: .constant(true),
-                   onToggleExpansion: { _ in }, centersReadingLane: true)
+                   onToggleExpansion: { _ in }, centersReadingLane: true, awaitsFirstSubmission: true)
             }
             VStack {
                 if let error = draft.error {

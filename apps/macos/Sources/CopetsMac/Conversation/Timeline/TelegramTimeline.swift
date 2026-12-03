@@ -123,7 +123,18 @@ struct TelegramTimeline: NSViewRepresentable {
         table.mergesSaveVisibleInOneGroup = true
         table.getBackgroundColor = { .clear }
         let state = context.coordinator
-        table.didLayoutViewport = { [weak state] table in state?.scheduleRestore(in: table) }
+        var viewportHeight: CGFloat = 0
+        table.didLayoutViewport = { [weak state] table in
+            if viewportHeight != table.bounds.height {
+                viewportHeight = table.bounds.height
+                if let state, let reading = state.readingSpace, let needed = reading.required(),
+                   abs(needed - state.bottom.readingHeight) >= 0.5 {
+                    reading.adopt(needed)
+                    table.noteHeightOfRow(0, false)
+                }
+            }
+            state?.scheduleRestore(in: table)
+        }
         let bottom = state.bottom
         _ = table.addItem(item: bottom)
         let reading = ChatReadingSpace(table: table, spacerId: bottom.stableId,
@@ -195,6 +206,7 @@ struct TelegramTimeline: NSViewRepresentable {
             state.navigationRevision = nil
             state.turnRevision = nil
         }
+        var firstSubmissionAnchor: String?
         let jump = state.bottomCommand != input.scrollToBottomRevision
         let atBottom = table.isAtBottom
         let presentationChanged = state.skin != skin || state.baseDirectory != input.baseDirectory
@@ -278,7 +290,10 @@ struct TelegramTimeline: NSViewRepresentable {
                 table.merge(with: TableUpdateTransition(deleted: removals, inserted: additions, updated: replacements,
                     state: atBottom ? .down(false) : .saveVisible(.upper, false)))
             }
-            if !newSession, let newest = next.last, newest.nativeStyle == .user,
+            if input.awaitsFirstSubmission,
+               let user = inserted.first(where: { next[$0.0].nativeStyle == .user }) {
+                firstSubmissionAnchor = next[user.0].id
+            } else if !newSession, let newest = next.last, newest.nativeStyle == .user,
                let timestamp = newest.messageDate, abs(timestamp.timeIntervalSinceNow) < 120,
                inserted.last?.0 == next.count - 1 {
                 state.readingSpace?.begin(anchor: newest.id)
@@ -309,6 +324,13 @@ struct TelegramTimeline: NSViewRepresentable {
         }
         if jump || newSession {
             table.scroll(to: .down(false))
+        }
+        if let firstSubmissionAnchor {
+            state.initialRestorePending = false
+            state.readingSpace?.begin(anchor: firstSubmissionAnchor)
+            table.scroll(to: .top(id: firstSubmissionAnchor, innerId: nil, animated: false,
+                                  focus: .init(focus: false), inset: 0))
+            input.onFirstSubmissionPositioned()
         }
         if state.initialRestorePending, !input.rows.isEmpty {
             if let position = input.initialPosition, !position.followsLatest {

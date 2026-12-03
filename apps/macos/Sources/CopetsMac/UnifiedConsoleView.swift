@@ -1235,6 +1235,7 @@ struct UnifiedConsoleView: View {
                     UnifiedConversationCreateView(draft: draft) { session, _ in
                         guard creationDraft === draft, showNewSessionCreation else { return }
                         preserveFollowup(draft, session: session)
+                        viewportController.pendingCreationSessionID = session.id
                         backendClient.acceptCreatedSession(session)
                         showNewSessionCreation = false
                         creationDraft = UnifiedCreationDraft()
