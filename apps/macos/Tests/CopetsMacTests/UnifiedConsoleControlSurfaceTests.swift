@@ -550,12 +550,12 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(conversation.contains("quickMessagePresentation: quickMessagePresentation"))
         #expect(conversation.contains("appKitScrollToBottomRevision &+= 1"))
 
-        // The conditional slot stays above the checklist; the rendered arrow
+        // The fixed slot stays above the checklist; the rendered arrow
         // follows the animated card edge.
-        #expect(conversation.contains("if showsFloatingJumpControl {"))
+        #expect(conversation.contains("if usesJumpControlSlot {"))
         #expect(conversation.contains(".frame(height: ComposerQuickMessagesBar.jumpControlSize)"))
         #expect(conversation.contains("onJumpToLatest: nil"))
-        let slot = try #require(conversation.range(of: "if showsFloatingJumpControl {"))
+        let slot = try #require(conversation.range(of: "if usesJumpControlSlot {"))
         let checklist = try #require(conversation.range(of: "ConversationToolStrip(sessionID:"))
         #expect(slot.lowerBound < checklist.lowerBound,
             "The jump slot must render before the checklist card")
@@ -575,7 +575,8 @@ struct UnifiedConsoleControlSurfaceTests {
     @Test
     func jumpControlVisibilityExcludesTransparentSlotAndGapFromTranscriptInset() throws {
         let conversation = try source(named: "Conversation/SessionConversationContent.swift")
-        // Button visibility changes only the transparent slot, not opaque clearance.
+        // The button can appear without changing the height or clearance of the dock.
+        #expect(conversation.contains("floatingClearanceInset: usesJumpControlSlot ?"))
         #expect(!conversation.contains("let jumpControlHeight"))
         #expect(!conversation.contains("quickMessagePresentation.showsMessages || composerJumpToLatestAction"))
         #expect(conversation.contains("private var usesJumpControlSlot"))

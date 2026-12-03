@@ -1,6 +1,10 @@
 // swift-tools-version: 6.0
 
 import PackageDescription
+import Foundation
+
+// A developer-only build may supply a prepared local TGUIKit checkout.
+let timelineKit = ProcessInfo.processInfo.environment["CORPTIE_TGUIKIT_PACKAGE"]
 
 let package = Package(
     name: "CorptieMac",
@@ -18,7 +22,7 @@ let package = Package(
         .package(path: "../../packages/CorptieConversation"),
         .package(url: "https://github.com/gonzalezreal/swift-markdown-ui", from: "2.4.1"),
         .package(url: "https://github.com/tevelee/SwiftUI-Flow", exact: "3.1.1")
-    ],
+    ] + (timelineKit.map { [.package(name: "TGUIKit", path: $0)] } ?? []),
     targets: [
         .executableTarget(
             name: "CorptieComputerUse",
@@ -45,7 +49,7 @@ let package = Package(
                 "RectanglePacking",
                 .product(name: "MarkdownUI", package: "swift-markdown-ui"),
                 .product(name: "Flow", package: "SwiftUI-Flow")
-            ],
+            ] + (timelineKit == nil ? [] : [.product(name: "TGUIKit", package: "TGUIKit")]),
             path: "Sources/CopetsMac",
             exclude: [
                 "Resources/AppIcon.icns",

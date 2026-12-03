@@ -1,0 +1,507 @@
+import SwiftUI
+import CorptieConversation
+
+extension AppKitChatTimelineView {
+    @ViewBuilder func timelinePrototypeIfAvailable() -> some SwiftUI.View {
+        #if canImport(TGUIKit)
+        TelegramTimelinePrototype(input: self)
+        #else
+        self
+        #endif
+    }
+}
+
+#if canImport(TGUIKit)
+import CorptieClientCore
+@preconcurrency import TGUIKit
+
+private struct TelegramTimelinePrototype: NSViewRepresentable {
+    let input: AppKitChatTimelineView
+    @Environment(\.conversationSkin) private var skin
+
+    @MainActor final class Coordinator: NSObject {
+        var session: String?
+        var revision: UInt64?
+        var skin: ConversationSkin?
+        var baseDirectory: String?
+        var bottomCommand: Int?
+        var models: [AppKitChatTimelineRow] = []
+        var remainingPrefix = 0
+        var historyFrame: CADisplayLink?
+        var appendHistory: (() -> Void)?
+
+        func stopHistoryPreparation() {
+            historyFrame?.invalidate()
+            historyFrame = nil
+            appendHistory = nil
+        }
+
+        @objc func prepareHistoryFrame() { appendHistory?() }
+
+        func scheduleHistory(in table: TableView, makeItem: @escaping (Int) -> PrototypeItem) {
+            guard remainingPrefix > 0 else { return }
+            appendHistory = { [weak self, weak table] in
+                guard let self, let table else { return }
+                guard table.window != nil, !table.isHiddenOrHasHiddenAncestor else { return }
+                let deadline = CACurrentMediaTime() + 0.002
+                var additions: [(Int, TableRowItem)] = []
+                repeat {
+                    remainingPrefix -= 1
+                    additions.append((table.count + additions.count, makeItem(remainingPrefix)))
+                } while remainingPrefix > 0 && CACurrentMediaTime() < deadline
+                table.merge(with: TableUpdateTransition(deleted: [], inserted: additions, updated: [],
+                    state: .saveVisible(.upper, false)))
+                if remainingPrefix == 0 { stopHistoryPreparation() }
+            }
+            let link = table.displayLink(target: self, selector: #selector(prepareHistoryFrame))
+            historyFrame = link
+            link.add(to: .main, forMode: .default)
+        }
+        var nearTop: (() -> Void)?
+        var reportLatest: ((Bool) -> Void)?
+        var positionChanged: ((AppKitChatTimelinePosition) -> Void)?
+        var positionPublication: DispatchWorkItem?
+        var lastPosition: AppKitChatTimelinePosition?
+        var initialRestorePending = true
+        var pendingPosition: AppKitChatTimelinePosition?
+        var restoreScheduled = false
+
+        func scheduleRestore(in table: TableView) {
+            guard !restoreScheduled, initialRestorePending, pendingPosition != nil else { return }
+            restoreScheduled = true
+            DispatchQueue.main.async { [weak self, weak table] in
+                guard let self else { return }
+                restoreScheduled = false
+                guard initialRestorePending, let position = pendingPosition, let table, table.window != nil,
+                      table.frame.height > 0, table.clipView.bounds.height > 0,
+                      table.item(stableId: position.rowID) != nil else { return }
+                initialRestorePending = false
+                pendingPosition = nil
+                table.scroll(to: .top(id: position.rowID, innerId: nil, animated: false,
+                    focus: .init(focus: false), inset: -CGFloat(position.offset)))
+            }
+        }
+        var searchRevision: Int?
+        var navigationRevision: Int?
+        var turnRevision: Int?
+
+        func schedulePosition(in table: TableView) {
+            positionPublication?.cancel()
+            let publication = DispatchWorkItem { [weak self, weak table] in
+                guard let self, let table, table.window != nil else { return }
+                let range = table.visibleRows()
+                guard range.location != NSNotFound, range.length > 0 else { return }
+                let index = min(table.count, NSMaxRange(range)) - 1
+                guard index > 0, let item = table.optionalItem(at: index) as? PrototypeItem else { return }
+                let rect = table.rectOf(index: index)
+                let viewport = table.clipView.bounds
+                let position = AppKitChatTimelinePosition(rowID: item.row.id,
+                    offset: Double(rect.maxY - viewport.maxY + table.contentInsets.top),
+                    absoluteScrollY: Double(max(0, table.documentSize.height - viewport.maxY)),
+                    followsLatest: table.isAtBottom)
+                if position != lastPosition {
+                    lastPosition = position
+                    positionChanged?(position)
+                }
+            }
+            positionPublication = publication
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: publication)
+        }
+        let bottom = PrototypeBottomItem(.zero, stableId: 0)
+        var readingSpace: ChatReadingSpace?
+
+        func applyClearance(_ value: CGFloat, to table: TableView) {
+            guard bottom.clearance != value, let readingSpace else { return }
+            readingSpace.perform {
+                bottom.clearance = value
+                if let needed = readingSpace.required() { readingSpace.adopt(needed) }
+                table.noteHeightOfRow(0, false)
+            }
+        }
+
+        fileprivate let measurement = PrototypeRowMeasurement()
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: TableView, context: Context) -> CGSize? {
+        let size = proposal.replacingUnspecifiedDimensions()
+        return CGSize(width: size.width.isFinite ? max(0, size.width) : 10,
+                      height: size.height.isFinite ? max(0, size.height) : 10)
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> TableView {
+        let table = PrototypeTableView(frame: NSRect(x: 0, y: 0, width: 480, height: 320), isFlipped: false)
+        table.mergesSaveVisibleInOneGroup = true
+        table.getBackgroundColor = { .clear }
+        let state = context.coordinator
+        table.didLayoutViewport = { [weak state] table in state?.scheduleRestore(in: table) }
+        let bottom = state.bottom
+        _ = table.addItem(item: bottom)
+        let reading = ChatReadingSpace(table: table, spacerId: bottom.stableId,
+            base: { bottom.clearance }, apply: { bottom.readingHeight = $0 })
+        state.readingSpace = reading
+        table.instantRowGeometry = true
+        table.changeCoordinator = { [weak reading] change in
+            if let reading { reading.perform(change) } else { change() }
+        }
+        table.afterSetupItem = { [weak reading] view, _ in reading?.attach(view) }
+        table.clipView.keepsOverscroll = { [weak table] in table?.liveScrolling == true }
+        table.setScrollHandler { [weak table, weak state] position in
+            guard let table, table.window != nil, NSMaxRange(position.visibleRows) >= table.count else { return }
+            if state?.remainingPrefix == 0 { state?.nearTop?() }
+        }
+        table.scrollDidUpdate = { [weak table, weak state] _ in
+            guard let table else { return }
+            let latest = table.isAtBottom
+            state?.reportLatest?(latest)
+            state?.schedulePosition(in: table)
+        }
+        return table
+    }
+
+    static func dismantleNSView(_ table: TableView, coordinator: Coordinator) {
+        table.scrollDidUpdate = nil
+        table.changeCoordinator = nil
+        table.afterSetupItem = nil
+        coordinator.stopHistoryPreparation()
+        coordinator.readingSpace?.reset()
+        coordinator.readingSpace = nil
+        coordinator.nearTop = nil
+        coordinator.reportLatest = nil
+        coordinator.positionPublication?.cancel()
+        coordinator.positionChanged = nil
+    }
+
+    func updateNSView(_ table: TableView, context: Context) {
+        let state = context.coordinator
+        state.positionChanged = input.onPositionChange
+        state.nearTop = input.hasMoreHistory ? input.onNearTop : nil
+        let follow = input.$followsLatest
+        state.reportLatest = { latest in
+            if follow.wrappedValue != latest { follow.wrappedValue = latest }
+        }
+        var ancestor = table.superview
+        var clearance = input.bottomClearance
+        while let view = ancestor {
+            if let region = view as? ConversationFloatingRegion {
+                clearance = region.floatingRegionClearance ?? clearance
+                region.floatingClearanceDidLayout = { [weak table, weak state] value in
+                    if let table { state?.applyClearance(value, to: table) }
+                }
+                break
+            }
+            ancestor = view.superview
+        }
+        state.applyClearance(clearance, to: table)
+        if table.contentInsets.top != input.topClearance {
+            table.contentInsets = NSEdgeInsets(top: input.topClearance, left: 0, bottom: 0, right: 0)
+        }
+        let newSession = state.session != input.sessionID
+        if newSession {
+            state.positionPublication?.cancel()
+            state.lastPosition = nil
+            state.initialRestorePending = true
+            state.pendingPosition = nil
+            state.searchRevision = nil
+            state.navigationRevision = nil
+            state.turnRevision = nil
+        }
+        let jump = state.bottomCommand != input.scrollToBottomRevision
+        let atBottom = table.isAtBottom
+        let presentationChanged = state.skin != skin || state.baseDirectory != input.baseDirectory
+        let needsHistoryTarget = state.remainingPrefix > 0 && (
+            input.navigationRowID != nil && state.navigationRevision != input.navigationRevision ||
+            input.searchRowID != nil && state.searchRevision != input.searchRowRevision ||
+            input.scrollToTurnID != nil && state.turnRevision != input.scrollToTurnRevision)
+        if newSession || presentationChanged || needsHistoryTarget || input.contentRevision == nil || state.revision != input.contentRevision {
+            let old = state.remainingPrefix == 0 ? state.models : Array(state.models.dropFirst(state.remainingPrefix))
+            let preparingHistory = state.remainingPrefix > 0
+            state.stopHistoryPreparation()
+            state.remainingPrefix = 0
+            var next = input.rows
+            let measurement = state.measurement
+            var deleted: [Int] = []
+            var inserted: [(Int, TableRowItem)] = []
+            var updated: [(Int, TableRowItem)] = []
+            func item(_ index: Int) -> PrototypeItem {
+                PrototypeItem(row: next[index], width: table.bounds.width > 0 ? table.bounds.width : 480, input: input, skin: skin,
+                              measurement: measurement)
+            }
+            let openingAtTail = newSession && input.initialPosition?.followsLatest != false &&
+                input.navigationRowID == nil && input.searchRowID == nil && input.scrollToTurnID == nil
+            if openingAtTail {
+                deleted = Array(old.indices)
+                var height: CGFloat = 0
+                for index in next.indices.reversed() {
+                    let prepared = item(index)
+                    inserted.append((index, prepared))
+                    height += prepared.height
+                    if height >= (table.bounds.height > 0 ? table.bounds.height : 320) { break }
+                }
+                inserted.reverse()
+                state.remainingPrefix = inserted.first?.0 ?? 0
+            } else if newSession {
+                deleted = Array(old.indices)
+                inserted = next.indices.map { ($0, item($0)) }
+            } else {
+                if preparingHistory, input.searchRowID == nil, input.navigationRowID == nil,
+                   input.scrollToTurnID == nil, let oldest = old.first,
+                   let start = next.lastIndex(where: { $0.id == oldest.id }) {
+                    state.remainingPrefix = start
+                    next = Array(next[start...])
+                }
+                let changes = next.difference(from: old, by: { $0.id == $1.id })
+                for change in changes.removals {
+                    if case let .remove(index, _, _) = change { deleted.append(index) }
+                }
+                for change in changes.insertions {
+                    if case let .insert(index, _, _) = change {
+                        inserted.append((index, item(index)))
+                    }
+                }
+                var removed = deleted.makeIterator()
+                var added = inserted.makeIterator()
+                var nextRemoved = removed.next()
+                var nextAdded = added.next()?.0
+                var previous = 0
+                for index in next.indices {
+                    if nextAdded == index {
+                        nextAdded = added.next()?.0
+                        continue
+                    }
+                    while nextRemoved == previous {
+                        previous += 1
+                        nextRemoved = removed.next()
+                    }
+                    if presentationChanged || old[previous].contentRevision != next[index].contentRevision {
+                        updated.append((index, item(index)))
+                    }
+                    previous += 1
+                }
+            }
+            // Telegram numbers the bottom spacer zero, then messages newest first.
+            // Corptie projects its rows oldest first. Translate each edit once.
+            if newSession { state.readingSpace?.reset() }
+            let removals = deleted.reversed().map { old.count - $0 }
+            let additions = inserted.reversed().map { (next.count - $0.0, $0.1) }
+            let replacements = updated.reversed().map { (next.count - $0.0, $0.1) }
+            if !removals.isEmpty || !additions.isEmpty || !replacements.isEmpty {
+                table.merge(with: TableUpdateTransition(deleted: removals, inserted: additions, updated: replacements,
+                    state: atBottom ? .down(false) : .saveVisible(.upper, false)))
+            }
+            if !newSession, let newest = next.last, newest.nativeStyle == .user,
+               let timestamp = newest.messageDate, abs(timestamp.timeIntervalSinceNow) < 120,
+               inserted.last?.0 == next.count - 1 {
+                state.readingSpace?.begin(anchor: newest.id)
+            }
+            state.models = input.rows
+            if state.remainingPrefix > 0 {
+                let rows = input.rows
+                let rowInput = input
+                let appearance = skin
+                state.scheduleHistory(in: table) { [weak table] index in
+                    PrototypeItem(row: rows[index], width: max(1, table?.bounds.width ?? 1), input: rowInput,
+                                  skin: appearance, measurement: measurement)
+                }
+            }
+            state.revision = input.contentRevision
+            state.session = input.sessionID
+            state.skin = skin
+            state.baseDirectory = input.baseDirectory
+        }
+        // Apply explicit navigation after reading-space settlement. A merge
+        // preserves the previous reading anchor, including for an empty diff.
+        if jump && !newSession {
+            // An explicit jump ends the temporary space reserved for a new turn.
+            // Settle its row and cancel its presentation glides before positioning.
+            state.initialRestorePending = false
+            state.pendingPosition = nil
+            state.readingSpace?.reset()
+        }
+        if jump || newSession {
+            table.scroll(to: .down(false))
+        }
+        if state.initialRestorePending, !input.rows.isEmpty {
+            if let position = input.initialPosition, !position.followsLatest {
+                state.pendingPosition = position
+                state.scheduleRestore(in: table)
+            } else {
+                state.initialRestorePending = false
+            }
+        }
+        func navigate(_ id: String?, revision: Int, previous: inout Int?) {
+            guard previous != revision, let id, table.item(stableId: id) != nil else { return }
+            previous = revision
+            table.scroll(to: .center(id: id, innerId: nil, animated: false, focus: .init(focus: false), inset: 0))
+        }
+        navigate(input.searchRowID, revision: input.searchRowRevision, previous: &state.searchRevision)
+        navigate(input.navigationRowID, revision: input.navigationRevision, previous: &state.navigationRevision)
+        if state.turnRevision != input.scrollToTurnRevision, let turn = input.scrollToTurnID,
+           let index = AppKitChatTimelineView.rowIndex(forTurnID: turn, in: input.rows) {
+            navigate(input.rows[index].id, revision: input.scrollToTurnRevision, previous: &state.turnRevision)
+        }
+        state.bottomCommand = input.scrollToBottomRevision
+    }
+}
+
+private final class PrototypeTableView: TableView {
+    var didLayoutViewport: ((TableView) -> Void)?
+    override func layout() {
+        super.layout()
+        didLayoutViewport?(self)
+    }
+}
+
+private final class PrototypeBottomItem: TableRowItem, @unchecked Sendable {
+    var clearance: CGFloat = 0
+    var readingHeight: CGFloat = 0
+    override var height: CGFloat { clearance + readingHeight }
+}
+
+// This prototype creates, measures and merges its items exclusively on the AppKit thread.
+@MainActor
+fileprivate final class PrototypeRowMeasurement {
+    private var shared: AppKitSharedMessageTextCell?
+    private var native: AppKitChatNativeTextCell?
+
+    func height(of item: PrototypeItem, width: CGFloat) -> CGFloat {
+        let view: NSTableCellView & AppKitChatRowRendering
+        if MacSharedMessageTextCard.supports(item.row) {
+            view = item.cell(width: width, reusing: shared)
+            shared = view as? AppKitSharedMessageTextCell
+        } else {
+            view = item.cell(width: width, reusing: native)
+            native = view as? AppKitChatNativeTextCell
+        }
+        // TextKit and hosting views consult their actual bounds during layout.
+        view.setFrameSize(NSSize(width: width, height: view.frame.height))
+        let constraint = view.widthAnchor.constraint(equalToConstant: width)
+        constraint.isActive = true
+        defer { constraint.isActive = false }
+        view.layoutSubtreeIfNeeded()
+        return max(1, ceil(view.fittingSize.height))
+    }
+}
+
+fileprivate final class PrototypeItem: TableRowItem, @unchecked Sendable {
+    let row: AppKitChatTimelineRow
+    let baseDirectory: String?
+    let toggle: (String) -> Void
+    let action: (AppKitChatTimelineRow.Action) -> Void
+    let skin: ConversationSkin
+    let centersReadingLane: Bool
+    private let measurement: PrototypeRowMeasurement
+    private var measuredImageGeometries: [MessageImageGeometry?] = []
+    private var measuredLaneWidth: CGFloat?
+    private var measured: CGFloat = 1
+    override var height: CGFloat { measured }
+    override var accessibilityLabel: String? { row.title.isEmpty ? row.nativeText : row.title }
+    override var accessibilityIncludesChildren: Bool { true }
+    override func viewClass() -> AnyClass { PrototypeRow.self }
+
+    @MainActor init(row: AppKitChatTimelineRow, width: CGFloat, input: AppKitChatTimelineView,
+                    skin: ConversationSkin, measurement: PrototypeRowMeasurement) {
+        self.row = row
+        baseDirectory = input.baseDirectory
+        toggle = input.onToggleExpansion
+        action = input.onAction
+        self.skin = skin
+        centersReadingLane = input.centersReadingLane && input.reservesVerticalScrollerGutter
+        self.measurement = measurement
+        super.init(NSSize(width: width, height: 0), stableId: row.id)
+        _ = makeSize(width)
+    }
+
+    @MainActor func cell(width: CGFloat, reusing existing: (NSTableCellView & AppKitChatRowRendering)? = nil) -> NSTableCellView & AppKitChatRowRendering {
+        let identifier = NSUserInterfaceItemIdentifier("corptie.prototype")
+        let cell: NSTableCellView & AppKitChatRowRendering
+        if MacSharedMessageTextCard.supports(row) {
+            cell = existing as? AppKitSharedMessageTextCell ?? AppKitSharedMessageTextCell(identifier: identifier)
+        } else {
+            cell = existing as? AppKitChatNativeTextCell ?? AppKitChatNativeTextCell(identifier: identifier)
+        }
+        cell.updateAppearance(skin: skin)
+        cell.setContent(row, availableWidth: width, baseDirectory: baseDirectory, onToggleExpansion: toggle, onAction: action)
+        return cell
+    }
+
+    @MainActor func readingLane(viewportWidth: CGFloat) -> CGRect {
+        var lane = conversationReadingLane(viewportWidth: viewportWidth, centers: centersReadingLane)
+        // Flat replies draw prose inside the card padding. Let that trailing
+        // padding occupy the viewport margin, just as the leading padding does.
+        if centersReadingLane, row.nativeStyle == .agent, row.contentSurfaceRole == .assistant,
+           skin.surface(for: .assistant) != .legacy {
+            lane.size.width += min(ReplyLeadingLayout.contentLeading, max(0, viewportWidth - lane.maxX))
+        }
+        return lane
+    }
+
+    @MainActor func refreshImageGeometry() {
+        guard let table, table.item(stableId: stableId) === self,
+              let width = measuredLaneWidth, measuredImageGeometries != row.imageGeometries else { return }
+        measuredImageGeometries = row.imageGeometries
+        measured = measurement.height(of: self, width: width)
+        redraw(animated: false)
+    }
+
+    override func makeSize(_ width: CGFloat, oldWidth: CGFloat = 0) -> Bool {
+        if self.oldWidth == width { return false }
+        _ = super.makeSize(width, oldWidth: oldWidth)
+        MainActor.assumeIsolated {
+            let lane = readingLane(viewportWidth: width)
+            // A wider viewport can move a capped reading lane without rewrapping its text.
+            guard measuredLaneWidth != lane.width else { return }
+            measuredImageGeometries = row.imageGeometries
+            measured = measurement.height(of: self, width: lane.width)
+            measuredLaneWidth = lane.width
+        }
+        return true
+    }
+}
+
+private final class PrototypeRow: TableRowView {
+    private var content: (NSTableCellView & AppKitChatRowRendering)?
+    override func set(item: TableRowItem, animated: Bool) {
+        super.set(item: item, animated: animated)
+        guard let model = item as? PrototypeItem else { return }
+        let lane = model.readingLane(viewportWidth: bounds.width)
+        let view = model.cell(width: max(1, lane.width), reusing: content)
+        if model.row.images.isEmpty {
+            view.onImageGeometryChanged = nil
+        } else {
+            // Decoding may finish before this offscreen item first mounts.
+            // Defer height notifications until TGUIKit finishes installing the row.
+            let refresh = { [weak model] in
+                DispatchQueue.main.async { [weak model] in model?.refreshImageGeometry() }
+            }
+            view.onImageGeometryChanged = refresh
+            refresh()
+        }
+        if view !== content {
+            content?.setAccessibilityParent(nil)
+            content?.removeFromSuperview()
+            content?.releaseRenderingResources()
+            // TGUIKit exposes rows through stand-ins, without NSTableColumns.
+            // Keep AppKit from synthesizing a cell parent for column zero.
+            view.setAccessibilityParent(accessibilityStandIn)
+            addSubview(view)
+            content = view
+        }
+        let frame = NSRect(x: lane.minX, y: 0, width: lane.width, height: bounds.height)
+        if view.frame != frame { view.frame = frame }
+    }
+
+    override func layout() {
+        super.layout()
+        guard let model = item as? PrototypeItem, let content else { return }
+        let lane = model.readingLane(viewportWidth: bounds.width)
+        let frame = NSRect(x: lane.minX, y: 0, width: lane.width, height: bounds.height)
+        guard content.frame != frame else { return }
+        if content.frame.width != lane.width {
+            _ = content.reflow(model.row, availableWidth: lane.width)
+        }
+        content.frame = frame
+    }
+}
+#endif

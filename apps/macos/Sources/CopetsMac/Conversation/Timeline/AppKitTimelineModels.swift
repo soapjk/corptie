@@ -43,6 +43,18 @@ struct AppKitChatTimelineRow: Identifiable {
     var phaseButtonTitle: String? = nil
     var processStep: NativeExecutionTimelineStep? = nil
     var hasVirtualProcessChildren = false
+    struct FailureDetail: Identifiable {
+        let id: String
+        let event: ConversationCoordinationEvent
+        let text: String
+        let date: Date?
+    }
+    var failureOwnerID: String?
+    var attachedFailures: [FailureDetail] = []
+    var failureDetail: FailureDetail? {
+        guard let event = coordinationEvent, event.kind == "failure" else { return nil }
+        return FailureDetail(id: id, event: event, text: nativeText, date: messageDate)
+    }
     var coordinationEvent: ConversationCoordinationEvent? = nil
     var messageHandlers: [MessageHandler]? = nil
     var coordinationProgress: ClientCoordinationProgress? = nil

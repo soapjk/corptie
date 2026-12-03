@@ -1,7 +1,7 @@
 import { readChildOutlineActivity } from "./childOutlineActivity.mjs";
 import { parseJson } from "../storedJson.mjs";
 import { sessionEventFromRow } from "../sessionEventRow.mjs";
-import { ACTIVE_USER_MESSAGE_STATUSES, isAgentNoise, normalizeStoredItem, normalizeStoredText } from "../storedTimelinePresentation.mjs";
+import { associateChecklistFailure, ACTIVE_USER_MESSAGE_STATUSES, isAgentNoise, normalizeStoredItem, normalizeStoredText } from "../storedTimelinePresentation.mjs";
 
 // An item's `turn_status` is the Turn state captured when that item was
 // written. Two ways it goes stale: the Turn settled after the item was stored,
@@ -73,13 +73,14 @@ export class TimelineReadRepository {
         item = { ...item, turnStatus: turn.execution_status };
       }
     }
-    return normalizeStoredItem(item,provider,taskId=>{
+    const normalized = normalizeStoredItem(item,provider,taskId=>{
       if(operations)return operations.get(taskId) ?? null;
       const row=this.selectOne(`SELECT op.status,op.last_error,op.source_json,
         (SELECT d.last_error FROM message_deliveries d WHERE d.delivery_id=op.delivery_id AND d.session_id=op.session_id) delivery_error
         FROM agent_operations op WHERE op.task_id=? AND op.session_id=?`,[taskId,sessionId]);
       return row?{status:row.status,lastError:[...new Set([row.last_error,row.delivery_error].filter(Boolean))].join('; ')||null,source:parseJson(row.source_json,{})}:null;
     });
+    return associateChecklistFailure(normalized, sessionId, this.selectOne);
   }
 
   messageHandlers(rows, sessionId) {
