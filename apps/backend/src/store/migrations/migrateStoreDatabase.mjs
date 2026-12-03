@@ -1,3 +1,4 @@
+import { installPreferenceIndex } from "../preferenceIndex.mjs";
 import { migrateSessionOwnedTaskTitles } from "./sessionOwnedTaskTitles.mjs";
 import { installLatestMemoryHits } from "./latestMemoryHits.mjs";
 import { partitionEventOutbox } from "./partitionEventOutbox.mjs";
@@ -506,6 +507,7 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
       CREATE INDEX IF NOT EXISTS idx_ready_session_startup
       ON project_session_startup_operations(logical_session_id, updated_at DESC) WHERE state='ready';`);
     runDataMigrationOnce("session-latest-memory-hits-v1", () => installLatestMemoryHits(db));
+    runDataMigrationOnce("preference-selection-v1", () => installPreferenceIndex(db));
     report(7); // finalize
 
 }

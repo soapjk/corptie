@@ -449,3 +449,23 @@ test("automatic extraction and manual memory use distinct source_type with exact
     await rm(f.directory, { recursive: true, force: true });
   }
 });
+
+test("remember and update validate explicit preference dimensions against the saved clause", async () => {
+  const f = await fixture();
+  try {
+    const args = { content:"iOS 消息列表保留摘要", kind:"preference", scope:"project",
+      applies_to:["all"], delivery_mode:"applicable_preference", preference_scope:{platform:["iOS"], module:["消息列表"]} };
+    const saved = await call(f.service, f.agent.agentId, "corptie_memory_remember", args);
+    const recall = new MemoryRecallService({store:f.store, hubService:f.hubService});
+    const select = text => recall.applicablePreferences({projectId:"work:bound"}, {}, text)?.selectedIds ?? [];
+    assert.deepEqual(select("iOS 消息列表"), [saved.memory.id]);
+    assert.deepEqual(select("macOS 消息列表"), []);
+    await assert.rejects(async () => call(f.service, f.agent.agentId, "corptie_memory_update", {
+      memory_id:saved.memory.id, preference_scope:{platform:["android"]}
+    }), /scope evidence/);
+    await call(f.service, f.agent.agentId, "corptie_memory_update", { memory_id:saved.memory.id,
+      content:"macOS 消息列表保留摘要", preference_scope:{platform:["macOS"],module:["消息列表"]} });
+    assert.deepEqual(select("iOS 消息列表"), []);
+    assert.deepEqual(select("macOS 消息列表"), [saved.memory.id]);
+  } finally { await f.store.close(); await rm(f.directory,{recursive:true,force:true}); }
+});

@@ -9,12 +9,12 @@ export class AsyncMemoryRecallService extends MemoryRecallService {
   forDispatch(records) {
     return new DispatchRecallService({ store: this.store, hubService: this.hubService }, records);
   }
-  visibleSnapshot(scope) { return this.store.readMemoryRecallSnapshot(scope); }
+  visibleSnapshot(scope, omitPreferences = false) { return this.store.readMemoryRecallSnapshot(scope, omitPreferences); }
   recordDecision(input) {
     return knowledgeCommand(this.store, "commitMemoryRecall", [{ ...input,
       candidates: input.candidates.map(memoryVersionStamp), selected: input.selected.map(memoryVersionStamp) }]);
   }
-  applicablePreferences(scope = {}, profile = {}) { return knowledgeCommand(this.store, "commitMemoryApplicablePreferences", [scope, profile]); }
+  applicablePreferences(scope = {}, profile = {}, intent = "") { return knowledgeCommand(this.store, "commitMemoryApplicablePreferences", [scope, profile, intent]); }
   markInjection(recall, status) { return knowledgeCommand(this.store, "commitMemoryInjection", [{ id: recall?.id, status }]); }
   hasStartupRecall(sessionId) { return this.store.readMemoryStartupRecall(sessionId); }
 }
@@ -25,9 +25,9 @@ class DispatchRecallService extends AsyncMemoryRecallService {
     super(options);
     this.records = records;
   }
-  async applicablePreferences(scope, profile) {
-    const selected = await this.store.readDispatchPreferences(scope, profile);
-    return selected.length ? this.preferenceDecision(scope, selected) : null;
+  async applicablePreferences(scope, profile, intent = "") {
+    const { selected, diagnostics } = await this.store.readDispatchPreferences(scope, profile, intent);
+    return selected.length ? this.preferenceDecision(scope, selected, diagnostics) : null;
   }
   recordDecision(input) {
     const id = `memory-recall:${randomUUID()}`;

@@ -93,10 +93,12 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     if (!session || session.deletedAt) fail("SESSION_NOT_FOUND");
     const mentionContext = resolveMessageMentionContext(store, session.id, messageContext.message?.mentions ?? []);
     const ownership = session.sessionKind === "worker" ? store.assertLogicalProjectSessionBinding(reference.logicalSessionId) : null;
+    let taskTitle;
     let baseContext = session.sessionKind === "projectChat" && session.projectId ? projectChat.build(session.projectId, session) : null;
     if (session.sessionKind === "worker") {
       const task = store.getTask(ownership.taskId);
       const project = task?.project_id ? store.getProject(task.project_id) : null;
+      taskTitle = task?.title;
       const startupReceiptRow = store.selectOne(`SELECT receipt.receipt_json, operation.updated_at FROM project_session_startup_receipts receipt
         JOIN project_session_startup_operations operation ON operation.startup_operation_id=receipt.startup_operation_id
         WHERE operation.logical_session_id=? AND operation.state='ready'
@@ -130,7 +132,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     }
     const hasEnabledReferences = Boolean(store.selectOne(
       "SELECT 1 FROM session_context_references WHERE owner_session_id=? AND enabled=1 LIMIT 1", [session.id]));
-    return { session, baseContext, mentionContext, hasEnabledReferences,
+    return { session, baseContext, mentionContext, hasEnabledReferences, taskTitle,
       ...(includeTopicProfile ? { topicProfile: store.getSessionMemoryTopics(session.id)?.profile ?? null } : {}),
       discussion: readWorkspaceDiscussionHandoff(store, session, messageContext.source?.messageId),
       directUserIntentContext: messageContext.hasReservedEvidence ? null : buildDirectUserMessageEvidence(store, reference, messageContext) };

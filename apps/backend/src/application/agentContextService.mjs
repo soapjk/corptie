@@ -28,11 +28,11 @@ export class AgentContextService {
 
     const recallScope = { ...scope, agentId };
     const profile = scope.sessionId ? (await this.store.readMemoryTopicSnapshot(scope.sessionId)).profile : null;
-    const pinned = includeMemories && profile
-      ? await this.recallService?.applicablePreferences?.(recallScope, profile) : null;
+    const pinned = includeMemories && this.recallService?.applicablePreferences
+      ? await this.recallService?.applicablePreferences?.(recallScope, profile ?? {}, intent) : null;
     const recall = includeMemories && this.recallService
       ? await this.recallService.startup(recallScope, {
-        intent, profile, excludeIds: new Set(pinned?.selectedIds ?? []) })
+        intent, profile, preferencesHandled: Boolean(this.recallService?.applicablePreferences), excludeIds: new Set(pinned?.selectedIds ?? []) })
       : null;
     const memories = !includeMemories ? [] : [
       ...(pinned?.memories ?? []),

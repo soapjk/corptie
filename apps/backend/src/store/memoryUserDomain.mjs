@@ -1,6 +1,6 @@
 import { resolveMemorySourceSession } from "../application/memorySourceSession.mjs";
 import { validateMemoryInput, validateMemoryOwnerReference, validateMemoryRecallScope } from "../application/memoryUserValidation.mjs";
-import { createUserMemory, reviewExtractedMemory } from "../application/memoryOperationService.mjs";
+import { createUserMemory, userPreferenceScopePatch, reviewExtractedMemory } from "../application/memoryOperationService.mjs";
 import { validateMemoryClassification, parseMemoryClassification } from "../application/memoryTaxonomy.mjs";
 import { assertWorker, runKnowledgeCommand } from "./knowledgeDomainReceipts.mjs";
 
@@ -36,12 +36,13 @@ export function createMemoryUserDomain(store) {
     updateUserMemoryRecord(id, input) {
       const memory = requireMemory(id);
       if (memory.revoked_at) fail("MEMORY_REVOKED", "A revoked Memory is immutable.", 409);
-      fields(input, ["content", "tags", "expiresAt", "primaryTopic", "secondaryTopics", "keywords", "appliesTo", "deliveryMode"]);
+      fields(input, ["content", "tags", "expiresAt", "primaryTopic", "secondaryTopics", "keywords", "appliesTo", "deliveryMode", "preferenceScope"]);
       if (input.tags != null && (!Array.isArray(input.tags) || input.tags.some(tag => typeof tag !== "string" || !tag.trim()))) fail("INVALID_INPUT", "tags must be an array of non-empty strings.");
       if (input.content != null && !String(input.content).trim()) fail("INVALID_INPUT", "content cannot be empty.");
       const classification = ["primaryTopic", "secondaryTopics", "keywords", "appliesTo", "deliveryMode"].some(key => Object.hasOwn(input, key))
         ? validateMemoryClassification({ ...parseMemoryClassification(memory), ...input, ownerType: memory.owner_type, kind: memory.kind }) : {};
       const updated = store.updateMemory(id, {
+        ...userPreferenceScopePatch(memory, input.content, input.preferenceScope),
         ...(input.content != null ? { content: String(input.content).trim() } : {}),
         ...(input.tags != null ? { tags: input.tags.map(tag => tag.trim()) } : {}), ...classification,
         ...(Object.hasOwn(input, "expiresAt") ? { expiresAt: input.expiresAt || null } : {}), version: Number(memory.version ?? 1) + 1 });

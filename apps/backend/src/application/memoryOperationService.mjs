@@ -1,3 +1,4 @@
+import { validatedPreferenceScope } from "./preferenceSelection.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { validateMemoryClassification, parseMemoryClassification } from "./memoryTaxonomy.mjs";
 
@@ -136,13 +137,14 @@ export class MemoryOperationService {
     if (idempotencyKey && idempotencyKey.length > 200) {
       throw operationError("INVALID_INPUT", "idempotency_key must not exceed 200 characters.");
     }
+    const preferenceScope = toolPreferenceScope(kind, content, args.preference_scope);
     const requestFingerprint = digest({
       sessionId: context.session.id,
       ownerType: owner.ownerType,
       ownerId: owner.ownerId,
       kind,
       content,
-      tags, classification
+      tags, classification, ...(preferenceScope && { preferenceScope })
     });
     if (idempotencyKey) {
       const prior = this.store.getMemoryRememberOperation(context.session.id, idempotencyKey);
@@ -185,6 +187,7 @@ export class MemoryOperationService {
           content,
           tags,
           ...classification,
+          ...(preferenceScope && { structuredJson: { preferenceScope } }),
           sourceType: "user",
           sourceSessionId: context.session.id,
           sourceEventSeqs: event ? [event.sequence] : [],
@@ -263,11 +266,12 @@ export class MemoryOperationService {
     const hasTags = Object.prototype.hasOwnProperty.call(args, "tags");
     const hasClassification = ["primary_topic", "secondary_topics", "keywords", "applies_to", "delivery_mode"]
       .some((field) => Object.hasOwn(args, field));
-    if (!hasContent && !hasTags && !hasClassification) {
+    if (!hasContent && !hasTags && !hasClassification && !Object.hasOwn(args, "preference_scope")) {
       throw operationError("INVALID_INPUT", "content or tags is required.");
     }
     const patch = { version: Number(memory.version ?? 1) + 1 };
     if (hasContent) patch.content = requiredText(args.content, "content");
+    Object.assign(patch, userPreferenceScopePatch(memory, patch.content, args.preference_scope));
     if (hasTags) patch.tags = stringList(args.tags);
     if (hasClassification) Object.assign(patch, validateMemoryClassification({
       ...parseMemoryClassification(memory),
@@ -412,7 +416,9 @@ function mostSpecificScope(context) {
 
 export function createUserMemory(store, input, actorId) {
   const classification = validateMemoryClassification(input);
-  const memory = store.createMemory({ ...input, ...classification, taskId: input.ownerType === "task" ? input.ownerId : null,
+  const preferenceScope = toolPreferenceScope(input.kind, input.content, input.preferenceScope);
+  const memory = store.createMemory({ ...input, ...classification,
+    ...(preferenceScope && { structuredJson: { ...input.structuredJson, preferenceScope } }), taskId: input.ownerType === "task" ? input.ownerId : null,
     sourceType: "user", sourceSessionId: input.sourceSessionId ?? null, trustLevel: "trusted" });
   store.createMemoryAudit({ memoryId: memory.id, action: "remember", actorType: "user", actorId, after: memory });
   return memory;
@@ -437,6 +443,7 @@ export function reviewExtractedMemory(store, memoryId, { action, content, expect
     const revisedContent = content == null ? memory.content : requiredText(content, "content");
     const updated = store.updateMemory(memory.id, {
       content: revisedContent,
+      ...userPreferenceScopePatch(memory, revisedContent),
       promotionStatus: action === "confirm" ? "active" : "archived",
       trustLevel: action === "confirm" ? "trusted" : "untrusted",
       ...(action === "confirm" ? { baseConfidence: 1, confidence: 1, appliedAt: new Date().toISOString() } : {}),
@@ -448,6 +455,23 @@ export function reviewExtractedMemory(store, memoryId, { action, content, expect
     });
     return updated;
   });
+}
+
+export function userPreferenceScopePatch(memory, content, value) {
+  const structured = safeJson(memory.structured_json, {});
+  if (value !== undefined) {
+    return { structuredJson: { ...structured, preferenceScope: toolPreferenceScope(memory.kind, content ?? memory.content, value) } };
+  }
+  if (memory.kind !== "preference" || content == null || content === memory.content) return {};
+  const scope = Object.hasOwn(structured, "preferenceScope") ? structured.preferenceScope
+    : (structured.extractionRevision ?? structured.extraction)?.preferenceScope;
+  if (!scope || Object.values(scope).every(values => values.every(v => content.toLowerCase().includes(v)))) return {};
+  return { structuredJson: { ...structured, preferenceScope: null } };
+}
+
+function toolPreferenceScope(kind, content, value) {
+  if (value != null && kind !== "preference") throw operationError("INVALID_INPUT", "Only preferences accept applicability restrictions.");
+  return validatedPreferenceScope(value, content);
 }
 
 export function presentMemory(memory) {
