@@ -129,6 +129,20 @@ public struct MessageTextCardMenuConfiguration {
     }
 }
 
+private struct UserMessageContentLayout: Layout {
+    let maximumHeight: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content = subviews.first else { return .zero }
+        let ideal = content.sizeThatFits(.init(width: proposal.width, height: nil))
+        return CGSize(width: ideal.width, height: min(ideal.height, maximumHeight))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, anchor: .topLeading, proposal: .init(bounds.size))
+    }
+}
+
 /// Shared visual body for ordinary text messages. TextKit, Markdown parsing,
 /// measurement, link handling and clipboard access are injected platform leaves.
 /// No workspace observation, network calls, timers or implicit animations.
@@ -246,11 +260,13 @@ public struct MessageTextCard<Content: View>: View {
         if role == .user && cardHeight == nil {
             // Intrinsic hosts measure through their existing text cache; only
             // overflowing cards need the second, scrollable presentation.
-            ViewThatFits(in: .vertical) {
-                content($selectingText).fixedSize(horizontal: false, vertical: true)
-                scrollableContent
+            UserMessageContentLayout(maximumHeight: MessageCardMetrics.maximumUserCardHeight
+                - MessageCardMetrics.contentInset - contentTopInset) {
+                ViewThatFits(in: .vertical) {
+                    content($selectingText).fixedSize(horizontal: false, vertical: true)
+                    scrollableContent
+                }
             }
-            .frame(maxHeight: MessageCardMetrics.maximumUserCardHeight - MessageCardMetrics.contentInset * 2)
         } else if scrollsContent {
             scrollableContent
         } else {

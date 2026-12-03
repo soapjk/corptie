@@ -397,6 +397,29 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         }
     }
 
+    func testTelegramShortUserBubbleFitsAfterLongMessage() async throws {
+        let short = row(id: "short", text: "我说的就是本地那个 你直接尝试一波编译", nativeStyle: .user, showsHeader: false)
+        let long = row(id: "long", text: String(repeating: "较长的正文需要换行。", count: 500), nativeStyle: .user, showsHeader: false)
+        let page = AppKitChatTimelineView(sessionID: "user-height", rows: [long, short],
+            scrollToBottomRevision: 0, followsLatest: .constant(true), onToggleExpansion: { _ in })
+            .frame(width: 800, height: 700)
+        let host = NSHostingView(rootView: page)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 700),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        window.layoutIfNeeded()
+        await settleMainQueue()
+        func find(_ view: NSView) -> NSTableView? {
+            if let table = view as? NSTableView { return table }
+            return view.subviews.lazy.compactMap { find($0) }.first
+        }
+        let table = try XCTUnwrap(find(host))
+        XCTAssertGreaterThan(table.rect(ofRow: 1).height, 20)
+        XCTAssertLessThan(table.rect(ofRow: 1).height, 60)
+        XCTAssertEqual(table.rect(ofRow: 2).height, MessageCardMetrics.maximumUserCardHeight
+            + 2 * MessageCardMetrics.rowInset, accuracy: 2)
+    }
+
     func testUserMessageWidthIsLimitedToTwoThirdsOfContentLane() {
         let message = AppKitChatTimelineRow(id: "user-width", contentRevision: 0,
             nativeText: String(repeating: "长消息内容 ", count: 200), copyText: "", nativeStyle: .user,
