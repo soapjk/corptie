@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { providerToolSchemaCapabilities } from "./toolSchemaCapabilities.mjs";
+import { associateStartupGateway, bindStartupGateway, issueStartupGateway, revokeStartupGateway } from "../application/startupGatewayAttachment.mjs";
 import { logSessionMessageLatency } from "../utils/sessionMessageLatency.mjs";
 import { AGENT_PROVIDER_CAPABILITIES, AgentProviderNotFoundError, AgentProviderCapabilityError, providerSupports, validateConversationSendReceipt } from "./contracts.mjs";
 import { measureStartup } from "../utils/startupTiming.mjs";
@@ -109,6 +111,21 @@ export class SessionApplicationService {
     const preparedInput = typeof provider.prepareSessionInput === "function"
       ? await measureStartup(startupTiming, "session.prepare-input", () => provider.prepareSessionInput(input, context))
       : input;
+    const needsStartupGateway = !context.startupGatewayTicket && !context.deferSessionBinding
+      && !context.forkSource && context.actorId && this.toolHostService && this.bindCreatedSession
+      && this.registry.supports(providerId, AGENT_PROVIDER_CAPABILITIES.TOOL_HOST_ATTACH)
+      && (await providerToolSchemaCapabilities(provider)).generatedMcpRefresh;
+    const operationId = needsStartupGateway ? randomUUID() : null;
+    const ticket = operationId && issueStartupGateway(operationId);
+    try {
+      return await this.#createAndBind(providerId, preparedInput, context, startupTiming, operationId, ticket);
+    } catch (error) {
+      if (operationId) revokeStartupGateway(operationId);
+      throw error;
+    }
+  }
+
+  async #createAndBind(providerId, preparedInput, context, startupTiming, operationId, ticket) {
     const hasPreparedToolHost = Object.prototype.hasOwnProperty.call(context, "preparedToolHost");
     if (hasPreparedToolHost && context.deferSessionBinding !== true) {
       throw new TypeError("A prepared Tool Host attachment is only valid for an internal route transition.");
@@ -116,6 +133,7 @@ export class SessionApplicationService {
     const { forkSource: _forkSource, ...attachmentContext } = context;
     const bootstrapContext = this.#materializationContext({
       ...attachmentContext,
+      ...(ticket ? { startupGatewayTicket: ticket } : {}),
       sessionKind: context.sessionKind ?? preparedInput.sessionKind ?? "legacy"
     });
     const toolHost = hasPreparedToolHost
@@ -141,6 +159,12 @@ export class SessionApplicationService {
       reference = this.bindCreatedSession && context.deferSessionBinding !== true
         ? await measureStartup(startupTiming, "session.store.bind", () => this.bindCreatedSession({ providerId, session, input: preparedInput, context }))
         : null;
+      if (operationId) {
+        associateStartupGateway(ticket, session.id);
+        if (!bindStartupGateway(operationId, session.id, reference?.bindingId ?? reference?.providerBindingId)) {
+          throw new Error("Could not associate the startup gateway with the created Session binding.");
+        }
+      }
     } catch (error) {
       // A database write may have committed despite its missing acknowledgement.
       // Preserve the Provider resource until the durable startup/binding receipt
@@ -389,7 +413,7 @@ export class SessionApplicationService {
           assertSameToolScope(reference, current);
           assertExpectedBinding(current, options);
           providerSession = await this.registry.invoke(reference.providerId,
-            AGENT_PROVIDER_CAPABILITIES.SESSION_RESUME, current, { ...readinessContext, toolHost });
+            AGENT_PROVIDER_CAPABILITIES.SESSION_RESUME, current, { ...readinessContext, toolHost, retryToolRefresh: true });
         }
       });
     }

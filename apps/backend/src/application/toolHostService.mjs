@@ -521,30 +521,41 @@ export class ToolHostService {
     let diagnostic;
     // Inspect at least once, including an already-applied preparation or zero timeout.
     while (true) {
-      const record = await this.coordinator.store.getSessionToolCatalogMaterialization(logicalSessionId, providerBindingId);
-      if (!matchesToolMaterializationGeneration(record, expected)) {
-        throw toolError("PROVIDER_TOOL_OBSERVATION_STALE", "The prepared Tool Host generation changed while awaiting confirmation.", 409);
+      let wake;
+      const changed = new Promise(resolve => { wake = resolve; });
+      const events = this.coordinator.receiptEvents;
+      events?.once(providerBindingId, wake);
+      let timer;
+      try {
+        const record = await this.coordinator.store.getSessionToolCatalogMaterialization(logicalSessionId, providerBindingId);
+        if (!matchesToolMaterializationGeneration(record, expected)) {
+          throw toolError("PROVIDER_TOOL_OBSERVATION_STALE", "The prepared Tool Host generation changed while awaiting confirmation.", 409);
+        }
+        if (record.status === "applied"
+          && record.appliedVersion === expected.desiredVersion
+          && record.appliedCatalogVersion === expected.desiredCatalogVersion
+          && record.providerReceipt?.appliedExposurePlanHash === expected.exposurePlan.exposurePlanHash) {
+          return { ...prepared, materialization: { ...prepared.materialization, status: "applied", record } };
+        }
+        diagnostic = `Session ${logicalSessionId}, binding ${providerBindingId}, status ${record.status}, expected ${expected.desiredVersion}, applied ${record.appliedVersion ?? "none"}, receipt time ${record.appliedAt ?? "none"}`;
+        if (record.status === "error" || record.status === "canceled") {
+          throw toolError(record.lastErrorCode || (record.status === "canceled" ? "PROVIDER_TOOL_APPLICATION_CANCELED" : "SESSION_TOOL_CATALOG_REFRESH_FAILED"),
+            `${record.lastErrorSummary || "Tool preparation ended."} (${diagnostic})`, 409);
+        }
+        if (!(Date.now() < deadline)) {
+          if (!refresh || record.status !== "refreshing") break;
+          const retry = refresh;
+          refresh = null;
+          await retry();
+          deadline = Date.now() + timeoutMs;
+          continue;
+        }
+        timer = setTimeout(wake, Math.max(0, deadline - Date.now()));
+        await changed;
+      } finally {
+        clearTimeout(timer);
+        events?.off(providerBindingId, wake);
       }
-      if (record.status === "applied"
-        && record.appliedVersion === expected.desiredVersion
-        && record.appliedCatalogVersion === expected.desiredCatalogVersion
-        && record.providerReceipt?.appliedExposurePlanHash === expected.exposurePlan.exposurePlanHash) {
-        return { ...prepared, materialization: { ...prepared.materialization, status: "applied", record } };
-      }
-      diagnostic = `Session ${logicalSessionId}, binding ${providerBindingId}, status ${record.status}, expected ${expected.desiredVersion}, applied ${record.appliedVersion ?? "none"}, receipt time ${record.appliedAt ?? "none"}`;
-      if (record.status === "error" || record.status === "canceled") {
-        throw toolError(record.lastErrorCode || (record.status === "canceled" ? "PROVIDER_TOOL_APPLICATION_CANCELED" : "SESSION_TOOL_CATALOG_REFRESH_FAILED"),
-          `${record.lastErrorSummary || "Tool preparation ended."} (${diagnostic})`, 409);
-      }
-      if (!(Date.now() < deadline)) {
-        if (!refresh || record.status !== "refreshing") break;
-        const retry = refresh;
-        refresh = null;
-        await retry();
-        deadline = Date.now() + timeoutMs;
-        continue;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 25));
     }
     await this.coordinator.failPendingApplication(
       logicalSessionId,
