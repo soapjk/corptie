@@ -180,12 +180,17 @@ test('old progress-only snapshots stay inactive and uncertain restart results ne
   assert.equal(await f.continuation.reconcile(plan.planId),null);
   assert.equal((await f.checklists.display(plan)).continuation,null);
   (await f.repository.saveRuntime(plan.planId,{enabled:true,state:'idle',generation:0,responsibleSessionId:f.logicalId,sourceOperationId:'failed:original'}));
-  f.store.enqueueAgentTask({taskId:'failed:original',agentId:f.agent.agentId,sessionId:f.sessionId,kind:'user',priority:0,text:'Do work'});
+  f.store.enqueueAgentTask({taskId:'failed:original',agentId:f.agent.agentId,sessionId:f.sessionId,kind:'user',priority:0,text:'Do work',source:{messageId:'original-question'}});
+  f.store.upsertTimelineItemProjection(f.sessionId,{id:'original-question',turnId:'original-turn',type:'userMessage',
+    text:'Do work',status:'failed',turnStatus:'failed'});
   f.store.updateAgentTask('failed:original',{status:'failed'});
   (await f.continuation.recover());await f.flush();
   assert.equal((await f.repository.runtime(plan.planId)).state,'needs_attention');
   assert.equal(f.store.listAgentTasksForSession(f.sessionId).length,1);
-  assert.match(f.events.find(e=>e[0]==='SessionCoordinationMilestone')[1].item.text,/不会自动重放/);
+  const notice=f.events.find(e=>e[0]==='SessionCoordinationMilestone')[1].item;
+  assert.match(notice.text,/不会自动重放/);
+  assert.equal(JSON.parse(notice.rawMetadataJSON).replyToMessageId,'original-question');
+  assert.equal(JSON.parse(f.store.getSessionItem(f.sessionId,notice.id).rawMetadataJSON).replyToMessageId,'original-question');
 });
 
 test('finished turns without progress stop with one actionable failure rather than a repeating loop',async t=>{

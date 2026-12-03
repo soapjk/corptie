@@ -23,6 +23,25 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
         XCTAssertNotEqual(before.contentRevision, after.contentRevision)
     }
 
+    func testLateFailureFollowsOriginalMessageAcrossProjectionUpdates() throws {
+        let projection = builder()
+        func row(_ fields: [String: Any]) throws -> AppKitChatTimelineRow {
+            projection.nativeAppKitRow(.init(kind: .message(try item(fields))), expandedTurnIds: [])
+        }
+        let owner = try row(["id": "original", "type": "userMessage", "presentationRole": "user"])
+        let newer = try row(["id": "later", "type": "userMessage", "presentationRole": "user"])
+        let notice = try row(["id": "notice", "text": "diagnostic", "rawMetadataJSON":
+            #"{"replyToMessageId":"original","coordinationEvent":{"kind":"failure"}}"#])
+        let source = [owner, newer, notice]
+        var dock = ConversationChecklistDockProjection(rows: source)
+        XCTAssertEqual(dock.timelineRows.map(\.id), [owner.id, newer.id])
+        XCTAssertEqual(dock.timelineRows.first?.attachedFailures.first?.text, "diagnostic")
+        XCTAssertTrue(dock.timelineRows[1].attachedFailures.isEmpty)
+        XCTAssertFalse(dock.update(rows: source, previousRows: source))
+        XCTAssertEqual(dock.timelineRows.first?.attachedFailures.count, 1)
+        XCTAssertEqual(ConversationChecklistDockProjection(rows: [newer, notice]).timelineRows.last?.failureDetail?.text, "diagnostic")
+    }
+
     func testHistoricalCoordinationMessagesUseSpecialCardsWithoutReplyIdentityOrActions() throws {
         var projection = builder()
         projection.replyIdentity = .init(roleID: "role", name: "Engineer", avatarPath: nil)

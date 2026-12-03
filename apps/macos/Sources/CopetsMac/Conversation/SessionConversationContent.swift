@@ -597,7 +597,7 @@ struct SessionConversationSurface: View {
 
     private var standardConversationLayout: some View {
         ConversationRegionStack(floating: AnyView(floatingDock),
-            floatingClearanceInset: showsFloatingJumpControl ? ComposerQuickMessagesBar.jumpControlSize + floatingJumpGap : 0) {
+            floatingClearanceInset: usesJumpControlSlot ? ComposerQuickMessagesBar.jumpControlSize + floatingJumpGap : 0) {
             messageViewport
         } accessory: {
             inputDock
@@ -707,7 +707,7 @@ struct SessionConversationSurface: View {
 
     private var floatingDock: some View {
         VStack(spacing: 0) {
-            if showsFloatingJumpControl { jumpControlSlot.padding(.bottom, floatingJumpGap) }
+            if usesJumpControlSlot { jumpControlSlot.padding(.bottom, floatingJumpGap) }
             if !showsWelcome {
                 ConversationToolStrip(sessionID: sessionId, taskID: selectedSession?.taskId,
                     plan: currentChecklist, hasDeliveries: hasPinnedChecklist && !deliveries.isEmpty,
@@ -773,7 +773,6 @@ struct SessionConversationSurface: View {
         }
     }
 
-    private var showsFloatingJumpControl: Bool { usesJumpControlSlot && viewportState.showsJumpToLatest }
     private var floatingJumpGap: CGFloat { hasPinnedChecklist ? 8 : 0 }
 
     /// This transparent slot and its gap never reserve transcript clearance.
@@ -893,6 +892,7 @@ struct SessionConversationSurface: View {
                 trailingScrollerExtension: 0,
                 centersReadingLane: !compactComposer
             )
+            .timelinePrototypeIfAvailable()
             .modifier(WorkbenchTimelineViewport())
             .sheet(item: $pendingFork) { selection in
                 SessionForkSheet(selection: selection, backendClient: backendClient)

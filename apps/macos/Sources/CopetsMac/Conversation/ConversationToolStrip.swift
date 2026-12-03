@@ -32,8 +32,14 @@ struct ConversationToolStrip<QuickMessages: View>: View {
     var body: some View {
         let count = parent?.hierarchy?.childCount ?? 0
         let notices = (inbox.noticesBySession[sessionID] ?? [])
+        // Prepare the bounded scroll viewport when plan data or column count changes.
+        let checklistHeight = plan.flatMap { plan -> CGFloat? in
+            guard plan.closed != true, plan.taskId != nil else { return nil }
+            return min(260, NativePlanChecklistHeightCache.shared.height(
+                of: plan, width: max(1, width - 28), expanded: true))
+        }
         VStack(alignment: .leading, spacing: 6) {
-            if let selected { card(selected) }
+            if let selected { card(selected, checklistHeight: checklistHeight) }
             HStack(spacing: 6) {
                 if let plan, plan.closed != true {
                     pill(.checklist, "\(plan.completedCount ?? 0)/\(plan.steps.count)")
@@ -72,7 +78,7 @@ struct ConversationToolStrip<QuickMessages: View>: View {
         .onDisappear { if selected == tool { selected = nil } }
     }
 
-    private func card(_ tool: Tool) -> some View {
+    private func card(_ tool: Tool, checklistHeight: CGFloat?) -> some View {
         let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
         return VStack(alignment: .leading, spacing: 10) {
             if tool == .quick {
@@ -87,14 +93,16 @@ struct ConversationToolStrip<QuickMessages: View>: View {
                     Spacer()
                     closeButton
                 }
-                panel(tool)
+                panel(tool, checklistHeight: checklistHeight)
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .textBackgroundColor), in: shape)
+        .background {
+            shape.fill(Color(nsColor: .textBackgroundColor))
+                .shadow(color: .black.opacity(0.08), radius: 3, y: 1)
+        }
         .overlay(shape.strokeBorder(.secondary.opacity(0.16)).allowsHitTesting(false))
-        .shadow(color: .black.opacity(0.08), radius: 3, y: 1)
         .environment(\.solidConversationChrome, true)
     }
 
@@ -104,7 +112,7 @@ struct ConversationToolStrip<QuickMessages: View>: View {
             .keyboardShortcut(.cancelAction)
     }
 
-    @ViewBuilder private func panel(_ tool: Tool) -> some View {
+    @ViewBuilder private func panel(_ tool: Tool, checklistHeight: CGFloat?) -> some View {
         switch tool {
         case .quick: EmptyView()
         case .checklist:
@@ -112,7 +120,7 @@ struct ConversationToolStrip<QuickMessages: View>: View {
                 ScrollView {
                     DesktopExecutionChecklistContent(plan: plan, taskID: taskID,
                         width: max(1, width - 28), isExpanded: true, deliveryControl: delivery)
-                }.frame(maxHeight: 260).fixedSize(horizontal: false, vertical: true)
+                }.frame(height: checklistHeight)
             } else { delivery }
         case .children:
             if let parent { ConversationChildList(parent: parent, close: { selected = nil }) }

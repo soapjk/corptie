@@ -1828,17 +1828,10 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
                 column.resizingMask = .autoresizingMask
             }
         }
-        let lane = centers
-            ? WorkbenchStyle.lane(viewportWidth: viewportWidth)
-            : CGRect(x: 0, y: 0, width: viewportWidth, height: 0)
-        let laneWidth = min(viewportWidth, max(120, lane.width))
-        let laneMinX = centers ? (viewportWidth - laneWidth) / 2 : 0
-        // Row content reserves its own leading gutter. Rebase that gutter into
-        // the viewport margin so reply edges meet the composer's outer lane.
-        // Grow only to the left: right-aligned user messages keep their edge.
-        let leadingGutter = centers ? min(ReplyLeadingLayout.contentLeading, laneMinX) : 0
-        let tableWidth = laneWidth + leadingGutter
-        let laneFrame = NSRect(x: laneMinX - leadingGutter, y: tableView.frame.minY,
+        let geometry = conversationReadingLane(viewportWidth: viewportWidth, centers: centers)
+        let tableWidth = geometry.width
+        let laneMinX = geometry.minX
+        let laneFrame = NSRect(x: laneMinX, y: tableView.frame.minY,
                                width: tableWidth, height: tableView.frame.height)
         if abs(tableView.frame.minX - laneFrame.minX) >= 0.5
             || abs(tableView.frame.width - laneFrame.width) >= 0.5 {
@@ -2305,4 +2298,19 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
         }
         return result
     }
+}
+
+@MainActor
+func conversationReadingLane(viewportWidth: CGFloat, centers: Bool) -> CGRect {
+    let lane = centers
+        ? WorkbenchStyle.lane(viewportWidth: viewportWidth)
+        : CGRect(x: 0, y: 0, width: viewportWidth, height: 0)
+    let laneWidth = min(viewportWidth, max(120, lane.width))
+    let laneMinX = centers ? (viewportWidth - laneWidth) / 2 : 0
+    // Row content reserves its own leading gutter. Rebase that gutter into
+    // the viewport margin so reply edges meet the composer's outer lane.
+    // Grow only to the left: right-aligned user messages keep their edge.
+    let leadingGutter = centers ? min(ReplyLeadingLayout.contentLeading, laneMinX) : 0
+    let tableWidth = laneWidth + leadingGutter
+    return CGRect(x: laneMinX - leadingGutter, y: 0, width: tableWidth, height: 0)
 }

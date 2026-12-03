@@ -52,7 +52,7 @@ final class ChatImageModelTests: XCTestCase {
             let button = try XCTUnwrap(images(cell).first)
             XCTAssertEqual(button.frame.size, layout.imageLayout.size)
             let rect = button.convert(button.bounds, to: cell)
-            XCTAssertEqual(rect.minY - cell.bounds.minY, 11, accuracy: 0.6)
+            XCTAssertEqual(rect.minY - cell.bounds.minY, MessageCardMetrics.contentInset + row.bottomRowInset, accuracy: 0.6)
             XCTAssertEqual(cell.bounds.maxY - rect.maxY, 11, accuracy: 0.6)
             XCTAssertTrue(cell.updateLayoutIfContentUnchanged(row, availableWidth: 120))
             XCTAssertLessThanOrEqual(button.frame.width, 96)

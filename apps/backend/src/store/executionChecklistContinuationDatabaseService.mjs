@@ -1,3 +1,4 @@
+import { associateChecklistFailure } from "./storedTimelinePresentation.mjs";
 import { isMainThread } from "node:worker_threads";
 import { selectChecklistWork } from "../domain/executionChecklistPolicy.mjs";
 import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
@@ -198,7 +199,8 @@ export class ExecutionChecklistContinuationDatabaseService {
     const createdAt=this.store.getSessionItem(route.legacySessionId,id)?.createdAt??new Date().toISOString();
     const item={id,turnId:id,type:'agentMessage',presentationRole:'final_answer',text,status:'completed',turnStatus:'completed',createdAt,
       rawMetadataJSON:JSON.stringify({coordinationEvent:{kind,batchId:plan.planId,instructionId:plan.instructionId}})};
-    this.store.upsertTimelineItemProjection(route.legacySessionId,item);return item;
+    this.store.upsertTimelineItemProjection(route.legacySessionId,item);
+    return associateChecklistFailure(item, route.legacySessionId, (...args) => this.store.selectOne(...args));
   }
   publish(plan) {
     this.checklists.save(plan);this.checklists.publish(plan);this.coordinator?.progress?.refreshGroup(plan.planId);return this.checklists.display(plan);

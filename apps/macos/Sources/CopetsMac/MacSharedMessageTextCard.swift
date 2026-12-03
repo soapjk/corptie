@@ -271,13 +271,12 @@ struct MacSharedMessageTextCard: View {
     }
 
     static func supports(_ row: AppKitChatTimelineRow) -> Bool {
-        row.withdrawnMessageID == nil && (row.messageHandlers?.isEmpty == false || row.phaseButtonTitle != nil || row.processStep != nil || row.coordinationEvent != nil || row.coordinationProgress != nil || row.scheduledTrigger != nil || row.userInput != nil || row.executionPlan != nil || supportsProcess(row) || (row.nativeStyle != .process && (!row.showsHeader || row.scheduledMessageSource != nil) && !row.isCollaboration
+        row.withdrawnMessageID == nil && (!row.attachedFailures.isEmpty || row.messageHandlers?.isEmpty == false || row.phaseButtonTitle != nil || row.processStep != nil || row.coordinationEvent != nil || row.coordinationProgress != nil || row.scheduledTrigger != nil || row.userInput != nil || row.executionPlan != nil || supportsProcess(row) || (row.nativeStyle != .process && (!row.showsHeader || row.scheduledMessageSource != nil) && !row.isCollaboration
             && row.collaborationRoute == nil && row.processCount == nil && row.expandableTurnId == nil
             && (row.actions.allSatisfy { if case .locateMessage = $0.kind { return true }; return false } || (row.nativeStyle == .agent
                 && (row.nativeText.contains("```corptie-chart") || row.nativeText.contains("|"))))
             && !row.showsCollaborationSentStatus
-            && (row.images.isEmpty || (row.nativeStyle == .user) || (row.nativeStyle == .agent
-                && (row.nativeText.contains("```corptie-chart") || row.nativeText.contains("|"))))
+            && (row.images.isEmpty || row.nativeStyle == .user || row.nativeStyle == .agent)
             && row.rawStatusText.isEmpty))
     }
 
@@ -311,6 +310,9 @@ struct MacSharedMessageTextCard: View {
                         .frame(width: layout.cardWidth, alignment: .leading)
                 } else if row.processStep != nil, let block = layout.processBlocks.first {
                     MacProcessBlockView(block: block, cardWidth: layout.cardWidth, baseDirectory: baseDirectory)
+                }
+                else if let detail = row.failureDetail {
+                    MacRequestFailureButton(details: [detail])
                 }
                 else if let event = row.coordinationEvent {
                     MacCoordinationSummaryCard(event: event, text: row.nativeText,
@@ -361,6 +363,12 @@ struct MacSharedMessageTextCard: View {
                         presentedMessageStatus: presentedMessageStatus, baseDirectory: baseDirectory,
                         copy: copy, performAction: performAction, selectText: selectText,
                         contextMenu: contextMenu, onImageGeometryChanged: onImageGeometryChanged)
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                if !row.attachedFailures.isEmpty {
+                    MacRequestFailureButton(details: row.attachedFailures)
+                        .alignmentGuide(.leading) { $0[.trailing] + 2 }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: nil,
@@ -434,7 +442,7 @@ private struct MacOrdinaryMessageCardRegion: View {
                         .foregroundStyle(.secondary).lineLimit(1)
                         .frame(height: 19, alignment: .topLeading)
                 }
-                if style == .user && !images.isEmpty {
+                if !images.isEmpty && (style == .user || blocks.isEmpty) {
                     MacMessageAttachmentStrip(images: images, layout: imageLayout,
                         geometryChanged: onImageGeometryChanged).padding(.bottom, (text.length > 0 || !blocks.isEmpty) ? MessageCardMetrics.contentSpacing : 0)
                 }
@@ -451,7 +459,7 @@ private struct MacOrdinaryMessageCardRegion: View {
                         } else { AppTabRouter.shared.openSession(id, source: .userSelection) }
                     }
                 }
-                if style != .user && !images.isEmpty {
+                if style != .user && !blocks.isEmpty && !images.isEmpty {
                     MacMessageAttachmentStrip(images: images, layout: imageLayout,
                         geometryChanged: onImageGeometryChanged).padding(.top, (text.length > 0 || !blocks.isEmpty) ? MessageCardMetrics.contentSpacing : 0)
                 }
@@ -867,6 +875,7 @@ enum TimelineCellReflow {
 
 @MainActor
 protocol AppKitChatRowRendering: AnyObject {
+    var onImageGeometryChanged: (() -> Void)? { get set }
     func updateAppearance(skin: ConversationSkin)
     func updateCallbacks(onToggleExpansion: @escaping (String) -> Void,
                          onAction: @escaping (AppKitChatTimelineRow.Action) -> Void)
@@ -1301,6 +1310,30 @@ private struct MacCoordinationProgressCard: View {
             ClientDetailAPI(transport: try BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)), route: .desktop)
         }, openArtifact: { AppTabRouter.shared.openResource($0) }, openSession: { AppTabRouter.shared.openSession($0, source: .userSelection) })
         .environment(\.locale, language.locale)
+    }
+}
+
+private struct MacRequestFailureButton: View {
+    let details: [AppKitChatTimelineRow.FailureDetail]
+    @State private var showing = false
+    var body: some View {
+        Button { showing = true } label: {
+            Image(systemName: "exclamationmark.circle").foregroundStyle(.red)
+                .frame(width: 24, height: 24).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(L10n("请求未完成"))
+        .help(L10n("请求未完成"))
+        .popover(isPresented: $showing) {
+            ScrollView {
+                VStack {
+                    ForEach(details) { detail in
+                        MacCoordinationSummaryCard(event: detail.event, text: detail.text,
+                            expanded: true, occurredAt: detail.date, toggle: {}, dismiss: {})
+                    }
+                }.padding(8)
+            }.frame(width: 360).frame(maxHeight: 340).fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 

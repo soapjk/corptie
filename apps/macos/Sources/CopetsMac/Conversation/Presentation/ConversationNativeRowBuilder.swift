@@ -332,6 +332,7 @@ struct ConversationNativeRowBuilder {
         }
         if case .message(let item) = entry.kind, let event = item.coordinationEvent {
             row.coordinationEvent = event
+            if event.kind == "failure" { row.failureOwnerID = item.renderedReplyAssociation?.replyToMessageId }
         }
         row.forkItemID = forkItemID(for: entry)
         row.scheduledTrigger = scheduledTrigger

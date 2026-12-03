@@ -143,7 +143,7 @@ final class MacQuickMessageVisibilityView: NSView {
     var changed: @MainActor (MacQuickMessageVisibility) -> Void
     private let center: NotificationCenter
     private var observers: [AnyCancellable] = []
-    private var snapshot = MacQuickMessageVisibility()
+    private var visibilitySnapshot = MacQuickMessageVisibility()
     private var scheduled = false
     private var pendingActivation = false
     private var stopped = false
@@ -195,12 +195,12 @@ final class MacQuickMessageVisibilityView: NSView {
         guard !stopped else { return }
         let visible = window?.isVisible == true && window?.isMiniaturized == false
             && !NSApp.isHidden && !isHiddenOrHasHiddenAncestor
-        var next = snapshot
+        var next = visibilitySnapshot
         next.visible = visible
         if visible && pendingActivation { next.activation &+= 1 }
         pendingActivation = false
-        guard next != snapshot else { return }
-        snapshot = next
+        guard next != visibilitySnapshot else { return }
+        visibilitySnapshot = next
         publicationCount += 1
         changed(next)
     }
