@@ -47,7 +47,7 @@ export class CoordinationReadDatabaseService {
       const query=bounded(input.query,200).replaceAll("\\","\\\\").replaceAll("%","\\%").replaceAll("_","\\_");
       result=page(this.store.selectAll(`SELECT ${childCreationSource} AS createdBySessionId,id,title,lifecycle_state AS state,execution_status AS executionStatus,
         creation_state AS creationState,current_session_id AS sessionId,archived,created_at AS createdAt
-        FROM tasks WHERE parent_task_id=? AND project_id=? AND COALESCE(deletion_status,'')<>'deleted'
+        FROM task_presentation AS tasks WHERE parent_task_id=? AND project_id=? AND COALESCE(deletion_status,'')<>'deleted'
         ${query?"AND title LIKE ? ESCAPE '\\'":""}
         ${before?"AND (created_at < ? OR (created_at=? AND id<?))":""}
         ORDER BY created_at DESC,id DESC LIMIT ?`,[task.id,task.project_id,...(query?[`%${query}%`]:[]),

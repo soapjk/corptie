@@ -272,7 +272,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         XCTAssertFalse(store.lastComputationUsedMainThread)
     }
 
-    func testProjectChatEntryOpensWithoutHoverAndTitleIdentifiesItsProject() throws {
+    func testProjectChatEntryOpensWithoutHoverAndHeaderUsesSessionTitle() throws {
         _ = NSApplication.shared
         var session = try motionSession()
         session.sessionKind = .projectChat; session.taskId = nil; session.projectId = "project:motion"
@@ -294,10 +294,9 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         }
         settle(0.05)
         XCTAssertEqual(opens, 1)
-        XCTAssertEqual(SessionConversationHeaderSurface.displayTitle(session: session, projectName: "Project A"), "Project A · \(L10n("Project Chat"))")
-        XCTAssertEqual(SessionConversationHeaderSurface.displayTitle(session: session, projectName: nil), L10n("Project Chat"))
+        XCTAssertEqual(SessionConversationHeaderSurface.displayTitle(session: session), session.title)
         session.sessionKind = .worker
-        XCTAssertEqual(SessionConversationHeaderSurface.displayTitle(session: session, projectName: "Project A"), session.title)
+        XCTAssertEqual(SessionConversationHeaderSurface.displayTitle(session: session), session.title)
     }
 
     func testManualProjectOrderRestoresAfterRecreatingStoreAndInitialEmptyInventory() async throws {

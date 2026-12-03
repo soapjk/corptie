@@ -94,7 +94,7 @@ struct ConsoleSessionRow<MenuContent: View>: View {
     var body: some View {
         let session = row.session
         ConsoleObservedSessionItem(row: row,
-            title: session.resolvedSessionKind == .projectChat ? L10n("Project Chat") : task?.title,
+            title: session.title,
             task: task, projectName: projectName, runningChildren: runningChildren,
             showsHoverFeedback: showsHoverFeedback, isSelected: isSelected, isActive: isActive) {
                 selectionRequested(row.session)
@@ -120,7 +120,7 @@ struct ConsoleProjectChatRowContent: View {
 
     var body: some View {
         let session = row.session
-        ConsoleObservedSessionItem(row: row, title: L10n("Project Chat"),
+        ConsoleObservedSessionItem(row: row, title: row.session.title,
             projectName: projectName, inProjectOutline: inProjectOutline,
             isSelected: isSelected, isActive: isActive, onOpen: onSelect)
         .accessibilityLabel(L10n("Open Project Chat"))

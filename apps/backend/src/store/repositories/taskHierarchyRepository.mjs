@@ -67,7 +67,7 @@ export class TaskHierarchyRepository {
         const rows=this.selectAll(`SELECT t.id,t.parent_task_id,t.project_id,t.title,t.revision,t.creation_state,
           t.deletion_status,t.current_session_id,t.lifecycle_state,d.worktree_id,d.binding_revision,
           d.task_id IS NOT NULL AS has_delivery
-          FROM tasks t LEFT JOIN task_delivery_worktrees d ON d.task_id=t.id
+          FROM task_presentation t LEFT JOIN task_delivery_worktrees d ON d.task_id=t.id
           WHERE t.${column} IN (${batch.map(()=>"?").join(",")}) ORDER BY t.id`,batch);
         // Ready and bound Tasks already participate. Only unresolved failures
         // need historical evidence; batch those reads instead of scanning the
@@ -125,7 +125,7 @@ export class TaskHierarchyRepository {
       const ids=[...scopes.keys()];
       for(let offset=0;offset<ids.length;offset+=400) {
         const batch=ids.slice(offset,offset+400);
-        const rows=this.selectAll(`SELECT * FROM tasks WHERE id IN (${batch.map(()=>"?").join(",")}) AND COALESCE(deletion_status,'')<>'deleted'`,batch);
+        const rows=this.selectAll(`SELECT * FROM task_presentation WHERE id IN (${batch.map(()=>"?").join(",")}) AND COALESCE(deletion_status,'')<>'deleted'`,batch);
         for(const parent of rows) if(parent.project_id===scopes.get(parent.id)) {
           pending.push(parent);
           if(!byId.has(parent.id)) {ancestors.push(parent);byId.set(parent.id,parent);}
@@ -145,7 +145,7 @@ export class TaskHierarchyRepository {
       ...(locations.length ? [`(w.path IN (${locations.map(()=>"?").join(",")}) OR w.canonical_path IN (${locations.map(()=>"?").join(",")}))`] : [])
     ];
     const members = this.selectAll(`SELECT t.id,t.parent_task_id FROM task_delivery_worktrees d
-      JOIN tasks t ON t.id=d.task_id JOIN git_worktrees w ON w.worktree_id=d.worktree_id
+      JOIN task_presentation t ON t.id=d.task_id JOIN git_worktrees w ON w.worktree_id=d.worktree_id
       WHERE (${predicates.join(" OR ")}) AND (t.parent_task_id IS NOT NULL
         OR EXISTS (SELECT 1 FROM tasks c WHERE c.parent_task_id=t.id AND COALESCE(c.deletion_status,'')<>'deleted'))`,
     [...ids,...locations,...locations]);
@@ -233,14 +233,14 @@ export class TaskHierarchyRepository {
       }
       const receipts=new Map(this.selectAll(`SELECT a.*,s.payload_json,d.binding_revision AS current_binding_revision
         FROM task_integration_acceptances a JOIN task_integration_snapshots s ON s.snapshot_id=a.snapshot_id
-        JOIN tasks t ON t.id=a.task_id LEFT JOIN task_delivery_worktrees d ON d.task_id=t.id
+        JOIN task_presentation t ON t.id=a.task_id LEFT JOIN task_delivery_worktrees d ON d.task_id=t.id
         WHERE t.id IN (${placeholders}) AND a.receipt_id=json_extract(CASE WHEN json_valid(t.acceptance_assessment_json) THEN t.acceptance_assessment_json ELSE '{}' END,'$.integrationReceiptId')`,batch).map(row=>[row.task_id,row]));
       const childrenByParent=new Map([...this.readTaskDeliveryParticipation({parentTaskIds:batch}).byParentTaskId]
         .map(([id,children])=>[id,children.filter(child=>child.participates)]));
       const rows = this.selectAll(`SELECT t.*, p.hierarchy_revision AS root_revision,
         p.project_id AS parent_project_id, p.parent_task_id AS grandparent_task_id,
         d.worktree_id AS delivery_worktree_id, d.binding_revision
-        FROM tasks t LEFT JOIN tasks p ON p.id=t.parent_task_id
+        FROM task_presentation t LEFT JOIN tasks p ON p.id=t.parent_task_id
         LEFT JOIN task_delivery_worktrees d ON d.task_id=t.id
         WHERE t.id IN (${placeholders})`, batch);
       for (const row of rows) {
@@ -317,7 +317,7 @@ export class TaskHierarchyRepository {
     const count = Math.max(1, Math.min(100, Number(limit) || 50));
     const rank = "CASE WHEN lifecycle_state='done' THEN 1 ELSE 0 END";
     const terms = text.split(/\s+/u).filter(Boolean).slice(0,8).map(term => `%${term.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_")}%`);
-    const rows = this.selectAll(`SELECT *,${rank} AS completion_rank FROM tasks
+    const rows = this.selectAll(`SELECT *,${rank} AS completion_rank FROM task_presentation
       WHERE project_id=? AND ${active}
       ${mode === "roots" ? "AND parent_task_id IS NULL" : mode === "children" ? "AND parent_task_id=?" : ""}
       ${!includeCompleted ? "AND lifecycle_state<>'done'" : ""}
@@ -329,7 +329,7 @@ export class TaskHierarchyRepository {
       ...(after ? [after.rank,after.rank,after.updatedAt,after.rank,after.updatedAt,after.id] : []),count+1]);
     const items = rows.slice(0,count).map(({ completion_rank: _,...row }) => row);
     const parentIDs = [...new Set([...(parentTaskId ? [parentTaskId] : []),...items.map(t=>t.parent_task_id).filter(Boolean)])];
-    const ancestors = parentIDs.length ? this.selectAll(`SELECT * FROM tasks WHERE project_id=? AND ${active} AND id IN (${parentIDs.map(()=>"?").join(",")})`, [projectId,...parentIDs]) : [];
+    const ancestors = parentIDs.length ? this.selectAll(`SELECT * FROM task_presentation WHERE project_id=? AND ${active} AND id IN (${parentIDs.map(()=>"?").join(",")})`, [projectId,...parentIDs]) : [];
     const tail = rows[count-1];
     return { schemaVersion:1,scope:{projectId,mode,parentTaskId,queryHash},items,ancestors,
       hasMore:rows.length>count,nextCursor:rows.length>count ? Buffer.from(JSON.stringify({queryHash,rank:tail.completion_rank,updatedAt:tail.updated_at,id:tail.id})).toString("base64url") : null };

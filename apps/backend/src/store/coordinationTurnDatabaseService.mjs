@@ -439,7 +439,7 @@ export class CoordinationTurnDatabaseService {
         conversation: JSON.parse(request.context_json ?? "[]"), olderCursor: JSON.parse(request.context_cursor ?? "null"),
         concurrentRequests: this.requests.index(ownerId, request.request_id),
         dependency: request.dependency_id ? this.requests.dependency(request.dependency_id) : null } : null;
-      const children = this.store.selectAll(`SELECT ${childCreationSource} AS createdBySessionId,id,title,lifecycle_state AS state FROM tasks WHERE parent_task_id=? AND archived=0 AND COALESCE(deletion_status,'')='' ORDER BY updated_at DESC LIMIT 20`, [task.id]);
+      const children = this.store.selectAll(`SELECT ${childCreationSource} AS createdBySessionId,id,title,lifecycle_state AS state FROM task_presentation AS tasks WHERE parent_task_id=? AND archived=0 AND COALESCE(deletion_status,'')='' ORDER BY updated_at DESC LIMIT 20`, [task.id]);
       const executionContext=this.executionContext(task,ownerId,originalSource,request);
       const planId=executionContext?.plan.planId;
       const payload = { requestContext, task: { id: task.id, title: task.title}, contributors, children,

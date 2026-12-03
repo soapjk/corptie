@@ -32,6 +32,7 @@ export class SessionApplicationService {
     this.resolveSessionBinding = options.resolveSessionBinding ?? null;
     this.bindCreatedSession = options.bindCreatedSession ?? null;
     this.removeSessionBinding = options.removeSessionBinding ?? null;
+    this.resolveRenameReference = options.resolveRenameReference ?? (id => this.referenceFor(id));
     this.persistRenamedSession = options.persistRenamedSession ?? null;
     this.persistModelSelection = options.persistModelSelection ?? null;
     this.resolveMessageContext = options.resolveMessageContext ?? null;
@@ -160,8 +161,9 @@ export class SessionApplicationService {
         ? await measureStartup(startupTiming, "session.store.bind", () => this.bindCreatedSession({ providerId, session, input: preparedInput, context }))
         : null;
       if (operationId) {
-        associateStartupGateway(ticket, session.id);
-        if (!bindStartupGateway(operationId, session.id, reference?.bindingId ?? reference?.providerBindingId)) {
+        const productID = reference?.sessionId ?? session.id;
+        associateStartupGateway(ticket, productID);
+        if (!bindStartupGateway(operationId, productID, reference?.bindingId ?? reference?.providerBindingId)) {
           throw new Error("Could not associate the startup gateway with the created Session binding.");
         }
       }
@@ -173,7 +175,7 @@ export class SessionApplicationService {
       // A failed bind can leave a persisted projection without an executable
       // route. Remove only this newly created resource, preserving the cause.
       const failedReference = {
-        sessionId: session.id,
+        sessionId: context.reservedSessionId ?? session.id,
         providerId,
         providerSessionId: session.external?.sessionId ?? session.external?.threadId ?? session.id
       };
@@ -182,7 +184,7 @@ export class SessionApplicationService {
       } catch (cleanupError) {
         this.observeLifecycle({ type: "SessionCreationCleanupFailed", providerId, sessionId: session.id, errorCode: cleanupError?.code ?? "PROVIDER_CLEANUP_FAILED" });
       }
-      if (this.removeSessionBinding) await this.removeSessionBinding({ reference: failedReference });
+      if (this.removeSessionBinding) await this.removeSessionBinding({ reference: failedReference, context });
       throw error;
     }
     if (context.deferToolHostFinalization !== true) {
@@ -219,7 +221,7 @@ export class SessionApplicationService {
         }
         if (this.removeSessionBinding) {
           try {
-            await this.removeSessionBinding({ reference: failedReference });
+            await this.removeSessionBinding({ reference: failedReference, context });
           } catch (cleanupError) {
             this.observeLifecycle({
               type: "SessionCreationCleanupFailed",
@@ -497,6 +499,10 @@ export class SessionApplicationService {
     return this.#deleteSession(sessionId, context, false);
   }
 
+  async compensateStartupSession(sessionId, context) {
+    return this.#deleteSession(sessionId, context, false);
+  }
+
   async deleteSessionForTaskDeletion(sessionId, context = {}) {
     return this.deleteSession(sessionId, context);
   }
@@ -657,7 +663,7 @@ export class SessionApplicationService {
   }
 
   async renameSession(sessionId, title, context = {}) {
-    const reference = await this.referenceFor(sessionId);
+    const reference = await this.resolveRenameReference(sessionId);
     const normalizedTitle = validateEntityName(title, "title", "Chat");
     if (this.persistRenamedSession) return this.persistRenamedSession({ reference, title: normalizedTitle, context });
     return this.registry.invoke(reference.providerId, AGENT_PROVIDER_CAPABILITIES.SESSION_RENAME,

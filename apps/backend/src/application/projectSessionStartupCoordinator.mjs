@@ -220,7 +220,7 @@ export class ProjectSessionStartupCoordinator {
               ...this.#inputFor(operation),
               projectId: context.projectId,
               repositoryId: context.repositoryId,
-              taskTitle: context.taskTitle,
+              reservedSessionId: operation.reserved_session_id, taskTitle: context.taskTitle,
               workspace: allocation, sessionContext,
               startupOperationId: operationId,
               trustedContext: this.#trustedSnapshot(operation, allocation), startupTiming: span
@@ -440,7 +440,7 @@ export class ProjectSessionStartupCoordinator {
       try {
         await this.#runEffect(current,"compensate_session",async()=>{
           await this.#database("releaseProjectSessionCompensationSession",current);
-          return this.providerProjectSessionPort.compensateSession({sessionId:current.legacy_session_id,providerBinding:binding,startupOperationId:current.startup_operation_id,errorCode});
+          return this.providerProjectSessionPort.compensateSession({reservedSessionId:current.reserved_session_id,sessionId:current.legacy_session_id,providerBinding:binding,startupOperationId:current.startup_operation_id,errorCode});
         },(_,effect)=>this.#database("resolveProjectSessionStartupEffect",effect,{compensated:true}));
         if(binding) completedSteps.push("provider_binding_retired");
         completedSteps.push("provider_session_compensated");

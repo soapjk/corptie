@@ -33,8 +33,7 @@ struct DetailHeaderView: View {
             repositoryStatus: supplementaryData.selectedSessionID == session?.id ? supplementaryData.selectedRepositoryWorktreeStatus : nil,
             showsHistoricalThread: backendClient.sessionSelectionController.selectedSessionID == session?.id && backendClient.viewingHistoricalThreadId != nil,
             hasPendingScheduledWake: session?.taskId.flatMap { id in entityClient.tasks.first { $0.id == id } }?.hasPendingScheduledWake == true,
-            providers: modelCatalog.agentProviders,
-            projectName: session?.projectId.flatMap { AppStateStore.shared.project($0)?.name })
+            providers: modelCatalog.agentProviders)
     }
 }
 
@@ -77,20 +76,18 @@ struct SessionConversationHeaderSurface: View {
     private let providers: [AgentProviderDescriptor]
     private let renderInputs: SessionPageRenderInputs?
     private let creation: UnifiedCreationSubmission?
-    private let projectName: String?
 
     init(session: TaskSession?, historicalWorkspacePath: String? = nil,
          activity: ConversationDetailPresentationActivity? = nil, backendClient: BackendClient,
          repositoryStatus: RepositoryWorktreeStatusResponse?, showsHistoricalThread: Bool,
          hasPendingScheduledWake: Bool, providers: [AgentProviderDescriptor],
-         renderInputs: SessionPageRenderInputs? = nil, projectName: String? = nil, creation: UnifiedCreationSubmission? = nil) {
+         renderInputs: SessionPageRenderInputs? = nil, creation: UnifiedCreationSubmission? = nil) {
         self.creation = creation
         self.session = session; self.historicalWorkspacePath = historicalWorkspacePath
         self.activity = renderInputs?.activity ?? activity; self.backendClient = backendClient
         self.incomingRepositoryStatus = repositoryStatus; self.showsHistoricalThread = showsHistoricalThread
         self.hasPendingScheduledWake = hasPendingScheduledWake; self.providers = providers
         self.renderInputs = renderInputs
-        self.projectName = projectName ?? renderInputs?.projectName
     }
 
     var body: some View {
@@ -324,15 +321,11 @@ struct SessionConversationHeaderSurface: View {
 
     private var selectedTitle: String? {
         guard let session else { return creation?.initialTitle }
-        return Self.displayTitle(session: session, projectName: projectName)
+        return Self.displayTitle(session: session)
     }
 
-    static func displayTitle(session: TaskSession, projectName: String?) -> String {
-        guard session.resolvedSessionKind == .projectChat else { return session.title }
-        guard let name = projectName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
-            return L10n("Project Chat")
-        }
-        return "\(name) · \(L10n("Project Chat"))"
+    static func displayTitle(session: TaskSession) -> String {
+        session.title
     }
 
     private var selectedSessionWorktree: RepositoryWorktreeStatus? {

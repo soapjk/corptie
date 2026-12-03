@@ -20,9 +20,10 @@ export function createSessionCreationOperation({
     const requestedTitle = typeof input.title === "string" ? input.title.trim() : "";
     const defaultTitle = typeof input.defaultTitle === "string" ? input.defaultTitle.trim() : "";
     const baseTitle = requestedTitle || generatedEntityTitle(defaultTitle || defaultSessionTitleForWorkspace(cwd));
-    const title = requestedTitle && input.autoUniqueTitle !== true
+    const reserved = context.reservedSessionId ? await store.getSession(context.reservedSessionId) : null;
+    const title = reserved?.title ?? (requestedTitle && input.autoUniqueTitle !== true
       ? baseTitle
-      : await sessionTitleReservations.availableTitle(baseTitle);
+      : await sessionTitleReservations.availableTitle(baseTitle));
     const {
       defaultTitle: _defaultTitle,
       autoUniqueTitle: _autoUniqueTitle,
@@ -34,7 +35,7 @@ export function createSessionCreationOperation({
       cwd,
       title
     };
-    const releaseTitle = await reserveSessionTitle(title);
+    const releaseTitle = await reserveSessionTitle(title, reserved?.id);
     try {
       const createdSession = await sessionApplicationService.createSession(providerId, prepared, context);
       if (context.forkSource) {

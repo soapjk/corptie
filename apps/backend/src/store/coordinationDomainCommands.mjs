@@ -321,7 +321,7 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
       (SELECT x.dispatch_id FROM task_coordination_dispatches x WHERE x.target_task_id=t.id
         AND x.parent_task_id=t.parent_task_id AND json_extract(x.request_json,'$.action')='request_reclamation'
         ORDER BY x.rowid DESC LIMIT 1) requestId
-      FROM tasks t LEFT JOIN child_reclamation_receipts r ON r.task_id=t.id
+      FROM task_presentation t LEFT JOIN child_reclamation_receipts r ON r.task_id=t.id
       LEFT JOIN child_task_delivery_operations d ON d.rowid=(SELECT o.rowid FROM child_task_delivery_operations o
         WHERE o.child_task_id=t.id AND o.state<>'superseded' ORDER BY o.rowid DESC LIMIT 1)
       WHERE t.parent_task_id=? AND t.id>? ORDER BY t.id LIMIT 51`,[parentId,after]);

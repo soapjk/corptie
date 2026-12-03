@@ -97,7 +97,7 @@ export class TimelineReadRepository {
       LEFT JOIN task_coordination_dispatches d ON d.dispatch_id=json_extract(receipt.value,'$.dispatchId')
         AND d.parent_task_id=r.parent_task_id AND d.source_session_id=r.main_session_id
       LEFT JOIN coordination_progress_assignments a ON a.batch_id=d.progress_batch_id AND a.dispatch_id=d.dispatch_id
-      LEFT JOIN tasks t ON t.id=d.target_task_id
+      LEFT JOIN task_presentation t ON t.id=d.target_task_id
       WHERE r.main_session_id=(SELECT logical_session_id FROM logical_sessions WHERE legacy_session_id=?)
         AND r.message_id IN (SELECT value FROM json_each(?)) ORDER BY r.message_id,receipt.key`,
     [sessionId, JSON.stringify(ids)]);

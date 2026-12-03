@@ -28,6 +28,7 @@ export function createEntitySessionLaunchers({
     runtimeWorkspaceRoots = null,
     deferInitialPromptUntilBound = false,
     deferToolHostFinalization = false,
+    reservedSessionId = null,
     startupGatewayTicket = null,
     forkSource = null,
     startupTiming = null,
@@ -69,6 +70,7 @@ export function createEntitySessionLaunchers({
       },
       {
         source: "entity",
+        reservedSessionId,
         actorId: assigneeAgentId,
         projectId,
         taskId,

@@ -78,7 +78,7 @@ export function createProjectSessionStartupComposition({
       const ticket = capability?.generatedMcpRefresh ? issueStartupGateway(input.startupOperationId) : null;
       try {
         const session = await createProviderProjectSession({
-          startupGatewayTicket: ticket,
+          startupGatewayTicket: ticket, reservedSessionId: input.reservedSessionId,
           assigneeAgentId,
           assigneeName: agent?.name,
           taskId,
@@ -164,9 +164,13 @@ export function createProjectSessionStartupComposition({
         source: "task-start", purpose: "session-create-finalization", taskId, sessionKind: "worker"
       }).catch(error => console.warn("[task-start] Tool refresh failed", session.id, error.code, error.message));
     },
-    compensateSession: async ({ sessionId, startupOperationId, errorCode }) => {
+    compensateSession: async ({ sessionId, reservedSessionId, startupOperationId, errorCode }) => {
       revokeStartupGateway(startupOperationId);
       try {
+        if (reservedSessionId && sessionId === reservedSessionId) {
+          await sessionApplicationService.compensateStartupSession(sessionId, {reservedSessionId, reason:errorCode});
+          return;
+        }
         await sessionApplicationService.deleteSession(sessionId, {
           source: "project-session-start-compensation",
           reason: errorCode

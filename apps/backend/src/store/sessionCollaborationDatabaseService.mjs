@@ -206,7 +206,7 @@ export class SessionCollaborationDatabaseService {
   }
   taskCreationRecovery(metadata,actorId,input) {
     const scope=this.#scope(metadata,actorId,{mutation:true});this.#authorizeTaskCreation(scope,input);
-    const task=this.store.selectOne('SELECT * FROM tasks WHERE created_by_session_id=? AND idempotency_key=?',[scope.logicalSessionId,input.idempotencyKey]);
+    const task=this.store.selectOne('SELECT * FROM task_presentation WHERE created_by_session_id=? AND idempotency_key=?',[scope.logicalSessionId,input.idempotencyKey]);
     if(!task)return null;
     const startup=this.store.selectOne('SELECT startup_operation_id,state,error_retryable FROM project_session_startup_operations WHERE task_id=? ORDER BY rowid DESC LIMIT 1',[task.id]);
     const sandbox=!startup&&this.store.selectOne('SELECT execution_space_id,status FROM execution_spaces WHERE task_id=? AND idempotency_key=?',[task.id,`task-create:${input.idempotencyKey}`]);
@@ -238,7 +238,7 @@ export class SessionCollaborationDatabaseService {
     }
     const creationReferenceFingerprint = fingerprintCreationReference(input);
     const prior = this.store.selectOne(
-      "SELECT * FROM tasks WHERE created_by_session_id = ? AND idempotency_key = ?",
+      "SELECT * FROM task_presentation WHERE created_by_session_id = ? AND idempotency_key = ?",
       [scope.logicalSessionId, idempotencyKey]
     );
     if (prior) {
@@ -347,7 +347,7 @@ export class SessionCollaborationDatabaseService {
   }
 
   #creationReplay(scope, input, intent) {
-    const prior = this.store.selectOne("SELECT * FROM tasks WHERE created_by_session_id=? AND idempotency_key=?", [scope.logicalSessionId, required(input.idempotencyKey, "idempotency_key")]);
+    const prior = this.store.selectOne("SELECT * FROM task_presentation WHERE created_by_session_id=? AND idempotency_key=?", [scope.logicalSessionId, required(input.idempotencyKey, "idempotency_key")]);
     if (!prior) return null;
     if (prior.creation_intent_fingerprint) {
       if (prior.creation_intent_fingerprint !== intent.fingerprint) throw coded("IDEMPOTENCY_CONFLICT", "Task creation intent changed.", 409);

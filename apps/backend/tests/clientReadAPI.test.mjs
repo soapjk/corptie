@@ -113,3 +113,16 @@ test('real Worker device inventory projects task deletion flags and authoritativ
   assert.equal(projected.deletionStatus,status);assert.equal(projected.hasPendingScheduledWake,true);
  }
 });
+
+test("archived device rows are paged as Sessions with their individual titles", async t => {
+  const f = await clientProjectionFixture(t);
+  const api = new ClientReadAPI(f.store);
+  for (const id of ["session:old", "session:older"]) f.addSession(id, {archived:true});
+  f.addSession("session:active");
+  const first = await api.list("sessions", new URLSearchParams("archived=true&limit=1"));
+  assert.equal(first.items.length, 1);
+  assert.equal(first.hasMore, true);
+  await assert.rejects(api.list("sessions", new URLSearchParams({cursor:first.nextCursor})), {code:"INVALID_CURSOR"});
+  const second = await api.list("sessions", new URLSearchParams({archived:"true", cursor:first.nextCursor}));
+  assert.deepEqual([first, second].map(page => page.items[0].id).sort(), ["session:old", "session:older"]);
+});

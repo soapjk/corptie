@@ -1484,7 +1484,7 @@ const {
   readSessionHistory, readSessionTimelineWindow
 } = createSessionTimelineReader({ store: domainStore,
   readPaths: () => ({ dbPath: dataLocation.dbPath, configPath: dataLocation.configPath, dataRoot: dataLocation.dataRoot }),
-  requireSessionReference: requireAsyncSessionReference, decorateSessionForClient });
+  requireSessionReference: id => requireAsyncSessionReference(id, { storedRead: true }), decorateSessionForClient });
 const { readSessionMessageReceipt, closeMessageReceiptReadPool } = createSessionMessageReceiptReader({
   getDatabasePath: () => dataLocation.dbPath
 });
@@ -2376,10 +2376,15 @@ async function getUnifiedSessionSnapshot(sessionId) {
 }
 
 
-async function requireAsyncSessionReference(sessionId, { includeLogicalRoute = false, includeReadinessContract = false, prepareMessage = false } = {}) {
+async function requireAsyncSessionReference(sessionId, { storedRead = false, includeLogicalRoute = false, includeReadinessContract = false, prepareMessage = false } = {}) {
   const data = await domainStore.getSessionReferenceData(sessionId, { includeReadinessContract, prepareMessage });
   if (!data) throw Object.assign(new Error("Session not found."), { code: "SESSION_NOT_FOUND", statusCode: 404 });
   const { session, logical } = data;
+  if (session.awaitingStartupBinding) {
+    if (!storedRead) throw Object.assign(new Error(session.sendUnavailableReason), { code: "SESSION_NOT_READY", statusCode: 409 });
+    return { sessionId: data.sessionId, logicalSessionId: null, providerSessionId: null,
+      providerId: session.external?.provider, metadata: { session } };
+  }
   const binding = logical?.activeBinding;
   const providerId = binding?.providerId ?? agentProviderRegistry.resolveId(session.external?.provider, { useDefault: true });
   const providerSessionId = binding?.providerSessionId ?? session.external?.threadId ?? session.external?.sessionId ?? data.sessionId;

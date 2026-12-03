@@ -367,8 +367,8 @@ struct WorkspaceView: View {
                 PadCreateProjectSheet(connection: connection, commands: commands)
             case .editProject(let project):
                 PadEditProjectSheet(connection: connection, commands: commands, project: project) { }
-            case .renameTask(let task):
-                PadRenameTaskSheet(connection: connection, commands: commands, task: task) { }
+            case .renameTask(let task, let session):
+                PadRenameTaskSheet(connection: connection, commands: commands, task: task, session: session) { }
             case .editTask(let task):
                 PadEditTaskSheet(connection: connection, commands: commands, task: task) { }
             case .deleteTask(let task):
@@ -1104,7 +1104,7 @@ struct ConversationView: View {
     private var conversationHeader: some View {
         let session = workspace.sessionsByID[sessionID]
         let task = workspace.tasks.first(where: { $0.id == session?.taskId })
-        let rawTitle = task?.title ?? session?.title ?? "会话"
+        let rawTitle = session?.title ?? task?.title ?? "会话"
         let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "会话" : rawTitle
         let inspector = workspace.inspectorStore(for: sessionID)
         let snapshot = inspector.snapshot?.sessionId == sessionID ? inspector.snapshot : nil

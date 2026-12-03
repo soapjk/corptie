@@ -58,6 +58,7 @@ export function createSessionReadinessProjection({
     const { __clientReadiness, ...plain } = session;
     const facts = __clientReadiness ?? (await store.readClientReadinessSnapshots([session.id]))[0] ?? {};
     const decorated = { ...withResolvedSessionActions(plain, agentProviderRegistry) };
+    if (plain.awaitingStartupBinding) return withSessionReadiness(decorated);
     if (facts.mailbox) {
       decorated.mailboxPendingCount = facts.mailbox.pendingCount;
       decorated.mailboxUnreadCount = facts.mailbox.unreadCount;

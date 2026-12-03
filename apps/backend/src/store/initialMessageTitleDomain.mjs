@@ -20,9 +20,9 @@ export const initialMessageTitleDomainHandlers = {
     const title = resolveAvailableSessionTitle([
       ...store.listSessions(), ...store.listSessions({ archived: true })
     ], generatedEntityTitle(proposedTitle), expected.sessionId);
-    const task = expected.task ? store.updateTask(expected.task.id, { title }) : null;
     const updatedAt = new Date().toISOString();
-    store.db.run('UPDATE sessions SET title=?,updated_at=? WHERE id=?', [title, updatedAt, expected.sessionId]);
+    store.renameSession(expected.sessionId, title);
+    const task = expected.task ? store.getTask(expected.task.id) : null;
     store.setRuntimeState(receiptKey(expected.sessionId), { messageId: expected.messageId, title,
       taskId: task?.id ?? null, committedAt: updatedAt });
     store.scheduleSave();

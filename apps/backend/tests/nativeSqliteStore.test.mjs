@@ -1706,7 +1706,7 @@ test("standalone Chat rename replaces its name without preserving aliases", asyn
   }
 });
 
-test("Worker and Project Chat titles survive resource renames and Provider refreshes", async () => {
+test("Worker and Task share a title while Project Chat keeps its name across Provider refreshes", async () => {
   const directory = await mkdtemp(join(tmpdir(), "corptie-derived-session-names-"));
   const store = new CorptieStore({
     dbPath: join(directory, "corptie.sqlite"),
@@ -1745,9 +1745,11 @@ test("Worker and Project Chat titles survive resource renames and Provider refre
     store.updateTask("task:derived", { title: "RenamedTask" });
     store.updateProject("project:derived", { name: "RenamedProject" });
     store.upsertSession({id:"session:worker-derived", title:"Old provider title", provider:"codex-app-server", status:"complete"});
-    assert.equal(store.getSession("session:worker-derived").title, "IndependentName");
-    assert.equal(store.getLogicalSessionByName("IndependentName").logicalSessionId, "logical:worker-derived");
-    assert.equal(store.getLogicalSessionByName("RenamedTask"), null);
+    assert.equal(store.getSession("session:worker-derived").title, "RenamedTask");
+    assert.equal(store.getTask("task:derived").title, "RenamedTask");
+    assert.ok(!store.selectAll("PRAGMA table_info(tasks)").some(column => column.name === "title"));
+    assert.equal(store.getLogicalSessionByName("RenamedTask").logicalSessionId, "logical:worker-derived");
+    assert.equal(store.getLogicalSessionByName("IndependentName"), null);
     assert.equal(store.getSession("session:project-chat-derived").title, "Discussion");
   } finally {
     await store.close();

@@ -78,7 +78,6 @@ export function unifiedSearch(store, input) {
   };
   if(scope!=='messages') {
     addTitles('project','projects','x.name','x.id','NULL','NULL',"x.status='archived'");
-    addTitles('task','tasks','x.title','x.project_id','x.current_session_id','x.id','COALESCE(x.archived,0)');
     addTitles('session','sessions','x.title','x.project_id','x.id','x.task_id','x.archived');
   }
   if(scope!=='titles') {
@@ -90,7 +89,7 @@ export function unifiedSearch(store, input) {
     sources.push(`SELECT 'message' AS kind,'message:'||i.id AS id,i.id AS resourceId,s.title AS title,substr(${content},max(1,instr(lower(${content}),lower(?))-60),240) AS snippet,i.created_at AS createdAt,COALESCE(s.project_id,t.project_id) AS projectId,s.id AS sessionId,s.task_id AS taskId,i.id AS messageId,s.archived AS archived,3 AS rank FROM session_items i JOIN sessions s ON s.id=i.session_id LEFT JOIN tasks t ON t.id=s.task_id ${searchableIndex?'JOIN conversation_search_v1 f ON f.rowid=i.rowid':''} WHERE ${eligible('i')} AND ${match?'conversation_search_v1 MATCH ?':content+" LIKE ? ESCAPE '\\'"} ${projectId?'AND COALESCE(s.project_id,t.project_id)=?':''} ${archived==='exclude'?'AND s.archived=0':''}`);
     params.push(q,match?'"'+q.replaceAll('"','""')+'"':pattern,...(projectId?[projectId]:[]));
   }
-  const rows=db.all(`SELECT r.*,w.name AS projectTitle,t.title AS taskTitle FROM (SELECT * FROM (${sources.join(' UNION ALL ')}) ${anchor?'WHERE rank>? OR (rank=? AND createdAt<?) OR (rank=? AND createdAt=? AND id>?)':''} ORDER BY rank,createdAt DESC,id LIMIT ?) r LEFT JOIN projects w ON w.id=r.projectId LEFT JOIN tasks t ON t.id=r.taskId ORDER BY r.rank,r.createdAt DESC,r.id`,[...params,...(anchor?[anchor.rank,anchor.rank,anchor.date,anchor.rank,anchor.date,anchor.id]:[]),limit+1]);
+  const rows=db.all(`SELECT r.*,w.name AS projectTitle,t.title AS taskTitle FROM (SELECT * FROM (${sources.join(' UNION ALL ')}) ${anchor?'WHERE rank>? OR (rank=? AND createdAt<?) OR (rank=? AND createdAt=? AND id>?)':''} ORDER BY rank,createdAt DESC,id LIMIT ?) r LEFT JOIN projects w ON w.id=r.projectId LEFT JOIN task_presentation t ON t.id=r.taskId ORDER BY r.rank,r.createdAt DESC,r.id`,[...params,...(anchor?[anchor.rank,anchor.rank,anchor.date,anchor.rank,anchor.date,anchor.id]:[]),limit+1]);
   return {schemaVersion:1,query:q,indexState:indexed?(ready?'ready':'building'):'unavailable',items:rows.slice(0,limit).map(({rank,...row})=>({...row,title:row.title.slice(0,160),archived:Boolean(row.archived)})),nextCursor:rows.length>limit?Buffer.from(JSON.stringify({key:fingerprint,rank:rows[limit-1].rank,date:rows[limit-1].createdAt,id:rows[limit-1].id})).toString('base64url'):null};
 }
 function invalid(){return Object.assign(new Error('Invalid search query or cursor.'),{statusCode:400,code:'SEARCH_INVALID_QUERY'});}

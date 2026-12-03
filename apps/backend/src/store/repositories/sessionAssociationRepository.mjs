@@ -124,11 +124,11 @@ export class SessionAssociationRepository {
         AND s.task_id IS NOT NULL AND TRIM(s.task_id)<>''
       UNION ALL
       SELECT 'task_current_session_not_found', wi.current_session_id, wi.project_id, wi.id, NULL, wi.title
-      FROM tasks wi LEFT JOIN sessions s ON s.id=wi.current_session_id AND s.deleted_at IS NULL
+      FROM task_presentation wi LEFT JOIN sessions s ON s.id=wi.current_session_id AND s.deleted_at IS NULL
       WHERE wi.current_session_id IS NOT NULL AND TRIM(wi.current_session_id)<>'' AND s.id IS NULL
       UNION ALL
       SELECT 'task_current_session_binding_mismatch', wi.current_session_id, wi.project_id, wi.id, s.session_kind, wi.title
-      FROM tasks wi JOIN sessions s ON s.id=wi.current_session_id
+      FROM task_presentation wi JOIN sessions s ON s.id=wi.current_session_id
       WHERE s.deleted_at IS NOT NULL OR s.task_id IS NOT wi.id
         OR s.project_id IS NOT wi.project_id OR s.session_kind<>'worker'
       ORDER BY code, session_id

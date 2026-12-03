@@ -1,3 +1,4 @@
+import { migrateSessionOwnedTaskTitles } from "./sessionOwnedTaskTitles.mjs";
 import { installLatestMemoryHits } from "./latestMemoryHits.mjs";
 import { partitionEventOutbox } from "./partitionEventOutbox.mjs";
 import { currentIntegrationJob } from "../../domain/worktreeIntegrationOccupancy.mjs";
@@ -440,6 +441,7 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
       }
     });
     migrateDispatchReadIndexes(db);
+    runDataMigrationOnce("session-owned-task-titles-v1", () => migrateSessionOwnedTaskTitles({ db, selectAll }));
     migrateChildOutlineActivity(db);
     migrateMemoryMessageSources({ db, ensureColumn, runDataMigrationOnce });
     migrateAgentClaimReceipts(db);
