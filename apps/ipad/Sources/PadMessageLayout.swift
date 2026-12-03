@@ -84,11 +84,12 @@ enum PadMessageLayout {
         Task { @MainActor in removeAllCachedEntries() }
     }
 
-    static func entry(text: String, style: MessageMarkdown.Style, boundary: MessageTextBoundary = .both) -> Entry {
+    static func entry(text: String, style: MessageMarkdown.Style, boundary: MessageTextBoundary = .both, skin: ConversationSkin = .classic) -> Entry {
         _ = memoryWarningObserver
-        let key = "\(style)\u{0}\(boundary.rawValue)\u{0}\(text)" as NSString
+        let key = "\(skin.rawValue):\(style)\u{0}\(boundary.rawValue)\u{0}\(text)" as NSString
         if let cached = cache.object(forKey: key) { return cached }
-        let attributed = MessageMarkdown.make(text: text, style: style, boundary: boundary)
+        let attributed = MessageMarkdown.make(text: text, style: style, boundary: boundary,
+            typography: skin.typography(for: style == .user ? .user : .assistant))
         let bounds = attributed.boundingRect(
             with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)

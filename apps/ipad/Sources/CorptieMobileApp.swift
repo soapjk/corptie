@@ -2519,6 +2519,9 @@ private struct MobileMessageBubble: View {
     }
 
     private var fromUser: Bool { message.presentationKind == .userMessage }
+    private var messageSkin: ConversationSkin {
+        message.presentationKind == .agentMessage && message.messageOrigin != "scheduled_task" ? .codexFlat : .classic
+    }
     private var rawDisplayText: String {
         ConversationMessageDisplayText.resolve(text: message.text,
             presentationText: message.presentationText, title: message.title, type: message.type,
@@ -2561,6 +2564,9 @@ private struct MobileMessageBubble: View {
     private var cardWidth: CGFloat {
         let minimum: CGFloat = fromUser && message.messageHandlers?.isEmpty == false ? 260 : 0
         let availableLane = laneWidth > 0 ? laneWidth : MessageBubbleWidthPolicy.maximumWidth
+        if messageSkin == .codexFlat {
+            return min(MessageBubbleWidthPolicy.maximumWidth, MessageBubbleWidthPolicy.fullAvailableWidth(laneWidth: availableLane))
+        }
         if !attachments.isEmpty || !galleryResources.isEmpty {
             return MessageImageGalleryLayout.cardWidth(
                 bodyWidth: max(minimum, PadMessageLayout.bodyWidth(text: displayText, style: fromUser ? .user : .agent)),
@@ -2631,7 +2637,7 @@ private struct MobileMessageBubble: View {
                                 case .table(let table):
                                     ConversationMarkdownTableView(table: table,
                                         layout: .measured(table, width: cardWidth - MessageBubbleWidthPolicy.horizontalPadding,
-                                            style: fromUser ? .user : .agent),
+                                            style: fromUser ? .user : .agent, typography: messageSkin.typography(for: .assistant)),
                                         allowsSelection: isTextSelectionEnabled.wrappedValue,
                                         openLink: openMessageLink,
                                         selectText: { isTextSelectionEnabled.wrappedValue = true })
@@ -2688,6 +2694,7 @@ private struct MobileMessageBubble: View {
                             }
                         }
                     }
+                    .environment(\.conversationSkin, messageSkin)
             }
             if !fromUser { Spacer(minLength: 0) }
             }

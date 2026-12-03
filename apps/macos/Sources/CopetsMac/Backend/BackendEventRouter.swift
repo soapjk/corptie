@@ -34,6 +34,7 @@ final class BackendEventRouter {
         let workspaceSwitchFailed: (String) -> Void
         let usageEvent: (String) -> Void
         let inventoryEvent: (String) -> Void
+        let timelineChanged: (String) -> Void
         let sessionCleared: (SessionReplacement) -> Void
     }
 
@@ -83,6 +84,16 @@ final class BackendEventRouter {
     }
 
     func handle(_ eventName: String, data: String) async {
+        if eventName == "SessionTimelineChanged" {
+            struct Envelope: Decodable {
+                struct Payload: Decodable { let sessionId: String }
+                let payload: Payload
+            }
+            if let event = try? JSONDecoder().decode(Envelope.self, from: Data(data.utf8)) {
+                ports.timelineChanged(event.payload.sessionId)
+            }
+            return
+        }
         if eventName == "MessageMemorySourcesChanged" {
             struct Envelope: Decodable { let payload: MessageMemorySourcesChanged }
             if let event = try? JSONDecoder().decode(Envelope.self, from: Data(data.utf8)) {

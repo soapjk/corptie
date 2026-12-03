@@ -153,6 +153,7 @@ export class ClientEventStream {
       closed: false,
       deviceId: identity.deviceId,
       sessionId,
+      inventorySessionIds: new Map(),
       onDemandTimelines: backgroundTimelineLimit === 0,
       timelineCoalescing,
       stateRevision: Number.isSafeInteger(Number(stateRevision)) ? Number(stateRevision) : 0,
@@ -291,7 +292,11 @@ export class ClientEventStream {
     const ids = new Set(Array.isArray(sessionIds) ? sessionIds : [sessionIds]);
     for (const client of this.clients) if (client.version === 2) {
       for (const sessionId of ids) if (typeof sessionId === "string" && sessionId) {
-        if (client.onDemandTimelines && sessionId !== client.sessionId && !client.timelineRevisions.has(sessionId)) continue;
+        if (client.onDemandTimelines && sessionId !== client.sessionId && !client.timelineRevisions.has(sessionId)) {
+          const visibleId = client.inventorySessionIds.get(sessionId);
+          if (visibleId) client.write("timeline-changed", visibleId);
+          continue;
+        }
         this.#scheduleTimeline(client, sessionId);
       }
     }
@@ -338,8 +343,22 @@ export class ClientEventStream {
     const snapshot = await this.stateSnapshot(identity, forceSnapshot ? 0 : client.stateRevision);
     if (!snapshot || client.closed) return null;
     if (!forceSnapshot && isDeepStrictEqual(snapshot, client.lastStateSnapshot)) return snapshot;
+    const sessions = snapshot.sessions ?? [];
+    const previousIds = client.inventorySessionIds;
+    client.inventorySessionIds = new Map(sessions.map(session => [session.id, session.id]));
+    for (const session of sessions) {
+      if (session.logicalSessionId && !client.inventorySessionIds.has(session.logicalSessionId)) {
+        client.inventorySessionIds.set(session.logicalSessionId, session.id);
+      }
+    }
     const wrote = client.write("state-snapshot", snapshot);
     await client.waitForWritable(wrote);
+    if (client.onDemandTimelines && client.lastStateSnapshot) {
+      // A first message can precede the inventory frame that makes its ID visible.
+      for (const session of sessions) {
+        if (!previousIds.has(session.id) && session.lastMessageAt) client.write("timeline-changed", session.id);
+      }
+    }
     client.lastStateSnapshot = snapshot;
     client.stateRevision = Number(snapshot.revision ?? client.stateRevision);
     return snapshot;

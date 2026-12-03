@@ -25,6 +25,7 @@ struct PadMessageText: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var languageCode: String?
+        var skin: ConversationSkin?
         var text: String?
         var fromUser: Bool?
         var steps: [ConversationExecutionStep]?
@@ -65,10 +66,12 @@ struct PadMessageText: UIViewRepresentable {
         context.coordinator.isTextSelectionEnabled = $isTextSelectionEnabled
         configureTextSelection(view, enabled: isTextSelectionEnabled)
         // Width changes and unrelated workspace updates must not reparse Markdown.
-        guard context.coordinator.text != text || context.coordinator.fromUser != fromUser
+        let skin = context.environment.conversationSkin
+        guard context.coordinator.skin != skin || context.coordinator.text != text || context.coordinator.fromUser != fromUser
             || (steps != nil && context.coordinator.languageCode != context.environment.locale.identifier)
             || context.coordinator.steps != steps || context.coordinator.boundary != boundary else { return }
         context.coordinator.languageCode = context.environment.locale.identifier
+        context.coordinator.skin = skin
         context.coordinator.text = text
         context.coordinator.fromUser = fromUser
         context.coordinator.steps = steps
@@ -80,7 +83,7 @@ struct PadMessageText: UIViewRepresentable {
                 return ["Subagent started": "子 agent 已启动", "Subagent follow-up sent": "已发送后续指令", "Subagent completed": "子 agent 已完成", "Subagent status unknown": "子 agent 状态待确认"][key] ?? key
             })
         } else {
-            let entry = PadMessageLayout.entry(text: text, style: fromUser ? .user : .agent, boundary: boundary)
+            let entry = PadMessageLayout.entry(text: text, style: fromUser ? .user : .agent, boundary: boundary, skin: skin)
             context.coordinator.layoutEntry = entry
             view.attributedText = entry.attributed
         }

@@ -44,6 +44,9 @@ public actor SessionSyncClient {
     private var lastFrame = ContinuousClock.now
     private var backoff = 0
     private var ready = false
+    private var pendingPreloads: [String] = []
+    private var preloadWorker: Task<Void, Never>?
+    private var preloading: String?
     private var stopped = false
     private var stoppedStatus: SessionSyncStatus = .authenticationRequired
     private var frameLimit = SessionSyncClient.maximumBytes
@@ -67,6 +70,38 @@ public actor SessionSyncClient {
 
     public func openSession(_ id: String) -> SessionHandle { observe(.init(scope: "session", id: id)) }
     public func observeSessions(in project: String) -> SessionHandle { observe(.init(scope: "summaries", id: project)) }
+    /// Use the page subscription itself so opening a warming page joins the same
+    /// read. One speculative read at a time leaves capacity for visible pages.
+    public func preloadChangedSession(_ id: String) {
+        guard !stopped, !id.isEmpty else { return }
+        let key = SessionSubscriptionKey(scope: "session", id: id)
+        if preloading != id, slots[key]?.observers.isEmpty == false { return }
+        guard !pendingPreloads.contains(id) else { return }
+        pendingPreloads.append(id)
+        guard preloadWorker == nil else { return }
+        preloadWorker = Task(priority: .utility) { await drainPreloads() }
+    }
+
+    private func drainPreloads() async {
+        defer { preloadWorker = nil; preloading = nil }
+        while !stopped, !Task.isCancelled, !pendingPreloads.isEmpty {
+            let id = pendingPreloads.removeFirst()
+            let key = SessionSubscriptionKey(scope: "session", id: id)
+            guard slots[key]?.observers.isEmpty != false else { continue }
+            preloading = id
+            let handle = openSession(id)
+            for await update in handle.updates {
+                switch update.status {
+                case .synchronizing: continue
+                default: break
+                }
+                break
+            }
+            await handle.close()
+            preloading = nil
+        }
+    }
+
     public func diagnostics() -> [SessionSyncDiagnostic] { log }
 
     private func observe(_ key: SessionSubscriptionKey) -> SessionHandle {
@@ -194,6 +229,8 @@ public actor SessionSyncClient {
 
     public func shutdown() {
         stopped = true
+        preloadWorker?.cancel()
+        pendingPreloads.removeAll()
         disconnect()
         flushCheckpoints()
         for id in Array(pending.keys) { fail(id, CancellationError()) }

@@ -431,6 +431,7 @@ final class BackendClient: ObservableObject {
         },
         usageEvent: { [weak self] data in self?.applyLiveUsageEvent(data) },
         inventoryEvent: { [weak self] data in self?.applyWorkspaceInventoryEvent(data) },
+        timelineChanged: { [weak self] id in self?.preloadTimelineChanged(id) },
         sessionCleared: { [weak self] replacement in
             guard let self else { return }
             let wasSelected = self.selectedSession?.id == replacement.previousSessionId
@@ -685,6 +686,12 @@ final class BackendClient: ObservableObject {
         usageController.applyLiveEvent(data)
     }
 
+
+    private func preloadTimelineChanged(_ id: String) {
+        guard let session = appState.session(id), selectedSession?.id != session.id,
+              settings?.developmentPreview == false else { return }
+        Task { await DesktopSessionSync.client().preloadChangedSession(session.id) }
+    }
 
     private func projectSessionsFromAppState() {
         // O(1) guard: the subscription already filters to Session commits, so

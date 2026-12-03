@@ -39,6 +39,7 @@ test("Chat creation exposes resources and is Provider-neutral, receipt-backed an
       assert.equal(receipt.status, "completed");
       assert.deepEqual(receipt.entityResult, { sessionId: `session:${f.calls.length}`, title: input.title });
       assert.equal(f.calls.at(-1).providerId, providerId);
+      assert.equal(f.calls.at(-1).deferToolHostFinalization, true);
       // Replaying an accepted intent must not depend on current Provider availability.
       const originalOptions = f.chatCreation.options;
       f.chatCreation.options = () => ({ providers: [] });

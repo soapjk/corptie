@@ -102,6 +102,8 @@ test("on-demand legacy streams keep their declared selection", async () => {
     hub.publishTimeline("other");
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(reads, [["selected", 0, true]]);
+    hub.publishTimeline("absent-from-inventory");
+    assert.deepEqual(response.frames.filter(frame => frame.includes("event: timeline-changed")).map(data), ["other"]);
     hub.publishTimeline("selected");
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(reads.at(-1), ["selected", 1, true]);
