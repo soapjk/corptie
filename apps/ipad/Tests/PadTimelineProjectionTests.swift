@@ -106,7 +106,7 @@ struct PadTimelineProjectionTests {
         #expect(workspace.processPresentations["process:t"]?.state == .completed)
         #expect(workspace.activeProcessEntryID == nil)
         #expect(workspace.processPresentations["process:t"]?.duration == nil)
-        #expect(workspace.processSteps["process:t"]?.map(\.id) == ["p", "tool"])
+        #expect(workspace.processRows["process:t"]?.steps.map(\.id) == ["p", "tool"])
         #expect(workspace.processPresentations["process:t"]?.currentStepTitle == nil)
         workspace.outgoingMessages["session:a"] = [ClientMessage(id: "pending", text: "next")]
         #expect(workspace.displayEntries.map(\.id) == ["message:u", "process:t", "message:a", "message:pending"])
@@ -117,7 +117,7 @@ struct PadTimelineProjectionTests {
         #expect(workspace.displayEntryByID.isEmpty)
         #expect(workspace.processPresentations.isEmpty)
         #expect(workspace.activeProcessEntryID == nil)
-        #expect(workspace.processSteps.isEmpty)
+        #expect(workspace.processRows.isEmpty)
         workspace.selection = "session:a"
         #expect(workspace.displayEntries.map(\.id) == ["message:u", "process:t", "message:a", "message:pending"])
     }

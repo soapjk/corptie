@@ -874,7 +874,7 @@ struct ConversationView: View {
             let presentation = ConversationProcessPresentation(state: state, count: cached.count, duration: duration ?? cached.duration,
                 currentStepTitle: state == .running ? cached.currentStepTitle : nil, subagentCount: cached.subagentCount)
             PadProcessCard(entryID: entryID,
-                           steps: workspace.processSteps[entryID] ?? [], failureDetail: entry.processFailureDetail, presentation: presentation,
+                           steps: workspace.processRows[entryID]?.steps ?? [], phases: workspace.processRows[entryID]?.phases ?? [], failureDetail: entry.processFailureDetail, presentation: presentation,
                            commentaryIDs: workspace.processCommentaryIDs[entryID] ?? [],
                            laneWidth: laneWidth, coordinateSpace: timelineCoordinateSpace,
                            startedAt: presentation.state == .running
@@ -897,7 +897,7 @@ struct ConversationView: View {
             expandedProcessEntryIDs.remove(entryID)
         } else {
             if phaseStates[entryID] == nil {
-                phaseStates[entryID] = ExecutionPhaseDisclosure(phases: ExecutionPhase.project(workspace.processSteps[entryID] ?? []))
+                phaseStates[entryID] = ExecutionPhaseDisclosure(phases: workspace.processRows[entryID]?.phases ?? [])
             }
             expandedProcessEntryIDs.insert(entryID)
         }
@@ -1699,6 +1699,7 @@ private struct PadCommandConfirmationView: View {
 private struct PadProcessCard: View {
     let entryID: String
     let steps: [ConversationExecutionStep]
+    let phases: [ExecutionPhase]
     let failureDetail: String?
     let presentation: ConversationProcessPresentation
     let commentaryIDs: Set<String>
@@ -1788,7 +1789,6 @@ private struct PadProcessCard: View {
                         toggle: hasBody ? toggle : nil) {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     if steps.isEmpty, let failureDetail { Text(failureDetail).textSelection(.enabled) }
-                    let phases = ExecutionPhase.project(steps)
                     let state = phaseState ?? ExecutionPhaseDisclosure(phases: phases)
                     let hidden = state.hiddenCount(in: phases)
                     if hidden > 0 {
