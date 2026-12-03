@@ -118,6 +118,46 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         }
     }
 
+    func testContinuousTelegramWindowResizeWithHistory() async throws {
+        let rows = (0..<160).map { index in
+            row(id: "resize-\(index)", text: String(repeating: "消息正文与换行 ", count: 20 + index % 15))
+        }
+        let page = AppKitChatTimelineView(sessionID: "resize-history", rows: rows, scrollToBottomRevision: 0,
+            followsLatest: .constant(true), onToggleExpansion: { _ in }, centersReadingLane: true)
+        let host = NSHostingView(rootView: page)
+        host.sizingOptions = []
+        host.autoresizingMask = [.width, .height]
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+                              styleMask: [.borderless, .resizable], backing: .buffered, defer: false)
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        func findTable(_ view: NSView) -> NSTableView? {
+            if let table = view as? NSTableView { return table }
+            return view.subviews.lazy.compactMap { findTable($0) }.first
+        }
+        window.layoutIfNeeded()
+        let table = try XCTUnwrap(findTable(host))
+        for _ in 0..<180 where table.numberOfRows < rows.count + 1 {
+            try await Task.sleep(for: .milliseconds(16))
+        }
+        XCTAssertEqual(table.numberOfRows, rows.count + 1)
+        var samples: [Double] = []
+        for step in 0..<48 {
+            let width = CGFloat(660 + abs(24 - step) * 8)
+            let start = CACurrentMediaTime()
+            window.setContentSize(NSSize(width: width, height: 520 + CGFloat(step % 12)))
+            window.layoutIfNeeded()
+            host.layoutSubtreeIfNeeded()
+            samples.append((CACurrentMediaTime() - start) * 1000)
+            XCTAssertEqual(host.bounds.width, width, accuracy: 1)
+            XCTAssertGreaterThan(table.rows(in: table.visibleRect).length, 0)
+            await settleMainQueue()
+        }
+        samples.sort()
+        print("Telegram resize main-thread layout (ms), median=\(samples[24]), p95=\(samples[45])")
+    }
+
     func testTelegramPrototypeMarkdownTableMatchesComposerLaneAfterResize() async throws {
         let reply = row(id: "geometry-table", text: """
             已核对原始输出。
@@ -313,16 +353,19 @@ final class AppKitChatTimelineControlTests: XCTestCase {
     }
 
     func testTelegramPrototypeProcessFitsBesideFollowingBody() async throws {
-        func timeline(_ expanded: Bool) -> some View {
+        func timeline(_ expanded: Bool, identity: Bool = true, width: CGFloat = 500) -> some View {
             var process = AppKitChatTimelineRow(id: "process", contentRevision: expanded ? 1 : 0,
                 nativeText: "Command", copyText: "", nativeStyle: .process, title: "", metadata: "",
-                expandableTurnId: "turn", isExpanded: expanded, processCount: 5,
-                processDuration: "51s", processState: .running, showsHeader: false)
-            process.replyIdentity = .init(roleID: "role", name: "开发工程师", avatarPath: nil)
+                expandableTurnId: "turn", isExpanded: expanded, processCount: 42,
+                processDuration: "11 分钟 27 秒", processState: expanded ? .running : .completed, showsHeader: false)
+            if identity { process.replyIdentity = .init(roleID: "role", name: "开发工程师", avatarPath: nil) }
+            var body = row(id: "body", text: String(repeating: "模型回复从下方展开。创建完成、切入正式会话时，首条消息也会保持在顶部。", count: 4), showsHeader: false)
+            body.showsReplyActions = true
             return AppKitChatTimelineView(sessionID: "process-sizing",
-                rows: [process, row(id: "body", text: "正文第一行")], scrollToBottomRevision: 0,
+                rows: [process, body], scrollToBottomRevision: 0,
                 followsLatest: .constant(true), onToggleExpansion: { _ in })
-                .frame(width: 500, height: 500)
+                .environment(\.conversationSkin, .codexFlat)
+                .frame(width: width, height: 640)
         }
         func descendant<T: NSView>(_ root: NSView, _ type: T.Type) -> T? {
             if let match = root as? T { return match }
@@ -331,18 +374,25 @@ final class AppKitChatTimelineControlTests: XCTestCase {
             }
             return nil
         }
-        let host = NSHostingView(rootView: timeline(false))
+        let host = NSHostingView(rootView: timeline(false, identity: false))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 500),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
-        for expanded in [false, true, false] {
-            host.rootView = timeline(expanded)
+        for (expanded, width) in [(false, 500), (true, 500), (false, 340)] {
+            host.rootView = timeline(expanded, width: CGFloat(width))
             await settleMainQueue()
             window.layoutIfNeeded()
             let table = try XCTUnwrap(descendant(host, NSTableView.self))
             let process = try XCTUnwrap(table.rowView(atRow: 2, makeIfNecessary: true))
             let cell = try XCTUnwrap(descendant(process, AppKitSharedMessageTextCell.self))
-            XCTAssertGreaterThan(cell.fittingSize.height, 20)
+            let prose = try XCTUnwrap(table.rowView(atRow: 1, makeIfNecessary: true))
+            let text = try XCTUnwrap(descendant(prose, NativeTimelineTextView.self))
+            let footer = try XCTUnwrap(descendant(prose, ReplyActionBar.self))
+            let cardFrame = cell.convert(cell.bounds, to: nil)
+            let textFrame = text.convert(text.bounds, to: nil)
+            XCTAssertGreaterThanOrEqual(cardFrame.minY, textFrame.maxY)
+            XCTAssertGreaterThanOrEqual(textFrame.minY, footer.convert(footer.bounds, to: nil).maxY - 1)
+            XCTAssertGreaterThan(cell.fittingSize.height, 40)
             XCTAssertGreaterThanOrEqual(table.rect(ofRow: 2).height + 1, cell.fittingSize.height)
         }
     }

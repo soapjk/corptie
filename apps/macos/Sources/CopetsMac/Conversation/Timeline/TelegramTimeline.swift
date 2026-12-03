@@ -140,6 +140,7 @@ struct TelegramTimeline: NSViewRepresentable {
         let reading = ChatReadingSpace(table: table, spacerId: bottom.stableId,
             base: { bottom.clearance }, apply: { bottom.readingHeight = $0 })
         state.readingSpace = reading
+        table.resizesRowFramesInPlace = true
         table.instantRowGeometry = true
         table.changeCoordinator = { [weak reading] change in
             if let reading { reading.perform(change) } else { change() }
@@ -274,7 +275,9 @@ struct TelegramTimeline: NSViewRepresentable {
                         previous += 1
                         nextRemoved = removed.next()
                     }
-                    if presentationChanged || old[previous].contentRevision != next[index].contentRevision {
+                    if presentationChanged || old[previous].contentRevision != next[index].contentRevision
+                        || old[previous].replyIdentity != next[index].replyIdentity
+                        || old[previous].showsReplyActions != next[index].showsReplyActions {
                         updated.append((index, item(index)))
                     }
                     previous += 1
@@ -372,18 +375,26 @@ private final class TelegramTimelineBottomItem: TableRowItem, @unchecked Sendabl
 // The timeline creates, measures and merges its items exclusively on the AppKit thread.
 @MainActor
 fileprivate final class TelegramTimelineRowMeasurement {
-    private var shared: AppKitSharedMessageTextCell?
+    private var shared: NSHostingController<MacSharedMessageTextCard>?
     private var native: AppKitChatNativeTextCell?
 
     func height(of item: TelegramTimelineItem, width: CGFloat) -> CGFloat {
-        let view: NSTableCellView & AppKitChatRowRendering
         if MacSharedMessageTextCard.supports(item.row) {
-            view = item.cell(width: width, reusing: shared)
-            shared = view as? AppKitSharedMessageTextCell
-        } else {
-            view = item.cell(width: width, reusing: native)
-            native = view as? AppKitChatNativeTextCell
+            let layout = NativeTimelineLayoutCache.shared.intrinsicContent(for: item.row, columnWidth: width, skin: item.skin)
+            let card = MacSharedMessageTextCard(skin: item.skin, row: item.row, layout: layout, baseDirectory: item.baseDirectory)
+            let controller: NSHostingController<MacSharedMessageTextCard>
+            if let shared {
+                shared.rootView = card
+                controller = shared
+            } else {
+                controller = NSHostingController(rootView: card)
+                shared = controller
+            }
+            // Give SwiftUI the mounted lane width and let wrapped text choose its height.
+            return max(1, ceil(controller.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height))
         }
+        let view = item.cell(width: width, reusing: native)
+        native = view as? AppKitChatNativeTextCell
         // TextKit and hosting views consult their actual bounds during layout.
         view.setFrameSize(NSSize(width: width, height: view.frame.height))
         let constraint = view.widthAnchor.constraint(equalToConstant: width)
