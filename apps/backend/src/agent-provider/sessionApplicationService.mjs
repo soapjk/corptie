@@ -825,6 +825,13 @@ export class SessionApplicationService {
     }
     const contextReceipt = this.contextDelivery.prepare(dispatchReference, sessionContext,
       this.registry.get?.(dispatchReference.providerId)?.descriptor?.metadata?.sessionContextDelivery);
+    // Measure this subset before prepare's delta replaces the canonical sections.
+    const preferenceAudit = dispatchAuditRecords?.find(record => record.phase === "applicable_preference");
+    if (preferenceAudit) {
+      const reused = new Set(contextReceipt.context?.contextDelivery?.reusedSectionIds ?? []);
+      const sent = sessionContext?.contextSections?.filter(section => section.id.startsWith("preference-") && !reused.has(section.id)) ?? [];
+      preferenceAudit.diagnostics.sentPreferenceBytes = Buffer.byteLength(sent.map(section => section.prompt).join("\n\n"));
+    }
     sessionContext = contextReceipt.context;
     if (sessionContext?.contextDelivery) {
       for (const record of dispatchAuditRecords ?? []) {

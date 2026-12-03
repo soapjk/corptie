@@ -25,6 +25,10 @@ const classification = {
   keywords: { type: "array", maxItems: 8, items: { type: "string" } },
   applies_to: { type: "array", maxItems: 4, items: { type: "string",
     enum: ["all", "development", "fitness", "personal", "project", "finance", "creative"] } },
+  preference_scope: { type: "object", additionalProperties: false,
+    description: "Explicit applicability restrictions quoted from preference content. Values within one dimension are alternatives.",
+    properties: Object.fromEntries(["application", "platform", "module", "workflow"].map(key =>
+      [key, {type:"array", maxItems:8, items:{type:"string", minLength:2, maxLength:64}}])) },
   delivery_mode: { type: "string", enum: ["on_demand", "applicable_preference"] }
 };
 

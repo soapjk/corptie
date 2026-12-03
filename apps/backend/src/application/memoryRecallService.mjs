@@ -1,3 +1,5 @@
+import { preferenceQuery, selectPreferences } from "./preferenceSelection.mjs";
+import { readPreferenceCandidates } from "../store/preferenceIndex.mjs";
 const TRUSTED_SOURCE_TYPES = new Set(["user", "system", "consolidated", "pre_compaction"]);
 const DEFAULT_STARTUP_LIMIT = 8;
 const DEFAULT_TURN_LIMIT = 5;
@@ -15,9 +17,10 @@ export class MemoryRecallService {
   async startup(scope = {}, options = {}) {
     const limit = boundedLimit(options.limit, DEFAULT_STARTUP_LIMIT, 12);
     const intent = String(options.intent ?? "").trim();
-    const snapshot = await this.visibleSnapshot(scope);
+    const snapshot = await this.visibleSnapshot(scope, options.preferencesHandled === true);
     const visible = snapshot.memories.filter((memory) => !options.excludeIds?.has(memory.id));
-    const candidates = visible.filter(isRecallableMemory);
+    const candidates = visible.filter(memory => isRecallableMemory(memory)
+      && !(options.preferencesHandled && memory.kind === "preference"));
     const ranked = intent && !isGreeting(intent) ? await this.hubService.rankMemory(intent, candidates,
       { allowEmbedding: options.deepRecall === true, profile: options.profile }) : [];
     const selected = ranked.filter((entry) => entry.score >= 0.18).slice(0, limit).map((entry) => entry.memory);
@@ -55,9 +58,10 @@ export class MemoryRecallService {
 
     const deepRequested = options.deepRecall === true;
     const allowEmbedding = deepRequested && typeof this.hubService.embedder === "function";
-    const snapshot = await this.visibleSnapshot(scope);
+    const snapshot = await this.visibleSnapshot(scope, options.preferencesHandled === true);
     const visible = snapshot.memories.filter((memory) => !options.excludeIds?.has(memory.id));
-    const candidates = visible.filter(isRecallableMemory);
+    const candidates = visible.filter(memory => isRecallableMemory(memory)
+      && !(options.preferencesHandled && memory.kind === "preference"));
     const ranked = await this.hubService.rankMemory(intent, candidates,
       { allowEmbedding, profile: options.profile });
     const selected = ranked.filter((entry) => entry.score >= 0.18)
@@ -88,35 +92,22 @@ export class MemoryRecallService {
     });
   }
 
-  applicablePreferences(scope = {}, profile = {}) {
-    const selected = this.selectApplicablePreferences(scope, profile);
+  applicablePreferences(scope = {}, profile = {}, intent = "") {
+    const { selected, diagnostics } = this.selectPreferences(scope, profile, intent);
     if (!selected.length) return null;
-    return this.preferenceDecision(scope, selected);
+    return this.preferenceDecision(scope, selected, diagnostics);
   }
 
-  selectApplicablePreferences(scope, profile, visible = this.#visible(scope)) {
-    const contexts = new Set(profile.contexts ?? []);
-    const selected = visible.filter((memory) =>
-      ["global", "project", "task"].includes(memory.owner_type) && memory.kind === "preference"
-      && memory.delivery_mode === "applicable_preference" && isRecallableMemory(memory)
-      && safeArray(memory.applies_to_json).some((context) => context === "all" || contexts.has(context)));
-    const precedence = { global: 0, project: 1, task: 2 };
-    selected.sort((left, right) => precedence[left.owner_type] - precedence[right.owner_type]
-      || String(left.created_at).localeCompare(String(right.created_at))
-      || left.id.localeCompare(right.id));
-    return selected;
+  selectPreferences(scope, profile, intent) {
+    const query = preferenceQuery(intent, profile);
+    const candidates = readPreferenceCandidates(this.store, scope, query);
+    return selectPreferences(candidates, query, isRecallableMemory);
   }
 
-  preferenceDecision(scope, selected) {
+  preferenceDecision(scope, selected, diagnostics) {
     return this.recordDecision({
-      sessionId: scope.sessionId,
-      phase: "applicable_preference",
-      mode: "always_on",
-      reason: "applicable_preference",
-      candidates: selected,
-      selected,
-      scope,
-      touch: false
+      sessionId: scope.sessionId, phase: "applicable_preference", mode: "scoped",
+      reason: "applicable_preference", candidates: selected, selected, diagnostics, scope, touch: false
     });
   }
 
@@ -276,9 +267,4 @@ export function lightweightTrigger(message) {
 function boundedLimit(value, fallback, ceiling) {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? Math.max(1, Math.min(ceiling, Math.floor(parsed))) : fallback;
-}
-
-function safeArray(value) {
-  try { const parsed = typeof value === "string" ? JSON.parse(value) : value; return Array.isArray(parsed) ? parsed : []; }
-  catch { return []; }
 }

@@ -3,6 +3,8 @@ import { performance } from "node:perf_hooks";
 import { queryCallerSource, SqliteQueryObservability } from "./queryObservability.mjs";
 import { quickMessageContribution } from "../application/quickMessageRecommendations.mjs";
 
+import { preferenceRule } from "../application/preferenceSelection.mjs";
+
 export class NativeDatabase {
   constructor(path, options = {}) {
     this.path = path;
@@ -12,6 +14,8 @@ export class NativeDatabase {
     this.database.function("corptie_quick_message_eligible_v1", { deterministic: true },
       (type, text, status, presentation_role, raw_metadata_json) =>
         quickMessageContribution({ type, text, status, presentation_role, raw_metadata_json }) == null ? 0 : 1);
+    this.database.function("corptie_preference_rule_v1", { deterministic: true },
+      (content, source, auto, mode, structured, keywords) => JSON.stringify(preferenceRule(content, source, auto, mode, structured, keywords)));
     this.rowsModified = 0;
     this.observability = new SqliteQueryObservability();
     this.writeBlocked = false;

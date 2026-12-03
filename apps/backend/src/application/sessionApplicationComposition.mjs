@@ -1,3 +1,4 @@
+import { preferencePrompt } from "./preferenceSelection.mjs";
 import { createHash } from "node:crypto";
 import { logSessionMessageLatency } from "../utils/sessionMessageLatency.mjs";
 import { createSessionErasure } from "./sessionErasureService.mjs";
@@ -173,11 +174,12 @@ export function createSessionApplicationComposition({
 
       }
       const globalPreferences = recallScope
-        ? await measure("preferences", () => recallService?.applicablePreferences?.(recallScope, topicProfile)) : null;
+        ? await measure("preferences", () => recallService?.applicablePreferences?.(recallScope,
+          { ...topicProfile, taskTitle: snapshot.taskTitle ?? session.title }, currentMessage)) : null;
       if (globalPreferences?.memories.length) {
         const sections = globalPreferences.memories.map(memory => ({
           id: memorySectionId("preference", memory), reusable: true,
-          prompt: `<corptie_applicable_preferences section="${memorySectionId("preference", memory)}">Apply in context. More specific preferences and current user instructions take precedence.\n- [${memory.owner_type ?? "global"}] ${memory.content}\n</corptie_applicable_preferences>`
+          prompt: preferencePrompt(memory, memorySectionId("preference", memory))
         }));
         globalPreferenceContext = { contextSections: sections, prompt: sections.map(s => s.prompt).join("\n\n"),
           globalPreferenceRecall: globalPreferences };
@@ -186,9 +188,9 @@ export function createSessionApplicationComposition({
         const excludeIds = new Set(globalPreferences?.memories.map((memory) => memory.id) ?? []);
         const recall = await measure("recallState", () => recallService.hasStartupRecall?.(session.id)) === false
           ? await measure("startupRecall", () => recallService.startup(recallScope, { excludeIds, intent: currentMessage,
-            profile: topicProfile, deepRecall: messageContext.deepRecall === true }))
+            preferencesHandled: true, profile: topicProfile, deepRecall: messageContext.deepRecall === true }))
           : await measure("turnRecall", () => recallService.turn(currentMessage, recallScope,
-            { deepRecall: messageContext.deepRecall === true, excludeIds, profile: topicProfile }));
+            { deepRecall: messageContext.deepRecall === true, excludeIds, preferencesHandled: true, profile: topicProfile }));
         recallDecision = recall;
         if (recall.memories.length > 0) {
           const sections = recall.memories.map(memory => ({
