@@ -326,6 +326,45 @@ async function drainDispatchAudits(store) {
   }
 }
 
+test("opening a v24 database without preference indexes backfills existing rules before message dispatch", async () => {
+  const f = await fixture();
+  const id = "session:upgrade-preferences";
+  try {
+    createRecallProjectChat(f, id, f.scope.projectId);
+    const preference = memory(f.store, { kind: "preference", ownerType: "project", ownerId: f.scope.projectId,
+      content: "Always include a concise summary.", appliesTo: ["all"], deliveryMode: "applicable_preference" });
+    f.store.db.run(`DROP TRIGGER memory_preference_insert;
+      DROP TRIGGER memory_preference_edit;
+      DROP TRIGGER memory_preference_delete;
+      DROP TABLE memory_preference_terms;
+      DROP TABLE memory_preference_rules;
+      DELETE FROM data_migrations WHERE migration_id='preference-selection-v1';
+      PRAGMA user_version=24;`);
+    await f.store.close();
+    f.store = new CorptieStore({ dbPath: f.dbPath, configPath: f.configPath });
+    await f.store.initialize();
+    const { store, recallService, sessionBindingRepository } = recallDispatchPorts(f.store);
+    const prompts = [];
+    const registry = new AgentProviderRegistry([new CallbackAgentProvider({
+      id: "test-provider", displayName: "Test", transport: "test",
+      capabilities: [AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND]
+    }, { send: async (_reference, _message, context) => {
+      prompts.push(context.sessionContext.prompt);
+      return { delivery: "accepted", turnId: "turn:upgrade" };
+    } })]);
+    const service = createSessionApplicationComposition({ store, agentProviderRegistry: registry,
+      sessionBindingRepository, memoryRecallService: recallService, assertForkDispatchAllowed: () => {},
+      assertSessionRecoveryMessageBoundary: () => {}, resolveContextReferences: async () => null,
+      mcpAssignmentRevisionForAgent: () => null, emitEvent: () => {} });
+    await service.sendMessage(id, { text: "继续" });
+    assert.equal(prompts.length, 1);
+    assert.ok(prompts[0].includes(preference.content));
+    await drainDispatchAudits(store);
+    assert.ok(f.store.listMemoryRecallAudit({sessionId: id}).some(row => row.selectedIds.includes(preference.id)
+      && row.diagnostics.injection.status === "provider_accepted"));
+  } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
+});
+
 test("automatically applied Memory reaches a Provider turn and its Session Detail audit", async () => {
   const f = await fixture();
   try {
