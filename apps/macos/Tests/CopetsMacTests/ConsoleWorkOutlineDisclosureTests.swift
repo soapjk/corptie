@@ -133,6 +133,8 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         let next = try XCTUnwrap(outline.rowView(atRow: 2, makeIfNecessary: true))
         let initialY = next.frame.minY
         let parent = try XCTUnwrap(outline.item(atRow: 1))
+        let parentRow = try XCTUnwrap(outline.rowView(atRow: 1, makeIfNecessary: true))
+        XCTAssertFalse(parentRow.subviews.contains { $0.identifier == NSOutlineView.disclosureButtonIdentifier && !$0.isHidden })
         XCTAssertTrue(outline.frameOfOutlineCell(atRow: 1).isEmpty, "The left disclosure is hidden when a row supplies its trailing toggle")
         state.taskExpanded = true
         XCTAssertGreaterThan(motionPositions(next).count, 2)
