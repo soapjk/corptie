@@ -234,6 +234,9 @@ private struct ReplyActions: NSViewRepresentable {
 private struct MessageTextSelectionIdentity: Equatable {
     let sessionID: String?
     let rowID: String
+    let insertionTime: CFTimeInterval?
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.sessionID == rhs.sessionID && lhs.rowID == rhs.rowID }
 }
 private struct MessageTextSelectionKey: EnvironmentKey {
     static let defaultValue: MessageTextSelectionIdentity? = nil
@@ -387,7 +390,7 @@ struct MacSharedMessageTextCard: View {
         }
         .environment(\.conversationSkin, skin)
         .environment(\.messageTextSelectionIdentity, MessageTextSelectionIdentity(
-            sessionID: row.sessionID, rowID: row.id))
+            sessionID: row.sessionID, rowID: row.id, insertionTime: row.liveInsertionTime))
         .environment(\.messageTextContextMenu, contextMenu)
     }
 
@@ -1263,6 +1266,9 @@ struct MeasuredMessageText: NSViewRepresentable {
                 }
             view.replaceMessageText(text, animateAppend: animatesAppend && selectionIdentity != nil
                 && context.coordinator.selectionIdentity == selectionIdentity)
+            if animatesAppend, context.coordinator.selectionIdentity != selectionIdentity {
+                view.revealLiveInsertion(at: selectionIdentity?.insertionTime)
+            }
             view.invalidateIntrinsicContentSize()
             if sameText || unchangedSelection { view.selectedRanges = selection }
             context.coordinator.text = text
