@@ -43,10 +43,10 @@ final class AppKitChatTimelineControlTests: XCTestCase {
     func testTelegramJumpRemovesTurnReadingSpaceBeforeShowingLatest() async throws {
         let history = (0..<16).map { row(id: "jump-\($0)", text: "历史消息") }
         let latest = row(id: "new-turn", text: "新的问题", nativeStyle: .user, messageDate: Date())
-        func page(_ rows: [AppKitChatTimelineRow], command: Int) -> some View {
+        func page(_ rows: [AppKitChatTimelineRow], command: Int, height: CGFloat = 420) -> some View {
             AppKitChatTimelineView(sessionID: "jump-gap", rows: rows, scrollToBottomRevision: command,
                 followsLatest: .constant(false), onToggleExpansion: { _ in }, bottomClearance: 48)
-                .frame(width: 480, height: 420)
+                .frame(width: 480, height: height)
         }
         let host = NSHostingView(rootView: page(history, command: 0))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 420),
@@ -69,6 +69,14 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         let table = try XCTUnwrap(findTable(host))
         let clip = try XCTUnwrap(table.enclosingScrollView?.contentView)
         XCTAssertGreaterThan(table.rect(ofRow: 0).height, 48)
+        for height: CGFloat in [440, 460, 430, 420] {
+            host.rootView = page(history + [latest], command: 0, height: height)
+            window.setContentSize(NSSize(width: 480, height: height))
+            window.layoutIfNeeded()
+            await settleMainQueue()
+            XCTAssertNil(table.layer?.animation(forKey: "readingSpaceGlide"))
+            XCTAssertGreaterThan(table.rect(ofRow: 0).height, 48)
+        }
         clip.scroll(to: CGPoint(x: 0, y: 120))
         host.rootView = page(history + [latest], command: 1)
         window.layoutIfNeeded()

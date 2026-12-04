@@ -499,6 +499,14 @@ public final class ChatReadingSpace {
         onSettle?()
     }
 
+    public func viewportDidResize() {
+        guard anchor != nil else { return }
+        if glide != nil || !rowGlides.isEmpty || !resizes.isEmpty || !applied.isEmpty {
+            cancelGlides()
+        }
+        update()
+    }
+
     func update() {
         guard anchor != nil else {
             return
