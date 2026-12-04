@@ -295,7 +295,7 @@ export class SessionApplicationService {
       : await this.referenceFor(sessionId);
     assertTaskNotArchived(reference);
     assertExpectedBinding(reference, context);
-    await this.resolveExecutionPolicy({ reference, context });
+    const executionPolicy = await this.resolveExecutionPolicy({ reference, context });
     const storedSession = reference.metadata?.session ?? context.before ?? null;
     const actorId = normalizedText(storedSession?.agentId) ?? normalizedText(context.actorId);
     const {
@@ -309,6 +309,7 @@ export class SessionApplicationService {
     } = context;
     const readinessContext = this.#materializationContext({
       ...providerContext,
+      ...(executionPolicy === "delegated-session" && { sessionPurpose: "coordinationShadow" }),
       purpose: normalizedText(context.purpose) ?? "session-tool-readiness",
       actorId,
       sessionId: reference.sessionId,
@@ -441,6 +442,7 @@ export class SessionApplicationService {
       actorId,
       purpose: "session",
       sessionKind: storedSession?.sessionKind ?? context.sessionKind ?? "legacy",
+      sessionPurpose: storedSession?.sessionPurpose,
       projectId: storedSession?.projectId ?? context.projectId ?? null,
       taskId: storedSession?.taskId ?? context.taskId ?? null,
       sessionId: reference.sessionId,
@@ -506,6 +508,7 @@ export class SessionApplicationService {
   }
 
   async #ensureDomains(context, domains) {
+    if (context.sessionPurpose === "coordinationShadow") return null;
     if (!this.toolMaterializationPort) return null;
     const requestedDomains = Array.isArray(domains) ? domains : [];
     const logicalSessionId = normalizedText(context.logicalSessionId ?? context.sessionId);
@@ -753,9 +756,7 @@ export class SessionApplicationService {
     try {
       reference = resolvedReference ? normalizeSessionReference(resolvedReference, sessionId) : await this.referenceFor(sessionId);
       assertTaskNotArchived(reference);
-      // A prepared native route only assembles local context until the final
-      // authorization below. Delegated execution can materialize tools earlier.
-      if (!preparedPolicy || preparedPolicy.executionPolicy === "delegated-session") {
+      if (!preparedPolicy) {
         await this.assertMessageDispatchAllowed?.(reference, context, preparedPolicy);
       }
     } catch (error) {
@@ -794,14 +795,10 @@ export class SessionApplicationService {
     let sessionContext;
     let dispatchReference;
     try {
-      const prepared = executionPolicy === "delegated-session"
-        ? (await this.ensureActiveBindingToolsReady(sessionId, { expectedProviderBindingId: reference.bindingId })).reference
-        : reference;
-      if (prepared !== reference) await this.assertMessageDispatchAllowed?.(prepared, context);
       const assemblyStartedAt = Date.now();
       logSessionMessageLatency(context.latencyTrace, "context_assembly_started");
       sessionContext = this.resolveMessageContext
-        ? await Promise.resolve().then(() => this.resolveMessageContext(prepared, { ...context, message, dispatchAuditRecords })).catch((error) => {
+        ? await Promise.resolve().then(() => this.resolveMessageContext(reference, { ...context, message, dispatchAuditRecords })).catch((error) => {
           // Context assembly is local; its failure says nothing about Provider health.
           const failure = withDispatchStateNotSent(error);
           failure.stage = "context_assembly";
@@ -809,10 +806,10 @@ export class SessionApplicationService {
         })
         : null;
       logSessionMessageLatency(context.latencyTrace, "context_assembly_completed", { durationMs: Date.now() - assemblyStartedAt });
-      dispatchReference = await this.referenceFor(prepared.requestedSessionId);
+      dispatchReference = await this.referenceFor(reference.requestedSessionId);
       assertTaskNotArchived(dispatchReference);
-      assertSameBinding(prepared, dispatchReference);
-      assertSameToolScope(prepared, dispatchReference);
+      assertSameBinding(reference, dispatchReference);
+      assertSameToolScope(reference, dispatchReference);
       await this.assertMessageDispatchAllowed?.(dispatchReference, context, preparedPolicy);
     } catch (error) {
       throw withDispatchStateNotSent(error);
@@ -881,6 +878,7 @@ export class SessionApplicationService {
           if (history) sessionContext = { ...sessionContext, prompt: [sessionContext?.prompt, history].filter(Boolean).join("\n\n") };
         }
       }
+      context.assertDispatchCurrent?.();
       result = await this.registry.invoke(
         dispatchReference.providerId,
         AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND,
@@ -906,7 +904,7 @@ export class SessionApplicationService {
     if (historyDelivery && receipt.delivery === "accepted") {
       await this.updateHistoryDelivery(dispatchReference.bindingId, historyDelivery, "accepted");
     }
-    if (receipt.delivery === "accepted") this.#scheduleToolReadinessNotice(dispatchReference, receipt.turnId);
+    if (receipt.delivery === "accepted" && executionPolicy !== "delegated-session") this.#scheduleToolReadinessNotice(dispatchReference, receipt.turnId);
     return { ...receipt,
       sessionId: dispatchReference.sessionId,
       logicalSessionId: dispatchReference.logicalSessionId ?? null,

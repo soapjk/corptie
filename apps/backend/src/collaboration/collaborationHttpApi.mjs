@@ -36,20 +36,42 @@ export function handleCollaborationHttpRequest({
           onChannelRequestResolved, onChannelMessageCreated });
       }
       const sessionMetadata = memoryMetadata(request);
-      if (request.method === "POST" && url.pathname === "/internal/collaboration/tasks/dispatch") {
-        if (!sessionCollaborationService?.taskCoordinationService) throw apiError("CAPABILITY_UNAVAILABLE", "Coordination is unavailable.", 503);
-        return sendJson(response, 202, (await sessionCollaborationService.taskCoordinationService.acceptDispatch(dispatchMetadata(request, sessionMetadata), await readJson(request))));
-      }
-      if (request.method === "POST" && ["/internal/collaboration/tasks/auto-reclaim","/internal/collaboration/tasks/reclaim-all"].includes(url.pathname)) {
-        const coordinator=sessionCollaborationService?.taskCoordinationService;
-        if (!coordinator) throw apiError("CAPABILITY_UNAVAILABLE","Coordination unavailable.",503);
-        const method=url.pathname.endsWith("/auto-reclaim") ? "setAutoReclaim" : "reclaimAll";
-        return sendJson(response,200,await coordinator[method](dispatchMetadata(request,sessionMetadata),await readJson(request)));
-      }
-      if (request.method === "POST" && url.pathname === "/internal/collaboration/tasks/dispatch/retry") {
+      if (request.method === "POST" && ["/internal/collaboration/tasks/children/create", "/internal/collaboration/tasks/children/instruct"].includes(url.pathname)) {
+        const coordinator = sessionCollaborationService?.taskCoordinationService;
+        if (!coordinator) throw apiError("CAPABILITY_UNAVAILABLE", "Coordination unavailable.", 503);
         const input = await readJson(request);
-        if (!sessionCollaborationService?.taskCoordinationService) throw apiError("CAPABILITY_UNAVAILABLE", "Coordination unavailable.", 503);
-        return sendJson(response, 202, (await sessionCollaborationService.taskCoordinationService.retryDispatch(dispatchMetadata(request, sessionMetadata), input.dispatchId)));
+        const create = url.pathname.endsWith("/create");
+        if (create && !Array.isArray(input.items)) throw apiError("INVALID_INPUT", "Expected a list of children.", 400);
+        const items = create ? input.items.map(item => ({ ...item, action: "create" })) : [{ ...input, action: "send" }];
+        return sendJson(response, 202, await coordinator.acceptDispatch(dispatchMetadata(request, sessionMetadata), { items }));
+      }
+      if (request.method === "POST" && url.pathname === "/internal/collaboration/tasks/children/deliver") {
+        const coordinator = sessionCollaborationService?.taskCoordinationService;
+        if (!coordinator) throw apiError("CAPABILITY_UNAVAILABLE", "Coordination unavailable.", 503);
+        return sendJson(response, 202, await coordinator.deliverChild(dispatchMetadata(request, sessionMetadata), await readJson(request)));
+      }
+      if (request.method === "POST" && url.pathname === "/internal/collaboration/tasks/reclaim") {
+        const coordinator = sessionCollaborationService?.taskCoordinationService;
+        if (!coordinator) throw apiError("CAPABILITY_UNAVAILABLE", "Coordination unavailable.", 503);
+        const metadata = dispatchMetadata(request, sessionMetadata);
+        const { requestKey, taskIds, all } = await readJson(request);
+        if (typeof requestKey !== "string" || !requestKey.trim() || requestKey.length > 100)
+          throw apiError("INVALID_INPUT", "A request key is required.", 400);
+        if (all === true && taskIds === undefined)
+          return sendJson(response, 202, await coordinator.reclaimAll(metadata, { requestKey }));
+        if (all !== undefined || !Array.isArray(taskIds) || !taskIds.length || taskIds.length > 100 ||
+            taskIds.some(id => typeof id !== "string" || !id.length) || new Set(taskIds).size !== taskIds.length)
+          throw apiError("INVALID_INPUT", "Select direct children or request all direct children.", 400);
+        const items = taskIds.map(taskId => ({
+          action: "request_reclamation", taskId, text: "回收直属子任务",
+          idempotencyKey: `reclaim:${requestKey.length}:${requestKey}:${taskId}`
+        }));
+        return sendJson(response, 202, await coordinator.acceptDispatch(metadata, { items }));
+      }
+      if (request.method === "POST" && url.pathname === "/internal/collaboration/tasks/auto-reclaim") {
+        const coordinator = sessionCollaborationService?.taskCoordinationService;
+        if (!coordinator) throw apiError("CAPABILITY_UNAVAILABLE", "Coordination unavailable.", 503);
+        return sendJson(response, 200, await coordinator.setAutoReclaim(dispatchMetadata(request, sessionMetadata), await readJson(request)));
       }
       if (request.method === "GET" && url.pathname === "/internal/collaboration/workspaces") {
         if (!onListWorkspaces) throw apiError("WORKSPACE_TOOLS_UNAVAILABLE", "Workspace tools are unavailable.", 503);
@@ -111,17 +133,12 @@ export function handleCollaborationHttpRequest({
         if (!sessionCollaborationService) throw apiError("CAPABILITY_UNAVAILABLE", "删除确认暂不可用。", 503);
         return sendJson(response, 202, await sessionCollaborationService.requestChildDiscard(dispatchMetadata(request, sessionMetadata), actorAgentId, await readJson(request)));
       }
-      if (request.method === "POST" && url.pathname === "/internal/collaboration/tasks/batch") {
-        if (!sessionCollaborationService) throw apiError("SESSION_COLLABORATION_UNAVAILABLE", "Scoped Task tools are unavailable.", 503);
-        return sendJson(response, 200, await sessionCollaborationService.createChildTasksBatch(
-          { ...sessionMetadata, providerBindingId: headerText(request, "x-corptie-provider-binding-id") }, actorAgentId, await readJson(request)
-        ));
-      }
-
       if (request.method === "POST" && url.pathname === "/internal/collaboration/tasks") {
         if (!sessionCollaborationService) throw apiError("SESSION_COLLABORATION_UNAVAILABLE", "Scoped Task tools are unavailable.", 503);
+        const input = await readJson(request);
+        if (input.parentTaskId != null) throw apiError("INVALID_INPUT", "Use child creation for a child Task.", 400);
         return sendJson(response, 201, await sessionCollaborationService.createTaskAndSession(
-          sessionMetadata, actorAgentId, await readJson(request)
+          sessionMetadata, actorAgentId, input
         ));
       }
 

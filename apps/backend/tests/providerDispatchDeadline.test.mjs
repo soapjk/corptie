@@ -7,17 +7,17 @@ import { createProviderDispatchTimeout } from "../src/application/providerDispat
 import { messageDomainHandlers } from "../src/store/messageDomainCommands.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 
-test("dispatch timeout rejects with not_dispatched state", async () => {
+test("dispatch timeout expires without claiming that an in-flight send was rejected", async () => {
   const withDeadline = createProviderDispatchTimeout({ timeoutMs: 20 });
   await assert.rejects(
-    withDeadline(new Promise(() => {})),
-    error => error.code === "PROVIDER_DISPATCH_TIMEOUT" && error.dispatchState === "not_dispatched"
+    withDeadline(() => new Promise(() => {})),
+    error => error.code === "PROVIDER_DISPATCH_TIMEOUT" && error.dispatchState === undefined
   );
 });
 
 test("dispatch timeout does not fire for a fast operation", async () => {
   const withDeadline = createProviderDispatchTimeout({ timeoutMs: 5_000 });
-  assert.equal(await withDeadline(Promise.resolve("ok")), "ok");
+  assert.equal(await withDeadline(() => Promise.resolve("ok")), "ok");
 });
 
 test("settleDispatchTimeout marks all state sources as failed", async () => {
@@ -54,4 +54,18 @@ test("settleDispatchTimeout marks all state sources as failed", async () => {
     await store.close();
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("late preparation cannot send and an expired budget cannot start another attempt", async () => {
+  const deadline = createProviderDispatchTimeout({ timeoutMs: 20 });
+  let guard;
+  let attempts = 0;
+  await assert.rejects(deadline(assertCurrent => {
+    attempts++;
+    guard = assertCurrent;
+    return new Promise(() => {});
+  }), { code: "PROVIDER_DISPATCH_TIMEOUT" });
+  assert.throws(guard, { code: "PROVIDER_DISPATCH_TIMEOUT" });
+  await assert.rejects(deadline(() => attempts++, performance.now() - 21), { code: "PROVIDER_DISPATCH_TIMEOUT" });
+  assert.equal(attempts, 1);
 });

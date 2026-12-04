@@ -48,7 +48,7 @@ export const coordinationDomainServices = Object.freeze({
   dispatch: Object.freeze({
     prefix: "TaskCoordination",
     read: Object.freeze(['get', 'listForParent', 'receipt', 'pendingCreation', 'reuseNotice', 'reportOwner', 'sourceContext', 'pendingShadowReview', 'pendingShadowReviewTargets', 'deliveryNeedsRevisionReview', 'adoptedExecution']),
-    write: Object.freeze(['update', 'retireDuplicateCreation', 'acceptDispatch', 'setAutoReclaim', 'reclaimAll', 'validateMailbox', 'retryDispatch', 'onRuntimeEvent', 'scheduleReports', 'observeChildOperation', 'activateShadow', 'handleModeChanged', 'flushReports', 'recordResultReceipt', 'reconcileReportedResult', 'resumeManagement', 'recover'])
+    write: Object.freeze(['update', 'retireDuplicateCreation', 'acceptDispatch', 'deliverChild', 'setAutoReclaim', 'reclaimAll', 'validateMailbox', 'retryDispatch', 'onRuntimeEvent', 'scheduleReports', 'observeChildOperation', 'activateShadow', 'handleModeChanged', 'flushReports', 'recordResultReceipt', 'reconcileReportedResult', 'resumeManagement', 'recover'])
   }),
   decisions: Object.freeze({
     prefix: "CoordinationDecision",

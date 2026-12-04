@@ -76,11 +76,11 @@ const COMPATIBILITY = Object.freeze({
 
 const EXAMPLE_OVERRIDES = Object.freeze({
   corptie_child_auto_reclaim_set: Object.freeze({ task_id:"task:example",enabled:true,request_key:"setting:example" }),
-  corptie_children_reclaim_all: Object.freeze({ request_key:"reclaim:example" }),
-  corptie_task_dispatch: Object.freeze({ items: [{ action: "create", text: "Implement the scoped change and report the result.", idempotency_key: "dispatch:example", creation: { title: "Child_task", role_id: "agent:example" } }] }),
+  corptie_child_reclaim: Object.freeze({ task_ids:["task:example"], request_key:"reclaim:example" }),
+  corptie_child_create: Object.freeze({ items: [{ title: "Child_task", role_id: "agent:example", text: "Implement the scoped change.", idempotency_key: "child:example" }] }),
   corptie_collaboration_tasks_create: Object.freeze({
-    title:"Child_task",agent_id:"agent:example",parent_task_id:"task:example",
-    idempotency_key:"child:example"
+    title:"Independent_task",agent_id:"agent:example",logical_session_id:"logical:example",
+    user_message_event_id:"user-message:example",user_message_sequence:1,turn_id:"turn:example",idempotency_key:"task:example"
   }),
   corptie_artifact_materialize: Object.freeze({
     artifact_id: "artifact:example", version: 1, content_hash: "0".repeat(64), path: "artifacts/example.md"
@@ -194,10 +194,14 @@ export function rankDiscoveryCandidates(candidates, { intent = "", domainHint = 
       return text && query.text.includes(text);
     })) score += 1;
     if (!exact && !aliasExact) {
+      const childIntent = /子任务|child tasks?|subtasks?/iu.test(intent);
+      if (childIntent && name === "corptie_child_deliver" && /交付|deliver/iu.test(intent)) score += 125;
+      if (childIntent && name === "corptie_child_reclaim" && /回收|reclaim/iu.test(intent)) score += 125;
+      if (childIntent && name === "corptie_child_instruct" && /指令|追加|instruct/iu.test(intent)) score += 125;
       if (query.operation === "checklist" && name === "corptie_execution_checklist_manage") score += 100;
       if (query.operation === "task-create" && name === "corptie_collaboration_tasks_create") score += 100;
-      if (query.operation === "task-create" && name === "corptie_collaboration_tasks_create_batch"
-        && /(?:batch|bulk|批量|多个|[2-9二三四五六七八九十]\s*个)/iu.test(String(intent))) score += 120;
+      if (query.operation === "task-create" && name === "corptie_child_create"
+        && /(?:child|subtask|子任务|批量|多个|[2-9二三四五六七八九十]\s*个)/iu.test(String(intent))) score += 120;
       if (query.operation === "channel" && name === "corptie_collaboration_channel_open") score += 100;
       if (query.operation === "automation" && name === "corptie_automations_create") score += 100;
       if (query.operation === "role-management" && name === "corptie_platform_agents_manage") score += 100;

@@ -55,6 +55,10 @@ function tool(name, description, properties = {}, required = [], constraints = {
 const readTool = (...args) => ({ ...tool(...args), executionEffect: "read" });
 const coordinationTool = (...args) => ({ ...tool(...args), executionEffect: "coordination" });
 
+const instructionSchema = { type: "string", minLength: 1, maxLength: 49152 };
+const requestKeySchema = { type: "string", minLength: 1, maxLength: 200 };
+const conflictJobSchema = { type: "string", minLength: 1, description: "Related paused merge delegated to this child." };
+
 export const collaborationDynamicTools = Object.freeze([
   readTool("corptie_collaboration_capabilities", "Read collaboration actions authorized for this exact authenticated Session. Session is the only actor and routing principal; Agent, Project, and Task are resources bound to it."),
   readTool("corptie_sessions_discover", "Discover collaboration-receiving Sessions only after a direct recipient_session_name lookup returns RECIPIENT_SESSION_NOT_FOUND or RECIPIENT_SESSION_ALIAS_AMBIGUOUS. Results include Sessions across Projects. Filter by project_id, task_id, agent_id or session_kind.", {
@@ -70,35 +74,35 @@ export const collaborationDynamicTools = Object.freeze([
   readTool("corptie_collaboration_tasks_get", "Read one Task visible to this Session.", {
     task_id: taskIdSchema
   }, ["task_id"]),
-  coordinationTool("corptie_task_dispatch", "Quickly admit 1-100 asynchronous child instructions. The authenticated parent Session decides create versus reuse. Receipt means accepted, NOT started or completed. Return control to the user immediately; never poll waiting. Request formal child reclamation with action=request_reclamation for each direct child in one batch. The host queues or reuses the scoped delivery operation and returns its current phase and progress receipt. Follow-up development instructions use action=send with the original child Task id. Read authoritative Task/mailbox status rather than old chat status. Available in normal and coordination modes; top-level Tasks may create children; owners may manage existing descendants.", {
-    items: { type: "array", minItems: 1, maxItems: 100, items: { type: "object", additionalProperties: false,
-      properties: { action: { type: "string", enum: ["create", "send", "request_reclamation"] }, task_id: taskIdSchema,
-        conflict_job_id: { type:"string", minLength:1, description:"Delegate the related paused merge to this child. The child receives the target worktree while this conflict is active." },
-        closeout_mode: { type:"string",enum:["host_on_result","model_review","user_signoff"],description:"Only on create, set host_on_result when return of the final result authorizes automatic integration and cleanup. Use model_review only for an explicitly requested review with criteria. user_signoff waits for a user decision." },
-        review_criteria: {type:"string",maxLength:2000,description:"Explicit user-requested model review criteria."},
-        text: { type: "string", minLength: 1, maxLength: 49152 }, idempotency_key: { type: "string", minLength: 1, maxLength: 200 },
-        creation: { type: "object", additionalProperties: false, properties: { title: { type: "string", minLength: 1 },
-
-           priority: taskFieldsSchema.priority,
-          role_id: agentIdSchema, provider_id: { type: "string", minLength: 1 },
-          artifact_reference: artifactReferenceSchema, file_reference: fileReferenceSchema }, required: ["title", "role_id"] } },
-      required: ["action", "text", "idempotency_key"],
-      allOf: [{ if: { properties: { action: { const: "create" } } }, then: { required: ["creation"] }, else: { required: ["task_id"] } }] } }
+  coordinationTool("corptie_child_create", "Create child Tasks under the bound parent and submit each first instruction. Returns a per-child admission receipt.", {
+    items: { type: "array", minItems: 1, maxItems: 100, items: {
+      type: "object", additionalProperties: false,
+      properties: {
+        title: { type: "string", minLength: 1 }, role_id: { ...agentIdSchema, description: "Optional contributor Role. Defaults to the parent Task role." },
+        text: instructionSchema, idempotency_key: requestKeySchema,
+        priority: taskFieldsSchema.priority, provider_id: { type: "string", minLength: 1 },
+        artifact_reference: artifactReferenceSchema, file_reference: fileReferenceSchema,
+        conflict_job_id: conflictJobSchema,
+        closeout_mode: { type: "string", enum: ["host_on_result","model_review","user_signoff"] },
+        review_criteria: { type: "string", maxLength: 2000 }
+      }, required: ["title","text","idempotency_key"]
+    } }
   }, ["items"]),
+  coordinationTool("corptie_child_instruct", "Submit one follow-up instruction for an existing child Task through its scoped mailbox. Admission does not indicate execution has finished.", {
+    task_id: taskIdSchema, text: instructionSchema, idempotency_key: requestKeySchema, conflict_job_id: conflictJobSchema
+  }, ["task_id","text","idempotency_key"]),
+  coordinationTool("corptie_child_deliver", "Deliver the current code and requested Artifact versions to the parent. Keep the child Task, Session and worktree available for subsequent work.", {
+    task_id: taskIdSchema, request_key: requestKeySchema
+  }, ["task_id", "request_key"]),
+  coordinationTool("corptie_child_reclaim", "Deliver outstanding results and clean up selected direct children or explicitly all direct children. Inspect per-child progress for completion.", {
+    task_ids: { type: "array", minItems: 1, maxItems: 100, uniqueItems: true, items: taskIdSchema },
+    all: { const: true }, request_key: { type: "string", minLength: 1, maxLength: 100 }
+  }, ["request_key"], { oneOf: [{ required: ["task_ids"] }, { required: ["all"] }] }),
   coordinationTool("corptie_child_auto_reclaim_set","Explicitly change a descendant's persistent automatic reclamation setting.",{
     task_id:taskIdSchema, enabled:{type:"boolean"}, request_key:{type:"string",minLength:1,maxLength:200}
   },["task_id","enabled","request_key"]),
-  coordinationTool("corptie_children_reclaim_all","Request reclamation of all current direct children in one fixed host-enumerated batch.",{
-    request_key:{type:"string",minLength:1,maxLength:100}
-  },["request_key"]),
-  coordinationTool("corptie_task_dispatch_retry", "Retry failed child preparation with the original dispatch identity and frozen runtime settings. Existing mailbox/Provider receipts are reconciled first; an accepted or uncertain instruction is never blindly resent.", {
-    dispatch_id: { type: "string", minLength: 1 }
-  }, ["dispatch_id"]),
-  tool("corptie_collaboration_tasks_create", "Create a Task and its companion Worker Session. Child creation is autonomous: the authenticated parent Session decides when and how many children to create, without explicit user creation requests, message evidence, confirmation or a total creation quota. Specify parent_task_id; no parent version is needed; Worker may target only its bound root Task, Project Chat a root in its Project. Prefer create_batch for 1-10 children per call. Independent Tasks (parent omitted/null) require authoritative current direct-user turn evidence. Never use platform administration as a fallback.", {
+  tool("corptie_collaboration_tasks_create", "Create an independent Task with authoritative current direct-user turn evidence.", {
     title: { type: "string", minLength: 1 },
-
-    parent_task_id: { type: ["string", "null"], minLength: 1, description: "Explicit same-Project root Task; omit/null for independent creation." },
-
     priority: taskFieldsSchema.priority,
     agent_id: agentIdSchema,
     provider_id: { type: "string", minLength: 1, description: "Optional explicit Provider override. Omit to use the user's Task creation defaults, including configured model and reasoning. Do not infer this from the calling Session's Provider." },
@@ -109,30 +113,7 @@ export const collaborationDynamicTools = Object.freeze([
     user_message_sequence: { type: "integer", minimum: 1, description: "Required only for independent Tasks: direct-user message sequence." },
     turn_id: { type: "string", minLength: 1, description: "Required only for independent Tasks: authoritative current delivery/turn id." },
     idempotency_key: { type: "string", minLength: 1 }
-  }, ["title", "agent_id", "idempotency_key"], {
-      allOf: [{ if: { required: ["parent_task_id"], properties: { parent_task_id: { type: "string" } } },
-        then: {},
-        else: {required:["logical_session_id","user_message_event_id","user_message_sequence","turn_id"]} }]
-    }),
-  tool("corptie_collaboration_tasks_create_batch", "Autonomously create 1-10 child Tasks and companion Worker Sessions in ONE call. The parent Session decides when and how many; no explicit user creation request, message/turn evidence, confirmation or total child quota is required. Worker may target only its bound root Task; Project Chat a root in its Project. No parent version is needed. Each item needs a stable idempotency_key; retry failed items with the SAME keys. Returns per-item success/failure and recovery; partial success is not rolled back. Never fall back to platform administration.", {
-    parent_task_id: taskIdSchema,
-
-    logical_session_id: { type: "string", minLength: 1 },
-    user_message_event_id: { type: "string", minLength: 1 },
-    user_message_sequence: { type: "integer", minimum: 1 },
-    turn_id: { type: "string", minLength: 1 },
-    items: { type: "array", minItems: 1, maxItems: 100, items: {
-      type: "object", additionalProperties: false,
-      properties: {
-        title: { type: "string", minLength: 1 },
-
-        priority: taskFieldsSchema.priority, agent_id: agentIdSchema,
-        provider_id: { type: "string", minLength: 1, description: "Optional override; omit to use configured creation defaults, not the caller's Provider." },
-        artifact_reference: artifactReferenceSchema, file_reference: fileReferenceSchema,
-        idempotency_key: { type: "string", minLength: 1, description: "Stable per-child key, preserved on retries and independent of batch position." }
-      }, required: ["title", "agent_id", "idempotency_key"]
-    } }
-  }, ["parent_task_id", "items"]),
+  }, ["title", "agent_id", "idempotency_key", "logical_session_id", "user_message_event_id", "user_message_sequence", "turn_id"]),
   tool("corptie_collaboration_tasks_relate", "Establish an allowed source/parent/dependency relation inside the authenticated Project; Worker relations must include its bound Task.", {
     task_id: taskIdSchema,
     target_task_id: taskIdSchema,
@@ -211,20 +192,23 @@ export async function callCollaborationDynamicTool(client, name, input = {}) {
     corptie_sessions_get: () => client.get(`/internal/collaboration/sessions/${encodeURIComponent(input.session_id)}`),
     corptie_collaboration_tasks_list: () => client.get("/internal/collaboration/tasks"),
     corptie_collaboration_tasks_get: () => client.get(`/internal/collaboration/tasks/${encodeURIComponent(input.task_id)}`),
-    corptie_task_dispatch: () => client.post("/internal/collaboration/tasks/dispatch", { items: input.items?.map(item => compact({
-      action: item.action, taskId: item.task_id, text: item.text, closeoutMode: item.closeout_mode, reviewCriteria: item.review_criteria, conflictJobId: item.conflict_job_id, idempotencyKey: item.idempotency_key,
-      creation: item.creation ? { ...taskCreationBody(item.creation), roleId: item.creation.role_id } : undefined
-    })) }),
-    corptie_child_auto_reclaim_set: () => client.post("/internal/collaboration/tasks/auto-reclaim",{taskId:input.task_id,enabled:input.enabled,requestKey:input.request_key}),
-    corptie_children_reclaim_all: () => client.post("/internal/collaboration/tasks/reclaim-all",{requestKey:input.request_key}),
-    corptie_task_dispatch_retry: () => client.post("/internal/collaboration/tasks/dispatch/retry", { dispatchId: input.dispatch_id }),
-    corptie_collaboration_tasks_create: () => client.post("/internal/collaboration/tasks", taskCreationBody(input)),
-    corptie_collaboration_tasks_create_batch: () => client.post("/internal/collaboration/tasks/batch", compact({
-      parentTaskId: input.parent_task_id,
-      logicalSessionId: input.logical_session_id, userMessageEventId: input.user_message_event_id,
-      userMessageSequence: input.user_message_sequence, turnId: input.turn_id,
-      items: input.items.map(taskCreationBody)
+    corptie_child_create: () => client.post("/internal/collaboration/tasks/children/create", { items: input.items.map(item => {
+      const { title, priority, provider_id, artifact_reference, file_reference } = item;
+      return compact({
+        text: item.text, idempotencyKey: item.idempotency_key,
+        creation: { ...taskCreationBody({ title, priority, provider_id, artifact_reference, file_reference }), roleId: item.role_id },
+        closeoutMode: item.closeout_mode, reviewCriteria: item.review_criteria, conflictJobId: item.conflict_job_id
+      });
+    }) }),
+    corptie_child_instruct: () => client.post("/internal/collaboration/tasks/children/instruct", compact({
+      taskId: input.task_id, text: input.text, conflictJobId: input.conflict_job_id, idempotencyKey: input.idempotency_key
     })),
+    corptie_child_deliver: () => client.post("/internal/collaboration/tasks/children/deliver", { taskId: input.task_id, requestKey: input.request_key }),
+    corptie_child_reclaim: () => client.post("/internal/collaboration/tasks/reclaim", compact({
+      requestKey: input.request_key, taskIds: input.task_ids, all: input.all
+    })),
+    corptie_child_auto_reclaim_set: () => client.post("/internal/collaboration/tasks/auto-reclaim",{taskId:input.task_id,enabled:input.enabled,requestKey:input.request_key}),
+    corptie_collaboration_tasks_create: () => client.post("/internal/collaboration/tasks", taskCreationBody(input)),
     corptie_collaboration_tasks_relate: () => client.post("/internal/collaboration/task-relations", {
       taskId: input.task_id,
       targetTaskId: input.target_task_id,
@@ -280,6 +264,18 @@ export async function callCollaborationDynamicTool(client, name, input = {}) {
     throw error;
   }
   const value = await handler();
+  if (name === "corptie_child_reclaim") {
+    return {
+      batchId: value.batchId,
+      accepted: value.accepted,
+      children: (value.dispatches ?? []).map(item => ({
+        taskId: item.targetTaskId,
+        ...(item.reclamation ?? { state: item.errorCode ? "failed" : "queued",
+          errorCode: item.errorCode, errorMessage: item.errorMessage })
+      })),
+      previouslyReclaimed: value.completed ?? []
+    };
+  }
   if (name === "corptie_collaboration_channel_open") requireChannelRequestReceipt(value);
   const pendingConfirmation = value?.request?.status === "pending";
   const intent = value?.message?.deliveryIntent ?? value?.request?.message?.deliveryIntent ?? input.delivery_intent;
@@ -321,7 +317,7 @@ function compact(value) {
 function taskCreationBody(input) {
   return compact({ title: input.title,
 
-    parentTaskId: input.parent_task_id,
+
     priority: input.priority, agentId: input.agent_id, providerId: input.provider_id,
     artifactReference: input.artifact_reference ? { artifactId: input.artifact_reference.artifact_id,
       relation: input.artifact_reference.relation, required: input.artifact_reference.required,

@@ -3,7 +3,7 @@ import { childReclamationActive } from "./childReclamationActive.mjs";
 import { readDispatchRequest } from "./storedDispatchRequest.mjs";
 import { isMainThread } from "node:worker_threads";
 import { coordinationProgressFor } from '../application/coordinationProgressService.mjs';
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { CHILD_TASK_RESULT_NOTICE_PREFIX } from "../utils/sessionEventPresentation.mjs";
 import { createStartupTiming } from "../utils/startupTiming.mjs";
 import { parseJson } from "../store/storedJson.mjs";
@@ -184,6 +184,24 @@ export class TaskCoordinationDatabaseService {
     this.changed(scope.parent.id);
     return {taskId,autoReclaimOnCompletion:Boolean(this.store.selectOne("SELECT auto_reclaim_on_completion AS enabled FROM tasks WHERE id=?",[taskId]).enabled)};
   }
+  deliverChild(metadata, { taskId, requestKey }) {
+    const { scope } = this.dispatchScope(metadata);
+    if (typeof requestKey !== "string" || !requestKey.trim() || requestKey.length > 200) fail("INVALID_INPUT");
+    const child = this.store.getTask(taskId);
+    this.collaboration.assertDirectChild(scope, child);
+    const actor = { type: "parent_session", id: scope.logicalSessionId };
+    const approval = { operationId: `child-deliver:${scope.logicalSessionId}:${taskId}:${requestKey}` };
+    return this.store.runInTransaction(() => {
+      const existing = this.store.selectOne("SELECT operation_id FROM child_task_delivery_operations WHERE approval_operation_id=?", [approval.operationId]);
+      if (existing) return this.childDelivery.present(this.childDelivery.getOperation(existing.operation_id));
+      if (child.archived || child.deletion_status || childReclamationActive(this.store, child.id)) fail("CHILD_TASK_INACTIVE");
+      const snapshot = { version: 2, taskId, parentTaskId: scope.parent.id, projectId: child.project_id,
+        title: child.title, taskRevision: child.revision, sessionIds: [], git: null, artifacts: [] };
+      const op = this.childDelivery.repository.createFromApproval(approval, snapshot, actor, "deliver_only");
+      this.childDelivery.wake(op.operationId);
+      return this.childDelivery.present(op);
+    });
+  }
   reclaimAll(metadata,{requestKey}) {
     const {scope}=this.dispatchScope(metadata);
     if (typeof requestKey!=="string" || !requestKey.trim() || requestKey.length>100) fail("INVALID_INPUT");
@@ -192,7 +210,7 @@ export class TaskCoordinationDatabaseService {
       if (saved) return JSON.parse(saved.receipt_json);
       const targets=this.store.selectAll("SELECT id FROM tasks WHERE parent_task_id=? AND archived=0 AND deletion_status IS NOT 'deleted' ORDER BY id",[scope.parent.id]);
       const completed=this.store.selectAll("SELECT task_id FROM child_reclamation_receipts WHERE parent_task_id=? AND completed_at IS NOT NULL ORDER BY task_id",[scope.parent.id]).map(row=>row.task_id);
-      const items=targets.map(({id})=>({action:"request_reclamation",taskId:id,text:"回收直属子任务",idempotencyKey:"reclaim-all:"+createHash("sha256").update(JSON.stringify([requestKey,id])).digest("hex")}));
+      const items=targets.map(({id})=>({action:"request_reclamation",taskId:id,text:"回收直属子任务",idempotencyKey:`reclaim-all:${requestKey.length}:${requestKey}:${id}`}));
       const batch=this.progress.ensure(scope,"reclaim-all:"+requestKey);
       const batchId=batch.batch_id;
       for (const taskId of completed) {

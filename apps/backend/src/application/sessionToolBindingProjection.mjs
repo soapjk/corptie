@@ -12,6 +12,7 @@ export function createSessionToolBindingProjection({ store, prepareDesiredReplac
     return {
       platformAdmin: isPlatformSession(store,session),
       purpose: "session",
+      sessionPurpose: session?.sessionPurpose,
       sessionKind: session?.sessionKind ?? "legacy",
       projectId: session?.projectId ?? null,
       taskId: session?.taskId ?? null,

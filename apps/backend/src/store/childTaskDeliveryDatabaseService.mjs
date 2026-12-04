@@ -35,6 +35,7 @@ export class ChildTaskDeliveryDatabaseService {
   claimOperation(operation, claim = null){const current=this.repository.getOperation(operation.operationId);if(current && this.interruptedDelivery(operation.operationId))throw Object.assign(failure(DELIVERY_RECEIPT_MISSING,current.errorMessage || missingDeliveryReceipt(current)),{outcome:'unknown'});if (!current || ['completed','superseded','blocked'].includes(current.state)) return current;if (claim && current.state === "waiting" && current.errorCode === "SESSION_BUSY" && this.cleanupBlocker(current)) {
       return this.park(current, {}, {condition:"session_idle"}, claim);
     }
+    if (current.progress.purpose === "deliver_only") return this.repository.claimOperation(current);
     const children = this.store.selectAll(`SELECT t.id,r.completed_at FROM tasks t
       LEFT JOIN child_reclamation_receipts r ON r.task_id=t.id
       WHERE t.parent_task_id=? AND (t.deletion_status IS NOT 'deleted' OR (r.task_id IS NOT NULL AND r.completed_at IS NULL))`,[current.taskId]);
@@ -135,6 +136,7 @@ export class ChildTaskDeliveryDatabaseService {
     const prior = this.store.selectOne(`SELECT operation_id FROM child_task_delivery_operations
       WHERE child_task_id=? AND state<>'superseded' ORDER BY created_at DESC,rowid DESC LIMIT 1`,[child.id]);
     let op = prior && this.getOperation(prior.operation_id);
+    if (op?.progress.purpose === "deliver_only" && op.state === "completed") op = null;
     if (!op && child.deletion_status !== 'deleted') {
       // The driver captures and validates the live inputs before any Git or Artifact mutation.
       op = this.repository.createFromApproval({operationId:dispatchId ?? `native-reclamation:${taskId}`},{
@@ -242,7 +244,7 @@ export class ChildTaskDeliveryDatabaseService {
   refreshScope(id){
     const operation=this.assertAuthority(id),task=this.store.getTask(operation.taskId),parent=this.store.getTask(operation.parentTaskId);
     const deletion=operation.progress.previousDeletionOperationId&&this.deletionService.getOperation(operation.progress.previousDeletionOperationId);
-    return {operation,reclaim:operation.actor.type==="shadow_session" || Boolean(this.store.selectOne("SELECT 1 FROM child_reclamation_receipts WHERE operation_id=?",[id])),skip:Boolean(task.deletion_status&&operation.progress.previousDeletionOperationId||task.deletion_status==='deleting'||task.deletion_worktree_removed_at||operation.progress.deletionOperationId||deletion?.result?.cleanup?.worktreeRemoved)};
+    return {operation,reclaim:operation.progress.purpose !== "deliver_only" && (operation.actor.type==="shadow_session" || Boolean(this.store.selectOne("SELECT 1 FROM child_reclamation_receipts WHERE operation_id=?",[id]))),skip:Boolean(task.deletion_status&&operation.progress.previousDeletionOperationId||task.deletion_status==='deleting'||task.deletion_worktree_removed_at||operation.progress.deletionOperationId||deletion?.result?.cleanup?.worktreeRemoved)};
   }
   assertAuthority(id){return assertChildDeliveryAuthority(this.store,id);}
   hold(taskId){return manualChildHold(this.store,taskId);}
@@ -345,7 +347,15 @@ export class ChildTaskDeliveryDatabaseService {
     if(Object.keys(patch).some(key=>!['state','phase','snapshot','progress','errorCode','errorMessage'].includes(key)))throw failure('CHILD_DELIVERY_PATCH_INVALID','Invalid delivery transition.');
     if(!['blocked','waiting'].includes(patch.state)&&['running','waiting'].includes(current?.state))this.assertAuthority(operation.operationId);
     const next=this.repository.advanceOperation(operation,patch);
-    if(next.state==='completed'){
+    if (next.state === "completed" && next.progress.purpose === "deliver_only") {
+      const request = this.store.selectOne("SELECT * FROM child_reclamation_receipts WHERE operation_id=? AND completed_at IS NULL",[next.operationId]);
+      if (request) {
+        const actor = request.native_user_id ? {type:"user",id:request.native_user_id} : {type:"parent_session",id:request.session_id};
+        const reclaim = this.repository.createFromApproval({operationId:request.dispatch_id ?? `native-reclamation:${next.taskId}`},next.snapshot,actor);
+        this.store.db.run("UPDATE child_reclamation_receipts SET operation_id=? WHERE operation_id=?",[reclaim.operationId,next.operationId]);
+        this.wake(reclaim.operationId);
+      }
+    } else if(next.state==='completed'){
       this.store.db.run("UPDATE child_reclamation_receipts SET phase='purge' WHERE task_id=? AND completed_at IS NULL",[next.taskId]);
       if(this.store.db.getRowsModified() || next.actor?.type==='shadow_session') this.reclaimChild(next.taskId);
     }
