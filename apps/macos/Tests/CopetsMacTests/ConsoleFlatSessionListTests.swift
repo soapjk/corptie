@@ -5,6 +5,28 @@ import XCTest
 
 @MainActor
 final class ConsoleFlatSessionListTests: XCTestCase {
+    func testRecentProjectRowsInterleaveDiscussionAndTasksByLastMessage() throws {
+        let project = Project(id: "p", workspaceId: "w", name: "P", description: "", status: "active",
+            profile: "", tags: [], contributorRoleIds: [], createdAt: "", updatedAt: "")
+        func task(_ id: String) -> ConsoleNativeOutlineEntry {
+            .task(CorptieTask(id: id, projectId: "p", title: id, priority: "medium",
+                lifecycleState: "in_progress", mainRoleId: nil, currentSessionId: nil, executionStatus: nil,
+                acceptanceAssessment: nil, completionSuggestion: nil, createdAt: "", updatedAt: "2099-01-01"))
+        }
+        var discussion = try session("discussion", projectID: project.id)
+        discussion.lastMessageAt = "2026-12-02"
+        let rows: [ConsoleNativeOutlineEntry] = [.projectChat(project), task("older"), task("newer")]
+        let activity = ["older": "2026-12-01", "newer": "2026-12-03"]
+        XCTAssertEqual(ConsoleNativeOutlineEntry.sortedRoots(rows, by: .updated, taskActivity: activity) { _ in discussion }.map(\.id),
+                       ["task:newer", "project-chat:p", "task:older"])
+        let title = L10n("Project Chat")
+        let peers: [ConsoleNativeOutlineEntry] = [task(title + " B"), .projectChat(project), task("")]
+        XCTAssertEqual(ConsoleNativeOutlineEntry.sortedRoots(peers, by: .name, taskActivity: [:]) { _ in nil }.map(\.id),
+                       ["task:", "project-chat:p", "task:" + title + " B"])
+        XCTAssertEqual(ConsoleNativeOutlineEntry.sortedRoots(peers, by: .standard, taskActivity: [:]) { _ in nil }.map(\.id),
+                       peers.map(\.id))
+    }
+
     func testSessionRowsChooseLayoutFromKindAndVisibleProject() {
         XCTAssertEqual(ConsoleSessionItemLayout.resolve(kind: .assistantChat, showsProject: false), .chat)
         XCTAssertEqual(ConsoleSessionItemLayout.resolve(kind: .projectChat, showsProject: false), .compact)
