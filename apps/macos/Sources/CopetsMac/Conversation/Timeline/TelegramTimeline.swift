@@ -18,6 +18,46 @@ struct TelegramTimeline: NSViewRepresentable {
         var historyFrame: CADisplayLink?
         var appendHistory: (() -> Void)?
 
+        private var processTimer: Timer?
+        private var processIndex: Int?
+        private weak var processTable: TableView?
+
+        func updateProcessClock(in table: TableView, rows: [AppKitChatTimelineRow], enabled: Bool, rowsChanged: Bool) {
+            guard enabled else {
+                stopProcessClock()
+                return
+            }
+            if rowsChanged || processTimer == nil {
+                guard let index = rows.lastIndex(where: {
+                    $0.nativeStyle == .process && $0.processState == .running && $0.processStartedAt != nil
+                }) else {
+                    stopProcessClock()
+                    return
+                }
+                // The bottom spacer is row zero; prepending older history preserves this index.
+                processIndex = rows.count - index
+            }
+            guard processTimer == nil else { return }
+            let interval = ConversationProcessPresentation.elapsedRefreshInterval
+            processTable = table
+            let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let table = self?.processTable, table.window != nil, !table.isHiddenOrHasHiddenAncestor,
+                          let index = self?.processIndex, index < table.count,
+                          let view = table.viewNecessary(at: index) as? TelegramTimelineRow else { return }
+                    view.refreshProcessElapsed()
+                }
+            }
+            RunLoop.main.add(timer, forMode: .default)
+            processTimer = timer
+        }
+
+        func stopProcessClock() {
+            processTimer?.invalidate()
+            processTimer = nil
+            processIndex = nil
+        }
+
         func stopHistoryPreparation() {
             historyFrame?.invalidate()
             historyFrame = nil
@@ -164,6 +204,7 @@ struct TelegramTimeline: NSViewRepresentable {
         table.scrollDidUpdate = nil
         table.changeCoordinator = nil
         table.afterSetupItem = nil
+        coordinator.stopProcessClock()
         coordinator.stopHistoryPreparation()
         coordinator.readingSpace?.reset()
         coordinator.readingSpace = nil
@@ -215,7 +256,8 @@ struct TelegramTimeline: NSViewRepresentable {
             input.navigationRowID != nil && state.navigationRevision != input.navigationRevision ||
             input.searchRowID != nil && state.searchRevision != input.searchRowRevision ||
             input.scrollToTurnID != nil && state.turnRevision != input.scrollToTurnRevision)
-        if newSession || presentationChanged || needsHistoryTarget || input.contentRevision == nil || state.revision != input.contentRevision {
+        let rowsChanged = newSession || presentationChanged || needsHistoryTarget || input.contentRevision == nil || state.revision != input.contentRevision
+        if rowsChanged {
             let old = state.remainingPrefix == 0 ? state.models : Array(state.models.dropFirst(state.remainingPrefix))
             let preparingHistory = state.remainingPrefix > 0
             state.stopHistoryPreparation()
@@ -258,7 +300,13 @@ struct TelegramTimeline: NSViewRepresentable {
                 }
                 for change in changes.insertions {
                     if case let .insert(index, _, _) = change {
-                        inserted.append((index, item(index)))
+                        var incoming = next[index]
+                        if index == next.count - 1, !old.isEmpty, input.canAdvanceProcessClock,
+                           atBottom, incoming.nativeStyle == .agent {
+                            incoming.liveInsertionTime = CACurrentMediaTime()
+                        }
+                        inserted.append((index, TelegramTimelineItem(row: incoming, width: max(1, table.bounds.width),
+                            input: input, skin: skin, measurement: measurement)))
                     }
                 }
                 var removed = deleted.makeIterator()
@@ -316,6 +364,7 @@ struct TelegramTimeline: NSViewRepresentable {
             state.skin = skin
             state.baseDirectory = input.baseDirectory
         }
+        state.updateProcessClock(in: table, rows: input.rows, enabled: input.canAdvanceProcessClock, rowsChanged: rowsChanged)
         // Apply explicit navigation after reading-space settlement. A merge
         // preserves the previous reading anchor, including for an empty diff.
         if jump && !newSession {
@@ -485,6 +534,8 @@ fileprivate final class TelegramTimelineItem: TableRowItem, @unchecked Sendable 
 
 private final class TelegramTimelineRow: TableRowView {
     private var content: (NSTableCellView & AppKitChatRowRendering)?
+    func refreshProcessElapsed() { content?.refreshProcessElapsed(now: Date()) }
+
     override func set(item: TableRowItem, animated: Bool) {
         let sameItem = self.item === item
         super.set(item: item, animated: animated)

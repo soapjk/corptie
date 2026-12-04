@@ -70,6 +70,7 @@ struct AppKitChatTimelineRow: Identifiable {
     var forkUnavailableReason: String? = nil
     var timeSeparatorText: String? = nil
     var isWorkspaceCard = false
+    var liveInsertionTime: CFTimeInterval?
     var isCommentary = false
     var showsReplyActions = false
     var replyActionsHeight: CGFloat { showsReplyActions ? 26 : 0 }

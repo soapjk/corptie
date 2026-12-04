@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import TGUIKit
 import CorptieConversation
 import CorptieClientCore
 
@@ -39,36 +40,75 @@ final class NativeTimelineTextView: NSTextView, NSTextViewDelegate {
     }
 
     // The complete text remains available to TextKit for wrapping, selection and copy.
-    private final class AppendLayoutManager: NSLayoutManager {
+    final class AppendLayoutManager: NSLayoutManager {
         struct Fade {
-            let glyph: Int
+            var characters: NSRange
             let start: CFTimeInterval
         }
         var fades: [Fade] = []
+        var first = 0
+        var started = 0
         var frameTime: CFTimeInterval = 0
 
+        func schedule(_ text: NSString, from offset: Int, now: CFTimeInterval) {
+            var index = offset
+            while index < text.length {
+                let cluster = text.rangeOfComposedCharacterSequence(at: index)
+                if cluster.location < index {
+                    if fades.last?.characters.location == cluster.location {
+                        fades[fades.count - 1].characters = cluster
+                    }
+                } else {
+                    let start = NativeTimelineTextView.nextAppendStart(after: fades.last?.start, now: now)
+                    fades.append(Fade(characters: cluster, start: start))
+                }
+                index = NSMaxRange(cluster)
+            }
+        }
+
+        func advance(to now: CFTimeInterval) {
+            frameTime = now
+            let oldFirst = first
+            while started < fades.count, fades[started].start <= now { started += 1 }
+            while first < started, now - fades[first].start >= NativeTimelineTextView.fadeDuration { first += 1 }
+            if oldFirst < started {
+                invalidateDisplay(forCharacterRange: NSUnionRange(fades[oldFirst].characters, fades[started - 1].characters))
+            }
+            if first > 256 && first >= fades.count / 2 {
+                fades.removeFirst(first)
+                started -= first
+                first = 0
+            }
+        }
+
         override func drawGlyphs(forGlyphRange range: NSRange, at origin: NSPoint) {
-            guard let first = fades.first, let last = fades.last,
-                  NSMaxRange(range) > first.glyph, range.location <= last.glyph,
-                  let context = NSGraphicsContext.current?.cgContext else {
+            guard first < fades.count, let context = NSGraphicsContext.current?.cgContext else {
                 super.drawGlyphs(forGlyphRange: range, at: origin)
                 return
             }
             var cursor = range.location
-            for fade in fades where NSLocationInRange(fade.glyph, range) {
-                if cursor < fade.glyph {
-                    super.drawGlyphs(forGlyphRange: NSRange(location: cursor, length: fade.glyph - cursor), at: origin)
-                }
+            let boundary = glyphIndexForCharacter(at: fades[first].characters.location)
+            let clearEnd = min(NSMaxRange(range), boundary)
+            if clearEnd > cursor {
+                super.drawGlyphs(forGlyphRange: NSRange(location: cursor, length: clearEnd - cursor), at: origin)
+                cursor = clearEnd
+            }
+            for fade in fades[first..<started] {
+                let glyphs = NSIntersectionRange(range, glyphRange(forCharacterRange: fade.characters, actualCharacterRange: nil))
+                let start = max(cursor, glyphs.location)
+                guard NSMaxRange(glyphs) > start else { continue }
                 context.saveGState()
                 context.setAlpha(NativeTimelineTextView.appendOpacity(elapsed: frameTime - fade.start))
-                super.drawGlyphs(forGlyphRange: NSRange(location: fade.glyph, length: 1), at: origin)
+                super.drawGlyphs(forGlyphRange: NSRange(location: start, length: NSMaxRange(glyphs) - start), at: origin)
                 context.restoreGState()
-                cursor = fade.glyph + 1
-            }
-            if cursor < NSMaxRange(range) {
-                super.drawGlyphs(forGlyphRange: NSRange(location: cursor, length: NSMaxRange(range) - cursor), at: origin)
+                cursor = NSMaxRange(glyphs)
             }
         }
+    }
+
+    private weak var scrollingTable: TableView?
+    nonisolated static func nextAppendStart(after last: CFTimeInterval?, now: CFTimeInterval) -> CFTimeInterval {
+        max(now, last.map { $0 + 0.020 } ?? now)
     }
 
     private var revealLink: CADisplayLink?
@@ -77,6 +117,19 @@ final class NativeTimelineTextView: NSTextView, NSTextViewDelegate {
     nonisolated static func appendOpacity(elapsed: CFTimeInterval) -> CGFloat {
         let progress = min(1, max(0, elapsed / fadeDuration))
         return progress * progress * (3 - 2 * progress)
+    }
+
+    private var pendingInsertion: CFTimeInterval?
+
+    func revealLiveInsertion(at time: CFTimeInterval?) {
+        pendingInsertion = nil
+        guard let time, CACurrentMediaTime() - time < Self.fadeDuration else { return }
+        if window == nil { pendingInsertion = time } else { presentAppend(from: 0) }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil, let pendingInsertion { revealLiveInsertion(at: pendingInsertion) }
     }
 
     func replaceMessageText(_ text: NSAttributedString, animateAppend: Bool) {
@@ -92,25 +145,16 @@ final class NativeTimelineTextView: NSTextView, NSTextViewDelegate {
     func presentAppend(from start: Int) {
         guard let storage = textStorage, start < storage.length,
               let manager = layoutManager as? AppendLayoutManager,
-              let window, window.occlusionState.contains(.visible), !window.inLiveResize,
+              let window, window.occlusionState.contains(.visible),
               !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty, selectedRange().length == 0,
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             finishAppend()
             return
         }
-        let range = manager.glyphRange(forCharacterRange: NSRange(location: start, length: storage.length - start), actualCharacterRange: nil)
-        let end = NSMaxRange(range)
-        // Bound both draw cost and lag when the provider flushes a large burst.
-        let lower = max(range.location, end - 64)
-        let now = CACurrentMediaTime()
-        manager.fades.removeAll { $0.glyph < end - 64 || $0.glyph >= lower }
-        let onset = max(now, manager.fades.last?.start ?? now)
-        let stagger = min(0.012, max(0, now + 0.09 - onset) / Double(max(1, end - lower - 1)))
-        for glyph in lower..<end {
-            manager.fades.append(.init(glyph: glyph, start: onset + Double(glyph - lower) * stagger))
-        }
-        manager.frameTime = now
+        manager.schedule(storage.string as NSString, from: start, now: CACurrentMediaTime())
+        guard manager.first < manager.fades.count else { return }
         if revealLink == nil {
+            scrollingTable = enclosingScrollView as? TableView
             revealLink = displayLink(target: self, selector: #selector(advanceAppend(_:)))
             revealLink?.add(to: .main, forMode: .common)
         }
@@ -118,32 +162,33 @@ final class NativeTimelineTextView: NSTextView, NSTextViewDelegate {
 
     @objc private func advanceAppend(_ link: CADisplayLink) {
         guard let manager = layoutManager as? AppendLayoutManager,
-              let first = manager.fades.first, let last = manager.fades.last,
-              let window, !window.inLiveResize, window.occlusionState.contains(.visible),
+              let window, window.occlusionState.contains(.visible),
               !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty, selectedRange().length == 0,
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             finishAppend()
             return
         }
-        manager.frameTime = link.targetTimestamp
-        manager.fades.removeAll { link.targetTimestamp - $0.start >= Self.fadeDuration }
-        manager.invalidateDisplay(forGlyphRange: NSRange(location: first.glyph, length: last.glyph - first.glyph + 1))
-        if manager.fades.isEmpty {
-            link.invalidate()
-            revealLink = nil
-        }
+        guard !window.inLiveResize, scrollingTable?.liveScrolling != true else { return }
+        manager.advance(to: link.targetTimestamp)
+        if manager.first == manager.fades.count { finishAppend() }
     }
 
     func finishAppend() {
         guard let link = revealLink else { return }
         link.invalidate()
         revealLink = nil
-        (layoutManager as? AppendLayoutManager)?.fades.removeAll()
-        needsDisplay = true
+        if let manager = layoutManager as? AppendLayoutManager {
+            let pending = manager.first < manager.fades.count
+            manager.fades.removeAll()
+            manager.first = 0
+            manager.started = 0
+            if pending { needsDisplay = true }
+        }
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if window !== newWindow { finishAppend() }
+        if newWindow == nil { pendingInsertion = nil }
         super.viewWillMove(toWindow: newWindow)
     }
 

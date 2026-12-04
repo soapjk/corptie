@@ -74,6 +74,32 @@ final class ProcessCardMigrationTests: XCTestCase {
         XCTAssertTrue(row.showsMessageStatusBar)
     }
 
+    func testTelegramProcessSecondsAdvanceWithoutNewRows() async throws {
+        let row = AppKitChatTimelineRow(id: "live-clock", contentRevision: 1, nativeText: "", copyText: "",
+            nativeStyle: .process, title: "", metadata: "", expandableTurnId: "turn", isExpanded: false,
+            processCount: 5, processStartedAt: Date().addingTimeInterval(-12), processState: .running)
+        let timeline = AppKitChatTimelineView(sessionID: "clock", rows: [row], scrollToBottomRevision: 0,
+            canAdvanceProcessClock: true, followsLatest: .constant(true), onToggleExpansion: { _ in })
+        let host = NSHostingView(rootView: timeline)
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 480, height: 400),
+            styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        func cell(in view: NSView) -> AppKitSharedMessageTextCell? {
+            if let match = view as? AppKitSharedMessageTextCell { return match }
+            for child in view.subviews { if let match = cell(in: child) { return match } }
+            return nil
+        }
+        try await Task.sleep(for: .milliseconds(1350))
+        let mounted = try XCTUnwrap(cell(in: host))
+        let first = try XCTUnwrap(mounted.displayedProcessSummary)
+        let updates = mounted.hostUpdateCount
+        try await Task.sleep(for: .milliseconds(1200))
+        XCTAssertNotEqual(mounted.displayedProcessSummary, first)
+        XCTAssertEqual(mounted.hostUpdateCount, updates)
+    }
+
     func testSharedProcessCellUpdatesElapsedTextWithoutRemeasuring() {
         _ = NSApplication.shared
         let start = Date(timeIntervalSince1970: 1_000)

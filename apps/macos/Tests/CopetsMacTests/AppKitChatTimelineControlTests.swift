@@ -487,6 +487,17 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         }
     }
 
+    func testStreamingSchedulePreservesClustersAndChunkTiming() {
+        let manager = NativeTimelineTextView.AppendLayoutManager()
+        let prefix = String(repeating: "字", count: 70) + "👩"
+        manager.schedule(prefix as NSString, from: 0, now: 10)
+        let complete = prefix + "‍💻好"
+        manager.schedule(complete as NSString, from: (prefix as NSString).length, now: 10.1)
+        XCTAssertEqual(manager.fades.count, 72)
+        XCTAssertEqual(manager.fades.last!.start, 10 + 71 * 0.020, accuracy: 0.000001)
+        XCTAssertEqual((complete as NSString).substring(with: manager.fades[70].characters), "👩‍💻")
+    }
+
     func testStreamingGlyphOpacityRisesContinuouslyAndSettles() {
         let samples = [-0.02, 0, 0.045, 0.09, 0.135, 0.18, 1].map {
             NativeTimelineTextView.appendOpacity(elapsed: $0)

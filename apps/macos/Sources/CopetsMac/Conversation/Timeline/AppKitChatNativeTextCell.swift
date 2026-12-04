@@ -479,6 +479,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         label.textContainer?.maximumNumberOfLines = isCollaborationPreview ? 2 : 0
         label.textContainer?.lineBreakMode = isCollaborationPreview ? .byTruncatingTail : .byWordWrapping
         label.replaceMessageText(layout.attributedText, animateAppend: animateAppend)
+        if !animateAppend { label.revealLiveInsertion(at: row.liveInsertionTime) }
         if !row.rawStatusText.isEmpty && rawStatusScrollView.superview == nil {
             cardView.addSubview(rawStatusScrollView)
             NSLayoutConstraint.activate([
