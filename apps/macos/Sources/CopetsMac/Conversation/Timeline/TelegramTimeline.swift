@@ -175,15 +175,13 @@ struct TelegramTimeline: NSViewRepresentable {
         table.mergesSaveVisibleInOneGroup = true
         table.getBackgroundColor = { .clear }
         let state = context.coordinator
-        var viewportHeight: CGFloat = 0
+        var viewportSize = CGSize.zero
         table.didLayoutViewport = { [weak state] table in
-            if viewportHeight != table.bounds.height {
-                viewportHeight = table.bounds.height
-                if let state, let reading = state.readingSpace, let needed = reading.required(),
-                   abs(needed - state.bottom.readingHeight) >= 0.5 {
-                    reading.adopt(needed)
-                    table.noteHeightOfRow(0, false)
-                }
+            if viewportSize != table.bounds.size {
+                viewportSize = table.bounds.size
+                // A viewport resize only changes reserved space. Going through
+                // a content transition here would animate stationary messages.
+                state?.readingSpace?.viewportDidResize()
             }
             state?.scheduleRestore(in: table)
         }
