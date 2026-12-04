@@ -11,6 +11,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { AsyncArtifactService as ArtifactService } from "../src/application/asyncArtifactService.mjs";
+import { ChildTaskDeliveryRepository } from "../src/store/repositories/childTaskDeliveryRepository.mjs";
 import { ChildTaskDeliveryService } from "../src/application/childTaskDeliveryService.mjs";
 import { TaskCompletionService } from "../src/application/taskCompletionService.mjs";
 import { TaskDeletionService } from "../src/application/taskDeletionService.mjs";
@@ -87,6 +88,42 @@ function reply(f, text, id = "final", sessionId = "session:child") {
   f.store.upsertTimelineItemProjection(sessionId, { id, type:"agentMessage", presentationRole:"final_answer",
     status:"completed", text, createdAt:new Date().toISOString() });
 }
+
+test("recovering independent deliveries pins successive Artifact versions and retains the child", async t => {
+  const f = await fixture(t);
+  const file = await workingFile(f,"Report");
+  for (const version of [1,2]) {
+    if (version === 2) await f.artifacts.publishVersion(f.context,file.artifactId,{content:"revised"});
+    reply(f,fileLink(f,file,version),`final-${version}`);
+    const repository = new ChildTaskDeliveryRepository(f.store);
+    const snapshot = await f.service.captureVersion(f.child.id);
+    const op = repository.createFromApproval({operationId:`test:${version}`},snapshot,actor,"deliver_only");
+    await f.service.recover();
+    const final = await settled(f,op.operationId);
+    assert.equal(final.state,"completed",final.errorMessage);
+    assert.ok(f.store.getTask(f.child.id));
+    assert.ok(f.store.getSession("session:child"));
+    assert.equal(f.store.getArtifact(file.artifactId).boundTaskId,f.child.id);
+    assert.ok(f.store.listArtifactReferences({artifactId:file.artifactId}).some(ref=>ref.taskId===f.parent.id && ref.pinnedVersion===version));
+  }
+});
+
+test("a reclamation admitted during independent delivery gets its own cleanup operation", async t => {
+  const f = await fixture(t);
+  const repository = new ChildTaskDeliveryRepository(f.store);
+  const op = repository.createFromApproval({operationId:"deliver-first"},
+    await f.service.captureVersion(f.child.id),actor,"deliver_only");
+  await projectWorkspaceTestStore(f.store).command("requestNativeChildReclamation",[f.child.id,actor]);
+  await f.service.executeDeliveryEffect({operationId:op.operationId});
+  const standalone = await f.service.getOperation(op.operationId);
+  assert.equal(standalone.state,"completed",standalone.errorMessage);
+  assert.ok(f.store.getTask(f.child.id));
+  const receipt = f.store.selectOne("SELECT operation_id FROM child_reclamation_receipts WHERE task_id=?",[f.child.id]);
+  assert.notEqual(receipt.operation_id,op.operationId);
+  const cleanup = await settled(f,receipt.operation_id);
+  assert.equal(cleanup.progress.purpose,"deliver_and_reclaim");
+  assert.equal(cleanup.state,"completed",cleanup.errorMessage);
+});
 
 test("read-only preview selects the fixed version from the result and leaves interim files in place", async t => {
   const f = await fixture(t);

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { providerToolSchemaCapabilities } from "../agent-provider/toolSchemaCapabilities.mjs";
 import {
+  TOOL_HOST_BOOTSTRAP_ABI_DEFINITIONS,
   TOOL_CATALOG_SEARCH,
   TOOL_DOMAIN_LOAD,
   TOOL_RESTRICTED_GATEWAY,
@@ -67,7 +68,11 @@ export class ToolHostService {
     let materialization = null;
     let tools;
     const provider = this.registry.get(providerId);
-    if (this.coordinator && context.logicalSessionId && context.providerBindingId) {
+    const fixed = context.source === "coordination-request" || context.source === "coordination-shadow"
+      || context.sessionPurpose === "coordinationShadow";
+    if (fixed) {
+      tools = TOOL_HOST_BOOTSTRAP_ABI_DEFINITIONS;
+    } else if (this.coordinator && context.logicalSessionId && context.providerBindingId) {
       if (options.preparedMaterialization) {
         const prepared = options.preparedMaterialization;
         const current = await this.coordinator.store.getSessionToolCatalogMaterialization(
@@ -125,7 +130,7 @@ export class ToolHostService {
 
     const attachment = Object.freeze({
       actorId,
-      tools: Object.freeze([...tools]),
+      tools: fixed ? tools : Object.freeze([...tools]),
       // Skill MCP servers are proxied by the permanent authenticated Corptie
       // Tool Host. Mutating this Provider-native set would change the binding.
       mcpServers: Object.freeze({}),
@@ -150,6 +155,7 @@ export class ToolHostService {
       await this.#recordFailure(context, actorId, providerId, error, "PROVIDER_TOOL_MATERIALIZATION_FAILED");
       throw error;
     }
+    if (fixed) return Object.freeze({ actorId, providerAttachment, materialization });
     await this.#record({
       stage: context.purpose === "session-resume" ? "session-recovery" : "provider-materialization",
       status: materialization?.status === "applying" ? "info" : "success",
@@ -177,7 +183,7 @@ export class ToolHostService {
     try {
       input = await this.resolveInvocation(input);
       input.signal?.throwIfAborted();
-      if (input.bootstrapVersion && [TOOL_CATALOG_SEARCH, TOOL_DOMAIN_LOAD, TOOL_RESTRICTED_GATEWAY].includes(input.tool)) {
+      if (!input.context?.binding?.delegation && input.bootstrapVersion && [TOOL_CATALOG_SEARCH, TOOL_DOMAIN_LOAD, TOOL_RESTRICTED_GATEWAY].includes(input.tool)) {
         await this.coordinator.observeGeneratedMcpToolsList({
           ...exactScope(input), desiredVersion: input.bootstrapVersion, observationKind: "mcp_bootstrap_call", observationId: randomUUID()
         });
@@ -212,7 +218,9 @@ export class ToolHostService {
         domainHint: input.arguments?.domain_hint
       };
       const [host, skill] = await Promise.all([
-        this.coordinator.search(searchInput),
+        input.context?.binding?.delegation
+          ? this.coordinator.searchCatalog(searchInput, input.context.binding, "restricted_gateway")
+          : this.coordinator.search(searchInput),
         this.skillMcpGateway
           ? this.skillMcpGateway.search({ ...input, ...searchInput })
           : { domains: [] }
@@ -278,6 +286,13 @@ export class ToolHostService {
           domains: [{ domainId, domainRevision: contract.domainRevision }],
           contract
         };
+      }
+      if (input.context?.binding?.delegation) {
+        const catalogVersion = this.catalog.snapshot().catalogVersion;
+        if (input.arguments.expected_catalog_version !== catalogVersion) throw toolError("TOOL_CATALOG_STALE", "Tool catalog changed.", 409);
+        const contract = this.catalog.domainContract(input, domainId, { surface: "restricted_gateway", catalogVersion });
+        if (!contract) throw toolError("TOOL_DOMAIN_NOT_FOUND", "Tool domain unavailable.", 404);
+        return { status: "applied", catalogVersion, contract };
       }
       const result = await this.coordinator.loadDomain({
         ...scope,
@@ -405,15 +420,17 @@ export class ToolHostService {
 
   async prepareGatewayHandoff(route) {
     const input = await this.resolveInvocation({ evidence: { kind: "session-binding", ...route } });
+    if (input.context?.binding?.delegation) return null;
     const application = await this.coordinator.ensureApplied({ ...exactScope(input), phase: "refresh" });
     await input.context.revalidate();
     return application.record?.desiredVersion;
   }
 
   async observeGeneratedMcpToolsList(input = {}) {
+    input = await this.resolveInvocation(input);
+    if (input.context?.binding?.delegation) return { tools: TOOL_HOST_BOOTSTRAP_ABI_DEFINITIONS, revision: "fixed" };
     await this.#recordMcpObservation(input, "received");
     try {
-      input = await this.resolveInvocation(input);
       const result = await this.#observeGeneratedMcpToolsList(input);
       await this.#recordMcpObservation(input, "accepted", null, result);
       return result;
@@ -481,7 +498,9 @@ export class ToolHostService {
   }
 
   async catalogRevision(input = {}) {
-    return this.#catalogRevision(await this.resolveInvocation(input));
+    const resolved = await this.resolveInvocation(input);
+    if (resolved.context?.binding?.delegation) return "fixed";
+    return this.#catalogRevision(resolved);
   }
 
   async #catalogRevision(input) {

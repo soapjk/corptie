@@ -1,5 +1,7 @@
 import { AsyncCoordinationPort, installCoordinationMethods } from "./asyncCoordinationServices.mjs";
 import { BackgroundOperationQueue } from "./backgroundOperationQueue.mjs";
+import { createProviderDispatchTimeout } from "./providerDispatchDeadline.mjs";
+const withDispatchDeadline = createProviderDispatchTimeout();
 const terminal=new Set(["completed","failed","cancelled"]);
 const fault=code=>Object.assign(new Error(code),{code,statusCode:409});
 
@@ -49,25 +51,34 @@ export class CoordinationRequestService extends AsyncCoordinationPort {
       // responses stay uncertain; recovery never repeats Session creation.
       signal?.throwIfAborted();await this.createSession(creation.providerId,creation.input,{...creation.context,signal});
     }
+    if (this.nativeSession) {
+      const delivery = await withDispatchDeadline(async (assertCurrent, deadlineSignal) => {
+        const sendSignal = signal ? AbortSignal.any([signal, deadlineSignal]) : deadlineSignal;
+        const execution = await this.beginExecution(id);
+        if (!execution) return null;
+        sendSignal.throwIfAborted();
+        const { row, main, reference } = execution;
+        const message = await this.resolveMessage(main, JSON.parse(row.message_json));
+        const history = JSON.parse(row.context_json ?? "{}").messages ?? [];
+        const contextualMessage = history.length ? { ...message,
+          text: `原会话历史（供参考）\n${JSON.stringify(history)}\n\n当前请求\n${message.text}` } : message;
+        sendSignal.throwIfAborted();
+        assertCurrent();
+        const receipt = await this.nativeSession.sendMessage(reference.sessionId, contextualMessage, {
+          source: JSON.parse(row.source_json), idempotencyKey: `${id}:${row.attempt}`,
+          signal: sendSignal, assertDispatchCurrent() { sendSignal.throwIfAborted(); assertCurrent(); }
+        });
+        const bindingId = receipt.bindingId ?? reference.bindingId;
+        if (!receipt.turnId || !bindingId) throw fault("REQUEST_NATIVE_RECEIPT_MISSING");
+        return { attempt: row.attempt, sessionId: reference.sessionId, bindingId, turnId: receipt.turnId };
+      });
+      if (!delivery) return null;
+      await this.recordNativeReceipt(id, delivery.attempt, delivery.sessionId, delivery.bindingId, delivery.turnId);
+      return this.get(id);
+    }
     const execution=await this.beginExecution(id);if(!execution)return null;
     signal?.throwIfAborted();
     const message=await this.resolveMessage(execution.main,JSON.parse(execution.row.message_json));
-    if (this.nativeSession) {
-      const reference = execution.reference;
-      const history = JSON.parse(execution.row.context_json ?? "{}");
-      const previousMessages = history.messages ?? [];
-      const contextualMessage = previousMessages.length ? {...message,
-        text:`原会话历史（供参考）\n${JSON.stringify(previousMessages)}\n\n当前请求\n${message.text}`} : message;
-      signal?.throwIfAborted();
-      const receipt = await this.nativeSession.sendMessage(reference.sessionId, contextualMessage, {
-        source: JSON.parse(execution.row.source_json), idempotencyKey: `${id}:${execution.row.attempt}`,
-        signal
-      });
-      const bindingId = receipt.bindingId ?? reference.bindingId;
-      if (!receipt.turnId || !bindingId) throw fault("REQUEST_NATIVE_RECEIPT_MISSING");
-      await this.recordNativeReceipt(id, execution.row.attempt, reference.sessionId, bindingId, receipt.turnId);
-      return this.get(id);
-    }
     await this.turns.send(execution.reference,message,{idempotencyKey:`${id}:${execution.row.attempt}`,source:JSON.parse(execution.row.source_json),requestId:id});
     const current=await this.get(id);
     if(current?.status==="running")await this.finish(id,"failed",{code:"REQUEST_RESULT_MISSING",message:"后台处理已结束，但没有生成结果；请查看原派发状态。"});

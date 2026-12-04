@@ -330,14 +330,18 @@ export class ToolHostMaterializationCoordinator {
   }
 
   async search(input = {}) {
-    const started = performance.now();
     const binding = await this.#binding(input.logicalSessionId, input.providerBindingId);
-    const snapshot = this.catalog.snapshot();
     const record = await this.store.getSessionToolCatalogMaterialization(binding.logicalSessionId, binding.providerBindingId);
     const surface = record?.exposurePlan?.surface ?? buildToolExposurePlan({
       catalog: this.catalog, context: catalogContext(binding),
       capabilities: await this.providerPort.probeToolSchemaCapabilities(binding)
     }).surface;
+    return this.searchCatalog(input, binding, surface);
+  }
+
+  searchCatalog(input, binding, surface) {
+    const started = performance.now();
+    const snapshot = this.catalog.snapshot();
     const gateway = surface === "restricted_gateway";
     const domains = [];
     let domainOrder = 0;

@@ -15,7 +15,7 @@ export function recordChildDeliveryApproval(store, approval, snapshot, actor) {
 
 export function presentChildDelivery(store, operation) {
   if (!operation) return null;
-  const cleanupPending = operation.state === "completed" && Boolean(store.selectOne(`
+  const cleanupPending = operation.progress.purpose !== "deliver_only" && operation.state === "completed" && Boolean(store.selectOne(`
     SELECT 1 FROM child_artifact_cleanup_files WHERE task_id=?
     UNION ALL SELECT 1 FROM child_artifact_lifecycle l JOIN child_artifact_sweep q USING(artifact_id)
       WHERE l.retired_task_id=?
@@ -23,7 +23,7 @@ export function presentChildDelivery(store, operation) {
     UNION ALL SELECT 1 FROM coordination_shadow_reclamation WHERE task_id=? AND ?='shadow_session' LIMIT 1`,
   [operation.taskId, operation.taskId, operation.taskId, operation.taskId, operation.actor?.type ?? ""]));
   return { operationId: operation.operationId, taskId: operation.taskId, parentTaskId: operation.parentTaskId,
-    title: operation.snapshot.title, state: operation.state, phase: operation.phase,
+    purpose: operation.progress.purpose ?? "deliver_and_reclaim", title: operation.snapshot.title, state: operation.state, phase: operation.phase,
     errorCode: operation.errorCode, errorMessage: operation.errorMessage,
     createdAt: operation.createdAt, updatedAt: operation.updatedAt, cleanupPending,
     preservableStartupId: operation.errorCode === "STARTUP_ALLOCATION_PATH_MISSING" ? unboundStartupId(store,store.getTask(operation.taskId)) : null,
@@ -44,6 +44,10 @@ export function assertChildDeliveryAuthority(store,id,{requiredPhase=null}={}) {
   const fail=(code,message)=>{throw Object.assign(new Error(message),{code,statusCode:409});};
   if(!operation||!["running","waiting"].includes(operation.state))fail("CHILD_DELIVERY_APPROVAL_INVALID","自动收尾凭据已失效。");
   if(requiredPhase&&operation.phase!==requiredPhase)fail("CHILD_DELIVERY_PHASE_CHANGED","交付阶段已变化。");
+  if (operation.progress.purpose === "deliver_only") {
+    if (operation.phase === "cleanup" || requiredPhase === "cleanup") fail("CHILD_DELIVERY_PHASE_CHANGED","独立交付不能清理工作树。");
+    return operation;
+  }
   if(store.selectOne("SELECT 1 FROM child_reclamation_receipts WHERE operation_id=? AND completed_at IS NULL",[id]))return operation;
   if(operation.actor?.type==="shadow_session"){
     const delegation=coordinationDelegation(store,operation.actor.id);

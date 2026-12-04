@@ -4,7 +4,7 @@ import { DELIVERY_RECEIPT_MISSING } from "../../domain/childDeliveryReceipt.mjs"
 
 export class ChildTaskDeliveryRepository {
   constructor(store) { this.store = store; }
-  createFromApproval(approval, snapshot, actor) {
+  createFromApproval(approval, snapshot, actor, purpose = "deliver_and_reclaim") {
     const existing = this.store.selectOne("SELECT operation_id FROM child_task_delivery_operations WHERE approval_operation_id=?", [approval.operationId]);
     if (existing) return this.getOperation(existing.operation_id);
     const active = this.store.selectOne("SELECT state FROM child_task_delivery_operations WHERE child_task_id=? AND (state IN ('queued','running','waiting') OR (state='blocked' AND error_code=?)) LIMIT 1", [snapshot.taskId, DELIVERY_RECEIPT_MISSING]);
@@ -13,9 +13,9 @@ export class ChildTaskDeliveryRepository {
     this.store.runInTransaction(() => {
       this.store.db.run("UPDATE child_task_delivery_operations SET state='superseded',progress_json=json_set(progress_json,'$.supersededByOperationId',?),updated_at=? WHERE child_task_id=? AND state='blocked'",[id,now,snapshot.taskId]);
       this.store.db.run(`INSERT INTO child_task_delivery_operations
-      (operation_id,child_task_id,parent_task_id,project_id,approval_operation_id,snapshot_json,actor_json,created_at,updated_at)
-      VALUES (?,?,?,?,?,?,?,?,?)`, [id,snapshot.taskId,snapshot.parentTaskId,snapshot.projectId,approval.operationId,
-      JSON.stringify(snapshot),JSON.stringify(actor),now,now]);
+      (operation_id,child_task_id,parent_task_id,project_id,approval_operation_id,snapshot_json,actor_json,progress_json,created_at,updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?)`, [id,snapshot.taskId,snapshot.parentTaskId,snapshot.projectId,approval.operationId,
+      JSON.stringify(snapshot),JSON.stringify(actor),JSON.stringify({purpose}),now,now]);
     });
     this.store.scheduleSave();
     return this.getOperation(id);

@@ -349,6 +349,20 @@ async function fixture(t, providerId = "codex-app-server", durable = false) {
     hold(promise, started) { unblock = promise; onStart = started; }, fail(code) { failure = code; } };
 }
 
+test("standalone delivery replays the operation without authorizing child cleanup", async t => {
+  const f = await fixture(t);
+  const child = f.child("Keep_working");
+  const input = { taskId: child.id, requestKey: "first" };
+  const delivery = await f.coordinator.deliverChild(f.source, input);
+  assert.equal(delivery.purpose, "deliver_only");
+  assert.equal((await f.coordinator.deliverChild(f.source,input)).operationId,delivery.operationId);
+  const port = projectWorkspaceTestStore(f.store);
+  const claimed = await port.command("childDeliveryClaimOperation",[await port.query("childDeliveryGetOperation",[delivery.operationId])]);
+  assert.equal(claimed.progress.purpose, "deliver_only");
+  assert.equal(await port.query("childDeliveryAuthorizesCleanup",[child.id,delivery.operationId]),false);
+  assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM child_reclamation_receipts").n,0);
+});
+
 test("ordinary coordination context exposes useful children without an extra planning phase or an empty index", () => {
   const task = { id: "task:parent", coordination_enabled: 0 };
   const empty = buildTaskCoordinationContext(task, { children: [], dispatches: [] });
@@ -725,7 +739,7 @@ test("failed batches retain independent dispatch outcomes and only safe preparat
 test("Session capabilities and service expose no direct child deletion", async t => {
   const f = await fixture(t);
   const capabilities = (await f.collaboration.capabilities(f.source, f.role.agentId));
-  assert.ok(capabilities.actions.includes("tasks.dispatch"));
+  assert.ok(capabilities.actions.includes("tasks.instruct_child"));
   assert.equal(capabilities.actions.some(action => action.includes("delete")), false);
   assert.deepEqual(capabilities.destructiveActions, []);
   assert.equal(typeof f.collaboration.deleteChildTask, "undefined");
@@ -761,8 +775,8 @@ test("retired deletion HTTP endpoint stages a user decision without deleting", a
 test("MCP schemas and HTTP dispatch share authenticated Session context", async t => {
   const f = await fixture(t);
   f.store.db.run("DELETE FROM agent_sessions WHERE session_id=?", [f.source.sessionId]);
-  const tool = collaborationDynamicTools.find(row => row.name === "corptie_task_dispatch");
-  const args = { items: [{ action: "create", text: "Do this", idempotency_key: "transport", creation: { title: "Transport", role_id: f.role.agentId } }] };
+  const tool = collaborationDynamicTools.find(row => row.name === "corptie_child_create");
+  const args = { items: [{ text: "Do this", idempotency_key: "transport", title: "Transport", role_id: f.role.agentId }] };
   const validate = new Ajv({ strict: false }).compile(tool.inputSchema);
   assert.equal(validate(args), true, JSON.stringify(validate.errors));
   const calls = [];
@@ -1095,7 +1109,7 @@ test("host tool policy denies before catalog, skill gateway or discovery can exe
   const host = new ToolHostService({ resolveInvocation: input => input, registry: {}, catalog: { entry: () => null, execute() { assert.fail("must not execute"); } },
     skillMcpGateway: { execute() { assert.fail("must not execute MCP"); } } });
   host.assertExecutionAllowed = () => { throw Object.assign(new Error("blocked"), { code: "COORDINATION_NATIVE_TOOL_DENIED" }); };
-  for (const tool of ["corptie_tool_catalog_search", "corptie_tool_call", "arbitrary-shell", "corptie_task_dispatch"]) {
+  for (const tool of ["corptie_tool_catalog_search", "corptie_tool_call", "arbitrary-shell", "corptie_child_create"]) {
     await assert.rejects(host.execute({ tool }), { code: "COORDINATION_NATIVE_TOOL_DENIED" });
   }
 });

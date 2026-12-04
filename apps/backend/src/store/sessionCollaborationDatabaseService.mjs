@@ -67,8 +67,8 @@ export class SessionCollaborationDatabaseService {
       projectId: scope.session.projectId,
       taskId: scope.session.taskId,
       actions: ["sessions.discover", "sessions.get", "channels.open", "channels.list", "channels.get",
-        "channels.message_send", "channels.revoke", ...(managesChildren ? ["tasks.dispatch"] : []), "tasks.list", "tasks.get", ...(canCreate && !requestDenial
-        ? ["tasks.create", ...(!childReason ? ["tasks.create_child", "tasks.create_batch"] : [])]
+        "channels.message_send", "channels.revoke", ...(managesChildren ? ["tasks.instruct_child", "tasks.deliver_child", "tasks.reclaim_child"] : []), "tasks.list", "tasks.get", ...(canCreate && !requestDenial
+        ? ["tasks.create", ...(!childReason ? ["tasks.create_child"] : [])]
         : []), ...(canCreate ? ["tasks.relate", "tasks.share_artifact"] : [])],
       denials: { ...(requestDenial ? { "tasks.create": requestDenial } : {}),
         ...(childReason ? { "tasks.create_child": { code: childReason } } : {}) },
@@ -76,7 +76,7 @@ export class SessionCollaborationDatabaseService {
       taskCreation: { independent: canCreate && !requestDenial, child: !childReason,
         parentTaskId: scope.session.sessionKind === "worker" ? scope.session.taskId : null,
         requiresExplicitUserIntent: false, independentRequiresExplicitUserIntent: false, independentRequiresDirectUserEvidence: true, requiresParentPreflight: true,
-        childCountPolicy: "session_decides", childBatch: !childReason, maxChildBatchSize: MAX_CHILD_TASK_BATCH_SIZE },
+        childCountPolicy: "session_decides", childBatch: !childReason, maxChildBatchSize: 100 },
       channelPolicy: {
         actor: "authenticated_session",
         firstUse: "user_confirmation",
@@ -480,15 +480,15 @@ export class SessionCollaborationDatabaseService {
       if (request.taskId !== null) throw coded("INVALID_DISPATCH", "create cannot target an existing Task.", 400);
       const creation = item.creation ?? {};
       assertKnown(creation, ["title", "priority", "roleId", "providerId", "artifactReference", "fileReference"]);
-      required(creation.roleId, "roleId");
-      if (!replay) this.#requireContributor(scope.session.projectId, creation.roleId);
-      const normalized = validateTaskInput({ title: creation.title, projectId: scope.parent.project_id, mainAgentId: creation.roleId,
+      const roleId = required(creation.roleId ?? scope.parent.main_agent_id, "roleId");
+      if (!replay) this.#requireContributor(scope.session.projectId, roleId);
+      const normalized = validateTaskInput({ title: creation.title, projectId: scope.parent.project_id, mainAgentId: roleId,
            priority: creation.priority ?? "medium" });
       if (!replay && creation.artifactReference != null) this.#prepareArtifactReference(scope, creation.artifactReference);
       if (!replay && creation.fileReference != null) this.#prepareFileReference(scope, creation.fileReference);
       if (creation.artifactReference && creation.fileReference) throw coded("TASK_REFERENCE_CONFLICT", "Choose one reference.", 400);
       request.creation = { title: normalized.title,
-         priority: normalized.priority, roleId: creation.roleId,
+         priority: normalized.priority, roleId,
         ...(creation.providerId ? { providerId: creation.providerId } : {}),
         ...(creation.artifactReference ? { artifactReference: creation.artifactReference } : {}),
         ...(creation.fileReference ? { fileReference: creation.fileReference } : {}) };

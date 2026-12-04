@@ -74,6 +74,7 @@ function captureActiveMessageBinding(sessionId, identity) {
 }
 
 async function sendUnifiedSessionMessage(sessionId, input, source = { type: "desktop" }, options = {}) {
+  const dispatchStartedAt = performance.now();
   const { activeAdmission, selectedMode, ...sendOptions } = options;
   activeAdmission?.assertBindingCurrent();
   if (!options.fromAgentWorkQueue && !options.agentTask) source = captureDeviceGrant(source);
@@ -311,14 +312,16 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   let result;
   let receipt;
   try {
-    result = await withProviderDispatchDeadline((async () => {
+    result = await withProviderDispatchDeadline(async (assertInTime, signal) => {
       const resolved = await resolvedConversationMessage(reference, message, latencyTrace);
-      const context = { before, latencyTrace, superAgentEnabled: hostExecution, ...(activeAdmission && { directUserIntentContext: activeAdmission.directUserIntentContext }), options: sendOptions, source, submit: options.submit, idempotencyKey: deliveryId, assertDispatchCurrent };
+      assertInTime();
+      const context = { before, latencyTrace, signal, superAgentEnabled: hostExecution, ...(activeAdmission && { directUserIntentContext: activeAdmission.directUserIntentContext }), options: sendOptions, source, submit: options.submit, idempotencyKey: deliveryId,
+        assertDispatchCurrent() { assertInTime(); assertDispatchCurrent(); } };
       const sendReceipt = deferClaim
         ? await sessionApplicationService.sendMessageWithClaim(sessionId, resolved, context, claimDispatch, activeAdmission?.reference)
         : await sessionApplicationService.sendMessage(sessionId, resolved, context);
       return validateConversationSendReceipt(sendReceipt);
-    })());
+    }, dispatchStartedAt);
     await activeAdmission?.projection;
     await auditProjection;
     receipt = await store.recordMessageDispatchReceipt({ sessionId: routedSessionId, deliveryId,

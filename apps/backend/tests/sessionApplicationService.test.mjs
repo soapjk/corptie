@@ -859,15 +859,15 @@ for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) test(
   assert.deepEqual(calls, ["send", "check"]);
 });
 
-test("a delegated tool preparation failure is proven unsent", async () => {
+test("a delegated message uses ordinary dispatch without a tool receipt", async () => {
   const service = new SessionApplicationService({
     registry: new AgentProviderRegistry([new CallbackAgentProvider({ id: "test", displayName: "Test", transport: "fake",
-      capabilities: [AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND] }, { send: () => assert.fail("unexpected send") })]),
+      capabilities: [AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND] }, { send: () => ({ delivery: "accepted", turnId: "turn:one" }) })]),
     resolveSessionReference: () => ({ sessionId: "one", providerId: "test", providerSessionId: "native" }),
     resolveExecutionPolicy: () => "delegated-session"
   });
   service.ensureActiveBindingToolsReady = async () => { throw Object.assign(new Error("Missing tool domain"), { code: "TOOL_DOMAIN_NOT_FOUND" }); };
-  await assert.rejects(service.sendMessage("one", "hello"), { code: "TOOL_DOMAIN_NOT_FOUND", dispatchState: "not_sent" });
+  assert.equal((await service.sendMessage("one", "hello")).turnId, "turn:one");
 });
 
 test("an authorization rejection is never downgraded to a tool notice", async () => {
