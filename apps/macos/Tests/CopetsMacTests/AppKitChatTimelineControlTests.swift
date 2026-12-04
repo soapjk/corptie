@@ -46,10 +46,10 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         var followsLatest = true
         let binding = Binding(get: { followsLatest }, set: { followsLatest = $0 })
         let process = row(id: "reply-step", text: "处理中")
-        func page(_ rows: [AppKitChatTimelineRow], command: Int) -> some View {
+        func page(_ rows: [AppKitChatTimelineRow], command: Int, height: CGFloat = 420) -> some View {
             AppKitChatTimelineView(sessionID: "jump-gap", rows: rows, scrollToBottomRevision: command,
                 followsLatest: binding, onToggleExpansion: { _ in }, topClearance: 24, bottomClearance: command == 0 ? 48 : 32)
-                .frame(width: 480, height: 420)
+                .frame(width: 480, height: height)
         }
         let host = NSHostingView(rootView: page(history, command: 0))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 420),
@@ -74,6 +74,14 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         XCTAssertGreaterThan(table.rect(ofRow: 0).height, 48)
         XCTAssertEqual(clip.bounds.maxY - table.rect(ofRow: 2).maxY, 34, accuracy: 1)
         XCTAssertNil(table.layer?.animation(forKey: "readingSpaceGlide"))
+        for height: CGFloat in [440, 460, 430, 420] {
+            host.rootView = page(history + [latest, process], command: 0, height: height)
+            window.setContentSize(NSSize(width: 480, height: height))
+            window.layoutIfNeeded()
+            await settleMainQueue()
+            XCTAssertNil(table.layer?.animation(forKey: "readingSpaceGlide"))
+            XCTAssertGreaterThan(table.rect(ofRow: 0).height, 48)
+        }
         clip.scroll(to: CGPoint(x: 0, y: 120))
         await settleMainQueue()
         XCTAssertFalse(followsLatest)
