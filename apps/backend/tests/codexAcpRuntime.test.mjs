@@ -1,3 +1,4 @@
+import { waitForProviderAcknowledgement } from "../src/application/providerDispatchDeadline.mjs";
 import { issueStartupGateway, associateStartupGateway, bindStartupGateway, revokeStartupGateway } from "../src/application/startupGatewayAttachment.mjs";
 import { mapCodexProviderNotification } from "../src/application/providerEventEnvelope.mjs";
 import assert from "node:assert/strict";
@@ -74,6 +75,25 @@ test("Codex prompt lifecycle carries final text, plan snapshots and exact approv
   assert.equal(f.runtime.liveItemForThread("session", "m").text, "hello");
   assert.ok(f.events.some(e => e.method === "turn/plan/updated"));
   await f.runtime.close();
+});
+
+test("missing prompt ACK times out only after submission and a late receipt keeps its turn", async t => {
+  const prompt = Promise.withResolvers();
+  const f = fixture(method => method === "session/prompt" ? prompt.promise : undefined);
+  t.after(() => f.runtime.close());
+  await f.runtime.startThread({ cwd: "/work" });
+  await assert.rejects(f.runtime.startTurn("session", "hello", {
+    waitForProviderAcknowledgement(receipt) {
+      assert.equal(f.calls.at(-1)[0], "session/prompt");
+      return waitForProviderAcknowledgement(receipt, 10);
+    }
+  }), { code: "PROVIDER_DISPATCH_TIMEOUT" });
+  const turn = f.runtime.sessions.get("session").turn;
+  await assert.rejects(f.runtime.startTurn("session", "duplicate"), { code: "SESSION_BUSY" });
+  prompt.resolve({ stopReason: "end_turn" });
+  await turn.done;
+  assert.equal(f.events.at(-1).params.turn.id, turn.id);
+  assert.equal(f.events.at(-1).params.turn.status, "completed");
 });
 
 test("native acceptance precedes output and a stopped prompt cannot start the next turn", async t => {

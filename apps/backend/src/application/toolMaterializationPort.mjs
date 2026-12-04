@@ -45,6 +45,7 @@ export class ToolMaterializationPort {
       providerBindingId: binding.providerBindingId,
       desiredDomains: [...desiredDomains],
       activeTurn: turnBoundary?.activeTurn === true,
+      allowPendingProviderObservation: turnBoundary?.allowPendingProviderObservation === true,
       phase: "refresh"
     });
     if (turnBoundary?.allowPendingProviderObservation === true

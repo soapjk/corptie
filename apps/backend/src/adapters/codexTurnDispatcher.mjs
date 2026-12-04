@@ -111,7 +111,8 @@ export function createCodexTurnDispatcher({
       submitted = true;
       const turnStartedAt = Date.now();
       logSessionMessageLatency(latencyTrace, "turn_start_requested");
-      const result = await codexRuntime.startTurn(threadId, value, { ...turnOptions, assertDispatchCurrent: assertCurrent });
+      const result = await codexRuntime.startTurn(threadId, value, { ...turnOptions, assertDispatchCurrent: assertCurrent,
+        waitForProviderAcknowledgement: context.waitForProviderAcknowledgement });
       logSessionMessageLatency(latencyTrace, "turn_start_accepted", {
         durationMs: Date.now() - turnStartedAt, turnId: result.turn?.id ?? null
       });

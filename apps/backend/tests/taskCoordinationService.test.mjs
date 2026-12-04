@@ -2352,7 +2352,10 @@ test("native request completion projects one reply even when the terminal event 
   f.pauseEffects();
   let native;
   f.requests.nativeSession = {
-    sendMessage: async (id, message) => {
+    sendMessage: async (id, message, context) => {
+      await new Promise(resolve => setTimeout(resolve, 1050));
+      context.assertDispatchCurrent();
+      assert.equal(typeof context.waitForProviderAcknowledgement, "function");
       native = f.reference(id);
       assert.equal(id, native.sessionId);
       assert.match(message.text, /resolve the conflict/);

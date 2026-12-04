@@ -366,6 +366,22 @@ test("a late dispatch acknowledgement settles against the durable Turn for every
   }
 });
 
+test("local preparation and post-receipt work do not consume the acknowledgement budget", async () => {
+  const delay = () => new Promise(resolve => setTimeout(resolve, 30));
+  const { operation } = fixture({
+    providerDispatchTimeoutMs: 10,
+    store: { getLogicalSession: () => ({}) },
+    sessionBindingReadinessProbe: { verify: async () => { await delay(); return { ready: true }; } },
+    sessionApplicationService: { sendMessage: async (_id, _message, context) => {
+      const receipt = await context.waitForProviderAcknowledgement(Promise.resolve({ turnId: "ready", delivery: "accepted" }));
+      await delay();
+      return receipt;
+    } },
+    providerTurnResponseWatchdog: { watch() {} }
+  });
+  await operation.sendUnifiedSessionMessage("session", "hello", {}, { fromAgentWorkQueue: true });
+});
+
 test('attachment reads are bounded and parallel, retain order and finish before Provider submission', async () => {
   const gates = [];
   let active = 0, maximum = 0, sentImages;

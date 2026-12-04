@@ -145,7 +145,7 @@ export class ToolHostMaterializationCoordinator {
       && record.providerReceipt?.status === "awaiting_provider_observation"
       && record.providerReceipt?.requestedVersion === desiredVersion) {
       const waitingSince = Date.parse(record.providerReceipt.requestedAt ?? record.refreshStartedAt);
-      if (input.activeTurn === true && Number.isFinite(waitingSince)
+      if (input.activeTurn === true && input.allowPendingProviderObservation !== true && Number.isFinite(waitingSince)
         && Date.parse(this.clock()) - waitingSince >= 30_000) {
         throw toolError("PROVIDER_TOOL_OBSERVATION_TIMEOUT",
           "Provider has not confirmed the Tool catalog. Stop retrying domain_load in this Turn; recover the Tool attachment at an idle Session boundary.", 503);

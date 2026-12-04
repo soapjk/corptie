@@ -9,7 +9,7 @@ import { normalizeSessionMessageLatencyTrace, logSessionMessageLatency } from ".
 import { isClearCommand, parseSlashCommand } from "../commands/unifiedCommands.mjs";
 import { workspaceTransitionBlocksWork } from "../runtime/workspaceTransitionBarrier.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
-import { createProviderDispatchTimeout } from "./providerDispatchDeadline.mjs";
+import { waitForProviderAcknowledgement } from "./providerDispatchDeadline.mjs";
 import { parseParentChildStop } from "./parentChildStop.mjs";
 import { isDirectUserOperation } from "./manualChildStop.mjs";
 
@@ -25,9 +25,7 @@ export function createSessionMessageOperation({
   runtimeQueuePosition, publishProviderEventOutbox, scheduleAgentWorkDrain,
   scheduleMemoryExtraction = null, stopChildren = null, providerDispatchTimeoutMs = undefined
 }) {
-const withProviderDispatchDeadline = createProviderDispatchTimeout(
-  providerDispatchTimeoutMs == null ? {} : { timeoutMs: providerDispatchTimeoutMs }
-);
+const waitForDispatchReceipt = receipt => waitForProviderAcknowledgement(receipt, providerDispatchTimeoutMs);
 
 async function recordDispatchError(error, sessionId, deliveryId, status, taskId) {
   const context = { sessionId, taskId, messageId: deliveryId, stage: error.stage ?? "provider_dispatch" };
@@ -74,7 +72,6 @@ function captureActiveMessageBinding(sessionId, identity) {
 }
 
 async function sendUnifiedSessionMessage(sessionId, input, source = { type: "desktop" }, options = {}) {
-  const dispatchStartedAt = performance.now();
   const { activeAdmission, selectedMode, ...sendOptions } = options;
   activeAdmission?.assertBindingCurrent();
   if (!options.fromAgentWorkQueue && !options.agentTask) source = captureDeviceGrant(source);
@@ -185,9 +182,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   }
 
   const assertBindingCurrent = !activeAdmission && !hostExecution && !discussion ? sessionBindingReadinessProbe.dispatchGuard?.(reference) : undefined;
-  let dispatchTimeout;
   const assertDispatchCurrent = () => {
-    if (dispatchTimeout) throw dispatchTimeout;
     assertBindingCurrent?.();
     activeAdmission?.assertBindingCurrent();
     assertDeviceGrantCurrent(source);
@@ -312,16 +307,16 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   let result;
   let receipt;
   try {
-    result = await withProviderDispatchDeadline(async (assertInTime, signal) => {
-      const resolved = await resolvedConversationMessage(reference, message, latencyTrace);
-      assertInTime();
-      const context = { before, latencyTrace, signal, superAgentEnabled: hostExecution, ...(activeAdmission && { directUserIntentContext: activeAdmission.directUserIntentContext }), options: sendOptions, source, submit: options.submit, idempotencyKey: deliveryId,
-        assertDispatchCurrent() { assertInTime(); assertDispatchCurrent(); } };
-      const sendReceipt = deferClaim
-        ? await sessionApplicationService.sendMessageWithClaim(sessionId, resolved, context, claimDispatch, activeAdmission?.reference)
-        : await sessionApplicationService.sendMessage(sessionId, resolved, context);
-      return validateConversationSendReceipt(sendReceipt);
-    }, dispatchStartedAt);
+    const resolved = await resolvedConversationMessage(reference, message, latencyTrace);
+    assertDispatchCurrent();
+    const context = { before, latencyTrace, superAgentEnabled: hostExecution,
+      ...(activeAdmission && { directUserIntentContext: activeAdmission.directUserIntentContext }),
+      options: sendOptions, source, submit: options.submit, idempotencyKey: deliveryId,
+      assertDispatchCurrent, waitForProviderAcknowledgement: waitForDispatchReceipt };
+    const sendReceipt = deferClaim
+      ? await sessionApplicationService.sendMessageWithClaim(sessionId, resolved, context, claimDispatch, activeAdmission?.reference)
+      : await sessionApplicationService.sendMessage(sessionId, resolved, context);
+    result = validateConversationSendReceipt(sendReceipt);
     await activeAdmission?.projection;
     await auditProjection;
     receipt = await store.recordMessageDispatchReceipt({ sessionId: routedSessionId, deliveryId,
@@ -337,7 +332,6 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     }
     if (error.code === "PROVIDER_DISPATCH_TIMEOUT") {
       try {
-        dispatchTimeout = error;
         const delivery = await store.settleDispatchTimeout({
           sessionId: routedSessionId, deliveryId, messageId: source.messageId ?? options.agentTask?.source?.messageId ?? deliveryId,
           bindingId: reference.bindingId, routingVersion: reference.routingVersion,

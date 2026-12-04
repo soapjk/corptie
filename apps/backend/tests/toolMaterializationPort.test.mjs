@@ -318,13 +318,18 @@ test("conversation dispatch may carry generated MCP application into the Provide
     apply: async () => ({ status: "awaiting_provider_observation", observationKind: "mcp_tools_list" })
   });
   try {
+    value.coordinator.clock = () => "2026-12-04T06:25:35Z";
+    await assert.rejects(value.port.ensureDomainsApplied("logical:one", ["artifacts"]),
+      { code: "TOOL_MATERIALIZATION_OUTCOME_UNKNOWN" });
+    value.coordinator.clock = () => "2026-12-04T07:58:25Z";
     const result = await value.port.ensureDomainsApplied(
       "logical:one",
       ["artifacts"],
-      { turnExecutionId: "turn:mcp", allowPendingProviderObservation: true }
+      { activeTurn: true, allowPendingProviderObservation: true }
     );
     assert.equal(result.status, "PendingProviderObservation");
     assert.equal(result.logicalSessionId, "logical:one");
+    assert.equal(value.applyCount, 1);
     const stored = value.store.getSessionToolCatalogMaterialization("logical:one", "binding:one");
     assert.equal(stored.status, "refreshing");
     assert.equal(stored.providerReceipt.status, "awaiting_provider_observation");

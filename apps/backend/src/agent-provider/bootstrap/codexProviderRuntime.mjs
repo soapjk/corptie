@@ -271,9 +271,12 @@ export class CodexProviderRuntime {
         turn.accepted.reject(error);
         if (record.turn === turn) record.turn = null;
       });
-      await turn.accepted.promise;
-      return { turn: { id: turn.id }, ...(turn.nativeTurnId && { nativeTurnId: turn.nativeTurnId }) };
     } catch (error) { if (record.turn === turn) record.turn = null; throw error; }
+    // The transport still owns the prompt after a missing ACK. A late event
+    // must settle this same turn, and a second send must still see it as busy.
+    if (input.waitForProviderAcknowledgement) await input.waitForProviderAcknowledgement(turn.accepted.promise);
+    else await turn.accepted.promise;
+    return { turn: { id: turn.id }, ...(turn.nativeTurnId && { nativeTurnId: turn.nativeTurnId }) };
   }
 
   async readPromptRetry(record, turn) {
