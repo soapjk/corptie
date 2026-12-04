@@ -87,17 +87,11 @@ extension UnifiedConsoleView {
             }
         }
         let rows = projectGroups.flatMap(\.rows)
-        let tasks = sortedOutlineTasks(rows.compactMap { entry in
-            if case .task(let task) = entry { return task }
-            return nil
-        })
-        let otherRows = rows.filter { entry in
-            if case .task = entry { return false }
-            return true
-        }
+        let orderedRows = ConsoleNativeOutlineEntry.sortedRoots(rows, by: outlineSort,
+            taskActivity: outlineTaskActivity, discussion: projectChatSession(for:))
         let flat = ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>(
             id: "flat-projects", header: AnyView(ConsolePrimarySectionHeading(title: L10n("Projects"))),
-            rows: otherRows + tasks.map { .task($0) }, isExpanded: true,
+            rows: orderedRows, isExpanded: true,
             usesSectionStyle: true, allowsCollapse: false,
             showsDisclosureIndicator: false, showsRowDisclosureIndicator: false,
             rowTrailingDisclosureIndicator: { owner($0)?.rowTrailingDisclosureIndicator?($0) ?? false },
@@ -438,6 +432,41 @@ enum ConsoleNativeOutlineEntry: Identifiable {
     case empty(String, String)
     case more(String, Int)
     case moreChats
+
+    @MainActor static func sortedRoots(_ rows: [Self], by sort: ProjectOutlineSort, taskActivity: [String: String],
+                                       discussion: (String) -> TaskSession?) -> [Self] {
+        switch sort {
+        case .standard:
+            return rows
+        case .name:
+            return sort.ordered(rows, id: { $0.id }, title: { entry in
+                switch entry {
+                case .task(let task): task.title
+                case .projectChat: L10n("Project Chat")
+                case .session(let row): row.listTitle
+                default: ""
+                }
+            }, updatedAt: { _ in "" })
+        case .updated:
+            break
+        }
+        let dated = rows.map { entry -> (row: Self, activity: String?, updated: String) in
+            switch entry {
+            case .task(let task):
+                return (entry, taskActivity[task.id], task.updatedAt)
+            case .projectChat(let project):
+                let session = discussion(project.id)
+                return (entry, session?.lastMessageAt, session?.updatedAt ?? "")
+            case .session(let row):
+                return (entry, row.session.lastMessageAt, row.session.updatedAt)
+            default:
+                return (entry, nil, "")
+            }
+        }
+        return ProjectOutlineSort.updated.ordered(dated, id: { $0.row.id }, title: { _ in "" },
+            updatedAt: { $0.updated }, activityAt: { $0.activity.flatMap { $0.isEmpty ? nil : $0 } },
+            prioritizesActivity: true).map(\.row)
+    }
 
     @MainActor var sessionRowHeight: CGFloat? {
         switch self {
