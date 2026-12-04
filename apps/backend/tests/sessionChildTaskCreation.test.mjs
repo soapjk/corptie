@@ -120,10 +120,10 @@ test("child schemas omit evidence requirements while independent creation keeps 
   const ajv=new Ajv({strict:false});
   const single=ajv.compile(collaborationDynamicTools.find(tool=>tool.name==="corptie_collaboration_tasks_create").inputSchema);
   const input={title:"Child",agent_id:"agent:a",parent_task_id:"task:p",idempotency_key:"stable"};
-  assert.equal(single(input),true);
+  assert.equal(single(input),false);
   assert.equal(single({...input,parent_task_id:null}),false);
-  const batch=ajv.compile(collaborationDynamicTools.find(tool=>tool.name==="corptie_collaboration_tasks_create_batch").inputSchema);
-  assert.equal(batch({parent_task_id:"task:p",items:[{title:"Child",agent_id:"agent:a",idempotency_key:"stable"}]}),true);
+  const batch=ajv.compile(collaborationDynamicTools.find(tool=>tool.name==="corptie_child_create").inputSchema);
+  assert.equal(batch({items:[{title:"Child",role_id:"agent:a",text:"Implement",idempotency_key:"stable"}]}),true);
 });
 
 test("child creation does not treat expired, planning or Automation message context as an authorization grant",async t=>{
@@ -230,13 +230,14 @@ test("failed startup retains the original Task, recovery details and frozen defa
   await assert.rejects(f.service.createTaskAndSession(f.source, f.agent.agentId, input), { code: "START_REFERENCE_INVALID" });
 });
 
-test("child tool schema and HTTP adapter preserve parent and exact authenticated Session without CAS", async t => {
+test("independent Task HTTP adapter requires authenticated direct user evidence", async t => {
   const f = await fixture(t), input = f.input(), tool = collaborationDynamicTools.find(tool => tool.name === "corptie_collaboration_tasks_create");
   const validate = new Ajv({ strict: false }).compile(tool.inputSchema);
-  const wire = { title: input.title, agent_id: input.agentId, parent_task_id: input.parentTaskId,
-    idempotency_key: input.idempotencyKey};
+  const wire = { title: input.title, agent_id: input.agentId, logical_session_id: input.logicalSessionId,
+    user_message_event_id: input.userMessageEventId, user_message_sequence: input.userMessageSequence,
+    turn_id: input.turnId, idempotency_key: input.idempotencyKey };
   assert.equal(validate(wire), true);
-  const bad = { ...wire }; delete bad.expected_parent_resource_version; assert.equal(validate(bad), true);
+  assert.equal(validate({ ...wire, parent_task_id: input.parentTaskId }), false);
   const client = { post: (path, body) => new Promise(resolve => {
     const request = Readable.from([Buffer.from(JSON.stringify(body))]);
     Object.assign(request, { method: "POST", headers: { "x-corptie-agent-id": f.agent.agentId, "x-corptie-session-id": f.source.sessionId } });
@@ -245,7 +246,7 @@ test("child tool schema and HTTP adapter preserve parent and exact authenticated
   }) };
   const result = await callCollaborationDynamicTool(client, tool.name, wire);
   assert.equal(result.status, 201, JSON.stringify(result.body));
-  assert.equal(result.body.task.parentTaskId, f.root.id);
+  assert.equal(result.body.task.parentTaskId, null);
   assert.equal(Object.hasOwn(result.body.task, "verification_criteria"), false);
   assert.equal(f.starts.length, 1);
 });
@@ -257,7 +258,7 @@ test("ordinary Session discovers the child-capable tool but not platform adminis
     getProjectCodeApplicationService: () => null, getPlatformOperationService: () => platform });
   const names = catalog.definitions({ actorId: f.agent.agentId, metadata: f.source }).map(tool => tool.name);
   assert.ok(names.includes("corptie_collaboration_tasks_create"));
-  assert.ok(names.includes("corptie_collaboration_tasks_create_batch"));
+  assert.ok(names.includes("corptie_child_create"));
   assert.equal(names.some(name => name.startsWith("corptie_platform_")), false);
   platform.canAccess = () => true;
   assert.ok(catalog.definitions({ actorId: f.agent.agentId, metadata: f.source }).some(tool => tool.name === "corptie_platform_tasks_manage"));
@@ -319,29 +320,14 @@ function batchInput(f, count = 3, prefix = "batch") {
       idempotencyKey: `${prefix}:${index}`})) };
 }
 
-test("batch schema, dynamic tool and HTTP endpoint create multiple children in one request", async t => {
-  const f = await fixture(t), input = batchInput(f), definition = collaborationDynamicTools.find(tool => tool.name === "corptie_collaboration_tasks_create_batch");
-  const wire = { parent_task_id: input.parentTaskId, items: input.items.map(item => ({ title: item.title, agent_id: item.agentId, idempotency_key: item.idempotencyKey})) };
-  const validate = new Ajv({ strict: false }).compile(definition.inputSchema);
-  assert.equal(validate(wire), true);
-  assert.equal(validate({ ...wire, items: [] }), false);
-  assert.equal(validate({ ...wire, items: Array.from({ length: 11 }, () => wire.items[0]) }), true);
-  let requests = 0;
-  const client = { post: (path, body) => new Promise(resolve => {
-    requests++;
-    assert.equal(path, "/internal/collaboration/tasks/batch");
-    const request = Readable.from([Buffer.from(JSON.stringify(body))]);
-    Object.assign(request, { method: "POST", headers: { "x-corptie-agent-id": f.agent.agentId, "x-corptie-session-id": f.source.sessionId } });
-    const response = { writeHead(status) { this.status = status; }, end(text) { resolve({ status: this.status, body: JSON.parse(text) }); } };
-    handleCollaborationHttpRequest({ request, response, url: new URL(path, "http://localhost"), core: f.core, sessionCollaborationService: f.service });
-  }) };
-  const created = await callCollaborationDynamicTool(client, definition.name, wire);
-  assert.equal(created.status, 200, JSON.stringify(created.body));
-  assert.equal(created.body.succeeded, 3); assert.equal(f.starts.length, 3); assert.equal(requests, 1);
-  assert.ok(created.body.results.every(result => !Object.hasOwn(result.result.task, "verification_criteria")));
+test("batch child creation service validates and starts each child", async t => {
+  const f = await fixture(t), input = batchInput(f);
+  const created = await f.service.createChildTasksBatch(f.source, f.agent.agentId, input);
+  assert.equal(created.succeeded, 3);
+  assert.equal(f.starts.length, 3);
+  assert.ok(created.results.every(result => !Object.hasOwn(result.result.task, "verification_criteria")));
   const before = f.store.listTasks().length;
-  const denied = await client.post("/internal/collaboration/tasks/batch", { ...input, items: Array(11).fill(input.items[0]) });
-  assert.equal(denied.status, 400);
+  await assert.rejects(f.service.createChildTasksBatch(f.source, f.agent.agentId, { ...input, items: Array(11).fill(input.items[0]) }));
   assert.equal(f.store.listTasks().length, before);
 });
 
@@ -371,8 +357,8 @@ test("one batch creates up to ten children on every Provider and replay is per i
       title: "Extra_child", agentId: f.agent.agentId, idempotencyKey: "extra:eleven" }] });
     assert.equal(more.succeeded, 1); assert.equal(f.starts.length, 11);
     const caps = (await f.service.capabilities(f.source, f.agent.agentId));
-    assert.equal(caps.taskCreation.maxChildBatchSize, 10); assert.equal(caps.taskCreation.childCountPolicy, "session_decides");
-    assert.ok(caps.actions.includes("tasks.create_batch"));
+    assert.equal(caps.taskCreation.maxChildBatchSize, 100); assert.equal(caps.taskCreation.childCountPolicy, "session_decides");
+    assert.ok(caps.actions.includes("tasks.create_child"));
   });
 });
 

@@ -1,7 +1,7 @@
 import { childCreationForbidden } from "../domain/sessionAuthorization.mjs";
 const childManagementTools = new Set([
   "corptie_collaboration_tasks_create",
-  "corptie_collaboration_tasks_create_batch"
+  "corptie_child_create"
 ]);
 
 export function childManagementDenial(task) {

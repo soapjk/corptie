@@ -182,6 +182,11 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     }
     await this.assertDeliveryIdle(operation);
     const current=await this.prepareVersion(operation.taskId,{operationId:operation.operationId,preserveStartup:operation.progress.preserveStartup,revalidate:async()=>(await this.assertAuthority(operation.operationId)),policyVersion:operation.snapshot.version});
+    if (operation.progress.purpose === "deliver_only") {
+      // Pin the delivered versions for the parent; the active child owns future revisions.
+      current.artifacts = current.artifacts.filter(pin => pin.disposition === "deliver")
+        .map(pin => ({ ...pin, referenceOnly: true }));
+    }
     return this.refreshInputs(operation,current);
   }
   async sourceDelivered(git, path) {
@@ -451,6 +456,10 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
         if(operation.phase==="code" || operation.snapshot.artifacts.some(pin=>!operation.progress.artifacts?.some(receipt=>receipt.artifactId===pin.artifactId))) {
         this.pending.add(operation.operationId);return (await this.advance(operation,{state:"waiting"}));
       }
+        if (operation.progress.purpose === "deliver_only") {
+          return await this.advance(operation,{state:"completed",phase:"completed",
+            progress:{...operation.progress,artifactsDelivered:true,completedAt:new Date().toISOString()}});
+        }
         operation=(await this.advance(operation,{phase:"cleanup",progress:{...operation.progress,artifactsDelivered:true}}));
       }
       if (operation.phase === "cleanup" && (!operation.progress.codeDelivered || !operation.progress.artifactsDelivered)) {

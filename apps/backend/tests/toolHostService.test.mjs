@@ -4,7 +4,7 @@ import test from "node:test";
 import { AgentProviderRegistry } from "../src/agent-provider/agentProviderRegistry.mjs";
 import { CallbackAgentProvider } from "../src/agent-provider/callbackAgentProvider.mjs";
 import { AGENT_PROVIDER_CAPABILITIES } from "../src/agent-provider/contracts.mjs";
-import { HostToolCatalog } from "../src/application/hostToolCatalog.mjs";
+import { HostToolCatalog, TOOL_HOST_BOOTSTRAP_ABI_DEFINITIONS } from "../src/application/hostToolCatalog.mjs";
 import { ToolHostService } from "../src/application/toolHostService.mjs";
 import { codexToolHostAttachment } from "../src/agent-provider/providers/codexAcpProvider.mjs";
 import {
@@ -22,7 +22,7 @@ import { CLAUDE_TOOL_SCHEMA_CAPABILITIES } from "../src/agent-provider/providers
 test("coordination catalog distinguishes child dispatch, resource reads and independent task creation", async () => {
   const {collaborationDynamicTools}=await import("../src/collaboration/collaborationDynamicTools.mjs");
   const catalog=new HostToolCatalog([{id:"collaboration",tools:collaborationDynamicTools,execute:()=>null}]);
-  assert.equal(catalog.entry("corptie_task_dispatch").executionEffect,"coordination");
+  assert.equal(catalog.entry("corptie_child_create").executionEffect,"coordination");
   assert.equal(catalog.entry("corptie_collaboration_tasks_list").executionEffect,"read");
   assert.equal(catalog.entry("corptie_collaboration_tasks_create").executionEffect,"write");
 });
@@ -1037,4 +1037,23 @@ test("a committed receipt during the first store read wakes the gate without pol
   await service.confirmPreparedSession({ materialization: { record: expected } });
   assert.equal(reads, 2);
   assert.equal(receiptEvents.listenerCount(expected.providerBindingId), 0);
+});
+
+test("request and summary Sessions attach the same fixed gateway without materialization IO", async () => {
+  const registry = new AgentProviderRegistry([
+    provider("hosted", [AGENT_PROVIDER_CAPABILITIES.TOOL_HOST_ATTACH], {
+      attachTools: attachment => attachment.tools
+    })
+  ]);
+  const service = new ToolHostService({
+    registry, catalog: new HostToolCatalog([]), coordinator: {},
+    resolveInvocation: input => ({ ...input, context: { binding: { delegation: { executionPolicy: "delegated-session" } } } })
+  });
+  for (const source of ["coordination-request", "coordination-shadow"]) {
+    const attached = await service.prepareSession("hosted", { actorId: "role", source });
+    assert.equal(attached.providerAttachment, TOOL_HOST_BOOTSTRAP_ABI_DEFINITIONS);
+  }
+  assert.equal(await service.prepareGatewayHandoff({}), null);
+  assert.equal((await service.observeGeneratedMcpToolsList()).tools, TOOL_HOST_BOOTSTRAP_ABI_DEFINITIONS);
+  assert.equal(await service.catalogRevision(), "fixed");
 });

@@ -15,8 +15,8 @@ const directUserEvidence = {
 
 test("dynamic collaboration tools are top-level, eagerly loaded, unique, and provider-safe", () => {
   const names = collaborationDynamicTools.map((entry) => entry.name);
-  assert.equal(names.length, 22);
-  assert.ok(names.includes("corptie_children_reclaim_all"));
+  for (const removed of ["corptie_task_dispatch","corptie_task_dispatch_retry","corptie_collaboration_tasks_create_batch","corptie_children_reclaim_all"]) assert.ok(!names.includes(removed));
+  assert.ok(names.includes("corptie_child_reclaim"));
   assert.ok(names.includes("corptie_child_auto_reclaim_set"));
   assert.equal(new Set(names).size, names.length);
   assert.ok(names.includes("corptie_agents_discover"));
@@ -24,12 +24,11 @@ test("dynamic collaboration tools are top-level, eagerly loaded, unique, and pro
   assert.ok(names.includes("corptie_collaboration_message_send"));
   assert.ok(names.includes("corptie_sessions_discover"));
   assert.ok(names.includes("corptie_collaboration_tasks_create"));
-  assert.ok(names.includes("corptie_collaboration_tasks_create_batch"));
+  assert.ok(names.includes("corptie_child_create"));
   assert.ok(names.includes("corptie_collaboration_tasks_share_artifact"));
   assert.equal(names.includes("corptie_collaboration_tasks_start"), false);
   assert.equal(names.includes("corptie_collaboration_tasks_cancel"), false);
-  assert.ok(names.includes("corptie_task_dispatch"));
-  assert.ok(names.includes("corptie_task_dispatch_retry"));
+  assert.ok(names.includes("corptie_child_instruct"));
   assert.equal(names.some((name) => name.includes("tasks_delete") || name.includes("tasks_update")), false);
   for (const entry of collaborationDynamicTools) {
     assert.equal(entry.type, "function");
@@ -40,14 +39,13 @@ test("dynamic collaboration tools are top-level, eagerly loaded, unique, and pro
   }
   assert.equal(names.some((name) => name.includes("work_item")), false);
   const createTask = collaborationDynamicTools.find((entry) => entry.name === "corptie_collaboration_tasks_create");
-  assert.equal(Object.hasOwn(createTask.inputSchema.properties, "parent_task_id"), true);
+  assert.equal(Object.hasOwn(createTask.inputSchema.properties, "parent_task_id"), false);
   assert.equal(Object.hasOwn(createTask.inputSchema.properties, "source_task_id"), false);
   assert.equal(createTask.inputSchema.properties.artifact_reference.required[0], "artifact_id");
   assert.equal(createTask.inputSchema.properties.file_reference.required[0], "path");
   assert.match(createTask.description, /authoritative current direct-user turn evidence/);
-  assert.match(createTask.description, /Child creation is autonomous/);
   assert.deepEqual(createTask.inputSchema.required, [
-    "title", "agent_id", "idempotency_key"
+    "title", "agent_id", "idempotency_key", "logical_session_id","user_message_event_id","user_message_sequence","turn_id"
   ]);
 });
 
@@ -82,16 +80,37 @@ test("dynamic Task creation maps assignment and Provider for automatic startup",
 test("batch creation maps references and routes exactly one HTTP request", async () => {
   const calls = [];
   const client = { post: async (path, body) => { calls.push({ path, body }); return { status: "completed" }; } };
-  await callCollaborationDynamicTool(client, "corptie_collaboration_tasks_create_batch", {
-    ...directUserEvidence, parent_task_id: "task:parent", items: [{ title: "Child", agent_id: "agent:worker", idempotency_key: "batch:child",
+  await callCollaborationDynamicTool(client, "corptie_child_create", {
+    items: [{ text: "Implement", title: "Child", role_id: "agent:worker", idempotency_key: "batch:child",
       artifact_reference: { artifact_id: "artifact:plan", relation: "implementation_spec", required: true, version_policy: "fixed", version: 1 } }]
   });
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].path, "/internal/collaboration/tasks/batch");
-  assert.equal(calls[0].body.parentTaskId, "task:parent");
+  assert.equal(calls[0].path, "/internal/collaboration/tasks/children/create");
+  assert.equal(calls[0].body.items[0].text, "Implement");
   assert.equal(calls[0].body.items[0].idempotencyKey, "batch:child");
-  assert.deepEqual(calls[0].body.items[0].artifactReference, { artifactId: "artifact:plan", relation: "implementation_spec", required: true, versionPolicy: "fixed", version: 1 });
+  assert.deepEqual(calls[0].body.items[0].creation.artifactReference, { artifactId: "artifact:plan", relation: "implementation_spec", required: true, versionPolicy: "fixed", version: 1 });
   assert.equal(calls[0].body.items[0].parentTaskId, undefined);
+});
+
+test("reclamation reports the host operation phase after dispatch handoff", async () => {
+  const client = { post: async (path, body) => {
+    assert.equal(path, "/internal/collaboration/tasks/reclaim");
+    assert.deepEqual(body, { taskIds: ["task:child"], requestKey: "one" });
+    return { accepted: true, batchId: "batch:one", dispatches: [{
+      targetTaskId: "task:child", status: "completed",
+      reclamation: { operationId: "op:one", state: "running", phase: "code" }
+    }] };
+  } };
+  const result = await callCollaborationDynamicTool(client, "corptie_child_reclaim",
+    { task_ids: ["task:child"], request_key: "one" });
+  assert.deepEqual(result.children, [{ taskId: "task:child", operationId: "op:one", state: "running", phase: "code" }]);
+});
+
+test("retired public tools cannot invoke a handler", async () => {
+  for (const name of ["corptie_task_dispatch", "corptie_task_dispatch_retry",
+    "corptie_children_reclaim_all", "corptie_collaboration_tasks_create_batch"]) {
+    await assert.rejects(callCollaborationDynamicTool({}, name), { code: "UNSUPPORTED_COLLABORATION_TOOL" });
+  }
 });
 
 test("dynamic Artifact sharing maps a read-only Task reference request", async () => {
@@ -310,9 +329,9 @@ test("stale direct deletion calls are trapped by the user confirmation boundary,
 test("child Sessions can read collaboration and manage existing descendants without creating children", () => {
   for (const providerId of ["codex","claude-sdk"]) {
     const metadata={sessionId:"worker",providerId,parentTaskId:"root"};
-    for (const tool of ["corptie_task_dispatch","corptie_task_dispatch_retry","corptie_children_reclaim_all",
-      "corptie_child_auto_reclaim_set","corptie_collaboration_tasks_create","corptie_collaboration_tasks_create_batch"]) {
-      assert.equal(authorizeCollaborationTool({tool,metadata}),!tool.startsWith("corptie_collaboration_tasks_create"));
+    for (const tool of ["corptie_child_instruct","corptie_child_reclaim",
+      "corptie_child_auto_reclaim_set","corptie_collaboration_tasks_create","corptie_child_create"]) {
+      assert.equal(authorizeCollaborationTool({tool,metadata}),!["corptie_collaboration_tasks_create","corptie_child_create"].includes(tool));
       assert.equal(authorizeCollaborationTool({tool,metadata:{...metadata,parentTaskId:null}}),true);
     }
     assert.equal(authorizeCollaborationTool({tool:"corptie_collaboration_tasks_get",metadata}),true);

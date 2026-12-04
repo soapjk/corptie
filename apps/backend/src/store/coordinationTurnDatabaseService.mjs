@@ -510,13 +510,12 @@ export class CoordinationTurnDatabaseService {
         admissionStarted=true;
       }
       if (plan.kind === "deliver") {
-        const report = this.dispatch.shadow.publish({ shadowId: reference.logicalSessionId, turnId,
-          revision: shadow.requirement_revision, body: plan.reply, batchId: progressBatchId,planId:executionPlan?.planId??null });
+        const delivery = this.dispatch.deliverChild({
+          sessionId: reference.logicalSessionId ?? reference.sessionId, providerBindingId: reference.bindingId
+        }, { taskId: plan.items[0].taskId, requestKey: rootTurnId });
         admissionStarted = true;
-        const delivery = this.dispatch.shadow.recordDelivery({ shadowId: reference.logicalSessionId,
-          taskId: plan.items[0].taskId, reportId: report.report_id, evidence: this.dispatch.shadow.deliveryEvidence(plan.items[0].taskId) });
-        this.dispatch.shadow.deliverChild(plan.items[0].taskId);
-        admissionReceipt = delivery?.operationId??report.report_id;
+        admissionReceipt = delivery.operationId;
+        answer = `已受理独立交付，子任务会保留。交付作业 ${delivery.operationId}。`;
       }
       if (plan.kind === "dispatch") saveCheckpoint("admitting");
       if (plan.kind === "dispatch") {
@@ -579,7 +578,7 @@ export class CoordinationTurnDatabaseService {
         this.saveContinuationWaits(task,ownerId,executionPlan,plan.continuationPlans);
         const decision=plan.decisionRequest?this.dispatch.shadow.decisions?.propose({mainId:ownerId,shadowId:reference.logicalSessionId,planId:executionPlan?.planId??null},plan.decisionRequest):null;
         if(decision?.status==='pending'&&executionPlan)for(const stepId of decision.stepIds)if(executionPlan.steps.some(s=>s.stepId===stepId))this.checklists.repository.wait(executionPlan.planId,{stepId,kind:'decision',resourceId:decision.id});
-        const ready = plan.progressUpdates.filter(update => update.outcome === "ready");
+        const ready = plan.progressUpdates.filter(update => update.outcome === "ready" && !(plan.kind === "deliver" && update.taskId === plan.items[0].taskId));
         if (plan.reply.trim() || ready.length) {
           const report = this.dispatch.shadow.publish({ shadowId: reference.logicalSessionId, turnId, revision: shadow.requirement_revision,
             body: plan.reply.trim() || ready.map(update => update.summary).join("\n") || "子任务结果已检查，正在交付。", batchId: progressBatchId,planId:executionPlan?.planId??null,
