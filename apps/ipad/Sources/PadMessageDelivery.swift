@@ -71,11 +71,10 @@ extension PadWorkspace {
             scheduleMessageDelivery(connection)
             Self.deliveryLog.info("Message saved: request=\(message.id, privacy: .public)")
         } catch {
-            if images.isEmpty {
-                outgoingMessages[displaySessionID]?.removeAll { $0.id == message.messageID }
-                outgoingStates.removeValue(forKey: message.messageID)
-            }
-            status = "消息未保存，草稿已保留。请检查设备存储空间或稍后重试。"
+            message.state = .rejected
+            unsavedOutgoingMessages[message.messageID] = message
+            projectReliableMessage(message, title: "发送失败")
+            // Retain the draft as well: this card could not be saved on disk.
         }
     }
 
@@ -87,9 +86,9 @@ extension PadWorkspace {
         if !authoritative {
             let state: ConversationProcessState = switch message.state {
             case .accepted: .waiting
-            case .rejected: .failed
+            case .rejected, .blocked: .failed
             case .cancelled: .cancelled
-            case .waiting, .blocked: .sending
+            case .waiting: .sending
             }
             let projected = ClientMessage(id: id, text: message.text.isEmpty ? "图片消息" : message.text,
                 submissionState: state, createdAt: message.enqueuedAt.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
@@ -100,22 +99,33 @@ extension PadWorkspace {
         if !authoritative, outgoingStates[id] != title { outgoingStates[id] = title }
     }
 
-    /// Stops future attempts, not a withdrawal of an already in-flight message.
-    /// Keep the encrypted record and identity so the user never loses the text.
-    func stopReliableRetries(_ connection: PadConnection, displaySessionID: String) async {
-        guard let id = deliveryIssues[displaySessionID] else { return }
+    func retryFailedMessage(_ connection: PadConnection, sessionID: String, messageID: String) async {
+        guard let deviceID = connection.deviceID else { return }
         do {
-            guard var record = try await messageOutbox.all().first(where: { $0.id == id }),
-                  record.serverID == connection.serverID, record.deviceID == connection.deviceID,
-                  record.state != .accepted else { return }
-            deliveryRevision += 1 // invalidate the old attempt before persisting
-            record.state = .cancelled
-            try await messageOutbox.save(record)
+            let message: ReliableOutgoingMessage
+            if var unsaved = unsavedOutgoingMessages.removeValue(forKey: messageID) {
+                guard unsaved.serverID == connection.serverID, unsaved.deviceID == deviceID,
+                      unsaved.displaySessionID == sessionID else {
+                    unsavedOutgoingMessages[messageID] = unsaved
+                    return
+                }
+                unsaved.state = .waiting
+                do { try await messageOutbox.save(unsaved) } catch {
+                    unsaved.state = .rejected
+                    unsavedOutgoingMessages[messageID] = unsaved
+                    throw error
+                }
+                message = unsaved
+            } else {
+                guard let resumed = try await messageOutbox.resumeFailedMessage(serverID: connection.serverID,
+                    deviceID: deviceID, sessionID: sessionID, messageID: messageID) else { return }
+                message = resumed
+            }
+            guard connection.serverID == message.serverID, connection.deviceID == message.deviceID else { return }
+            projectReliableMessage(message, title: "发送中")
+            deliveryRevision += 1
             scheduleMessageDelivery(connection)
-            deliveryIssues.removeValue(forKey: displaySessionID)
-            projectReliableMessage(record, title: "已停止重试；不代表撤回")
-            status = "已停止自动发送，原消息保留在本机；若请求已到达后端，它仍可能执行。"
-        } catch { status = "无法保存停止状态，原消息仍保留，请稍后重试。" }
+        } catch { Self.deliveryLog.error("Failed to resume outgoing message") }
     }
 
     static func deliveryFailureIsPermanent(_ error: Error) -> Bool {
@@ -127,15 +137,10 @@ extension PadWorkspace {
         return [400, 404, 409, 410, 413, 422].contains(failure.statusCode)
     }
 
-    static func retryInterval(attempt: Int, jitter: Double = Double.random(in: 0.8...1.2)) -> Double {
-        min(30, pow(2, Double(min(max(0, attempt - 1), 5))) * max(0.5, min(1.5, jitter)))
-    }
-
     func runMessageDelivery(_ connection: PadConnection) async {
         let serverID = connection.serverID, deviceID = connection.deviceID
         guard !serverID.isEmpty, let deviceID else { return }
         let generation = deliveryKey(connection)
-        deliveryIssues = [:]
         let acknowledgementScope = "\(serverID)|\(deviceID)"
         if restoredAcknowledgementScope != acknowledgementScope {
             do {
@@ -151,181 +156,150 @@ extension PadWorkspace {
                 return
             }
         }
-        while !Task.isCancelled, deliveryKey(connection) == generation {
-            let records: [ReliableOutgoingMessage]
-            do { records = try await messageOutbox.pendingRecords(serverID: serverID, deviceID: deviceID) }
-            catch {
-                status = "待发送消息读取失败，已保留本地记录。请检查存储空间或重新打开 App。"
-                return
-            }
-            var blockedSessions = Set<String>()
-            var retryScheduled = false
-            var nextWake = Date().addingTimeInterval(30)
-            for var message in records {
-                guard !Task.isCancelled, deliveryKey(connection) == generation else { return }
-                if message.state == .accepted {
-                    guard let messageID = message.authoritativeMessageID else {
-                        projectReliableMessage(message, title: "旧请求需核对；不会自动重发")
-                        deliveryIssues[message.displaySessionID] = message.id
-                        blockedSessions.insert(message.sessionID)
-                        continue
-                    }
-                    do { try await messageOutbox.acknowledge(message, messageID: messageID) } catch { return }
-                    acknowledgeOutgoing(localID: message.messageID, messageID: messageID, sessionID: message.displaySessionID)
-                    quickMessageCache.invalidate(host: connection.serverID,
-                        taskID: sessionsByID[message.displaySessionID]?.taskId, sessionID: message.displaySessionID)
-                    projectReliableMessage(message, title: "后端已接收")
-                    // Durable backend ownership releases local attachment storage.
-                    do { try await messageOutbox.remove(message.id) } catch { return }
-                    continue
-                }
-                if message.state == .cancelled {
-                    projectReliableMessage(message, title: "已停止重试；不代表撤回")
-                    continue
-                }
-                if message.state == .rejected {
-                    projectReliableMessage(message, title: "发送失败：\(message.errorCode ?? "请求被拒绝")")
-                    // Later instructions must not overtake a definitively rejected predecessor.
+        guard !Task.isCancelled, deliveryKey(connection) == generation else { return }
+        let records: [ReliableOutgoingMessage]
+        do { records = try await messageOutbox.pendingRecords(serverID: serverID, deviceID: deviceID) }
+        catch {
+            status = "待发送消息读取失败，已保留本地记录。请检查存储空间或重新打开 App。"
+            return
+        }
+        var blockedSessions = Set<String>()
+        for var message in records {
+            guard !Task.isCancelled, deliveryKey(connection) == generation else { return }
+            if message.state == .accepted {
+                guard let messageID = message.authoritativeMessageID else {
+                    projectReliableMessage(message, title: "旧请求需核对；不会自动重发")
                     blockedSessions.insert(message.sessionID)
-                    deliveryIssues[message.displaySessionID] = message.id
                     continue
                 }
-                if blockedSessions.contains(message.sessionID) {
-                    projectReliableMessage(message, title: "等待前一条消息处理")
-                    continue
-                }
-                blockedSessions.insert(message.sessionID)
-                if message.attempts >= 5 || message.state == .blocked {
-                    deliveryIssues[message.displaySessionID] = message.id
-                }
-                guard connection.connected, connection.networkAvailable,
-                      connection.recoveryBlockedMessage == nil else {
-                    projectReliableMessage(message, title: connection.recoveryBlockedMessage == nil
-                        ? "等待网络，恢复后自动发送" : "等待恢复连接授权")
-                    continue
-                }
-                if message.nextAttemptAt > Date() && message.state != .blocked {
-                    retryScheduled = true
-                    nextWake = min(nextWake, message.nextAttemptAt)
-                    projectReliableMessage(message, title: message.submissionStartedAt == nil ? "等待发送" : "等待核对发送结果")
-                    continue
-                }
-                projectReliableMessage(message, title: message.submissionStartedAt == nil ? "发送中" : "正在核对发送结果")
-                do {
-                    let transport = try await connection.transport()
-                    let api = ClientSessionAPI(transport: transport)
-                    guard !Task.isCancelled, deliveryKey(connection) == generation else { return }
-                    let identityScope = "\(serverID)|\(deviceID)|\(connection.deliveryTransportGeneration)"
-                    if validatedDeliveryIdentityScope != identityScope {
-                        let identity = try await ClientDeviceConnectionAPI(transport: transport).identity()
-                        guard identity.deviceId == deviceID, identity.serverId == serverID else {
-                            throw ClientServiceFailure(statusCode: 409, code: "MESSAGE_IDENTITY_UNAVAILABLE")
-                        }
-                        validatedDeliveryIdentityScope = identityScope
-                    }
-                    guard !Task.isCancelled, deliveryKey(connection) == generation else { return }
-                    let receipt: ClientCommandReceipt
-                    if message.submissionStartedAt != nil {
-                        receipt = try await api.synchronizedReceipt(commandID: message.id)
-                    } else {
-                        let client = await connection.sessionSyncClient(outbox: messageOutbox)
-                        receipt = try await api.sendSynchronized(using: client, sessionID: message.sessionID,
-                            commandID: message.id, messageID: message.messageID, createdAt: message.createdAt,
-                            text: message.text, images: message.images, mentions: message.mentions) { @MainActor in
-                            try Task.checkCancellation()
-                            guard self.deliveryKey(connection) == generation else { throw CancellationError() }
-                            message.submissionStartedAt = Date()
-                            try await self.messageOutbox.save(message)
-                        }
-                    }
-                    guard !Task.isCancelled, deliveryKey(connection) == generation else { return }
-                    guard receipt.requestId == message.id, receipt.sessionId == message.sessionID,
-                          receipt.kind == "send", receipt.status == "accepted" else {
-                        throw ClientConnectionError.invalidResponse
-                    }
-                    guard let messageID = receipt.messageId, messageID.hasPrefix("client:"), messageID.count <= 200 else {
+                do { try await messageOutbox.acknowledge(message, messageID: messageID) } catch { return }
+                acknowledgeOutgoing(localID: message.messageID, messageID: messageID, sessionID: message.displaySessionID)
+                quickMessageCache.invalidate(host: connection.serverID,
+                    taskID: sessionsByID[message.displaySessionID]?.taskId, sessionID: message.displaySessionID)
+                projectReliableMessage(message, title: "后端已接收")
+                // Durable backend ownership releases local attachment storage.
+                do { try await messageOutbox.remove(message.id) } catch { return }
+                continue
+            }
+            if message.state == .cancelled {
+                projectReliableMessage(message, title: "已停止重试；不代表撤回")
+                continue
+            }
+            if message.state == .rejected || message.state == .blocked {
+                projectReliableMessage(message, title: "发送失败")
+                continue
+            }
+            if blockedSessions.contains(message.sessionID) {
+                projectReliableMessage(message, title: "等待前一条消息处理")
+                continue
+            }
+            blockedSessions.insert(message.sessionID)
+            guard connection.connected, connection.networkAvailable, connection.recoveryBlockedMessage == nil else {
+                projectReliableMessage(message, title: "已保存，等待发送")
+                continue
+            }
+            projectReliableMessage(message, title: "发送中")
+            do {
+                let transport = try await connection.transport()
+                let api = ClientSessionAPI(transport: transport)
+                guard !Task.isCancelled, deliveryKey(connection) == generation else { return }
+                let identityScope = "\(serverID)|\(deviceID)|\(connection.deliveryTransportGeneration)"
+                if validatedDeliveryIdentityScope != identityScope {
+                    let identity = try await ClientDeviceConnectionAPI(transport: transport).identity()
+                    guard identity.deviceId == deviceID, identity.serverId == serverID else {
                         throw ClientServiceFailure(statusCode: 409, code: "MESSAGE_IDENTITY_UNAVAILABLE")
                     }
-                    message.state = .accepted; message.errorCode = nil
-                    message.authoritativeMessageID = messageID
-                    try await messageOutbox.save(message)
-                    try await messageOutbox.acknowledge(message, messageID: messageID)
-                    acknowledgeOutgoing(localID: message.messageID, messageID: messageID, sessionID: message.displaySessionID)
-                    quickMessageCache.invalidate(host: connection.serverID,
-                        taskID: sessionsByID[message.displaySessionID]?.taskId, sessionID: message.displaySessionID)
-                    if deliveryIssues[message.displaySessionID] == message.id {
-                        deliveryIssues.removeValue(forKey: message.displaySessionID)
-                    }
-                    projectReliableMessage(message, title: "后端已接收")
-                    blockedSessions.remove(message.sessionID)
-                    do { try await messageOutbox.remove(message.id) }
-                    catch { Self.deliveryLog.error("Accepted message cleanup deferred: request=\(message.id, privacy: .public)") }
-                    inventoryDirty = true
-                    if messageDeliveryLifetime.isActive { scheduleRefresh(connection) }
-                    Self.deliveryLog.info("Message accepted: request=\(message.id, privacy: .public)")
-                } catch is CancellationError { return }
-                catch {
-                    guard !Task.isCancelled, deliveryKey(connection) == generation else { return }
-                    if (error as? ClientServiceFailure)?.code == "MESSAGE_DELETED" {
-                        do { try await messageOutbox.remove(message.id) } catch { return }
-                        let removedID = message.authoritativeMessageID ?? message.messageID
-                        outgoingMessages[message.displaySessionID]?.removeAll { $0.id == removedID }
-                        outgoingStates.removeValue(forKey: removedID)
-                        continue
-                    }
-                    if message.state == .accepted {
-                        status = "后端已接收，但本地回执保存未完成。原记录已保留，稍后继续核对。"
-                        return
-                    }
-                    if connection.stopRecoveryIfUnauthorized(error) {
-                        message.state = .blocked; message.errorCode = "等待恢复连接授权"
-                    } else if ["MESSAGE_IDENTITY_UNAVAILABLE", "LEGACY_MESSAGE_REQUIRES_RECONCILIATION"].contains((error as? ClientServiceFailure)?.code ?? "") {
-                        message.state = .blocked
-                        message.errorCode = (error as? ClientServiceFailure)?.code == "MESSAGE_IDENTITY_UNAVAILABLE"
-                            ? "发送身份未对齐，请更新 Mac 并重新连接" : "旧请求需核对；不会自动重发"
-                    } else if (error as? ClientServiceFailure)?.code == "ROUTE_NOT_AVAILABLE" {
-                        message.state = .blocked; message.errorCode = "后端不支持可靠发送，请更新后端"
-                    } else if (error as? ClientServiceFailure)?.code == "IMAGE_UPLOAD_REQUIRES_HOST_UPDATE" {
-                        message.state = .blocked; message.errorCode = "请更新 Mac 后端以启用图片上传"
-                    } else if Self.deliveryFailureIsPermanent(error) {
-                        message.state = .rejected
-                        let code = (error as? ClientServiceFailure)?.code ?? ""
-                        message.errorCode = code == "IMAGE_UPLOAD_REQUIRES_HOST_UPDATE" ? "请更新 Mac 后端以启用图片上传"
-                            : code == "IMAGE_CAPABILITY_UNSUPPORTED" ? "当前会话不支持图片"
-                            : code == "IMAGE_SIZE_LIMIT" ? "图片超过大小限制，请缩小图片"
-                            : code == "CHAT_IMAGE_FORMAT_UNSUPPORTED" ? "图片格式不支持，请使用 PNG 或 JPEG"
-                            : code == "CHAT_IMAGE_SIZE_INVALID" ? "图片文件为空或超过大小限制"
-                            : (error as? CloudRelayTransportError) == .responseTooLarge
-                                || (error as? CloudRelayTransportError) == .unsupportedRequest
-                            ? "远程请求不受支持或附件超过大小限制"
-                            : (error as? ClientServiceFailure)?.message ?? (error as? ClientServiceFailure)?.code ?? "请求被拒绝"
-                    } else {
-                        message.state = .waiting; message.attempts += 1
-                        retryScheduled = true
-                        message.nextAttemptAt = Date().addingTimeInterval(Self.retryInterval(attempt: message.attempts))
-                        message.errorCode = nil
-                        nextWake = min(nextWake, message.nextAttemptAt)
-                    }
-                    do { try await messageOutbox.save(message) } catch {
-                        status = "发送状态保存失败，原消息仍保留，稍后继续核对。"
-                        return
-                    }
-                    if message.state == .rejected || message.state == .blocked || message.attempts >= 5 {
-                        deliveryIssues[message.displaySessionID] = message.id
-                    }
-                    let title = message.state == .rejected ? "发送失败：\(message.errorCode ?? "请求被拒绝")"
-                        : message.state == .blocked ? (message.errorCode ?? "等待恢复连接授权") : (message.submissionStartedAt == nil ? "等待发送" : "等待核对发送结果")
-                    projectReliableMessage(message, title: title)
-                    Self.deliveryLog.info("Message attempt deferred: request=\(message.id, privacy: .public), attempt=\(message.attempts), state=\(message.state.rawValue, privacy: .public) reason=\(ConnectionDiagnostic.failure(error), privacy: .public)")
+                    validatedDeliveryIdentityScope = identityScope
                 }
+                guard !Task.isCancelled, deliveryKey(connection) == generation else { return }
+                var existingReceipt: ClientCommandReceipt?
+                if message.submissionStartedAt != nil {
+                    do { existingReceipt = try await api.synchronizedReceipt(commandID: message.id) }
+                    catch let failure as ClientServiceFailure where failure.code == "COMMAND_NOT_FOUND" && message.sessionSyncVersion == 1 {
+                        // This server has no command with our immutable identity. Submit that same command.
+                    }
+                }
+                let receipt: ClientCommandReceipt
+                if let existingReceipt { receipt = existingReceipt } else {
+                    let client = await connection.sessionSyncClient(outbox: messageOutbox)
+                    receipt = try await api.sendSynchronized(using: client, sessionID: message.sessionID,
+                        commandID: message.id, messageID: message.messageID, createdAt: message.createdAt,
+                        text: message.text, images: message.images, mentions: message.mentions) { @MainActor in
+                        try Task.checkCancellation()
+                        guard self.deliveryKey(connection) == generation else { throw CancellationError() }
+                        message.submissionStartedAt = Date()
+                        try await self.messageOutbox.save(message)
+                    }
+                }
+                guard !Task.isCancelled, deliveryKey(connection) == generation else { return }
+                guard receipt.requestId == message.id, receipt.sessionId == message.sessionID,
+                      receipt.kind == "send", receipt.status == "accepted" else {
+                    throw ClientConnectionError.invalidResponse
+                }
+                guard let messageID = receipt.messageId, messageID.hasPrefix("client:"), messageID.count <= 200 else {
+                    throw ClientServiceFailure(statusCode: 409, code: "MESSAGE_IDENTITY_UNAVAILABLE")
+                }
+                message.state = .accepted; message.errorCode = nil
+                message.authoritativeMessageID = messageID
+                try await messageOutbox.save(message)
+                try await messageOutbox.acknowledge(message, messageID: messageID)
+                acknowledgeOutgoing(localID: message.messageID, messageID: messageID, sessionID: message.displaySessionID)
+                quickMessageCache.invalidate(host: connection.serverID,
+                    taskID: sessionsByID[message.displaySessionID]?.taskId, sessionID: message.displaySessionID)
+                projectReliableMessage(message, title: "后端已接收")
+                blockedSessions.remove(message.sessionID)
+                do { try await messageOutbox.remove(message.id) }
+                catch { Self.deliveryLog.error("Accepted message cleanup deferred: request=\(message.id, privacy: .public)") }
+                inventoryDirty = true
+                if messageDeliveryLifetime.isActive { scheduleRefresh(connection) }
+                Self.deliveryLog.info("Message accepted: request=\(message.id, privacy: .public)")
+            } catch is CancellationError { return }
+            catch {
+                guard !Task.isCancelled, deliveryKey(connection) == generation else { return }
+                if (error as? ClientServiceFailure)?.code == "MESSAGE_DELETED" {
+                    do { try await messageOutbox.remove(message.id) } catch { return }
+                    let removedID = message.authoritativeMessageID ?? message.messageID
+                    outgoingMessages[message.displaySessionID]?.removeAll { $0.id == removedID }
+                    outgoingStates.removeValue(forKey: removedID)
+                    continue
+                }
+                if message.state == .accepted {
+                    status = "后端已接收，但本地回执保存未完成。原记录已保留，稍后继续核对。"
+                    return
+                }
+                if connection.stopRecoveryIfUnauthorized(error) {
+                    message.state = .blocked; message.errorCode = "等待恢复连接授权"
+                } else if ["MESSAGE_IDENTITY_UNAVAILABLE", "LEGACY_MESSAGE_REQUIRES_RECONCILIATION"].contains((error as? ClientServiceFailure)?.code ?? "") {
+                    message.state = .blocked
+                    message.errorCode = (error as? ClientServiceFailure)?.code == "MESSAGE_IDENTITY_UNAVAILABLE"
+                        ? "发送身份未对齐，请更新 Mac 并重新连接" : "旧请求需核对；不会自动重发"
+                } else if (error as? ClientServiceFailure)?.code == "ROUTE_NOT_AVAILABLE" {
+                    message.state = .blocked; message.errorCode = "后端不支持可靠发送，请更新后端"
+                } else if (error as? ClientServiceFailure)?.code == "IMAGE_UPLOAD_REQUIRES_HOST_UPDATE" {
+                    message.state = .blocked; message.errorCode = "请更新 Mac 后端以启用图片上传"
+                } else if Self.deliveryFailureIsPermanent(error) {
+                    message.state = .rejected
+                    let code = (error as? ClientServiceFailure)?.code ?? ""
+                    message.errorCode = code == "IMAGE_UPLOAD_REQUIRES_HOST_UPDATE" ? "请更新 Mac 后端以启用图片上传"
+                        : code == "IMAGE_CAPABILITY_UNSUPPORTED" ? "当前会话不支持图片"
+                        : code == "IMAGE_SIZE_LIMIT" ? "图片超过大小限制，请缩小图片"
+                        : code == "CHAT_IMAGE_FORMAT_UNSUPPORTED" ? "图片格式不支持，请使用 PNG 或 JPEG"
+                        : code == "CHAT_IMAGE_SIZE_INVALID" ? "图片文件为空或超过大小限制"
+                        : (error as? CloudRelayTransportError) == .responseTooLarge
+                            || (error as? CloudRelayTransportError) == .unsupportedRequest
+                        ? "远程请求不受支持或附件超过大小限制"
+                        : (error as? ClientServiceFailure)?.message ?? (error as? ClientServiceFailure)?.code ?? "请求被拒绝"
+                } else {
+                    message.state = .rejected
+                }
+                if message.state != .waiting { blockedSessions.remove(message.sessionID) }
+                do { try await messageOutbox.save(message) } catch {
+                    status = "发送状态保存失败，原消息仍保留，稍后继续核对。"
+                    return
+                }
+                projectReliableMessage(message, title: message.state == .waiting ? "发送中" : "发送失败")
+                Self.deliveryLog.info("Message attempt deferred: request=\(message.id, privacy: .public), state=\(message.state.rawValue, privacy: .public) reason=\(ConnectionDiagnostic.failure(error), privacy: .public)")
             }
-            // Idle/offline workers exit; connection changes and foreground
-            // recovery wake the application coordinator without polling.
-            if !retryScheduled
-                || !connection.networkAvailable || !connection.connected
-                || connection.recoveryBlockedMessage != nil { return }
-            do { try await Task.sleep(for: .seconds(max(0.2, nextWake.timeIntervalSinceNow))) }
-            catch { return }
         }
     }
 }

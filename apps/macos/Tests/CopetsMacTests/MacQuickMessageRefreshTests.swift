@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import Testing
 import CorptieClientCore
+@testable import CorptieConversation
 @testable import CorptieMac
 
 @MainActor
@@ -20,7 +21,7 @@ struct MacQuickMessageRefreshTests {
         try #require(result.items.count == 8)
         try await withCache { cache in
             let state = MacQuickMessageState()
-            let content = MacComposerQuickMessages(host: "live-response-fixture", sessionID: "fixture",
+            let content = MacComposerQuickMessages(panel: ConversationQuickPanel(), host: "live-response-fixture", sessionID: "fixture",
                 taskID: result.taskId, online: true, refreshRevision: 0, enabled: true, cache: cache,
                 state: state, load: { result }, send: { _ in })
                 .environment(\.scenePhase, .background)
@@ -36,7 +37,7 @@ struct MacQuickMessageRefreshTests {
     @Test func composerDoesNotGateQuickMessagesOnAnUnmanagedSwiftUIScene() throws {
         let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/CopetsMac/Conversation/Composer/MessageComposer.swift")
+            .appendingPathComponent("Sources/CopetsMac/Conversation/SessionConversationContent.swift")
         let text = try String(contentsOf: source, encoding: .utf8)
         #expect(!text.contains("scenePhase == .active"))
         #expect(text.contains("MacComposerQuickMessages("))
@@ -46,7 +47,7 @@ struct MacQuickMessageRefreshTests {
         try await withCache { cache in
             let state = MacQuickMessageState()
             var calls = 0
-            let content = MacComposerQuickMessages(host: "fixture", sessionID: "s", taskID: "task:a",
+            let content = MacComposerQuickMessages(panel: ConversationQuickPanel(), host: "fixture", sessionID: "s", taskID: "task:a",
                 online: true, refreshRevision: 0, enabled: true, cache: cache, state: state,
                 load: { calls += 1; return self.result(task: "task:a", prefix: "new\(calls)") }, send: { _ in })
                 .environment(\.scenePhase, .background)
@@ -162,7 +163,7 @@ struct MacQuickMessageRefreshTests {
         try await withCache { cache in
             let state = MacQuickMessageState()
             var pending: CheckedContinuation<ClientQuickMessageRecommendations, Never>?
-            let content = MacComposerQuickMessages(host: "fixture", sessionID: "s", taskID: "task:a",
+            let content = MacComposerQuickMessages(panel: ConversationQuickPanel(), host: "fixture", sessionID: "s", taskID: "task:a",
                 online: true, refreshRevision: 0, enabled: true, cache: cache, state: state,
                 load: { await withCheckedContinuation { pending = $0 } }, send: { _ in })
             let host = NSHostingView(rootView: content)

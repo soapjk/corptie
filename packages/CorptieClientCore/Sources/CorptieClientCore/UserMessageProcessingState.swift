@@ -91,6 +91,7 @@ public struct UserMessageStatusPresentation: Equatable, Sendable {
             failureReason = nil
         } else {
             switch localDeliveryState {
+            case "发送失败": kind = .deliveryFailed
             case "Sending", "发送中": kind = .sending
             case "图片已上传，正在提交": kind = .submitting
             case "Sent", "后端已接收": kind = .accepted
@@ -106,17 +107,6 @@ public struct UserMessageStatusPresentation: Equatable, Sendable {
             failureReason = nil
         }
         self.queuePosition = nil
-    }
-
-    public func inlineDeliveryDetail(languageCode: String) -> String? {
-        switch kind {
-        case .preparing: return failureReason == nil ? nil : detail(languageCode: languageCode)
-        case .deliveryFailed, .processingFailed, .processingPaused, .deliveryUnknown,
-             .deliveryBlocked, .waitingToSend, .retrying, .retryStopped:
-            return detail(languageCode: languageCode)
-        default:
-            return nil
-        }
     }
 
     public var symbolName: String {

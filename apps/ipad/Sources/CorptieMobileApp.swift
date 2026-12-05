@@ -662,20 +662,28 @@ struct ConversationView: View {
         Binding(get: { workspace.drafts[sessionID] ?? "" }, set: { workspace.drafts[sessionID] = $0 })
     }
     var body: some View {
-        SessionConversationPage {
+        SessionConversationPage(jumpAlignment: .bottomTrailing) {
             conversationHeader
-        } conversation: {
-            if usesStandardTimeline {
-                GeometryReader { viewport in conversationContent(size: viewport.size) }
-            } else {
-                GeometryReader { viewport in conversationContent(size: viewport.size) }
-                    .ignoresSafeArea(.keyboard)
-            }
+        } timeline: {
+            conversationContent
+        } jump: {
+            jumpToLatestControl
+        } actions: {
+            PadConversationShortcuts(connection: connection, workspace: workspace, sessionID: sessionID,
+                quickMessageDragScope: quickMessageDragScope,
+                quickMessageSingleTap: { quickMessageHintRevision &+= 1 }, sendQuickMessage: sendQuickMessage)
+                .padding(.horizontal, 12)
+        } editor: {
+            composer
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("conversation-composer")
+                .environment(\.padKeyboardViewport, keyboardViewport)
         }
+        .coordinateSpace(name: "conversation-viewport")
         .toolbar(.hidden, for: .navigationBar)
     }
 
-    private func conversationContent(size: CGSize) -> some View {
+    private var conversationContent: some View {
         let nativeScope = [connection.serverID, connection.deviceID ?? "", sessionID]
         let timeline = PadNativeTimeline(ids: ["__history__"] + visibleTimelineEntryIDs,
             versions: usesStandardTimeline ? [:] : nativeRowVersions, ready: timelineReady && readingScope == nativeScope,
@@ -687,20 +695,7 @@ struct ConversationView: View {
             tracksVisibleFrames: false,
             rowAliases: workspace.timelineRowAliases,
             row: { id, width in timelineRow(id: id, width: width) },
-            composer: VStack(spacing: 0) {
-                if let plan = workspace.pinnedChecklist, let taskID = plan.taskId {
-                    PadPinnedChecklist(plan: plan, width: max(1, min(560, size.width - 24)),
-                                       maximumHeight: min(280, size.height * 0.36)) { command in
-                        _ = try await ClientExecutionChecklistAPI(transport: try await connection.transport(),
-                            route: .pairedDevice).update(taskID: taskID, command: command)
-                    }
-                    .id(plan.planId)
-                }
-                if usesStandardTimeline { composer }
-                else { composer.ignoresSafeArea(.keyboard) }
-            }.accessibilityElement(children: .contain)
-                .accessibilityIdentifier("conversation-composer")
-                .environment(\.padKeyboardViewport, keyboardViewport),
+            composer: EmptyView(),
             onScrollView: { timelineScrollView = $0 },
             onNearTop: { top, user, underfilled in
                 nativeNearTop = top
@@ -714,17 +709,15 @@ struct ConversationView: View {
             if usesStandardTimeline {
                 PadStandardTimeline(input: timeline, contentRevision: workspace.tailDisplayRevision)
             } else {
-                timeline.ignoresSafeArea(.keyboard)
-                    .ignoresSafeArea(.container, edges: .bottom)
+                timeline
             }
         }
-        .coordinateSpace(name: "conversation-viewport")
         .onGeometryChange(for: CGSize.self) { $0.size } action: { quickMessageDropViewport = $0 }
         .dropDestination(for: ConversationQuickMessageDrag.self) { items, location in
             guard items.count == 1, let text = items[0].acceptedText(
                 scope: quickMessageDragScope, enabled: canSendQuickMessage, location: location,
                 viewport: quickMessageDropViewport, topInset: 0,
-                bottomInset: quickMessageDropBottomInset) else { return false }
+                bottomInset: 0) else { return false }
             sendQuickMessage(text)
             return true
         }
@@ -736,39 +729,11 @@ struct ConversationView: View {
                     nativeTimeline.scrollbarInteraction?($0)
                 }
                 .frame(width: 24)
-                .padding(.bottom, nativeTimeline.composerHeight)
-        }
-        .overlay(alignment: .bottomTrailing) {
-            // The native container's geometry is the only bottom authority.
-            if nativeTimeline.showsJump || workspace.isNavigatingHistory {
-                Button {
-                    workspace.returnToLatestMessages()
-                    preserveSavedPosition = false
-                    explicitJumpRevision &+= 1
-                    nativeTimeline.jump?()
-                } label: {
-                    Image(systemName: "arrow.down")
-                        .font(.system(size: 14, weight: .bold))
-                        .frame(width: 36, height: 36)
-                        .contentShape(Circle())
-                        .padGlassSurface(in: Circle(), interactive: true)
-                        .overlay(alignment: .topTrailing) {
-                            if nativeTimeline.hasNewMessagesBelow {
-                                Circle().fill(Color.accentColor).frame(width: 8, height: 8)
-                            }
-                        }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("跳到最新消息")
-                .accessibilityIdentifier("conversation-jump-to-latest")
-                .padding(.trailing, 14).padding(.bottom, nativeTimeline.composerHeight + 12)
-            }
         }
         .overlay {
             if workspace.displayEntries.isEmpty {
-                ContentUnavailableView(
-                    workspace.selectedTimelineReady ? "暂无消息" : "正在同步消息…",
-                    systemImage: workspace.selectedTimelineReady ? "bubble.left" : "arrow.triangle.2.circlepath")
+                ConversationWelcomeContent(title: workspace.selectedTimelineReady ? "暂无消息" : "正在同步消息…",
+                    symbol: workspace.selectedTimelineReady ? "text.bubble" : "arrow.triangle.2.circlepath")
                     .allowsHitTesting(false)
             }
         }
@@ -1009,6 +974,9 @@ struct ConversationView: View {
                                 MobileMessageBubble(message: message, openHandlerSession: { workspace.selection = $0 },
                                     replyQuestion: message.replyAssociation.flatMap { workspace.replyQuestions[$0.replyToMessageId] },
                                     locateReply: locateReplyAction(message.replyAssociation), groupedMessages: entry.mediaItems, deliveryState: workspace.outgoingStates[message.id],
+                                    resend: workspace.outgoingStates[message.id] == "发送失败" ? {
+                                        Task { await workspace.retryFailedMessage(connection, sessionID: sessionID, messageID: message.id) }
+                                    } : nil,
                                     canFork: workspace.capabilities?.fork?.available == true,
                                     laneWidth: width, connection: connection, sessionID: sessionID,
                                     images: messageImages,
@@ -1299,15 +1267,6 @@ struct ConversationView: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let reason = workspace.stopControlReason(connection) {
-                Text(reason).font(.caption).foregroundStyle(.secondary)
-                    .accessibilityIdentifier("conversation-stop-status")
-            }
-            if !workspace.conversationNotice.isEmpty {
-                Label(workspace.conversationNotice, systemImage: "exclamationmark.circle")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .accessibilityIdentifier("conversation-notice")
-            }
             if !workspace.status.isEmpty { Text(workspace.status).font(.caption).foregroundStyle(.secondary) }
             if let pending = workspace.pending, !connection.busy, !workspace.automaticReconciliationActive {
                 Text("有待核对的\(pending.kind == "send" ? "发送" : pending.kind == "conversation_command" ? "命令" : "停止")请求：\(pending.sessionID)")
@@ -1347,15 +1306,24 @@ struct ConversationView: View {
             }
             PadComposer(connection: connection, workspace: workspace, sessionID: sessionID,
                         scheduleMessage: { composerSheet = .schedule },
-                        canStop: canStopCurrentSession, stop: stopCurrentSession,
-                        quickMessageDragScope: quickMessageDragScope,
-                        quickMessageSingleTap: { quickMessageHintRevision &+= 1 },
-                        sendQuickMessage: sendQuickMessage) {
+                        canStop: canStopCurrentSession, stop: stopCurrentSession) {
                 conversationStatusRow
             }
         }
         .padding(.horizontal, 12)
         .background { ConversationChromeBackdrop(isBottom: true) }
+    }
+
+    @ViewBuilder private var jumpToLatestControl: some View {
+        if nativeTimeline.showsJump || workspace.isNavigatingHistory {
+            ConversationJumpToLatestButton(diameter: 36, label: "跳到最新消息", unread: nativeTimeline.hasNewMessagesBelow) {
+                workspace.returnToLatestMessages()
+                preserveSavedPosition = false
+                explicitJumpRevision &+= 1
+                nativeTimeline.jump?()
+            }
+            .padding(.trailing, 14).padding(.bottom, 12)
+        }
     }
 
     private func slashCommandPrefix(_ text: String) -> String? {
@@ -1366,13 +1334,6 @@ struct ConversationView: View {
 
     private var quickMessageDragScope: String {
         "\(connection.serverID)|\(connection.deviceID ?? "")|\(sessionID)"
-    }
-    private var quickMessageDropBottomInset: CGFloat {
-        // The native timeline draws beneath the keyboard. Its existing inset
-        // already contains the keyboard and composer occlusion; do not derive
-        // a second keyboard height or change scrolling to implement drop bounds.
-        usesStandardTimeline ? nativeTimeline.composerHeight
-            : max(nativeTimeline.composerHeight, timelineScrollView?.adjustedContentInset.bottom ?? 0)
     }
     private var canSendQuickMessage: Bool {
         workspace.sendControlEnabled(connection, sessionID: sessionID)
@@ -1649,7 +1610,7 @@ private struct PadCommandConfirmationView: View {
                 Button("确认执行", role: .destructive) {
                     submitting = true
                     Task {
-                        await workspace.command(connection, stop: false, confirmation: proposal)
+                        await workspace.command(connection, confirmation: proposal)
                         dismiss()
                     }
                 }
@@ -2310,30 +2271,7 @@ private struct PadUserInputCard: View {
     }
 }
 
-private struct PadPinnedChecklist: View {
-    let plan: ConversationExecutionPlan
-    let width: CGFloat
-    let maximumHeight: CGFloat
-    let submit: (ExecutionChecklistCommand) async throws -> Void
-    @State private var expanded = false
 
-    var body: some View {
-        let contentWidth = max(1, width - 24)
-        let card = TaskExecutionChecklist(plan: plan, width: contentWidth, canEdit: plan.continuation != nil,
-            isExpanded: expanded, onToggleExpansion: { expanded.toggle() },
-            compactSummary: plan.checklistSummary, submit: submit)
-        ScrollView {
-            card
-        }
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(height: expanded ? min(maximumHeight, TaskExecutionChecklist.heights(plan: plan, width: contentWidth).expanded) : 20)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .frame(width: width)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
-        .accessibilityIdentifier("conversation-pinned-checklist")
-    }
-}
 
 private struct PadExecutionPlanTimelineCard: View {
     let plan: ConversationExecutionPlan
@@ -2373,6 +2311,7 @@ private struct MobileMessageBubble: View {
     var locateReply: (() -> Void)? = nil
     var groupedMessages: [ClientMessage] = []
     var deliveryState: String? = nil
+    var resend: (() -> Void)? = nil
     let canFork: Bool
     @State private var forkSelection: SessionForkSelection?
     let laneWidth: CGFloat
@@ -2433,6 +2372,9 @@ private struct MobileMessageBubble: View {
     }
     private var messageStatus: UserMessageStatusPresentation? {
         guard fromUser else { return nil }
+        if resend != nil {
+            return UserMessageStatusPresentation(authoritativeStatus: nil, legacyStatus: nil, localDeliveryState: deliveryState)
+        }
         return UserMessageStatusPresentation(
             authoritativeStatus: message.userMessageStatus,
             legacyStatus: message.status,
@@ -2471,7 +2413,7 @@ private struct MobileMessageBubble: View {
             VStack(alignment: fromUser ? .trailing : .leading, spacing: 5) {
                 ConversationOrdinaryMessageCard(id: message.id, fromUser: fromUser,
                     commentary: ConversationPresentationKind.isCommentary(type: message.type, presentationRole: message.presentationRole),
-                    width: cardWidth, status: messageStatus,
+                    width: cardWidth, status: messageStatus, resend: resend,
                     surface: !fromUser && message.messageOrigin == "scheduled_task" ? .interaction : nil,
                     menu: MessageTextCardMenuConfiguration(
                         timestampTitle: timestamp.isEmpty ? nil : "时间：\(timestamp)",

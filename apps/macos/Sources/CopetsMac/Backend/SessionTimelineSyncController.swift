@@ -23,8 +23,7 @@ enum DesktopSessionSync {
         return next
     }
 
-    private static var cachedClient: SessionSyncClient?
-    private static var clientScope: String?
+    private static let binding = SessionSyncBinding()
 
     static func client() async -> SessionSyncClient {
         if BackendClient.shared.settings == nil { await BackendClient.shared.loadSettings() }
@@ -33,19 +32,11 @@ enum DesktopSessionSync {
                                      history: { _, _ in throw ClientConnectionError.invalidCredential })
         }
         let scope = CorptieAppEnvironment.backendBaseURL.absoluteString + "|" + dataRoot
-        if let cachedClient, scope == clientScope { return cachedClient }
-        let cache = try? await SessionSyncCache(scope: scope, key: MacCredentialServices.store.cacheKey(
-            purpose: "timeline-cache", legacyDirectories: MacCredentialServices.legacyRecoveryDirectories))
+        let client = await binding.client(scope: scope, cache: {
+            try? await SessionSyncCache(scope: scope, key: MacCredentialServices.store.cacheKey(
+                purpose: "timeline-cache", legacyDirectories: MacCredentialServices.legacyRecoveryDirectories))
+        }, transport: { try await authenticatedTransport(expectedRoot: dataRoot) })
         guard BackendClient.shared.settings?.dataRoot == dataRoot else { return await Self.client() }
-        if let cachedClient, scope == clientScope { return cachedClient }
-        if let old = cachedClient { Task { await old.shutdown() } }
-        let client = SessionSyncClient(connect: {
-            try await authenticatedTransport(expectedRoot: dataRoot).openSessionSyncSocket()
-        }, history: { id, cursor in
-            try await ClientSessionAPI(transport: authenticatedTransport(expectedRoot: dataRoot)).messages(sessionId: id, before: cursor)
-        }, cache: cache)
-        cachedClient = client
-        clientScope = scope
         return client
     }
 }
@@ -78,6 +69,7 @@ extension BackendClient {
         let source: SessionSyncClient
         if let client { source = client } else { source = await DesktopSessionSync.client() }
         let handle = await source.openSession(session.id)
+        if client == nil { await messageController.restoreFailedMessages(for: session) }
         let state = SessionTimelineRepository.shared.state(for: session.id)
         let observerID = UUID()
         state.historyHandles[observerID] = handle

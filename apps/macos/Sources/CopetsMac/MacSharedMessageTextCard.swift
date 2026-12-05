@@ -274,7 +274,7 @@ struct MacSharedMessageTextCard: View {
     }
 
     static func supports(_ row: AppKitChatTimelineRow) -> Bool {
-        row.withdrawnMessageID == nil && (!row.attachedFailures.isEmpty || row.messageHandlers?.isEmpty == false || row.phaseButtonTitle != nil || row.processStep != nil || row.coordinationEvent != nil || row.coordinationProgress != nil || row.scheduledTrigger != nil || row.userInput != nil || row.executionPlan != nil || supportsProcess(row) || (row.nativeStyle != .process && (!row.showsHeader || row.scheduledMessageSource != nil) && !row.isCollaboration
+        row.failedSubmissionID != nil || row.withdrawnMessageID == nil && (!row.attachedFailures.isEmpty || row.messageHandlers?.isEmpty == false || row.phaseButtonTitle != nil || row.processStep != nil || row.coordinationEvent != nil || row.coordinationProgress != nil || row.scheduledTrigger != nil || row.userInput != nil || row.executionPlan != nil || supportsProcess(row) || (row.nativeStyle != .process && (!row.showsHeader || row.scheduledMessageSource != nil) && !row.isCollaboration
             && row.collaborationRoute == nil && row.processCount == nil && row.expandableTurnId == nil
             && (row.actions.allSatisfy { switch $0.kind { case .locateMessage, .sendMessage: return true; default: return false } } || (row.nativeStyle == .agent
                 && (row.nativeText.contains("```corptie-chart") || row.nativeText.contains("|"))))
@@ -363,7 +363,9 @@ struct MacSharedMessageTextCard: View {
                         source: row.scheduledMessageSource, handlers: row.messageHandlers,
                         canCopy: row.canCopyMessage,
                         forkItemID: row.forkItemID, scrollsUserContent: layout.scrollsUserContent,
-                        presentedMessageStatus: presentedMessageStatus, baseDirectory: baseDirectory,
+                        resend: row.failedSubmissionID.flatMap { messageID in row.sessionID.map { sessionID in
+                            { () -> Void in Task { await BackendClient.shared.messageController.resend(sessionID: sessionID, messageID: messageID) } }
+                        } }, presentedMessageStatus: presentedMessageStatus, baseDirectory: baseDirectory,
                         copy: copy, performAction: performAction, selectText: selectText,
                         contextMenu: contextMenu, onImageGeometryChanged: onImageGeometryChanged)
                 }
@@ -414,6 +416,7 @@ private struct MacOrdinaryMessageCardRegion: View {
     let canCopy: Bool
     let forkItemID: String?
     let scrollsUserContent: Bool
+    let resend: (() -> Void)?
     let presentedMessageStatus: UserMessageStatusPresentation?
     let baseDirectory: String?
     let copy: () -> Void
@@ -437,7 +440,7 @@ private struct MacOrdinaryMessageCardRegion: View {
         }
         let remaining = actions.dropFirst(reply == nil ? 0 : 1)
         return ConversationOrdinaryMessageCard(id: messageID, fromUser: style == .user, commentary: isCommentary,
-            width: cardWidth, status: presentedMessageStatus, surface: surfaceRole, scrollsContent: scrollsUserContent,
+            width: cardWidth, status: presentedMessageStatus, resend: resend, surface: surfaceRole, scrollsContent: scrollsUserContent,
             topInset: contentTopInset + (style == .user && !memoryMarkers.isEmpty ? AppKitChatTimelineRow.memoryMarkerInset : 0),
             source: source, copy: copy) {
             if let reply { ConversationMessageReplySummary(label: reply.label) { performAction(reply) } }

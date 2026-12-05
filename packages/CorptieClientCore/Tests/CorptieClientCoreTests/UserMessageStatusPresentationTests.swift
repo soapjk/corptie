@@ -21,7 +21,6 @@ struct UserMessageStatusPresentationTests {
         #expect(value.queuePosition == nil)
         #expect(value.shortLabel(languageCode: "zh") == "提交中")
         #expect(value.shortLabel(languageCode: "en") == "Submitting")
-        #expect(value.inlineDeliveryDetail(languageCode: "zh") == nil)
         #expect(value.light != .green)
     }
 
@@ -88,19 +87,16 @@ struct UserMessageStatusPresentationTests {
         #expect(cancelled.kind == .cancelled)
     }
 
-    @Test func blockedMessagesExposeTheirReasonInline() throws {
+    @Test func blockedMessagesKeepTheirAccessibleReason() throws {
         let block = try JSONDecoder().decode(ClientExecutionBlock.self,
             from: Data(#"{"code":"SESSION_BUSY","kind":"waiting","message":"上一条消息仍在执行"}"#.utf8))
         let queued = try #require(UserMessageStatusPresentation(authoritativeStatus: "queued",
             legacyStatus: nil, executionBlock: block))
-        #expect(queued.inlineDeliveryDetail(languageCode: "zh") == nil)
         #expect(queued.symbolName == "clock")
         #expect(queued.detail(languageCode: "zh").contains(block.message))
         let unknown = try #require(UserMessageStatusPresentation(authoritativeStatus: "unknown",
             legacyStatus: nil, processingError: "Provider receipt timed out"))
-        #expect(unknown.inlineDeliveryDetail(languageCode: "en")?.contains("Provider receipt timed out") == true)
-        let running = try #require(UserMessageStatusPresentation(authoritativeStatus: "processing", legacyStatus: nil))
-        #expect(running.inlineDeliveryDetail(languageCode: "zh") == nil)
+        #expect(unknown.detail(languageCode: "en").contains("Provider receipt timed out"))
     }
 
 }

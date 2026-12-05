@@ -240,10 +240,18 @@ public final class BackendTransport: Sendable {
         return request
     }
 
-    public func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    func httpResponse(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let prepared = try prepare(request)
-        if let dataHandler {
-            let (data, response) = try await dataHandler(prepared)
+        if let dataHandler { return try await dataHandler(prepared) }
+        guard let session else { throw ClientConnectionError.invalidResponse }
+        let (data, response) = try await session.data(for: prepared)
+        guard let http = response as? HTTPURLResponse else { throw ClientConnectionError.invalidResponse }
+        return (data, http)
+    }
+
+    public func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let (data, response) = try await httpResponse(for: request)
+        if dataHandler != nil {
             if !(200..<300).contains(response.statusCode),
                let body = try? ClientDecodingDiagnostics.decode(ServiceFailureBody.self, from: data, context: "BackendTransport.errorBody") {
                 throw ClientServiceFailure(statusCode: response.statusCode, code: body.code, message: body.message ?? body.error, busyContext: body.busyContext)
@@ -254,16 +262,14 @@ public final class BackendTransport: Sendable {
             }
             return (data, response)
         }
-        guard let session else { throw ClientConnectionError.invalidResponse }
-        let (data, response) = try await session.data(for: prepared)
-        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            ClientFailureDiagnostics.log(NSError(domain: "HTTP", code: http.statusCode, userInfo: ["responseBytes": data.count]), operation: "BackendTransport.httpFailure")
+        if !(200..<300).contains(response.statusCode) {
+            ClientFailureDiagnostics.log(NSError(domain: "HTTP", code: response.statusCode, userInfo: ["responseBytes": data.count]), operation: "BackendTransport.httpFailure")
         }
-        if pairingOnly, let response = response as? HTTPURLResponse, !(200..<300).contains(response.statusCode),
+        if pairingOnly, !(200..<300).contains(response.statusCode),
            let body = try? ClientDecodingDiagnostics.decode(ServiceFailureBody.self, from: data, context: "BackendTransport.pairingErrorBody") {
             throw DevicePairingFailure(code: body.code)
         }
-        if let response = response as? HTTPURLResponse, !(200..<300).contains(response.statusCode),
+        if !(200..<300).contains(response.statusCode),
            let body = try? ClientDecodingDiagnostics.decode(ServiceFailureBody.self, from: data, context: "BackendTransport.errorBody") {
             throw ClientServiceFailure(statusCode: response.statusCode, code: body.code, message: body.message ?? body.error, busyContext: body.busyContext)
         }

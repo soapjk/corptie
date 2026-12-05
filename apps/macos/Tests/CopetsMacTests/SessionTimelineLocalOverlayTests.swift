@@ -101,13 +101,12 @@ final class SessionTimelineLocalOverlayTests: XCTestCase {
             XCTAssertEqual(current.items.last?.text, "instant request", "Publication must happen before sendText returns")
             XCTAssertEqual(current.items.last?.sourceType, "local_submission")
             for _ in 0..<500 where callbacks.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
-            await sender.stopRecovery()
-            XCTAssertEqual(callbacks, ["persisted", rejected ? "rejected" : "retained"])
-            XCTAssertEqual(current.items.contains { $0.sourceType == "local_submission" }, !rejected)
-            XCTAssertEqual(commands.sendFailures[fixture.session.id] != nil, rejected)
+            XCTAssertEqual(callbacks, ["persisted", "rejected"])
+            XCTAssertEqual(current.items.last?.sourceType, "local_delivery_failed")
+            XCTAssertNil(commands.sendFailures[fixture.session.id])
             let records = try await outbox.all()
             XCTAssertEqual(records.count, 1)
-            XCTAssertEqual(records.first?.state, rejected ? .rejected : .waiting)
+            XCTAssertEqual(records.first?.state, .rejected)
         }
     }
 

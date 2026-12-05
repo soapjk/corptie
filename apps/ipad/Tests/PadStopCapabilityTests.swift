@@ -30,7 +30,6 @@ import CorptieClientCore
         #expect(workspace.selectedTimelineReady)
         #expect(workspace.selectedSessionIsRunning)
         #expect(!workspace.stopControlEnabled(connection))
-        #expect(workspace.stopControlReason(connection) == nil)
         await workspace.refreshSelectedCapabilities(connection)
         #expect(workspace.stopControlEnabled(connection))
         #expect(workspace.messages.first?.id == "cached")
@@ -60,12 +59,10 @@ import CorptieClientCore
         let refresh = Task { await workspace.refreshSelectedCapabilities(connection) }
         while await probe.paths.isEmpty { await Task.yield() }
         #expect(workspace.refreshingCapabilities)
-        #expect(workspace.stopControlReason(connection) == nil)
         #expect(!workspace.stopControlEnabled(connection))
         await probe.releaseResponse()
         await refresh.value
         #expect(workspace.stopControlEnabled(connection))
-        #expect(workspace.stopControlReason(connection) == nil)
     }
 
     @Test func oldSelectionResponseCannotOverwriteNewSession() async throws {
@@ -83,17 +80,16 @@ import CorptieClientCore
         #expect(!workspace.refreshingCapabilities)
     }
 
-    @Test func denialAndFailureRemainVisibleButCannotExecute() async throws {
+    @Test func denialAndFailureKeepStopDisabled() async throws {
         for failure in [false, true] {
             let probe = StopCapabilityProbe(denied: true, failure: failure)
             let (connection, workspace) = try fixture(probe)
             await workspace.refreshSelectedCapabilities(connection)
             #expect(workspace.selectedSessionIsRunning)
             #expect(!workspace.stopControlEnabled(connection))
-            #expect(workspace.stopControlReason(connection) == (failure
-                ? "停止能力确认失败，请重新连接后重试" : "not_supported"))
             #expect(!workspace.refreshingCapabilities)
-            await workspace.command(connection, stop: true)
+            workspace.syncActiveTurnID = "turn"
+            await workspace.interruptPage(connection, sessionID: try #require(workspace.selection), turnID: "turn")
             #expect(await probe.paths.count == 1)
         }
     }
@@ -123,7 +119,6 @@ import CorptieClientCore
         #expect(connection.busy)
         workspace.stopSubmissionInFlight = true
         #expect(!workspace.stopControlEnabled(connection))
-        #expect(workspace.stopControlReason(connection) == "正在提交停止请求")
     }
 
     @Test func enteringRunningStateRequiresFreshCapabilitiesWithoutReloadingMessages() async throws {

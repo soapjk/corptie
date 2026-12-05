@@ -6,21 +6,15 @@ extension BackendClient {
     static let quickMessageCache = ClientQuickMessageCache(defaults: CorptieAppEnvironment.userDefaults)
 
     func cancelQueuedMessage(sessionID: String, taskID: String) async throws {
-        var request = URLRequest(url: baseURL.appending(path: "sessions/\(sessionID)/queued-messages/\(taskID)/cancel"))
-        request.httpMethod = "POST"
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            throw BackendError.message(Self.errorMessage(from: data) ?? L10n("Could not cancel queued message."))
-        }
+        try await ClientSessionAPI(transport: DesktopSessionSync.authenticatedTransport())
+            .cancelQueuedMessage(sessionId: sessionID, taskId: taskID)
     }
+
     func endReceiptWait(sessionID: String, taskID: String) async throws {
-        var request = URLRequest(url: baseURL.appending(path: "sessions/\(sessionID)/queued-messages/\(taskID)/end-receipt-wait"))
-        request.httpMethod = "POST"
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-            throw BackendError.message(Self.errorMessage(from: data) ?? "结束等待失败。")
-        }
+        try await ClientSessionAPI(transport: DesktopSessionSync.authenticatedTransport())
+            .cancelQueuedMessage(sessionId: sessionID, taskId: taskID, endReceiptWait: true)
     }
+
     func withdrawMessage(sessionID: String, messageID: String) async throws {
         var request = URLRequest(url: baseURL.appendingPathComponent("sessions")
             .appendingPathComponent(sessionID).appendingPathComponent("messages")
@@ -32,27 +26,13 @@ extension BackendClient {
         }
     }
     func deleteUnreceivedMessage(sessionID: String, messageID: String) async throws {
-        var request = URLRequest(url: baseURL.appendingPathComponent("sessions")
-            .appendingPathComponent(sessionID).appendingPathComponent("messages").appendingPathComponent(messageID))
-        request.httpMethod = "DELETE"
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-            throw BackendError.message(Self.errorMessage(from: data) ?? "删除未完成，请刷新状态后重试。")
-        }
+        try await ClientSessionAPI(transport: DesktopSessionSync.authenticatedTransport())
+            .deleteUnreceivedMessage(sessionId: sessionID, messageId: messageID)
     }
 
     func quickMessages(for sessionID: String) async throws -> ClientQuickMessageRecommendations {
-        var request = URLRequest(url: baseURL.appending(path: "sessions/\(sessionID)/quick-messages"))
-        request.timeoutInterval = 8
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            if let http = response as? HTTPURLResponse, [502, 503, 504].contains(http.statusCode) {
-                throw URLError(.resourceUnavailable)
-            }
-            throw ClientConnectionError.invalidResponse
-        }
-        let result = try JSONDecoder().decode(ClientQuickMessageRecommendations.self, from: data)
-        return try result.validated()
+        try await ClientSessionAPI(transport: DesktopSessionSync.authenticatedTransport())
+            .quickMessages(sessionId: sessionID)
     }
     func sendMessage(
         _ text: String,

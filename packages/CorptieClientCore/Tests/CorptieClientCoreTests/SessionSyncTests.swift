@@ -5,6 +5,30 @@ import Testing
 
 @Suite(.timeLimit(.minutes(1)))
 struct SessionSyncTests {
+    @MainActor @Test func routeSharesOneClientUntilRetired() async {
+        let binding = SessionSyncBinding()
+        var preparations = 0
+        @MainActor func open(_ scope: String) async -> SessionSyncClient {
+            await binding.client(scope: scope, cache: {
+                preparations += 1
+                await Task.yield()
+                return nil
+            }, transport: { throw CancellationError() })
+        }
+        let first = Task { @MainActor in await open("A") }
+        let second = Task { @MainActor in await open("A") }
+        let (a, b) = await (first.value, second.value)
+        #expect(a === b)
+        #expect(preparations == 1)
+        let other = await open("B")
+        #expect(other !== a)
+        binding.retire()
+        let reopened = await open("B")
+        #expect(reopened !== other)
+        #expect(preparations == 3)
+        binding.retire()
+    }
+
     private func json(_ string: String) throws -> SyncValue {
         try JSONDecoder().decode(SyncValue.self, from: Data(string.utf8))
     }

@@ -147,7 +147,7 @@ struct PadMessageDeliveryTests {
         #expect(await harness.posts == 0)
         #expect(try await outbox.all().first?.state == .blocked)
         #expect(try await outbox.all().first?.text == "keep me")
-        #expect(workspace.deliveryIssues["session"] == record.id)
+        #expect(workspace.outgoingStates[record.messageID] == "发送失败")
     }
 
     @Test func unsupportedBackendDoesNotSilentlyFallBackToUnreliableSend() async throws {
@@ -161,16 +161,17 @@ struct PadMessageDeliveryTests {
         connection.connected = true
         workspace.capabilities = try JSONDecoder().decode(ClientSessionCapabilities.self, from: Data(
             #"{"schemaVersion":1,"sessionId":"session","readMessages":true,"send":{"available":true},"stop":{"available":false}}"#.utf8))
-        await workspace.command(connection, stop: false)
+        await workspace.command(connection)
         #expect(workspace.drafts["session"] == "keep draft")
         #expect(workspace.status.contains("身份一致"))
         #expect(workspace.pending == nil)
     }
-    @Test(arguments: [false, true])
-    func restartedOutboxOnlyChecksReceiptForAttemptedMessage(loseAcknowledgement: Bool) async throws {
+    @Test(arguments: [0, 1, 2])
+    func restartShowsFailureUntilManualConfirmation(scenario: Int) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let harness = DeliveryHarness(loseAcknowledgement: loseAcknowledgement)
+        let loseAcknowledgement = scenario == 1
+        let harness = DeliveryHarness(loseAcknowledgement: loseAcknowledgement, alwaysDrop: scenario == 2)
         let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1:4311")!)
         let transport = BackendTransport(endpoint: endpoint, data: { request in try await harness.handle(request) },
             bytes: { _ in throw URLError(.notConnectedToInternet) },
@@ -178,24 +179,35 @@ struct PadMessageDeliveryTests {
         let connection = PadConnection(transportOverride: transport, credentials: .init(serverId: "server", deviceId: "device",
             accessToken: "test", refreshToken: "test", accessExpiresAt: .greatestFiniteMagnitude, refreshExpiresAt: .greatestFiniteMagnitude))
         connection.serverID = "server"; connection.connected = true
-        let outbox = ReliableMessageOutbox(directory: directory, key: SymmetricKey(size: .bits256))
+        let key = SymmetricKey(size: .bits256)
+        let outbox = ReliableMessageOutbox(directory: directory, key: key)
         let name = "delivery-tests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
-        let workspace = PadWorkspace(defaults: defaults, messageOutbox: outbox)
+        let workspace = PadWorkspace(defaults: defaults, messageOutbox: ReliableMessageOutbox(directory: directory, key: key))
         workspace.selection = "session"
         var record = ReliableOutgoingMessage(serverID: "server", deviceID: "device", sessionID: "session",
             displaySessionID: "session", text: "hello")
-        record.submissionStartedAt = Date()
+        record.sessionSyncVersion = 1
         try await outbox.save(record)
         if loseAcknowledgement { await harness.accept(record.id) }
         await workspace.runMessageDelivery(connection)
         #expect(await harness.requestIDs.isEmpty)
-        #expect(await harness.receiptReads == [record.id])
+        #expect(await harness.receiptReads.isEmpty)
+        #expect(workspace.outgoingStates[record.messageID] == "发送失败")
+        await workspace.retryFailedMessage(connection, sessionID: "session", messageID: record.messageID)
+        await workspace.messageDeliveryLifetime.waitForCurrentWorker()
+        if scenario == 2 {
+            #expect(await harness.requestIDs == Array(repeating: record.id, count: 3))
+            #expect(workspace.outgoingStates[record.messageID] == "发送失败")
+            return
+        }
+        #expect(try await workspace.messageOutbox.all().isEmpty)
         if loseAcknowledgement {
-            #expect(try await outbox.all().isEmpty)
+            #expect(await harness.receiptReads == [record.id])
+            #expect(await harness.requestIDs.isEmpty)
         } else {
-            #expect(try await outbox.all().first?.state == .rejected)
+            #expect(await harness.requestIDs == [record.id, record.id])
         }
     }
 
@@ -227,8 +239,29 @@ struct PadMessageDeliveryTests {
         #expect(PadWorkspace.deliveryFailureIsPermanent(ClientServiceFailure(statusCode: 410, code: "MESSAGE_EXPIRED")))
         #expect(PadWorkspace.deliveryFailureIsPermanent(CloudRelayTransportError.responseTooLarge))
         #expect(!PadWorkspace.deliveryFailureIsPermanent(CloudRelayTransportError.disconnected))
-        #expect(PadWorkspace.retryInterval(attempt: 1, jitter: 1) == 1)
-        #expect(PadWorkspace.retryInterval(attempt: 100, jitter: 1) == 30)
+    }
+
+    @Test func offlineDeliveryWaitsWithoutConsumingAnyAttempt() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outbox = ReliableMessageOutbox(directory: directory, key: SymmetricKey(size: .bits256))
+        let record = ReliableOutgoingMessage(serverID: "server", deviceID: "device", sessionID: "session",
+            displaySessionID: "session", text: "hello")
+        try await outbox.save(record)
+        let workspace = PadWorkspace(messageOutbox: outbox)
+        let probe = FailedDeliveryProbe()
+        let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
+            data: { _ in try await probe.fail() }, bytes: { _ in throw URLError(.cancelled) })
+        let connection = PadConnection(transportOverride: transport, credentials: .init(serverId: "server",
+            deviceId: "device", accessToken: "test", refreshToken: "test",
+            accessExpiresAt: .greatestFiniteMagnitude, refreshExpiresAt: .greatestFiniteMagnitude))
+        connection.serverID = "server"
+        connection.connected = false
+        await workspace.runMessageDelivery(connection)
+        let waiting = try #require(try await outbox.all().first)
+        #expect(waiting.state == .waiting)
+        #expect(await probe.count == 0)
+        #expect(workspace.outgoingStates[record.messageID] == "已保存，等待发送")
     }
 
     @Test func failedMessageIsNotSubmittedAgain() async throws {
@@ -332,10 +365,15 @@ private actor DeliveryHarness {
     func accept(_ id: String) { accepted.insert(id) }
     var accepted = Set<String>()
     var admissions: Int { accepted.count }
-    init(loseAcknowledgement: Bool) { self.loseAcknowledgement = loseAcknowledgement }
+    let alwaysDrop: Bool
+    init(loseAcknowledgement: Bool, alwaysDrop: Bool = false) {
+        self.loseAcknowledgement = loseAcknowledgement
+        self.alwaysDrop = alwaysDrop
+    }
     func synchronizedSend(id: String, text: String) -> Bool {
         requestIDs.append(id)
         texts.append(text)
+        if alwaysDrop { return false }
         if loseAcknowledgement || requestIDs.count > 1 { accepted.insert(id) }
         return requestIDs.count > 1
     }
@@ -370,5 +408,13 @@ private actor DeliveryHarness {
         } else { throw URLError(.cancelled) }
         return (try JSONSerialization.data(withJSONObject: response), HTTPURLResponse(url: request.url!,
             statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!)
+    }
+}
+
+private actor FailedDeliveryProbe {
+    var count = 0
+    func fail() throws -> (Data, HTTPURLResponse) {
+        count += 1
+        throw URLError(.timedOut)
     }
 }

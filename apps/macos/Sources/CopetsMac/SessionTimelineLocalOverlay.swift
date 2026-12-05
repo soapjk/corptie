@@ -18,7 +18,7 @@ final class SessionTimelineLocalOverlay {
         to session: TaskSession,
         residentDetail: SessionTimelineSnapshot?,
         now: String,
-        submitting: Bool = false
+        submitting: Bool = false, failed: Bool = false
     ) -> SessionTimelineSnapshot {
         let threadId = session.external?.threadId ?? session.id
         let item = CodexThreadItem(
@@ -29,11 +29,11 @@ final class SessionTimelineLocalOverlay {
             title: "User",
             text: text,
             options: nil,
-            status: "queued",
+            status: failed ? "failed" : "queued",
             createdAt: now,
             images: images,
             localDraftImages: localImages,
-            sourceType: submitting ? "local_submission" : "local_acknowledgement"
+            sourceType: failed ? "local_delivery_failed" : submitting ? "local_submission" : "local_acknowledgement"
         )
         pendingUserMessagesBySessionID[session.id]?.removeAll { $0.id == messageID }
         pendingUserMessagesBySessionID[session.id, default: []].append(item)
@@ -51,7 +51,7 @@ final class SessionTimelineLocalOverlay {
         pendingUserMessagesBySessionID[sessionID]?.removeAll { $0.id == messageID }
         guard let detail else { return nil }
         return Self.detailWithItems(detail, items: detail.items.filter {
-            !($0.id == messageID && $0.sourceType == "local_submission")
+            !($0.id == messageID && ($0.sourceType == "local_submission" || $0.sourceType == "local_delivery_failed"))
         })
     }
 
@@ -187,7 +187,7 @@ final class SessionTimelineLocalOverlay {
     }
 
     private func isLocalOverlay(_ item: CodexThreadItem) -> Bool {
-        item.sourceType == "local_submission" || item.sourceType == "local_acknowledgement"
+        item.sourceType == "local_delivery_failed" || item.sourceType == "local_submission" || item.sourceType == "local_acknowledgement"
     }
 }
 

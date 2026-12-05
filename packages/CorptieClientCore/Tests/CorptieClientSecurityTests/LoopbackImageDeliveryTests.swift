@@ -68,7 +68,6 @@ final class LoopbackImageDeliveryTests: XCTestCase {
         let bytes = Data([1, 2, 3, 4])
         _ = try await sender.send(request(id), baseURL: base, sessionID: "session", messageID: id,
             images: [.init(fileName: "clipboard.png", data: bytes)], onPersisted: { await server.markPersisted() })
-        await sender.stopRecovery()
         let ids = await server.importIDs
         let received = await server.receivedImages
         let posts = await server.posts
@@ -114,12 +113,8 @@ final class LoopbackImageDeliveryTests: XCTestCase {
             _ = try await sender.sendInitialMessage(baseURL: base, sessionID: "session", messageID: "message:" + id,
                 deliveryID: "delivery:" + id, text: "hello", managedPaths: [], images: [.init(fileName: "image.png", data: bytes)])
             XCTFail("First receipt should be lost")
-        } catch LoopbackSubmissionError.awaitingConfirmation {}
-        for _ in 0..<100 {
-            if try await outbox.record(id: id) == nil { break }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        await sender.stopRecovery()
+        } catch let error as URLError { XCTAssertEqual(error.code, .networkConnectionLost) }
+        _ = try await sender.resend(baseURL: base, sessionID: "session", messageID: "message:" + id)
         let ids = await receiver.ids
         let images = await receiver.received
         XCTAssertEqual(ids, [id])
@@ -151,10 +146,9 @@ final class LoopbackImageDeliveryTests: XCTestCase {
         operation.cancel()
         do { _ = try await operation.value; XCTFail("Cancellation cannot confirm delivery") }
         catch LoopbackSubmissionError.awaitingConfirmation {}
-        await sender.stopRecovery()
         let pending = try await outbox.all()
         XCTAssertEqual(pending.count, 1)
-        XCTAssertEqual(pending.first?.state, .waiting)
+        XCTAssertEqual(pending.first?.state, .rejected)
     }
 
     func testUnavailableBackendKeepsBytesAcrossOutboxReopenAndResumesWithoutOriginal() async throws {
@@ -170,20 +164,18 @@ final class LoopbackImageDeliveryTests: XCTestCase {
             _ = try await sender.send(request(id), baseURL: base, sessionID: "session", messageID: id,
                 images: [.init(fileName: "clipboard.png", data: bytes)], onPersisted: { await server.markPersisted() })
             XCTFail("An offline send must remain pending")
-        } catch LoopbackSubmissionError.awaitingConfirmation {}
-        await sender.stopRecovery()
+        } catch {}
         let reopened = ReliableMessageOutbox(directory: root, key: key)
         let pending = try await reopened.all()
         XCTAssertEqual(pending.count, 1)
         XCTAssertEqual(pending.first?.images.first?.data, bytes)
         await server.setOnline(true)
         let resumed = LoopbackMessageSender(outbox: reopened, transport: { try await server.respond($0) })
-        await resumed.resume(baseURL: base)
-        for _ in 0..<100 {
-            if try await reopened.all().isEmpty { break }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        await resumed.stopRecovery()
+        let failed = try await resumed.failedSubmissions(baseURL: base, sessionID: "session")
+        XCTAssertEqual(failed.map(\.messageID), [id])
+        let before = await server.posts
+        XCTAssertEqual(before, 0)
+        _ = try await resumed.resend(baseURL: base, sessionID: "session", messageID: id)
         let remaining = try await reopened.all()
         let posts = await server.posts
         XCTAssertTrue(remaining.isEmpty)

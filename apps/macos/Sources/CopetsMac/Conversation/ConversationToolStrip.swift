@@ -3,28 +3,14 @@ import CorptieClientCore
 import CorptieConversation
 
 struct ConversationToolStrip<QuickMessages: View>: View {
-    enum Tool: String {
-        case checklist = "清单", children = "子任务", quick = "快捷消息", notices = "通知"
-
-        var symbol: String {
-            switch self {
-            case .checklist: "checklist"
-            case .children: "list.bullet.indent"
-            case .quick: "text.bubble"
-            case .notices: "bell"
-            }
-        }
-    }
-
     let sessionID: String
     let taskID: String?
     let plan: ConversationExecutionPlan?
     let hasDeliveries: Bool
     let showsQuickMessages: Bool
     let delivery: AnyView?
-    @ViewBuilder let quickMessages: () -> QuickMessages
+    @ViewBuilder let quickMessages: (ConversationQuickPanel) -> QuickMessages
     @ObservedObject private var entities = EntityAPIClient.shared
-    @State private var selected: Tool?
     @State private var columns = 1
     private var parent: CorptieTask? { taskID.flatMap(entities.task) }
     private let inbox = OperationNotificationManager.shared
@@ -32,117 +18,43 @@ struct ConversationToolStrip<QuickMessages: View>: View {
     var body: some View {
         let count = parent?.hierarchy?.childCount ?? 0
         let notices = (inbox.noticesBySession[sessionID] ?? [])
-        let _ = prepareCollapsedChecklist()
-        VStack(alignment: .leading, spacing: 6) {
-            if let selected { card(selected) }
-            HStack(spacing: 6) {
-                if let plan, plan.closed != true {
-                    pill(.checklist, "\(plan.completedCount ?? 0)/\(plan.steps.count)")
-                } else if hasDeliveries { pill(.checklist) }
-                if count > 0 {
-                    pill(.children, "\(count)", running: (parent?.hierarchy?.runningChildCount ?? 0) > 0)
-                }
-                if showsQuickMessages { pill(.quick) }
-                if !notices.isEmpty { pill(.notices, "\(notices.count)") }
-                Spacer(minLength: 0)
+        ConversationShortcutBar(checklistBadge: plan.flatMap { $0.closed == true ? nil : "\($0.completedCount ?? 0)/\($0.steps.count)" } ?? (hasDeliveries ? "" : nil),
+            childCount: count, runningChildren: (parent?.hierarchy?.runningChildCount ?? 0) > 0,
+            noticeCount: notices.count, showsQuickMessages: showsQuickMessages,
+            background: Color(nsColor: .windowBackgroundColor), control: Color(nsColor: .controlBackgroundColor), quickMessages: quickMessages) { tool, close in
+            switch tool {
+            case .quick: EmptyView()
+            case .checklist:
+                if let plan, plan.closed != true, let taskID {
+                    DesktopExecutionChecklistContent(plan: plan, taskID: taskID, columns: columns,
+                        maximumScrollHeight: 260, isExpanded: true, deliveryControl: delivery)
+                } else { delivery }
+            case .children:
+                if let parent { ConversationChildList(parent: parent, close: close) }
+            case .notices:
+                ScrollView {
+                    LazyVStack(alignment: .leading) {
+                        ForEach((inbox.noticesBySession[sessionID] ?? []), id: \.id) { notice in
+                            Button {
+                                close()
+                                var info = ["operationEventId": notice.id]
+                                info["messageId"] = notice.decisionMessageID
+                                inbox.handleResponse(info)
+                            } label: {
+                                VStack(alignment: .leading) {
+                                    Text(L10n(notice.name))
+                                    Text(notice.summary).foregroundStyle(.secondary).lineLimit(2)
+                                }.frame(maxWidth: .infinity, alignment: .leading)
+                            }.buttonStyle(.plain)
+                            Divider()
+                        }
+                    }
+                }.frame(maxHeight: 260).fixedSize(horizontal: false, vertical: true)
             }
-            .font(.caption.weight(.medium))
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("快捷按钮")
         }
-        .padding(.bottom, 4)
         .onGeometryChange(for: Int.self) { TaskExecutionChecklist.columns(for: $0.size.width - 28) } action: { columns = $0 }
     }
 
-    private func prepareCollapsedChecklist() {
-        guard selected != .checklist, let plan, plan.closed != true, plan.taskId != nil else { return }
-        _ = NativePlanChecklistHeightCache.shared.taskHeight(of: plan, columns: columns, expanded: true)
-    }
-
-    private func pill(_ tool: Tool, _ badge: String = "", running: Bool = false) -> some View {
-        Button { selected = selected == tool ? nil : tool } label: {
-            HStack(spacing: 4) {
-                if running { ProgressView().controlSize(.mini) }
-                Image(systemName: tool.symbol)
-                    .imageScale(.small)
-                    .accessibilityHidden(true)
-                Text(tool.rawValue)
-                if !badge.isEmpty { Text(badge).monospacedDigit() }
-            }
-            .fixedSize().padding(.horizontal, 9).frame(height: 26)
-            .foregroundStyle(selected == tool ? Color(nsColor: .windowBackgroundColor) : .primary)
-            .background(selected == tool ? Color.primary : Color(nsColor: .controlBackgroundColor), in: Capsule())
-            .overlay(Capsule().strokeBorder(.secondary.opacity(0.18)))
-        }
-        .buttonStyle(.plain)
-        .onDisappear { if selected == tool { selected = nil } }
-    }
-
-    private func card(_ tool: Tool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
-        return VStack(alignment: .leading, spacing: 10) {
-            if tool == .quick {
-                HStack(alignment: .top, spacing: 8) {
-                    quickMessages().environment(\.wrapsConversationQuickMessages, true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    closeButton
-                }
-            } else {
-                HStack {
-                    Text(tool.rawValue).font(.headline)
-                    Spacer()
-                    closeButton
-                }
-                panel(tool)
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            shape.fill(Color(nsColor: .textBackgroundColor))
-                .shadow(color: .black.opacity(0.08), radius: 3, y: 1)
-        }
-        .overlay(shape.strokeBorder(.secondary.opacity(0.16)).allowsHitTesting(false))
-        .environment(\.solidConversationChrome, true)
-    }
-
-    private var closeButton: some View {
-        Button { selected = nil } label: { Image(systemName: "xmark") }
-            .buttonStyle(.plain).accessibilityLabel("关闭")
-            .keyboardShortcut(.cancelAction)
-    }
-
-    @ViewBuilder private func panel(_ tool: Tool) -> some View {
-        switch tool {
-        case .quick: EmptyView()
-        case .checklist:
-            if let plan, plan.closed != true, let taskID {
-                DesktopExecutionChecklistContent(plan: plan, taskID: taskID, columns: columns,
-                    maximumScrollHeight: 260, isExpanded: true, deliveryControl: delivery)
-            } else { delivery }
-        case .children:
-            if let parent { ConversationChildList(parent: parent, close: { selected = nil }) }
-        case .notices:
-            ScrollView {
-                LazyVStack(alignment: .leading) {
-                    ForEach((inbox.noticesBySession[sessionID] ?? []), id: \.id) { notice in
-                        Button {
-                            selected = nil
-                            var info = ["operationEventId": notice.id]
-                            info["messageId"] = notice.decisionMessageID
-                            inbox.handleResponse(info)
-                        } label: {
-                            VStack(alignment: .leading) {
-                                Text(L10n(notice.name))
-                                Text(notice.summary).foregroundStyle(.secondary).lineLimit(2)
-                            }.frame(maxWidth: .infinity, alignment: .leading)
-                        }.buttonStyle(.plain)
-                        Divider()
-                    }
-                }
-            }.frame(maxHeight: 260).fixedSize(horizontal: false, vertical: true)
-        }
-    }
 }
 
 private struct ConversationChildList: View {

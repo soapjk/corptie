@@ -5,7 +5,6 @@ import XCTest
 @MainActor
 final class SessionSwitchingPreferencesTests: XCTestCase {
     func testResidencyIsAlwaysEnabledWithEightPages() {
-        XCTAssertTrue(UnifiedConsoleView.usesResidentPages)
         XCTAssertEqual(SessionSwitchingPreferences.maximumResidentPages, 8)
     }
 

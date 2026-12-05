@@ -162,6 +162,7 @@ public struct MessageTextCard<Content: View>: View {
     private let cardHeight: CGFloat?
     private let status: UserMessageStatusPresentation?
     private let scrollsContent: Bool
+    private var resend: (() -> Void)? = nil
     private let rendersStatusGlow: Bool
     private let copy: () -> Void
     private let contextMenu: MessageTextCardMenuConfiguration?
@@ -194,7 +195,7 @@ public struct MessageTextCard<Content: View>: View {
     /// user explicitly chooses the menu's text-selection action.
     public init(messageID: String, role: Role, timestamp: String, showsActions: Bool,
                 actionsAlwaysVisible: Bool, cardWidth: CGFloat? = nil, cardHeight: CGFloat? = nil,
-                status: UserMessageStatusPresentation? = nil, surfaceRole: ConversationSurfaceRole? = nil, scrollsContent: Bool = false,
+                status: UserMessageStatusPresentation? = nil, resend: (() -> Void)? = nil, surfaceRole: ConversationSurfaceRole? = nil, scrollsContent: Bool = false,
                 contentTopInset: CGFloat = MessageCardMetrics.contentInset,
                 contextMenu: MessageTextCardMenuConfiguration?,
                 copy: @escaping () -> Void,
@@ -204,6 +205,7 @@ public struct MessageTextCard<Content: View>: View {
         self.cardWidth = cardWidth; self.cardHeight = cardHeight
         self.status = status
         self.contentTopInset = max(0, contentTopInset)
+        self.resend = resend
         self.contextMenu = contextMenu
         self.rendersStatusGlow = false
         self.surfaceRole = surfaceRole
@@ -304,18 +306,11 @@ public struct MessageTextCard<Content: View>: View {
                     }
                 }
                 .overlay(alignment: .bottomLeading) {
-                    if role == .user, let status { UserMessageStatusIcon(status: status) }
+                    if role == .user, let resend {
+                        FailedMessageResendButton(resend: resend).id(messageID)
+                    } else if role == .user, let status { UserMessageStatusIcon(status: status) }
                 }
                 .accessibilityValue(status?.detail(languageCode: Locale.current.language.languageCode?.identifier ?? "en") ?? "")
-            #if os(iOS)
-            if let status, let detail = status.inlineDeliveryDetail(languageCode: Locale.preferredLanguages.first ?? "en") {
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(status.tone == .red ? Color.red : Color.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: cardWidth, alignment: .trailing)
-            }
-            #endif
             if showsActions {
                 HStack(spacing: 6) {
                     if showsActions {
@@ -571,5 +566,27 @@ public struct ConversationMessageActions<Items: RandomAccessCollection>: View wh
             }
         }
         .scrollIndicators(.hidden)
+    }
+}
+
+
+private struct FailedMessageResendButton: View {
+    let resend: () -> Void
+    @State private var confirming = false
+
+    var body: some View {
+        Button { confirming = true } label: {
+            Image(systemName: "exclamationmark.circle.fill")
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(.white, .red)
+                .frame(width: UserMessageStatusIcon.targetSize, height: UserMessageStatusIcon.targetSize)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("发送失败，重发消息")
+        .alert("确认重发这条消息？", isPresented: $confirming) {
+            Button("取消", role: .cancel) {}
+            Button("重发", action: resend)
+        }
     }
 }
