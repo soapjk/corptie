@@ -825,7 +825,7 @@ struct SessionConversationSurface: View {
             SessionConversationHeaderSurface(session: renderInputs.session, historicalWorkspacePath: displayedTimelineSnapshot?.cwd,
                 backendClient: backendClient, repositoryStatus: renderInputs.repositoryStatus,
                 showsHistoricalThread: renderInputs.historicalThreadID != nil,
-                hasPendingScheduledWake: renderInputs.tasks.first { $0.id == renderInputs.session.taskId }?.hasPendingScheduledWake == true,
+                hasPendingScheduledWake: renderInputs.session.showsScheduledWake(in: renderInputs.tasks),
                 providers: renderInputs.providers, renderInputs: renderInputs)
         } else {
             DetailHeaderView(session: selectedSession, historicalWorkspacePath: displayedTimelineSnapshot?.cwd)

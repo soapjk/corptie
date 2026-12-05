@@ -100,6 +100,15 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         }
     }
 
+    func testProjectDiscussionHeaderReflectsSessionWakeWithoutTask() throws {
+        var discussion = try session("discussion", projectID: "cop")
+        XCTAssertFalse(discussion.showsScheduledWake(in: []))
+        discussion.hasPendingScheduledWake = true
+        XCTAssertTrue(discussion.showsScheduledWake(in: []))
+        discussion.hasPendingScheduledWake = false
+        XCTAssertFalse(discussion.showsScheduledWake(in: []))
+    }
+
     private func session(_ id: String, projectID: String? = nil, taskID: String? = nil) throws -> TaskSession {
         var value = try JSONDecoder().decode(TaskSession.self, from: Data("""
         {"id":"\(id)","title":"\(id)","agent":"provider-neutral","status":"complete",
