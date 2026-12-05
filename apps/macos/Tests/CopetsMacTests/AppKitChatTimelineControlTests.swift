@@ -547,9 +547,20 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         manager.schedule(prefix as NSString, from: 0, now: 10)
         let complete = prefix + "‍💻好"
         manager.schedule(complete as NSString, from: (prefix as NSString).length, now: 10.1)
-        XCTAssertEqual(manager.fades.count, 72)
-        XCTAssertEqual(manager.fades.last!.start, 10 + 71 * 0.020, accuracy: 0.000001)
-        XCTAssertEqual((complete as NSString).substring(with: manager.fades[70].characters), "👩‍💻")
+        let text = complete as NSString
+        XCTAssertEqual(manager.fades.map { text.substring(with: $0.characters) }.joined(), complete)
+        for fade in manager.fades {
+            XCTAssertEqual(text.rangeOfComposedCharacterSequences(for: fade.characters), fade.characters)
+        }
+        XCTAssertLessThanOrEqual(manager.fades.last!.start + ConversationAppendLayoutManager.fadeDuration, 10.400001)
+        manager.reset()
+        let long = String(repeating: "一段很长的文字👩‍💻", count: 10000) as NSString
+        manager.schedule(long, from: 0, now: 20)
+        XCTAssertLessThanOrEqual(manager.fades.count, 12)
+        XCTAssertEqual(NSMaxRange(manager.fades.last!.characters), long.length)
+        XCTAssertGreaterThan(manager.fades.last!.start, 20)
+        manager.advance(to: 20.401)
+        XCTAssertEqual(manager.first, manager.fades.count)
     }
 
     func testStreamingGlyphOpacityRisesContinuouslyAndSettles() {
