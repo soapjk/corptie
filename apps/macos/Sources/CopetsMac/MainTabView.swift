@@ -703,16 +703,20 @@ final class AppTabRouter: ObservableObject {
             selectTab(tab)
             return
         }
-        let state = BackendClient.shared.appState
         let workspace = session.external?.workspace
-        let project = state.projects.first { $0.id == session.projectId }
-        let repositoryID = workspace?.repositoryId ?? project.flatMap { project in
-            state.repositories.first { $0.workspaceId == project.workspaceId }?.id
-        }
+        let repositoryID = workspace?.repositoryId?.trimmingCharacters(in: .whitespacesAndNewlines)
         let path = workspace?.path ?? session.external?.cwd
-        guard repositoryID != nil || workspace?.id != nil || path != nil else {
-            selectTab(tab)
-            return
+        if repositoryID?.isEmpty != false && workspace?.id == nil && workspace?.repositoryPath == nil {
+            let state = BackendClient.shared.appState
+            // Project inventory only distinguishes a repository-free Work. It never supplies a navigation ID.
+            if session.projectId == nil || (state.isReachable && state.syncError == nil
+                && session.projectId.flatMap({ state.project($0) }).map({ project in
+                    !state.state.repositories.values.contains { $0.workspaceId == project.workspaceId }
+                }) == true) {
+                pendingWorktreeNavigation = nil
+                selectTab(tab)
+                return
+            }
         }
         pendingWorktreeNavigation = WorktreeNavigationRequest(target: .init(
             repositoryId: repositoryID, worktreeId: workspace?.id, worktreePath: path,

@@ -2,6 +2,23 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 
+import { SessionReadRepository } from "../src/store/repositories/sessionReadRepository.mjs";
+
+test("session summary uses the live route even when the saved workspace is missing or stale", () => {
+  const reader = new SessionReadRepository({});
+  const row = { id: "session:test", projection_logical_session_id: "logical:test",
+    projection_active_workspace_id: "wt:current", projection_repository_id: "repo:current",
+    projection_bound_cwd: "/current", projection_binding_agent_id: null };
+  const expected = { id: "wt:current", repositoryId: "repo:current", path: "/current" };
+  assert.deepEqual(reader.rowToSession(row).external.workspace, expected);
+  const stale = { ...row, raw_json: JSON.stringify({ workspace: {
+    id: "wt:old", repositoryId: "repo:old", branchName: "old-branch", path: "/old"
+  } }) };
+  assert.deepEqual(reader.rowToSession(stale).external.workspace, expected);
+  assert.equal(reader.rowToSession({ ...stale, projection_active_workspace_id: null,
+    projection_repository_id: null }).external.workspace, null);
+});
+
 test("route creation rolls back partial binding activation and permits retry with the same identity", async () => {
   const store = new CorptieStore({
     dbPath: ":memory:", configPath: "/unused-route-repository-config", manageProcessEnvironment: false

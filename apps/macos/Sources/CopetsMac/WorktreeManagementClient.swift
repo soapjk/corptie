@@ -201,6 +201,10 @@ final class WorktreeManagementClient: ObservableObject {
     @discardableResult
     func navigate(to target: WorktreeNavigationTarget) async -> Bool {
         guard !isMutating else { return false }
+        if target.fromSessionTab && target.repositoryId?.isEmpty != false {
+            errorMessage = L10n("无法读取当前会话绑定的仓库 ID。")
+            return true
+        }
         let knownRepository = repositories.contains { $0.id == target.repositoryId }
         isLoading = detail == nil
         defer { isLoading = false }
@@ -217,59 +221,52 @@ final class WorktreeManagementClient: ObservableObject {
             let hintedRepositoryId = target.repositoryId.flatMap { targetId in
                 repositories.first(where: { $0.id == targetId })?.id
             }
-            let currentRepositoryId: String?
-            if let currentId = detail?.repository.id,
-               repositories.contains(where: { $0.id == currentId }) {
-                currentRepositoryId = currentId
+            // A navigation request may inspect one repository. Missing workspace
+            // information must never turn a selection into a repository scan.
+            let repositoryId: String
+            if let hintedRepositoryId {
+                repositoryId = hintedRepositoryId
+            } else if target.jobId != nil || target.repositoryId != nil {
+                errorMessage = L10n("找不到指定仓库。")
+                return true
+            } else if let current = selection.repositoryId ?? repositories.first?.id {
+                repositoryId = current
             } else {
-                currentRepositoryId = nil
-            }
-            var candidateIds: [String] = []
-            for id in [hintedRepositoryId, currentRepositoryId].compactMap({ $0 }) + repositories.map(\.id) {
-                if !candidateIds.contains(id) { candidateIds.append(id) }
-            }
-
-            if target.fromSessionTab && hintedRepositoryId == nil && target.repositoryId != nil {
-                await activate()
                 return true
             }
-            if target.jobId != nil || (target.fromSessionTab && hintedRepositoryId != nil) { candidateIds = hintedRepositoryId.map { [$0] } ?? [] }
-            for repositoryId in candidateIds {
-                guard !Task.isCancelled else { return false }
-                if selection.repositoryId != repositoryId {
-                    gitHubPushInspectionTask?.cancel()
-                    discardCandidateReview()
-                    selection.repositoryId = repositoryId
-                    selection.worktreeId = nil
-                    detail = nil
-                    repositoryStatus = nil
-                    job = nil
-                }
-                await loadRepository(repositoryId, force: !target.fromSessionTab, presentsLoadingState: target.fromSessionTab)
-                guard !Task.isCancelled else { return false }
-                guard detail?.repository.id == repositoryId,
-                      let worktrees = detail?.inventory.worktrees else { continue }
-                if let jobId = target.jobId, target.repositoryId == repositoryId {
-                    let envelope: WorktreeIntegrationJobEnvelope = try await get("worktree-management/jobs/\(jobId)")
-                    guard envelope.job.repositoryId == repositoryId else { return false }
-                    applyJob(envelope.job)
-                    selection.worktreeId = target.matchingWorktree(in: worktrees)?.worktreeId
-                    return true
-                }
-                if target.worktreeId == nil, target.worktreePath == nil {
-                    lastAutomaticRefreshAt = now()
-                    return true
-                }
-                guard let match = target.matchingWorktree(in: worktrees) else {
-                    if target.fromSessionTab && hintedRepositoryId == repositoryId { return true }
-                    continue
-                }
-                selection.worktreeId = match.worktreeId
-                scheduleGitHubPushInspection()
+            guard !Task.isCancelled else { return false }
+            if selection.repositoryId != repositoryId {
+                gitHubPushInspectionTask?.cancel()
+                discardCandidateReview()
+                selection.repositoryId = repositoryId
+                selection.worktreeId = nil
+                detail = nil
+                repositoryStatus = nil
+                job = nil
+            }
+            await loadRepository(repositoryId, force: !target.fromSessionTab, presentsLoadingState: target.fromSessionTab)
+            guard !Task.isCancelled else { return false }
+            guard detail?.repository.id == repositoryId,
+                  let worktrees = detail?.inventory.worktrees else { return false }
+            if let jobId = target.jobId, target.repositoryId == repositoryId {
+                let envelope: WorktreeIntegrationJobEnvelope = try await get("worktree-management/jobs/\(jobId)")
+                guard envelope.job.repositoryId == repositoryId else { return false }
+                applyJob(envelope.job)
+                selection.worktreeId = target.matchingWorktree(in: worktrees)?.worktreeId
+                return true
+            }
+            if target.worktreeId == nil, target.worktreePath == nil {
                 lastAutomaticRefreshAt = now()
                 return true
             }
-            return false
+            guard let match = target.matchingWorktree(in: worktrees) else {
+                errorMessage = L10n("当前仓库中找不到该 Worktree。")
+                return true
+            }
+            selection.worktreeId = match.worktreeId
+            scheduleGitHubPushInspection()
+            lastAutomaticRefreshAt = now()
+            return true
         } catch {
             ClientFailureDiagnostics.log(error, operation: "WorktreeManagementClient.navigate")
             guard !Self.isCancellation(error) else { return false }

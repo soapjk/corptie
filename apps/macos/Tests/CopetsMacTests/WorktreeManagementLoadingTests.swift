@@ -193,7 +193,7 @@ struct WorktreeManagementLoadingTests {
     }
 
     @MainActor
-    @Test func navigationFindsTheWorktreeAcrossRepositoriesWhenTheRepositoryHintIsStale() async {
+    @Test func missingWorktreeAndManualRefreshNeverSelectOrLoadAnotherRepository() async {
         let recorder = RequestRecorder(
             repositoryIds: ["repository:one", "repository:two"],
             details: [
@@ -215,9 +215,16 @@ struct WorktreeManagementLoadingTests {
         ))
 
         #expect(navigated)
-        #expect(client.selection.repositoryId == "repository:two")
-        #expect(client.selection.worktreeId == "wt:two-task")
-        #expect(client.detail?.repository.id == "repository:two")
+        let reads = recorder.count(path: "/worktree-management/repositories")
+        let handled = await client.navigate(to: .init(repositoryId: nil, worktreeId: nil,
+            worktreePath: "/tmp/wt:two-task", fromSessionTab: true))
+        #expect(handled)
+        #expect(client.errorMessage != nil)
+        #expect(recorder.count(path: "/worktree-management/repositories") == reads)
+        await client.refreshSelected()
+        #expect(client.selection.repositoryId == "repository:one")
+        #expect(recorder.count(path: "/worktree-management/repositories/repository:two") == 0)
+        #expect(client.detail?.repository.id == "repository:one")
     }
 
     @MainActor

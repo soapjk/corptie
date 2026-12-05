@@ -446,7 +446,7 @@ final class WorktreeManagementNavigationTests: XCTestCase {
         XCTAssertTrue(client.contains("targetWorktreeId: candidate.targetWorktreeId"))
         XCTAssertTrue(client.contains("selection.repositoryId == candidate.repositoryId"))
         XCTAssertTrue(client.contains("func retryCandidatePreparation() async"))
-        XCTAssertTrue(client.contains("discardCandidateReview()\n                    selection.repositoryId = repositoryId"))
+        XCTAssertTrue(client.range(of: #"discardCandidateReview\(\)\s+selection\.repositoryId = repositoryId"#, options: .regularExpression) != nil)
         XCTAssertTrue(view.contains("worktree.integrate.preparation-failed"))
         XCTAssertTrue(view.contains("worktree.integrate.no-work-review"))
         XCTAssertTrue(view.contains("L10n(\"Confirm No Changes\")"))
