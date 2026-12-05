@@ -32,12 +32,44 @@ final class PadInspectorStore {
         // Keep pending identities: retirement is not proof of command failure.
     }
 
+    @ObservationIgnored private var observation: Task<Void, Never>?
+    @ObservationIgnored private var observationScope: ClientDetailActionScope?
+    @ObservationIgnored private var listeners: [UUID: AsyncStream<Void>.Continuation] = [:]
+
     func observe(sessionID: String, connection: PadConnection) async {
-        let pinned: ClientDetailActionScope, key: String
-        do {
-            pinned = try connection.detailActionScope(sessionID: sessionID, negotiation: .legacy)
-            key = try Self.contextKey(pinned)
-        } catch { retireAccess(); self.error = "详情连接身份尚未就绪"; return }
+        let pinned: ClientDetailActionScope
+        do { pinned = try connection.detailActionScope(sessionID: sessionID, negotiation: .legacy) }
+        catch { retireAccess(); return }
+        if observationScope != pinned {
+            observation?.cancel()
+            listeners.values.forEach { $0.finish() }
+            listeners.removeAll()
+            observation = nil
+            observationScope = pinned
+        }
+        let id = UUID()
+        let (stream, continuation) = AsyncStream<Void>.makeStream()
+        listeners[id] = continuation
+        if observation == nil {
+            observation = Task {
+                await subscribe(sessionID: sessionID, connection: connection, pinned: pinned)
+                guard !Task.isCancelled, observationScope == pinned else { return }
+                listeners.values.forEach { $0.finish() }
+            }
+        }
+        for await _ in stream {}
+        guard observationScope == pinned, listeners.removeValue(forKey: id) != nil else { return }
+        if listeners.isEmpty {
+            observation?.cancel()
+            observation = nil
+            observationScope = nil
+        }
+    }
+
+    private func subscribe(sessionID: String, connection: PadConnection, pinned: ClientDetailActionScope) async {
+        let key: String
+        do { key = try Self.contextKey(pinned) }
+        catch { retireAccess(); return }
         if scope != key {
             scope = key; snapshot = nil; sections = [:]; error = nil; busy = false
             pending = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(Pending.self, from: $0) }
