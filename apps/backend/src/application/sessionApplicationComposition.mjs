@@ -152,7 +152,7 @@ export function createSessionApplicationComposition({
             sessionId: session?.id, projectId: session?.projectId ?? null, taskId: session?.taskId ?? null,
             logicalSessionId: reference.logicalSessionId, providerId: reference.providerId,
             providerBindingId: reference.bindingId }
-        }), true),
+        }, { compact: true }), true),
         measure("assignedCapabilities", () => session?.agentId ? resolveAssignedCapabilities(session.agentId, reference.logicalSessionId ?? reference.sessionId) : [], true),
         measure("assignmentRevision", () => mcpAssignmentRevisionForAgent(session?.agentId), true),
         measure("verification", () => readVerificationContext(reference.logicalSessionId ?? reference.sessionId), true),

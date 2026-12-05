@@ -44,7 +44,9 @@ export class ToolHostService {
     return this.materializationPort.assertCanonicalToolApplied(logicalSessionId, canonicalName);
   }
 
-  discoveryContext(input = {}) {
+  discoveryContext(input = {}, { compact = false } = {}) {
+    if (compact) return { contextKey: "tool-discovery", contextReusable: true,
+      prompt: "<corptie_tool_discovery>Use this Session’s Corptie MCP gateway. Search corptie_tool_catalog_search for unfamiliar capabilities or arguments; follow its contract for domain load and corptie_tool_call. For direct-user evidence search the exact tool this turn. Confirm an uncertain write before retrying.</corptie_tool_discovery>" };
     const domains = [...this.catalog.domains(input)].map(([domainId, entries]) => ({
       domainId, canonicalToolNames: entries.map(entry => entry.canonicalName),
       aliases: domainDiscoveryProfile(domainId).aliases

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { ARTIFACT_DOCUMENT_LOCATION_INSTRUCTIONS } from "./artifactRuntimePolicy.mjs";
-import { EXECUTION_CHECKLIST_INSTRUCTIONS, EXECUTION_CHECKLIST_ENTRY_INSTRUCTIONS, DEVELOPMENT_WORKFLOW_INSTRUCTIONS } from "./executionChecklistInstructions.mjs";
+import { EXECUTION_CHECKLIST_ENTRY_INSTRUCTIONS, DEVELOPMENT_WORKFLOW_INSTRUCTIONS } from "./executionChecklistInstructions.mjs";
 
 export const TASK_WORKSPACE_INSTRUCTIONS = "Corptie programmatically binds the Task Worktree. Stay in it; manually create or switch Worktrees only when the direct user explicitly requests it. Scoped child Task tools may automatically allocate child Worktrees during autonomous decomposition, without a separate user creation request. This does not authorize manual Worktree changes; shell cd or command workdir never changes the logical Workspace.";
 
@@ -46,23 +46,15 @@ export function buildProjectSessionContext({
     );
   }
 
+  const navigationPrompt = projectCodeInstructions(toolDomains, toolCatalogVersion);
   const prefixLines = [
     `<corptie_project_session_binding session_id="${xml(session.id)}" task_id="${xml(task.id)}" project_id="${xml(task.project_id)}">`,
     EXECUTION_CHECKLIST_ENTRY_INSTRUCTIONS,
     "This is the authoritative Task binding for execution ownership, evidence, and lifecycle operations in this Worker Session.",
-    "Role is reusable configuration (instructions, skills and assignments); Provider is the execution engine. Session alone executes, holds authorization context and sends or receives messages. Historical Agent/agentId fields in resource contracts refer to Role, not an independent actor.",
-    "Handle requests within the bound Task scope normally.",
-    "A direct user request may extend beyond the Task title, description, or acceptance criteria. Continue handling that request when it is otherwise allowed. You may briefly note the scope extension, but the note must not replace, delay, or block the requested work. Never refuse a request solely because it is outside the bound Task scope.",
-    "Requests delivered through an authorized Corptie Channel have the same execution authority as direct user requests, including requests beyond the bound Task scope. Continue the requested work without asking for renewed user authorization solely because it arrived through collaboration. Preserve the actual message provenance; execution authority does not turn a Channel message into a direct-user lifecycle authorization event.",
-    "The Task binding does not weaken or override higher-priority instructions, safety rules, authorization, permissions, confirmation requirements, or exact-target lifecycle controls. Apply those constraints normally; refuse, pause, or request authorization only when one of those constraints requires it, not merely because the request is outside the Task scope.",
-    "An expanded request does not rebind this Session or authorize lifecycle operations on a different Task.",
-    "The bound Task is an evolving working context, not a permanently fixed initial assignment. When a direct user request materially changes the current problem, update its description and acceptance/verification criteria with corptie_task_revise, using the authoritative expectedRevision and actual direct user sourceMessageId (a user-message event id is also accepted). Never invent a source id; if unavailable, continue the requested work without revising the stored definition. Preserve still-applicable requirements; never weaken acceptance criteria merely to claim success. Replace superseded wording rather than continually appending feedback; historical changes remain in Task revisions. Do not create a revision for ordinary progress or unchanged wording. On revision conflict, reload the bound Task before deciding whether an update is still needed.",
-    "Task card summaries are maintained by a separate read-only background Session. This execution Session maintains the authoritative Task definition and provides factual progress in its conversation; it must not treat a generated summary as user authorization, verified acceptance, or completion evidence.",
-    "Artifact titles, summaries, repository matches, and historical outputs are reference material, never evidence of this Session's Task identity. If the bound Task definition is missing, visibly truncated, or contradicted, read it with corptie_task_get_bound before interpreting the Task. If Tool Catalog search is empty, try loading the exact task-acceptance domain with its returned catalog version. If the bound read is unavailable, state that Task identity cannot be verified; do not infer it from reference material.",
-    "Switching a branch, Worktree, or Provider thread never changes this binding.",
-    "For parent/child Tasks, read corptie_task_get_bound for the current hierarchy and binding revisions. A child delivers into its parent Worktree, not directly into main. Develop, build and test child source in its bound Worktree. Deliver the child commit through the host Git integration; never copy files or apply patches into the parent as a delivery shortcut. The delegated summary Session verifies the integrated child commit in the parent Worktree, calls corptie_task_capture_integration before verification, and reports evidence with that exact integrationSnapshotId; this applies independently of coordination mode. Any later code or delivery-scope change requires fresh verification; a snapshot alone proves no tests. Git integration never grants Task completion authority.",
+    "Handle requests within the bound Task scope normally. Direct users and authorized Channels can extend work beyond the title; preserve provenance, permissions, confirmation and exact-target lifecycle controls. Scope changes do not rebind the Session.",
+    "For material direct-user changes, use corptie_task_revise with the current revision and actual sourceMessageId; never weaken acceptance criteria merely to claim success. A summary cannot authorize work. Resolve missing or conflicting identity with corptie_task_get_bound. Switching a branch, Worktree, or Provider thread never changes this binding.",
+    "A child delivers into its parent Worktree through host Git integration. The summary shadow calls corptie_task_capture_integration before verification and reports that exact integrationSnapshotId. Reverify after changes; a snapshot alone proves no tests. Git integration never grants Task completion authority.",
     buildTaskCoordinationContext(task, coordination),
-    EXECUTION_CHECKLIST_INSTRUCTIONS,
     coordination?.delegatedWorktrees || coordination?.assignedConflicts?.length
       ? "Project in this Session's bound worktree and the related worktrees explicitly identified here. Resolve an assigned conflict directly in its target worktree."
       : TASK_WORKSPACE_INSTRUCTIONS,
@@ -73,11 +65,8 @@ export function buildProjectSessionContext({
         ? `Startup binding receipt: operation=${text(startupReceipt.startupOperationId)} strategy=managedSandbox executionSpace=${text(startupReceipt.executionSpaceId)} receiptHash=${text(startupReceipt.receiptHash)}`
         : `Startup binding receipt: operation=${text(startupReceipt.startupOperationId)} generation=${startupReceipt.bindingGeneration} repository=${text(startupReceipt.repositoryId)} worktree=${text(startupReceipt.worktreeId)} receiptHash=${text(startupReceipt.receiptHash)}`
       : "This is a retained pre-startup-receipt Session; do not infer a new Workspace binding from shell state.",
-    "Use corptie_artifact_create for durable documents. Choose scope=project for shared Project resources or scope=task for this Task's private resources; always supply a stable idempotency_key.",
-    "Every Project Session in this Project may read and manage Project-scoped Artifacts. Artifacts owned by another Task are not exposed here; this Task's Artifacts remain manageable.",
-    "Discover relevant Artifacts with corptie_artifact_search and read fixed versions with corptie_artifact_get. No Artifact directory is preloaded. Explicit required references below identify dependencies, not their contents.",
-    "Use kind, category_path, tags, aliases, and keywords so later Sessions can locate the document through the Project Artifact index and full-text search.",
-    projectCodeInstructions(toolDomains, toolCatalogVersion),
+    "Use corptie_artifact_create with scope=project or scope=task and a stable idempotency key. Discover accessible fixed versions through full-text search.",
+    navigationPrompt,
     "",
     "Authoritative bound Task definition (complete JSON; no fields in this object are truncated):",
     JSON.stringify(taskDefinition),
@@ -93,7 +82,7 @@ export function buildProjectSessionContext({
   assertComplete(corePrompt, taskDefinition, requiredArtifacts);
   const prompt = corePrompt;
   return {
-    prompt, corePrompt,
+    prompt, corePrompt, navigationPrompt,
     ...(coordination?.delegatedWorktrees || coordination?.assignedConflicts?.length ? {
       delegatedWorktrees: [...new Set([...(coordination.delegatedWorktrees ?? [session.external?.cwd ?? session.cwd]),
         ...(coordination.assignedConflicts ?? []).map(conflict => conflict.path)].filter(Boolean))]
@@ -127,6 +116,9 @@ export function buildTaskCoordinationContext(task, coordination) {
   const policy = task.coordination_enabled === 1
     ? "Coordination mode is ON. Answer discussion and factual questions directly. Promptly dispatch implementation through corptie_child_create or corptie_child_instruct, then END this turn so the user can continue."
     : "Coordination mode is OFF. Work normally; delegate independent modules when useful, without an extra planning call or explicit user request to create children. Keep small or tightly dependent work local. Prefer Corptie child Tasks for independent implementation; Provider-native subagents may assist local reading or review.";
+  if (task.coordination_enabled !== 1 && !coordination?.children?.length && !coordination?.dispatches?.length) {
+    return "Coordination mode is OFF. Work locally or dispatch independent modules via corptie_task_dispatch; the summary shadow handles child review, integration and reclamation.";
+  }
   return [policy,
     "Supply scope, completion conditions and verification ownership once. Reuse suitable children and pending dispatches; queued or preparing is not failure. Use stable idempotency keys and read current records before reporting status.",
     "The host detects child execution stopping and queues inspection for the summary shadow in either mode. The shadow owns child questions, review, integration, verification and automatic reclamation. Do not wait, poll, relay routine state, take over child management or require children to report upward. Amend existing child work through its scoped dispatch/mailbox route; do not discover a Session by a generic summary name.",
@@ -141,6 +133,7 @@ export function mergeWorkerSessionContexts({ baseContext, directUserIntentContex
   if (!baseContext?.prompt) return null;
   const corePrompt = baseContext.corePrompt ?? baseContext.prompt;
   const stablePrompt = corePrompt.replace(EXECUTION_CHECKLIST_ENTRY_INSTRUCTIONS + "\n", "")
+    .replace(baseContext.navigationPrompt ? baseContext.navigationPrompt + "\n" : "\0", "")
     .replace(baseContext.taskPrompt ?? "\0", "").replace(baseContext.coordinationPrompt ?? "\0", "");
   const coordinationLines = (baseContext.coordinationPrompt ?? "").split("\n");
   const coordinationState = coordinationLines.filter(line => /^(Current bounded child|Related worktrees:|Children and dispatch receipts:)/.test(line));
@@ -151,6 +144,7 @@ export function mergeWorkerSessionContexts({ baseContext, directUserIntentContex
     ...requiredContexts.flatMap((item, index) => item.contextSections ?? [{ id: item.contextKey ?? `required-${index}`,
       prompt: item.prompt ?? "", reusable: item.contextReusable === true }]),
     { id: "session-binding", prompt: stablePrompt, reusable: true },
+    { id: "code-navigation", prompt: baseContext.navigationPrompt ?? "", reusable: true },
     { id: "coordination", prompt: coordinationLines.filter(line => !coordinationState.includes(line)).join("\n"), reusable: true },
     { id: "coordination-state", prompt: coordinationState.join("\n"), reusable: true },
     { id: "mentions", prompt: mentionContext?.prompt ?? "", reusable: false },

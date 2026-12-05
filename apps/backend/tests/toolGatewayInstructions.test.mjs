@@ -12,7 +12,7 @@ test("startup and Turn share the same Provider-neutral gateway routing contract"
     assert.match(prompt, /gateway tool discovery is allowed and is not recipient discovery/);
     assert.doesNotMatch(prompt, /channel_open directly/);
   }
-  assert.ok(skillMcpTurnContext("one").prompt.includes(TOOL_GATEWAY_INSTRUCTIONS));
+  assert.ok(!skillMcpTurnContext("one").prompt.includes(TOOL_GATEWAY_INSTRUCTIONS));
   assert.match(TOOL_GATEWAY_INSTRUCTIONS, /Do not invoke that business name as a native tool/);
   assert.match(TOOL_GATEWAY_INSTRUCTIONS, /fully qualified names from the live tool inventory/);
   assert.match(TOOL_GATEWAY_INSTRUCTIONS, /use the MCP tool for search, domain load and call/);
