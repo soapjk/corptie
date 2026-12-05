@@ -403,10 +403,10 @@ test("all messages in the same session use one balance and keep execution receip
 
 
 
-test("fresh host budget context is non-reusable, sees increments, and never initializes another ledger",async t=>{
+test("fresh host budget context is reusable until changed, sees increments, and never initializes another ledger",async t=>{
   const f=await fixture(t);(await f.service.setDefault(1));await f.service.execute(f.metadata,f.input('r'));
   const before=(await f.service.contextForSession(f.logical.logicalSessionId));
-  assert.equal(before.contextReusable,false);assert.match(before.prompt,/"remaining":0/);
+  assert.equal(before.contextReusable,true);assert.match(before.prompt,/"remaining":0/);
   (await f.service.extend(f.task.id,f.logical.logicalSessionId,{requestId:'more',amount:3}));
   const after=(await f.service.contextForSession(f.logical.logicalSessionId));
   assert.match(after.prompt,/"remaining":3/);assert.notEqual(before.prompt,after.prompt);
