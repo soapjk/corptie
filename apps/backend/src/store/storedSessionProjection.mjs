@@ -59,7 +59,7 @@ export function sessionProjectionSelectSQL() {
       (SELECT rowid FROM session_turns WHERE session_id = sessions.id
        ORDER BY COALESCE(ended_at, started_at, updated_at) DESC, rowid DESC LIMIT 1))
     LEFT JOIN logical_sessions projection_logical
-      ON projection_logical.legacy_session_id = sessions.id
+      ON projection_logical.legacy_session_id = sessions.id AND projection_logical.deleted_at IS NULL
     LEFT JOIN provider_thread_bindings projection_binding
       ON projection_binding.provider_thread_id = projection_logical.active_thread_id
      AND projection_binding.logical_session_id = projection_logical.logical_session_id

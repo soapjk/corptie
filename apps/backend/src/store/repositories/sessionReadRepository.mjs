@@ -262,13 +262,23 @@ export class SessionReadRepository {
       : this.selectOne(
         `SELECT logical_session_id, transition_state, routing_version,
                 active_workspace_id, repository_id
-         FROM logical_sessions WHERE legacy_session_id = ?`,
+         FROM logical_sessions WHERE legacy_session_id = ? AND deleted_at IS NULL`,
         [row.id]
       );
     const routingVersion = logicalIdentity?.routing_version == null
       ? Number(rawStatus.routingVersion ?? 0)
       : Number(logicalIdentity.routing_version);
     const activeCwd = row.projection_bound_cwd ?? row.cwd;
+    const repositoryId = logicalIdentity?.repository_id ?? null;
+    const worktreeId = logicalIdentity?.active_workspace_id ?? null;
+    const savedWorkspace = rawStatus.workspace;
+    const sameWorkspace = savedWorkspace?.id === worktreeId && savedWorkspace?.repositoryId === repositoryId;
+    const workspace = repositoryId || worktreeId ? {
+      ...(sameWorkspace ? savedWorkspace : {}),
+      id: worktreeId,
+      repositoryId,
+      path: row.projection_bound_cwd ?? (sameWorkspace ? savedWorkspace.path : null) ?? null
+    } : null;
     const agentIdentity = Object.hasOwn(row, "projection_binding_agent_id")
       ? { agent_id: row.projection_binding_agent_id }
       : this.selectOne(
@@ -347,7 +357,7 @@ export class SessionReadRepository {
         sandbox: rawStatus.sandbox ?? rawStatus.sandboxMode ?? null,
         approvalPolicy: rawStatus.approvalPolicy ?? null,
         logicalSessionId: logicalIdentity?.logical_session_id ?? rawStatus.logicalSessionId ?? null,
-        workspace: rawStatus.workspace ?? null,
+        workspace,
         routingVersion,
         agentSessionId: rawStatus.agentSessionId ?? rawStatus.resume?.agentSessionId ?? null,
         connectionStatus: providerConnectionStatus,

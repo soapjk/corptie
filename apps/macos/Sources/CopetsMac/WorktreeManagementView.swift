@@ -421,7 +421,7 @@ struct WorktreeManagementView: View {
                   let request = router.pendingWorktreeNavigation else { return }
             if await client.navigate(to: request.target) {
                 guard router.pendingWorktreeNavigation?.id == request.id else { return }
-                if let worktreeId = client.selection.worktreeId {
+                if client.errorMessage == nil, let worktreeId = client.selection.worktreeId {
                     let trees = client.detail?.inventory.worktrees ?? []
                     var next = trees.first { $0.worktreeId == worktreeId }?.hierarchy?.parentWorktreeId
                     var parents = Set<String>()
