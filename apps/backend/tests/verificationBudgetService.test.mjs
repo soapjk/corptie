@@ -1,5 +1,6 @@
 import { sessionToolTestContext } from "./helpers/sessionToolTestAuthority.mjs";
 import test from "node:test";
+import { ExecutionChecklistService as ChecklistDatabaseService } from "../src/application/executionChecklistService.mjs";
 import assert from "node:assert/strict";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
@@ -151,14 +152,25 @@ test("invalid scope, incomplete development, and invalid commands spend nothing"
   assert.equal((await f.service.list(f.task.id)).length, 0);
 });
 
-test("missing execution binding is reported separately from a budget block", async t => {
+test("idle Session reads its budget while run requires a live operation", async t => {
   const f = await fixture(t);
   f.store.db.run("UPDATE agent_operations SET status='completed' WHERE task_id='instruction:1'");
+  const store = Object.create(f.store, { getRunningAgentTaskForSession: {
+    value: () => assert.fail("unexpected operation lookup")
+  } });
+  const authority = new ChecklistDatabaseService({ store });
+  const checklist = new ChecklistDatabaseService({ store: f.store });
+  assert.equal(checklist.scope(f.metadata).task.id, f.task.id);
+  assert.equal(authority.authorizedSession(f.metadata).logical.logicalSessionId, f.logical.logicalSessionId);
   const result = (await f.service.inspect(f.metadata));
-  assert.equal(result.currentState, null);
-  assert.equal(result.admission.code, "VERIFICATION_INSTRUCTION_UNAVAILABLE");
-  await assert.rejects((f.service.execute(f.metadata, f.input("no-binding"))), { code: result.admission.code });
+  assert.equal(result.instructionId, f.logical.logicalSessionId);
+  assert.equal(result.budget, null);
+  assert.equal(result.admission.canStart, true);
+  assert.match((await f.service.contextForSession(f.sessionId)).prompt, /"used":0/);
+  await assert.rejects((f.service.execute(f.metadata, f.input("no-binding"))), { code: "VERIFICATION_INSTRUCTION_UNAVAILABLE" });
   assert.equal(f.calls.length, 0);
+  assert.deepEqual(await f.service.list(f.task.id), []);
+  await assert.rejects(f.service.inspect({ ...f.metadata, binding: null }));
 });
 
 test("verification cannot charge a new operation that arrived during workspace lookup", async t => {
@@ -444,6 +456,10 @@ test("a child session has its own policy, balance and receipts", async t => {
     projectId: f.project.id, taskId: child.id, sessionKind: "worker" });
   f.store.createLogicalSessionRoute({ logicalSessionId: childId, legacySessionId: "provider:child-budget",
     providerId: "codex-app-server", providerThreadId: "child-budget", providerSessionId: "provider:child-budget", boundCwd: "/tmp", sessionName: "Child" });
+  const childContext = sessionToolTestContext(f.store, { sessionId: childId, providerBindingId: f.store.getLogicalSession(childId).activeBinding.bindingId });
+  const childReceipt = await f.service.inspect(childContext, { executionId: "shared-id" });
+  assert.equal(childReceipt.executionReceipt.status, "not_found");
+  assert.equal(childReceipt.budget, null);
   const before = await f.service.snapshot(childId);
   assert.equal(before.policyEditable, true);
   assert.deepEqual(before.budgets, []);
