@@ -422,6 +422,16 @@ struct WorktreeManagementView: View {
             if await client.navigate(to: request.target) {
                 guard router.pendingWorktreeNavigation?.id == request.id else { return }
                 if let worktreeId = client.selection.worktreeId {
+                    let trees = client.detail?.inventory.worktrees ?? []
+                    var next = trees.first { $0.worktreeId == worktreeId }?.hierarchy?.parentWorktreeId
+                    var parents = Set<String>()
+                    while let parent = next, parents.insert(parent).inserted {
+                        next = trees.first { $0.worktreeId == parent }?.hierarchy?.parentWorktreeId
+                    }
+                    expandedHierarchyWorktrees.formUnion(parents)
+                    worktreeQuery = ""
+                    statusFilter = .all
+                    rebuildProjection(trees: trees)
                     worktreeScrollRequest = WorktreeListScrollRequest(worktreeId: worktreeId)
                 }
                 router.consumeWorktreeNavigation(request.id)
