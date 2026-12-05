@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { logSessionMessageLatency } from "../utils/sessionMessageLatency.mjs";
 import { createSessionErasure } from "./sessionErasureService.mjs";
 import { renderProviderSwitchHistory } from "./sessionRecovery.mjs";
-import { DEVELOPMENT_WORKFLOW_INSTRUCTIONS } from "./executionChecklistInstructions.mjs";
+import { DEVELOPMENT_WORKFLOW_INSTRUCTIONS, VERIFICATION_WORKFLOW_INSTRUCTIONS } from "./executionChecklistInstructions.mjs";
 import { SessionApplicationService } from "../agent-provider/sessionApplicationService.mjs";
 import { mergeWorkerSessionContexts } from "./projectSessionContext.mjs";
 import { CHART_PRESENTATION_INSTRUCTIONS } from "./chartPresentationInstructions.mjs";
@@ -143,18 +143,20 @@ export function createSessionApplicationComposition({
         ?? memoryTopicService?.rememberProfile?.(reference.sessionId, snapshot.topicProfile)
         ?? { topics: [], contexts: [], keywords: [] };
       memoryTopicService?.noteMessage?.(session, currentMessage);
+      const toolContext = {
+        actorId: session?.agentId,
+        metadata: { purpose: "session", sessionKind: session?.sessionKind ?? "legacy",
+          sessionId: session?.id, projectId: session?.projectId ?? null, taskId: session?.taskId ?? null,
+          logicalSessionId: reference.logicalSessionId, providerId: reference.providerId,
+          providerBindingId: reference.bindingId }
+      };
+      const canVerify = toolHostService?.catalog?.canExecute("corptie_verification", toolContext) === true;
       const [referenceContext, discoveryContext, assignedCapabilities, assignmentRevision, verificationContext] = await Promise.all([
         measure("references", () => needsReferences ? resolveContextReferences(reference.sessionId) : null, true),
-        measure("toolDiscovery", () => toolHostService?.discoveryContext({
-          actorId: session?.agentId,
-          metadata: { purpose: "session", sessionKind: session?.sessionKind ?? "legacy",
-            sessionId: session?.id, projectId: session?.projectId ?? null, taskId: session?.taskId ?? null,
-            logicalSessionId: reference.logicalSessionId, providerId: reference.providerId,
-            providerBindingId: reference.bindingId }
-        }), true),
+        measure("toolDiscovery", () => toolHostService?.discoveryContext(toolContext), true),
         measure("assignedCapabilities", () => session?.agentId ? resolveAssignedCapabilities(session.agentId, reference.logicalSessionId ?? reference.sessionId) : [], true),
         measure("assignmentRevision", () => mcpAssignmentRevisionForAgent(session?.agentId), true),
-        measure("verification", () => readVerificationContext(reference.logicalSessionId ?? reference.sessionId), true),
+        measure("verification", () => canVerify ? readVerificationContext(reference.logicalSessionId ?? reference.sessionId) : null, true),
       ]);
       let baseContext = snapshot.baseContext;
       if (session?.sessionKind === "projectChat" && session.projectId) {
@@ -207,7 +209,9 @@ export function createSessionApplicationComposition({
       // running/resumed Sessions whose Provider thread predates this contract.
       const presentationContext = { contextKey: "presentation", contextReusable: true,
         prompt: `<corptie_message_presentation>\n${CHART_PRESENTATION_INSTRUCTIONS}\n</corptie_message_presentation>\n\nRole is reusable user configuration; Provider is the execution engine; Session is the only executor and authorization/collaboration actor. Historical Agent resource labels mean Role. Selecting a Role never grants permissions.` };
-      const workflowContext = { prompt: DEVELOPMENT_WORKFLOW_INSTRUCTIONS };
+      const workflowContext = { prompt: canVerify
+        ? DEVELOPMENT_WORKFLOW_INSTRUCTIONS + "\n" + VERIFICATION_WORKFLOW_INSTRUCTIONS
+        : DEVELOPMENT_WORKFLOW_INSTRUCTIONS };
       const contexts = [workflowContext, verificationContext, directUserIntentContext, globalPreferenceContext, baseContext, discoveryContext, skillRoutingContext,
         presentationContext, mentionContext, memoryContext, discussion]
         .filter((item) => item?.prompt);
@@ -230,6 +234,7 @@ export function createSessionApplicationComposition({
           memoryContext,
           mentionContext,
           referenceContext,
+          workflowPrompt: workflowContext.prompt,
           requiredContexts: [verificationContext, globalPreferenceContext, discoveryContext, skillRoutingContext, presentationContext, discussion,
             await measure("handoff", () => sessionApplicationService.coordinationTurns?.handoffContext(reference))].filter(Boolean)
         });
@@ -244,7 +249,7 @@ export function createSessionApplicationComposition({
         ...baseContext,
         prompt: contexts.map((item) => item.prompt).join("\n\n"),
         contextSections: [
-          { id: "execution-workflow", prompt: DEVELOPMENT_WORKFLOW_INSTRUCTIONS, reusable: true },
+          { id: "execution-workflow", prompt: workflowContext.prompt, reusable: true },
           { id: "verification-state", prompt: verificationContext?.prompt ?? "", reusable: true },
           { id: "direct-user-evidence", prompt: directUserIntentContext?.prompt ?? "", reusable: false },
           ...(globalPreferenceContext?.contextSections ?? []),

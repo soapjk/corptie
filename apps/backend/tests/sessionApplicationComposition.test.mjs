@@ -6,9 +6,16 @@ import { CallbackAgentProvider } from "../src/agent-provider/callbackAgentProvid
 import { AGENT_PROVIDER_CAPABILITIES as C } from "../src/agent-provider/contracts.mjs";
 import { ToolHostService } from "../src/application/toolHostService.mjs";
 import { HostToolCatalog } from "../src/application/hostToolCatalog.mjs";
+import { verificationBudgetDynamicTools } from "../src/application/verificationBudgetDynamicTools.mjs";
 import { collaborationDynamicTools } from "../src/collaboration/collaborationDynamicTools.mjs";
 import { buildProjectSessionContext } from "../src/application/projectSessionContext.mjs";
 import { EXECUTION_CHECKLIST_INSTRUCTIONS } from "../src/application/executionChecklistInstructions.mjs";
+
+function verificationToolHost() {
+  return new ToolHostService({ registry: {}, resolveInvocation: input => input, catalog: new HostToolCatalog([
+    { id: "verification", tools: verificationBudgetDynamicTools, authorize: ({ metadata }) => Boolean(metadata?.taskId), execute: () => null }
+  ]) });
+}
 
 for (const providerId of ["codex-app-server", "claude-code", "openclacky"]) {
   test(`${providerId}: custom startup and subsequent Worker messages both receive automatic checklist guidance`, async () => {
@@ -29,6 +36,7 @@ for (const providerId of ["codex-app-server", "claude-code", "openclacky"]) {
         getTask: () => task, getProject: () => ({ id: "work:one", name: "Project" }), selectOne: () => null,
         getSessionToolCatalogMaterialization: () => null },
       agentProviderRegistry: registry, sessionBindingRepository: { resolve: () => reference },
+      toolHostService: verificationToolHost(),
       readVerificationContext: id => { assert.equal(id,reference.logicalSessionId);return {contextKey:'verification-state',contextReusable:true,prompt:`<corptie_verification_state>remaining=${remaining}</corptie_verification_state>`}; },
       artifactService: { indexForSession: () => assert.fail("ordinary messages must not build Artifact directories") }, resolveContextReferences: async () => null,
       mcpAssignmentRevisionForAgent: () => null, assertForkDispatchAllowed() {}, assertSessionRecoveryMessageBoundary() {}, emitEvent() {}
@@ -40,6 +48,7 @@ for (const providerId of ["codex-app-server", "claude-code", "openclacky"]) {
     for(const value of sent){const section=value.context.sessionContext.contextSections.find(section=>section.id==='verification-state');assert.equal(section.reusable,true);}
     assert.deepEqual(sent.map(value => value.message), messages);
     for (const value of sent) {
+      assert.match(value.context.sessionContext.prompt, /Only when verifying development changes or fulfilling an explicit request/);
       assert.ok(value.context.sessionContext.prompt.includes(EXECUTION_CHECKLIST_INSTRUCTIONS));
       assert.match(value.context.sessionContext.prompt, /finish all authorized changes/);
       assert.doesNotMatch(value.context.sessionContext.prompt, /Optional Artifact index/);
@@ -280,12 +289,16 @@ test("Project Chat message context also includes references already allowed by i
   const service = createSessionApplicationComposition({
     store: { selectAll: () => [], getSession: () => session },
     agentProviderRegistry: {}, sessionBindingRepository: { resolve: () => reference },
+    toolHostService: verificationToolHost(),
+    readVerificationContext: () => { throw new Error("Unexpected budget lookup"); },
     projectChatContextService: { build: () => ({ prompt: "Project snapshot: authoritative scope" }) },
     resolveContextReferences: async () => ({ prompt: "Reference: selected document" }),
     mcpAssignmentRevisionForAgent: () => null,
     emitEvent: () => {}
   });
   const context = await service.resolveMessageContext(reference, { message: { text: "Use the document" } });
+  assert.doesNotMatch(context.prompt, /corptie_verification/);
+  assert.doesNotMatch(context.contextSections.find(section => section.id === "execution-workflow").prompt, /corptie_verification/);
   assert.match(context.prompt, /Project snapshot: authoritative scope/);
   assert.match(context.prompt, /Reference: selected document/);
 });
