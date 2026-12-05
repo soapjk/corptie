@@ -156,6 +156,11 @@ export class HostToolCatalog {
     return this.toolsByName.get(requiredText(name, "tool")) ?? null;
   }
 
+  canExecute(name, context) {
+    const entry = this.entry(name);
+    return Boolean(entry && this.#isAuthorized(entry, context, "execute"));
+  }
+
   entries(context = {}, options = {}) {
     const domains = options.domains == null ? null : new Set(options.domains);
     return this.#canonicalEntries()

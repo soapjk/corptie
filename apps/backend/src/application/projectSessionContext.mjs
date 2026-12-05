@@ -128,7 +128,7 @@ export function buildTaskCoordinationContext(task, coordination) {
   ].filter(Boolean).join("\n");
 }
 
-export function mergeWorkerSessionContexts({ baseContext, directUserIntentContext = null,
+export function mergeWorkerSessionContexts({ baseContext, workflowPrompt = DEVELOPMENT_WORKFLOW_INSTRUCTIONS, directUserIntentContext = null,
   memoryContext = null, requiredContexts = [], mentionContext = null, referenceContext = null } = {}) {
   if (!baseContext?.prompt) return null;
   const corePrompt = baseContext.corePrompt ?? baseContext.prompt;
@@ -138,7 +138,7 @@ export function mergeWorkerSessionContexts({ baseContext, directUserIntentContex
   const coordinationLines = (baseContext.coordinationPrompt ?? "").split("\n");
   const coordinationState = coordinationLines.filter(line => /^(Current bounded child|Related worktrees:|Children and dispatch receipts:)/.test(line));
   const contextSections = [
-    { id: "execution-workflow", prompt: EXECUTION_CHECKLIST_ENTRY_INSTRUCTIONS + "\n" + DEVELOPMENT_WORKFLOW_INSTRUCTIONS, reusable: true },
+    { id: "execution-workflow", prompt: EXECUTION_CHECKLIST_ENTRY_INSTRUCTIONS + "\n" + workflowPrompt, reusable: true },
     { id: "direct-user-evidence", prompt: directUserIntentContext?.prompt ?? "", reusable: false },
     { id: "task-definition", prompt: baseContext.taskPrompt ?? "", reusable: true },
     ...requiredContexts.flatMap((item, index) => item.contextSections ?? [{ id: item.contextKey ?? `required-${index}`,
