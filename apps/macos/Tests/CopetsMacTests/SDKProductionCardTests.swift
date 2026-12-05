@@ -75,7 +75,7 @@ final class SDKProductionCardTests: XCTestCase {
                 processState: .running,
                 processCurrentStepTitle: language == "en" ? "Waiting for model" : "等待模型响应", showsHeader: false)
             row.processLanguageCode = language
-            let harness = ProductionSDKHarness(row: row, skin: .classic)
+            let harness = ProductionSDKHarness(row: row, skin: .codexFlat)
             defer { harness.window.contentView = nil }
             await harness.settle()
             let host = try XCTUnwrap(harness.cell.subviews.compactMap { $0 as? NSHostingView<MacSharedMessageTextCard> }.first)

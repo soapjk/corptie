@@ -84,7 +84,7 @@ enum PadMessageLayout {
         Task { @MainActor in removeAllCachedEntries() }
     }
 
-    static func entry(text: String, style: MessageMarkdown.Style, boundary: MessageTextBoundary = .both, skin: ConversationSkin = .classic) -> Entry {
+    static func entry(text: String, style: MessageMarkdown.Style, boundary: MessageTextBoundary = .both, skin: ConversationSkin = .codexFlat) -> Entry {
         _ = memoryWarningObserver
         let key = "\(skin.rawValue):\(style)\u{0}\(boundary.rawValue)\u{0}\(text)" as NSString
         if let cached = cache.object(forKey: key) { return cached }

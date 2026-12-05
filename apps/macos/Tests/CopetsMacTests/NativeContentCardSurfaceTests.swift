@@ -15,21 +15,21 @@ final class NativeContentCardSurfaceTests: XCTestCase {
                 for contrast in [false, true] {
                     card.updateSkin(skin, role: .user)
                     card.refreshAppearance(reduceTransparency: false, increasedContrast: contrast)
-                    XCTAssertEqual(card.layer?.backgroundColor?.alpha, skin == .classic ? 1 : 0.06)
+                    XCTAssertEqual(card.layer?.backgroundColor?.alpha, 0.06)
                     XCTAssertEqual(card.alphaValue, 1)
                     let background = card.layer?.backgroundColor
                     let border = card.layer?.borderColor
                     let frame = card.frame
-                    let otherSkin: ConversationSkin = skin == .classic ? .codexFlat : .classic
+                    let otherSkin: ConversationSkin = .codexFlat
                     card.updateSkin(otherSkin, role: .user)
                     card.refreshAppearance(reduceTransparency: false, increasedContrast: contrast)
-                    XCTAssertEqual(card.layer?.backgroundColor?.alpha, otherSkin == .classic ? 1 : 0.06)
+                    XCTAssertEqual(card.layer?.backgroundColor?.alpha, 0.06)
                     card.updateSkin(skin, role: .user)
                     card.refreshAppearance(reduceTransparency: false, increasedContrast: contrast)
                     XCTAssertEqual(card.layer?.backgroundColor, background)
                     XCTAssertEqual(card.layer?.borderColor, border)
                     XCTAssertEqual(card.frame, frame)
-                    XCTAssertEqual(card.layer?.borderWidth, contrast ? 1 : (skin == .classic ? 0.5 : 0))
+                    XCTAssertEqual(card.layer?.borderWidth, contrast ? 1 : 0)
                 }
             }
         }
@@ -72,7 +72,7 @@ final class NativeContentCardSurfaceTests: XCTestCase {
         card.refreshAppearance(reduceTransparency: false, increasedContrast: false)
         XCTAssertEqual(try XCTUnwrap(card.layer?.backgroundColor).alpha, 0.28, accuracy: 0.001)
     }
-    func testSkinRoundTripRetainsClassicPaintAndViewGeometry() throws {
+    func testRoleChangesRestoreStructuredPaintAndViewGeometry() throws {
         let card = NativeContentCardSurface(frame: NSRect(x: 0, y: 0, width: 320, height: 80))
         card.appearance = try XCTUnwrap(NSAppearance(named: .aqua))
         card.configure(tint: .systemBlue)
@@ -84,7 +84,7 @@ final class NativeContentCardSurfaceTests: XCTestCase {
             card.updateSkin(.codexFlat, role: .assistant)
             XCTAssertEqual(card.layer?.backgroundColor?.alpha, 0)
             XCTAssertEqual(card.layer?.borderWidth, 0)
-            card.updateSkin(.classic, role: .assistant)
+            card.updateSkin(.codexFlat, role: .structured)
             card.refreshAppearance(reduceTransparency: false, increasedContrast: false)
             XCTAssertEqual(card.layer?.backgroundColor, original)
         }

@@ -1078,7 +1078,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
     func testReplyLeadingGeometryMatchesBodyAndIdentityInBothRenderers() async throws {
         for shared in [false, true] {
             let harness = makeHarness(followsLatest: false, useSharedTextCards: shared)
-            for skin in [ConversationSkin.classic, .codexFlat] {
+            for skin in ConversationSkin.allCases {
                 harness.coordinator.updateSkin(skin)
                 var answer = row(id: "leading-answer", text: "Reply body", showsHeader: false,
                                  contextTimestamp: "10:20")
@@ -1094,7 +1094,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
                 let copy = try XCTUnwrap(button(in: cell, identifier: "chat.timeline.reply-actions.copy"))
                 let bodyX = cell.convert(body.bounds, from: body).minX
                 let image = try XCTUnwrap(copy.cell).imageRect(forBounds: copy.bounds)
-                let cardX: CGFloat = skin == .classic ? 12 : 2
+                let cardX: CGFloat = 2
                 XCTAssertEqual(bodyX, cardX + 10, accuracy: 0.5, "shared=\(shared), skin=\(skin)")
                 XCTAssertEqual(cell.convert(image, from: copy).minX, bodyX, accuracy: 0.5)
                 XCTAssertEqual(copy.bounds.width, 22, accuracy: 0.5)
@@ -1110,7 +1110,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
 
     func testProcessLeadingGeometryAndNarrowExpandedWidth() throws {
         let harness = makeHarness(followsLatest: false, useSharedTextCards: false)
-        for skin in [ConversationSkin.classic, .codexFlat] {
+        for skin in ConversationSkin.allCases {
             harness.coordinator.updateSkin(skin)
             for expanded in [false, true] {
                 let process = AppKitChatTimelineRow(id: "leading-process", contentRevision: expanded ? 2 : 1,
@@ -1135,14 +1135,14 @@ final class AppKitChatTimelineControlTests: XCTestCase {
             harness.window.layoutIfNeeded()
             let cell = try XCTUnwrap(harness.tableView.view(atColumn: 0, row: 0, makeIfNecessary: true))
             let body = try XCTUnwrap(textView(in: cell, identifier: "chat.timeline.body"))
-            XCTAssertEqual(cell.convert(body.bounds, from: body).minX, skin == .classic ? 22 : 12, accuracy: 0.5)
+            XCTAssertEqual(cell.convert(body.bounds, from: body).minX, 12, accuracy: 0.5)
         }
     }
 
     func testPaintedReplyAndUserCardInsets() {
         for functional in [false, true] {
             let answer = row(id: "wide-answer", text: String(repeating: "Wide reply body ", count: 120), showsHeader: functional)
-            for skin in [ConversationSkin.classic, .codexFlat] {
+            for skin in ConversationSkin.allCases {
                 for width: CGFloat in [240, 420, 900] {
                     let layout = LegacyTimelineLayoutReference.shared.layout(for: answer, columnWidth: width,
                         typography: skin.typography(for: .assistant), skin: skin)
@@ -1153,9 +1153,9 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         }
         let user = AppKitChatTimelineRow(id: "user-edge", contentRevision: 1, nativeText: "User", copyText: "User",
             nativeStyle: .user, title: "", metadata: "", expandableTurnId: nil, isExpanded: false)
-        for skin in [ConversationSkin.classic, .codexFlat] {
+        for skin in ConversationSkin.allCases {
             let left = ReplyLeadingLayout.cardLeading(for: user, skin: skin)
-            XCTAssertEqual(left, skin == .classic ? 22 : 12)
+            XCTAssertEqual(left, 12)
             var longUser = user
             longUser.nativeText = String(repeating: "Wide user message ", count: 150)
             for width: CGFloat in [240, 420, 1000] {
@@ -1219,7 +1219,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
             text.setSelectedRange(NSRange(location: 10, length: 12))
             let originalY = characterY()
             let classicHeight = harness.tableView.rect(ofRow: 10).height
-            for skin in [ConversationSkin.codexFlat, .classic] {
+            for skin in ConversationSkin.allCases {
                 harness.coordinator.updateSkin(skin)
                 await settleMainQueue()
                 harness.tableView.layoutSubtreeIfNeeded()
@@ -1529,13 +1529,13 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         let selected = NSRange(location: 3, length: 5)
         body?.setSelectedRange(selected)
         var costs: [Double] = []
-        let sizing = NativeTimelineLayoutCache.shared.intrinsicContent(for: item, columnWidth: 560, skin: .classic)
+        let sizing = NativeTimelineLayoutCache.shared.intrinsicContent(for: item, columnWidth: 560, skin: .codexFlat)
         var previousCardWidth = sizing.cardWidth
         var distinctWidthChanges = 0
         for index in 0..<120 {
             let width = CGFloat(480 + index * 2)
             let started = ProcessInfo.processInfo.systemUptime
-            let cardWidth = NativeTimelineLayoutCache.shared.cardWidth(for: item, columnWidth: width, skin: .classic,
+            let cardWidth = NativeTimelineLayoutCache.shared.cardWidth(for: item, columnWidth: width, skin: .codexFlat,
                 typography: sizing.typography, metrics: sizing.naturalWidthMetrics)
             if previousCardWidth != cardWidth { distinctWidthChanges += 1; previousCardWidth = cardWidth }
             XCTAssertTrue(cell.updateLayoutIfContentUnchanged(item, availableWidth: width))
@@ -1914,7 +1914,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
     }
 
     func testConfirmedCollaborationStatusAndDisclosureNeverOverlapAcrossReuse() throws {
-        for skin in [ConversationSkin.classic, .codexFlat] {
+        for skin in ConversationSkin.allCases {
             let harness = makeHarness(followsLatest: false, height: 700)
             harness.coordinator.updateSkin(skin)
             var revision = 0
@@ -2391,7 +2391,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
     func testUserCardsReachViewportTrailingEdgeInBothRenderers() throws {
         for shared in [false, true] {
             let harness = makeHarness(followsLatest: false, useSharedTextCards: shared)
-            for skin in [ConversationSkin.classic, .codexFlat] {
+            for skin in ConversationSkin.allCases {
                 harness.coordinator.updateSkin(skin)
                 let user = row(id: "right-aligned-user", text: "A short user message", nativeStyle: .user, showsHeader: false)
                 harness.coordinator.apply(rows: [user])

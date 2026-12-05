@@ -112,13 +112,11 @@ final class ChatBubbleWidthPolicyTests: XCTestCase {
             copyText: text, nativeStyle: .agent, title: "", metadata: "", expandableTurnId: nil, isExpanded: false,
             showsHeader: false)
         for width: CGFloat in [320, 900] {
-            let classic = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: width, skin: .classic)
             let reading = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: width, skin: .codexFlat)
-            XCTAssertEqual((classic.attributedText.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize, 11)
             XCTAssertEqual((reading.attributedText.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize, 14)
-            let restored = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: width, skin: .classic)
-            XCTAssertTrue(restored.attributedText.isEqual(to: classic.attributedText))
-            XCTAssertEqual(restored.cardWidth, classic.cardWidth)
+            let restored = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: width, skin: .codexFlat)
+            XCTAssertTrue(restored.attributedText.isEqual(to: reading.attributedText))
+            XCTAssertEqual(restored.cardWidth, reading.cardWidth)
         }
     }
 
@@ -131,7 +129,7 @@ final class ChatBubbleWidthPolicyTests: XCTestCase {
             for lane: CGFloat in [2400, 1600, 1000, 600, 320] {
                 for skin in ConversationSkin.allCases {
                     let layout = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: lane, skin: skin)
-                    XCTAssertEqual(layout.cardWidth, lane - (skin == .classic ? 14 : 4))
+                    XCTAssertEqual(layout.cardWidth, lane - (4))
                 }
             }
         }
@@ -231,13 +229,13 @@ final class ChatBubbleWidthPolicyTests: XCTestCase {
             var row = AppKitChatTimelineRow(id: "width-preparation", contentRevision: 1,
                 nativeText: text, copyText: text, nativeStyle: .agent, title: "Assistant", metadata: "Now",
                 expandableTurnId: nil, isExpanded: false, showsHeader: false)
-            var layout = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: 900, skin: .classic)
+            var layout = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: 900, skin: .codexFlat)
             let original = try XCTUnwrap(layout.naturalWidthMetrics)
             for width: CGFloat in [800, 620, 320, 950] {
                 layout = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: width,
-                    skin: .classic, reusing: layout)
+                    skin: .codexFlat, reusing: layout)
                 XCTAssertTrue(layout.naturalWidthMetrics === original)
-                let fresh = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: width, skin: .classic)
+                let fresh = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: width, skin: .codexFlat)
                 XCTAssertEqual(layout.cardWidth, fresh.cardWidth)
             }
             let reading = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: 950,
@@ -247,12 +245,12 @@ final class ChatBubbleWidthPolicyTests: XCTestCase {
                 nativeText: text, copyText: text, nativeStyle: .agent, title: "A different heading", metadata: "Now",
                 expandableTurnId: nil, isExpanded: false, showsHeader: true)
             let header = NativeTimelineLayoutCache.shared.intrinsicContent(for: renamed, columnWidth: 950,
-                skin: .classic, reusing: layout)
+                skin: .codexFlat, reusing: layout)
             XCTAssertFalse(header.naturalWidthMetrics === original)
             row.contentRevision += 1
             row.nativeText += " changed"
             let changed = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: 950,
-                skin: .classic, reusing: layout)
+                skin: .codexFlat, reusing: layout)
             XCTAssertFalse(changed.naturalWidthMetrics === original)
         }
     }

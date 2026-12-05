@@ -51,12 +51,12 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
     private var representedImageGeometries: [MessageImageGeometry?] = []
     private var representedImageLayout = MessageImageGalleryLayout.layout(geometries: [], width: 0)
     private let cardView = NativeContentCardSurface(frame: .zero)
-    private var skin = ConversationSkin.classic
+    private var skin = ConversationSkin.codexFlat
     private var renderedRow: AppKitChatTimelineRow?
     private var measuredLayout: NativeTimelineLayoutCache.Layout?
     private var renderedWidth: CGFloat = 0
     private var measuredTypography = ConversationTypography.classic
-    private var measuredSkin = ConversationSkin.classic
+    private var measuredSkin = ConversationSkin.codexFlat
     private var surfaceRole = ConversationSurfaceRole.structured
     private let timeSeparatorLabel = NSTextField(labelWithString: "")
     private let titleLabel = NSTextField(labelWithString: "")

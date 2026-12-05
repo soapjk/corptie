@@ -93,7 +93,7 @@ public struct ConversationContentSurface: ViewModifier {
             reduceTransparency: reduceTransparency, increasedContrast: increasedContrast, isMessage: isMessage, withMaterial: withMaterial, isPanel: isPanel)
         let usesSemanticBackground = tintOpacity == ConversationContentSurfacePolicy.tintOpacity
         let base = fallback ?? (usesSemanticBackground ? tint : nil) ?? WorkbenchCanvasSurface.defaultColor
-        content.environment(\.conversationSkin, resolvedRole.usesSharedReplyCard ? .classic : skin).background {
+        content.background {
             // An opaque backing makes the card itself solid. Every tint above
             // it is composited, never a see-through layer onto the window canvas.
             if solidPanel { shape.fill(base) }

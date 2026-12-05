@@ -70,6 +70,12 @@ import CorptieConversation
         XCTAssertTrue(exterior === PadMessageLayout.entry(text: source, style: .agent))
     }
 
+    func testUserBubbleMeasuresDisplayedReadingText() {
+        let text = "更新 iphone"
+        let displayed = PadMessageLayout.entry(text: text, style: .user, skin: .codexFlat)
+        XCTAssertEqual(PadMessageLayout.bodyWidth(text: text, style: .user), displayed.naturalWidth)
+    }
+
     private func view(_ entry: PadMessageLayout.Entry) -> UITextView {
         let view = UITextView()
         view.isEditable = false

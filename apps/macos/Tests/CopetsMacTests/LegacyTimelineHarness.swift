@@ -9,7 +9,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
     static let columnIdentifier = NSUserInterfaceItemIdentifier("chat.timeline.column")
     private static let nativeCellIdentifier = NSUserInterfaceItemIdentifier("chat.timeline.native.cell")
     private static let sharedTextCellIdentifier = NSUserInterfaceItemIdentifier("chat.timeline.shared-text.cell")
-    private var skin = ConversationSkin.classic
+    private var skin = ConversationSkin.codexFlat
     private var needsTypographyReflow = false
     private let useSharedTextCards: Bool
     private let useSharedProcessCards: Bool

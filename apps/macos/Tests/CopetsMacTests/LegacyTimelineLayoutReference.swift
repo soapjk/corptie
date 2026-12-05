@@ -83,7 +83,7 @@ final class LegacyTimelineLayoutReference {
     private let chartHeightLimit = 128
 
     func layout(for row: AppKitChatTimelineRow, columnWidth: CGFloat, typography requested: ConversationTypography = .classic,
-                skin: ConversationSkin = .classic) -> Layout {
+                skin: ConversationSkin = .codexFlat) -> Layout {
         var row = row
         if !skin.showsTimelineTimeSeparators { row.timeSeparatorText = nil }
         let contentWidth = columnWidth - ReplyLeadingLayout.additionalCardInset(for: row, skin: skin)
@@ -391,7 +391,7 @@ final class LegacyTimelineLayoutReference {
             respond: { _, _ in })
             .padding(14)
             .frame(width: cardWidth, alignment: .topLeading)
-            .environment(\.conversationSkin, .classic))
+            .environment(\.conversationSkin, .codexFlat))
         host.frame = NSRect(x: 0, y: 0, width: cardWidth, height: 1)
         host.layoutSubtreeIfNeeded()
         return ceil(host.fittingSize.height)

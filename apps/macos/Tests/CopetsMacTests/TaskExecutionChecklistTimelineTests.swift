@@ -250,7 +250,7 @@ final class TaskExecutionChecklistTimelineTests: XCTestCase {
         var compactHeight: CGFloat = 0
         for expanded in [false, true] {
             let row = builder.nativeAppKitRow(entry, expandedTurnIds: expanded ? [key] : [])
-            let layout = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: 620, skin: .classic)
+            let layout = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: 620, skin: .codexFlat)
             let host = NSHostingView(rootView: MacSharedMessageTextCard(row: row, layout: layout).frame(width: 620))
             host.frame = NSRect(x: 0, y: 0, width: 620, height: 1)
             host.layoutSubtreeIfNeeded()

@@ -10,11 +10,8 @@ struct ConversationSkinTests {
         }
     }
 
-    @Test func defaultEnvironmentRetainsClassicSurfaces() {
-        #expect(EnvironmentValues().conversationSkin == .classic)
-        for role in [ConversationSurfaceRole.user, .assistant, .process, .plan, .inspector, .project, .structured, .composer, .interaction] {
-            #expect(ConversationSkin.classic.surface(for: role) == .legacy)
-        }
+    @Test func environmentUsesCurrentSessionSkin() {
+        #expect(EnvironmentValues().conversationSkin == .defaultSessionSkin)
     }
     @Test func flatDistinguishesReadingFromInteractiveAndStructuredContent() {
         let skin = ConversationSkin.codexFlat
@@ -24,9 +21,6 @@ struct ConversationSkinTests {
         #expect(skin.surface(for: .user) == .bubble)
         #expect(skin.surface(for: .structured) == .legacy)
         #expect(skin.surface(for: .interaction) == .legacy)
-        for role in [ConversationSurfaceRole.process, .plan, .structured, .interaction] {
-            #expect(skin.surface(for: role) == ConversationSkin.classic.surface(for: role))
-            #expect(skin.typography(for: role) == ConversationSkin.classic.typography(for: role))
-        }
+
     }
 }
