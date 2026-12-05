@@ -1,21 +1,93 @@
 import SwiftUI
 
-/// The host owns native scrolling and editor focus. The header participates in
-/// the page layout, so content and its hit regions share one viewport origin.
-public struct SessionConversationPage<Header: View, Conversation: View>: View {
+/// The transcript receives the remaining space. Its native scroll container never
+/// owns the editor, so replacing empty content or restoring history preserves focus.
+public struct SessionConversationPage<Header: View, Timeline: View, Jump: View, Actions: View, Editor: View>: View {
     private let header: Header
-    private let conversation: Conversation
+    private let timeline: Timeline
+    private let jump: Jump
+    private let actions: Actions
+    private let editor: Editor
+    private let jumpAlignment: Alignment
 
-    public init(@ViewBuilder header: () -> Header, @ViewBuilder conversation: () -> Conversation) {
+    public init(jumpAlignment: Alignment = .bottom, @ViewBuilder header: () -> Header,
+                @ViewBuilder timeline: () -> Timeline, @ViewBuilder jump: () -> Jump,
+                @ViewBuilder actions: () -> Actions, @ViewBuilder editor: () -> Editor) {
         self.header = header()
-        self.conversation = conversation()
+        self.timeline = timeline()
+        self.jump = jump()
+        self.actions = actions()
+        self.editor = editor()
+        self.jumpAlignment = jumpAlignment
     }
 
     public var body: some View {
         VStack(spacing: 0) {
             header
-            conversation.frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+            timeline.frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                .overlay(alignment: jumpAlignment) { jump }
+            actions
+            editor
         }
         .background(WorkbenchCanvasSurface.color)
+    }
+}
+
+public struct ConversationJumpToLatestButton: View {
+    public static let standardDiameter: CGFloat = 30
+    let diameter: CGFloat
+    let label: String
+    let unread: Bool
+    let action: () -> Void
+
+    public init(diameter: CGFloat = Self.standardDiameter, label: String, unread: Bool,
+                action: @escaping () -> Void) {
+        self.diameter = diameter
+        self.label = label
+        self.unread = unread
+        self.action = action
+    }
+
+    public var body: some View {
+        Button(action: action) {
+            Image(systemName: "arrow.down")
+                .font(.system(size: diameter * 0.4, weight: .bold))
+                .foregroundStyle(unread ? Color.accentColor : Color.primary)
+                .frame(width: diameter, height: diameter)
+                .platformGlassSurface(in: Circle(), interactive: true, variant: .regular)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(label)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier("conversation-jump-to-latest")
+    }
+}
+
+public struct ConversationWelcomeContent: View {
+    let title: String
+    let subtitle: String?
+    let symbol: String
+
+    public init(title: String, subtitle: String? = nil, symbol: String = "text.bubble") {
+        self.title = title
+        self.subtitle = subtitle
+        self.symbol = symbol
+    }
+
+    public var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(size: 28, weight: .light))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text(title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            if let subtitle {
+                Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("conversation.welcome")
     }
 }

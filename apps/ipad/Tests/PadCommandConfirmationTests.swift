@@ -28,13 +28,13 @@ struct PadCommandConfirmationTests {
     func confirmationIsRequiredAndOnlyConversationClearResetsHistory(_ text: String) async throws {
         let (workspace, connection, defaults, name) = try fixture(text)
         defer { defaults.removePersistentDomain(forName: name) }
-        await workspace.command(connection, stop: false)
+        await workspace.command(connection)
         let proposal = try #require(workspace.commandConfirmation)
         #expect(workspace.pending == nil)
         #expect(workspace.drafts["session:a"] == text)
         #expect(workspace.messages.first?.id == "history")
         #expect(connection.notice.isEmpty)
-        await workspace.command(connection, stop: false, confirmation: proposal)
+        await workspace.command(connection, confirmation: proposal)
         #expect(ConfirmationProtocol.count == 2)
         #expect(ConfirmationProtocol.distinctIDs == 2)
         #expect(workspace.commandConfirmation == nil)
@@ -42,7 +42,7 @@ struct PadCommandConfirmationTests {
         #expect(workspace.drafts["session:a"] == "")
         #expect(workspace.messages.isEmpty == (text == "/clear"))
         #expect(workspace.status.isEmpty)
-        await workspace.command(connection, stop: false, confirmation: proposal)
+        await workspace.command(connection, confirmation: proposal)
         #expect(ConfirmationProtocol.count == 2) // consumed consent cannot be reused
     }
 
@@ -50,7 +50,7 @@ struct PadCommandConfirmationTests {
     func changedIntentCannotUseOldConfirmation(_ change: String) async throws {
         let (workspace, connection, defaults, name) = try fixture("/goal clear")
         defer { defaults.removePersistentDomain(forName: name) }
-        await workspace.command(connection, stop: false)
+        await workspace.command(connection)
         let proposal = try #require(workspace.commandConfirmation)
         switch change {
         case "edit-and-restore":
@@ -64,7 +64,7 @@ struct PadCommandConfirmationTests {
         case "images": workspace.draftImages["session:a"] = [ClientDraftImage(fileName: "a.png", data: Data([1]))]
         default: workspace.commandConfirmation = nil
         }
-        await workspace.command(connection, stop: false, confirmation: proposal)
+        await workspace.command(connection, confirmation: proposal)
         #expect(ConfirmationProtocol.count == 1)
         #expect(workspace.pending == nil)
         #expect(workspace.commandConfirmation == nil)

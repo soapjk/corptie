@@ -33,6 +33,26 @@ private actor LostAcknowledgementServer {
     }
 }
 final class LoopbackMessageSenderTests: XCTestCase {
+    func testSlashCommandUsesOriginalPayloadAndOneShotTransport() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outbox = ReliableMessageOutbox(directory: directory, key: SymmetricKey(size: .bits256))
+        let sender = LoopbackMessageSender(outbox: outbox, transport: { request in
+            XCTAssertEqual(request.url?.path, "/sessions/s/messages")
+            XCTAssertNil(request.value(forHTTPHeaderField: "X-Corptie-Session-Sync"))
+            XCTAssertEqual(request.value(forHTTPHeaderField: "x-corptie-message-trace-id"), "t")
+            let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
+            XCTAssertEqual(body["text"] as? String, "/clear")
+            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 409, httpVersion: nil, headerFields: nil)!)
+        })
+        let (_, response) = try await sender.submitMessage(baseURL: URL(string: "http://localhost")!, sessionID: "s",
+            messageID: "message:" + UUID().uuidString, deliveryID: "delivery", text: "/clear", managedImages: [],
+            images: [], ordinary: false, trace: ("t", 1, 2))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 409)
+        let messages = try await outbox.all()
+        XCTAssertTrue(messages.isEmpty)
+    }
+
     @MainActor
     func testDefaultURLSessionTransportRefusalAfterActorCallbackRetainsDurableMessage() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -53,11 +73,10 @@ final class LoopbackMessageSenderTests: XCTestCase {
                 onPersisted: { await MainActor.run { callback.persisted = true } })
             XCTFail("An unavailable loopback service cannot confirm delivery")
         } catch LoopbackSubmissionError.awaitingConfirmation {}
-        await sender.stopRecovery()
         XCTAssertTrue(callback.persisted)
         let records = try await outbox.all()
         XCTAssertEqual(records.count, 1)
-        XCTAssertEqual(records.first?.state, .waiting)
+        XCTAssertEqual(records.first?.state, .rejected)
         XCTAssertEqual(records.first?.id, String(messageID.dropFirst("message:".count)))
     }
 

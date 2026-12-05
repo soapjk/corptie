@@ -364,7 +364,7 @@ struct PadStateTests {
         let workspace = PadWorkspace(defaults: defaults)
         workspace.selection = "session:a"
         workspace.drafts["session:a"] = "/goal test"
-        let worker = Task { await workspace.command(connection, stop: false) }
+        let worker = Task { await workspace.command(connection) }
         for _ in 0..<100 where workspace.pending == nil { try await Task.sleep(for: .milliseconds(1)) }
         let pending = try #require(workspace.pending)
         let data = try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "sessionId": "session:a",
@@ -390,7 +390,7 @@ struct PadStateTests {
         workspace.selection = "session:a"
         workspace.messages = [ClientMessage(id: "history", text: "保留历史")]
         workspace.drafts["session:a"] = "/goal test"
-        await workspace.command(connection, stop: false)
+        await workspace.command(connection)
         #expect(workspace.pending == nil)
         #expect(defaults.data(forKey: "pendingCommand") == nil)
         #expect(workspace.drafts["session:a"] == "")
@@ -432,7 +432,7 @@ struct PadStateTests {
         workspace.selection = "session:a"
         workspace.drafts["session:a"] = "/goal test"
         workspace.draftImages["session:a"] = [ClientDraftImage(fileName: "test.png", data: Data([1]))]
-        await workspace.command(PadConnection(), stop: false)
+        await workspace.command(PadConnection())
         #expect(workspace.pending == nil)
         #expect(workspace.status.contains("单独发送"))
         #expect(workspace.drafts["session:a"] == "/goal test")
@@ -688,7 +688,7 @@ struct PadStateTests {
         let workspace = PadWorkspace(defaults: defaults)
         workspace.selection = "session:a"
         workspace.drafts["session:a"] = "/goal test"
-        await workspace.command(connection, stop: false)
+        await workspace.command(connection)
         #expect(workspace.pending == nil)
         #expect(defaults.data(forKey: "pendingCommand") == nil)
         #expect(workspace.drafts["session:a"] == "/goal test")

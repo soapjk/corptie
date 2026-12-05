@@ -408,10 +408,9 @@ struct SessionConversationSurface: View {
         }
         .task(id: messageWarmupKey) {
             guard messageWarmupKey != nil, let session = selectedSession, !Task.isCancelled else { return }
-            var request = URLRequest(url: backendClient.baseURL.appending(path: "sessions/\(session.id)/actions/warm-message"))
-            request.httpMethod = "POST"
-            // Admission stays available if the network or the speculative prepare fails.
-            _ = try? await URLSession.shared.data(for: request)
+            if let transport = try? await DesktopSessionSync.authenticatedTransport() {
+                try? await ClientSessionAPI(transport: transport).warmLocalSession(session.id)
+            }
         }
         .task(id: accountPreparationKey) { await prepareCurrentExecutionAccount() }
     }
@@ -587,52 +586,27 @@ struct SessionConversationSurface: View {
         }
     }
 
-    private var centersAssistantComposer: Bool {
-        showsWelcome && selectedSession?.resolvedSessionKind == .assistantChat
-    }
-
-    @ViewBuilder
     private var conversationLayout: some View {
         SessionConversationPage {
-            conversationTopChrome
-                .overlay(alignment: .bottom) {
-                    if showsHeader && !centersAssistantComposer {
-                        Divider().allowsHitTesting(false).accessibilityHidden(true)
-                    }
-                }
-        } conversation: {
-        if centersAssistantComposer {
-            VStack(spacing: 0) {
-                Spacer(minLength: 16)
-                ConversationWelcomeView(isAssistant: true)
-                    .padding(.horizontal, WorkbenchStyle.readingInset)
-                    .padding(.bottom, 28)
-                inputDock
-                Spacer(minLength: 16)
+            conversationTopChrome.overlay(alignment: .bottom) {
+                if showsHeader { Divider().allowsHitTesting(false).accessibilityHidden(true) }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(WorkbenchStyle.canvas)
-            .accessibilityIdentifier("conversation.assistantWelcome")
-        } else {
-            standardConversationLayout
-        }
-        }
-    }
-
-    private var standardConversationLayout: some View {
-        ConversationRegionStack(floating: AnyView(floatingDock),
-            floatingClearanceInset: usesJumpControlSlot ? ComposerQuickMessagesBar.jumpControlSize + floatingJumpGap : 0) {
+        } timeline: {
             messageViewportBody
-        } accessory: {
+        } jump: {
+            if viewportState.showsJumpToLatest && (!usesComposerJumpToLatest || !showsWelcome) {
+                ConversationJumpToLatestButton(label: L10n("Jump to latest message"),
+                    unread: viewportState.hasNewMessagesBelow, action: jumpToLatest)
+                    .padding(.bottom, floatingJumpGap)
+            }
+        } actions: {
+            floatingDock
+        } editor: {
             inputDock
         }
-        .padding(1)
-        .background(Color.white.opacity(0.001))
     }
 
     private var messageViewportBody: some View {
-            // The viewport ends at the input region; quick actions have their
-            // own native floating host above this viewport.
             Group {
                 switch contentPhase {
                 case .live:
@@ -709,22 +683,16 @@ struct SessionConversationSurface: View {
                         } message: { Text(navigationError ?? "") }
                 }
             }
-            .overlay(alignment: .bottom) {
-                if !usesComposerJumpToLatest {
-                    jumpToLatestButton
-                }
-            }
 
     }
 
     private var floatingDock: some View {
         VStack(spacing: 0) {
-            if usesJumpControlSlot { jumpControlSlot.padding(.bottom, floatingJumpGap) }
             if !showsWelcome {
                 ConversationToolStrip(sessionID: sessionId, taskID: selectedSession?.taskId,
                     plan: currentChecklist, hasDeliveries: hasPinnedChecklist && !deliveries.isEmpty,
-                    showsQuickMessages: showsDockQuickMessages, delivery: deliveryControl) {
-                        dockQuickMessages
+                    showsQuickMessages: showsDockQuickMessages, delivery: deliveryControl) { panel in
+                        dockQuickMessages(panel)
                     }
                     .id(sessionId)
                     .modifier(WorkbenchReadingLane(compact: compactComposer))
@@ -787,36 +755,15 @@ struct SessionConversationSurface: View {
 
     private var floatingJumpGap: CGFloat { hasPinnedChecklist ? 8 : 0 }
 
-    /// This transparent slot and its gap never reserve transcript clearance.
-    private var jumpControlSlot: some View {
-        ZStack {
-            if viewportState.showsJumpToLatest {
-                Button(action: jumpToLatest) {
-                    Image(systemName: "arrow.down")
-                        .font(.system(size: 12, weight: .bold))
-                        .frame(width: ComposerQuickMessagesBar.jumpControlSize,
-                            height: ComposerQuickMessagesBar.jumpControlSize)
-                }
-                .buttonStyle(JumpToLatestButtonStyle(highlightsUnread: viewportState.hasNewMessagesBelow))
-                .help(L10n("Jump to latest message"))
-                .accessibilityLabel(L10n("Jump to latest message"))
-                .accessibilityIdentifier("conversation-jump-to-latest")
-            }
-        }
-        .frame(height: ComposerQuickMessagesBar.jumpControlSize)
-        .frame(maxWidth: .infinity, alignment: .center)
-    }
-
-    private var dockQuickMessages: some View {
-        ComposerQuickMessagesBar(backendClient: backendClient, sessionId: sessionId,
+    private func dockQuickMessages(_ panel: ConversationQuickPanel) -> some View {
+        MacComposerQuickMessages(panel: panel, host: backendClient.baseURL.absoluteString, sessionID: sessionId,
             taskID: selectedSession?.taskId, online: displayedOnline,
             refreshRevision: renderInputs?.quickMessageRevision ?? quickMessagePresentation.refreshRevision,
             enabled: ComposerSendPolicy.canSend(session: selectedSession, sessionId: sessionId,
                 backendClient: backendClient, renderInputs: renderInputs)
                 && !(renderInputs?.sendingMessage ?? backendClient.isSendingMessage) && selectedSession?.archived != true,
             cache: quickMessageCache,
-            activity: renderInputs?.activity, showsMessages: quickMessagePresentation.showsMessages,
-            onJumpToLatest: nil, hasUnreadMessagesBelow: viewportState.hasNewMessagesBelow) { text in
+            activity: renderInputs?.activity, load: { try await backendClient.quickMessages(for: sessionId) }) { text in
             guard ComposerSendPolicy.canSend(session: selectedSession, sessionId: sessionId,
                 backendClient: backendClient, renderInputs: renderInputs),
                 !(renderInputs?.sendingMessage ?? backendClient.isSendingMessage),
@@ -996,19 +943,6 @@ struct SessionConversationSurface: View {
             updateCachedDisplayEntries(for: currentDetail)
         }
         appKitScrollToBottomRevision &+= 1
-    }
-
-    @ViewBuilder
-    private var jumpToLatestButton: some View {
-        if viewportState.showsJumpToLatest {
-            Button(action: jumpToLatest) {
-                Image(systemName: "arrow.down")
-                    .font(.system(size: 12, weight: .bold))
-                    .frame(width: 30, height: 30)
-            }
-            .buttonStyle(JumpToLatestButtonStyle(highlightsUnread: viewportState.hasNewMessagesBelow))
-            .help(L10n("Jump to latest message"))
-        }
     }
 
     private var appKitDetailRevision: String {

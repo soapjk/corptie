@@ -542,6 +542,78 @@ public struct ClientSessionAPI: Sendable {
     private struct Version: Decodable { let schemaVersion: Int }
     let transport: BackendTransport
     public init(transport: BackendTransport) { self.transport = transport }
+    public enum LocalControl: Sendable {
+        case disconnect, reconnect, resume, restart
+        case switchProvider(id: String, expectedRoutingVersion: Int?)
+    }
+
+    public func localControl(_ action: LocalControl, sessionID: String) async throws -> (Data, HTTPURLResponse) {
+        guard transport.endpoint.isLoopback else { throw ClientConnectionError.outsideEndpoint }
+        let path: [String]
+        var body: [String: Any] = [:]
+        switch action {
+        case .disconnect: path = ["actions", "disconnect"]
+        case .reconnect: path = ["actions", "reconnect"]
+        case .resume: path = ["actions", "resume"]
+        case .restart:
+            path = ["restart"]
+            body["idempotencyKey"] = "session-restart:" + UUID().uuidString.lowercased()
+        case let .switchProvider(id, expectedRoutingVersion):
+            path = ["actions", "switch-provider"]
+            body["providerId"] = id
+            body["transitionId"] = "provider-transition:" + UUID().uuidString.lowercased()
+            body["expectedRoutingVersion"] = expectedRoutingVersion
+        }
+        var request = try transport.endpoint.request(path: ["sessions", sessionID] + path)
+        request.httpMethod = "POST"
+        if !body.isEmpty {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        // A stale route response carries the authoritative session needed for a retry.
+        return try await transport.httpResponse(for: request)
+    }
+
+    private struct RouteConflict<Session: Decodable>: Decodable {
+        let code: String?
+        let session: Session?
+    }
+
+    public func switchLocalProvider<Session: Decodable & Sendable>(
+        id: String, sessionID: String, expectedRoutingVersion: Int?,
+        reconcile: @Sendable (Session) async -> (retry: Bool, version: Int?)
+    ) async throws -> (Data, HTTPURLResponse) {
+        var version = expectedRoutingVersion
+        for attempt in 1...2 {
+            let result = try await localControl(.switchProvider(id: id, expectedRoutingVersion: version), sessionID: sessionID)
+            guard !(200..<300).contains(result.1.statusCode),
+                  let failure = try? JSONDecoder().decode(RouteConflict<Session>.self, from: result.0),
+                  failure.code == "STALE_SESSION_ROUTE", let current = failure.session else { return result }
+            let route = await reconcile(current)
+            guard attempt == 1, route.retry else { return result }
+            version = route.version
+        }
+        throw ClientConnectionError.invalidResponse
+    }
+
+    public func warmLocalSession(_ sessionID: String) async throws {
+        guard transport.endpoint.isLoopback else { throw ClientConnectionError.outsideEndpoint }
+        var request = try transport.endpoint.request(path: ["sessions", sessionID, "actions", "warm-message"])
+        request.httpMethod = "POST"
+        _ = try await transport.data(for: request)
+    }
+
+    public func localWithdrawnMessageWindow(sessionID: String, messageID: String) async throws -> Data {
+        guard transport.endpoint.isLoopback else { throw ClientConnectionError.outsideEndpoint }
+        let request = try transport.endpoint.request(path: ["sessions", sessionID, "timeline", "window"], query: [
+            .init(name: "anchorKind", value: "item"), .init(name: "anchor", value: messageID),
+            .init(name: "before", value: "1"), .init(name: "after", value: "1")
+        ])
+        let (data, response) = try await transport.data(for: request)
+        guard response.statusCode == 200 else { throw ClientConnectionError.invalidResponse }
+        return data
+    }
+
     public func messages(sessionId: String, before: String? = nil) async throws -> ClientMessagePage {
         let query = [URLQueryItem(name: "limit", value: "40")] + (before.map { [URLQueryItem(name: "before", value: $0)] } ?? [])
         let request = try transport.endpoint.request(path: ["client", "v1", "sessions", sessionId, "messages"], query: query)
@@ -734,16 +806,36 @@ public struct ClientSessionAPI: Sendable {
         if !ids.isEmpty { params["imageUploadIds"] = .array(ids.map(ClientInspectorValue.string)) }
         try Task.checkCancellation()
         try await beforeSubmission()
-        let receipt = try await client.send(.init(text: text, clientMessageID: messageID, parameters: params),
-                                            to: sessionID, commandID: commandID)
-        guard receipt.status == "accepted" else {
-            let error = receipt.error
-            throw ClientServiceFailure(statusCode: error?.retryable == true ? 503 : 409,
-                                       code: error?.code ?? "COMMAND_REJECTED", message: error?.message)
+        let draft = SessionSyncDraft(text: text, clientMessageID: messageID, parameters: params)
+        for attempt in 1...3 {
+            try Task.checkCancellation()
+            do {
+                let receipt = try await client.submitMessage(draft, sessionID: sessionID, commandID: commandID)
+                if receipt.status == "accepted" {
+                    guard let acceptedID = receipt.messageID else { throw ClientConnectionError.invalidResponse }
+                    return ClientCommandReceipt(schemaVersion: 1, requestId: commandID, sessionId: sessionID, kind: "send",
+                        status: "accepted", errorCode: nil, updatedAt: createdAt, messageId: acceptedID,
+                        commandResult: nil, taskResult: nil, entityResult: nil)
+                }
+                let error = receipt.error
+                guard error?.retryable == true && attempt < 3 else {
+                    throw ClientServiceFailure(statusCode: error?.retryable == true ? 503 : 409,
+                        code: error?.code ?? "COMMAND_REJECTED", message: error?.message)
+                }
+            } catch is SessionSyncClient.SubmittedWithoutReceipt {
+                do {
+                    let receipt = try await synchronizedReceipt(commandID: commandID)
+                    guard receipt.requestId == commandID, receipt.sessionId == sessionID,
+                          receipt.kind == "send", receipt.status == "accepted", receipt.messageId != nil else {
+                        throw ClientConnectionError.invalidResponse
+                    }
+                    return receipt
+                } catch let error as ClientServiceFailure where error.code == "COMMAND_NOT_FOUND" && error.statusCode == 404 {
+                    if attempt == 3 { throw URLError(.networkConnectionLost) }
+                }
+            }
         }
-        return ClientCommandReceipt(schemaVersion: 1, requestId: commandID, sessionId: sessionID, kind: "send",
-                                    status: receipt.status, errorCode: nil, updatedAt: createdAt,
-                                    messageId: receipt.messageID, commandResult: nil, taskResult: nil, entityResult: nil)
+        throw ClientConnectionError.invalidResponse
     }
 
     private func uploadImages(sessionId: String, requestId: String, images: [ClientDraftImage],

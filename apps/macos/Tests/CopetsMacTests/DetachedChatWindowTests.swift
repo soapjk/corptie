@@ -119,7 +119,7 @@ struct DetachedChatWindowTests {
         #expect(conversation.contains("reservesVerticalScrollerGutter: !compactComposer"))
         #expect(window.contains(".font(.system(size: 11, weight: .semibold))"))
         #expect(conversation.contains("compact: compactComposer"))
-        #expect(composer.contains("if !compact && quickMessagePresentation == nil"))
+        #expect(!composer.contains("MacComposerQuickMessages("))
         #expect(composer.contains("SessionComposerLayout {"))
         #expect(composer.contains("if compact {\n                compactEditorRow"))
         #expect(composer.contains("compactEditorRow\n                    .frame(maxWidth: CompactComposerLayout.maximumWidth)"))

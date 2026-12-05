@@ -9,6 +9,7 @@ import SwiftUI
 /// Only the small recommendation surface observes its cache signal and state.
 /// AppKit visibility, not an unrelated SwiftUI Settings Scene, owns its work.
 struct MacComposerQuickMessages: View {
+    let panel: ConversationQuickPanel
     let host: String
     let sessionID: String
     let taskID: String?
@@ -22,12 +23,13 @@ struct MacComposerQuickMessages: View {
     @State private var state: MacQuickMessageState
     @State private var visibility = MacQuickMessageVisibility()
 
-    init(host: String, sessionID: String, taskID: String?, online: Bool, refreshRevision: Int,
+    init(panel: ConversationQuickPanel, host: String, sessionID: String, taskID: String?, online: Bool, refreshRevision: Int,
          enabled: Bool, cache: ClientQuickMessageCache = BackendClient.quickMessageCache,
          state: MacQuickMessageState = MacQuickMessageState(),
          activity: ConversationDetailPresentationActivity? = nil,
          load: @escaping @MainActor @Sendable () async throws -> ClientQuickMessageRecommendations,
          send: @escaping (String) -> Void) {
+        self.panel = panel
         self.host = host; self.sessionID = sessionID; self.taskID = taskID
         self.online = online; self.refreshRevision = refreshRevision; self.enabled = enabled
         self.cache = cache; self.load = load; self.send = send; self.activity = activity
@@ -45,7 +47,7 @@ struct MacComposerQuickMessages: View {
 
     var body: some View {
         // Never show A's items during the first rendering pass after switching to B.
-        ConversationQuickMessages(items: state.identity == identity || !isActive ? state.items : cache.items(for: identity.scope),
+        panel.messages(items: state.identity == identity || !isActive ? state.items : cache.items(for: identity.scope),
                                   enabled: enabled, send: send)
             .background {
                 if activity == nil { MacQuickMessageVisibilityBridge { visibility = $0 } }

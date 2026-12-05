@@ -530,60 +530,30 @@ struct UnifiedConsoleControlSurfaceTests {
     @Test
     func jumpToLatestFloatsAboveChecklistWithConditionalSpacingInBaseLiquidGlass() throws {
         let conversation = try source(named: "Conversation/SessionConversationContent.swift")
-        let composer = try source(named: "Conversation/Composer/MessageComposer.swift")
-        let styles = try source(named: "Conversation/ConversationButtonStyles.swift")
-        #expect(conversation.contains("onJumpToLatest: composerJumpToLatestAction"))
-        #expect(conversation.contains("if !usesComposerJumpToLatest"))
-        #expect(!conversation.contains("composerClearance + 8"))
-        #expect(composer.contains("VStack(alignment: .leading, spacing: 4)"))
-        #expect(composer.contains("HStack(spacing: 8)"))
-        #expect(composer.contains("quickMessagePresentation == nil"))
-        #expect(composer.contains("struct ComposerQuickMessagesBar: View"))
-        #expect(composer.contains("Button(action: onJumpToLatest)"))
-        #expect(composer.contains("JumpToLatestButtonStyle(highlightsUnread: hasUnreadMessagesBelow)"))
-        #expect(conversation.contains("bottomClearance: 0"))
-        #expect(conversation.contains("ConversationRegionStack(floating: AnyView(floatingDock),"))
-        #expect(!conversation.contains(".onPreferenceChange(ConversationChromeFramePreferenceKey.self)"))
-        #expect(!conversation.contains("conversationChromeFrame(.composer)"))
-        #expect(conversation.contains("ConversationComposerDock"))
-        #expect(!conversation.contains("quickMessageClearance"))
-        #expect(conversation.contains("quickMessagePresentation: quickMessagePresentation"))
+        let page = try source(named: "../../../../packages/CorptieConversation/Sources/CorptieConversation/SessionConversationPage.swift")
+        #expect(page.contains(".overlay(alignment: jumpAlignment) { jump }"))
+        #expect(page.contains(".platformGlassSurface(in: Circle(), interactive: true, variant: .regular)"))
+        #expect(conversation.contains(".padding(.bottom, floatingJumpGap)"))
+        #expect(conversation.contains("action: jumpToLatest"))
         #expect(conversation.contains("appKitScrollToBottomRevision &+= 1"))
-
-        // The fixed slot stays above the checklist; the rendered arrow
-        // follows the animated card edge.
-        #expect(conversation.contains("if usesJumpControlSlot {"))
-        #expect(conversation.contains(".frame(height: ComposerQuickMessagesBar.jumpControlSize)"))
-        #expect(conversation.contains("onJumpToLatest: nil"))
-        let slot = try #require(conversation.range(of: "if usesJumpControlSlot {"))
-        let checklist = try #require(conversation.range(of: "ConversationToolStrip(sessionID:"))
-        #expect(slot.lowerBound < checklist.lowerBound,
-            "The jump slot must render before the checklist card")
-        // Centred, separated from the checklist, floating over the transcript.
-        #expect(composer.contains("VStack(spacing: 0)"))
-        #expect(conversation.contains(".frame(maxWidth: .infinity, alignment: .center)"))
-        #expect(composer.contains("static let jumpControlSize: CGFloat = 30"))
-        #expect(conversation.contains("ComposerQuickMessagesBar.jumpControlSize"))
-        // Untinted system liquid glass only: no opaque plate, stroke or brand fill.
-        #expect(styles.contains(".platformGlassSurface(in: Circle(), interactive: true, variant: .regular)"))
-        #expect(!styles.contains("CorptiePalette.connected"))
-        #expect(!styles.contains(".background(background, in: Circle())"))
-        #expect(!styles.contains("strokeBorder(border"))
-        #expect(!styles.contains(".tint("))
     }
 
     @Test
-    func jumpControlVisibilityExcludesTransparentSlotAndGapFromTranscriptInset() throws {
-        let conversation = try source(named: "Conversation/SessionConversationContent.swift")
-        // The button can appear without changing the height or clearance of the dock.
-        #expect(conversation.contains("floatingClearanceInset: usesJumpControlSlot ?"))
-        #expect(!conversation.contains("let jumpControlHeight"))
-        #expect(!conversation.contains("quickMessagePresentation.showsMessages || composerJumpToLatestAction"))
-        #expect(conversation.contains("private var usesJumpControlSlot"))
-        #expect(conversation.contains("private var floatingDock: some View"))
-        #expect(!conversation.contains("private var quickMessageOverlap"))
-        #expect(conversation.contains("ConversationRegionStack(floating: AnyView(floatingDock),"))
-        #expect(conversation.contains("bottomClearance: 0"))
+    func bothClientsMountOnePageWithStableEditorAcrossSessionKinds() throws {
+        let mac = try source(named: "Conversation/SessionConversationContent.swift")
+        let mobile = try source(named: "../../../ipad/Sources/CorptieMobileApp.swift")
+        let shared = try source(named: "../../../../packages/CorptieConversation/Sources/CorptieConversation/SessionConversationPage.swift")
+        for entry in [mac, mobile] {
+            #expect(entry.components(separatedBy: "SessionConversationPage").count == 2)
+            #expect(entry.contains("} timeline: {"))
+            #expect(entry.contains("} actions: {"))
+            #expect(entry.contains("} editor: {"))
+        }
+        #expect(shared.contains("            actions\n            editor"))
+        #expect(!shared.contains("sessionKind"))
+        #expect(!mac.contains("centersAssistantComposer"))
+        let console = try source(named: "UnifiedConsoleView.swift")
+        #expect(!console.contains("legacySessionConversation"))
     }
 
     @Test
@@ -1179,7 +1149,7 @@ struct UnifiedConsoleControlSurfaceTests {
     @Test
     func pendingSessionMessageAreaDoesNotAddAnEmptyStateCard() throws {
         let source = try source(named: "UnifiedConsoleView.swift")
-        let pendingStart = try #require(source.range(of: "} else if let task = selectedTask {"))
+        let pendingStart = try #require(source.range(of: "private var unselectedConversation: some View"))
         let pendingEnd = try #require(source.range(
             of: "} else {\n            ContentUnavailableView(",
             range: pendingStart.lowerBound..<source.endIndex

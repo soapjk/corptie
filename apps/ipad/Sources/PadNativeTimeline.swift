@@ -81,7 +81,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
     private var intentRevision: UInt64 = 0
     private let chatLayout = CollectionViewChatLayout()
     private let collection: TimelineCollectionView
-    private let composerHost: UIHostingController<Composer>
+    private let composerHost: UIHostingController<Composer>?
     private var dataSource: ChatLayoutDiffableDataSource<Int, String>!
     private var versions: [String: PadNativeTimelineRowVersion] = [:]
     private var applying = false
@@ -122,7 +122,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         pendingRestore = input.savedPosition?.followsLatest == false
             ? input.savedPosition?.resolvingRowID({ input.rowAliases[$0] }) : nil
         collection = TimelineCollectionView(frame: .zero, collectionViewLayout: chatLayout)
-        composerHost = UIHostingController(rootView: input.composer)
+        composerHost = Composer.self == EmptyView.self ? nil : UIHostingController(rootView: input.composer)
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -148,30 +148,27 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         collection.register(TimelineCell.self, forCellWithReuseIdentifier: "message")
         collection.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(collection)
-        addChild(composerHost)
-        composerHost.sizingOptions = .intrinsicContentSize
-        // The parent keyboard guide owns avoidance. A second hosting-controller
-        // keyboard safe area otherwise changes the composer's intrinsic height.
-        composerHost.safeAreaRegions = []
-        composerHost.view.backgroundColor = .clear
-        composerHost.view.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(composerHost.view)
-        composerHost.didMove(toParent: self)
-        // One owner for keyboard space: no extra keyboard inset or SwiftUI padding.
-        view.keyboardLayoutGuide.followsUndockedKeyboard = false
-        // Full-screen drawing is independent of the readable rectangle. The
-        // system guide owns composer movement; its occluded area is an inset.
-        let collectionBottomConstraint = collection.bottomAnchor.constraint(
-            equalTo: view.bottomAnchor)
         NSLayoutConstraint.activate([
             collection.topAnchor.constraint(equalTo: view.topAnchor),
             collection.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             collection.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            collectionBottomConstraint,
-            composerHost.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            composerHost.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            composerHost.view.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor)
+            collection.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
+        if let composerHost {
+            addChild(composerHost)
+            composerHost.sizingOptions = .intrinsicContentSize
+            composerHost.safeAreaRegions = []
+            composerHost.view.backgroundColor = .clear
+            composerHost.view.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(composerHost.view)
+            composerHost.didMove(toParent: self)
+            view.keyboardLayoutGuide.followsUndockedKeyboard = false
+            NSLayoutConstraint.activate([
+                composerHost.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                composerHost.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                composerHost.view.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor)
+            ])
+        }
         dataSource = ChatLayoutDiffableDataSource(collectionView: collection) { [weak self] collection, path, id in
             guard let self else { return nil }
             let cell = collection.dequeueReusableCell(withReuseIdentifier: "message", for: path)
@@ -239,7 +236,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         let previous = input
         input = next
         guard isViewLoaded else { return }
-        composerHost.rootView = next.composer
+        composerHost?.rootView = next.composer
         // sizingOptions propagates actual intrinsic-size changes. Invalidating
         // again on every presentation update needlessly relayouts the timeline.
         if !following, previous.ids.last != next.ids.last {
@@ -441,8 +438,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         // Drawing covers the whole lane. Only the readable rectangle excludes
         // floating chrome; cells remain realized underneath the glass.
         // Never subtract sibling frames midway through an Auto Layout pass.
-        let bottom = max(0, view.bounds.maxY - view.keyboardLayoutGuide.layoutFrame.minY
-            + composerHost.view.bounds.height)
+        let bottom = composerHost.map { max(0, view.bounds.maxY - view.keyboardLayoutGuide.layoutFrame.minY + $0.view.bounds.height) } ?? 0
         let insets = UIEdgeInsets(top: input.topOverlayHeight, left: 0, bottom: bottom, right: 0)
         guard insets != collection.contentInset else { return }
         updatingInsets = true
@@ -536,7 +532,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
                 self.wasUnderfilled = underfilled
                 self.input.onNearTop(top, self.userScrolling, underfilled)
             }
-            let composerHeight = max(0, self.view.bounds.maxY - self.composerHost.view.frame.minY)
+            let composerHeight = self.composerHost.map { max(0, self.view.bounds.maxY - $0.view.frame.minY) } ?? 0
             if abs(self.input.handle.composerHeight - composerHeight) > 0.5 {
                 self.input.handle.composerHeight = composerHeight
             }

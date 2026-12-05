@@ -20,6 +20,107 @@ extension EnvironmentValues {
 /// The desktop `MessageComposer` row on iPad: attachment strip, editor, optional
 /// send glyph and more glyph inside one shell, model menu beside it. Draft text / images /
 /// mentions live in the workspace so a submission snapshot can clear them safely.
+struct PadConversationShortcuts: View {
+    let connection: PadConnection
+    @Bindable var workspace: PadWorkspace
+    let sessionID: String
+    @Environment(\.scenePhase) private var scenePhase
+    let quickMessageDragScope: String
+    let quickMessageSingleTap: () -> Void
+    let sendQuickMessage: (String) -> Void
+    @State private var quickMessages = ClientQuickMessage.defaults
+    @State private var quickMessageScope = ""
+
+    private var quickMessageTaskID: String? { workspace.sessionsByID[sessionID]?.taskId }
+    private var recommendationScope: String {
+        ClientQuickMessageCache.scope(host: connection.serverID, taskID: quickMessageTaskID, sessionID: sessionID)
+    }
+    private var recommendationRefreshKey: String {
+        "\(recommendationScope):\(sessionID):\(workspace.quickMessageCache.revision(for: recommendationScope, host: connection.serverID)):\(connection.connected):\(scenePhase == .active)"
+    }
+
+    var body: some View {
+        shortcutBar
+        .task(id: recommendationRefreshKey) {
+            let taskID = quickMessageTaskID
+            let scope = ClientQuickMessageCache.scope(host: connection.serverID,
+                taskID: taskID, sessionID: sessionID)
+            if quickMessageScope != scope {
+                quickMessages = workspace.quickMessageCache.items(for: scope)
+                quickMessageScope = scope
+            }
+            guard connection.connected, scenePhase == .active else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(600))
+                let api = ClientSessionAPI(transport: try await connection.transport())
+                let routedID = workspace.capabilities?.sessionId ?? sessionID
+                let result = try await workspace.quickMessageCache.readRefreshing(scope: scope) {
+                    try await api.quickMessages(sessionId: routedID)
+                }
+                guard !Task.isCancelled, quickMessageScope == scope,
+                      taskID == nil || result.taskId == taskID else { return }
+                let resolvedScope = ClientQuickMessageCache.scope(host: connection.serverID,
+                    taskID: result.taskId, sessionID: sessionID)
+                let items = workspace.quickMessageCache.remember(result.items, for: resolvedScope)
+                if resolvedScope != scope { workspace.quickMessageCache.remember(items, for: scope) }
+                if quickMessages != items { quickMessages = items }
+            } catch {
+                ClientQuickMessageDiagnostics.failure(error)
+            }
+        }
+    }
+
+    private var shortcutBar: some View {
+        let plan = workspace.pinnedChecklist
+        let parent = quickMessageTaskID.flatMap { workspace.shortcutTaskByID[$0] }
+        let children = parent.flatMap { workspace.shortcutChildren[$0.id] } ?? []
+        return ConversationShortcutBar(checklistBadge: plan.map { "\($0.completedCount ?? 0)/\($0.steps.count)" },
+            childCount: max(parent?.hierarchy?.childCount ?? 0, children.count),
+            runningChildren: (parent?.hierarchy?.runningChildCount ?? 0) > 0,
+            noticeCount: workspace.conversationNotice.isEmpty ? 0 : 1, showsQuickMessages: true,
+            background: Color(uiColor: .systemBackground), control: Color(uiColor: .secondarySystemBackground)) { panel in
+            panel.messages(items: quickMessages,
+                enabled: workspace.sendControlEnabled(connection, sessionID: sessionID)
+                    && workspace.importingImagesForSession != sessionID,
+                interaction: .touch(scope: quickMessageDragScope, hint: quickMessageSingleTap), send: sendQuickMessage)
+        } panel: { tool, close in
+            switch tool {
+            case .quick: EmptyView()
+            case .checklist:
+                if let plan, let taskID = plan.taskId {
+                    ScrollView {
+                        TaskExecutionChecklist(plan: plan, columns: 1, canEdit: connection.connected && plan.continuation != nil) { command in
+                            _ = try await ClientExecutionChecklistAPI(transport: try await connection.transport(),
+                                route: .pairedDevice).update(taskID: taskID, command: command)
+                        }
+                    }.frame(maxHeight: 260).fixedSize(horizontal: false, vertical: true)
+                }
+            case .children:
+                if let parent {
+                    ScrollView {
+                        LazyVStack(alignment: .leading) {
+                            ForEach(children, id: \.id) { child in
+                                let target = workspace.sessionIDByTaskID[child.id] ?? child.currentSessionId
+                                Button(child.title) {
+                                    if let target { close(); workspace.selection = target }
+                                }.disabled(target == nil)
+                            }
+                            if let error = workspace.taskChildrenErrors[parent.id] { Text(error) }
+                            if workspace.taskChildrenCursors[parent.id] != nil {
+                                Button("加载更多") { Task { await workspace.loadTaskChildren(parent, connection: connection, more: true) } }
+                            }
+                        }
+                    }.frame(maxHeight: 260).fixedSize(horizontal: false, vertical: true)
+                    .task(id: parent.id) { await workspace.loadTaskChildren(parent, connection: connection) }
+                }
+            case .notices:
+                Text(workspace.conversationNotice).accessibilityIdentifier("conversation-notice")
+            }
+        }.id(sessionID)
+    }
+
+}
+
 struct PadComposer<Header: View>: View {
     let connection: PadConnection
     @Bindable var workspace: PadWorkspace
@@ -27,9 +128,6 @@ struct PadComposer<Header: View>: View {
     let scheduleMessage: () -> Void
     let canStop: Bool
     let stop: () -> Void
-    let quickMessageDragScope: String
-    let quickMessageSingleTap: () -> Void
-    let sendQuickMessage: (String) -> Void
     @ViewBuilder let header: () -> Header
     @State private var editor = PadComposerEditor()
     @State private var inputHeight = ComposerShellMetrics.minimumInputHeight
@@ -43,19 +141,7 @@ struct PadComposer<Header: View>: View {
     @State private var importing = false
     @Environment(\.padKeyboardViewport) private var keyboardViewport
     @Environment(\.scenePhase) private var scenePhase
-    @State private var quickMessages = ClientQuickMessage.defaults
-    @State private var quickMessageScope = ""
-    @State private var confirmStopRetries = false
-
     private var isPhone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
-    private var quickMessageTaskID: String? { workspace.sessionsByID[sessionID]?.taskId }
-    private var recommendationScope: String {
-        ClientQuickMessageCache.scope(host: connection.serverID, taskID: quickMessageTaskID, sessionID: sessionID)
-    }
-    private var recommendationRefreshKey: String {
-        "\(recommendationScope):\(sessionID):\(workspace.quickMessageCache.revision(for: recommendationScope, host: connection.serverID)):\(connection.connected):\(scenePhase == .active)"
-    }
-
     private var draft: Binding<String> {
         Binding(get: { workspace.drafts[sessionID] ?? "" }, set: { workspace.drafts[sessionID] = $0 })
     }
@@ -80,21 +166,6 @@ struct PadComposer<Header: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if workspace.deliveryIssues[sessionID] != nil {
-                HStack {
-                    Text("有消息仍未送达，原内容已保留")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("停止重试") { confirmStopRetries = true }
-                        .font(.caption)
-                }
-                .padding(.horizontal, 8)
-            }
-            ConversationQuickMessages(items: quickMessages,
-                enabled: workspace.sendControlEnabled(connection, sessionID: sessionID)
-                    && workspace.importingImagesForSession != sessionID,
-                dragScope: quickMessageDragScope, singleTap: quickMessageSingleTap, send: sendQuickMessage)
         SessionComposerLayout {
             editorRow
         } toolbar: {
@@ -123,45 +194,9 @@ struct PadComposer<Header: View>: View {
             .buttonStyle(.plain)
             .accessibilityHidden(true)
         }
-        }
         .task(id: "\(sessionID):\(mentionQuery != nil && connection.connected && scenePhase == .active)") {
             guard mentionQuery != nil, connection.connected, scenePhase == .active else { return }
             await loadMentionAbilities()
-        }
-        .task(id: recommendationRefreshKey) {
-            let taskID = quickMessageTaskID
-            let scope = ClientQuickMessageCache.scope(host: connection.serverID,
-                taskID: taskID, sessionID: sessionID)
-            if quickMessageScope != scope {
-                quickMessages = workspace.quickMessageCache.items(for: scope)
-                quickMessageScope = scope
-            }
-            guard connection.connected, scenePhase == .active else { return }
-            do {
-                try await Task.sleep(for: .milliseconds(600))
-                let api = ClientSessionAPI(transport: try await connection.transport())
-                let routedID = workspace.capabilities?.sessionId ?? sessionID
-                let result = try await workspace.quickMessageCache.readRefreshing(scope: scope) {
-                    try await api.quickMessages(sessionId: routedID)
-                }
-                guard !Task.isCancelled, quickMessageScope == scope,
-                      taskID == nil || result.taskId == taskID else { return }
-                let resolvedScope = ClientQuickMessageCache.scope(host: connection.serverID,
-                    taskID: result.taskId, sessionID: sessionID)
-                let items = workspace.quickMessageCache.remember(result.items, for: resolvedScope)
-                if resolvedScope != scope { workspace.quickMessageCache.remember(items, for: scope) }
-                if quickMessages != items { quickMessages = items }
-            } catch {
-                ClientQuickMessageDiagnostics.failure(error)
-            }
-        }
-        .confirmationDialog("停止后续重试？", isPresented: $confirmStopRetries, titleVisibility: .visible) {
-            Button("停止重试", role: .destructive) {
-                Task { await workspace.stopReliableRetries(connection, displaySessionID: sessionID) }
-            }
-            Button("继续自动发送", role: .cancel) {}
-        } message: {
-            Text("消息内容仍保留在本机。这不会撤回已经到达后端的请求，后端仍可能执行。")
         }
         // Outside the glass and above the entire module, without presenting a
         // controller or stealing first responder from the editor.
@@ -251,7 +286,7 @@ struct PadComposer<Header: View>: View {
         ComposerStopControl(disabled: !workspace.stopControlEnabled(connection),
                             stopping: workspace.syncStoppingTurnID != nil || workspace.stopSubmissionInFlight,
                             action: stop)
-            .accessibilityHint(workspace.stopControlReason(connection) ?? "停止当前运行")
+            .accessibilityHint("停止当前运行")
     }
 
     private var sendButton: some View {
@@ -334,7 +369,7 @@ struct PadComposer<Header: View>: View {
         mentionQuery = nil
         guard !isSendDisabled else { return }
         Task {
-            await workspace.command(connection, stop: false, expectedSessionID: sessionID)
+            await workspace.command(connection, expectedSessionID: sessionID)
         }
     }
 

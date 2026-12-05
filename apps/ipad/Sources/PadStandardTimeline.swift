@@ -108,8 +108,10 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
             // Observe the message scroll view before inserting the composer,
             // which contains its own horizontal quick-message scroll view.
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                input.composer.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                    if abs(input.handle.composerHeight - height) > 0.5 { input.handle.composerHeight = height }
+                if Composer.self != EmptyView.self {
+                    input.composer.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        if abs(input.handle.composerHeight - height) > 0.5 { input.handle.composerHeight = height }
+                    }
                 }
             }
             .onPreferenceChange(StandardTimelineFrames.self) { frames in

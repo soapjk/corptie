@@ -478,9 +478,7 @@ import CorptieConversation
                         XCTAssertGreaterThanOrEqual(last.minY, opaqueTop - 0.5)
                         XCTAssertEqual((timelineScroll.documentView?.frame.height ?? 0) - timelineScroll.contentView.bounds.maxY, 0, accuracy: 0.5)
                         let scroll = try XCTUnwrap(editor.enclosingScrollView)
-                        let quick = try XCTUnwrap(descendants(region.floatingHost).compactMap { $0 as? NSScrollView }
-                            .first { abs($0.frame.height - ConversationQuickMessages.rowHeight) < 0.5 })
-                        let qf = quick.convert(quick.bounds, to: region)
+                        let qf = region.floatingHost.convert(region.floatingHost.bounds, to: region)
                         let ef = scroll.convert(scroll.bounds, to: region)
                         let laneWidth = WorkbenchStyle.lane(viewportWidth: region.bounds.width).width
                         let chromeView = try XCTUnwrap(descendants(region.accessory).first {
@@ -492,25 +490,20 @@ import CorptieConversation
                         if width == 1233 { XCTAssertEqual(chromeFrame.height, ef.height + 60, accuracy: 0.5) }
                         else { XCTAssertGreaterThan(chromeFrame.height, ef.height + 60) }
                         let noticeHeight = region.accessory.frame.maxY - chromeTop
-                        XCTAssertEqual(qf.minY, region.accessory.frame.maxY + 4, accuracy: 0.5,
-                            "The real quick row must retain its existing 4pt exterior spacing")
+                        XCTAssertEqual(qf.minY, region.accessory.frame.maxY, accuracy: 0.5,
+                            "The shared toolbar must touch the editor boundary")
                         if notice == "Send failed" { XCTAssertGreaterThan(noticeHeight, 6) }
                         else { XCTAssertEqual(noticeHeight, 0, accuracy: 0.5) }
                         XCTAssertEqual(region.accessory.frame.minY, region.bounds.minY, accuracy: 0.5)
                         XCTAssertEqual(region.content.frame.minY, region.accessory.frame.maxY, accuracy: 0.5,
                             "The transcript viewport must still reach the editor boundary beneath the floating row")
-                        XCTAssertEqual(region.floatingRegionClearance ?? -1, checklist ? 84 : 34, accuracy: 0.5)
-                        let chips = descendants(quick).filter { abs($0.frame.height - 24) < 0.5 && $0.frame.width > 0 }
-                        XCTAssertEqual(chips.count, 8, "Use the actual overflowing eight-chip native row")
-                        let chip = try XCTUnwrap(chips.first)
-                        let chipGap = chip.convert(chip.bounds, to: region).minY - chromeTop
-                        XCTAssertEqual(chipGap, noticeHeight + 7, accuracy: 0.5)
+                        XCTAssertGreaterThanOrEqual(qf.height, 26)
                         if longDraft { XCTAssertGreaterThan(ef.height, shortHeight) }
                         else { shortHeight = ef.height }
                         XCTAssertTrue(findEditor(host) === editor)
                         XCTAssertEqual(descendants(host).compactMap { $0 as? NSTextView }.filter(\.isEditable).count, 1)
                         XCTAssertEqual(editor.string, text)
-                        print("REAL_DOCK width=\(width) checklist=\(checklist) notice=\(notice ?? "nil") long=\(longDraft) rowGap=\(qf.minY - region.accessory.frame.maxY) chipGap=\(chipGap) noticeHeight=\(noticeHeight) editorHeight=\(ef.height) viewport=\(region.content.frame) accessory=\(region.accessory.frame) floating=\(region.floatingHost.frame) quick=\(qf) chip=\(chip.convert(chip.bounds, to: region)) chrome=\(chromeFrame) editor=\(ef)")
+                        print("REAL_DOCK width=\(width) checklist=\(checklist) notice=\(notice ?? "nil") long=\(longDraft) rowGap=\(qf.minY - region.accessory.frame.maxY) noticeHeight=\(noticeHeight) editorHeight=\(ef.height) viewport=\(region.content.frame) accessory=\(region.accessory.frame) floating=\(region.floatingHost.frame) quick=\(qf) chrome=\(chromeFrame) editor=\(ef)")
                     }
                 }
             }
@@ -649,13 +642,7 @@ import CorptieConversation
             host.layoutSubtreeIfNeeded(); await settle(); host.layoutSubtreeIfNeeded(); await settle()
             let document = try XCTUnwrap(scroll.documentView)
             XCTAssertGreaterThanOrEqual(document.frame.height + 0.5, scroll.contentView.bounds.height)
-            let checklist = try XCTUnwrap(descendants(region.floatingHost).compactMap { $0 as? NSScrollView }
-                .first { abs($0.bounds.height - 36) < 0.5 }, "Measure the real collapsed card, not its host envelope")
-            let checklistFrame = checklist.convert(checklist.bounds, to: region)
-            let quick = try XCTUnwrap(descendants(region.floatingHost).compactMap { $0 as? NSScrollView }
-                .first { abs($0.bounds.height - ConversationQuickMessages.rowHeight) < 0.5 })
-            let quickFrame = quick.convert(quick.bounds, to: region)
-            let opaqueTop = max(checklistFrame.maxY, quickFrame.maxY)
+            let opaqueTop = region.floatingHost.convert(region.floatingHost.bounds, to: region).maxY
             let text = try XCTUnwrap(descendants(table).compactMap { $0 as? NSTextView }
                 .first { $0.string.contains("新建页直接复用") })
             let manager = try XCTUnwrap(text.layoutManager), container = try XCTUnwrap(text.textContainer)
@@ -677,7 +664,7 @@ import CorptieConversation
                 let line = manager.lineFragmentRect(forGlyphAt: lastGlyph, effectiveRange: nil)
                 let baseline = text.convert(.init(x: text.textContainerOrigin.x,
                     y: text.textContainerOrigin.y + line.minY + manager.location(forGlyphAt: lastGlyph).y), to: region).y
-                print("SHORT_DOCK size=\(size) doc=\(document.frame) clipBounds=\(scroll.contentView.bounds) documentVisible=\(scroll.documentVisibleRect) table=\(table.frame) clip=\(clipFrame) text=\(text.convert(text.bounds, to: region)) used=\(glyphFrame) lastGlyphBaseline=\(baseline) checklist=\(checklistFrame) quick=\(quickFrame)")
+                print("SHORT_DOCK size=\(size) doc=\(document.frame) clipBounds=\(scroll.contentView.bounds) documentVisible=\(scroll.documentVisibleRect) table=\(table.frame) clip=\(clipFrame) text=\(text.convert(text.bounds, to: region)) used=\(glyphFrame) lastGlyphBaseline=\(baseline) dockTop=\(opaqueTop)")
             }
             XCTAssertTrue(findEditor(host) === editor)
         }
@@ -744,12 +731,7 @@ import CorptieConversation
         button.performClick(nil)
         for _ in 0..<24 {
             try await Task.sleep(for: .milliseconds(12))
-            let checklist = try XCTUnwrap(all(region.floatingHost).compactMap { $0 as? NSScrollView }
-                .first { abs($0.bounds.height - 36) < 0.5 })
-            let quick = try XCTUnwrap(all(region.floatingHost).compactMap { $0 as? NSScrollView }
-                .first { abs($0.bounds.height - ConversationQuickMessages.rowHeight) < 0.5 })
-            let opaqueTop = max(checklist.convert(checklist.bounds, to: region).maxY,
-                quick.convert(quick.bounds, to: region).maxY)
+            let opaqueTop = region.floatingHost.convert(region.floatingHost.bounds, to: region).maxY
             let cell = try XCTUnwrap(table.view(atColumn: 0, row: table.numberOfRows - 1, makeIfNecessary: false))
             let text = try XCTUnwrap(all(cell).compactMap { $0 as? NSTextView }
                 .first { $0.string.contains("完整正文必须") })
@@ -823,13 +805,7 @@ import CorptieConversation
         let cell = try XCTUnwrap(table.view(atColumn: 0, row: last, makeIfNecessary: true) as? AppKitSharedMessageTextCell)
         XCTAssertEqual(table.numberOfRows, history.count + 2, "The submitted user message must have its zero-step process row")
         func assertGap(presentation: Bool = false) throws {
-            let checklist = try XCTUnwrap(all(region.floatingHost).compactMap { $0 as? NSScrollView }
-                .first { abs($0.bounds.height - 36) < 0.5 })
-            let quick = try XCTUnwrap(all(region.floatingHost).compactMap { $0 as? NSScrollView }
-                .first { abs($0.bounds.height - ConversationQuickMessages.rowHeight) < 0.5 })
-            let chip = try XCTUnwrap(all(quick).first { abs($0.frame.height - 24) < 0.5 && $0.frame.width > 0 })
-            let checklistFrame = checklist.convert(checklist.bounds, to: region)
-            let chipGap = checklistFrame.minY - chip.convert(chip.bounds, to: region).maxY
+            let dockTop = region.floatingHost.convert(region.floatingHost.bounds, to: region).maxY
             let processFrame = table.convert(table.rect(ofRow: last), to: region)
             // A shared process card has exactly one exterior row inset below its painted surface.
             var processBottom = processFrame.minY + MessageCardMetrics.rowInset
@@ -839,8 +815,7 @@ import CorptieConversation
                 processBottom -= painted.frame.minY - rowView.frame.minY
                 XCTAssertFalse((layer.animationKeys() ?? []).contains("position"))
             }
-            XCTAssertEqual(chipGap, 9, accuracy: 0.5)
-            XCTAssertEqual(processBottom - checklistFrame.maxY, chipGap, accuracy: 1,
+            XCTAssertGreaterThanOrEqual(processBottom - dockTop, -1,
                 "The process must clear the actual checklist frame before another queue turn")
             XCTAssertEqual((scroll.documentView?.frame.height ?? 0) - scroll.contentView.bounds.maxY, 0, accuracy: 0.5)
         }

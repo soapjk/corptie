@@ -22,7 +22,9 @@ public actor SessionSyncClient {
         let frame: SyncValue
         var sentOn: UUID?
         let continuation: CheckedContinuation<SessionSyncReceipt, Error>
-        let timeout: Task<Void, Never>
+        var timeout: Task<Void, Never>?
+        var submitted = false
+        let tracksSubmission: Bool
     }
 
     private let connect: SocketFactory
@@ -66,6 +68,12 @@ public actor SessionSyncClient {
         self.connect = connect
         self.history = history
         self.cache = cache
+    }
+
+    public init(transport: @escaping @Sendable () async throws -> BackendTransport, cache: SessionSyncCache? = nil) {
+        self.init(connect: { try await transport().openSessionSyncSocket() }, history: { id, cursor in
+            try await ClientSessionAPI(transport: transport()).messages(sessionId: id, before: cursor)
+        }, cache: cache)
     }
 
     public func openSession(_ id: String) -> SessionHandle { observe(.init(scope: "session", id: id)) }
@@ -157,17 +165,39 @@ public actor SessionSyncClient {
     }
 
     public func send(_ draft: SessionSyncDraft, to id: String, commandID: String) async throws -> SessionSyncReceipt {
-        var params = draft.parameters
-        params["text"] = .string(draft.text)
-        params["clientMessageId"] = .string(draft.clientMessageID)
-        return try await command("send", id, commandID, params)
+        try await submitMessage(draft, sessionID: id, commandID: commandID, tracksSubmission: false)
     }
 
     public func interrupt(_ turn: String, in id: String, commandID: String) async throws -> SessionSyncReceipt {
         try await command("interrupt", id, commandID, ["turnId": .string(turn)])
     }
 
-    private func command(_ op: String, _ session: String, _ id: String, _ params: [String: SyncValue]) async throws -> SessionSyncReceipt {
+    public func stop(turnID: String, in sessionID: String, commandID: String = UUID().uuidString) async throws {
+        let receipt = try await interrupt(turnID, in: sessionID, commandID: commandID)
+        guard receipt.status == "accepted" else {
+            throw ClientServiceFailure(statusCode: receipt.error?.retryable == true ? 503 : 409,
+                code: receipt.error?.code ?? "INTERRUPT_REJECTED", message: receipt.error?.message)
+        }
+    }
+
+    struct SubmittedWithoutReceipt: Error {}
+
+    func submitMessage(_ draft: SessionSyncDraft, sessionID: String, commandID: String, tracksSubmission: Bool = true) async throws -> SessionSyncReceipt {
+        var params = draft.parameters
+        params["text"] = .string(draft.text)
+        params["clientMessageId"] = .string(draft.clientMessageID)
+        return try await command("send", sessionID, commandID, params, tracksSubmission: tracksSubmission)
+    }
+
+    private func timeout(for id: String) -> Task<Void, Never> {
+        Task {
+            try? await Task.sleep(for: .seconds(60))
+            guard !Task.isCancelled else { return }
+            fail(id, URLError(.timedOut))
+        }
+    }
+
+    private func command(_ op: String, _ session: String, _ id: String, _ params: [String: SyncValue], tracksSubmission: Bool = false) async throws -> SessionSyncReceipt {
         try Task.checkCancellation()
         guard !stopped, !id.isEmpty, !session.isEmpty else { throw ClientConnectionError.invalidCredential }
         guard pending[id] == nil, pending.count < 64 else { throw ClientConnectionError.invalidResponse }
@@ -181,12 +211,8 @@ public actor SessionSyncClient {
                                         "sessionId": .string(session), "params": .object(params)])
         return try await withTaskCancellationHandler {
             return try await withCheckedThrowingContinuation { continuation in
-                let timeout = Task {
-                    try? await Task.sleep(for: .seconds(60))
-                    guard !Task.isCancelled else { return }
-                    self.fail(id, URLError(.timedOut))
-                }
-                pending[id] = Pending(sessionID: session, frame: frame, continuation: continuation, timeout: timeout)
+                pending[id] = Pending(sessionID: session, frame: frame, continuation: continuation,
+                    timeout: tracksSubmission ? nil : timeout(for: id), tracksSubmission: tracksSubmission)
                 commandOrder.append(id)
                 start()
                 sendPending(id)
@@ -196,7 +222,7 @@ public actor SessionSyncClient {
 
     private func sendPending(_ id: String) {
         guard ready, let p = pending[id], p.sentOn != generation else { return }
-        if p.frame["operation"].text == "send", p.sentOn != nil {
+        if p.frame["operation"].text == "send", p.submitted {
             fail(id, URLError(.networkConnectionLost))
             return
         }
@@ -207,9 +233,12 @@ public actor SessionSyncClient {
     private func fail(_ id: String, _ error: Error) {
         guard let p = pending.removeValue(forKey: id) else { return }
         commandOrder.removeAll { $0 == id }
-        p.timeout.cancel()
+        p.timeout?.cancel()
         clearStopping(p)
-        p.continuation.resume(throwing: error)
+        if p.tracksSubmission, p.submitted, !(error is CancellationError),
+           error is URLError {
+            p.continuation.resume(throwing: SubmittedWithoutReceipt())
+        } else { p.continuation.resume(throwing: error) }
         stopIfIdle()
     }
 
@@ -337,6 +366,11 @@ public actor SessionSyncClient {
                 guard bytes.count <= frameLimit else {
                     if let id = frame["commandId"].text { fail(id, URLError(.dataLengthExceedsMaximum)); return }
                     throw URLError(.dataLengthExceedsMaximum)
+                }
+                if let id = frame["commandId"].text {
+                    guard let command = pending[id], command.sentOn == token else { return }
+                    pending[id]?.submitted = true
+                    if command.tracksSubmission { pending[id]?.timeout = timeout(for: id) }
                 }
                 try await socket.send(String(decoding: bytes, as: UTF8.self))
             } catch { if generation == token { lost() } }
@@ -526,7 +560,7 @@ public actor SessionSyncClient {
         let error = try status == "rejected" ? frame["error"].decode(SessionSyncFailure.self) : nil
         pending[id] = nil
         commandOrder.removeAll { $0 == id }
-        p.timeout.cancel()
+        p.timeout?.cancel()
         if let error {
             clearStopping(p)
             let slot = slots[.init(scope: "session", id: p.sessionID)]
@@ -570,5 +604,38 @@ public actor SessionSyncClient {
         log.append(.init(instant: .now, event: event, connectionID: connectionID, subscriptionID: slot?.id,
                          sessionID: slot?.projection.view.sessionID, revision: slot?.projection.view.revision,
                          turnID: turn, messageID: message))
+    }
+}
+
+/// Each connection owns a binding. Windows on the same route share the socket,
+/// subscriptions and cache preparation, including during concurrent cold opens.
+@MainActor
+public final class SessionSyncBinding {
+    private var scope: String?
+    private var creation: Task<SessionSyncClient, Never>?
+    private var generation = 0
+
+    public init() {}
+
+    public func client(scope: String, cache: @escaping @MainActor () async -> SessionSyncCache?,
+                       transport: @escaping @Sendable () async throws -> BackendTransport) async -> SessionSyncClient {
+        if self.scope == scope, let creation { return await creation.value }
+        retire()
+        self.scope = scope
+        let current = generation
+        let creation = Task {
+            let client = await SessionSyncClient(transport: transport, cache: cache())
+            if current != generation { await client.shutdown() }
+            return client
+        }
+        self.creation = creation
+        return await creation.value
+    }
+
+    public func retire() {
+        generation += 1
+        if let creation { Task { await creation.value.shutdown() } }
+        creation = nil
+        scope = nil
     }
 }

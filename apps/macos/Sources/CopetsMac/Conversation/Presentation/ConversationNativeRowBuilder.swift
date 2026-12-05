@@ -91,13 +91,17 @@ struct ConversationNativeRowBuilder {
         case .message(let item):
             let presentationKind = ConversationPresentationKind.resolve(type: item.type, presentationRole: item.presentationRole)
             let isCollaborationMessage = presentationKind == .collaborationMessage || presentationKind == .collaborationConfirmation
-            messageStatus = presentationKind == .userMessage && !item.timelineIsWithdrawn ? UserMessageStatusPresentation(
-                authoritativeStatus: item.userMessageStatus,
-                legacyStatus: item.status,
-                queuePosition: item.queuePosition,
-                processingError: item.processingError,
-                executionBlock: item.executionBlock
-            ) : nil
+            if item.sourceType == "local_delivery_failed" {
+                messageStatus = UserMessageStatusPresentation(authoritativeStatus: nil, legacyStatus: nil, localDeliveryState: "发送失败")
+            } else {
+                messageStatus = presentationKind == .userMessage && !item.timelineIsWithdrawn ? UserMessageStatusPresentation(
+                    authoritativeStatus: item.userMessageStatus,
+                    legacyStatus: item.status,
+                    queuePosition: item.queuePosition,
+                    processingError: item.processingError,
+                    executionBlock: item.executionBlock
+                ) : nil
+            }
             images = (item.images ?? []).map { image in
                 ChatTimelineImage(
                     managedPath: image.managedPath,
@@ -106,7 +110,7 @@ struct ConversationNativeRowBuilder {
                     geometry: MessageImageGeometry(pixelWidth: image.pixelWidth, pixelHeight: image.pixelHeight)
                 )
             }
-            if item.sourceType == "local_submission" || item.sourceType == "local_acknowledgement" {
+            if item.sourceType == "local_submission" || item.sourceType == "local_acknowledgement" || item.sourceType == "local_delivery_failed" {
                 images += (item.localDraftImages ?? []).compactMap { image in
                     guard let local = image.local else { return nil }
                     return ChatTimelineImage(managedPath: "local-draft:" + image.id,
@@ -221,7 +225,7 @@ struct ConversationNativeRowBuilder {
                         originalPath: image.originalPath
                     )
                 }
-                let local: [ChatTimelineImage] = (item.sourceType == "local_submission" || item.sourceType == "local_acknowledgement")
+                let local: [ChatTimelineImage] = (item.sourceType == "local_submission" || item.sourceType == "local_acknowledgement" || item.sourceType == "local_delivery_failed")
                     ? (item.localDraftImages ?? []).compactMap { image in
                         guard let local = image.local else { return nil }
                         return ChatTimelineImage(managedPath: "local-draft:" + image.id,
@@ -331,6 +335,7 @@ struct ConversationNativeRowBuilder {
             row.coordinationEvent = event
             if event.kind == "failure" { row.failureOwnerID = item.renderedReplyAssociation?.replyToMessageId }
         }
+        if case .message(let item) = entry.kind, item.sourceType == "local_delivery_failed" { row.failedSubmissionID = item.id }
         row.forkItemID = forkItemID(for: entry)
         row.scheduledTrigger = scheduledTrigger
         if case .message(let item) = entry.kind, item.messageOrigin == "scheduled_task" {

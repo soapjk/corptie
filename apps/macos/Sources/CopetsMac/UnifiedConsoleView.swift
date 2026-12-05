@@ -78,11 +78,6 @@ struct UnifiedConsoleView: View {
     ) var workerGroupingModeRawValue = WorkerSessionGroupingMode.project.rawValue
     @Environment(\.accessibilityReduceMotion) var reduceOutlineMotion
     @EnvironmentObject var router: AppTabRouter
-    private static let usesResidentDetailHosts = CorptieAppEnvironment.isDevelopment
-        && ProcessInfo.processInfo.environment["CORPTIE_DETAIL_RESIDENT_HOSTS"] == "1"
-    static let usesResidentPages = true
-    static let usesPageGateProof = CorptieAppEnvironment.isDevelopment
-        && ProcessInfo.processInfo.environment["CORPTIE_SESSION_FRAME_GATE"] == "1"
     @EnvironmentObject var sidebarState: TabSidebarState
     /// Chat「+」只创建 Assistant Chat；Project Chat 与 Task Session 由系统伴生创建。
     @State var showNewSessionCreation = false
@@ -218,7 +213,7 @@ struct UnifiedConsoleView: View {
             attemptPendingSelection(backendClient.sessions)
         }
         .onReceive(selectionController.$selectedSessionID) { sessionID in
-            if Self.usesPageGateProof || Self.usesResidentPages { pagePresentation.businessSelectionWillChange(to: sessionID) }
+            pagePresentation.businessSelectionWillChange(to: sessionID)
             // @Published emits before storing the new value. Use the emitted
             // identity and never write back into the selection publisher.
             guard let sessionID,
@@ -822,12 +817,12 @@ struct UnifiedConsoleView: View {
         cardSelectionExplicitlyCleared = false
         pendingSelectionTask?.cancel()
         pendingSelectionTask = nil
-        if Self.usesResidentPages, pagePresentation.settledSessionID == session.id,
+        if pagePresentation.settledSessionID == session.id,
            backendClient.sessionSelectionController.selectedSessionID == session.id {
             backendClient.select(session: session, focusComposer: focusComposer)
             return
         }
-        if Self.usesPageGateProof || Self.usesResidentPages, pagePresentation.request(sessionID: session.id, title: session.title, activate: {
+        if pagePresentation.request(sessionID: session.id, title: session.title, activate: {
             commitNavigationSelection(session)
             viewportController.hydrate(session.id)
             backendClient.select(session: session, focusComposer: focusComposer)
@@ -1245,25 +1240,14 @@ struct UnifiedConsoleView: View {
             } else {
                 Color.clear
             }
-        } else if Self.usesResidentPages {
+        } else {
             ResidentSessionPageSwitcher(presentation: pagePresentation,
                 selectedSessionID: residentSelectedSessionID, isActive: sidebarState.isSelected,
                 backend: backendClient, cache: presentationCache, drafts: composerDraftRepository,
                 viewport: viewportController, detailPresentation: detailPresentation, layout: layoutState) {
-                legacySessionConversation.environmentObject(router).environmentObject(sidebarState)
+                unselectedConversation.environmentObject(router).environmentObject(sidebarState)
                     .environmentObject(backendClient).environmentObject(layoutState)
             }
-        } else if Self.usesPageGateProof {
-            SessionPageHostSwitcher(presentation: pagePresentation,
-                selectedSessionID: backendClient.selectedSession?.id, isActive: sidebarState.isSelected) {
-                legacySessionConversation
-                    .environmentObject(router)
-                    .environmentObject(sidebarState)
-                    .environmentObject(backendClient)
-                    .environmentObject(layoutState)
-            }
-        } else {
-            legacySessionConversation
         }
     }
 
@@ -1275,55 +1259,8 @@ struct UnifiedConsoleView: View {
         return session.id
     }
 
-    @ViewBuilder var legacySessionConversation: some View {
-        if let session = backendClient.selectedSession,
-           session.hasValidProductClassification,
-           SessionCategory(session: session) == selectedCategory,
-           navigationMode == .taskCards || selectedCategory != .worker
-                || isArchivedWorkerSession(session) == isShowingWorkerArchive {
-            AdaptiveConversationColumns(isVisible: $showsDetailColumn) {
-                // All navigation modes share the full conversation surface.
-                // Keep details present without replacing the editor or timeline.
-                VStack(spacing: 6) {
-                    SearchMessageNavigationBar(sessionID: session.id)
-                    DetailView(
-                    sessionId: session.id,
-                    presentationCache: presentationCache,
-                    composerDraftRepository: composerDraftRepository,
-                    initialTimelinePosition: viewportController.position(for: session.id),
-                    onTimelinePositionChange: { position in
-                        viewportController.store(position, for: session.id)
-                    },
-                    showsHeader: false
-                )
-                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
-                }
-                .modifier(ConversationColumnSurface(.transcript))
-            } detail: {
-                Group {
-                if Self.usesResidentDetailHosts {
-                    SessionDetailHostSwitcher(session: session,
-                        scope: ClientDetailBusinessScope(serverID: CorptieAppEnvironment.backendBaseURL.absoluteString,
-                            ownerID: backendClient.detailBusinessOwnerID, principalID: "local-user", sessionID: session.id,
-                            taskID: session.taskId, projectID: session.projectId),
-                        repository: backendClient.detailBusinessRepository, presentation: detailPresentation,
-                        revision: entityGroupingRevision, railWidth: ConversationDetailWidgetMetrics.railWidth,
-                        isActive: sidebarState.isSelected)
-                        .frame(width: ConversationDetailWidgetMetrics.railWidth, alignment: .top)
-                } else {
-                    SessionDetailPanel(session: session, railWidth: ConversationDetailWidgetMetrics.railWidth, detailPresentation: detailPresentation)
-                        .frame(maxHeight: .infinity)
-                }
-                }
-            } header: {
-                // The header owns its own top inset; adding bottom padding here
-                // would push the pinned 48pt accessory past its divider.
-                DetailHeaderView(session: session,
-                    historicalWorkspacePath: backendClient.selectedDetail?.cwd)
-            }
-            .padding(MainWindowPageLayoutMetrics.outerPadding)
-            .environment(\.detailColumnVisibility, $showsDetailColumn)
-        } else if let task = selectedTask {
+    @ViewBuilder private var unselectedConversation: some View {
+        if let task = selectedTask {
             HStack(spacing: MainWindowPageLayoutMetrics.columnSpacing) {
                 VStack(spacing: 12) {
                     Image(systemName: "bubble.left.and.exclamationmark.bubble.right")

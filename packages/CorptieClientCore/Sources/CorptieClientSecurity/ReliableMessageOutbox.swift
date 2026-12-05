@@ -17,7 +17,6 @@ public struct ReliableOutgoingMessage: Codable, Sendable, Identifiable {
     public let mentions: [ClientDraftMention]
     public var state: State = .waiting
     public var submissionStartedAt: Date?
-    public var attempts = 0
     public var nextAttemptAt: Date = .distantPast
     public var errorCode: String?
     /// Nil on pre-fix records: their remote ownership may be ambiguous.
@@ -63,12 +62,11 @@ public enum ReliableOutboxError: Error { case full, corrupt, keychain(OSStatus),
 public actor ReliableMessageOutbox {
     private struct Status: Codable {
         let state: ReliableOutgoingMessage.State
-        let attempts: Int
         let nextAttemptAt: Date
         let errorCode: String?
         let authoritativeMessageID: String?
         init(_ message: ReliableOutgoingMessage) {
-            state = message.state; attempts = message.attempts
+            state = message.state
             nextAttemptAt = message.nextAttemptAt; errorCode = message.errorCode
             authoritativeMessageID = message.authoritativeMessageID
         }
@@ -117,6 +115,17 @@ public actor ReliableMessageOutbox {
             deliveryScope = (serverID, deviceID)
         }
         return deliveryRecords
+    }
+
+    public func resumeFailedMessage(serverID: String, deviceID: String, sessionID: String,
+                                    messageID: String) throws -> ReliableOutgoingMessage? {
+        guard var message = try pendingRecords(serverID: serverID, deviceID: deviceID).first(where: {
+            $0.displaySessionID == sessionID && $0.messageID == messageID
+        }), message.state == .rejected || message.state == .blocked else { return nil }
+        message.state = .waiting
+        message.errorCode = nil
+        try save(message)
+        return message
     }
 
     public func save(_ message: ReliableOutgoingMessage) throws {
@@ -295,9 +304,18 @@ public actor ReliableMessageOutbox {
                 let stateClear = try AES.GCM.open(AES.GCM.SealedBox(combined: stateData), using: key!,
                     authenticating: Data((id + ":state").utf8))
                 let status = try JSONDecoder().decode(Status.self, from: stateClear)
-                record.state = status.state; record.attempts = status.attempts
+                record.state = status.state
                 record.nextAttemptAt = status.nextAttemptAt; record.errorCode = status.errorCode
                 record.authoritativeMessageID = status.authoritativeMessageID
+            }
+            // Only an explicit user retry may reclaim an interrupted submission.
+            // Project this in memory; merely opening the app never rewrites its payload.
+            if record.state == .waiting || record.state == .blocked {
+                record.state = .rejected
+            }
+            if record.state == .rejected {
+                // An older status sidecar cannot establish that nothing reached the server.
+                record.submissionStartedAt = record.submissionStartedAt ?? record.enqueuedAt
             }
             recovered[id] = record; recoveredSizes[id] = data.count + stateSize
             recoveredStatusSizes[id] = stateSize

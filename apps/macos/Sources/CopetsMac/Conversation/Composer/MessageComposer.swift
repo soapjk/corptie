@@ -126,19 +126,11 @@ struct SessionMessageComposerSurface: View {
     @State private var isShowingPhotoPicker = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var selectedMentions: [ConversationMention] = []
-    @State private var quickMessageRefresh = 0
     @State private var localQuickMessagePresentation = ComposerQuickMessagePresentation()
     /// Driven by the toolbar's own width with hysteresis so a live resize
     /// cannot flap between the two densities near the threshold.
     @State private var toolbarCompact = false
     let quickMessagePresentation: ComposerQuickMessagePresentation?
-    private var showsQuickMessages: Bool {
-        get { (quickMessagePresentation ?? localQuickMessagePresentation).showsMessages }
-        nonmutating set {
-            (quickMessagePresentation ?? localQuickMessagePresentation).showsMessages = newValue
-        }
-    }
-
     init(
         sessionId: String,
         draftRepository: ComposerDraftRepository,
@@ -200,11 +192,10 @@ struct SessionMessageComposerSurface: View {
                                 defer { stoppingCapacityWait = false }
                                 do {
                                     let source = SessionInterruptSource.userAction(surface: .sessionDetailComposerControl)
-                                    let receipt = try await DesktopSessionSync.client().interrupt(turn, in: session.id,
+                                    try await DesktopSessionSync.client().stop(turnID: turn, in: session.id,
                                         commandID: source.interactionId)
                                     guard acceptsPresentationUpdates, allowsActions, backendClient.selectedSession?.id == session.id else { return }
-                                    if receipt.status == "accepted" { capacityPickerSessionID = session.id }
-                                    else { capacityStopError = receipt.error?.message ?? L10n("Interrupt failed") }
+                                    capacityPickerSessionID = session.id
                                 } catch {
                                     if acceptsPresentationUpdates { capacityStopError = error.localizedDescription }
                                 }
@@ -212,17 +203,6 @@ struct SessionMessageComposerSurface: View {
                         }
                         .disabled(!online || stoppingCapacityWait)
                     }
-                }
-            }
-            if !compact && quickMessagePresentation == nil && (showsQuickMessages || onJumpToLatest != nil) {
-                ComposerQuickMessagesBar(backendClient: backendClient, sessionId: sessionId,
-                    taskID: session?.taskId, online: online,
-                    refreshRevision: renderInputs?.quickMessageRevision ?? quickMessageRefresh,
-                    enabled: canSend && !sendingMessage && session?.archived != true,
-                    activity: renderInputs?.activity, showsMessages: showsQuickMessages,
-                    onJumpToLatest: onJumpToLatest, hasUnreadMessagesBelow: hasUnreadMessagesBelow) { text in
-                    guard canSend, !sendingMessage, let session, session.archived != true else { return }
-                    if backendClient.sendMessage(text, to: session, onSuccess: didSendMessage) { onSubmissionStarted() }
                 }
             }
             if compact {
@@ -337,7 +317,7 @@ struct SessionMessageComposerSurface: View {
 
     private func didSendMessage() {
         if let renderInputs { renderInputs.didSendMessage() }
-        else { quickMessageRefresh &+= 1; quickMessagePresentation?.refreshRevision &+= 1 }
+        else { quickMessagePresentation?.refreshRevision &+= 1 }
     }
 
     private func stopButton(compact: Bool) -> some View {
@@ -816,60 +796,6 @@ enum ComposerSendPolicy {
                   backendClient.selectedSession?.id != sessionId || backendClient.viewingHistoricalThreadId == nil else { return false }
         }
         return session.actions?.send.available ?? true
-    }
-}
-
-struct ComposerQuickMessagesBar: View {
-    /// Kept in sync with `SessionConversationContent.quickMessageOverlap` so the
-    /// floating control never pushes the quick-message strip out of the
-    /// transcript's overlap region.
-    static let jumpControlSize: CGFloat = 30
-
-    let backendClient: BackendClient
-    let sessionId: String
-    let taskID: String?
-    let online: Bool
-    let refreshRevision: Int
-    let enabled: Bool
-    var cache: ClientQuickMessageCache = BackendClient.quickMessageCache
-    let activity: ConversationDetailPresentationActivity?
-    let showsMessages: Bool
-    let onJumpToLatest: (() -> Void)?
-    let hasUnreadMessagesBelow: Bool
-    let send: (String) -> Void
-
-    var body: some View {
-        // The round glass control sits directly above the chips, centred over
-        // the reading lane. spacing 0 keeps its lower edge touching the strip;
-        // the strip itself lives in the region that overlaps the transcript, so
-        // the glass floats above message text instead of on an opaque dock.
-        VStack(spacing: 0) {
-            if let onJumpToLatest {
-                Button(action: onJumpToLatest) {
-                    Image(systemName: "arrow.down")
-                        .font(.system(size: 12, weight: .bold))
-                        .frame(width: Self.jumpControlSize, height: Self.jumpControlSize)
-                }
-                .buttonStyle(JumpToLatestButtonStyle(highlightsUnread: hasUnreadMessagesBelow))
-                .help(L10n("Jump to latest message"))
-                .accessibilityLabel(L10n("Jump to latest message"))
-                .accessibilityIdentifier("conversation-jump-to-latest")
-                .frame(maxWidth: .infinity, alignment: .center)
-            }
-            HStack(spacing: 8) {
-                if showsMessages {
-                    MacComposerQuickMessages(host: backendClient.baseURL.absoluteString, sessionID: sessionId,
-                        taskID: taskID, online: online, refreshRevision: refreshRevision,
-                        enabled: enabled, cache: cache,
-                        activity: activity,
-                        load: { try await backendClient.quickMessages(for: sessionId) }) { text in
-                        send(text)
-                    }
-                } else {
-                    Spacer(minLength: 0)
-                }
-            }
-        }
     }
 }
 
