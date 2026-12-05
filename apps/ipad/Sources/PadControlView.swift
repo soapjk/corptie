@@ -70,7 +70,7 @@ struct PadControlView: View {
                 if let item = store.items[route.kind]?.first(where: { $0.id == route.id }) {
                     detail(item, kind: route.kind)
                 } else if store.items[route.kind] == nil || store.loading.contains(route.kind) {
-                    CorptieBrandProgress("正在同步…", prominent: true)
+                    ProgressView("正在同步…")
                 } else {
                     ContentUnavailableView("此项目已不在当前列表中", systemImage: "doc.questionmark")
                 }

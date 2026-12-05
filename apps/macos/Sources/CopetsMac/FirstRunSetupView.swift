@@ -225,7 +225,7 @@ struct FirstRunSetupRoot<Content: View>: View {
             guard ready, status == nil else { return }
             perform { try await refresh() }
         }
-        // Only the launch page polls health. It shows a real progress bar while
+        // Only the launch page polls health. It reports progress while
         // a schema upgrade runs and stops as soon as the page is gone or ready.
         .task(id: status == nil && error == nil) { await pollMigrationProgress() }
     }
@@ -250,16 +250,10 @@ struct FirstRunSetupRoot<Content: View>: View {
                 .frame(width: 128, height: 128)
                 .accessibilityHidden(true)
             if let migration, migration.active {
-                Text(L10n("正在升级数据库，请稍候…"))
+                Text("\(L10n("正在升级数据库，请稍候…"))  \(migration.completed) / \(migration.total)")
                     .font(.callout)
                     .foregroundStyle(.secondary)
-                ProgressView(value: migration.fraction)
-                    .progressViewStyle(.linear)
-                    .frame(width: 260)
-                    .accessibilityLabel(L10nFormat("数据库升级：%@", migration.phaseLabel))
-                Text("\(migration.completed) / \(migration.total)  ·  \(migration.phaseLabel)")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .accessibilityValue(migration.phaseLabel)
             } else {
                 Text(L10n("正在准备本地数据…"))
                     .font(.callout)
