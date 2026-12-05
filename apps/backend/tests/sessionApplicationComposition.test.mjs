@@ -106,9 +106,9 @@ for (const providerId of ["codex-app-server", "claude-code", "openclacky"]) {
     const first = await service.resolveMessageContext(reference, { message: "查投资记录" });
     assert.match(first.prompt, /\/tmp\/中文报告.docx/);
     assert.match(first.prompt, /Corptie has not read this file/);
-    assert.match(first.prompt, /ALL_TOOLS/);
+    assert.match(first.prompt, /corptie_tool_catalog_search/);
     assert.match(first.prompt, /corptie_tool_discovery/);
-    assert.match(first.prompt, /普通 Task/);
+    assert.doesNotMatch(first.prompt, /普通 Task/);
     assert.equal(first.contextSections.filter(section => section.id === "tool-discovery").length, 1);
     assert.match(first.prompt, /name="investrace"/);
     capabilities = [{ id:"mcp:one", kind:"mcp", name:"tradude" }]; revision = "assigned:2";

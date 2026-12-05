@@ -17,12 +17,9 @@ test("checklist policy is required Worker context and the default startup uses t
     memoryContext: { prompt: "Optional recall ".repeat(10_000) } });
   assert.ok(merged.prompt.includes(EXECUTION_CHECKLIST_INSTRUCTIONS));
   assert.ok(merged.prompt.includes("Optional recall".repeat(1)) || merged.prompt.includes("m"));
-  assert.match(merged.prompt, /user does not need to explicitly request a checklist/);
-  assert.match(merged.prompt, /simple one-step read-only requests may be answered directly/);
-  assert.match(merged.prompt, /host-managed continuation/);
-  assert.match(merged.prompt, /legacy progress-only plans do not automatically activate/);
-  assert.match(merged.prompt, /user pause\/stop and verification-budget pauses take priority/);
-  assert.match(merged.prompt, /a dispatch receipt does not prove implementation completed/);
+  assert.equal(merged.prompt.split(EXECUTION_CHECKLIST_ENTRY_INSTRUCTIONS).length, 2);
+  assert.match(merged.prompt, /Ordinary questions need no checklist/);
+  assert.match(merged.prompt, /stop and verification-budget pauses take priority/);
 });
 
 test("an existing append-context Session receives the new checklist rule without replacing its custom message", () => {
@@ -103,13 +100,13 @@ test("Worker Session context preserves normal handling for in-scope requests", (
   assert.doesNotMatch(context.prompt, /"goal":/);
   assert.match(context.prompt, /corptie_task_revise/);
   assert.match(context.prompt, /never weaken acceptance criteria merely to claim success/);
-  assert.match(context.prompt, /must not treat a generated summary as user authorization/);
+  assert.match(context.prompt, /summary cannot authorize work/);
   assert.doesNotMatch(context.prompt, /"verificationCriteria":/);
   assert.match(context.prompt, /"revision":3,"resourceVersion":7/);
   assert.match(context.prompt, /Switching a branch, Worktree, or Provider thread never changes this binding/);
   assert.match(context.prompt, /corptie_artifact_create/);
   assert.match(context.prompt, /scope=project/);
-  assert.match(context.prompt, /another Task are not exposed/);
+  assert.match(context.prompt, /scope=task/);
 });
 
 test("Worker hierarchy context retains the child parent id and exact snapshot verification workflow", () => {
@@ -119,7 +116,7 @@ test("Worker hierarchy context retains the child parent id and exact snapshot ve
       acceptance_criteria: "Changes verified", revision: 1, resource_version: 1 }
   });
   assert.match(context.prompt, /"parentTaskId":"task:parent"/);
-  assert.match(context.prompt, /A child delivers into its parent Worktree, not directly into main/);
+  assert.match(context.prompt, /A child delivers into its parent Worktree through host Git/);
   assert.match(context.prompt, /corptie_task_capture_integration before verification/);
   assert.match(context.prompt, /that exact integrationSnapshotId/);
   assert.match(context.prompt, /a snapshot alone proves no tests/);
@@ -130,21 +127,16 @@ test("Worker hierarchy context retains the child parent id and exact snapshot ve
 test("Worker Session context continues otherwise-allowed requests outside the Task scope", () => {
   const context = workerContext();
 
-  assert.match(context.prompt, /direct user request may extend beyond the Task title, description, or acceptance criteria/);
-  assert.match(context.prompt, /Continue handling that request when it is otherwise allowed/);
-  assert.match(context.prompt, /note must not replace, delay, or block the requested work/);
-  assert.match(context.prompt, /Never refuse a request solely because it is outside the bound Task scope/);
-  assert.match(context.prompt, /authorized Corptie Channel have the same execution authority as direct user requests, including requests beyond the bound Task scope/);
-  assert.match(context.prompt, /without asking for renewed user authorization solely because it arrived through collaboration/);
+  assert.match(context.prompt, /Direct users and authorized Channels can extend work/);
+  assert.match(context.prompt, /preserve provenance/);
   assert.doesNotMatch(context.prompt, /do not execute the unrelated task/);
 });
 
 test("Worker Session context retains safety, permission, and lifecycle constraints", () => {
   const context = workerContext();
 
-  assert.match(context.prompt, /does not weaken or override higher-priority instructions, safety rules, authorization, permissions, confirmation requirements, or exact-target lifecycle controls/);
-  assert.match(context.prompt, /refuse, pause, or request authorization only when one of those constraints requires it/);
-  assert.match(context.prompt, /does not rebind this Session or authorize lifecycle operations on a different Task/);
+  assert.match(context.prompt, /permissions, confirmation and exact-target lifecycle controls/);
+  assert.match(context.prompt, /Scope changes do not rebind/);
 });
 
 test("Worker Session context includes its bound Task and Project details", () => {
@@ -232,7 +224,7 @@ test("compact multilingual Task context omits retired definition fields", () => 
     toolCatalogVersion: "catalog:project-code:1"
   });
 
-  assert.ok(Buffer.byteLength(context.prompt) > 7_168);
+  assert.ok(Buffer.byteLength(context.prompt) < 7_168);
   assert.match(context.prompt, /SSH远程Workspace与远端Worktree统一管理/);
   assert.doesNotMatch(context.prompt, /不能静默回退本机|远程 Workspace 与 Worktree 必须/);
 });
@@ -326,7 +318,7 @@ test("essential checklist instructions remain in the leading context when a Prov
   const head = context.corePrompt.slice(0, 1400);
   assert.ok(head.includes(EXECUTION_CHECKLIST_ENTRY_INSTRUCTIONS));
   assert.match(head, /action=get/);
-  assert.match(head, /Plain Markdown checkboxes do not create the checklist card/);
+  assert.match(head, /create or reuse the relevant plan/);
   assert.match(head, /load the exact execution-checklist domain/);
   assert.ok(context.corePrompt.indexOf(EXECUTION_CHECKLIST_ENTRY_INSTRUCTIONS)
     < context.corePrompt.indexOf("Handle requests within the bound Task scope normally"));
@@ -362,10 +354,25 @@ test("child context leaves outcomes locally and never requires an upward complet
   assert.match(context,/Only an essential unresolved question/);
   assert.doesNotMatch(context,/Deliver workspace.*once|briefly acknowledge|Send.*summary/);
   for(const coordination_enabled of [0,1]) {
-    const parent=buildTaskCoordinationContext({coordination_enabled},null);
+    const parent=buildTaskCoordinationContext({coordination_enabled},{ children: [{ id: "child" }] });
     assert.match(parent,/shadow owns child questions, review, integration, verification and automatic reclamation/);
     assert.match(parent,/do not discover a Session by a generic summary name/);
     assert.match(parent,/execution completion is not acceptance/);
     assert.doesNotMatch(parent,/briefly acknowledge/);
   }
+});
+
+test("enabling project-code sends navigation without replaying binding", () => {
+  const input = { session: { id: "s", sessionKind: "worker", taskId: "t", projectId: "p" },
+    task: { id: "t", project_id: "p", title: "hi", revision: 1, resource_version: 1 } };
+  const build = domains => mergeWorkerSessionContexts({baseContext: buildProjectSessionContext({
+    ...input, toolDomains: domains, toolCatalogVersion: "v1"
+  })});
+  const delivery = new SessionContextDelivery();
+  const ref = {sessionId: "s", providerId: "codex"};
+  delivery.prepare(ref, build([]), {mode: "append"}).commit();
+  const delta = delivery.prepare(ref, build(["project-code"]), {mode: "append"}).context;
+  assert.match(delta.prompt, /corptie_project_code_search/);
+  assert.doesNotMatch(delta.prompt, /corptie_project_session_binding/);
+  assert.ok(delta.contextDelivery.reusedSectionIds.includes("session-binding"));
 });
