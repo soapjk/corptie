@@ -59,7 +59,7 @@ final class MessageTextCardMigrationTests: XCTestCase {
         let text = String(repeating: "Long document 中文 Mixed English words for resizing.\n\n", count: 50)
             + "| 项目 | 内容 |\n| --- | --- |\n"
             + (0..<20).map { "| \($0) | 需要重新换行的表格内容 |\n" }.joined()
-        for skin in [ConversationSkin.classic, .codexFlat] {
+        for skin in ConversationSkin.allCases {
             for style in [AppKitChatTimelineRow.NativeStyle.agent, .user] {
                 let model = AppKitChatTimelineRow(id: "resize-host-\(skin)-\(style)", contentRevision: 0,
                     nativeText: text, copyText: text, nativeStyle: style, title: "", metadata: "",
@@ -122,7 +122,7 @@ final class MessageTextCardMigrationTests: XCTestCase {
         for width: CGFloat in [320, 800] {
             let measured = LegacyTimelineLayoutReference.shared.layout(for: user, columnWidth: width)
             let agent = LegacyTimelineLayoutReference.shared.layout(for: reply, columnWidth: width)
-            XCTAssertEqual(ReplyLeadingLayout.cardLeading(for: reply, skin: .classic) + agent.cardWidth, width - 2)
+            XCTAssertEqual(ReplyLeadingLayout.cardLeading(for: reply, skin: .codexFlat) + agent.cardWidth, width - 2)
             XCTAssertEqual(measured.cardWidth, min(width - 4, 640))
             XCTAssertEqual(measured.cardHeight, MessageCardMetrics.maximumUserCardHeight)
             XCTAssertEqual(measured.rowHeight, measured.cardHeight + 2)
@@ -199,7 +199,7 @@ final class MessageTextCardMigrationTests: XCTestCase {
             window.contentView = cell
             cell.setContent(model, availableWidth: 480, baseDirectory: nil,
                 onToggleExpansion: { _ in }, onAction: { _ in })
-            for skin in [ConversationSkin.classic, .codexFlat, .classic] {
+            for skin in ConversationSkin.allCases {
                 cell.updateAppearance(skin: skin)
                 cell.layoutSubtreeIfNeeded()
                 RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
@@ -247,7 +247,7 @@ final class MessageTextCardMigrationTests: XCTestCase {
         let frame = cell.frame
         let configured = cell.contentConfigurationCount
         let widthUpdates = cell.widthLayoutUpdateCount
-        for skin in [ConversationSkin.codexFlat, .classic, .codexFlat] {
+        for skin in ConversationSkin.allCases {
             cell.updateAppearance(skin: skin)
             cell.layoutSubtreeIfNeeded()
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
@@ -257,12 +257,11 @@ final class MessageTextCardMigrationTests: XCTestCase {
             XCTAssertGreaterThan(cell.fittingSize.height, 0)
             XCTAssertEqual(cell.contentConfigurationCount, configured)
             XCTAssertEqual(cell.widthLayoutUpdateCount, widthUpdates)
-            let expected = skin == .classic ? CGFloat(11) : 14
+            let expected: CGFloat = 14
             XCTAssertEqual((text.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize, expected)
             let measured = LegacyTimelineLayoutReference.shared.layout(for: model, columnWidth: 480,
                 typography: skin.typography(for: .assistant))
-            if skin == .classic { XCTAssertEqual(measured.rowHeight, layout.rowHeight) }
-            else { XCTAssertGreaterThan(measured.rowHeight, layout.rowHeight) }
+            XCTAssertGreaterThan(measured.rowHeight, layout.rowHeight)
         }
         window.contentView = nil
     }
@@ -292,10 +291,10 @@ final class MessageTextCardMigrationTests: XCTestCase {
         let fresh = try XCTUnwrap(coordinator.tableView(table, viewFor: table.tableColumns.first, row: 80) as? AppKitSharedMessageTextCell)
         XCTAssertEqual((fresh.subviews.first as? NSHostingView<MacSharedMessageTextCard>)?.rootView.skin, .codexFlat)
         XCTAssertEqual(fresh.hostUpdateCount, 1, "New rows should build only their final skin")
-        coordinator.updateSkin(.classic)
+        coordinator.updateSkin(.codexFlat)
         let restored = try XCTUnwrap(coordinator.tableView(table, viewFor: table.tableColumns.first, row: 90) as? AppKitSharedMessageTextCell)
         XCTAssertTrue(restored === retained)
-        XCTAssertEqual((restored.subviews.first as? NSHostingView<MacSharedMessageTextCard>)?.rootView.skin, .classic)
+        XCTAssertEqual((restored.subviews.first as? NSHostingView<MacSharedMessageTextCard>)?.rootView.skin, .codexFlat)
         XCTAssertEqual(restored.contentConfigurationCount, configured)
         window.contentView = nil
     }
@@ -542,7 +541,7 @@ final class MessageTextCardMigrationTests: XCTestCase {
     }
 
     func testRealThousandRowListScrollPerformanceAndReuse() throws {
-        try thousandRowListScrollPerformanceAndReuse(skin: .classic)
+        try thousandRowListScrollPerformanceAndReuse(skin: .codexFlat)
     }
 
     func testReadingThousandRowListScrollPerformanceAndReuse() throws {
@@ -574,7 +573,7 @@ final class MessageTextCardMigrationTests: XCTestCase {
         // Measure first reflow of all currently loaded rows separately from
         // cached scrolling. Both renderers see the same cold profile change.
         func coldReflow(_ target: (NSWindow, NSTableView, AppKitChatTimelineView.Coordinator)) -> Double {
-            let opposite: ConversationSkin = skin == .classic ? .codexFlat : .classic
+            let opposite: ConversationSkin = .codexFlat
             for row in rows {
                 _ = LegacyTimelineLayoutReference.shared.layout(for: row, columnWidth: 480,
                     typography: skin.typography(for: .assistant))

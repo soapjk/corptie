@@ -5,7 +5,7 @@ import CorptieClientCore
 /// Value-only identity; timeline rows never subscribe to the global Agent store.
 struct MacReplyIdentityHeader: View {
     let identity: ConversationReplyIdentity
-    var skin: ConversationSkin = .classic
+    var skin: ConversationSkin = .codexFlat
     var body: some View {
         HStack(spacing: 8) {
             Group {
@@ -256,7 +256,7 @@ private extension EnvironmentValues {
 }
 
 struct MacSharedMessageTextCard: View {
-    var skin: ConversationSkin = .classic
+    var skin: ConversationSkin = .codexFlat
     let row: AppKitChatTimelineRow
     let layout: NativeTimelineLayoutCache.Layout
     var mountedLayout: MountedMessageLayout? = nil
@@ -854,7 +854,7 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
     private var representedImageGeometries: [MessageImageGeometry?] = []
     private var host: NSHostingView<MacSharedMessageTextCard>?
     private var hostConstraints: [NSLayoutConstraint] = []
-    private var skin = ConversationSkin.classic
+    private var skin = ConversationSkin.codexFlat
     private var row: AppKitChatTimelineRow?
     private var measuredLayout: NativeTimelineLayoutCache.Layout?
     private var baseDirectory: String?

@@ -12,7 +12,7 @@ final class ConversationSkinInputIdentityTests: XCTestCase {
             ConversationComposerChrome(header: { EmptyView() }, content: { SkinEditorProbe(state: probe) })
                 .environment(\.conversationSkin, skin)
         }
-        let host = NSHostingView(rootView: root(.classic))
+        let host = NSHostingView(rootView: root(.codexFlat))
         host.frame = NSRect(x: 0, y: 0, width: 480, height: 100)
         let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
@@ -28,7 +28,7 @@ final class ConversationSkinInputIdentityTests: XCTestCase {
         let draft = editor.string
         let selected = editor.selectedRange()
         let marked = editor.markedRange()
-        for skin in [ConversationSkin.codexFlat, .classic] {
+        for skin in ConversationSkin.allCases {
             host.rootView = root(skin)
             host.layoutSubtreeIfNeeded()
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))

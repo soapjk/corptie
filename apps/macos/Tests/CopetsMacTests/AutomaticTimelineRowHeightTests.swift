@@ -20,7 +20,7 @@ final class AutomaticTimelineRowHeightTests: XCTestCase {
                 SDKProbeMessageRow(kind: index.isMultiple(of: 7) ? .process : index.isMultiple(of: 5) ? .plan : .message,
                     text: text[index % text.count], plan: plan, stableID: "history-\(index)")
             }
-            let harness = SDKRowHeightHarness(rows: rows, skin: .classic)
+            let harness = SDKRowHeightHarness(rows: rows, skin: .codexFlat)
             defer { harness.window.contentView = nil }
             await harness.settle()
             let target = count - 7

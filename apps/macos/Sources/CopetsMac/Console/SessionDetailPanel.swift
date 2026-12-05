@@ -115,7 +115,7 @@ struct SessionDetailPanel: View {
         } else {
             liveDetailBody
                 // Detail cards, including nested surfaces, retain their existing appearance.
-                .environment(\.conversationSkin, .classic)
+                .environment(\.conversationSkin, .codexFlat)
                 .modifier(ConversationSkinHost())
         }
     }

@@ -26,7 +26,6 @@ public struct ConversationTypography: Equatable, Sendable {
 
 public extension ConversationSkin {
     func typography(for role: ConversationSurfaceRole) -> ConversationTypography {
-        guard self == .codexFlat else { return .classic }
         switch role {
         case .user, .assistant: return .codexReading
         default: return .classic

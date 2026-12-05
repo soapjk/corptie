@@ -5,7 +5,7 @@ import CorptieConversation
 @MainActor
 final class NativeContentCardSurface: NSView {
     private let tintView = NSView()
-    private var skin = ConversationSkin.classic
+    private var skin = ConversationSkin.codexFlat
     private var role = ConversationSurfaceRole.structured
     private var tint: NSColor = .clear
     private var tintOpacity: CGFloat = CGFloat(ConversationContentSurfacePolicy.tintOpacity)

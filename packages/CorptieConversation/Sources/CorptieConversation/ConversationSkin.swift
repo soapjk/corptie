@@ -2,7 +2,6 @@ import SwiftUI
 
 /// Appearance and reading variants. Workspace structure and execution semantics stay shared.
 public enum ConversationSkin: String, CaseIterable, Sendable {
-    case classic
     case codexFlat
 
     public static let defaultSessionSkin = Self.codexFlat
@@ -10,7 +9,6 @@ public enum ConversationSkin: String, CaseIterable, Sendable {
     public var showsTimelineTimeSeparators: Bool { false }
 
     public func surface(for role: ConversationSurfaceRole) -> ConversationSurfaceStyle {
-        guard self == .codexFlat else { return .legacy }
         switch role {
         case .assistant, .project: return .plain
         case .user: return .bubble
@@ -23,13 +21,6 @@ public enum ConversationSkin: String, CaseIterable, Sendable {
 public enum ConversationSurfaceRole: Sendable {
     case user, assistant, process, plan, inspector, project, structured, composer, interaction
 
-    /// Non-prose reply cards keep one appearance and typography in every skin.
-    var usesSharedReplyCard: Bool {
-        switch self {
-        case .process, .plan, .structured, .interaction: true
-        default: false
-        }
-    }
 }
 
 public enum ConversationSurfaceStyle: Equatable, Sendable {
@@ -37,7 +28,7 @@ public enum ConversationSurfaceStyle: Equatable, Sendable {
 }
 
 private struct ConversationSkinKey: EnvironmentKey {
-    static let defaultValue = ConversationSkin.classic
+    static let defaultValue = ConversationSkin.codexFlat
 }
 
 public extension EnvironmentValues {

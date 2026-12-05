@@ -144,7 +144,7 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
         XCTAssertEqual(row.copyText, summary)
         XCTAssertFalse(row.nativeText.contains("private control"))
         XCTAssertFalse(row.nativeText.contains(ConversationEventText(languageCode: AppLanguageController.shared.languageCode).systemNotice))
-        for skin in [ConversationSkin.classic, .codexFlat] {
+        for skin in ConversationSkin.allCases {
             XCTAssertLessThanOrEqual(LegacyTimelineLayoutReference.shared.layout(for: row, columnWidth: 1000, skin: skin).cardWidth, 480)
         }
         let trigger = try item(["id": "trigger", "type": "userMessage", "presentationRole": "automation",
@@ -178,7 +178,7 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
         XCTAssertEqual(snapshotRow.id, waiting.id)
         XCTAssertEqual(snapshotRow.processState, .running)
         XCTAssertEqual(snapshotRow.processCount, 0)
-        for skin in [ConversationSkin.classic, .codexFlat] {
+        for skin in ConversationSkin.allCases {
             let layout = LegacyTimelineLayoutReference.shared.layout(for: waiting, columnWidth: 600, skin: skin)
             XCTAssertGreaterThan(layout.rowHeight, 0)
             let cell = AppKitSharedMessageTextCell(identifier: .init("early-process"))
@@ -547,7 +547,7 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
                     XCTAssertEqual(route.destinationKind, .existingSession)
                     if sourceKind == "assistantChat" { XCTAssertEqual(route.sourceProject, "Project · " + L10n("未关联项目")) }
                     if targetKind == "assistantChat" { XCTAssertEqual(route.targetProject, "Project · " + L10n("未关联项目")) }
-                    for skin in [ConversationSkin.classic, .codexFlat] {
+                    for skin in ConversationSkin.allCases {
                         XCTAssertEqual(skin.surface(for: row.contentSurfaceRole), .legacy)
                         let layout = LegacyTimelineLayoutReference.shared.layout(for: row, columnWidth: 900,
                             typography: skin.typography(for: .assistant), skin: skin)
@@ -569,7 +569,7 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
             "id": "partial", "type": "userMessage", "presentationRole": "collaboration",
             "text": "Historic message", "presentationText": NSNull()]))), expandedTurnIds: [])
         var classicColor: CGColor?
-        for skin in [ConversationSkin.classic, .codexFlat, .classic] {
+        for skin in ConversationSkin.allCases {
             cell.updateAppearance(skin: skin)
             cell.setContent(user, availableWidth: 800, onToggleExpansion: { _ in })
             let surface = try XCTUnwrap(cell.subviews.compactMap { $0 as? NativeContentCardSurface }.first)
@@ -820,7 +820,7 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
                             ["label": "B", "description": String(repeating: "Long wrapped description. ", count: 8)]]]]]
                 let row = builder().nativeAppKitRow(.init(kind: .message(try item([
                     "type": "userInput", "status": status, "userInput": input]))), expandedTurnIds: [])
-                for skin in [ConversationSkin.classic, .codexFlat] {
+                for skin in ConversationSkin.allCases {
                     let layout = LegacyTimelineLayoutReference.shared.layout(for: row, columnWidth: width,
                         typography: skin.typography(for: .assistant))
                     let host = NSHostingView(rootView: MacSharedMessageTextCard(skin: skin, row: row, layout: layout)

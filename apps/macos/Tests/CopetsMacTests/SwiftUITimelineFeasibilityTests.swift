@@ -251,7 +251,7 @@ private struct CandidateMetrics: Equatable {
                 LazyVStack(spacing: 6) {
                     ForEach(model.rows) { row in
                         let layout = LegacyTimelineLayoutReference.shared.layout(for: row,
-                            columnWidth: viewport.size.width, typography: .classic, skin: .classic)
+                            columnWidth: viewport.size.width, typography: .classic, skin: .codexFlat)
                         MacSharedMessageTextCard(row: row, layout: layout)
                             .frame(height: layout.rowHeight)
                             .background(CandidateMarker(id: row.id, tracker: model.tracker))
