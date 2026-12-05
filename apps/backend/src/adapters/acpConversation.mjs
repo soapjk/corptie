@@ -51,6 +51,11 @@ export async function openAcpConversation(options, setup, connect = connectAcpAg
       managedProcesses: connection.managedProcesses,
       async configure(category, value) {
         const option = config.find(entry => entry.category === category);
+        if (!option && category === "model" && session.setup.models?.availableModels?.some(model => model.modelId === value)) {
+          if (session.setup.models.currentModelId !== value) await session.setModel(value);
+          session.setup.models.currentModelId = value;
+          return;
+        }
         if (!option) throw Object.assign(new Error(`Unavailable ACP option: ${category}`), { code: "CAPABILITY_UNSUPPORTED" });
         if (option.currentValue === value) return;
         const result = await session.setConfig(option.id, value);
