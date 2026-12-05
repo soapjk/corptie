@@ -357,6 +357,7 @@ export class ToolHostService {
     const canonicalTool = gatewayTool
       ? normalizedText(input.arguments?.tool) ?? input.tool
       : input.tool;
+    if (canonicalTool === "corptie_skill_search" || canonicalTool === "corptie_skill_load") return;
     const entry = this.catalog.entry(canonicalTool);
     const search = canonicalTool === "corptie_project_code_search"
       ? projectCodeSearchObservation(result)

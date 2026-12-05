@@ -13,8 +13,8 @@ function stubStore() {
   return {
     listRegistrySkills: async () => [],
     getAgent: async (id) => (id === AGENT ? { agentId: AGENT } : null),
-    getRegistrySkill: async () => null,
-    recordSkillRuntimeEvent: async () => null
+    getRegistrySkill: () => assert.fail("unexpected registry lookup"),
+    recordSkillRuntimeEvent: () => assert.fail("unexpected Skill event write")
   };
 }
 
@@ -96,5 +96,12 @@ test("built-in Skills never appear as installable MCP assignments", async () => 
   await withBuiltin(async ({ service }) => {
     assert.deepEqual(await service.mcpServersForAgent(AGENT, "claude-sdk"), {});
     assert.equal(await service.mcpAssignmentRevisionForAgent(AGENT), "none");
+  });
+});
+
+test("empty search and missing package return their business outcomes without diagnostic I/O", async () => {
+  await withBuiltin(async ({ service }) => {
+    assert.deepEqual(await service.searchForAgent(AGENT, "zzzzzz"), { found: false, candidates: [] });
+    await assert.rejects(service.loadForAgent(AGENT, "missing"), { code: "SKILL_NOT_INSTALLED" });
   });
 });
