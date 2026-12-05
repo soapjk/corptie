@@ -19,7 +19,7 @@ function accountIdentity(value) {
   return null;
 }
 
-export function createProviderCredentialAdapters({ codexPaths, claudePaths, openClackyPaths, nativeCodexHome,
+export function createProviderCredentialAdapters({ antigravityHome, codexPaths, claudePaths, openClackyPaths, nativeCodexHome,
   readCodexSource = readCodexAuthenticationSource }) {
   const claudeSettingsPath = claudePaths.settingsPath ?? join(claudePaths.configDir, "settings.json");
   const codexFile = jsonCredentialReader({ fileName: "auth.json", identity: accountIdentity,
@@ -78,6 +78,10 @@ export function createProviderCredentialAdapters({ codexPaths, claudePaths, open
         : jsonCredentialReader({ fileName: ".credentials.json", identity: accountIdentity,
             validate: value => hasText(value.claudeAiOauth?.accessToken) })(source)
     },
+    ...(antigravityHome && { antigravity: {
+      runtimeDirectory: antigravityHome, sourceKinds: [], candidates: [],
+      unsupportedReason: "请在此运行目录中使用 Antigravity CLI 登录。"
+    } }),
     openclacky: {
       runtimeDirectory: openClackyPaths.runtimeRoot, sourceKinds: [], candidates: [],
       unsupportedReason: "此适配器使用独立运行目录中的 Provider 配置，目前不支持单独选择登录凭证来源。请使用官方工具配置该环境。"

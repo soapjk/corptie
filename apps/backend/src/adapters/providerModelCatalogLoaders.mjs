@@ -27,7 +27,7 @@ export function acpModelCatalog(setup) {
 }
 
 export function createProviderModelCatalogLoaders({
-  defaultWorkspacePath, codexCommand, codexEnvironment, claudeCommand, claudeEnvironment,
+  defaultWorkspacePath, antigravityCommand, antigravityEnvironment, codexCommand, codexEnvironment, claudeCommand, claudeEnvironment,
   connect = connectAcpAgent
 }) {
   const cache = new Map();
@@ -37,14 +37,14 @@ export function createProviderModelCatalogLoaders({
     if (!revisions.has(providerId)) revisions.set(providerId, randomUUID());
     return revisions.get(providerId);
   }
-  async function load(providerId, executable, env, options = {}) {
+  async function load(providerId, executable, env, options = {}, launchArgs) {
     const generation = modelCatalogScope(providerId);
     const accountDir = providerId === "claude-sdk" ? env.CLAUDE_CONFIG_DIR : env.CODEX_HOME;
     const saved = cache.get(providerId);
     if (!options.refresh && saved?.accountDir === accountDir && saved?.executable === executable
         && Date.now() - saved.loadedAt < 300_000) return saved.payload;
     const cwd = defaultWorkspacePath();
-    const connection = await connect({ providerId, cwd, env, executable, onUpdate() {} });
+    const connection = await connect({ providerId, cwd, env, executable, ...(launchArgs && { launchArgs }), onUpdate() {} });
     try {
       const capabilities = connection.handshake.agentCapabilities?.sessionCapabilities;
       const session = capabilities?.options ? null : await openAcpSession(connection, { cwd });
@@ -62,6 +62,8 @@ export function createProviderModelCatalogLoaders({
     }
   }
   return {
+    loadAntigravityModels: async options => load("antigravity", antigravityCommand(),
+      await antigravityEnvironment(), options, ["acp"]),
     loadCodexModels: options => load("codex-app-server", codexCommand(), codexEnvironment(), options),
     loadClaudeModels: options => load("claude-sdk", claudeCommand(), claudeEnvironment(), options),
     modelCatalogScope,

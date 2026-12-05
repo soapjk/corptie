@@ -708,6 +708,15 @@ const {
   agentContextService, collaborationMcpServerPath, port, environmentName
 });
 const corptieOpenClackyRuntimePaths = resolveCorptieOpenClackyRuntimePaths({ environmentName });
+const antigravityHome = join(dataLocation.layout.runtimeDirectory, "antigravity", "home");
+const discoverAntigravity = () => resolveExternalCommand("agy", { environmentVariables: ["ANTIGRAVITY_COMMAND"] });
+const antigravityCommand = () => firstRunSetup.command("antigravity", discoverAntigravity);
+async function antigravityEnvironment() {
+  await mkdir(antigravityHome, { recursive: true, mode: 0o700 });
+  return { ...process.env, HOME: antigravityHome, XDG_CONFIG_HOME: join(antigravityHome, ".config"),
+    XDG_DATA_HOME: join(antigravityHome, ".local", "share"), XDG_STATE_HOME: join(antigravityHome, ".local", "state"),
+    XDG_CACHE_HOME: join(antigravityHome, ".cache") };
+}
 const configuredOpenClackyBaseURL = process.env.OPENCLACKY_BASE_URL?.trim() || null;
 const managedOpenClackyRuntime = configuredOpenClackyBaseURL ? null : new OpenClackyServerRuntime({
   command: () => firstRunSetup.command("openclacky", () => resolveExternalCommand("openclacky", { environmentVariables: ["OPENCLACKY_COMMAND"], extraCandidates: [resolveOpenClackyCommand()] })),
@@ -920,8 +929,8 @@ const claudeEnvironment = () => {
     "claude-sdk", providerRuntimeSettings?.sources["claude-sdk"]);
   return providerRuntimeSettings?.executionEnvironment("claude-sdk", env) ?? env;
 };
-const { loadCodexModels, loadClaudeModels, invalidateProviderModels, modelCatalogScope } = createProviderModelCatalogLoaders({
-  defaultWorkspacePath, codexCommand: codexAppServerCommand,
+const { loadCodexModels, loadClaudeModels, loadAntigravityModels, invalidateProviderModels, modelCatalogScope } = createProviderModelCatalogLoaders({
+  defaultWorkspacePath, antigravityCommand, antigravityEnvironment, codexCommand: codexAppServerCommand,
   codexEnvironment: () => codexEnvironment(codexEnvironmentRegistry.current),
   claudeCommand: () => firstRunSetup.command("claude-sdk", resolveClaudeCommand),
   claudeEnvironment
@@ -1185,6 +1194,7 @@ const gitHubPushes = new GitHubPushManager({
   ensureCommitGate: assertRepositoryArtifactCommit
 });
 const agentProviderRegistry = createProviderRuntimeRegistryComposition({
+  antigravityCommand, antigravityEnvironment, loadAntigravityModels,
   async ingestNativeAcpEvent(reference, event) {
     const context = await domainStore.readProviderIngressContext(reference.providerId, reference.providerSessionId);
     const binding = context.binding;
@@ -1225,7 +1235,7 @@ const claudeNotificationReceiver = createClaudeNotificationReceiver({
 
 providerRuntimeSettings = new ProviderRuntimeSettings({
   path: () => join(dataLocation.layout.stateDirectory, "provider-credential-sources.json"),
-  adapters: createProviderCredentialAdapters({ codexPaths: corptieCodexRuntimePaths,
+  adapters: createProviderCredentialAdapters({ antigravityHome, codexPaths: corptieCodexRuntimePaths,
     claudePaths: corptieClaudeRuntimePaths, openClackyPaths: corptieOpenClackyRuntimePaths,
     nativeCodexHome: codexEnvironmentRegistry.nativeHome }),
   isBusy: async providerId => (await domainStore.listProviderActiveThreads(providerId)).length > 0
@@ -1336,6 +1346,12 @@ const firstRunSetup = new FirstRunSetupService({
         setProviderRuntimeReadiness("claude-sdk", { state: "ready" });
       },
       configure: async (path) => { await assertSetupPathChangeAllowed("claude-sdk", path); } },
+    { id: "antigravity", name: "Google Antigravity", discover: discoverAntigravity,
+      programDiscovery: new ProviderExecutableDiscovery({ candidates: () => [
+        process.env.ANTIGRAVITY_COMMAND, ...externalCommandCandidates("agy")
+      ].filter(Boolean).map(path => ({ path, source: "cli" })) }),
+      probe: (path, options) => agentProviderRegistry.get("antigravity").probeSetupConnection({ ...options, executable: path }),
+      configure: path => assertSetupPathChangeAllowed("antigravity", path) },
     { id: "openclacky", name: "OpenClacky",
       programDiscovery: new ProviderExecutableDiscovery({ budgetMs: 3000, perCandidateMs: 1000, maxCandidates: 8, preserveLegacySelection: true, candidates: () => [
         process.env.OPENCLACKY_COMMAND, resolveOpenClackyCommand(), ...externalCommandCandidates("openclacky")

@@ -60,6 +60,7 @@ export async function openAcpSession(connection, { cwd, sessionId, mcpServers = 
       if (typeof value === "boolean") params.type = "boolean";
       return agent.request("session/set_config_option", params);
     },
+    setModel: modelId => agent.request("session/set_model", { sessionId: id, modelId }),
     setMode: modeId => agent.request("session/set_mode", { sessionId: id, modeId })
   };
 }
