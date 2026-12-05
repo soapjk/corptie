@@ -10,6 +10,35 @@ import XCTest
         func makeNSView(context: Context) -> FirstLayoutRestoringScrollView { scroll }
         func updateNSView(_ view: FirstLayoutRestoringScrollView, context: Context) { }
     }
+    func testSharedPageKeepsEditorAtBottomAcrossContentAndWidthChanges() {
+        let editor = FirstLayoutRestoringScrollView(frame: .zero)
+        func page(live: Bool) -> some View {
+            SessionConversationPage {
+                Text("Header")
+            } timeline: {
+                if live { Text("First reply") } else { ConversationWelcomeContent(title: "Welcome") }
+            } jump: {
+                EmptyView()
+            } actions: {
+                Color.clear.frame(height: 32)
+            } editor: {
+                ScrollProbe(scroll: editor).frame(height: 48)
+            }
+        }
+        let host = NSHostingView(rootView: page(live: false))
+        for width in [390, 820, 1200] {
+            for live in [false, true] {
+                host.frame.size = CGSize(width: width, height: 640)
+                host.rootView = page(live: live)
+                host.layoutSubtreeIfNeeded()
+                XCTAssertTrue(editor.isDescendant(of: host))
+                let frame = editor.convert(editor.bounds, to: host)
+                XCTAssertEqual(host.isFlipped ? frame.maxY : frame.minY,
+                    host.isFlipped ? host.bounds.maxY : host.bounds.minY, accuracy: 1)
+            }
+        }
+    }
+
     func testFloatingHeightChangeUpdatesClearanceWithoutResizingViewport() {
         let scroll = FirstLayoutRestoringScrollView(frame: .zero)
         let view = ConversationRegionContainer(content: ScrollProbe(scroll: scroll), accessory: Color.clear.frame(height: 100),
@@ -78,7 +107,9 @@ import XCTest
                 let floating = VStack(spacing: 0) {
                     Image(systemName: "arrow.down").frame(height: 30)
                     Text("Checklist").frame(height: height == 160 ? 120 : 0)
-                    ConversationQuickMessages(items: [], enabled: true) { _ in }
+                    ConversationShortcutBar(checklistBadge: nil, childCount: 0, runningChildren: false, noticeCount: 0, showsQuickMessages: true) { panel in
+                        panel.messages(items: [], enabled: true) { _ in }
+                    } panel: { _, _ in EmptyView() }
                         .padding(.bottom, 4)
                 }
                 let view = ConversationRegionContainer(content: Color.clear, accessory: editor,

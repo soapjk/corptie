@@ -127,16 +127,15 @@ struct SessionRestartInteractionTests {
 
     @Test
     func conversationHeaderCallSitesGiveBackTheBottomPadding() throws {
-        let legacy = try contents(of: "UnifiedConsoleView.swift")
-        let legacyStart = try #require(legacy.range(of: "DetailHeaderView(session: session,"))
-        let legacyHeader = String(legacy[legacyStart.lowerBound...].prefix(220))
-        #expect(!legacyHeader.contains(".padding(.bottom, 8)"))
-
-        let resident = try contents(of: "Console/SessionPageHostSwitcher.swift")
-        let residentStart = try #require(resident.range(
-            of: "ResidentSessionPageHeader(inputs: inputs, backend: backend)"))
-        let residentHeader = String(resident[residentStart.lowerBound...].prefix(140))
-        #expect(!residentHeader.contains(".padding(.bottom, 8)"))
+        let host = try contents(of: "Console/SessionPageHostSwitcher.swift")
+        #expect(host.contains("showsHeader: true, renderInputs: inputs"))
+        let surface = try contents(of: "Conversation/SessionConversationContent.swift")
+        #expect(surface.contains("if showsHeader { conversationHeader }"))
+        let start = try #require(surface.range(of: "private var conversationHeader: some View"))
+        let end = try #require(surface.range(of: "private var currentSessionDisplayEntries", range: start.upperBound..<surface.endIndex))
+        let header = surface[start.upperBound..<end.lowerBound]
+        #expect(header.contains("SessionConversationHeaderSurface(session:"))
+        #expect(!header.contains(".padding(.bottom, 8)"))
     }
 
     @Test
@@ -200,7 +199,7 @@ struct SessionRestartInteractionTests {
         ))
         let restart = backendSource[restartStart.lowerBound..<restartEnd.lowerBound]
 
-        #expect(restart.contains("\"idempotencyKey\": \"session-restart:"))
+        #expect(restart.contains("perform(.restart, for: session)"))
         #expect(restart.contains("failRestartActivity(for: session.id)"))
         #expect(restart.contains("Restart failed: %@"))
 
@@ -225,10 +224,10 @@ struct SessionRestartInteractionTests {
         ))
         let providerSwitch = source[start.lowerBound..<end.lowerBound]
 
-        #expect(providerSwitch.contains("retryOnStaleRoute: true"))
-        #expect(providerSwitch.contains("failure?.code == \"STALE_SESSION_ROUTE\""))
+        #expect(providerSwitch.contains(".switchLocalProvider("))
+        #expect(providerSwitch.contains("current.id == session.id"))
         #expect(providerSwitch.contains("acceptRoute(current)"))
-        #expect(providerSwitch.contains("retryOnStaleRoute: false"))
+
     }
 
     private func contents(of fileName: String) throws -> String {

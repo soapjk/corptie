@@ -37,7 +37,7 @@ struct PadScheduleMessageView: View {
                     Button("创建") {
                         submitting = true
                         Task {
-                            await workspace.command(connection, stop: false, schedule: ClientMessageSchedule(
+                            await workspace.command(connection, schedule: ClientMessageSchedule(
                                 runAt: runAt, expiresAt: expiresAt, intervalSeconds: interval == 0 ? nil : interval))
                             submitting = false
                             if workspace.pending != nil || (workspace.drafts[sessionID] ?? "").isEmpty { dismiss() }

@@ -33,9 +33,11 @@ struct ComposerShellMetricsTests {
         #expect(height(at: 600) == 28)
     }
 
-    @Test @MainActor func quickMessageRowStaysCompactWhenViewportIsTall() {
-        let host = NSHostingView(rootView: ConversationQuickMessages(
-            items: ClientQuickMessage.defaults, enabled: true, send: { _ in }))
+    @Test @MainActor func closedShortcutBarKeepsRecommendationsUnmountedWhenViewportIsTall() {
+        let host = NSHostingView(rootView: ConversationShortcutBar(checklistBadge: nil, childCount: 0, runningChildren: false, noticeCount: 0, showsQuickMessages: true) { panel in
+            Issue.record("Closed bar mounted its recommendations")
+            return panel.messages(items: ClientQuickMessage.defaults, enabled: true) { _ in }
+        } panel: { _, _ in EmptyView() })
         host.frame = NSRect(x: 0, y: 0, width: 320, height: 600)
         host.layoutSubtreeIfNeeded()
         #expect(host.fittingSize.height == 30)

@@ -20,7 +20,8 @@ struct ResidentSessionPageSwitcher<Fallback: View>: NSViewControllerRepresentabl
     func makeNSViewController(context: Context) -> ResidentSessionPageHostController<ResidentSessionPageRoot, Fallback> {
         let controller = ResidentSessionPageHostController(fallback: ConsolePaneContent(content: fallback),
             makeInputs: { id in
-                guard let session = backend.appState.session(id) ?? backend.archivedSessions.first(where: { $0.id == id }) else { return nil }
+                guard let session = backend.appState.session(id) ?? backend.archivedSessions.first(where: { $0.id == id })
+                    ?? backend.selectedSession.flatMap({ $0.id == id ? $0 : nil }) else { return nil }
                 return SessionPageRenderInputs(session: session,
                     scope: ClientDetailBusinessScope(serverID: backend.baseURL.absoluteString,
                         ownerID: backend.detailBusinessOwnerID, principalID: "local-user", sessionID: id,
@@ -72,7 +73,7 @@ struct ResidentSessionPageRoot: View {
                 composerDraftRepository: drafts, backendClient: backend,
                 initialTimelinePosition: viewport.position(for: inputs.scope.sessionID),
                 onTimelinePositionChange: { viewport.store($0, for: inputs.scope.sessionID) },
-                showsHeader: false, renderInputs: inputs)
+                showsHeader: true, renderInputs: inputs)
                 .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
             .modifier(ConversationColumnSurface(.transcript))
         } detail: {
@@ -89,10 +90,6 @@ struct ResidentSessionPageRoot: View {
             }
             .frame(width: ConversationDetailWidgetMetrics.railWidth)
             .frame(maxHeight: .infinity)
-        } header: {
-            // Keep the total height inside the pinned 48pt accessory: the
-            // header moved its padding from the bottom to the top.
-            ResidentSessionPageHeader(inputs: inputs, backend: backend)
         }
         .padding(.horizontal, MainWindowPageLayoutMetrics.outerPadding)
         .padding(.bottom, MainWindowPageLayoutMetrics.outerPadding)
@@ -107,19 +104,6 @@ struct ResidentSessionPageRoot: View {
         .modifier(ConversationSkinHost())
         .environmentObject(layout)
         .environmentObject(backend)
-    }
-}
-
-/// Observe header data here rather than invalidating the whole page for it.
-private struct ResidentSessionPageHeader: View {
-    let inputs: SessionPageRenderInputs
-    let backend: BackendClient
-    var body: some View {
-        SessionConversationHeaderSurface(session: inputs.session, historicalWorkspacePath: inputs.timelineSnapshot?.cwd,
-            backendClient: backend, repositoryStatus: inputs.repositoryStatus,
-            showsHistoricalThread: inputs.historicalThreadID != nil,
-            hasPendingScheduledWake: inputs.session.showsScheduledWake(in: inputs.tasks),
-            providers: inputs.providers, renderInputs: inputs)
     }
 }
 

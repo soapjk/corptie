@@ -64,7 +64,6 @@ final class SessionMessageController {
         self.loadWorkspaceRecoveryStatus = loadWorkspaceRecoveryStatus
         self.currentError = currentError
         self.reportError = reportError
-        Task { await messageSender.resume(baseURL: baseURL) }
     }
 
     @discardableResult
@@ -123,46 +122,15 @@ final class SessionMessageController {
             do {
                 let outgoingImages = try await ComposerDraftImageStore.shared.outgoingImages(localImages)
                 let requestStartedAtMs = SessionMessageLatencyTrace.nowMs
-                var request = URLRequest(url: baseURL.appending(path: "sessions/\(session.id)/messages"))
-                request.httpMethod = "POST"
-                if images.isEmpty, !isChoiceSelection, presentsAcknowledgedUserMessage, !trimmed.hasPrefix("/") {
-                    request.setValue("1", forHTTPHeaderField: "X-Corptie-Session-Sync")
-                }
-                request.setValue("application/json", forHTTPHeaderField: "content-type")
-                request.setValue(latencyTrace.traceId, forHTTPHeaderField: "x-corptie-message-trace-id")
-                request.setValue(String(latencyTrace.clickedAtMs), forHTTPHeaderField: "x-corptie-message-clicked-at-ms")
-                request.setValue(String(requestStartedAtMs), forHTTPHeaderField: "x-corptie-message-request-started-at-ms")
-                request.httpBody = try JSONSerialization.data(withJSONObject: [
-                    "text": trimmed,
-                    "mentions": mentions.map { mention in
-                        [
-                            "targetType": mention.targetType.rawValue,
-                            "targetId": mention.targetId,
-                            "displayName": mention.displayName
-                        ]
-                    },
-                    "images": images.map { image in
-                        [
-                            "managedPath": image.managedPath,
-                            "originalPath": image.originalPath ?? NSNull()
-                        ] as [String: Any]
-                    },
-                    "isChoiceSelection": isChoiceSelection,
-                    "messageId": messageID,
-                    "deliveryId": deliveryID
-                ])
-
                 latencyTrace.log(stage: "request_sent", requestStartedAtMs: requestStartedAtMs)
-                let result: (Data, URLResponse)
-                if (presentsAcknowledgedUserMessage && !trimmed.hasPrefix("/")) || !outgoingImages.isEmpty {
-                    result = try await messageSender.send(request, baseURL: baseURL,
-                        sessionID: session.id, messageID: messageID, images: outgoingImages,
-                        onPersisted: { await onPersisted() })
-                } else {
-                    onPersisted()
-                    result = try await URLSession.shared.data(for: request)
-                }
-                let (data, response) = result
+                let (data, response) = try await messageSender.submitMessage(baseURL: baseURL, sessionID: session.id,
+                    messageID: messageID, deliveryID: deliveryID, text: trimmed,
+                    managedImages: images.map { ($0.managedPath, $0.originalPath) }, images: outgoingImages,
+                    mentions: mentions.map { ClientDraftMention(targetType: $0.targetType.rawValue,
+                        targetId: $0.targetId, displayName: $0.displayName) },
+                    choice: isChoiceSelection, ordinary: presentsAcknowledgedUserMessage,
+                    trace: (latencyTrace.traceId, latencyTrace.clickedAtMs, requestStartedAtMs),
+                    onPersisted: { await onPersisted() })
                 latencyTrace.log(stage: "response_received", requestStartedAtMs: requestStartedAtMs)
                 guard let httpResponse = response as? HTTPURLResponse else {
                     throw URLError(.badServerResponse)
@@ -222,14 +190,19 @@ final class SessionMessageController {
                 } else {
                     sendStatusMessage = L10n("Sent to Codex")
                 }
-            } catch LoopbackSubmissionError.awaitingConfirmation {
-                submissionSettled = true
-                sendStatusMessage = L10n("正在确认发送结果")
-                // The encrypted outbox owns recovery; do not restore the draft
-                // and invite a second message with a different identity.
-                onSuccess()
             } catch {
                 ClientFailureDiagnostics.log(error, operation: "SessionMessageController.sendText", sessionID: session.id)
+                if presentsAcknowledgedUserMessage,
+                   let failures = try? await messageSender.failedSubmissions(baseURL: baseURL, sessionID: session.id),
+                   failures.contains(where: { $0.messageID == messageID }) {
+                    submissionSettled = true
+                    storeDetail(timelineLocalOverlay.acknowledge(trimmed, images: images, localImages: localImages,
+                        messageID: messageID, deliveryID: deliveryID, to: session, residentDetail: cachedDetail(session.id),
+                        now: Self.iso8601Formatter.string(from: Date()), failed: true), session.id)
+                    sendStatusMessage = nil
+                    onFailure()
+                    return
+                }
                 if presentsAcknowledgedUserMessage,
                    let detail = timelineLocalOverlay.removeSubmission(messageID: messageID,
                        sessionID: session.id, from: cachedDetail(session.id)) {
@@ -248,6 +221,26 @@ final class SessionMessageController {
             }
         }
         return true
+    }
+
+    func restoreFailedMessages(for session: TaskSession) async {
+        do {
+            let failed = try await messageSender.failedSubmissions(baseURL: baseURL, sessionID: session.id)
+            for message in failed {
+                let detail = timelineLocalOverlay.acknowledge(message.text, messageID: message.messageID,
+                    deliveryID: message.messageID, to: session, residentDetail: cachedDetail(session.id),
+                    now: message.createdAt, failed: true)
+                storeDetail(detail, session.id)
+            }
+        } catch { ClientFailureDiagnostics.log(error, operation: "restoreFailedMessages", sessionID: session.id) }
+    }
+
+    func resend(sessionID: String, messageID: String) async {
+        do {
+            _ = try await messageSender.resend(baseURL: baseURL, sessionID: sessionID, messageID: messageID)
+            if let detail = timelineLocalOverlay.removeSubmission(messageID: messageID, sessionID: sessionID,
+                from: cachedDetail(sessionID)) { storeDetail(detail, sessionID) }
+        } catch { ClientFailureDiagnostics.log(error, operation: "resend", sessionID: sessionID) }
     }
 
     private static func isCollaborationConfirmationReply(_ text: String) -> Bool {

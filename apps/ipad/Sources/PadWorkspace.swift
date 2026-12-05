@@ -571,7 +571,14 @@ struct PadProcessRows {
 @MainActor @Observable
 final class PadWorkspace {
     var projects: [ClientProject] = []
-    var tasks: [ClientTask] = []
+    var tasks: [ClientTask] = [] {
+        didSet {
+            shortcutTaskByID = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+            shortcutChildren = Dictionary(grouping: tasks.filter { $0.parentTaskId != nil }, by: { $0.parentTaskId! })
+        }
+    }
+    private(set) var shortcutTaskByID: [String: ClientTask] = [:]
+    private(set) var shortcutChildren: [String: [ClientTask]] = [:]
     private(set) var taskChildrenCursors: [String: String] = [:]
     private(set) var taskChildrenLoading = Set<String>()
     private(set) var taskChildrenErrors: [String: String] = [:]
@@ -899,12 +906,11 @@ final class PadWorkspace {
                     && $0.displaySessionID == sessionID
                     && ($0.messageID == messageID || $0.authoritativeMessageID == messageID)
             }) {
-                guard record.attempts == 0 else {
+                guard record.submissionStartedAt == nil else {
                     status = "这条消息曾尝试发送，需要先核对服务端记录，不能仅在本机删除。"
                     return
                 }
                 guard try await messageOutbox.discardTerminal(record.id) else { return }
-                if deliveryIssues[sessionID] == record.id { deliveryIssues.removeValue(forKey: sessionID) }
             }
             guard deletedMessageScope == scope,
                   scope == connection.serverID + "|" + (connection.deviceID ?? "") else { return }
@@ -1164,7 +1170,6 @@ final class PadWorkspace {
         return sessionID
     }
     var capabilityRefreshRevision = 0
-    var capabilityRefreshError: String?
     var refreshingCapabilities = false
     var stopSubmissionInFlight = false
     @ObservationIgnored var capabilityRequestToken: UUID?
@@ -1511,7 +1516,6 @@ final class PadWorkspace {
         capabilityRequestToken = nil
         capabilityRequestKey = nil
         verifiedCapabilityKey = nil
-        capabilityRefreshError = nil
         refreshingCapabilities = false
         usageRevision = nil
         if let oldID {
@@ -1644,10 +1648,10 @@ final class PadWorkspace {
     /// server connection supplied a complete latest window.
     @ObservationIgnored private var timelineAuthorityScope = ""
     @ObservationIgnored private var authoritativeTimelineSessionIDs: Set<String> = []
+    @ObservationIgnored var unsavedOutgoingMessages: [String: ReliableOutgoingMessage] = [:]
     var outboxSaving = false
     var cancellingQueuedMessages: Set<String> = []
     var deliveryRevision = 0
-    var deliveryIssues: [String: String] = [:]
     private let defaults: UserDefaults
     @ObservationIgnored private let initialStateRecoveryDelay: Duration
 
@@ -2286,16 +2290,9 @@ final class PadWorkspace {
         }
     }
 
-    func command(_ connection: PadConnection, stop: Bool, schedule: ClientMessageSchedule? = nil,
+    func command(_ connection: PadConnection, schedule: ClientMessageSchedule? = nil,
                  confirmation: CommandConfirmation? = nil, suggestedReply: String? = nil, expectedSessionID: String? = nil) async {
         guard expectedSessionID == nil || selection == expectedSessionID else { return }
-        if stop {
-            guard !stopSubmissionInFlight, selectedSessionIsRunning,
-                  capabilities?.stop.available == true,
-                  verifiedCapabilityKey == selectedCapabilityKey(connection) else { return }
-            stopSubmissionInFlight = true
-        }
-        defer { if stop { stopSubmissionInFlight = false } }
         if let confirmation, !confirmationMatches(confirmation, connection: connection) {
             commandConfirmation = nil
             status = "命令、草稿或连接已变化，请重新发送并确认。"
@@ -2307,13 +2304,13 @@ final class PadWorkspace {
         let images = suggestedReply == nil ? (draftImages[id] ?? []) : []
         let mentions = suggestedReply == nil
             ? (draftMentions[id] ?? []).filter { text.contains("@\($0.displayName)") } : []
-        let slashCommand = stop || suggestedReply != nil ? nil : ClientConversationCommand.parse(text)
+        let slashCommand = suggestedReply != nil ? nil : ClientConversationCommand.parse(text)
         if slashCommand != nil, !images.isEmpty || !mentions.isEmpty || schedule != nil {
             status = "请单独发送斜杠命令，不要附带图片、引用或定时设置。"
             return
         }
-        guard stop || ((!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty) && text.utf16.count <= 16000) else { return }
-        if !stop, slashCommand == nil, schedule == nil {
+        guard (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty) && text.utf16.count <= 16000 else { return }
+        if slashCommand == nil, schedule == nil {
             guard sendControlEnabled(connection, sessionID: id) else { return }
             guard capabilities?.reliableMessages?.version == 1,
                   capabilities?.reliableMessages?.messageIdentityVersion == 2 else {
@@ -2326,8 +2323,7 @@ final class PadWorkspace {
         }
         let snapshot = submissionSnapshot(sessionID: id)
         let serverID = connection.serverID, address = connection.address, deviceID = connection.deviceID
-        var receivedAcknowledgement = false
-        await connection.perform(independent: stop) {
+        await connection.perform {
             let api = ClientSessionAPI(transport: try await connection.transport())
             guard connection.serverID == serverID, connection.address == address, connection.deviceID == deviceID,
                   !Task.isCancelled else { return }
@@ -2338,7 +2334,7 @@ final class PadWorkspace {
             }
             commandConfirmation = nil
             let command = PendingCommand(requestID: UUID().uuidString, sessionID: routedID,
-                kind: stop ? "stop" : (slashCommand == nil ? "send" : "conversation_command"), serverID: connection.serverID,
+                kind: slashCommand == nil ? "send" : "conversation_command", serverID: connection.serverID,
                 address: connection.address, draftSessionID: id)
             // Persist the identity before any mutation. Never persist message text in preferences.
             defaults.set(try JSONEncoder().encode(command), forKey: "pendingCommand")
@@ -2346,25 +2342,13 @@ final class PadWorkspace {
             // Suggested replies are independent of the user's current draft.
             // They still use the same idempotent send/receipt path, but a later
             // acknowledgement must never clear text or images being composed.
-            if !stop && suggestedReply == nil { submissions[command.requestID] = snapshot }
+            if suggestedReply == nil { submissions[command.requestID] = snapshot }
             status = ""
-            if !stop, slashCommand == nil, schedule == nil, let deviceID = connection.deviceID {
-                let messageID = ClientSessionAPI.messageID(deviceID: deviceID, requestID: command.requestID)
-                let timestamp = Date.now.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
-                outgoingMessages[id, default: []].append(ClientMessage(id: messageID,
-                    text: text.isEmpty ? "图片消息" : text, submissionState: .sending, createdAt: timestamp))
-                outgoingStates[messageID] = "Sending"
-                outgoingRequestIDs[command.requestID] = messageID
-                scrollRequest += 1
-                recordFormalMessageActivity(sessionID: id, timestamp: timestamp)
-            }
             let receipt: ClientCommandReceipt
             do {
                 if let slashCommand {
                     receipt = try await api.conversationCommand(sessionId: routedID, requestId: command.requestID,
                         command: slashCommand, confirmed: confirmation != nil)
-                } else if stop {
-                    receipt = try await api.stop(sessionId: routedID, requestId: command.requestID)
                 } else {
                     receipt = try await api.send(sessionId: routedID, requestId: command.requestID, text: text, images: images, mentions: mentions, schedule: schedule)
                 }
@@ -2387,14 +2371,10 @@ final class PadWorkspace {
                 rejectBeforeDispatch(error, requestID: command.requestID)
                 throw error
             }
-            receivedAcknowledgement = true
             // A concurrent receipt read may have already settled this request
             // while the original POST response was still in transit.
             if pending?.requestID == command.requestID { settle(receipt) }
             if schedule != nil, receipt.status == "accepted" { status = "定时消息已创建，可在自动化页面查看。" }
-        }
-        if !receivedAcknowledgement, let pending, let messageID = outgoingRequestIDs[pending.requestID], outgoingStates[messageID] == "Sending" {
-            outgoingStates[messageID] = "送达状态未确认"
         }
         if pending == nil {
             inventoryDirty = true
@@ -2404,7 +2384,7 @@ final class PadWorkspace {
 
     func sendSuggestedReply(_ connection: PadConnection, sessionID: String, text: String) async {
         guard selection == sessionID else { return }
-        await command(connection, stop: false, suggestedReply: text)
+        await command(connection, suggestedReply: text)
     }
 
     private func confirmationMatches(_ proposal: CommandConfirmation, connection: PadConnection) -> Bool {

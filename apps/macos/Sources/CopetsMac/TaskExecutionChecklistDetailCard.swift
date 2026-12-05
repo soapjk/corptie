@@ -185,7 +185,7 @@ struct PinnedExecutionChecklistCard: View {
         .platformGlassSurface(in: RoundedRectangle(cornerRadius: 14, style: .continuous), variant: .regular)
         .overlay(alignment: .top) {
             if let jumpControl {
-                jumpControl.offset(y: -(ComposerQuickMessagesBar.jumpControlSize + 8))
+                jumpControl.offset(y: -(ConversationJumpToLatestButton.standardDiameter + 8))
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: expanded)

@@ -38,7 +38,6 @@ public actor LoopbackMessageSender {
     #endif
 
     private var active: Set<String> = []
-    private var recovery: Task<Void, Never>?
 
     public func send(_ request: URLRequest, baseURL: URL, sessionID: String, messageID: String,
                      images: [ClientDraftImage] = [],
@@ -63,42 +62,102 @@ public actor LoopbackMessageSender {
             record = previous
         } else { record = candidate; try await outbox.save(record) }
         await onPersisted()
-        defer { scheduleRecovery(baseURL) }
         do { return try await deliver(record, request: request, baseURL: baseURL, outbox: outbox, fresh: previous == nil) }
         catch {
-            // Cancellation or a lost response after persistence cannot return
-            // ownership to an editable draft while recovery may still deliver.
-            if let current = try? await outbox.record(id: record.id), current.state == .rejected {
-                throw error
+            if var current = try await outbox.record(id: record.id), current.state == .waiting {
+                current.state = .rejected
+                try await outbox.save(current)
             }
-            throw LoopbackSubmissionError.awaitingConfirmation
+            throw error
         }
     }
 
     public func sendInitialMessage(baseURL: URL, sessionID: String, messageID: String,
                                    deliveryID: String, text: String, managedPaths: [String],
                                    images: [ClientDraftImage]) async throws -> (Data, URLResponse) {
+        try await submitMessage(baseURL: baseURL, sessionID: sessionID, messageID: messageID,
+            deliveryID: deliveryID, text: text, managedImages: managedPaths.map { ($0, nil) }, images: images,
+            initial: true)
+    }
+
+    public func submitMessage(baseURL: URL, sessionID: String, messageID: String, deliveryID: String,
+                              text: String, managedImages: [(path: String, original: String?)],
+                              images: [ClientDraftImage], mentions: [ClientDraftMention] = [],
+                              choice: Bool = false, ordinary: Bool = true, initial: Bool = false,
+                              trace: (id: String, clicked: Int64, started: Int64)? = nil,
+                              onPersisted: @escaping @Sendable () async -> Void = {}) async throws -> (Data, URLResponse) {
         let endpoint = try BackendEndpoint(baseURL)
         guard endpoint.isLoopback else { throw ClientConnectionError.outsideEndpoint }
         var request = try endpoint.request(path: ["sessions", sessionID, "messages"])
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if managedPaths.isEmpty && !text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/") {
+        let ordinaryText = ordinary && !text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/")
+        if managedImages.isEmpty && !choice && ordinaryText {
             request.setValue("1", forHTTPHeaderField: "X-Corptie-Session-Sync")
         }
+        if let trace {
+            request.setValue(trace.id, forHTTPHeaderField: "x-corptie-message-trace-id")
+            request.setValue(String(trace.clicked), forHTTPHeaderField: "x-corptie-message-clicked-at-ms")
+            request.setValue(String(trace.started), forHTTPHeaderField: "x-corptie-message-request-started-at-ms")
+        }
         request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "text": text, "messageId": messageID, "deliveryId": deliveryID,
-            "images": managedPaths.map { ["managedPath": $0] }, "mentions": [], "isChoiceSelection": false
+            "text": text, "messageId": messageID, "deliveryId": deliveryID, "isChoiceSelection": choice,
+            "images": managedImages.map { image -> [String: Any] in
+                if initial { return ["managedPath": image.path] }
+                return ["managedPath": image.path, "originalPath": image.original as Any? ?? NSNull()]
+            },
+            "mentions": mentions.map { ["targetType": $0.targetType, "targetId": $0.targetId, "displayName": $0.displayName] }
         ])
-        return try await send(request, baseURL: baseURL, sessionID: sessionID, messageID: messageID, images: images)
+        if initial || ordinaryText || !images.isEmpty {
+            return try await send(request, baseURL: baseURL, sessionID: sessionID, messageID: messageID,
+                                  images: images, onPersisted: onPersisted)
+        }
+        await onPersisted()
+        return try await transport(request)
     }
 
-    public func resume(baseURL: URL) { scheduleRecovery(baseURL) }
+    public struct FailedSubmission: Sendable {
+        public let messageID: String
+        public let text: String
+        public let createdAt: String
+    }
 
-    public func stopRecovery() async {
-        let task = recovery
-        task?.cancel()
-        await task?.value
+    public func failedSubmissions(baseURL: URL, sessionID: String) async throws -> [FailedSubmission] {
+        let outbox = try await resolveOutbox()
+        return try await outbox.pendingRecords(serverID: baseURL.absoluteString, deviceID: identity).compactMap { record in
+            guard record.sessionID == sessionID, record.state == .rejected else { return nil }
+            struct Payload: Decodable { let messageId: String; let text: String }
+            let payload = try JSONDecoder().decode(Payload.self, from: Data(record.text.utf8))
+            return FailedSubmission(messageID: payload.messageId, text: payload.text, createdAt: record.createdAt)
+        }
+    }
+
+    public func resend(baseURL: URL, sessionID: String, messageID: String) async throws -> String {
+        guard let id = messageID.split(separator: ":").last.map(String.init), !active.contains(id) else {
+            throw ReliableOutboxError.invalidIdentity
+        }
+        let outbox = try await resolveOutbox()
+        guard let record = try await outbox.record(id: id), record.serverID == baseURL.absoluteString,
+              record.sessionID == sessionID, record.deviceID == identity,
+              var resumed = try await outbox.resumeFailedMessage(serverID: record.serverID, deviceID: record.deviceID,
+                  sessionID: sessionID, messageID: record.messageID) else { throw ReliableOutboxError.invalidIdentity }
+        var request = URLRequest(url: baseURL.appending(path: "sessions/\(sessionID)/messages"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data(record.text.utf8)
+        do {
+            let (data, response) = try await deliver(resumed, request: request, baseURL: baseURL,
+                outbox: outbox, confirmed: true)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                throw ClientConnectionError.invalidResponse
+            }
+            struct Result: Decodable { let messageId: String? }
+            return try JSONDecoder().decode(Result.self, from: data).messageId ?? messageID
+        } catch {
+            resumed.state = .rejected
+            try await outbox.save(resumed)
+            throw error
+        }
     }
 
     private func resolveOutbox() async throws -> ReliableMessageOutbox {
@@ -119,27 +178,8 @@ public actor LoopbackMessageSender {
     private var identity: String {
         "desktop:" + SHA256.hash(data: Data((Bundle.main.executableURL?.path ?? "desktop").utf8)).map { String(format: "%02x", $0) }.joined()
     }
-    private func scheduleRecovery(_ baseURL: URL) {
-        guard recovery == nil else { return }
-        recovery = Task {
-            defer { recovery = nil }
-            guard let outbox = try? await resolveOutbox() else { return }
-            while !Task.isCancelled {
-                let pending = (try? await outbox.all())?.filter { $0.serverID == baseURL.absoluteString && $0.deviceID == identity && $0.state == .waiting } ?? []
-                if pending.isEmpty { break }
-                for record in pending where !active.contains(record.id) {
-                    var request = URLRequest(url: baseURL.appending(path: "sessions/\(record.sessionID)/messages"))
-                    request.httpMethod = "POST"
-                    request.setValue("application/json", forHTTPHeaderField: "content-type")
-                    request.httpBody = Data(record.text.utf8)
-                    _ = try? await deliver(record, request: request, baseURL: baseURL, outbox: outbox)
-                }
-                try? await Task.sleep(for: .seconds(5))
-            }
-        }
-    }
     private func deliver(_ record: ReliableOutgoingMessage, request: URLRequest, baseURL: URL,
-                         outbox: ReliableMessageOutbox, fresh: Bool = false) async throws -> (Data, URLResponse) {
+                         outbox: ReliableMessageOutbox, fresh: Bool = false, confirmed: Bool = false) async throws -> (Data, URLResponse) {
         guard active.insert(record.id).inserted else { throw LoopbackSubmissionError.awaitingConfirmation }
         defer { active.remove(record.id) }
         let payload = try JSONSerialization.jsonObject(with: Data(record.text.utf8)) as? [String: Any]
@@ -149,14 +189,18 @@ public actor LoopbackMessageSender {
         }
         if current.submissionStartedAt != nil, record.sessionSyncVersion == 1 {
             guard let synchronizedReceipt else { throw LoopbackSubmissionError.awaitingConfirmation }
-            let receipt = try await synchronizedReceipt(record)
-            guard receipt.requestId == record.id, receipt.sessionId == record.sessionID,
-                  receipt.kind == "send", receipt.status == "accepted", let id = receipt.messageId else {
-                throw LoopbackSubmissionError.awaitingConfirmation
+            do {
+                let receipt = try await synchronizedReceipt(record)
+                guard receipt.requestId == record.id, receipt.sessionId == record.sessionID,
+                      receipt.kind == "send", receipt.status == "accepted", let id = receipt.messageId else {
+                    throw LoopbackSubmissionError.awaitingConfirmation
+                }
+                let data = try JSONEncoder().encode(["messageId": id])
+                try await outbox.remove(record.id)
+                return (data, HTTPURLResponse(url: baseURL, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            } catch let failure as ClientServiceFailure where confirmed && failure.statusCode == 404 && failure.code == "COMMAND_NOT_FOUND" {
+                current.submissionStartedAt = nil
             }
-            let data = try JSONEncoder().encode(["messageId": id])
-            try await outbox.remove(record.id)
-            return (data, HTTPURLResponse(url: baseURL, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         }
         if current.submissionStartedAt == nil, record.sessionSyncVersion == 1 {
             guard let synchronizedSend else { throw LoopbackSubmissionError.awaitingConfirmation }
@@ -169,8 +213,8 @@ public actor LoopbackMessageSender {
                 let data = try JSONEncoder().encode(["messageId": acceptedID])
                 try await outbox.remove(record.id)
                 return (data, HTTPURLResponse(url: baseURL, statusCode: 202, httpVersion: nil, headerFields: nil)!)
-            } catch let error as ClientServiceFailure where (400..<500).contains(error.statusCode) {
-                var rejected = record
+            } catch {
+                var rejected = try await outbox.record(id: record.id) ?? record
                 rejected.state = .rejected
                 try await outbox.save(rejected)
                 throw error
@@ -191,7 +235,7 @@ public actor LoopbackMessageSender {
                         removeStagedImages(record)
                         return (data, response)
                     }
-                    guard current.submissionStartedAt == nil, http.statusCode == 404, receiptBody?["code"] as? String == "MESSAGE_NOT_RECEIVED" else { throw LoopbackSubmissionError.awaitingConfirmation }
+                    guard (current.submissionStartedAt == nil || confirmed), http.statusCode == 404, receiptBody?["code"] as? String == "MESSAGE_NOT_RECEIVED" else { throw LoopbackSubmissionError.awaitingConfirmation }
                 }
                 let outgoing = try await importingImages(record, request: request, baseURL: baseURL)
                 current.submissionStartedAt = Date()
@@ -216,10 +260,8 @@ public actor LoopbackMessageSender {
                     throw failure
                 }
                 if attempt == 2 { throw LoopbackSubmissionError.awaitingConfirmation }
-                try await Task.sleep(for: .milliseconds(250 * (attempt + 1)))
             } catch {
                 if attempt == 2 { throw LoopbackSubmissionError.awaitingConfirmation }
-                try await Task.sleep(for: .milliseconds(250 * (attempt + 1)))
             }
         }
         throw LoopbackSubmissionError.awaitingConfirmation

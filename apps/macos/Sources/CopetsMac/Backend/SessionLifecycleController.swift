@@ -1,13 +1,6 @@
+import CorptieClientCore
 import Foundation
 import Observation
-
-private struct ProviderSwitchErrorEnvelope: Decodable {
-    let error: String
-    let code: String?
-    let expectedRoutingVersion: Int?
-    let currentRoutingVersion: Int?
-    let session: TaskSession?
-}
 
 enum ComposerProviderSwitchResult { case committed, queued, failed }
 
@@ -118,10 +111,7 @@ final class SessionLifecycleController {
                 guard let turn = session.executionTurn?.turnId else {
                     throw BackendError.message(L10n("No active turn"))
                 }
-                let receipt = try await DesktopSessionSync.client().interrupt(turn, in: session.id, commandID: source.interactionId)
-                guard receipt.status == "accepted" else {
-                    throw BackendError.message(receipt.error?.message ?? L10n("Interrupt failed"))
-                }
+                try await DesktopSessionSync.client().stop(turnID: turn, in: session.id, commandID: source.interactionId)
                 guard stopRequests.contains(session) else { return }
                 stopRequests.acknowledge(session)
                 sendStatusMessage = L10n("Stop request acknowledged")
@@ -132,6 +122,12 @@ final class SessionLifecycleController {
                 sendStatusMessage = L10nFormat("Interrupt failed: %@", error.localizedDescription)
             }
         }
+    }
+
+    private func perform(_ action: ClientSessionAPI.LocalControl, for session: TaskSession) async throws -> (Data, HTTPURLResponse) {
+        let transport = try await DesktopSessionSync.authenticatedTransport()
+        guard transport.endpoint.contains(baseURL) else { throw ClientConnectionError.outsideEndpoint }
+        return try await ClientSessionAPI(transport: transport).localControl(action, sessionID: session.id)
     }
 
     func togglePtyConnection(for session: TaskSession) {
@@ -145,13 +141,7 @@ final class SessionLifecycleController {
                 connectionTransitionSessionIds.remove(session.id)
             }
             do {
-                let action = session.isConnected ? "disconnect" : "reconnect"
-                var request = URLRequest(url: baseURL.appending(path: "sessions/\(session.id)/actions/\(action)"))
-                request.httpMethod = "POST"
-                let (data, response) = try await URLSession.shared.data(for: request)
-                guard let httpResponse = response as? HTTPURLResponse else {
-                    throw URLError(.badServerResponse)
-                }
+                let (data, httpResponse) = try await perform(session.isConnected ? .disconnect : .reconnect, for: session)
                 if !(200..<300).contains(httpResponse.statusCode) {
                     let text = String(data: data, encoding: .utf8) ?? "Bad server response"
                     throw BackendError.message(text)
@@ -174,12 +164,7 @@ final class SessionLifecycleController {
             }
             do {
                 sendStatusMessage = L10n("Reconnecting...")
-                var request = URLRequest(url: baseURL.appending(path: "sessions/\(session.id)/actions/resume"))
-                request.httpMethod = "POST"
-                let (data, response) = try await URLSession.shared.data(for: request)
-                guard let httpResponse = response as? HTTPURLResponse else {
-                    throw URLError(.badServerResponse)
-                }
+                let (data, httpResponse) = try await perform(.resume, for: session)
                 if !(200..<300).contains(httpResponse.statusCode) {
                     let text = String(data: data, encoding: .utf8) ?? "Bad server response"
                     throw BackendError.message(text)
@@ -206,16 +191,7 @@ final class SessionLifecycleController {
             }
             do {
                 sendStatusMessage = L10n("Restarting session…")
-                var request = URLRequest(url: baseURL.appending(path: "sessions/\(session.id)/restart"))
-                request.httpMethod = "POST"
-                request.setValue("application/json", forHTTPHeaderField: "content-type")
-                request.httpBody = try JSONSerialization.data(withJSONObject: [
-                    "idempotencyKey": "session-restart:\(UUID().uuidString.lowercased())"
-                ])
-                let (data, response) = try await URLSession.shared.data(for: request)
-                guard let httpResponse = response as? HTTPURLResponse else {
-                    throw URLError(.badServerResponse)
-                }
+                let (data, httpResponse) = try await perform(.restart, for: session)
                 guard (200..<300).contains(httpResponse.statusCode) else {
                     throw BackendError.message(
                         errorMessage(data) ?? L10n("Could not restart session.")
@@ -244,38 +220,22 @@ final class SessionLifecycleController {
 
     func switchComposerProvider(
         session: TaskSession,
-        to providerId: String,
-        retryOnStaleRoute: Bool = true
+        to providerId: String
     ) async -> ComposerProviderSwitchResult {
         let target = providerId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !target.isEmpty, target != session.external?.provider else { return .failed }
         do {
-            var request = URLRequest(url: baseURL.appending(path: "sessions/\(session.id)/actions/switch-provider"))
-            request.httpMethod = "POST"
-            request.setValue("application/json", forHTTPHeaderField: "content-type")
-            var body: [String: Any] = [
-                "providerId": target,
-                "transitionId": "provider-transition:\(UUID().uuidString.lowercased())"
-            ]
-            if let routingVersion = session.external?.routingVersion {
-                body["expectedRoutingVersion"] = routingVersion
+            let transport = try await DesktopSessionSync.authenticatedTransport()
+            guard transport.endpoint.contains(baseURL) else { throw ClientConnectionError.outsideEndpoint }
+            let (data, http) = try await ClientSessionAPI(transport: transport).switchLocalProvider(
+                id: target, sessionID: session.id, expectedRoutingVersion: session.external?.routingVersion
+            ) { @MainActor (current: TaskSession) in
+                guard current.id == session.id else { return (false, nil) }
+                self.acceptRoute(current)
+                return (current.external?.provider != target, current.external?.routingVersion)
             }
-            request.httpBody = try JSONSerialization.data(withJSONObject: body)
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
             guard (200..<300).contains(http.statusCode) else {
-                let failure = try? JSONDecoder().decode(ProviderSwitchErrorEnvelope.self, from: data)
-                if failure?.code == "STALE_SESSION_ROUTE", let current = failure?.session {
-                    acceptRoute(current)
-                    if retryOnStaleRoute {
-                        return await switchComposerProvider(
-                            session: current,
-                            to: target,
-                            retryOnStaleRoute: false
-                        )
-                    }
-                }
-                throw BackendError.message(failure?.error ?? errorMessage(data) ?? L10n("Provider 切换失败"))
+                throw BackendError.message(errorMessage(data) ?? L10n("Provider 切换失败"))
             }
             sendStatusMessage = http.statusCode == 202
                 ? L10n("当前回复完成后切换 Provider")

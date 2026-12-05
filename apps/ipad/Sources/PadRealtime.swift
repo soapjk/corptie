@@ -28,7 +28,7 @@ extension PadWorkspace {
         guard verifiedCapabilityKey != key, capabilityRequestKey != key else { return }
         let token = UUID()
         capabilityRequestKey = key; capabilityRequestToken = token
-        refreshingCapabilities = true; capabilityRefreshError = nil
+        refreshingCapabilities = true
         defer {
             if capabilityRequestToken == token {
                 capabilityRequestKey = nil; capabilityRequestToken = nil
@@ -46,9 +46,7 @@ extension PadWorkspace {
         } catch is CancellationError { }
         catch {
             ClientFailureDiagnostics.log(error, operation: "PadRealtime.capabilities")
-            guard !Task.isCancelled, capabilityRequestToken == token,
-                  selectedCapabilityKey(connection) == key else { return }
-            capabilityRefreshError = "停止能力确认失败，请重新连接后重试"
+
         }
     }
 
@@ -57,10 +55,7 @@ extension PadWorkspace {
         stopSubmissionInFlight = true
         defer { stopSubmissionInFlight = false }
         do {
-            let receipt = try await connection.sessionSyncClient(outbox: messageOutbox).interrupt(turnID, in: sessionID, commandID: UUID().uuidString)
-            if receipt.status != "accepted", selection == sessionID {
-                status = receipt.error?.message ?? "停止请求失败"
-            }
+            try await connection.sessionSyncClient(outbox: messageOutbox).stop(turnID: turnID, in: sessionID)
         } catch {
             if selection == sessionID { status = error.localizedDescription }
         }
@@ -73,17 +68,6 @@ extension PadWorkspace {
             && capabilities?.stop.available == true
     }
 
-    func stopControlReason(_ connection: PadConnection) -> String? {
-        guard selectedSessionIsRunning else { return nil }
-        if syncStoppingTurnID != nil || stopSubmissionInFlight || pending?.kind == "stop" { return "正在提交停止请求" }
-        if !connection.connected { return "连接恢复后才能停止" }
-        if let capabilityRefreshError { return capabilityRefreshError }
-        // Routine capability verification is background work, not a notice.
-        // stopControlEnabled still fails closed until verification completes.
-        if refreshingCapabilities || verifiedCapabilityKey != selectedCapabilityKey(connection) { return nil }
-        if capabilities?.stop.available != true { return capabilities?.stop.reason ?? "当前会话不支持停止" }
-        return nil
-    }
     private static let realtimeLog = Logger(subsystem: "com.corptie.connection", category: "MobileRealtime")
     static func realtimeFailureSuggestsStalledChannel(_ error: any Error) -> Bool {
         if let error = error as? URLError {

@@ -3,58 +3,31 @@ import CorptieClientCore
 import CoreTransferable
 import UniformTypeIdentifiers
 
-public extension EnvironmentValues {
-    @Entry var wrapsConversationQuickMessages = false
-}
-
-/// Independent, compact glass chips above the composer. No transcript reads,
-/// per-chip observation, layout animation, or full-width material layer.
+/// Recommendations are always displayed inside the wrapping shortcut panel.
 public struct ConversationQuickMessages: View {
-    public static let chipVerticalInset: CGFloat = 3
-    #if os(iOS)
-    public static let rowHeight: CGFloat = 50
-    #else
-    public static let rowHeight: CGFloat = 30
-    #endif
-    @Environment(\.wrapsConversationQuickMessages) private var wraps
+    public enum Interaction {
+        case click
+        case touch(scope: String, hint: () -> Void)
+    }
+    let interaction: Interaction
     let items: [ClientQuickMessage]
     let enabled: Bool
     let send: (String) -> Void
-    let singleTap: () -> Void
-    let dragScope: String?
-
-    public init(items: [ClientQuickMessage], enabled: Bool, dragScope: String? = nil,
-                singleTap: @escaping () -> Void = {}, send: @escaping (String) -> Void) {
-        self.items = items; self.enabled = enabled; self.send = send
-        self.dragScope = dragScope; self.singleTap = singleTap
+    init(items: [ClientQuickMessage], enabled: Bool, interaction: Interaction = .click,
+         send: @escaping (String) -> Void) {
+        self.items = items
+        self.enabled = enabled
+        self.interaction = interaction
+        self.send = send
     }
 
     public var body: some View {
-        Group {
-            if wraps {
-                ScrollView(.vertical) {
-                    ResourceToolbarLayout { buttons }
-                        .padding(3)
-                }
-                .frame(maxHeight: 260)
-                .fixedSize(horizontal: false, vertical: true)
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    if #available(iOS 26.0, macOS 26.0, *) {
-                        GlassEffectContainer(spacing: 6) { chips }
-                    } else {
-                        chips
-                    }
-                }
-                .frame(height: Self.rowHeight)
-            }
+        ScrollView(.vertical) {
+            ResourceToolbarLayout { buttons }.padding(3)
         }
+        .frame(maxHeight: 260)
+        .fixedSize(horizontal: false, vertical: true)
         .accessibilityIdentifier("conversation-quick-messages")
-    }
-
-    private var chips: some View {
-        HStack(spacing: 6) { buttons }
-            .padding(.horizontal, 3).padding(.vertical, Self.chipVerticalInset)
     }
 
     private var buttons: some View {
@@ -62,12 +35,6 @@ public struct ConversationQuickMessages: View {
             chip(item)
                 .disabled(!enabled)
                 .accessibilityLabel("发送快捷消息：\(item.text)")
-                #if os(iOS)
-                .accessibilityHint("双击发送快捷消息，或长按拖到消息列表发送")
-                #else
-                .accessibilityHint(item.scope == "task" ? "当前 Task 的常用消息"
-                    : item.scope == "session" ? "当前会话的常用消息" : "通用快捷消息")
-                #endif
                 .accessibilityIdentifier("quick-message-\(item.id)")
         }
     }
@@ -75,34 +42,35 @@ public struct ConversationQuickMessages: View {
     private func label(_ item: ClientQuickMessage) -> some View {
         Text(item.text)
             .font(.system(size: 11, weight: .medium))
-            .lineLimit(1).fixedSize(horizontal: !wraps, vertical: true)
+            .lineLimit(1).fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 9).frame(height: 24)
             .platformGlassSurface(in: Capsule(), interactive: true, variant: .regular)
     }
 
     @ViewBuilder private func chip(_ item: ClientQuickMessage) -> some View {
-        #if os(iOS)
-        let content = label(item)
-            .frame(minHeight: 44).contentShape(Rectangle())
-            .opacity(enabled ? 1 : 0.45)
-            .gesture(TapGesture(count: 2).exclusively(before: TapGesture(count: 1)).onEnded { value in
-                let count: Int
-                switch value { case .first: count = 2; case .second: count = 1 }
-                switch ConversationQuickMessageDrag.tapAction(count: count, enabled: enabled) {
-                case .send: send(item.text)
-                case .hint: singleTap()
-                case .none: break
-                }
-            })
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { if enabled { send(item.text) } }
-            .accessibilityHint("双击发送快捷消息，或长按拖到消息列表发送")
-        if let dragScope, enabled {
-            content.draggable(ConversationQuickMessageDrag(scope: dragScope, text: item.text))
-        } else { content }
-        #else
-        Button { send(item.text) } label: { label(item) }.buttonStyle(.plain)
-        #endif
+        switch interaction {
+        case let .touch(dragScope, singleTap):
+            let content = label(item)
+                .frame(minHeight: 44).contentShape(Rectangle())
+                .opacity(enabled ? 1 : 0.45)
+                .gesture(TapGesture(count: 2).exclusively(before: TapGesture(count: 1)).onEnded { value in
+                    let count: Int
+                    switch value { case .first: count = 2; case .second: count = 1 }
+                    switch ConversationQuickMessageDrag.tapAction(count: count, enabled: enabled) {
+                    case .send: send(item.text)
+                    case .hint: singleTap()
+                    case .none: break
+                    }
+                })
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { if enabled { send(item.text) } }
+                .accessibilityHint("双击发送快捷消息，或长按拖到消息列表发送")
+            if enabled {
+                content.draggable(ConversationQuickMessageDrag(scope: dragScope, text: item.text))
+            } else { content }
+        case .click:
+            Button { send(item.text) } label: { label(item) }.buttonStyle(.plain)
+        }
     }
 }
 

@@ -78,8 +78,8 @@ struct PadSendReadinessTests {
         #expect(!connection.busy)
         #expect(workspace.sendControlEnabled(connection, sessionID: "session"))
         workspace.drafts["session"] = "ordinary"
-        async let first: Void = workspace.command(connection, stop: false, expectedSessionID: "session")
-        async let duplicate: Void = workspace.command(connection, stop: false, expectedSessionID: "session")
+        async let first: Void = workspace.command(connection, expectedSessionID: "session")
+        async let duplicate: Void = workspace.command(connection, expectedSessionID: "session")
         _ = await (first, duplicate)
         await workspace.messageDeliveryLifetime.waitForCurrentWorker()
         #expect(await probe.sentTexts == ["ordinary"])
@@ -100,17 +100,17 @@ struct PadSendReadinessTests {
         }
         // Old UI callbacks, denied capability and revoked identity fail closed.
         workspace.selection = "other"
-        await workspace.command(connection, stop: false, expectedSessionID: "session")
+        await workspace.command(connection, expectedSessionID: "session")
         await workspace.sendSuggestedReply(connection, sessionID: "session", text: "stale")
         workspace.selection = "session"
         connection.recoveryBlockedMessage = "revoked"
-        await workspace.command(connection, stop: false)
+        await workspace.command(connection)
         connection.recoveryBlockedMessage = nil
         connection.connected = false
         await workspace.sendSuggestedReply(connection, sessionID: "session", text: "disconnected")
         connection.connected = true
         workspace.capabilities = try SendReadinessProbe.capabilities(available: false)
-        await workspace.command(connection, stop: false)
+        await workspace.command(connection)
         #expect(workspace.drafts["session"] == "keep this draft")
         #expect(await probe.sentTexts == ["ordinary", "quick"])
         // Late successful/failed display responses are harmless after navigation.

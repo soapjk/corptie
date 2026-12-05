@@ -132,12 +132,13 @@ struct ReliableMessageOutboxTests {
         #expect(restored.messageID == message.messageID)
         #expect(restored.text == message.text)
         #expect(restored.images.first?.data == Data([1, 2, 3]))
-        var deferred = restored; deferred.attempts = 4
+        var deferred = restored; deferred.state = .waiting
         try await restarted.save(deferred)
         #expect(try Data(contentsOf: directory.appendingPathComponent(message.id + ".sealed")) == raw)
         let afterRetryRestart = ReliableMessageOutbox(directory: directory, key: key)
-        #expect(try await afterRetryRestart.all().first?.attempts == 4)
-        #expect(try await restarted.all().first?.attempts == 4)
+        
+        #expect(try await afterRetryRestart.all().first?.state == .rejected)
+        #expect(try await restarted.all().first?.state == .waiting)
         try await restarted.remove(message.id)
         #expect(try await ReliableMessageOutbox(directory: directory, key: key).all().isEmpty)
     }

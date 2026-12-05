@@ -65,6 +65,7 @@ struct AppKitChatTimelineRow: Identifiable {
     var replyIdentityHeight: CGFloat { replyIdentity == nil ? 0 : ReplyIdentityLayout.topSpacing + ReplyIdentityLayout.headerHeight + ReplyIdentityLayout.bottomSpacing }
     var forkItemID: String? = nil
     var queuedMessageTaskID: String? = nil
+    var failedSubmissionID: String? = nil
     var deletableMessageID: String? = nil
     var withdrawableMessageID: String? = nil
     var withdrawnMessageID: String? = nil

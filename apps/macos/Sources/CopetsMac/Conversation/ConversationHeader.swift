@@ -247,6 +247,7 @@ struct SessionConversationHeaderSurface: View {
                             .font(WorkbenchTypography.font(for: .conversationTitle))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                             .truncationMode(.tail)
                             .multilineTextAlignment(.leading)
                             .accessibilityAddTraits(.isHeader)
