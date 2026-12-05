@@ -1061,6 +1061,9 @@ test("installed Skills require explicit Session activation regardless of Role as
       preferences: async reference => preferences.preferences(reference),
       assertEnabled: async (...args) => preferences.assertEnabled(...args)
     };
+    value.service.store = Object.create(value.service.store, {
+      recordSkillRuntimeEvent: { value: () => assert.fail("unexpected Skill event write") }
+    });
     const search = reference => callSkillDynamicTool(value.service, {
       actorId: other.agentId, tool: "corptie_skill_search", arguments: { intent: "investrace" },
       metadata: { logicalSessionId: reference }

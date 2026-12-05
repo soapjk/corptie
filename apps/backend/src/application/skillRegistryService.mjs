@@ -1016,16 +1016,6 @@ export class SkillRegistryService {
       .map((skill) => ({ ...skill, score: skillSearchScore(skill, terms) }))
       .filter((skill) => terms.length === 0 || skill.score > 0)
       .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
-    await this.#recordRuntimeEvent({
-      stage: "skill-discovery",
-      status: candidates.length > 0 ? "success" : "denied",
-      skillId: candidates[0]?.skillId ?? null,
-      agentId,
-      reason: candidates.length > 0
-        ? `Found ${candidates.length} enabled Skill candidate(s).`
-        : "No enabled Skill matched the authenticated Session request.",
-      details: { candidateCount: candidates.length }
-    });
     return { found: candidates.length > 0, candidates };
   }
 
@@ -1036,13 +1026,6 @@ export class SkillRegistryService {
       if (!agentId || !await this.store.getAgent(agentId)) throw skillError("AGENT_NOT_FOUND", `Agent not found: ${agentId}`);
       const content = await readFile(builtin.skillPath, "utf8");
       const contentHash = hashContent(content);
-      await this.#recordRuntimeEvent({
-        stage: "skill-load",
-        status: "success",
-        skillId,
-        agentId,
-        reason: "Built-in Skill instructions loaded for authenticated Agent."
-      });
       return {
         skillId,
         name: builtin.name,
@@ -1056,14 +1039,6 @@ export class SkillRegistryService {
     if (!agentId || !await this.store.getAgent(agentId)) throw skillError("AGENT_NOT_FOUND", `Agent not found: ${agentId}`);
     const allowed = (await this.store.listRegistrySkills()).map(skill => skill.skillId);
     if (!allowed.includes(skillId)) {
-      await this.#recordRuntimeEvent({
-        stage: "skill-load",
-        status: "denied",
-        skillId: await this.store.getRegistrySkill(skillId) ? skillId : null,
-        agentId,
-        errorCode: "SKILL_NOT_INSTALLED",
-        reason: `Skill is not installed for Session ${sessionReference}: ${skillId}`
-      });
       throw skillError("SKILL_NOT_INSTALLED", `Skill is not installed for Session ${sessionReference}: ${skillId}`);
     }
     const skill = await this.store.getRegistrySkill(skillId);
@@ -1073,13 +1048,6 @@ export class SkillRegistryService {
     const content = await readFile(markerPath, "utf8");
     await this.sessionAbilityPreferences?.assertEnabled(sessionReference, "skill", skillId);
     const contentHash = hashContent(content);
-    await this.#recordRuntimeEvent({
-      stage: "skill-load",
-      status: "success",
-      skillId,
-      agentId,
-      reason: "Enabled Skill instructions loaded for authenticated Agent."
-    });
     return {
       skillId,
       name: skill.manifestName || skill.name,

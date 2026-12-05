@@ -12,6 +12,7 @@ import {
   createClaudeAcpProvider
 } from "../src/agent-provider/providers/claudeAcpProvider.mjs";
 import { SessionApplicationService } from "../src/agent-provider/sessionApplicationService.mjs";
+import { skillDynamicTools } from "../src/application/skillDynamicTools.mjs";
 import { memoryDynamicTools } from "../src/application/memoryDynamicTools.mjs";
 import { artifactDynamicTools, authorizeArtifactDynamicTool } from "../src/application/artifactDynamicTools.mjs";
 import { platformDynamicTools } from "../src/application/platformDynamicTools.mjs";
@@ -1056,4 +1057,34 @@ test("request and summary Sessions attach the same fixed gateway without materia
   assert.equal(await service.prepareGatewayHandoff({}), null);
   assert.equal((await service.observeGeneratedMcpToolsList()).tools, TOOL_HOST_BOOTSTRAP_ABI_DEFINITIONS);
   assert.equal(await service.catalogRevision(), "fixed");
+});
+
+test("Skill reads preserve direct and gateway outcomes without recording tool-call events", async () => {
+  const failure = new Error("Skill unavailable");
+  let rejectSkill = false;
+  const events = [];
+  const host = new ToolHostService({
+    resolveInvocation: input => input,
+    registry: {},
+    catalog: new HostToolCatalog([{
+      id: "skills", tools: skillDynamicTools,
+      execute: input => {
+        if (rejectSkill) throw failure;
+        return input.tool;
+      }
+    }, { id: "other", tools: [{ name: "other_read", inputSchema: { type: "object" } }], execute: () => "ok" }]),
+    recordRuntimeEvent: event => events.push(event)
+  });
+  const metadata = { logicalSessionId: "logical:one", providerBindingId: "binding:one" };
+  for (const [tool, args] of [["corptie_skill_search", { intent: "find" }], ["corptie_skill_load", { skill_id: "example" }]]) {
+    for (const input of [{ tool, arguments: args }, { tool: "corptie_tool_call", arguments: { tool, arguments: args } }]) {
+      rejectSkill = false;
+      assert.equal(await host.execute({ ...input, metadata }), tool);
+      rejectSkill = true;
+      await assert.rejects(host.execute({ ...input, metadata }), error => error === failure);
+    }
+  }
+  assert.deepEqual(events, []);
+  assert.equal(await host.execute({ tool: "other_read", metadata }), "ok");
+  assert.deepEqual(events.map(event => event.details.tool), ["other_read"]);
 });
