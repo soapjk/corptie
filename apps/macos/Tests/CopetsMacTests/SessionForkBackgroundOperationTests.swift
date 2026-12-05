@@ -1,3 +1,4 @@
+import CorptieConversation
 import Foundation
 import Testing
 @testable import CorptieMac
@@ -31,13 +32,17 @@ struct SessionForkBackgroundOperationTests {
     @Test
     func sheetDismissesBeforeAwaitingForkAndNotifiesWithoutAutoSelection() throws {
         let source = try String(contentsOf: sourceURL(), encoding: .utf8)
-        let create = try #require(source.range(of: "@MainActor private func create()"))
-        let body = source[create.lowerBound...]
+        let sharedURL = sourceURL().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "packages/CorptieConversation/Sources/CorptieConversation/ConversationForkSheet.swift")
+        let shared = try String(contentsOf: sharedURL, encoding: .utf8)
+        let create = try #require(shared.range(of: "@MainActor private func create()"))
+        let body = shared[create.lowerBound...]
         #expect(body.contains("SessionForkBackgroundOperation.shared.run(requestID: requestID)"))
         #expect(body.contains("        dismiss()"))
-        #expect(body.contains("selectImmediately: false"))
-        #expect(!body.contains("backendClient.select(session:"))
-        #expect(body.contains("OperationNotificationManager.shared.complete"))
+        #expect(source.contains("selectImmediately: false"))
+        #expect(!source.contains("backendClient.select(session:"))
+        #expect(source.contains("OperationNotificationManager.shared.complete"))
     }
 
     private func sourceURL() -> URL {

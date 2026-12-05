@@ -184,14 +184,23 @@ struct SessionDetailPanel: View {
 
     private var sessionCard: some View {
         ConversationDetailDashboard {
-            sessionDetailContent
-            if isPresentationActive {
-                SessionAbilityPanel(sessionID: session.id, logicalSessionID: session.external?.logicalSessionId)
-                    .modifier(ConversationDetailModuleSurface())
-            }
-            if let taskID = session.taskId {
-                TaskExecutionChecklistDetailCard(taskID: taskID, width: railWidth - 28,
-                    active: isPresentationActive)
+            SessionDetailSections {
+                sessionDetailContent
+            } abilities: {
+                if isPresentationActive {
+                    SessionAbilityPanel(sessionID: session.id, logicalSessionID: session.external?.logicalSessionId)
+                }
+            } management: {
+                if richDetailReady == true {
+                    ConversationDetailResourceMenu(canAddReference: canManageReferences, canOpenResources: isPresentationActive,
+                        addReference: { beginAddingReference(.webURL) }, manageMemory: memoryManagementAction,
+                        openResources: { AppTabRouter.shared.selectTab(.resources) })
+                } else if richDetailReady == false { nativeDetailContent }
+            } checklist: {
+                if let taskID = session.taskId {
+                    TaskExecutionChecklistDetailCard(taskID: taskID, width: railWidth - 28,
+                        active: isPresentationActive)
+                }
             }
         }
     }
@@ -212,7 +221,6 @@ struct SessionDetailPanel: View {
                 ClientDetailAPI(transport: try BackendTransport(endpoint: BackendEndpoint(baseURL)), route: .desktop)
             })
             .id(session.id)
-        if richDetailReady == false { nativeDetailContent }
     }
     private var detailAdapters: ConversationDetailAdapters {
         let task = displayValues.tasks.first { $0.id == session.taskId }
@@ -248,6 +256,11 @@ struct SessionDetailPanel: View {
                 guard isPresentationActive,let target=residentDetailSessionID(id) else { return }
                 AppTabRouter.shared.openSession(target,source:.userSelection)
             })
+    }
+    private var memoryManagementAction: (@MainActor () -> Void)? {
+        if let id = session.taskId { return { AppTabRouter.shared.openMemory(ownerType: "task", ownerId: id) } }
+        if let id = session.projectId { return { AppTabRouter.shared.openMemory(ownerType: "project", ownerId: id) } }
+        return nil
     }
     private var canManageReferences: Bool {
         guard isPresentationActive, activity?.allows(generation: activity?.generation ?? 0) ?? true,

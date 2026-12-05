@@ -11,6 +11,7 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
     @State private var position = ScrollPosition(idType: String.self)
     @State private var policy = PadStandardTimelinePolicy()
     @State private var metrics = StandardTimelineMetrics()
+    @State private var liveInsertion: (id: String, time: CFTimeInterval)?
     @State private var placed = false
     @State private var pendingRestore: PadTimelineReadingPosition?
     @State private var owner = UUID()
@@ -23,6 +24,7 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
                 LazyVStack(spacing: PadTimelineLayoutMetrics.rowSpacing) {
                     ForEach(input.ids, id: \.self) { id in
                         input.row(id, max(1, viewport.size.width - 2 * PadTimelineLayoutMetrics.horizontalMargin))
+                            .environment(\.conversationLiveInsertionTime, liveInsertion.flatMap { $0.id == id ? $0.time : nil })
                             .frame(width: max(1, viewport.size.width - 2 * PadTimelineLayoutMetrics.horizontalMargin))
                             .background {
                                 GeometryReader { geometry in
@@ -159,6 +161,7 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
                 // Same-ID streaming growth continues using the system size anchor.
                 if previous.last != current.last, policy.followsLatest, !policy.interacting,
                    let tail = current.last {
+                    if placed, !previous.isEmpty, !previous.contains(tail) { liveInsertion = (tail, CACurrentMediaTime()) }
                     withoutAnimation { position.scrollTo(id: tail, anchor: .bottom) }
                 }
                 diagnose("message-ids-changed", limited: true)

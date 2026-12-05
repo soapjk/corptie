@@ -53,16 +53,6 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
     @State private var resourceManagementPresented = false
     private var locked: Bool { store.busy || store.pending != nil }
     private func section(_ key: String) -> ClientInspectorValue { store.sections[key] ?? .null }
-    private var resourceItems: [ConversationDetailResourceMenu.Item] {
-        var items: [ConversationDetailResourceMenu.Item] = [.init(.addReference, available: !locked && store.connected) {
-            editor = referenceEditor(type: "webURL", title: "网页链接")
-        }]
-        if store.snapshot?.projectId != nil || store.snapshot?.taskId != nil {
-            items.append(.init(.manageMemory, available: store.connected) { resourceManagementPresented = true })
-        }
-        items.append(.init(.resources, available: store.connected) { resourceManagementPresented = true })
-        return items
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -86,7 +76,9 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                     ContentUnavailableView("Provider 绑定已变化", systemImage: "exclamationmark.triangle")
                 }
             } else {
-            primary(referenceManagement)
+            SessionDetailSections {
+                primary(referenceManagement)
+            } abilities: {
             ConversationSessionAbilities(scope: "\(connection.serverID):\(sessionID)",
                 refreshKey: String(section("abilities")["resourceVersion"].number ?? -1), read: {
                 let api = ClientInspectorAPI(transport: try await connection.transport())
@@ -99,10 +91,25 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                     throw ClientServiceFailure(statusCode: 409, code: receipt.errorCode ?? "SESSION_ABILITY_OUTCOME_UNCONFIRMED")
                 }
             }).id("abilities:\(connection.serverID):\(sessionID)")
-                .modifier(ConversationDetailModuleSurface())
-            if richPresentation {
-                ConversationDetailResourceMenu(items: resourceItems)
-            } else { nativeManagementContent }
+            } management: {
+                if richPresentation {
+                    ConversationDetailResourceMenu(canAddReference: !locked && store.connected, canOpenResources: store.connected,
+                        addReference: { editor = referenceEditor(type: "webURL", title: "网页链接") },
+                        manageMemory: store.snapshot?.projectId != nil || store.snapshot?.taskId != nil
+                            ? { resourceManagementPresented = true } : nil,
+                        openResources: { resourceManagementPresented = true })
+                } else { nativeManagementContent }
+            } checklist: {
+                if workspace.selection == sessionID, let taskID = store.snapshot?.taskId {
+                    let plan = workspace.latestConversationChecklist.flatMap { $0.taskId == taskID ? $0 : nil }
+                    ConversationDetailChecklist(plan: plan, failed: false) { plan in
+                        TaskExecutionChecklist(plan: plan, columns: 1, canEdit: store.connected && !locked) { command in
+                            _ = try await ClientExecutionChecklistAPI(transport: try await connection.transport(),
+                                route: .pairedDevice).update(taskID: taskID, command: command)
+                        }
+                    }
+                }
+            }
             }
             }
         }

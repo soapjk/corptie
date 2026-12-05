@@ -28,18 +28,7 @@ struct SessionComposerStopSurface: View {
                session.executionTaskStatus == .running,
                session.canInterruptNow {
                 let stopping = stopRequests.contains(session)
-                let tint: Color = stopping ? .gray : .red
-                Button(action: interrupt) {
-                    Image(systemName: "stop.fill")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(tint)
-                        .frame(width: ComposerShellMetrics.actionHitEdge,
-                               height: ComposerShellMetrics.actionHitEdge)
-                        .background(tint.opacity(0.12), in: Circle())
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .disabled(!online || stopping)
+                ComposerStopControl(disabled: !online || stopping, stopping: stopping, action: interrupt)
                 .help(L10n("Stop current run"))
                 .accessibilityLabel(L10n("Stop current run"))
                 .accessibilityValue(stopping ? L10n("Stopping") : "")

@@ -95,22 +95,23 @@ struct PadComposer<Header: View>: View {
                 enabled: workspace.sendControlEnabled(connection, sessionID: sessionID)
                     && workspace.importingImagesForSession != sessionID,
                 dragScope: quickMessageDragScope, singleTap: quickMessageSingleTap, send: sendQuickMessage)
-        ConversationComposerChrome(verticalPadding: isPhone ? 3 : 6,
-                                   contentSpacing: isPhone ? 1 : 2) {
-            if isPhone {
-                HStack(spacing: 4) {
-                    header()
-                        .frame(minWidth: 0, maxWidth: .infinity)
-                    if workspace.capabilities?.composer == true {
-                        PadModelMenu(connection: connection, workspace: workspace, maxWidth: 54)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                }
-            } else {
-                header()
-            }
-        } content: {
+        SessionComposerLayout {
             editorRow
+        } toolbar: {
+            SessionComposerToolbar {
+                moreMenu
+            } status: {
+                header()
+            } controls: {
+                ComposerActionSurface(showsModel: workspace.capabilities?.composer == true, showsStop: canStop) {
+                    PadModelMenu(connection: connection, workspace: workspace,
+                                 maxWidth: ComposerShellMetrics.modelMenuMaxWidth(composerWidth: composerWidth))
+                } stop: {
+                    stopButton
+                } send: {
+                    sendButton
+                }
+            }
         }
         .environment(\.padComposerFocus, { editor.focus() })
         .background {
@@ -188,24 +189,22 @@ struct PadComposer<Header: View>: View {
     }
 
     private var editorRow: some View {
-        ConversationComposerEditorRow(
-            showsAttachments: !attachedImages.isEmpty,
-            showsModel: !isPhone && workspace.capabilities?.composer == true
-        ) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: ComposerShellMetrics.attachmentSpacing) {
-                    ForEach(attachedImages) { image in
-                        PadDraftImageChip(image: image) {
-                            workspace.draftImages[sessionID]?.removeAll { $0.id == image.id }
+        VStack(alignment: .leading, spacing: 4) {
+            if !attachedImages.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: ComposerShellMetrics.attachmentSpacing) {
+                        ForEach(attachedImages) { image in
+                            PadDraftImageChip(image: image) {
+                                workspace.draftImages[sessionID]?.removeAll { $0.id == image.id }
+                            }
                         }
                     }
+                    .padding(.horizontal, 9)
+                    .padding(.top, 8)
+                    .padding(.bottom, 4)
                 }
-                .padding(.horizontal, 9)
-                .padding(.top, 8)
-                .padding(.bottom, 4)
+                .frame(height: ComposerShellMetrics.attachmentStripHeight)
             }
-            .frame(height: ComposerShellMetrics.attachmentStripHeight)
-        } editor: {
             PadComposerTextView(
                 text: draft,
                 placeholder: "Send a instruction",
@@ -220,81 +219,8 @@ struct PadComposer<Header: View>: View {
             )
             .frame(height: PadComposerHeightPolicy.height(
                 text: draft.wrappedValue, measured: inputHeight, isPhone: isPhone))
-        } send: {
-            if isPhone {
-                if canStop {
-                    Button(action: stop) {
-                        Image(systemName: "stop.fill")
-                            .font(.system(size: 8, weight: .bold))
-                            .foregroundStyle(.red)
-                            .frame(width: 20, height: 20)
-                            .padGlassSurface(in: Circle(), tint: .red.opacity(0.12))
-                            .overlay {
-                                Circle().strokeBorder(Color.red.opacity(0.45), lineWidth: 1)
-                                    .allowsHitTesting(false)
-                            }
-                            .frame(width: ComposerShellMetrics.actionHitEdge,
-                                   height: ComposerShellMetrics.actionHitEdge)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!workspace.stopControlEnabled(connection))
-                    .accessibilityHint(workspace.stopControlReason(connection) ?? "停止当前运行")
-                    .accessibilityLabel("停止当前运行")
-                    .accessibilityIdentifier("conversation-stop")
-                }
-            } else {
-                Button {
-                    submit()
-                } label: {
-                    ComposerActionGlyph(systemName: "paperplane.fill", tint: ComposerPalette.softBlue,
-                                        isBusy: isSubmitting, showsSurface: false)
-                        .overlay {
-                            Circle().strokeBorder(ComposerPalette.softBlue.opacity(0.4), lineWidth: 1)
-                                .allowsHitTesting(false)
-                        }
-                        .conversationGlassControl(tint: ComposerPalette.softBlue)
-                        .contentShape(Circle().inset(by: -8))
-                }
-                .buttonStyle(.plain)
-                .disabled(isSendDisabled)
-                .accessibilityLabel("发送")
-                .accessibilityIdentifier("conversation-composer-send")
-            }
-        } more: {
-            Menu {
-                Button {
-                    showPhotos = true
-                } label: {
-                    Label(importing ? "正在导入图片…" : "从照片选择", systemImage: "photo.on.rectangle")
-                }
-                .disabled(!canAttachImages)
-                Button {
-                    showFiles = true
-                } label: {
-                    Label("从文件选择", systemImage: "folder")
-                }
-                .disabled(!canAttachImages)
-                Button {
-                    scheduleMessage()
-                } label: {
-                    Label("创建定时消息", systemImage: "calendar.badge.clock")
-                }
-                .disabled(!canScheduleMessage)
-            } label: {
-                ComposerActionGlyph(systemName: "paperclip", tint: ComposerPalette.secondaryText,
-                                    weight: .semibold, showsSurface: false)
-                    .contentShape(Circle().inset(by: -8))
-            }
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            .frame(width: ComposerShellMetrics.actionHitEdge, height: ComposerShellMetrics.actionHitEdge)
-            .fixedSize()
-            .accessibilityLabel("更多功能")
-            .accessibilityIdentifier("composer.more-actions")
-        } model: {
-            PadModelMenu(connection: connection, workspace: workspace,
-                         maxWidth: ComposerShellMetrics.modelMenuMaxWidth(composerWidth: composerWidth))
+            .frame(minWidth: 0, maxWidth: .infinity)
+            .padding(.horizontal, 10)
         }
         .dropDestination(for: Data.self) { items, _ in
             guard canAttachImages else { return false }
@@ -319,6 +245,51 @@ struct PadComposer<Header: View>: View {
         .task(id: photos) { await importPhotos() }
         .fileImporter(isPresented: $showFiles, allowedContentTypes: [.image], allowsMultipleSelection: true, onCompletion: importFiles)
 
+    }
+
+    private var stopButton: some View {
+        ComposerStopControl(disabled: !workspace.stopControlEnabled(connection),
+                            stopping: workspace.syncStoppingTurnID != nil || workspace.stopSubmissionInFlight,
+                            action: stop)
+            .accessibilityHint(workspace.stopControlReason(connection) ?? "停止当前运行")
+    }
+
+    private var sendButton: some View {
+        ComposerSendControl(disabled: isSendDisabled, busy: isSubmitting,
+                            expandedHitArea: true, action: { submit() })
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            Button {
+                showPhotos = true
+            } label: {
+                Label(importing ? "正在导入图片…" : "从照片选择", systemImage: "photo.on.rectangle")
+            }
+            .disabled(!canAttachImages)
+            Button {
+                showFiles = true
+            } label: {
+                Label("从文件选择", systemImage: "folder")
+            }
+            .disabled(!canAttachImages)
+            Button {
+                scheduleMessage()
+            } label: {
+                Label("创建定时消息", systemImage: "calendar.badge.clock")
+            }
+            .disabled(!canScheduleMessage)
+        } label: {
+            ComposerActionGlyph(systemName: "paperclip", tint: ComposerPalette.secondaryText,
+                                weight: .semibold, showsSurface: false)
+                .contentShape(Circle().inset(by: -8))
+        }
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .frame(width: ComposerShellMetrics.actionHitEdge, height: ComposerShellMetrics.actionHitEdge)
+        .fixedSize()
+        .accessibilityLabel("更多功能")
+        .accessibilityIdentifier("composer.more-actions")
     }
 
     // MARK: Mentions

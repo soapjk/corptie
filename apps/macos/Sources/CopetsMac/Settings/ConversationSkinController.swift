@@ -10,7 +10,7 @@ final class ConversationSkinController: ObservableObject {
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
-        skin = defaults.string(forKey: Self.preferenceKey).flatMap(ConversationSkin.init(rawValue:)) ?? .codexFlat
+        skin = defaults.string(forKey: Self.preferenceKey).flatMap(ConversationSkin.init(rawValue:)) ?? .defaultSessionSkin
     }
 
     func select(_ next: ConversationSkin) {

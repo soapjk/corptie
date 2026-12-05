@@ -633,7 +633,6 @@ struct ConversationView: View {
     private enum HeaderCopiedItem: Hashable { case title, workspace }
     @State private var confirmForget = false
     @State private var nativeTimeline = PadNativeTimelineHandle()
-    @State private var nativeHeaderHeight: CGFloat = 0
     @State private var timelineScrollView: UIScrollView?
     @State private var explicitJumpRevision: UInt64 = 0
     @Environment(\.padKeyboardViewport) private var keyboardViewport
@@ -663,24 +662,27 @@ struct ConversationView: View {
         Binding(get: { workspace.drafts[sessionID] ?? "" }, set: { workspace.drafts[sessionID] = $0 })
     }
     var body: some View {
-        Group {
+        SessionConversationPage {
+            conversationHeader
+        } conversation: {
             if usesStandardTimeline {
-                GeometryReader { viewport in conversationContent(safeArea: viewport.safeAreaInsets, size: viewport.size) }
+                GeometryReader { viewport in conversationContent(size: viewport.size) }
             } else {
-                GeometryReader { viewport in conversationContent(safeArea: viewport.safeAreaInsets, size: viewport.size) }
+                GeometryReader { viewport in conversationContent(size: viewport.size) }
                     .ignoresSafeArea(.keyboard)
             }
         }
+        .toolbar(.hidden, for: .navigationBar)
     }
 
-    private func conversationContent(safeArea: EdgeInsets, size: CGSize) -> some View {
+    private func conversationContent(size: CGSize) -> some View {
         let nativeScope = [connection.serverID, connection.deviceID ?? "", sessionID]
         let timeline = PadNativeTimeline(ids: ["__history__"] + visibleTimelineEntryIDs,
             versions: usesStandardTimeline ? [:] : nativeRowVersions, ready: timelineReady && readingScope == nativeScope,
             savedPosition: readingScope == nativeScope ? savedNativePosition
                 : workspace.readingPosition(serverID: nativeScope[0], deviceID: nativeScope[1], sessionID: nativeScope[2]),
             jumpRevision: explicitJumpRevision, keyboard: keyboardViewport, handle: nativeTimeline,
-            topOverlayHeight: nativeHeaderHeight + (usesStandardTimeline ? 0 : safeArea.top),
+            topOverlayHeight: 0,
             imageStore: messageImages,
             tracksVisibleFrames: false,
             rowAliases: workspace.timelineRowAliases,
@@ -713,7 +715,7 @@ struct ConversationView: View {
                 PadStandardTimeline(input: timeline, contentRevision: workspace.tailDisplayRevision)
             } else {
                 timeline.ignoresSafeArea(.keyboard)
-                    .ignoresSafeArea(.container, edges: .vertical)
+                    .ignoresSafeArea(.container, edges: .bottom)
             }
         }
         .coordinateSpace(name: "conversation-viewport")
@@ -721,7 +723,7 @@ struct ConversationView: View {
         .dropDestination(for: ConversationQuickMessageDrag.self) { items, location in
             guard items.count == 1, let text = items[0].acceptedText(
                 scope: quickMessageDragScope, enabled: canSendQuickMessage, location: location,
-                viewport: quickMessageDropViewport, topInset: nativeHeaderHeight,
+                viewport: quickMessageDropViewport, topInset: 0,
                 bottomInset: quickMessageDropBottomInset) else { return false }
             sendQuickMessage(text)
             return true
@@ -734,7 +736,6 @@ struct ConversationView: View {
                     nativeTimeline.scrollbarInteraction?($0)
                 }
                 .frame(width: 24)
-                .padding(.top, nativeHeaderHeight)
                 .padding(.bottom, nativeTimeline.composerHeight)
         }
         .overlay(alignment: .bottomTrailing) {
@@ -774,16 +775,11 @@ struct ConversationView: View {
         .modifier(CompactPageSwipe(onBack: onBack, onOpenDetail: onOpenDetail,
                                   enabled: navigationGesturesEnabled))
         .overlay(alignment: .top) {
-            conversationHeader
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { nativeHeaderHeight = $0 }
-        }
-        .overlay(alignment: .top) {
             PadQuickMessageHintToast(revision: quickMessageHintRevision)
-                .padding(.top, nativeHeaderHeight + 4)
+                .padding(.top, 4)
                 .allowsHitTesting(false)
         }
         .background(WorkbenchCanvasSurface.color)
-        .toolbar(.hidden, for: .navigationBar)
         .task(id: [connection.automationNotificationScope, connection.address, sessionID,
                    String(connection.recoveryRevision), String(connection.connected), String(scenePhase == .active)]) {
             guard scenePhase == .active else { return }
@@ -875,7 +871,6 @@ struct ConversationView: View {
                 currentStepTitle: state == .running ? cached.currentStepTitle : nil, subagentCount: cached.subagentCount)
             PadProcessCard(entryID: entryID,
                            steps: workspace.processRows[entryID]?.steps ?? [], phases: workspace.processRows[entryID]?.phases ?? [], failureDetail: entry.processFailureDetail, presentation: presentation,
-                           commentaryIDs: workspace.processCommentaryIDs[entryID] ?? [],
                            laneWidth: laneWidth, coordinateSpace: timelineCoordinateSpace,
                            startedAt: presentation.state == .running
                                ? start : nil,
@@ -910,9 +905,15 @@ struct ConversationView: View {
         let currentTurn = workspace.syncTurn
         for entry in workspace.displayEntries where !dismissedDeliveryNoticeIDs.contains(entry.id) {
             let messages: [ClientMessage]
+            let canFork: Bool
             switch entry.kind {
-            case .message(let message): messages = entry.mediaItems.isEmpty ? [message] : entry.mediaItems
-            case .process(_, let items): messages = items
+            case .message(let message):
+                messages = entry.mediaItems.isEmpty ? [message] : entry.mediaItems
+                canFork = workspace.capabilities?.fork?.available == true &&
+                    ClientSessionForkAPI.isForkPoint(type: message.type, role: message.presentationRole, turnStatus: message.turnStatus)
+            case .process(_, let items):
+                messages = items
+                canFork = false
             }
             let decoration = messages.map {
                 "\(workspace.outgoingStates[$0.id] ?? "")"
@@ -920,7 +921,7 @@ struct ConversationView: View {
             }.joined(separator: "|") + ":\(connection.connected):\(connection.busy):\(scenePhase == .active)"
             result[entry.id] = .init(messages: messages, decoration: decoration + ":phases-\(phaseRevisions[entry.id] ?? 0)",
                 expanded: expandedProcessEntryIDs.contains(entry.id),
-                canRespond: workspace.capabilities?.collaborationConfirmation?.available == true,
+                canRespond: workspace.capabilities?.collaborationConfirmation?.available == true, canFork: canFork,
                 executionTurn: ConversationExecutionTurn.resolve(entry, current: currentTurn), failureDetail: entry.processFailureDetail, replyState: entry.processReplyState,
                 replyStartedAt: workspace.processReplyBounds[entry.id]?.startedAt,
                 replyEndedAt: workspace.processReplyBounds[entry.id]?.endedAt)
@@ -1008,6 +1009,7 @@ struct ConversationView: View {
                                 MobileMessageBubble(message: message, openHandlerSession: { workspace.selection = $0 },
                                     replyQuestion: message.replyAssociation.flatMap { workspace.replyQuestions[$0.replyToMessageId] },
                                     locateReply: locateReplyAction(message.replyAssociation), groupedMessages: entry.mediaItems, deliveryState: workspace.outgoingStates[message.id],
+                                    canFork: workspace.capabilities?.fork?.available == true,
                                     laneWidth: width, connection: connection, sessionID: sessionID,
                                     images: messageImages,
                                     openAttachment: { attachmentPreview = PadAttachmentPreview(sessionID: sessionID, image: $0) },
@@ -1280,34 +1282,7 @@ struct ConversationView: View {
                               refreshAccount: { await workspace.refreshFreshAccountUsage(connection, sessionID: sessionID) },
                               compactUsage: UIDevice.current.userInterfaceIdiom == .phone)
             Spacer(minLength: 0)
-            if UIDevice.current.userInterfaceIdiom != .phone {
-                ZStack {
-                    if canStopCurrentSession {
-                        Button {
-                            stopCurrentSession()
-                        } label: {
-                            Image(systemName: "stop.fill")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(.red)
-                                .frame(width: 28, height: 28)
-                                .padGlassSurface(in: Circle(), tint: .red.opacity(0.12))
-                                .overlay {
-                                    Circle().strokeBorder(Color.red.opacity(0.45), lineWidth: 1)
-                                        .allowsHitTesting(false)
-                                }
-                                .frame(width: 44, height: 32)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!workspace.stopControlEnabled(connection))
-                        .accessibilityHint(workspace.stopControlReason(connection) ?? "停止当前运行")
-                        .accessibilityLabel("停止当前运行")
-                        .accessibilityIdentifier("conversation-stop")
-                    }
-                }
-                // iPad keeps its stable status-row slot; iPhone puts Stop in the editor.
-                .frame(width: 44, height: 32)
-            }
+
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -1702,7 +1677,6 @@ private struct PadProcessCard: View {
     let phases: [ExecutionPhase]
     let failureDetail: String?
     let presentation: ConversationProcessPresentation
-    let commentaryIDs: Set<String>
     @Environment(\.locale) private var locale
     private var languageCode: String { locale.identifier }
     let laneWidth: CGFloat
@@ -1787,34 +1761,10 @@ private struct PadProcessCard: View {
                         progress: latestPlan?.completionFraction,
                         progressLabel: progressLabel,
                         toggle: hasBody ? toggle : nil) {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    if steps.isEmpty, let failureDetail { Text(failureDetail).textSelection(.enabled) }
-                    let state = phaseState ?? ExecutionPhaseDisclosure(phases: phases)
-                    let hidden = state.hiddenCount(in: phases)
-                    if hidden > 0 {
-                        ExecutionPhaseButton(state.earlierLabel(in: phases, language: languageCode),
-                                             expanded: false, language: languageCode) {
-                            var updated = state
-                            updated.showEarlier()
-                            changePhases(updated)
-                        }
-                    }
-                    ForEach(phases.dropFirst(hidden)) { phase in
-                        let open = state.expanded.contains(phase.id)
-                        ExecutionPhaseButton(phase.label(first: steps[phase.range.lowerBound], language: languageCode),
-                                             expanded: open, language: languageCode) {
-                            var updated = state
-                            updated.toggle(phase.id)
-                            changePhases(updated)
-                        }
-                        if open {
-                            ForEach(steps[phase.range]) { step in
-                                PadExecutionStepCard(step: step, isCommentary: commentaryIDs.contains(step.id))
-                            }
-                        }
-                    }
+                ExecutionPhaseList(steps: steps, phases: phases, phaseState: phaseState,
+                    languageCode: languageCode, failureDetail: failureDetail, changePhases: changePhases) { step in
+                    PadExecutionStepCard(step: step)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
@@ -1822,95 +1772,25 @@ private struct PadProcessCard: View {
 
 private struct PadExecutionStepCard: View {
     let step: ConversationExecutionStep
-    let isCommentary: Bool
     let presentation: ExecutionStepDetailPresentation
     let structuredPresentation: ExecutionStructuredStepPresentation?
-    @State private var showsFull = false
-    @Environment(\.locale) private var locale
 
-    init(step: ConversationExecutionStep, isCommentary: Bool = false) {
+    init(step: ConversationExecutionStep) {
         self.step = step
-        self.isCommentary = isCommentary
         self.presentation = ExecutionStepDetailPresentation(step: step)
         self.structuredPresentation = step.tool != nil || step.changeSet != nil
             ? ExecutionStructuredStepPresentation(step: step) : nil
     }
 
-    var tint: Color {
-        switch step.state {
-        case .running: .accentColor
-        case .completed: .green
-        case .failed: .red
-        case .cancelled, .unknown: .secondary
-        }
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            if isCommentary {
+        ExecutionStepCard(step: step, isCommentary: step.isCommentary, structuredPresentation: structuredPresentation,
+                          hasOverflow: structuredPresentation?.hasOverflow ?? presentation.hasOverflow) {
+            if step.isCommentary {
                 PadMessageText(text: step.detail ?? step.title, fromUser: false)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else if let subagent = ExecutionSubagentPresentation(step: step, languageCode: locale.identifier) {
-                ExecutionSubagentActivityView(presentation: subagent)
-            } else if let plan = step.plan {
-                if plan.steps.count > 12 {
-                    ScrollView {
-                        ExecutionPlanChecklist(plan: plan)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(maxHeight: 300)
-                } else {
-                    ExecutionPlanChecklist(plan: plan)
-                }
-            } else if let structuredPresentation {
-                ExecutionStructuredStepView(presentation: structuredPresentation)
             } else {
-                PadMessageText(text: "", fromUser: false,
-                               steps: [presentation.displayedStep])
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            if !isCommentary, structuredPresentation?.hasOverflow ?? presentation.hasOverflow {
-                Button("查看完整内容") { showsFull = true }
-                    .font(.caption2)
-                    .accessibilityIdentifier("execution-step-full-details")
+                PadMessageText(text: "", fromUser: false, steps: [presentation.displayedStep])
             }
         }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(tint.opacity(0.045), in: RoundedRectangle(cornerRadius: 8))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(tint.opacity(0.16), lineWidth: 1)
-        }
-        .sheet(isPresented: $showsFull) {
-            PadExecutionFullDetails(step: step)
-        }
-    }
-}
-
-private struct PadExecutionFullDetails: View {
-    let step: ConversationExecutionStep
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.locale) private var locale
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                Text(step.subagent == nil ? ExecutionStepDetailPresentation.fullText(step)
-                     : ExecutionSubagentPresentation.fullText(step: step, languageCode: locale.identifier))
-                    .font(.system(.caption, design: .monospaced))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding()
-            }
-            .navigationTitle("执行详情")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("关闭") { dismiss() }
-                }
-            }
-        }
-        .presentationDetents([.medium, .large])
     }
 }
 
@@ -2493,6 +2373,8 @@ private struct MobileMessageBubble: View {
     var locateReply: (() -> Void)? = nil
     var groupedMessages: [ClientMessage] = []
     var deliveryState: String? = nil
+    let canFork: Bool
+    @State private var forkSelection: SessionForkSelection?
     let laneWidth: CGFloat
     let connection: PadConnection
     let sessionID: String
@@ -2519,9 +2401,7 @@ private struct MobileMessageBubble: View {
     }
 
     private var fromUser: Bool { message.presentationKind == .userMessage }
-    private var messageSkin: ConversationSkin {
-        message.presentationKind == .agentMessage && message.messageOrigin != "scheduled_task" ? .codexFlat : .classic
-    }
+    private let messageSkin = ConversationSkin.defaultSessionSkin
     private var rawDisplayText: String {
         ConversationMessageDisplayText.resolve(text: message.text,
             presentationText: message.presentationText, title: message.title, type: message.type,
@@ -2564,7 +2444,7 @@ private struct MobileMessageBubble: View {
     private var cardWidth: CGFloat {
         let minimum: CGFloat = fromUser && message.messageHandlers?.isEmpty == false ? 260 : 0
         let availableLane = laneWidth > 0 ? laneWidth : MessageBubbleWidthPolicy.maximumWidth
-        if messageSkin == .codexFlat {
+        if !fromUser && message.messageOrigin != "scheduled_task" && messageSkin.surface(for: .assistant) == .plain {
             return min(MessageBubbleWidthPolicy.maximumWidth, MessageBubbleWidthPolicy.fullAvailableWidth(laneWidth: availableLane))
         }
         if !attachments.isEmpty || !galleryResources.isEmpty {
@@ -2589,111 +2469,104 @@ private struct MobileMessageBubble: View {
             HStack(alignment: .bottom, spacing: 0) {
             if fromUser { Spacer(minLength: 0) }
             VStack(alignment: fromUser ? .trailing : .leading, spacing: 5) {
-                MessageTextCard(messageID: message.id, role: fromUser ? .user :
-                    (ConversationPresentationKind.isCommentary(type: message.type, presentationRole: message.presentationRole)
-                        ? .commentary : .agent),
-                    timestamp: "", showsActions: false, actionsAlwaysVisible: false, cardWidth: cardWidth,
-                    status: messageStatus,
-                    surfaceRole: !fromUser && message.messageOrigin == "scheduled_task" ? .interaction : nil,
-                    contextMenu: MessageTextCardMenuConfiguration(
+                ConversationOrdinaryMessageCard(id: message.id, fromUser: fromUser,
+                    commentary: ConversationPresentationKind.isCommentary(type: message.type, presentationRole: message.presentationRole),
+                    width: cardWidth, status: messageStatus,
+                    surface: !fromUser && message.messageOrigin == "scheduled_task" ? .interaction : nil,
+                    menu: MessageTextCardMenuConfiguration(
                         timestampTitle: timestamp.isEmpty ? nil : "时间：\(timestamp)",
                         copyTitle: "复制消息", selectTextTitle: "选择文本",
                         canCopy: !copyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                         delete: fromUser ? delete : nil, cancelQueued: fromUser ? cancelQueued : nil,
-                        cancelTitle: message.receiptWaitTaskId == nil ? "取消排队" : "结束等待"),
-                    copy: { UIPasteboard.general.string = copyText }) { isTextSelectionEnabled in
-                        VStack(alignment: .leading, spacing: MessageImageStripMetrics.bottomSpacing) {
-                            if message.presentationKind == .agentMessage, let reply = message.replyAssociation {
-                                ConversationMessageReplySummary(reply: reply, question: replyQuestion, locate: locateReply)
-                            }
-                            if message.messageOrigin == "scheduled_task" {
-                                Label(ConversationEventText(languageCode: Locale.preferredLanguages.first ?? "en")
-                                    .messageSource(name: message.automationName), systemImage: "clock")
-                                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                            if fromUser, attachments.isEmpty, message.id.hasPrefix("client:"),
-                               let device = connection.deviceID {
-                                ForEach(Array(pendingPreviews(device: device).enumerated()), id: \.offset) { _, preview in
-                                    Image(uiImage: preview).resizable().scaledToFit().frame(maxHeight: 180)
-                                }
-                            }
-                            if fromUser && (!attachments.isEmpty || !galleryResources.isEmpty) { attachmentStrip }
-                            ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
-                                let boundary = MessageTextBoundary.fragment(index: index, count: blocks.count)
-                                switch block.content {
-                                case .markdown(let text):
-                                    // Whitespace-only fragments around a table/image
-                                    // must not create a zero-height child plus a
-                                    // VStack gap at the edge of the painted card.
-                                    if text.contains(where: { !$0.isWhitespace }) {
-                                        PadMessageText(text: text, fromUser: fromUser,
-                                            isTextSelectionEnabled: isTextSelectionEnabled, openLink: openMessageLink,
-                                            boundary: boundary)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                    }
-                                case .chart(let spec, _):
-                                    ConversationChartView(spec: spec)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                case .table(let table):
-                                    ConversationMarkdownTableView(table: table,
-                                        layout: .measured(table, width: cardWidth - MessageBubbleWidthPolicy.horizontalPadding,
-                                            style: fromUser ? .user : .agent, typography: messageSkin.typography(for: .assistant)),
-                                        allowsSelection: isTextSelectionEnabled.wrappedValue,
-                                        openLink: openMessageLink,
-                                        selectText: { isTextSelectionEnabled.wrappedValue = true })
-                                case .invalidChart(let original, let reason):
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(reason).font(.caption2).foregroundStyle(.secondary)
-                                        PadMessageText(text: original, fromUser: false,
-                                            isTextSelectionEnabled: isTextSelectionEnabled, boundary: boundary)
-                                    }
+                        cancelTitle: message.receiptWaitTaskId == nil ? "取消排队" : "结束等待",
+                        fork: canFork && ClientSessionForkAPI.isForkPoint(type: message.type,
+                            role: message.presentationRole, turnStatus: message.turnStatus) ? {
+                                forkSelection = SessionForkSelection(sessionID: sessionID, itemID: message.id)
+                            } : nil),
+                    source: message.messageOrigin == "scheduled_task" ? ConversationEventText(languageCode: Locale.preferredLanguages.first ?? "en").messageSource(name: message.automationName) : nil,
+                    copy: { UIPasteboard.general.string = copyText }) {
+                    if message.presentationKind == .agentMessage, let reply = message.replyAssociation {
+                        ConversationMessageReplySummary(reply: reply, question: replyQuestion, locate: locateReply)
+                    }
+                } images: {
+                    if fromUser, attachments.isEmpty, message.id.hasPrefix("client:"),
+                       let device = connection.deviceID {
+                        ForEach(Array(pendingPreviews(device: device).enumerated()), id: \.offset) { _, preview in
+                            Image(uiImage: preview).resizable().scaledToFit().frame(maxHeight: 180)
+                        }
+                    }
+                    if !attachments.isEmpty || !galleryResources.isEmpty { attachmentStrip }
+                } prose: { isTextSelectionEnabled in
+                    ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
+                        let boundary = MessageTextBoundary.fragment(index: index, count: blocks.count)
+                        switch block.content {
+                        case .markdown(let text):
+                            // Whitespace-only fragments around a table/image
+                            // must not create a zero-height child plus a
+                            // VStack gap at the edge of the painted card.
+                            if text.contains(where: { !$0.isWhitespace }) {
+                                PadMessageText(text: text, fromUser: fromUser,
+                                    isTextSelectionEnabled: isTextSelectionEnabled, openLink: openMessageLink,
+                                    boundary: boundary, animatedMessageID: fromUser ? nil : message.id)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                }
                             }
-                            if fromUser, let handlers = message.messageHandlers, !handlers.isEmpty {
-                                MessageHandlerControl(handlers: handlers) { handler in
-                                    guard let id = handler.sessionId else { return }
-                                    if let job = handler.decisionJobId {
-                                        decisionTarget = .init(sessionID: id, messageID: handler.decisionMessageId,
-                                            title: handler.title, reason: handler.reason ?? "", jobID: job)
-                                    } else { openHandlerSession(id) }
-                                }
-                                .sheet(item: $decisionTarget) { PadConflictProcessingPanel(target: $0, connection: connection) }
+                        case .chart(let spec, _):
+                            ConversationChartView(spec: spec)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        case .table(let table):
+                            ConversationMarkdownTableView(table: table,
+                                layout: .measured(table, width: cardWidth - MessageBubbleWidthPolicy.horizontalPadding,
+                                    style: fromUser ? .user : .agent, typography: messageSkin.typography(for: .assistant)),
+                                allowsSelection: isTextSelectionEnabled.wrappedValue,
+                                openLink: openMessageLink,
+                                selectText: { isTextSelectionEnabled.wrappedValue = true })
+                        case .invalidChart(let original, let reason):
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(reason).font(.caption2).foregroundStyle(.secondary)
+                                PadMessageText(text: original, fromUser: false,
+                                    isTextSelectionEnabled: isTextSelectionEnabled, boundary: boundary)
                             }
-                            if !fromUser && (!attachments.isEmpty || !galleryResources.isEmpty) { attachmentStrip }
-                            ForEach(localResources.filter { !$0.isImage }.prefix(8)) { resource in
-                                Button { selectedResource = resource } label: {
-                                    HStack {
-                                        Label(resource.fileName, systemImage: resource.isImage ? "photo" : "doc")
-                                        .font(.caption).lineLimit(1)
-                                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                                    }
-                                }
-                                .buttonStyle(.plain).foregroundStyle(.tint)
-                                .onAppear {
-                                    if resource.isImage {
-                                        images.ensure(sessionID: sessionID, managedPath: resource.path,
-                                            connection: connection, itemID: message.id)
-                                    }
-                                }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                } handlers: {
+                    if let handlers = message.messageHandlers, !handlers.isEmpty {
+                        MessageHandlerControl(handlers: handlers) { handler in
+                            guard let id = handler.sessionId else { return }
+                            if let job = handler.decisionJobId {
+                                decisionTarget = .init(sessionID: id, messageID: handler.decisionMessageId,
+                                    title: handler.title, reason: handler.reason ?? "", jobID: job)
+                            } else { openHandlerSession(id) }
+                        }
+                        .sheet(item: $decisionTarget) { PadConflictProcessingPanel(target: $0, connection: connection) }
+                    }
+                } resources: {
+                    ForEach(localResources.filter { !$0.isImage }.prefix(8)) { resource in
+                        Button { selectedResource = resource } label: {
+                            HStack {
+                                Label(resource.fileName, systemImage: resource.isImage ? "photo" : "doc")
+                                .font(.caption).lineLimit(1)
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                             }
-                            if !suggestedReplies.isEmpty {
-                                ScrollView(.horizontal) {
-                                    HStack(spacing: 6) {
-                                        ForEach(suggestedReplies) { option in
-                                            Button(option.label) { sendSuggestedReply(option.label) }
-                                                .buttonStyle(.bordered)
-                                                .controlSize(.small)
-                                                .frame(minHeight: 44)
-                                                .disabled(!canSendSuggestedReply)
-                                                .accessibilityIdentifier("message-suggested-reply-\(option.id)")
-                                        }
-                                    }
-                                }
-                                .scrollIndicators(.hidden)
+                        }
+                        .buttonStyle(.plain).foregroundStyle(.tint)
+                        .onAppear {
+                            if resource.isImage {
+                                images.ensure(sessionID: sessionID, managedPath: resource.path,
+                                    connection: connection, itemID: message.id)
                             }
                         }
                     }
+                } actions: {
+                    if !suggestedReplies.isEmpty {
+                        ConversationMessageActions(suggestedReplies, label: \.label,
+                            identifier: { "message-suggested-reply-" + $0.id }) { option in
+                                sendSuggestedReply(option.label)
+                            }
+                            .frame(minHeight: 44)
+                            .disabled(!canSendSuggestedReply)
+                    }
+                }
                     .environment(\.conversationSkin, messageSkin)
             }
             if !fromUser { Spacer(minLength: 0) }
@@ -2702,6 +2575,23 @@ private struct MobileMessageBubble: View {
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("conversation-message")
+        .sheet(item: $forkSelection) { selection in
+            ConversationForkSheet(selection: selection, localize: { NSLocalizedString($0, comment: "") }, load: {
+                let api = ClientSessionForkAPI(transport: try await connection.transport(), route: .pairedDevice)
+                return try await api.preview($0)
+            }) { source, requestID, binding, title, priority in
+                do {
+                    let api = ClientSessionForkAPI(transport: try await connection.transport(), route: .pairedDevice)
+                    let created = try await api.create(source, requestID: requestID, sourceBindingID: binding,
+                        title: title, priority: priority, returning: ClientSessionForkAPI.Created.self)
+                    PadOperationNotifications.shared.complete(.init(category: .environment, outcome: .succeeded,
+                        name: "Session fork", summary: title, sessionID: created.sessionID))
+                } catch {
+                    PadOperationNotifications.shared.complete(.init(category: .environment,
+                        outcome: OperationNotificationOutcome.errorOutcome(error), name: "Session fork", summary: error.localizedDescription))
+                }
+            }
+        }
         .fullScreenCover(item: $selectedResource) { resource in
             PadMessageResourceViewer(connection: connection, sessionID: sessionID,
                 itemID: message.id, resource: resource)

@@ -229,21 +229,9 @@ struct TaskExecutionChecklistDetailCard: View {
     @State private var refreshTask: Task<Void, Never>?
     @State private var requestGeneration = UUID()
     var body: some View {
-        Group {
-            if plan?.closed != true {
-                Group {
-                    if let plan {
-                        DesktopExecutionChecklistContent(plan: plan, taskID: taskID, columns: TaskExecutionChecklist.columns(for: width), canEdit: writesAllowed, compact: true, observesAssignments: false)
-                    } else {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Label("执行清单", systemImage: "list.bullet.clipboard").font(.system(size: 12, weight: .semibold))
-                            Text(error == nil ? "模型开始执行时将在这里建立清单" : "清单暂时无法加载")
-                                .font(.system(size: 12)).foregroundStyle(.secondary)
-                            if error != nil { Button("重试") { refresh() }.font(.system(size: 11)) }
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    }.modifier(ConversationDetailModuleSurface())
-            }
+        ConversationDetailChecklist(plan: plan, failed: error != nil, retry: refresh) { plan in
+            DesktopExecutionChecklistContent(plan: plan, taskID: taskID, columns: TaskExecutionChecklist.columns(for: width),
+                canEdit: writesAllowed, compact: true, observesAssignments: false)
         }
         .task(id: active ? taskID : nil) {
             guard active else { return }

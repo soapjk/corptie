@@ -114,11 +114,13 @@ public struct MessageTextCardMenuConfiguration {
     public let selectTextTitle: String
     public let canCopy: Bool
     public let delete: (() -> Void)?
+    public let fork: (() -> Void)?
     public let cancelTitle: String
     public let cancelQueued: (() -> Void)?
 
     public init(timestampTitle: String?, copyTitle: String, selectTextTitle: String, canCopy: Bool = true,
-                delete: (() -> Void)? = nil, cancelQueued: (() -> Void)? = nil, cancelTitle: String = "取消排队") {
+                delete: (() -> Void)? = nil, cancelQueued: (() -> Void)? = nil, cancelTitle: String = "取消排队", fork: (() -> Void)? = nil) {
+        self.fork = fork
         self.cancelTitle = cancelTitle
         self.timestampTitle = timestampTitle
         self.copyTitle = copyTitle
@@ -193,13 +195,15 @@ public struct MessageTextCard<Content: View>: View {
     public init(messageID: String, role: Role, timestamp: String, showsActions: Bool,
                 actionsAlwaysVisible: Bool, cardWidth: CGFloat? = nil, cardHeight: CGFloat? = nil,
                 status: UserMessageStatusPresentation? = nil, surfaceRole: ConversationSurfaceRole? = nil, scrollsContent: Bool = false,
-                contextMenu: MessageTextCardMenuConfiguration,
+                contentTopInset: CGFloat = MessageCardMetrics.contentInset,
+                contextMenu: MessageTextCardMenuConfiguration?,
                 copy: @escaping () -> Void,
                 @ViewBuilder content: @escaping (Binding<Bool>) -> Content) {
         self.messageID = messageID; self.role = role; self.timestamp = timestamp; self.showsActions = showsActions
         self.actionsAlwaysVisible = actionsAlwaysVisible
         self.cardWidth = cardWidth; self.cardHeight = cardHeight
         self.status = status
+        self.contentTopInset = max(0, contentTopInset)
         self.contextMenu = contextMenu
         self.rendersStatusGlow = false
         self.surfaceRole = surfaceRole
@@ -372,6 +376,10 @@ public struct MessageTextCard<Content: View>: View {
         }
         .accessibilityIdentifier("chat.timeline.context.select-text")
         #endif
+        if let fork = configuration.fork {
+            Button(action: fork) { Label("创建分支会话", systemImage: "arrow.triangle.branch") }
+                .accessibilityIdentifier("chat.timeline.context.fork")
+        }
         if let delete = configuration.delete {
             Divider()
             Button(role: .destructive, action: { confirmingDeletion = true }) {
@@ -529,5 +537,39 @@ public struct MessageStatusGlow: View {
             .accessibilityHidden(true)
             .onAppear { visible = true }
             .onDisappear { visible = false }
+    }
+}
+
+/// Message suggestions and row actions use the same visible controls on both hosts.
+public struct ConversationMessageActions<Items: RandomAccessCollection>: View where Items.Element: Identifiable {
+    private let items: Items
+    private let label: (Items.Element) -> String
+    private let destructive: (Items.Element) -> Bool
+    private let identifier: (Items.Element) -> String
+    private let perform: (Items.Element) -> Void
+
+    public init(_ items: Items, label: @escaping (Items.Element) -> String,
+                destructive: @escaping (Items.Element) -> Bool = { _ in false },
+                identifier: @escaping (Items.Element) -> String, perform: @escaping (Items.Element) -> Void) {
+        self.items = items
+        self.label = label
+        self.destructive = destructive
+        self.identifier = identifier
+        self.perform = perform
+    }
+
+    public var body: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 6) {
+                ForEach(items) { item in
+                    Button(label(item)) { perform(item) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .tint(destructive(item) ? .red : .accentColor)
+                        .accessibilityIdentifier(identifier(item))
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
     }
 }

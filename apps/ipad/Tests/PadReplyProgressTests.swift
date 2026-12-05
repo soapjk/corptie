@@ -77,12 +77,12 @@ import CorptieClientCore
         #expect(bookmark.entryID == "process:commentary:old")
         #expect(bookmark.sourceMessageID == "latest")
         #expect(bookmark.minY == -12)
-        #expect(workspace.processCommentaryIDs["process:commentary:old"] == ["old", "latest"])
+        #expect(workspace.processRows["process:commentary:old"]?.steps.filter(\.isCommentary).map(\.id) == ["old", "latest"])
         #expect(workspace.processRows["process:commentary:old"]?.steps.map(\.detail) == [old.text, latest.text])
         workspace.selection = "session:b"
         #expect(workspace.timelineRowAliases.isEmpty)
         #expect(workspace.processReplyBounds.isEmpty)
-        #expect(workspace.processCommentaryIDs.isEmpty)
+        #expect(workspace.processRows.values.allSatisfy { !$0.steps.contains(where: \.isCommentary) })
     }
 
     @Test func commentaryOnlyIdentityTransfersToExistingToolCard() throws {

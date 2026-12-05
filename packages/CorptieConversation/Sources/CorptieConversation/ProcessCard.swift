@@ -252,3 +252,46 @@ public struct ExecutionPhaseButton: View {
         .accessibilityValue(language.hasPrefix("zh") ? (expanded ? "已展开" : "已收起") : (expanded ? "Expanded" : "Collapsed"))
     }
 }
+
+
+/// The conversation owns expansion state so recycling a cell preserves user choices.
+public struct ExecutionPhaseList<StepContent: View>: View {
+    private let steps: [ConversationExecutionStep]
+    private let phases: [ExecutionPhase]
+    private let phaseState: ExecutionPhaseDisclosure?
+    private let languageCode: String
+    private let failureDetail: String?
+    private let changePhases: (ExecutionPhaseDisclosure) -> Void
+    private let stepContent: (ConversationExecutionStep) -> StepContent
+
+    public init(steps: [ConversationExecutionStep], phases: [ExecutionPhase],
+                phaseState: ExecutionPhaseDisclosure?, languageCode: String, failureDetail: String?,
+                changePhases: @escaping (ExecutionPhaseDisclosure) -> Void,
+                @ViewBuilder stepContent: @escaping (ConversationExecutionStep) -> StepContent) {
+        self.steps = steps
+        self.phases = phases
+        self.phaseState = phaseState
+        self.languageCode = languageCode
+        self.failureDetail = failureDetail
+        self.changePhases = changePhases
+        self.stepContent = stepContent
+    }
+
+    public var body: some View {
+        LazyVStack(alignment: .leading, spacing: 10) {
+            if steps.isEmpty, let failureDetail { Text(failureDetail).textSelection(.enabled) }
+            let state = phaseState ?? ExecutionPhaseDisclosure(phases: phases)
+            ForEach(ExecutionPhaseSections(steps: steps, phases: phases, disclosure: state, language: languageCode)) { section in
+                ExecutionPhaseButton(section.title, expanded: section.expanded, language: languageCode) {
+                    var updated = state
+                    section.toggle(in: &updated)
+                    changePhases(updated)
+                }
+                ForEach(steps[section.visibleSteps]) { step in
+                    stepContent(step)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}

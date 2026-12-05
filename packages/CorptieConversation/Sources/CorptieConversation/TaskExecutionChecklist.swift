@@ -324,3 +324,37 @@ private struct ChecklistEditor: View {
         }.padding(20).frame(width: 360)
     }
 }
+
+public struct ConversationDetailChecklist<Content: View>: View {
+    let plan: ConversationExecutionPlan?
+    let failed: Bool
+    let retry: (() -> Void)?
+    let content: (ConversationExecutionPlan) -> Content
+
+    public init(plan: ConversationExecutionPlan?, failed: Bool, retry: (() -> Void)? = nil,
+                @ViewBuilder content: @escaping (ConversationExecutionPlan) -> Content) {
+        self.plan = plan
+        self.failed = failed
+        self.retry = retry
+        self.content = content
+    }
+
+    public var body: some View {
+        if plan?.closed != true {
+            Group {
+                if let plan {
+                    content(plan)
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("执行清单", systemImage: "list.bullet.clipboard").font(.system(size: 12, weight: .semibold))
+                        Text(failed ? "清单暂时无法加载" : "模型开始执行时将在这里建立清单")
+                            .font(.system(size: 12)).foregroundStyle(.secondary)
+                        if failed, let retry { Button("重试", action: retry).font(.system(size: 11)) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .modifier(ConversationDetailModuleSurface())
+        }
+    }
+}

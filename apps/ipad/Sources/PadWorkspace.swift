@@ -693,14 +693,16 @@ final class PadWorkspace {
             if oldValue[selection ?? ""] != outgoingMessages[selection ?? ""] { refreshDisplayEntries() }
         }
     }
-    private(set) var pinnedChecklist: ConversationExecutionPlan?
+    private(set) var latestConversationChecklist: ConversationExecutionPlan?
+    var pinnedChecklist: ConversationExecutionPlan? {
+        latestConversationChecklist?.closed == true ? nil : latestConversationChecklist
+    }
     private(set) var displayEntries: [ConversationEntry<ClientMessage>] = []
     private(set) var displayEntryByID: [String: ConversationEntry<ClientMessage>] = [:]
     private(set) var tailDisplayRevision: UInt64 = 0
     private(set) var processPresentations: [String: ConversationProcessPresentation] = [:]
     private(set) var activeProcessEntryID: String?
     private(set) var processRows: [String: PadProcessRows] = [:]
-    private(set) var processCommentaryIDs: [String: Set<String>] = [:]
     private(set) var processReplyBounds: [String: ConversationReplyProgressProjection.ReplyBounds] = [:]
     private(set) var replyQuestions: [String: String] = [:]
     private(set) var timelineRowAliases: [String: String] = [:]
@@ -973,8 +975,7 @@ final class PadWorkspace {
         let checklistSource = isNavigatingHistory ? messages : source
         let latest = checklistSource.lazy.compactMap(\.executionPlan).filter { $0.taskId != nil }
             .max { $0.revision < $1.revision }
-        let pinned = latest?.closed == true ? nil : latest
-        if pinnedChecklist != pinned { pinnedChecklist = pinned }
+        if latestConversationChecklist != latest { latestConversationChecklist = latest }
         guard source != projectedMessages || visibleMessageLimit != projectedMessageLimit
                 || projectedSessionID != selection else { return }
         let previousEntries = projectedSessionID == selection ? displayEntries : []
@@ -1044,12 +1045,6 @@ final class PadWorkspace {
             }
             let steps = ConversationExecutionProjection.steps(for: items)
             return (entry.id, PadProcessRows(steps: steps, phases: ExecutionPhase.project(steps)))
-        }, uniquingKeysWith: { _, latest in latest })
-        processCommentaryIDs = Dictionary(displayEntries.compactMap { entry in
-            guard case let .process(_, items) = entry.kind else { return nil }
-            return (entry.id, Set(items.filter {
-                ConversationPresentationKind.isCommentary(type: $0.type, presentationRole: $0.presentationRole)
-            }.map(\.id)))
         }, uniquingKeysWith: { _, latest in latest })
         processPresentations = Dictionary(displayEntries.compactMap { entry in
             guard case let .process(_, items) = entry.kind else { return nil }
