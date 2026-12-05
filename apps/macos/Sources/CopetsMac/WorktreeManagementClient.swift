@@ -201,14 +201,17 @@ final class WorktreeManagementClient: ObservableObject {
     @discardableResult
     func navigate(to target: WorktreeNavigationTarget) async -> Bool {
         guard !isMutating else { return false }
-        isLoading = true
+        let knownRepository = repositories.contains { $0.id == target.repositoryId }
+        isLoading = detail == nil
         defer { isLoading = false }
         do {
-            let startedAt = now()
-            let envelope: ManagedRepositoryListEnvelope = try await get("worktree-management/repositories")
-            guard !Task.isCancelled else { return false }
-            repositoryListMilliseconds = milliseconds(since: startedAt)
-            repositories = envelope.repositories
+            if !target.fromSessionTab || !knownRepository {
+                let startedAt = now()
+                let envelope: ManagedRepositoryListEnvelope = try await get("worktree-management/repositories")
+                guard !Task.isCancelled else { return false }
+                repositoryListMilliseconds = milliseconds(since: startedAt)
+                repositories = envelope.repositories
+            }
             errorMessage = nil
 
             let hintedRepositoryId = target.repositoryId.flatMap { targetId in
@@ -226,7 +229,11 @@ final class WorktreeManagementClient: ObservableObject {
                 if !candidateIds.contains(id) { candidateIds.append(id) }
             }
 
-            if target.jobId != nil { candidateIds = hintedRepositoryId.map { [$0] } ?? [] }
+            if target.fromSessionTab && hintedRepositoryId == nil && target.repositoryId != nil {
+                await activate()
+                return true
+            }
+            if target.jobId != nil || (target.fromSessionTab && hintedRepositoryId != nil) { candidateIds = hintedRepositoryId.map { [$0] } ?? [] }
             for repositoryId in candidateIds {
                 guard !Task.isCancelled else { return false }
                 if selection.repositoryId != repositoryId {
@@ -238,7 +245,7 @@ final class WorktreeManagementClient: ObservableObject {
                     repositoryStatus = nil
                     job = nil
                 }
-                await loadRepository(repositoryId, force: true, presentsLoadingState: false)
+                await loadRepository(repositoryId, force: !target.fromSessionTab, presentsLoadingState: target.fromSessionTab)
                 guard !Task.isCancelled else { return false }
                 guard detail?.repository.id == repositoryId,
                       let worktrees = detail?.inventory.worktrees else { continue }
@@ -253,7 +260,10 @@ final class WorktreeManagementClient: ObservableObject {
                     lastAutomaticRefreshAt = now()
                     return true
                 }
-                guard let match = target.matchingWorktree(in: worktrees) else { continue }
+                guard let match = target.matchingWorktree(in: worktrees) else {
+                    if target.fromSessionTab && hintedRepositoryId == repositoryId { return true }
+                    continue
+                }
                 selection.worktreeId = match.worktreeId
                 scheduleGitHubPushInspection()
                 lastAutomaticRefreshAt = now()
@@ -1259,6 +1269,12 @@ final class WorktreeManagementClient: ObservableObject {
             async let serviceRequest: RepositoryDevelopmentServiceStatus? = try? get("repositories/\(id)/development-service")
             async let branchRequest: ManagedBranchInventory = get("worktree-management/repositories/\(id)/branches")
             var response = try await detailRequest
+            guard generation == detailGeneration, selection.repositoryId == id else { return }
+            if detail?.repository.id != id {
+                detail = response
+                selection.reconcile(repositories: repositories, worktrees: response.inventory.worktrees)
+                listLoadState = .loaded
+            }
             do { response.inventory.applyBranchInventory(try await branchRequest) }
             catch { response.inventory.branchInventoryError = error.localizedDescription }
             let detailMilliseconds = milliseconds(since: startedAt)

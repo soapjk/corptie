@@ -184,6 +184,12 @@ struct WorktreeManagementLoadingTests {
         #expect(client.selection.repositoryId == "repository:two")
         #expect(client.selection.worktreeId == "wt:two-task")
         #expect(client.detail?.repository.id == "repository:two")
+        let listReads = recorder.count(path: "/worktree-management/repositories")
+        let reopened = await client.navigate(to: .init(repositoryId: "repository:two",
+            worktreeId: "wt:two-task", worktreePath: nil, fromSessionTab: true))
+        #expect(reopened)
+        #expect(recorder.count(path: "/worktree-management/repositories") == listReads)
+        #expect(recorder.count(path: "/worktree-management/repositories/repository:two") == 1)
     }
 
     @MainActor

@@ -417,7 +417,7 @@ struct MainWindowContentView: View {
         HStack(spacing: 0) {
             MainWindowNavigationRail(selection: Binding(
                 get: { selectionState.selectedTab },
-                set: { router.selectTab($0) }
+                set: { router.selectFromNavigationRail($0) }
             ))
             .frame(width: showsNavigationLabels ? 168 : MainNavigationRailLayout.width)
 
@@ -698,6 +698,28 @@ final class AppTabRouter: ObservableObject {
         return state
     }
 
+    func selectFromNavigationRail(_ tab: AppTab) {
+        guard tab == .worktrees, let session = BackendClient.shared.selectedSession else {
+            selectTab(tab)
+            return
+        }
+        let state = BackendClient.shared.appState
+        let workspace = session.external?.workspace
+        let project = state.projects.first { $0.id == session.projectId }
+        let repositoryID = workspace?.repositoryId ?? project.flatMap { project in
+            state.repositories.first { $0.workspaceId == project.workspaceId }?.id
+        }
+        let path = workspace?.path ?? session.external?.cwd
+        guard repositoryID != nil || workspace?.id != nil || path != nil else {
+            selectTab(tab)
+            return
+        }
+        pendingWorktreeNavigation = WorktreeNavigationRequest(target: .init(
+            repositoryId: repositoryID, worktreeId: workspace?.id, worktreePath: path,
+            fromSessionTab: true))
+        selectTab(tab)
+    }
+
     func selectTab(_ tab: AppTab) {
         guard tab != selectedTab else { return }
         sidebarState(for: selectedTab).setSelected(false)
@@ -815,6 +837,7 @@ struct WorktreeNavigationTarget: Equatable {
     let worktreeId: String?
     let worktreePath: String?
     var jobId: String? = nil
+    var fromSessionTab = false
 
     static func preferredRepositoryId(
         sessionRepositoryId: String?,
