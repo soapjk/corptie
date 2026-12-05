@@ -17,18 +17,33 @@ public final class ConversationAppendLayoutManager: NSLayoutManager {
     var frameTime: CFTimeInterval = 0
 
     public func schedule(_ text: NSString, from offset: Int, now: CFTimeInterval) {
-        var index = offset
-        while index < text.length {
-            let cluster = text.rangeOfComposedCharacterSequence(at: index)
-            if cluster.location < index {
-                if fades.last?.characters.location == cluster.location {
-                    fades[fades.count - 1].characters = cluster
-                }
-            } else {
-                let start = Self.nextAppendStart(after: fades.last?.start, now: now)
-                fades.append(Fade(characters: cluster, start: start))
+        guard offset >= 0, offset < text.length else { return }
+        var pending = started
+        while pending < fades.count, fades[pending].start <= now { pending += 1 }
+        let deadline = pending < fades.count ? fades.last!.start : now + Self.revealWindow - Self.fadeDuration
+        var index = pending < fades.count ? fades[pending].characters.location : offset
+        fades.removeSubrange(pending...)
+        // A new chunk can complete a grapheme already on screen.
+        let head = text.rangeOfComposedCharacterSequence(at: index)
+        if head.location < index {
+            if let last = fades.indices.last, NSMaxRange(fades[last].characters) == index {
+                fades[last].characters.length = NSMaxRange(head) - fades[last].characters.location
             }
-            index = NSMaxRange(cluster)
+            index = NSMaxRange(head)
+        }
+        let length = text.length - index
+        guard length > 0 else { return }
+        // Bound TextKit drawing work as well as playback time for long replies.
+        let groups = min(12, length)
+        let begin = index
+        for group in 1...groups {
+            let proposedEnd = begin + length * group / groups
+            guard proposedEnd > index else { continue }
+            let end = NSMaxRange(text.rangeOfComposedCharacterSequence(at: proposedEnd - 1))
+            let fraction = groups == 1 ? 0 : Double(group - 1) / Double(groups - 1)
+            fades.append(Fade(characters: NSRange(location: index, length: end - index),
+                              start: now + (deadline - now) * fraction))
+            index = end
         }
     }
 
@@ -78,9 +93,7 @@ public final class ConversationAppendLayoutManager: NSLayoutManager {
 
     public static let fadeDuration: CFTimeInterval = 0.18
 
-    public static func nextAppendStart(after last: CFTimeInterval?, now: CFTimeInterval) -> CFTimeInterval {
-        max(now, last.map { $0 + 0.020 } ?? now)
-    }
+    public static let revealWindow: CFTimeInterval = 0.40
 
     public static func appendOpacity(elapsed: CFTimeInterval) -> CGFloat {
         let progress = min(1, max(0, elapsed / fadeDuration))
