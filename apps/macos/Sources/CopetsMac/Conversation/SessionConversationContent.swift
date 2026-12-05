@@ -134,6 +134,7 @@ struct SessionConversationSurface: View {
     @State private var timelineRestorationIntent: TimelineRestorationIntent
     @State private var historyAnchorRestoreTask: Task<Void, Never>?
     @State private var earlierHistoryLoadState: EarlierHistoryLoadState
+    @State private var pendingHistoryPageSessionID: String?
     @State private var historyRequestEpoch = 0
     private let timelineState: SessionTimelineState
     @State private var displaysLoadingDetail: Bool
@@ -826,7 +827,8 @@ struct SessionConversationSurface: View {
                 onToggleExpansion: toggleNativeProcessExpansion,
                 onAction: performNativeTimelineAction,
                 onNearTop: loadEarlierMessagesIfNeeded,
-                hasMoreHistory: selectedSession != nil && displayedTimelineSnapshot?.hasMoreHistory == true,
+                hasMoreHistory: selectedSession != nil && (displayedTimelineSnapshot?.hasMoreHistory == true
+                    || cachedTotalDisplayEntryCount > cachedVisibleMessageLimit),
                 onUnderfilledHistory: loadEarlierMessagesForUnderfilledViewport,
                 initialPosition: effectiveInitialTimelinePosition,
                 onPositionChange: { position in
@@ -1242,6 +1244,8 @@ struct SessionConversationSurface: View {
             // merged detail can publish while a scrollbar mouse-down is
             // still active; the old bounded tail would otherwise keep the
             // prepended rows hidden until a Session switch rebuilt it.
+            guard pendingHistoryPageSessionID != session.id else { return }
+            pendingHistoryPageSessionID = session.id
             let previousVisibleMessageLimit = visibleMessageLimit
             visibleMessageLimit += 100
             Task { @MainActor in
@@ -1251,6 +1255,8 @@ struct SessionConversationSurface: View {
                     expectedSelectionGeneration: selectionGeneration,
                     protectsHistoryWindow: !preservingLatestFollow
                 )
+                guard pendingHistoryPageSessionID == session.id else { return }
+                pendingHistoryPageSessionID = nil
                 if case .failed = result {
                     visibleMessageLimit = previousVisibleMessageLimit
                     if let current = displayedTimelineSnapshot {

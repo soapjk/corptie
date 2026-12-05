@@ -89,6 +89,7 @@ struct TelegramTimeline: NSViewRepresentable {
             historyFrame = link
             link.add(to: .main, forMode: .default)
         }
+        var requestEarlierFromWheel: (() -> Void)?
         var nearTop: ((TableView) -> Void)?
         var reportLatest: ((Bool) -> Void)?
         private var latestReportScheduled = false
@@ -202,6 +203,10 @@ struct TelegramTimeline: NSViewRepresentable {
         }
         table.afterSetupItem = { [weak reading] view, _ in reading?.attach(view) }
         table.clipView.keepsOverscroll = { [weak table] in table?.liveScrolling == true }
+        table.onOlderWheelAtEdge = { [weak state] in
+            guard state?.remainingPrefix == 0 else { return }
+            state?.requestEarlierFromWheel?()
+        }
         table.setScrollHandler { [weak table, weak state] position in
             guard let table, table.window != nil, NSMaxRange(position.visibleRows) >= table.count else { return }
             if state?.remainingPrefix == 0 { state?.nearTop?(table) }
@@ -282,6 +287,7 @@ struct TelegramTimeline: NSViewRepresentable {
     func updateNSView(_ table: TableView, context: Context) {
         let state = context.coordinator
         state.positionChanged = input.onPositionChange
+        state.requestEarlierFromWheel = input.hasMoreHistory ? input.onNearTop : nil
         state.nearTop = input.hasMoreHistory ? { table in
             if !table.isAtBottom {
                 input.onNearTop()
@@ -486,7 +492,17 @@ struct TelegramTimeline: NSViewRepresentable {
 
 private final class TelegramTimelineTableView: TableView {
     var didLayoutViewport: ((TableView) -> Void)?
+    var onOlderWheelAtEdge: (() -> Void)?
     override func scrollWheel(with event: NSEvent) {
+        // An underfilled document has no bounds change. Animated line-wheel
+        // scrolling also bypasses TableView's bounds-based pagination handler.
+        defer {
+            if event.scrollingDeltaY > 0, abs(event.scrollingDeltaX) < event.scrollingDeltaY,
+               !event.modifierFlags.contains(.shift), !event.modifierFlags.contains(.control),
+               clipView.bounds.maxY >= documentSize.height - 1 {
+                onOlderWheelAtEdge?()
+            }
+        }
         guard !event.hasPreciseScrollingDeltas, event.phase.isEmpty, event.momentumPhase.isEmpty,
               event.scrollingDeltaX == 0, event.scrollingDeltaY != 0,
               !event.modifierFlags.contains(.shift), !event.modifierFlags.contains(.control),

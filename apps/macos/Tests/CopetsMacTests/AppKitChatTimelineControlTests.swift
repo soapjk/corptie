@@ -96,6 +96,37 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         }
     }
 
+    func testOlderWheelRequestsHistoryWhenThreeMessagesFitInViewport() async throws {
+        let history = (0..<3).map { row(id: "wheel-\($0)", text: String(repeating: "历史消息 ", count: 1)) }
+        var requests = 0
+        let page = AppKitChatTimelineView(sessionID: "wheel", rows: history,
+            scrollToBottomRevision: 0, followsLatest: .constant(true), onToggleExpansion: { _ in },
+            onNearTop: { requests += 1 }, hasMoreHistory: true)
+            .frame(width: 520, height: 360)
+        let host = NSHostingView(rootView: page)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 360),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        window.layoutIfNeeded()
+        await settleMainQueue()
+        func findScroll(_ view: NSView) -> NSScrollView? {
+            if let table = view as? NSTableView { return table.enclosingScrollView }
+            for child in view.subviews {
+                if let scroll = findScroll(child) { return scroll }
+            }
+            return nil
+        }
+        let scroll = try XCTUnwrap(findScroll(host))
+        let before = requests
+        let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line,
+            wheelCount: 1, wheel1: 1, wheel2: 0, wheel3: 0))
+        scroll.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: wheel)))
+        XCTAssertGreaterThan(requests, before)
+    }
+
+
     func testTelegramPrototypeSlowWheelAdvancesAfterEveryDetent() async throws {
         let history = (0..<48).map { row(id: "wheel-\($0)", text: String(repeating: "历史消息 ", count: 60)) }
         let page = AppKitChatTimelineView(sessionID: "wheel", rows: history,
