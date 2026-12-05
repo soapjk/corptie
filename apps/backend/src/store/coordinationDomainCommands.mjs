@@ -67,7 +67,7 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
       checklist: checklists.display(value, false) }, { sessionId });
     continuations.changed(value);
   } });
-  const budget = new VerificationBudgetDatabaseService({ store, scope: context => checklists.scope(context), emitEvent,
+  const budget = new VerificationBudgetDatabaseService({ store, scope: context => checklists.authorizedSession(context), emitEvent,
     interrupt: (sessionId, evidence) => effect("verification.interrupt", { sessionId, ...evidence }, { sessionId, ...evidence }),
     changed: value => {
       if (value.instructionId) {

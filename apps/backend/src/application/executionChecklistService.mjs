@@ -35,7 +35,7 @@ export class ExecutionChecklistService {
     if (task.archived || task.deletion_status || ["cancelled"].includes(task.lifecycle_state)) fail("CHECKLIST_TASK_INACTIVE");
     return task;
   }
-  scope(context) {
+  authorizedSession(context) {
     const { metadata, binding } = context ?? {};
     const logical = metadata?.logicalSessionId && this.store.getLogicalSession(metadata.logicalSessionId);
     const session = logical && this.store.getSession(logical.legacySessionId);
@@ -47,8 +47,13 @@ export class ExecutionChecklistService {
     if(binding.delegation&&(!delegation||delegation.mainSessionId!==binding.delegation.mainSessionId))fail('CHECKLIST_SESSION_LEASE_CHANGED',403);
     if (task.current_session_id !== session.id && !delegation) fail("CHECKLIST_SESSION_LEASE_CHANGED", 403);
     const ownerLogicalSessionId=delegation?.mainSessionId??logical.logicalSessionId;
+    return { task, logical, session, ownerLogicalSessionId };
+  }
+  scope(context) {
+    const authorized = this.authorizedSession(context);
+    const { session } = authorized;
     const operation=this.store.getRunningAgentTaskForSession(session.id);
-    return { task, logical, session, ownerLogicalSessionId,
+    return { ...authorized,
       instructionId:operation?.source?.checklistContinuation?.instructionId??operation?.taskId??session.external?.activeTurnId,
       planId:operation?.source?.checklistContinuation?.planId??operation?.source?.executionPlanId??null };
   }

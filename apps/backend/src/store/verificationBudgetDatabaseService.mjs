@@ -31,6 +31,10 @@ const budgetState = (row, used, running = false) => {
     admission:verificationAdmission({enabled,limit:row.limit_count,used,running,pauseReason})};
 };
 
+function sessionRoot(sessionId, taskId) {
+  return { instructionId: sessionId, taskId, sessionId };
+}
+
 export const VERIFICATION_LIMITATION = "仅约束统一验证入口；Provider 原生 Shell 和其他执行通道仍可绕过预算。";
 
 export class VerificationBudgetDatabaseService {
@@ -55,14 +59,15 @@ export class VerificationBudgetDatabaseService {
     const session = operation && this.store.getSession(operation.session_id);
     if (!session?.taskId) return null;
     const sessionId = this.store.getLogicalSessionByLegacySessionId(session.id)?.logicalSessionId ?? session.id;
-    return { instructionId: sessionId, taskId: session.taskId, sessionId };
+    return sessionRoot(sessionId, session.taskId);
   }
   current(context) {
     const { task, logical, session } = this.scope(context);
     const operation = this.store.selectOne("SELECT * FROM agent_operations WHERE session_id=? AND status='running' LIMIT 1", [session.id]);
-    const root = this.operationRoot(operation);
-    if (!root) fail("VERIFICATION_INSTRUCTION_UNAVAILABLE");
-    return { ...root, operationId: operation?.task_id, executorSessionId: session.id, executorTaskId: task.id, logicalSessionId: logical.logicalSessionId };
+    if (!operation) throw Object.assign(new Error("当前会话没有可用于启动验证的执行记录，验证命令未启动。"),
+      { code: "VERIFICATION_INSTRUCTION_UNAVAILABLE", statusCode: 409 });
+    const root = sessionRoot(logical.logicalSessionId, task.id);
+    return { ...root, operationId: operation.task_id, executorSessionId: session.id, executorTaskId: task.id, logicalSessionId: logical.logicalSessionId };
   }
   policy(sessionId) {
     const row = this.store.selectOne("SELECT * FROM verification_budget_policies WHERE session_id=?",[sessionId]);
@@ -70,15 +75,18 @@ export class VerificationBudgetDatabaseService {
   }
   read(instructionId) {
     const row=this.store.selectOne("SELECT * FROM verification_budgets WHERE instruction_id=?",[instructionId]);if(!row)return null;
-    const statistics=this.store.selectOne(`SELECT COUNT(*) total,SUM(status<>'not_started') used,SUM(status IN ('reserved','running')) active FROM verification_budget_charges WHERE instruction_id=?`,[instructionId]);
+    const { state, running } = this.stateFromRow(row);
     const runs=this.store.selectAll(`SELECT rowid AS cursor,execution_id AS executionId,status,created_at AS createdAt,executor_session_id AS executorSessionId,executor_task_id AS executorTaskId FROM verification_budget_charges WHERE instruction_id=? ORDER BY rowid DESC LIMIT 21`,[instructionId]);
-    const used=Number(statistics.used ?? 0),running=Number(statistics.active ?? 0)>0;
-    const state=budgetState(row,used,running);
     const targets=JSON.parse(row.pause_targets_json),resumeOperationIds=JSON.parse(row.resume_ids_json);
     const instruction = '会话验证';
     return {...state,sessionId:row.session_id,instruction,stopped:Boolean(row.stopped),pauseGeneration:row.pause_generation,resumeRequested:row.resume_requested===1,
       running,runs:runs.slice(0,20).reverse().map(run=>({...run,execution_id:run.executionId,created_at:run.createdAt})),runsHasMore:runs.length>20,nextRunCursor:runs.length>20?String(runs[19].cursor):null,resumeOperationIds,
       executionRunning:targets.some(target=>this.store.getAgentTask(target.operationId)?.status==='running'),limitation:VERIFICATION_LIMITATION};
+  }
+  stateFromRow(row) {
+    const statistics=this.store.selectOne(`SELECT COUNT(*) total,SUM(status<>'not_started') used,SUM(status IN ('reserved','running')) active FROM verification_budget_charges WHERE instruction_id=?`,[row.instruction_id]);
+    const running = Number(statistics.active ?? 0) > 0;
+    return { state: budgetState(row, Number(statistics.used ?? 0), running), running };
   }
   list(taskId) {
     return this.store.selectAll(`SELECT instruction_id FROM verification_budgets
@@ -117,24 +125,17 @@ export class VerificationBudgetDatabaseService {
       instruction:'以 admission.canStart 和 reason 判断当前会话能否提交新验证批次。unlimited 表示不限次数，可在开发完成且已有执行授权时提交 run。budget:null 表示尚无账本，remaining:null 表示不限次数。每次验证计入当前会话。'};
   }
   inspect(context,input={}) {
-    let scope;
-    try { scope=this.current(context); }
-    catch (error) {
-      if (error.code !== "VERIFICATION_INSTRUCTION_UNAVAILABLE") throw error;
-      return {instructionId:null,budget:null,currentState:null,relatedBudgets:[],executionReceipt:null,enforcement:"entry_only",
-        admission:{canStart:false,reason:"instruction_unavailable",code:error.code},
-        instruction:"当前缺少验证指令绑定，请核查宿主执行状态。"};
-    }
-    return this.inspectScope(scope,input);
+    const { task, logical } = this.scope(context);
+    return this.inspectScope(sessionRoot(logical.logicalSessionId, task.id), input);
   }
   contextForSession(sessionId) {
     const logical=this.store.getLogicalSession(sessionId) ?? this.store.getLogicalSessionByLegacySessionId(sessionId);
     const session=logical && this.store.getSession(logical.legacySessionId);
     if(!session?.taskId)return null;
-    const operation=this.store.selectOne("SELECT * FROM agent_operations WHERE session_id=? AND status='running' LIMIT 1",[session.id]);
-    const root=this.operationRoot(operation);if(!root)return null;
-    const value=this.inspectScope({...root,executorTaskId:session.taskId});
-    return {contextKey:'verification-state',contextReusable:true,prompt:`<corptie_verification_state>\nUse currentState.admission for the current session. unlimited permits an authorized verification batch after development is complete. A null remaining count means no cap. Refresh with corptie_verification get before verification.\n${JSON.stringify({currentState:value.currentState,relatedBudgets:value.relatedBudgets})}\n</corptie_verification_state>`};
+    const root = sessionRoot(logical.logicalSessionId, session.taskId);
+    const row = this.store.selectOne("SELECT * FROM verification_budgets WHERE instruction_id=?", [root.instructionId]);
+    const currentState = row ? this.stateFromRow(row).state : this.instructionState(root, null);
+    return {contextKey:'verification-state',contextReusable:true,prompt:`<corptie_verification_state>\nUse currentState.admission for the current session. unlimited permits an authorized verification batch after development is complete. A null remaining count means no cap. Refresh with corptie_verification get before verification.\n${JSON.stringify({currentState,relatedBudgets:[]})}\n</corptie_verification_state>`};
   }
   records(taskId,instructionId,before=null) {
     if(!this.taskCanManage(taskId,this.read(instructionId)))fail('VERIFICATION_NOT_FOUND',404);
