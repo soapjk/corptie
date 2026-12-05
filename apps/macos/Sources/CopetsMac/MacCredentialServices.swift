@@ -10,13 +10,13 @@ enum MacCredentialServices {
     static let loopbackMessageSender = LoopbackMessageSender(
         directory: CorptieAppEnvironment.credentialDirectory.deletingLastPathComponent()
             .appendingPathComponent("LoopbackMessageOutbox", isDirectory: true),
-        credentialStore: store, synchronizedSend: { record, messageID in
+        credentialStore: store, synchronizedSend: { record, messageID, beforeSubmission in
             struct Body: Decodable { let text: String; let mentions: [ClientDraftMention]? }
             let body = try JSONDecoder().decode(Body.self, from: Data(record.text.utf8))
             let transport = try await DesktopSessionSync.authenticatedTransport()
             let receipt = try await ClientSessionAPI(transport: transport).sendSynchronized(using: DesktopSessionSync.client(),
                 sessionID: record.sessionID, commandID: record.id, messageID: messageID, createdAt: record.createdAt,
-                text: body.text, images: record.images, mentions: body.mentions ?? [])
+                text: body.text, images: record.images, mentions: body.mentions ?? [], beforeSubmission: beforeSubmission)
             guard let id = receipt.messageId else { throw ClientConnectionError.invalidResponse }
             return id
         }, synchronizedReceipt: { record in

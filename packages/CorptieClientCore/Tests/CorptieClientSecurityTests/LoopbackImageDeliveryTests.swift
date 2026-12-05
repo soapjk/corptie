@@ -100,7 +100,10 @@ final class LoopbackImageDeliveryTests: XCTestCase {
         let bytes = Data([1, 2, 3])
         let outbox = ReliableMessageOutbox(directory: root, key: SymmetricKey(size: .bits256))
         let receiver = Receiver()
-        let sender = LoopbackMessageSender(outbox: outbox, synchronizedSend: { try await receiver.accept($0, $1) },
+        let sender = LoopbackMessageSender(outbox: outbox, synchronizedSend: { record, messageID, beforeSubmission in
+            try await beforeSubmission()
+            return try await receiver.accept(record, messageID)
+        },
                                            synchronizedReceipt: { record in
             let data = try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "requestId": id,
                 "sessionId": record.sessionID, "kind": "send", "status": "accepted",

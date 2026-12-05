@@ -720,7 +720,8 @@ public struct ClientSessionAPI: Sendable {
 
     public func sendSynchronized(using client: SessionSyncClient, sessionID: String, commandID: String,
                                  messageID: String, createdAt: String, text: String, images: [ClientDraftImage],
-                                 mentions: [ClientDraftMention], onProgress: (@Sendable (String) async -> Void)? = nil)
+                                 mentions: [ClientDraftMention], onProgress: (@Sendable (String) async -> Void)? = nil,
+                                 beforeSubmission: @Sendable () async throws -> Void)
         async throws -> ClientCommandReceipt {
         let ids = images.isEmpty ? [] : try await uploadImages(sessionId: sessionID, requestId: commandID,
                                                                images: images, onProgress: onProgress)
@@ -730,6 +731,8 @@ public struct ClientSessionAPI: Sendable {
                 "targetId": .string($0.targetId), "displayName": .string($0.displayName)]) })
         }
         if !ids.isEmpty { params["imageUploadIds"] = .array(ids.map(ClientInspectorValue.string)) }
+        try Task.checkCancellation()
+        try await beforeSubmission()
         let receipt = try await client.send(.init(text: text, clientMessageID: messageID, parameters: params),
                                             to: sessionID, commandID: commandID)
         guard receipt.status == "accepted" else {

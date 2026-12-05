@@ -229,12 +229,14 @@ extension PadWorkspace {
                         receipt = try await api.synchronizedReceipt(commandID: message.id)
                     } else {
                         let client = await connection.sessionSyncClient(outbox: messageOutbox)
-                        message.submissionStartedAt = Date()
-                        try await messageOutbox.save(message)
-                        guard !Task.isCancelled, deliveryKey(connection) == generation else { return }
                         receipt = try await api.sendSynchronized(using: client, sessionID: message.sessionID,
                             commandID: message.id, messageID: message.messageID, createdAt: message.createdAt,
-                            text: message.text, images: message.images, mentions: message.mentions)
+                            text: message.text, images: message.images, mentions: message.mentions) { @MainActor in
+                            try Task.checkCancellation()
+                            guard self.deliveryKey(connection) == generation else { throw CancellationError() }
+                            message.submissionStartedAt = Date()
+                            try await self.messageOutbox.save(message)
+                        }
                     }
                     guard !Task.isCancelled, deliveryKey(connection) == generation else { return }
                     guard receipt.requestId == message.id, receipt.sessionId == message.sessionID,
