@@ -3,15 +3,18 @@ import CorptieClientCore
 
 /// Plain text and a single explicit navigation action; no history reads or timers.
 public struct ConversationMessageReplySummary: View {
-    public let reply: ConversationMessageReply
-    public let question: String?
+    private let label: String
     public let locate: (() -> Void)?
     public init(reply: ConversationMessageReply, question: String?, locate: (() -> Void)?) {
-        self.reply = reply; self.question = question; self.locate = locate
+        self.init(label: reply.label(question: question), locate: locate)
+    }
+    public init(label: String, locate: (() -> Void)?) {
+        self.label = label
+        self.locate = locate
     }
     public var body: some View {
         Button { locate?() } label: {
-            Label(reply.label(question: question), systemImage: "arrow.uturn.backward")
+            Label(label, systemImage: "arrow.uturn.backward")
                 .font(.caption).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
         }
         .buttonStyle(.plain).foregroundStyle(.secondary).disabled(locate == nil)

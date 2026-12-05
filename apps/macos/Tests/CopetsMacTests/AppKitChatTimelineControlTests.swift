@@ -123,6 +123,13 @@ final class AppKitChatTimelineControlTests: XCTestCase {
             let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line,
                 wheelCount: 1, wheel1: direction, wheel2: 0, wheel3: 0))
             scroll.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: wheel)))
+            let target = clip.bounds.minY
+            try await Task.sleep(for: .milliseconds(35))
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                let presented = try XCTUnwrap(clip.layer?.presentation()).bounds.minY
+                XCTAssertGreaterThan((presented - before) * CGFloat(direction), 0)
+                XCTAssertGreaterThan((target - presented) * CGFloat(direction), 0)
+            }
             var previous = before
             for _ in 0..<8 {
                 try await Task.sleep(for: .milliseconds(40))
@@ -516,7 +523,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
 
     func testStreamingGlyphOpacityRisesContinuouslyAndSettles() {
         let samples = [-0.02, 0, 0.045, 0.09, 0.135, 0.18, 1].map {
-            NativeTimelineTextView.appendOpacity(elapsed: $0)
+            NativeTimelineTextView.AppendLayoutManager.appendOpacity(elapsed: $0)
         }
         XCTAssertEqual(samples.prefix(2), [0, 0])
         XCTAssertGreaterThan(samples[2], 0)

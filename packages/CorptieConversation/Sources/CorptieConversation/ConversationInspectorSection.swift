@@ -52,6 +52,29 @@ public struct ConversationDetailDashboard<Content: View>: View {
     }
 }
 
+/// Both the standalone inspector and the desktop rail use this section order.
+public struct SessionDetailSections<Primary: View, Abilities: View, Management: View, Checklist: View>: View {
+    let primary: Primary
+    let abilities: Abilities
+    let management: Management
+    let checklist: Checklist
+
+    public init(@ViewBuilder primary: () -> Primary, @ViewBuilder abilities: () -> Abilities,
+                @ViewBuilder management: () -> Management, @ViewBuilder checklist: () -> Checklist) {
+        self.primary = primary()
+        self.abilities = abilities()
+        self.management = management()
+        self.checklist = checklist()
+    }
+
+    public var body: some View {
+        primary
+        abilities.modifier(ConversationDetailModuleSurface())
+        management
+        checklist
+    }
+}
+
 /// A compact pair falls back to one column before either card becomes unreadable.
 public struct ConversationDetailCompactPair<Leading: View, Trailing: View>: View {
     private let leading: Leading

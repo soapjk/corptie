@@ -1,3 +1,4 @@
+import CorptieClientCore
 import Foundation
 import Testing
 @testable import CorptieMac
@@ -21,10 +22,9 @@ struct SessionForkAPITests {
             #expect(json["priority"] == "high")
             return (200, #"{"session":{"id":"target","title":"Branch","agent":"Agent","status":"complete","progress":0,"summary":"","suggestedOptions":null,"suggestedPrompt":null,"activityStatus":null,"updatedAt":"2026-09-28T00:00:00Z","accent":"cyan"},"taskId":"task:target"}"#)
         }
-        let result = try await SessionForkAPI(
-            baseURL: URL(string: "http://127.0.0.1:9999")!,
-            urlSession: makeSession()
-        ).createSessionFork(
+        let transport = try BackendTransport(endpoint: BackendEndpoint(URL(string: "http://127.0.0.1:9999")!),
+                                              configuration: makeSession().configuration)
+        let result = try await SessionForkAPI(sdk: ClientSessionForkAPI(transport: transport, route: .desktop)).createSessionFork(
             .init(sessionID: "source", itemID: "answer"), requestID: "request-123",
             sourceBindingID: "binding", title: "Branch",
              priority: "high"

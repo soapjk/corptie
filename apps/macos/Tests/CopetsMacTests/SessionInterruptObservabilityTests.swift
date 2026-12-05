@@ -64,7 +64,7 @@ struct SessionInterruptObservabilityTests {
         #expect(stopSource.contains("surface: .sessionDetailComposerControl"))
         #expect(stopSource.contains("session.executionTaskStatus == .running"))
         #expect(stopSource.contains("session.canInterruptNow"))
-        #expect(stopSource.contains(".disabled(!online || stopping)"))
+        #expect(stopSource.contains("ComposerStopControl(disabled: !online || stopping"))
         #expect(rootSource.contains("SessionComposerStopSurface(session: displayed, online: online"))
         for name in ["Conversation/ConversationHeader.swift", "WorkspaceMessagePanel.swift", "DetachedChatWindowManager.swift"] {
             #expect(try !source(named: name).contains("SessionHeaderStopButton"))
@@ -74,7 +74,7 @@ struct SessionInterruptObservabilityTests {
 
     @Test
     func stopButtonUsesTintedCircleAndOnlyOccupiesSpaceWhileInterruptible() throws {
-        let button = try source(named: "SessionComposerStopButton.swift")
+        let button = try source(named: "../../../../packages/CorptieConversation/Sources/CorptieConversation/SessionComposerLayout.swift")
         #expect(button.contains(".background(tint.opacity(0.12), in: Circle())"))
         #expect(button.contains("stopping ? .gray : .red"))
         #expect(!button.contains("Text(L10n("))
@@ -83,16 +83,15 @@ struct SessionInterruptObservabilityTests {
         #expect(!button.contains("strokeBorder"))
         #expect(!button.contains("compact ? ComposerShellMetrics.actionHitEdge : 44"))
         let composer = try source(named: "Conversation/Composer/MessageComposer.swift")
-        #expect(composer.contains("headerAtBottom: true"))
+        #expect(composer.contains("SessionComposerLayout {") && button.contains("headerAtBottom: true"))
         let footer = try #require(composer.range(of: "private var composerToolbar:"))
         let status = try #require(composer.range(of: "ComposerStatusSurface(", range: footer.lowerBound..<composer.endIndex))
         let stop = try #require(composer.range(of: "stopButton(compact: false)", range: footer.lowerBound..<composer.endIndex))
         #expect(status.lowerBound < stop.lowerBound)
         #expect(composer.contains("if showsStopControl {"))
-        let actions = try source(named: "Conversation/Composer/ComposerRegions.swift")
         #expect(composer.contains("showsStop: showsStopControl"))
-        #expect(actions.contains(".transition(.move(edge: .trailing).combined(with: .opacity))"))
-        #expect(actions.contains(".animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: showsStop)"))
+        #expect(button.contains(".transition(.move(edge: .trailing).combined(with: .opacity))"))
+        #expect(button.contains(".animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: showsStop)"))
     }
 
     private func source(named name: String) throws -> String {

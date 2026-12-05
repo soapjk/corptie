@@ -12,6 +12,7 @@ struct PadNativeTimelineRowVersion: Equatable {
     var decoration: String = ""
     var expanded = false
     var canRespond = false
+    var canFork = false
     var executionTurn: ConversationExecutionTurn? = nil
     var failureDetail: String? = nil
     var replyState: ConversationProcessState? = nil
@@ -101,6 +102,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
     private var layingOutContainer = false
     static var bottomMessageGap: CGFloat { 8 }
     private var lastJumpRevision: UInt64
+    private var liveInsertion: (id: String, time: CFTimeInterval)?
     private var reconciling = false
     private var publishing = false
     private var nearTop: Bool?
@@ -179,11 +181,12 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
             }
             let width = max(1, collection.bounds.width - 2 * PadTimelineLayoutMetrics.horizontalMargin)
             let content = self.input.row(id, width)
+            let insertion = self.liveInsertion.flatMap { $0.id == id ? $0.time : nil }
             cell.contentConfiguration = UIHostingConfiguration {
                 // Native reuse must not carry one message's SwiftUI state or
                 // render identity into another message. Same-ID updates keep
                 // their state; a reused cell gets the new row's identity.
-                content.frame(width: width).id(id)
+                content.frame(width: width).environment(\.conversationLiveInsertionTime, insertion).id(id)
             }.margins(.all, 0)
             cell.backgroundColor = .clear
             cell.clipsToBounds = false
@@ -321,6 +324,9 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         snapshot.appendSections([0])
         snapshot.appendItems(input.ids)
         let oldIDs = Set(dataSource.snapshot?.itemIdentifiers ?? [])
+        if placed, following, !userScrolling, !oldIDs.isEmpty, let id = input.ids.last, !oldIDs.contains(id) {
+            liveInsertion = (id, CACurrentMediaTime())
+        }
         snapshot.reconfigureItems(input.ids.filter {
             oldIDs.contains($0) && (widthChanged || versions[$0] != input.versions[$0])
         })

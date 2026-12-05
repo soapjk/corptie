@@ -231,9 +231,10 @@ struct ConversationNativeRowBuilder {
             }
             let hasProcessDetails = !items.isEmpty || !(entry.processFailureDetail ?? "").isEmpty
             let expanded = hasProcessDetails && expandedTurnIds.contains(entry.processDisclosureID)
+            processSteps = NativeExecutionTimelineProjection.steps(for: items)
             if expanded {
-                processSteps = NativeExecutionTimelineProjection.steps(for: items)
-                let processStepsText = NativeExecutionTimelineProjection.plainText(for: processSteps)
+                let needsNativeText = !images.isEmpty && !processSteps.isEmpty
+                let processStepsText = needsNativeText ? NativeExecutionTimelineProjection.plainText(for: processSteps) : ""
                 // Provider metadata is diagnostic data, not conversation content.
                 // Keep the visible and copied process text on the same semantic projection.
                 rawStatusText = ""
@@ -344,7 +345,10 @@ struct ConversationNativeRowBuilder {
            ["queued","paused"].contains(item.userMessageStatus ?? "") {
             row.queuedMessageTaskID = item.taskId
         }
-        if row.nativeStyle == .process { row.processLanguageCode = AppLanguageController.shared.languageCode }
+        if row.nativeStyle == .process {
+            row.processPhases = ExecutionPhase.project(processSteps)
+            row.processLanguageCode = AppLanguageController.shared.languageCode
+        }
         if case .message(let item) = entry.kind, item.type == "userMessage" {
             if item.timelineIsWithdrawn {
                 row.withdrawnMessageID = item.id
@@ -401,9 +405,7 @@ struct ConversationNativeRowBuilder {
 
     func forkItemID(for entry: ChatDisplayEntry) -> String? {
         if case .message(let item) = entry.kind,
-           item.type == "agentMessage",
-           item.presentationRole == "final_answer",
-           ["complete", "completed", "interrupted", "cancelled", "failed"].contains(item.turnStatus),
+           ClientSessionForkAPI.isForkPoint(type: item.type, role: item.presentationRole, turnStatus: item.turnStatus),
            allowsFork {
             return item.id
         }
@@ -413,9 +415,7 @@ struct ConversationNativeRowBuilder {
     func forkUnavailableReason(for entry: ChatDisplayEntry) -> String? {
         guard !allowsFork, forkUnavailableReason != nil else { return nil }
         if case .message(let item) = entry.kind,
-           item.type == "agentMessage",
-           item.presentationRole == "final_answer",
-           ["complete", "completed", "interrupted", "cancelled", "failed"].contains(item.turnStatus) {
+           ClientSessionForkAPI.isForkPoint(type: item.type, role: item.presentationRole, turnStatus: item.turnStatus) {
             return forkUnavailableReason
         }
         return nil

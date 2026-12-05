@@ -226,6 +226,7 @@ public struct ConversationExecutionStep: Identifiable, Hashable, Sendable {
 
     public let id: String
     public let sourceType: String
+    public let isCommentary: Bool
     public let kind: Kind
     public let state: State
     public let title: String
@@ -236,7 +237,8 @@ public struct ConversationExecutionStep: Identifiable, Hashable, Sendable {
     public let changeSet: ConversationChangeSet?
     public init(id: String, kind: Kind, state: State, title: String, detail: String?,
                 plan: ConversationExecutionPlan? = nil, tool: ConversationToolExecution? = nil,
-                changeSet: ConversationChangeSet? = nil, sourceType: String = "") {
+                changeSet: ConversationChangeSet? = nil, sourceType: String = "", isCommentary: Bool = false) {
+        self.isCommentary = isCommentary
         self.sourceType = sourceType
         self.id = id; self.kind = kind; self.state = state; self.title = title
         self.detail = detail; self.plan = plan; self.tool = tool; self.changeSet = changeSet
@@ -284,6 +286,7 @@ public enum ConversationExecutionProjection {
                 result.append(step)
                 continue
             }
+            let commentary = ConversationPresentationKind.isCommentary(type: item.type, presentationRole: item.presentationRole)
             let sourceTitle = item.executionTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             result.append(ConversationExecutionStep(
                 id: item.id,
@@ -291,11 +294,11 @@ public enum ConversationExecutionProjection {
                 state: state(item, isLatest: index == items.indices.last, runningTurn: runningTurn),
                 title: title(for: item),
                 detail: item.executionPlan?.schemaVersion == 1 || item.toolExecution?.schemaVersion == 1
-                    ? nil : (ConversationPresentationKind.isCommentary(type: item.type, presentationRole: item.presentationRole)
+                    ? nil : (commentary
                         ? item.text : detailPreview(item.text, excludingTitle: sourceTitle)),
                 plan: item.executionPlan?.schemaVersion == 1 ? item.executionPlan : nil,
                 tool: item.toolExecution?.schemaVersion == 1 ? item.toolExecution : nil,
-                changeSet: item.changeSet?.schemaVersion == 1 ? item.changeSet : nil, sourceType: item.type
+                changeSet: item.changeSet?.schemaVersion == 1 ? item.changeSet : nil, sourceType: item.type, isCommentary: commentary
             ))
         }
         return result

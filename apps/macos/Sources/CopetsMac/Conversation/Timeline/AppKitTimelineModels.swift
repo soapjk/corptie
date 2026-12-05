@@ -40,6 +40,8 @@ struct AppKitChatTimelineRow: Identifiable {
     var contentTopInset: CGFloat { isReplyProse ? 2 : MessageCardMetrics.contentInset }
     var bottomRowInset: CGFloat { isReplyProse && !isCommentary ? 6 : MessageCardMetrics.rowInset }
     var processParentID: String? = nil
+    var processPhases: [ExecutionPhase] = []
+    var phaseButtonAction: (() -> Void)?
     var phaseButtonTitle: String? = nil
     var processStep: NativeExecutionTimelineStep? = nil
     var hasVirtualProcessChildren = false
@@ -111,7 +113,13 @@ struct AppKitChatTimelineRow: Identifiable {
     var contentRevision: Int
     var nativeText: String
     let rawStatusText: String
-    let copyText: String
+    private let storedCopyText: String
+    var copyText: String {
+        if storedCopyText.isEmpty && isExpanded && !processSteps.isEmpty {
+            return ConversationExecutionProjection.plainText(for: processSteps)
+        }
+        return storedCopyText
+    }
     let nativeStyle: NativeStyle
     let title: String
     let metadata: String
@@ -189,7 +197,7 @@ struct AppKitChatTimelineRow: Identifiable {
         self.contentRevision = contentRevision
         self.nativeText = nativeText
         self.rawStatusText = rawStatusText
-        self.copyText = copyText
+        self.storedCopyText = copyText
         self.nativeStyle = nativeStyle
         self.title = title
         self.metadata = metadata

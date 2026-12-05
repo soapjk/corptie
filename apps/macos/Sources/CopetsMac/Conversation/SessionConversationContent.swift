@@ -593,9 +593,16 @@ struct SessionConversationSurface: View {
 
     @ViewBuilder
     private var conversationLayout: some View {
+        SessionConversationPage {
+            conversationTopChrome
+                .overlay(alignment: .bottom) {
+                    if showsHeader && !centersAssistantComposer {
+                        Divider().allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+        } conversation: {
         if centersAssistantComposer {
             VStack(spacing: 0) {
-                conversationTopChrome
                 Spacer(minLength: 16)
                 ConversationWelcomeView(isAssistant: true)
                     .padding(.horizontal, WorkbenchStyle.readingInset)
@@ -609,29 +616,18 @@ struct SessionConversationSurface: View {
         } else {
             standardConversationLayout
         }
+        }
     }
 
     private var standardConversationLayout: some View {
         ConversationRegionStack(floating: AnyView(floatingDock),
             floatingClearanceInset: usesJumpControlSlot ? ComposerQuickMessagesBar.jumpControlSize + floatingJumpGap : 0) {
-            messageViewport
+            messageViewportBody
         } accessory: {
             inputDock
         }
         .padding(1)
         .background(Color.white.opacity(0.001))
-    }
-
-    private var messageViewport: some View {
-        VStack(spacing: 0) {
-            conversationTopChrome
-                .overlay(alignment: .bottom) {
-                    if showsHeader {
-                        Divider().allowsHitTesting(false).accessibilityHidden(true)
-                    }
-                }
-            messageViewportBody
-        }
     }
 
     private var messageViewportBody: some View {
@@ -1263,7 +1259,9 @@ struct SessionConversationSurface: View {
         expandedProcessTurnIds = nextExpandedTurnIds
 
         if let index = cachedDisclosureRowIndices[turnId], cachedAppKitRows.indices.contains(index),
-           cachedAppKitRows[index].executionPlan?.taskId != nil {
+           cachedAppKitRows[index].executionPlan?.taskId != nil ||
+            (cachedAppKitRows[index].processCount != nil && !cachedAppKitRows[index].processSteps.isEmpty &&
+             cachedAppKitRows[index].images.isEmpty) {
             // The index and both heights were prepared with the data. Expanding
             // a checklist never reprojects the other messages or reads storage.
             var row = cachedAppKitRows[index]

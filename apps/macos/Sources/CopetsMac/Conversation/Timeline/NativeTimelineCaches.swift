@@ -288,6 +288,7 @@ final class NativeTimelineLayoutCache {
             }
         }
         struct ProcessBlock {
+            let structured: ExecutionStructuredStepPresentation?
             let step: NativeExecutionTimelineStep
             let attributedText: NSAttributedString
             let textHeight: CGFloat
@@ -348,13 +349,14 @@ final class NativeTimelineLayoutCache {
         let cardWidth = self.cardWidth(for: row, columnWidth: columnWidth, skin: skin,
             typography: typography, metrics: naturalWidthMetrics)
         let textWidth = max(20, cardWidth - ChatBubbleWidthPolicy.horizontalPadding)
-        let processBlocks: [Layout.ProcessBlock] = reusable?.processBlocks ?? (row.nativeStyle == .process && row.isExpanded
+        let processBlocks: [Layout.ProcessBlock] = reusable?.processBlocks ?? (row.nativeStyle == .process && row.isExpanded && !row.hasVirtualProcessChildren
             ? row.processSteps.map { step in
                 let structured = step.tool != nil || step.changeSet != nil
                     ? ExecutionStructuredStepPresentation(step: step) : nil
-                let detail = step.plan == nil && structured == nil ? ExecutionStepDetailPresentation(step: step) : nil
-                return Layout.ProcessBlock(step: step,
-                    attributedText: detail.map { NativeExecutionTimelineAttributedText.make(steps: [$0.displayedStep]) }
+                let detail = !step.isCommentary && step.plan == nil && structured == nil ? ExecutionStepDetailPresentation(step: step) : nil
+                return Layout.ProcessBlock(structured: structured, step: step,
+                    attributedText: step.isCommentary ? NativeMarkdownTextCache.shared.value(text: step.detail ?? step.title,
+                        style: .agent, typography: typography) : detail.map { NativeExecutionTimelineAttributedText.make(steps: [$0.displayedStep]) }
                         ?? NSAttributedString(string: ""), textHeight: 0,
                     hasOverflow: structured?.hasOverflow ?? detail?.hasOverflow ?? false)
             } : [])

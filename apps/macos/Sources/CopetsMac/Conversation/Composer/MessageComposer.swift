@@ -229,10 +229,10 @@ struct SessionMessageComposerSurface: View {
                 compactEditorRow
                     .frame(maxWidth: CompactComposerLayout.maximumWidth)
             } else {
-                ConversationComposerChrome(verticalPadding: 10, contentSpacing: 8, headerAtBottom: true) {
-                    composerToolbar
-                } content: {
+                SessionComposerLayout {
                     editorRow
+                } toolbar: {
+                    composerToolbar
                 }
                 .frame(maxWidth: .infinity)
                 .opacity(ComposerCreationTransition.shared.concealedSessionID == sessionId ? 0 : 1)
@@ -370,8 +370,9 @@ struct SessionMessageComposerSurface: View {
     }
 
     private var composerToolbar: some View {
-        HStack(spacing: 8) {
+        SessionComposerToolbar {
             moreMenu
+        } status: {
             ComposerStatusSurface(sessionID: sessionId, status: session?.executionTaskStatus, isReady: isReady,
                 notReadyReason: notReadyReason, activityStatus: activityStatus, renderInputs: renderInputs,
                 compact: toolbarCompact)
@@ -381,6 +382,7 @@ struct SessionMessageComposerSurface: View {
                     backendClient.usageController.invalidateConfiguration()
                     Task { await backendClient.usageController.loadUsage(for: sessionId) }
                 }
+        } controls: {
             if let session {
                 SessionComposerPermissionControl(session: session, backend: backendClient,
                     enabled: allowsActions && !sendingMessage, compact: toolbarCompact)
@@ -401,7 +403,6 @@ struct SessionMessageComposerSurface: View {
         } action: { preference in
             if let preference, preference != toolbarCompact { toolbarCompact = preference }
         }
-        .accessibilityIdentifier("conversation-composer-toolbar")
     }
 
     private var viewsHistoricalThread: Bool {

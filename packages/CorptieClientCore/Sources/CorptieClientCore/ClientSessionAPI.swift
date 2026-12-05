@@ -355,6 +355,7 @@ public struct ClientSessionCapabilities: Decodable, Sendable {
     public let send: Action
     public let stop: Action
     public let modelCatalogScope: String?
+    public let fork: Action?
     public let switchModel: Action?
     public let switchReasoning: Action?
     public let composer: Bool?

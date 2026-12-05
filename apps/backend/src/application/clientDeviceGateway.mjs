@@ -167,7 +167,7 @@ export class ClientDeviceGateway {
       const worktreeRepositoryJobs = /^\/client\/v1\/worktrees\/repositories\/([^/]+)\/integration-jobs$/.exec(path);
       const worktreeJob = /^\/client\/v1\/worktrees\/jobs\/([^/]+)$/.exec(path);
       const worktreeJobAction = /^\/client\/v1\/worktrees\/jobs\/([^/]+)\/actions\/([^/]+)$/.exec(path);
-      const conversation = /^\/client\/v1\/sessions\/([^/]+)\/(messages|message-deliveries|quick-messages|user-message-navigation|stop|capabilities|composer|conversation-commands|tasks|task-startup|read-receipt|images|resources|usage|approval|user-input|collaboration-confirmation)$/.exec(path);
+      const conversation = /^\/client\/v1\/sessions\/([^/]+)\/(fork|messages|message-deliveries|quick-messages|user-message-navigation|stop|capabilities|composer|conversation-commands|tasks|task-startup|read-receipt|images|resources|usage|approval|user-input|collaboration-confirmation)$/.exec(path);
       const commandReceipt = /^\/client\/v1\/commands\/([A-Za-z0-9_-]{8,128})$/.exec(path);
       const checklistRead=/^\/client\/v1\/tasks\/[^/]+\/execution-checklist$/.test(path)&&request.method==='GET';
       if(checklistRead&&[...url.searchParams.keys()].some(key=>key!=='planId'))throw deviceError('REQUEST_NOT_ALLOWED',403);
@@ -177,7 +177,7 @@ export class ClientDeviceGateway {
       if (url.search && !syncReceipt && !checklistRead && !progressRead && !resource && !search && !inventory && !taskHierarchy && !control && !eventV2 && !worktreeRepository
           && !/^\/client\/v1\/tasks\/[^/]+\/child-deliveries$/.test(path)
           && !(path === "/client/v1/provider-settings/task-creation" && request.method === "GET")
-          && !(["messages", "tasks", "task-startup", "images", "resources", "usage"].includes(conversation?.[2]) && request.method === "GET")) {
+          && !(["fork", "messages", "tasks", "task-startup", "images", "resources", "usage"].includes(conversation?.[2]) && request.method === "GET")) {
         throw deviceError("REQUEST_NOT_ALLOWED", 403);
       }
       if (request.method === "POST" && path === "/client/v1/pairing/claim") {
@@ -537,6 +537,22 @@ export class ClientDeviceGateway {
       if (conversation && this.sessionAPI) {
         let sessionId;
         try { sessionId = decodeURIComponent(conversation[1]); } catch { throw deviceError("INVALID_SESSION_ID", 400); }
+        if (conversation[2] === "fork") {
+          if (!this.resourceWritesAllowed || !this.sessionAPI.fork) throw deviceError("CAPABILITY_UNAVAILABLE", 403);
+          const resolved = await this.sessionAPI.session(sessionId);
+          if (request.method === "GET") {
+            if (url.searchParams.size !== 1 || !url.searchParams.get("itemId")) throw deviceError("INVALID_QUERY", 400);
+            const preview = await this.sessionAPI.fork.preview(resolved.sessionId, url.searchParams.get("itemId"));
+            this.authenticateRequest(request);
+            return reply(response, 200, preview);
+          }
+          if (request.method !== "POST") throw deviceError("REQUEST_NOT_ALLOWED", 405);
+          const input = await body(request, 8192);
+          if (this.authenticateRequest(request).deviceId !== identity.deviceId) throw deviceError("DEVICE_AUTH_CHANGED", 403);
+          const result = await this.sessionAPI.fork.create(resolved.sessionId, input);
+          this.authenticateRequest(request);
+          return reply(response, 201, { sessionID: result.session.id });
+        }
         if (conversation[2] === "task-startup" && ["GET", "POST"].includes(request.method)) {
           if (request.method === "GET" && (url.searchParams.getAll("taskId").length !== 1
               || [...url.searchParams.keys()].some(key => key !== "taskId"))) throw deviceError("INVALID_QUERY", 400);

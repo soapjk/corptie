@@ -112,9 +112,11 @@ final class ComposerShellPolicyTests: XCTestCase {
             .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/CopetsMac")
         let stop = try String(contentsOf: sources.appendingPathComponent("SessionComposerStopButton.swift"), encoding: .utf8)
         let send = try String(contentsOf: sources.appendingPathComponent("Conversation/Composer/MessageComposer.swift"), encoding: .utf8)
-        XCTAssertTrue(stop.contains("ComposerShellMetrics.actionHitEdge"))
-        XCTAssertTrue(send.contains(".frame(width: ComposerShellMetrics.actionHitEdge, height: ComposerShellMetrics.actionHitEdge)"))
-        XCTAssertFalse(stop.contains("compact ? ComposerShellMetrics.actionHitEdge : 44"))
+        let shared = try String(contentsOf: sources.appendingPathComponent("../../../../packages/CorptieConversation/Sources/CorptieConversation/SessionComposerLayout.swift"), encoding: .utf8)
+        XCTAssertTrue(stop.contains("ComposerStopControl("))
+        XCTAssertTrue(send.contains("ComposerSendControl("))
+        XCTAssertEqual(shared.components(separatedBy: ".frame(width: ComposerShellMetrics.actionHitEdge, height: ComposerShellMetrics.actionHitEdge)").count - 1, 2)
+        XCTAssertFalse(shared.contains("compact ? ComposerShellMetrics.actionHitEdge : 44"))
         XCTAssertEqual(ComposerShellMetrics.actionVisualEdge, 22)
     }
 

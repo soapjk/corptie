@@ -14,7 +14,7 @@ import { TaskCreationSettingsService } from "./taskCreationSettingsService.mjs";
 
 export function startClientDeviceGateway({
   modelCatalogScope,
-  store, storeSettings = store, messageStore, verificationBudgetService, executionChecklistService, environmentName, developmentPreview, worktreeIntegrationJobService, repositoryApplicationService, emitEvent,
+  store, storeSettings = store, messageStore, verificationBudgetService, executionChecklistService, sessionForkService, environmentName, developmentPreview, worktreeIntegrationJobService, repositoryApplicationService, emitEvent,
   readSessionTimelineWindow, getTimelineReadPool, requireAsyncSessionReference, sessionContextReferenceService,
   artifactService, scheduledSessionTaskService, turnObservability, agentProviderRegistry,
   switchSessionProvider, projectService, projectInitializationService, inspectTaskWorktree, reclaimTaskWorktree, readSessionWorktree, setWorktreeAutoFollow,
@@ -46,6 +46,7 @@ export function startClientDeviceGateway({
       emit: emitEvent
     }),
     sessionAPIFactory: () => new ClientSessionAPI({ store: messageStore, messageStore,
+      fork: developmentPreview ? null : sessionForkService,
       preparations: sessionPreparations,
       providerSettings: new TaskCreationSettingsService({ store: storeSettings, registry: agentProviderRegistry,
         sessions: sessionApplicationService, readOnly: developmentPreview }),

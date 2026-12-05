@@ -83,29 +83,6 @@ struct ComposerAttachmentsSurface: View {
 
 /// Only the trailing controls observe reduced motion and animate stop-button
 /// insertion. Builders are evaluated once per new value, never stored.
-struct ComposerActionSurface<Model: View, Stop: View, Send: View>: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let showsModel: Bool
-    let showsStop: Bool
-    private let model: Model
-    private let stop: Stop
-    private let send: Send
-
-    init(showsModel: Bool, showsStop: Bool, @ViewBuilder model: () -> Model,
-         @ViewBuilder stop: () -> Stop, @ViewBuilder send: () -> Send) {
-        self.showsModel = showsModel; self.showsStop = showsStop
-        self.model = model(); self.stop = stop(); self.send = send()
-    }
-
-    var body: some View {
-        HStack(spacing: 6) {
-            if showsModel { model }
-            if showsStop { stop.transition(.move(edge: .trailing).combined(with: .opacity)) }
-            send
-        }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: showsStop)
-    }
-}
 
 private struct ComposerImageChip: View {
     let imageURL: URL?
@@ -176,29 +153,6 @@ struct ComposerGlassActionBackground: View {
                         .strokeBorder(tint.opacity(0.2), lineWidth: 0.6)
                 }
         }
-    }
-}
-
-/// Shared by existing Sessions and the local new-conversation draft.
-struct ComposerSendControl: View {
-    let disabled: Bool
-    let busy: Bool
-    var expandedHitArea = false
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Group {
-                if busy { ProgressView().controlSize(.small) }
-                else { Image(systemName: "arrow.up").font(.system(size: 13, weight: .semibold)) }
-            }
-            .foregroundStyle(disabled ? Color.secondary : Color.white)
-            .frame(width: ComposerShellMetrics.actionHitEdge, height: ComposerShellMetrics.actionHitEdge)
-            .background(disabled ? Color.primary.opacity(0.06) : Color.accentColor, in: Circle())
-            .contentShape(Circle().inset(by: expandedHitArea ? -8 : 0))
-        }
-        .buttonStyle(.plain).disabled(disabled)
-        .accessibilityLabel(L10n("Send instruction"))
     }
 }
 

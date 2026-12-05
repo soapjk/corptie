@@ -3129,7 +3129,7 @@ function startBackendRuntime() {
   firstScreenMaintenance.run(() => worktreeAutoFollowService.start());
   startClientDeviceGateway({
     modelCatalogScope,
-    verificationBudgetService,executionChecklistService,
+    verificationBudgetService,executionChecklistService,sessionForkService,
     sessionAbilityPreferences,
     projectInitializationService,
     detailActionService, detailWritesAllowed: detailMigration.detailWritesAllowed,

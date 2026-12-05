@@ -364,7 +364,7 @@ final class BackendClient: ObservableObject {
             try await BackendClient.requestEarlierHistoryPage(at: url)
         }
     )
-    lazy var sessionForkAPI = SessionForkAPI(baseURL: baseURL, urlSession: .shared)
+    lazy var sessionForkAPI = SessionForkAPI(sdk: ClientSessionForkAPI(transport: CorptieAppEnvironment.backendTransport, route: .desktop))
     private lazy var workspaceActionAPI = RepositoryWorkspaceActionAPI(
         baseURL: baseURL, urlSession: .shared,
         errorMessage: { Self.errorMessage(from: $0) }

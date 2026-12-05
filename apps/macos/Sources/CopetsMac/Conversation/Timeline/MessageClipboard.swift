@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 extension AppKitChatTimelineRow {
     var canCopyMessage: Bool {
-        !images.isEmpty || copyText.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
+        !images.isEmpty || (isExpanded && !processSteps.isEmpty) || copyText.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
     }
 }
 

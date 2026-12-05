@@ -235,7 +235,7 @@ final class LegacyTimelineLayoutReference {
                 } else {
                     height = NativeTextKitLayout.height(of: value, width: blockWidth)
                 }
-                return Layout.ProcessBlock(step: step, attributedText: value,
+                return Layout.ProcessBlock(structured: structured, step: step, attributedText: value,
                     textHeight: height, hasOverflow: structured?.hasOverflow ?? presentation?.hasOverflow ?? false)
             } : []
         let attributed = !processBlocks.isEmpty || hasRichBlock ? NSAttributedString(string: "")

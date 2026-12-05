@@ -707,3 +707,36 @@ test("refresh token rotation grace period allows replaying previous refresh toke
     assert.equal(subsequent.deviceId, initial.deviceId);
   } finally { await f.close(); }
 });
+
+test("paired session fork uses the confirmed source and returns only the new session identifier", async () => {
+  const calls = [];
+  const identity = { deviceId: "paired-test" };
+  const gateway = new ClientDeviceGateway({ checkAdmin: () => false, authenticate: () => identity }, { sessionAPI: {
+    session: async id => ({ sessionId: id === "logical" ? "source" : id }),
+    fork: {
+      preview: async (id, item) => ({ sourceBindingId: id, sourceItemId: item }),
+      create: async (id, input) => {
+        calls.push([id, input]);
+        return { session: { id: "target", external: { private: true } } };
+      }
+    }
+  } });
+  const server = http.createServer((req, res) => void gateway.handle(req, res));
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const path = `http://127.0.0.1:${server.address().port}/client/v1/sessions/logical/fork`;
+    const headers = { authorization: "Bearer test", "content-type": "application/json" };
+    const preview = await fetch(path + "?itemId=reply", { headers });
+    assert.deepEqual(await preview.json(), { sourceBindingId: "source", sourceItemId: "reply" });
+    const input = { itemId: "reply", requestId: "fork-test", sourceBindingId: "source", title: "Branch", priority: "high" };
+    const created = await fetch(path, { method: "POST", headers, body: JSON.stringify(input) });
+    assert.equal(created.status, 201);
+    assert.deepEqual(await created.json(), { sessionID: "target" });
+    gateway.resourceWritesAllowed = false;
+    assert.equal((await fetch(path, { method: "POST", headers, body: JSON.stringify(input) })).status, 403);
+    assert.deepEqual(calls, [["source", input]]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+});

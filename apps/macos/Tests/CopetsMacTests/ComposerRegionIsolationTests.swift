@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import CorptieConversation
 import Observation
 import SwiftUI
 import XCTest

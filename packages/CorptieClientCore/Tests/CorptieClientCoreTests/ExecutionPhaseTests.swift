@@ -15,6 +15,25 @@ final class ExecutionPhaseTests: XCTestCase {
         XCTAssertTrue(ExecutionPhase.project([]).isEmpty)
     }
 
+    func testSharedSectionsExposeOnlyOpenedStepsAndKeepEarlierHeadingsReachable() {
+        let steps = (0..<8).map { ConversationExecutionStep(id: "step-\($0)", kind: .action,
+            state: $0 == 0 ? .failed : .completed, title: "Tool \($0)", detail: nil) }
+        let phases = ExecutionPhase.project(steps)
+        var disclosure = ExecutionPhaseDisclosure(phases: phases)
+        func sections() -> ExecutionPhaseSections {
+            ExecutionPhaseSections(steps: steps, phases: phases, disclosure: disclosure, language: "en")
+        }
+
+        XCTAssertEqual(sections().count, 5)
+        XCTAssertTrue(sections()[0].title.contains("1 failed"))
+        XCTAssertTrue(sections().allSatisfy { $0.visibleSteps.isEmpty })
+        sections()[1].toggle(in: &disclosure)
+        XCTAssertEqual(sections()[1].visibleSteps, 4..<5)
+        sections()[0].toggle(in: &disclosure)
+        XCTAssertEqual(sections().count, 8)
+        XCTAssertEqual(sections()[4].visibleSteps, 4..<5)
+    }
+
     func testReadingWindowDoesNotMoveWhenNewStepsArrive() {
         let steps = (0..<10).map { ConversationExecutionStep(id: "s\($0)", kind: .action, state: .completed,
             title: "Tool \($0)", detail: nil) }

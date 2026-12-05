@@ -276,7 +276,7 @@ struct MacSharedMessageTextCard: View {
     static func supports(_ row: AppKitChatTimelineRow) -> Bool {
         row.withdrawnMessageID == nil && (!row.attachedFailures.isEmpty || row.messageHandlers?.isEmpty == false || row.phaseButtonTitle != nil || row.processStep != nil || row.coordinationEvent != nil || row.coordinationProgress != nil || row.scheduledTrigger != nil || row.userInput != nil || row.executionPlan != nil || supportsProcess(row) || (row.nativeStyle != .process && (!row.showsHeader || row.scheduledMessageSource != nil) && !row.isCollaboration
             && row.collaborationRoute == nil && row.processCount == nil && row.expandableTurnId == nil
-            && (row.actions.allSatisfy { if case .locateMessage = $0.kind { return true }; return false } || (row.nativeStyle == .agent
+            && (row.actions.allSatisfy { switch $0.kind { case .locateMessage, .sendMessage: return true; default: return false } } || (row.nativeStyle == .agent
                 && (row.nativeText.contains("```corptie-chart") || row.nativeText.contains("|"))))
             && !row.showsCollaborationSentStatus
             && (row.images.isEmpty || row.nativeStyle == .user || row.nativeStyle == .agent)
@@ -431,29 +431,27 @@ private struct MacOrdinaryMessageCardRegion: View {
     }
 
     private var contentCard: some View {
-        MessageTextCard(messageID: messageID, role: style == .user ? .user : (isCommentary ? .commentary : .agent),
-            timestamp: "", showsActions: false,
-            actionsAlwaysVisible: false, cardWidth: cardWidth,
-            cardHeight: nil,
-            status: presentedMessageStatus, rendersStatusGlow: false,
-            surfaceRole: surfaceRole, scrollsContent: scrollsUserContent,
-            contentTopInset: contentTopInset
-                + (style == .user && !memoryMarkers.isEmpty ? AppKitChatTimelineRow.memoryMarkerInset : 0), copy: copy) {
-            VStack(alignment: .leading, spacing: 0) {
-                if let source = source {
-                    Label(source, systemImage: "clock").font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.secondary).lineLimit(1)
-                        .frame(height: 19, alignment: .topLeading)
-                }
-                if !images.isEmpty && (style == .user || blocks.isEmpty) {
-                    MacMessageAttachmentStrip(images: images, layout: imageLayout,
-                        geometryChanged: onImageGeometryChanged).padding(.bottom, (text.length > 0 || !blocks.isEmpty) ? MessageCardMetrics.contentSpacing : 0)
-                }
+        let reply = actions.first.flatMap { action -> AppKitChatTimelineRow.Action? in
+            if case .locateMessage = action.kind { return action }
+            return nil
+        }
+        let remaining = actions.dropFirst(reply == nil ? 0 : 1)
+        return ConversationOrdinaryMessageCard(id: messageID, fromUser: style == .user, commentary: isCommentary,
+            width: cardWidth, status: presentedMessageStatus, surface: surfaceRole, scrollsContent: scrollsUserContent,
+            topInset: contentTopInset + (style == .user && !memoryMarkers.isEmpty ? AppKitChatTimelineRow.memoryMarkerInset : 0),
+            source: source, copy: copy) {
+            if let reply { ConversationMessageReplySummary(label: reply.label) { performAction(reply) } }
+        } images: {
+            if !images.isEmpty {
+                MacMessageAttachmentStrip(images: images, layout: imageLayout, geometryChanged: onImageGeometryChanged)
+            }
+        } prose: { _ in
                 MacMessageProseRegion(text: text, blocks: blocks, animatesAppend: style == .agent,
                     width: cardWidth - 20,
                     baseDirectory: baseDirectory, contextMenu: contextMenu)
                     .fixedSize(horizontal: false, vertical: true)
-                if style == .user, let handlers, !handlers.isEmpty {
+        } handlers: {
+                if let handlers, !handlers.isEmpty {
                     MessageHandlerControl(handlers: handlers) { handler in
                         guard let id = handler.sessionId else { return }
                         if let job = handler.decisionJobId {
@@ -462,36 +460,17 @@ private struct MacOrdinaryMessageCardRegion: View {
                         } else { AppTabRouter.shared.openSession(id, source: .userSelection) }
                     }
                 }
-                if style != .user && !blocks.isEmpty && !images.isEmpty {
-                    MacMessageAttachmentStrip(images: images, layout: imageLayout,
-                        geometryChanged: onImageGeometryChanged).padding(.top, (text.length > 0 || !blocks.isEmpty) ? MessageCardMetrics.contentSpacing : 0)
-                }
-                if !actions.isEmpty {
-                    ScrollView(.horizontal) {
-                        HStack(spacing: 6) {
-                            ForEach(actions, id: \.id) { action in
-                                Button(action.label) { performAction(action) }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                    .tint(action.isDestructive ? .red : .accentColor)
-                                    .accessibilityIdentifier("chat.timeline.action.\(action.id)")
-                            }
-                        }
-                    }
-                    .scrollIndicators(.hidden)
+        } resources: {
+            if style != .user && !memoryMarkers.isEmpty { memoryMarkerControl }
+        } actions: {
+                if !remaining.isEmpty {
+                    ConversationMessageActions(remaining, label: \.label, destructive: \.isDestructive,
+                        identifier: { "chat.timeline.action." + $0.id }, perform: performAction)
                     .frame(width: cardWidth - 20, height: 30, alignment: .leading)
                     .padding(.top, 4)
                 }
-                if style != .user && !memoryMarkers.isEmpty {
-                    memoryMarkerControl
-                }
-            }
-            .background {
-                if style == .user {
-                    ConsoleOverlayScroller()
-                }
-            }
         }
+        .background { if style == .user { ConsoleOverlayScroller() } }
         .accessibilityActions {
             if canCopy {
                 Button(L10n("Copy Message"), action: copy)
@@ -820,55 +799,12 @@ private struct MacProcessBlockView: View {
     let block: NativeTimelineLayoutCache.Layout.ProcessBlock
     let cardWidth: CGFloat
     let baseDirectory: String?
-    @State private var showsFull = false
-
-    private var tint: Color {
-        switch block.step.state {
-        case .running: .accentColor
-        case .completed: .green
-        case .failed: .red
-        case .cancelled, .unknown: .secondary
-        }
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if let plan = block.step.plan {
-                IntrinsicCappedContent(maximumHeight: 300, content:
-                    ExecutionPlanChecklist(plan: plan).frame(width: cardWidth - 36, alignment: .leading))
-            } else if block.step.tool != nil || block.step.changeSet != nil {
-                ExecutionStructuredStepView(presentation: .init(step: block.step))
-                    .frame(width: cardWidth - 36, height: nil,
-                           alignment: .topLeading)
-            } else {
-                MeasuredMessageText(text: block.attributedText,
-                    size: nil,
-                    baseDirectory: baseDirectory)
-                    .frame(width: cardWidth - 36, height: nil)
-            }
-            if block.hasOverflow {
-                Button("查看完整内容") { showsFull = true }
-                    .font(.system(size: 9.5))
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.tint)
-                    .accessibilityIdentifier("execution-step-full-details")
-            }
+        ExecutionStepCard(step: block.step, isCommentary: block.step.isCommentary, structuredPresentation: block.structured,
+                          hasOverflow: block.hasOverflow) {
+            MeasuredMessageText(text: block.attributedText, size: nil, baseDirectory: baseDirectory)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 7)
-        .modifier(ConversationSkinSurface(role: .structured, radius: 8,
-            legacyFill: tint.opacity(0.045), legacyBorder: tint.opacity(0.16)))
-        .frame(width: cardWidth - 20, height: nil)
-        .popover(isPresented: $showsFull) {
-            ScrollView {
-                Text(ExecutionStepDetailPresentation.fullText(block.step))
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
-            }
-            .frame(width: 420, height: 320)
-        }
+        .frame(width: max(1, cardWidth - 20), alignment: .leading)
     }
 }
 

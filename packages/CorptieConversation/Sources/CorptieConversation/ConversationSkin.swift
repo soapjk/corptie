@@ -5,6 +5,8 @@ public enum ConversationSkin: String, CaseIterable, Sendable {
     case classic
     case codexFlat
 
+    public static let defaultSessionSkin = Self.codexFlat
+
     public var showsTimelineTimeSeparators: Bool { false }
 
     public func surface(for role: ConversationSurfaceRole) -> ConversationSurfaceStyle {

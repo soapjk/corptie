@@ -5,11 +5,15 @@ import CorptieClientCore
 
 struct TelegramTimeline: NSViewRepresentable {
     let input: AppKitChatTimelineView
+    @State private var disclosureSession: String?
+    @State private var disclosures: [String: ExecutionPhaseDisclosure] = [:]
+    @State private var disclosureRevision: UInt64 = 0
     @Environment(\.conversationSkin) private var skin
 
     @MainActor final class Coordinator: NSObject {
         var session: String?
         var revision: UInt64?
+        var disclosureRevision: UInt64 = 0
         var skin: ConversationSkin?
         var baseDirectory: String?
         var bottomCommand: Int?
@@ -133,9 +137,10 @@ struct TelegramTimeline: NSViewRepresentable {
                 guard range.location != NSNotFound, range.length > 0 else { return }
                 let index = min(table.count, NSMaxRange(range)) - 1
                 guard index > 0, let item = table.optionalItem(at: index) as? TelegramTimelineItem else { return }
-                let rect = table.rectOf(index: index)
+                let anchor = item.row.processParentID.flatMap { table.item(stableId: $0) as? TelegramTimelineItem } ?? item
+                let rect = table.rectOf(index: anchor.index)
                 let viewport = table.clipView.bounds
-                let position = AppKitChatTimelinePosition(rowID: item.row.id,
+                let position = AppKitChatTimelinePosition(rowID: anchor.row.id,
                     offset: Double(rect.maxY - viewport.maxY + table.contentInsets.top),
                     absoluteScrollY: Double(max(0, table.documentSize.height - viewport.maxY)),
                     followsLatest: table.isAtBottom)
@@ -223,6 +228,57 @@ struct TelegramTimeline: NSViewRepresentable {
         coordinator.positionChanged = nil
     }
 
+    private func processRows(_ source: [AppKitChatTimelineRow]) -> [AppKitChatTimelineRow] {
+        var rows: [AppKitChatTimelineRow] = []
+        rows.reserveCapacity(source.count)
+        for row in source {
+            guard row.isExpanded, row.images.isEmpty, row.processCount != nil, !row.processPhases.isEmpty else {
+                rows.append(row)
+                continue
+            }
+            var header = row
+            header.nativeText = ""
+            header.hasVirtualProcessChildren = true
+            rows.append(header)
+            let phases = row.processPhases
+            let disclosure = (disclosureSession == input.sessionID ? disclosures[row.id] : nil)
+                ?? ExecutionPhaseDisclosure(phases: phases)
+            let parentID = row.id
+            let scope = input.sessionID
+            let language = row.processLanguageCode ?? AppLanguageController.shared.languageCode
+            for section in ExecutionPhaseSections(steps: row.processSteps, phases: phases,
+                                                   disclosure: disclosure, language: language) {
+                let id = parentID + "/" + section.id
+                var button = AppKitChatTimelineRow(id: id, contentRevision: row.contentRevision,
+                    nativeText: "", copyText: "", nativeStyle: .process, title: "", metadata: "",
+                    expandableTurnId: id, isExpanded: section.expanded, showsHeader: false)
+                button.phaseButtonTitle = section.title
+                button.phaseButtonAction = { [session = $disclosureSession, states = $disclosures, revision = $disclosureRevision] in
+                    if session.wrappedValue != scope {
+                        states.wrappedValue.removeAll()
+                        session.wrappedValue = scope
+                    }
+                    var next = states.wrappedValue[parentID] ?? disclosure
+                    section.toggle(in: &next)
+                    states.wrappedValue[parentID] = next
+                    revision.wrappedValue &+= 1
+                }
+                button.processParentID = parentID
+                rows.append(button)
+                for step in row.processSteps[section.visibleSteps] {
+                    var child = AppKitChatTimelineRow(id: row.id + "/step/" + step.id,
+                        contentRevision: row.contentRevision, nativeText: "", copyText: "",
+                        nativeStyle: .process, title: "", metadata: "", expandableTurnId: nil,
+                        isExpanded: true, processSteps: [step], showsHeader: false)
+                    child.processParentID = row.id
+                    child.processStep = step
+                    rows.append(child)
+                }
+            }
+        }
+        return rows
+    }
+
     func updateNSView(_ table: TableView, context: Context) {
         let state = context.coordinator
         state.positionChanged = input.onPositionChange
@@ -271,13 +327,14 @@ struct TelegramTimeline: NSViewRepresentable {
             input.navigationRowID != nil && state.navigationRevision != input.navigationRevision ||
             input.searchRowID != nil && state.searchRevision != input.searchRowRevision ||
             input.scrollToTurnID != nil && state.turnRevision != input.scrollToTurnRevision)
-        let rowsChanged = newSession || presentationChanged || needsHistoryTarget || input.contentRevision == nil || state.revision != input.contentRevision
+        let rowsChanged = disclosureRevision != state.disclosureRevision || newSession || presentationChanged || needsHistoryTarget || input.contentRevision == nil || state.revision != input.contentRevision
         if rowsChanged {
             let old = state.remainingPrefix == 0 ? state.models : Array(state.models.dropFirst(state.remainingPrefix))
             let preparingHistory = state.remainingPrefix > 0
             state.stopHistoryPreparation()
             state.remainingPrefix = 0
-            var next = input.rows
+            let projected = processRows(input.rows)
+            var next = projected
             let measurement = state.measurement
             var deleted: [Int] = []
             var inserted: [(Int, TableRowItem)] = []
@@ -339,6 +396,8 @@ struct TelegramTimeline: NSViewRepresentable {
                         nextRemoved = removed.next()
                     }
                     if presentationChanged || old[previous].contentRevision != next[index].contentRevision
+                        || old[previous].isExpanded != next[index].isExpanded
+                        || old[previous].phaseButtonTitle != next[index].phaseButtonTitle
                         || old[previous].replyIdentity != next[index].replyIdentity
                         || old[previous].showsReplyActions != next[index].showsReplyActions {
                         updated.append((index, item(index)))
@@ -354,7 +413,7 @@ struct TelegramTimeline: NSViewRepresentable {
             let replacements = updated.reversed().map { (next.count - $0.0, $0.1) }
             if !removals.isEmpty || !additions.isEmpty || !replacements.isEmpty {
                 table.merge(with: TableUpdateTransition(deleted: removals, inserted: additions, updated: replacements,
-                    state: atBottom ? .down(false) : .saveVisible(.upper, false)))
+                    state: atBottom && disclosureRevision == state.disclosureRevision ? .down(false) : .saveVisible(.upper, false)))
             }
             if input.awaitsFirstSubmission,
                let user = inserted.first(where: { next[$0.0].nativeStyle == .user }) {
@@ -365,9 +424,10 @@ struct TelegramTimeline: NSViewRepresentable {
                 // A single delivery may already include the reply's process row.
                 submissionAnchor = next[inserted[userIndex].0].id
             }
-            state.models = input.rows
+            state.models = projected
+            state.disclosureRevision = disclosureRevision
             if state.remainingPrefix > 0 {
-                let rows = input.rows
+                let rows = projected
                 let rowInput = input
                 let appearance = skin
                 state.scheduleHistory(in: table) { [weak table] index in
@@ -380,7 +440,7 @@ struct TelegramTimeline: NSViewRepresentable {
             state.skin = skin
             state.baseDirectory = input.baseDirectory
         }
-        state.updateProcessClock(in: table, rows: input.rows, enabled: input.canAdvanceProcessClock, rowsChanged: rowsChanged)
+        state.updateProcessClock(in: table, rows: state.models, enabled: input.canAdvanceProcessClock, rowsChanged: rowsChanged)
         // Apply explicit navigation after reading-space settlement. A merge
         // preserves the previous reading anchor, including for an empty diff.
         if (jump && !newSession) || submissionAnchor != nil {
@@ -426,6 +486,28 @@ struct TelegramTimeline: NSViewRepresentable {
 
 private final class TelegramTimelineTableView: TableView {
     var didLayoutViewport: ((TableView) -> Void)?
+    override func scrollWheel(with event: NSEvent) {
+        guard !event.hasPreciseScrollingDeltas, event.phase.isEmpty, event.momentumPhase.isEmpty,
+              event.scrollingDeltaX == 0, event.scrollingDeltaY != 0,
+              !event.modifierFlags.contains(.shift), !event.modifierFlags.contains(.control),
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+              clipView.layer != nil else {
+            super.scrollWheel(with: event)
+            return
+        }
+        let delta = event.scrollingDeltaY * verticalLineScroll * (documentView?.isFlipped == true ? -1 : 1)
+        let presented = clipView.layer?.presentation()?.bounds.minY ?? clipView.bounds.minY
+        var proposed = clipView.bounds
+        if let destination = clipView.destination, (destination.y - presented) * delta >= 0 {
+            proposed.origin.y = destination.y
+        } else {
+            proposed.origin.y = presented
+        }
+        proposed.origin.y += delta
+        let target = clipView.constrainBoundsRect(proposed).origin
+        clipView.scroll(to: target, animated: true, timingFunction: .easeOut, duration: 0.14)
+    }
+
     override func layout() {
         super.layout()
         didLayoutViewport?(self)
@@ -493,13 +575,32 @@ fileprivate final class TelegramTimelineItem: TableRowItem, @unchecked Sendable 
         if scopedRow.sessionID == nil { scopedRow.sessionID = input.sessionID }
         self.row = scopedRow
         baseDirectory = input.baseDirectory
-        toggle = input.onToggleExpansion
+        if let action = row.phaseButtonAction {
+            toggle = { _ in action() }
+        } else {
+            toggle = input.onToggleExpansion
+        }
         action = input.onAction
         self.skin = skin
         centersReadingLane = input.centersReadingLane && input.reservesVerticalScrollerGutter
         self.measurement = measurement
         super.init(NSSize(width: width, height: 0), stableId: row.id)
+        if row.processStep != nil { measured = 60 }
         _ = makeSize(width)
+    }
+
+    @MainActor func prepareMountedHeight(width: CGFloat) {
+        guard row.processStep != nil else { return }
+        let lane = readingLane(viewportWidth: width)
+        guard lane.width > 0, measuredLaneWidth != lane.width else { return }
+        let previous = measured
+        measured = measurement.height(of: self, width: lane.width)
+        measuredLaneWidth = lane.width
+        guard measured != previous else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let table = self.table, table.item(stableId: self.stableId) === self else { return }
+            self.noteHeightOfRow(animated: false)
+        }
     }
 
     @MainActor func cell(width: CGFloat, reusing existing: (NSTableCellView & AppKitChatRowRendering)? = nil) -> NSTableCellView & AppKitChatRowRendering {
@@ -540,7 +641,7 @@ fileprivate final class TelegramTimelineItem: TableRowItem, @unchecked Sendable 
         MainActor.assumeIsolated {
             let lane = readingLane(viewportWidth: width)
             // A wider viewport can move a capped reading lane without rewrapping its text.
-            guard measuredLaneWidth != lane.width else { return }
+            guard (row.processStep == nil || view != nil), measuredLaneWidth != lane.width else { return }
             measuredImageGeometries = row.imageGeometries
             measured = measurement.height(of: self, width: lane.width)
             measuredLaneWidth = lane.width
@@ -557,6 +658,7 @@ private final class TelegramTimelineRow: TableRowView {
         let sameItem = self.item === item
         super.set(item: item, animated: animated)
         guard let model = item as? TelegramTimelineItem else { return }
+        model.prepareMountedHeight(width: bounds.width)
         let lane = model.readingLane(viewportWidth: bounds.width)
         let frame = NSRect(x: lane.minX, y: 0, width: lane.width, height: bounds.height)
         // A repeated SDK assignment of the identical immutable text item needs no new host root.

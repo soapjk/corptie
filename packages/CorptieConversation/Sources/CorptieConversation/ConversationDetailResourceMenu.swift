@@ -21,6 +21,13 @@ public struct ConversationDetailResourceMenu: View {
     }
     let items: [Item]
     public init(items: [Item]) { self.items = items }
+    public init(canAddReference: Bool, canOpenResources: Bool, addReference: @escaping @MainActor () -> Void,
+                manageMemory: (@MainActor () -> Void)?, openResources: @escaping @MainActor () -> Void) {
+        var items = [Item(.addReference, available: canAddReference, perform: addReference)]
+        if let manageMemory { items.append(Item(.manageMemory, available: canOpenResources, perform: manageMemory)) }
+        items.append(Item(.resources, available: canOpenResources, perform: openResources))
+        self.items = items
+    }
     public var body: some View {
         Menu {
             ForEach(items) { item in
