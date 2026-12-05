@@ -154,13 +154,7 @@ struct ChatUsageBar: View {
     private var usageItems: some View {
         if !isDraft, contextSupported != false, let context = usage?.context?.displayValues {
             ConversationComposerUsageSlot {
-                SessionUsageItem(
-                    icon: "text.alignleft",
-                    value: "\(SessionUsagePolicy.percent(context.percent))%",
-                    progress: context.percent / 100,
-                    color: SessionMetaPalette.color(for: SessionUsagePolicy.contextTone(usedPercent: context.percent)),
-                    numericValue: context.used, compact: compact
-                )
+                SessionUsageItem.context(used: context.used, percent: context.percent)
             }
             .help("\(L10n("Context")): \(SessionUsagePolicy.exactTokens(context.used)) / \(SessionUsagePolicy.exactTokens(context.window))")
             .accessibilityLabel("\(L10n("Context")): \(SessionUsagePolicy.exactTokens(context.used)) / \(SessionUsagePolicy.exactTokens(context.window))")
