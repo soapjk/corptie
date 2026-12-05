@@ -262,7 +262,7 @@ public struct SessionUsageRing: View {
     }
 }
 
-/// Ring plus its value: `text.alignleft used/window` for context, `bolt.fill 62%` for quota.
+/// Ring and percentage for context usage or remaining quota.
 public struct SessionUsageItem: View {
     private let icon: String
     private let value: String
@@ -283,6 +283,12 @@ public struct SessionUsageItem: View {
         self.numericValue = numericValue ?? progress
     }
 
+    public static func context(used: Double, percent: Double) -> Self {
+        Self(icon: "text.alignleft", value: "\(SessionUsagePolicy.percent(percent))%",
+             progress: percent / 100, color: SessionMetaPalette.color(for: SessionUsagePolicy.contextTone(usedPercent: percent)),
+             numericValue: used)
+    }
+
     public var body: some View {
         HStack(spacing: 4) {
             SessionUsageRing(icon: icon, progress: progress, color: color)
@@ -299,10 +305,15 @@ public struct SessionUsageItem: View {
 public struct ConversationComposerUsageSlot<Content: View>: View {
     private let content: Content
 
-    public init(@ViewBuilder content: () -> Content) { self.content = content() }
+    private let compact: Bool
+
+    public init(compact: Bool = false, @ViewBuilder content: () -> Content) {
+        self.compact = compact
+        self.content = content()
+    }
 
     public var body: some View {
-        content.padding(.horizontal, 10).frame(height: 32)
+        content.padding(.horizontal, compact ? 2 : 10).frame(height: 32)
     }
 }
 

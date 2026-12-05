@@ -26,7 +26,7 @@ struct PadThreadMetaView: View {
             readinessMessage: SessionReadinessPresentation.message(code: reason?.code, fallback: reason?.message),
             readinessCode: reason?.code,
             executionState: SessionExecutionState(executionStatus: executionStatus),
-            activity: activity
+            activity: activity, compact: compactUsage
         ) {
             if let usage {
                 PadUsageBar(usage: usage, compact: compactUsage, refreshAccount: refreshAccount)
@@ -62,13 +62,8 @@ private struct PadUsageBar: View {
                 let used = SessionUsagePolicy.contextUsed(usedTokens: context.usedTokens.map(Double.init),
                                                           contextWindow: Double(window), remainingTokens: Double(remaining))
                 let usedPercent = SessionUsagePolicy.contextUsedPercent(reported: context.usedPercent, used: used, contextWindow: Double(window))
-                ConversationComposerUsageSlot {
-                    SessionUsageItem(
-                        icon: "text.alignleft",
-                        value: "\(SessionUsagePolicy.exactTokens(used))/\(SessionUsagePolicy.exactTokens(Double(window)))",
-                        progress: usedPercent / 100,
-                        color: SessionMetaPalette.color(for: SessionUsagePolicy.contextTone(usedPercent: usedPercent)),
-                        numericValue: used)
+                ConversationComposerUsageSlot(compact: compact) {
+                    SessionUsageItem.context(used: used, percent: usedPercent)
                 }
                 .accessibilityLabel("Context: \(SessionUsagePolicy.exactTokens(used)) / \(SessionUsagePolicy.exactTokens(Double(window))) · \(SessionUsagePolicy.percent(usedPercent, maximumFractionDigits: 2))% used")
                 .accessibilityIdentifier("conversation-usage-context")
@@ -117,7 +112,7 @@ private struct PadUsageBar: View {
     }
 
     private func quotaSlot(remaining: Double) -> some View {
-        ConversationComposerUsageSlot {
+        ConversationComposerUsageSlot(compact: compact) {
             SessionUsageItem(
                 icon: "bolt.fill",
                 value: "\(SessionUsagePolicy.percent(remaining))%",

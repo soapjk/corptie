@@ -18,6 +18,21 @@ struct ComposerShellMetricsTests {
     }
 
     #if os(macOS)
+    @Test @MainActor func toolbarKeepsActionsAndContextInOneRow() {
+        func height(at width: CGFloat) -> CGFloat {
+            let toolbar = SessionComposerToolbar {
+                Color.clear.frame(width: 28, height: 28)
+            } status: {
+                SessionUsageItem.context(used: 198059, percent: 76.65)
+            } controls: {
+                Color.clear.frame(width: 165, height: 28)
+            }
+            return NSHostingView(rootView: toolbar.frame(width: width)).fittingSize.height
+        }
+        #expect(height(at: 320) == 28)
+        #expect(height(at: 600) == 28)
+    }
+
     @Test @MainActor func quickMessageRowStaysCompactWhenViewportIsTall() {
         let host = NSHostingView(rootView: ConversationQuickMessages(
             items: ClientQuickMessage.defaults, enabled: true, send: { _ in }))

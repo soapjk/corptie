@@ -36,6 +36,7 @@ public struct SessionComposerToolbar<More: View, Status: View, Controls: View>: 
             status.frame(maxWidth: .infinity, alignment: .leading)
             controls
         }
+        .lineLimit(1)
         .accessibilityIdentifier("conversation-composer-toolbar")
     }
 }
