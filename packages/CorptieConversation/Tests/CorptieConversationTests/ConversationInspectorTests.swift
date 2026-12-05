@@ -16,8 +16,7 @@ struct ConversationInspectorTests {
             "apps/macos/Sources/CopetsMac/Conversation/ConversationHeader.swift"), encoding: .utf8)
         let mobile = try String(contentsOf: root.appendingPathComponent(
             "apps/ipad/Sources/CorptieMobileApp.swift"), encoding: .utf8)
-        #expect(desktop.contains("hasPendingScheduledWake: session?.taskId.flatMap"))
-        #expect(desktop.contains("entityClient.tasks.first { $0.id == id } }?.hasPendingScheduledWake == true"))
+        #expect(desktop.contains("session?.showsScheduledWake(in: entityClient.tasks) == true"))
         #expect(desktop.contains("if hasPendingScheduledWake {"))
         #expect(desktop.contains("ConsoleScheduledWakeIcon(isActive: scenePhase == .active && isPresentationActive)"))
         #expect(mobile.contains("let task = workspace.tasks.first(where: { $0.id == session?.taskId })"))

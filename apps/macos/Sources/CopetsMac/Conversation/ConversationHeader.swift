@@ -17,6 +17,14 @@ extension EnvironmentValues {
     }
 }
 
+extension TaskSession {
+    func showsScheduledWake(in tasks: [CorptieTask]) -> Bool {
+        if hasPendingScheduledWake == true { return true }
+        guard let taskId else { return false }
+        return tasks.first { $0.id == taskId }?.hasPendingScheduledWake == true
+    }
+}
+
 /// Legacy observation stays outside the value-only header used by retained pages.
 struct DetailHeaderView: View {
     let session: TaskSession?
@@ -32,7 +40,7 @@ struct DetailHeaderView: View {
             activity: activity, backendClient: backendClient,
             repositoryStatus: supplementaryData.selectedSessionID == session?.id ? supplementaryData.selectedRepositoryWorktreeStatus : nil,
             showsHistoricalThread: backendClient.sessionSelectionController.selectedSessionID == session?.id && backendClient.viewingHistoricalThreadId != nil,
-            hasPendingScheduledWake: session?.taskId.flatMap { id in entityClient.tasks.first { $0.id == id } }?.hasPendingScheduledWake == true,
+            hasPendingScheduledWake: session?.showsScheduledWake(in: entityClient.tasks) == true,
             providers: modelCatalog.agentProviders)
     }
 }
