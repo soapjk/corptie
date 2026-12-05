@@ -11,6 +11,8 @@ struct CorptieLoadingLogoTests {
                                           backing: .buffered, defer: false)
         window.contentView = view
         let artwork = try #require(view.layer?.sublayers?.first)
+        #expect(artwork.sublayers?.count == 1)
+        #expect(artwork.backgroundColor == nil)
         let tie = try #require(artwork.sublayers?.last)
         let knot = try #require(tie.sublayers?.last as? CAShapeLayer)
         let fabric = try #require(tie.sublayers?[1])

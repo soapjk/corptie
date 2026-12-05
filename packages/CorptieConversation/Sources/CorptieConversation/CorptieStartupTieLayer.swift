@@ -10,15 +10,6 @@ public final class CorptieStartupTieLayer: CALayer {
     public override init() {
         super.init()
         bounds = CGRect(x: 0, y: 0, width: Self.designSize, height: Self.designSize)
-        let tile = CAGradientLayer()
-        tile.frame = bounds.insetBy(dx: 16, dy: 16)
-        tile.cornerRadius = 48
-        tile.colors = [color(0x207D94), color(0x1C3E66), color(0x302054)]
-        tile.locations = [0, 0.46, 1]
-        tile.startPoint = .zero
-        tile.endPoint = CGPoint(x: 0.82, y: 1)
-        addSublayer(tile)
-
         let tie = CALayer()
         tie.frame = bounds
         tie.setAffineTransform(CGAffineTransform(rotationAngle: 8 * .pi / 180))

@@ -252,16 +252,16 @@ struct FirstRunSetupRoot<Content: View>: View {
             if let migration, migration.active {
                 Text("\(L10n("正在升级数据库，请稍候…"))  \(migration.completed) / \(migration.total)")
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.white.opacity(0.72))
                     .accessibilityValue(migration.phaseLabel)
             } else {
                 Text(L10n("正在准备本地数据…"))
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.white.opacity(0.72))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(LinearGradient(colors: [Color(red: 0.025, green: 0.055, blue: 0.07), .black, Color(red: 0.045, green: 0.03, blue: 0.07)], startPoint: .topLeading, endPoint: .bottomTrailing).ignoresSafeArea())
     }
 
     private var setupPage: some View {

@@ -52,10 +52,10 @@ struct CorptieMobileApp: App {
                             .accessibilityHidden(true)
                         Text("正在准备数据…")
                             .font(.callout)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.white.opacity(0.72))
                     }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+                        .background(LinearGradient(colors: [Color(red: 0.025, green: 0.055, blue: 0.07), .black, Color(red: 0.045, green: 0.03, blue: 0.07)], startPoint: .topLeading, endPoint: .bottomTrailing).ignoresSafeArea())
                 } else {
                     PairingView(connection: connection)
                 }
