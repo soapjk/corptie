@@ -118,7 +118,7 @@ private struct ResidentSessionPageHeader: View {
         SessionConversationHeaderSurface(session: inputs.session, historicalWorkspacePath: inputs.timelineSnapshot?.cwd,
             backendClient: backend, repositoryStatus: inputs.repositoryStatus,
             showsHistoricalThread: inputs.historicalThreadID != nil,
-            hasPendingScheduledWake: inputs.tasks.first { $0.id == inputs.session.taskId }?.hasPendingScheduledWake == true,
+            hasPendingScheduledWake: inputs.session.showsScheduledWake(in: inputs.tasks),
             providers: inputs.providers, renderInputs: inputs)
     }
 }
