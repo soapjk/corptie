@@ -789,6 +789,10 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(creation.contains("ComposerProviderModelPicker(context: .draft"))
         #expect(creation.contains("ComposerModelPickerButton("))
         #expect(picker.contains("backend.switchComposerProvider(session:"))
+        let mobile = try source(named: "../../../ipad/Sources/PadComposer.swift")
+        #expect(picker.contains("ConversationModelPicker(search:"))
+        #expect(mobile.contains("ConversationModelPicker(search:"))
+        #expect(mobile.contains("adapter.select(.provider, browsed)"))
     }
 
     @Test

@@ -175,7 +175,7 @@ struct PadComposer<Header: View>: View {
                 header()
             } controls: {
                 ComposerActionSurface(showsModel: workspace.capabilities?.composer == true, showsStop: canStop) {
-                    PadModelMenu(connection: connection, workspace: workspace,
+                    PadModelMenu(connection: connection, workspace: workspace, sessionID: sessionID,
                                  maxWidth: ComposerShellMetrics.modelMenuMaxWidth(composerWidth: composerWidth))
                 } stop: {
                     stopButton
@@ -505,6 +505,14 @@ private struct PadComposerWidthKey: PreferenceKey {
 private struct PadModelMenu: View {
     let connection: PadConnection
     @Bindable var workspace: PadWorkspace
+    let sessionID: String
+    @State private var browsed: String?
+    @State private var search = ""
+    @State private var failure: String?
+    private var store: PadInspectorStore { workspace.inspectorStore(for: sessionID) }
+    private var adapter: PadDetailConfigurationAdapter {
+        .init(store: store, workspace: workspace, connection: connection, sessionID: sessionID)
+    }
     let maxWidth: CGFloat
 
     private var configuration: ClientComposerConfiguration? { workspace.composerConfiguration }
@@ -544,23 +552,37 @@ private struct PadModelMenu: View {
         .accessibilityIdentifier("conversation-composer-model")
         .popover(isPresented: $isPresented) {
             NavigationStack {
-                List {
-                    Section("模型") {
-                        if let configuration {
-                            ForEach(configuration.models) { model in
+                let provider = adapter.configuration.provider
+                ConversationModelPicker(search: $search, searchTitle: "搜索模型", refreshTitle: "刷新模型",
+                    refresh: { Task { await adapter.reload() } }) {
+                    ForEach(provider.choices) { choice in
+                        Button(choice.title) { browsed = choice.id; search = ""; failure = nil }
+                            .disabled(!choice.available && choice.id != provider.id)
+                            .foregroundStyle((browsed ?? provider.id) == choice.id ? Color.accentColor : .primary)
+                    }
+                } models: {
+                    if let browsed, browsed != provider.id {
+                        Button("使用此 Provider") {
+                            Task {
+                                do {
+                                    try await adapter.select(.provider, browsed)
+                                    await adapter.reload()
+                                } catch { failure = error.localizedDescription }
+                            }
+                        }.disabled(!provider.canSelect)
+                    } else {
+                        ForEach(configuration?.models ?? []) { model in
+                            if search.isEmpty || model.name.localizedCaseInsensitiveContains(search)
+                                || model.id.localizedCaseInsensitiveContains(search) {
                                 option(model.name, icon: "cpu", selected: model.id == currentModelID) {
                                     await workspace.configureComposer(connection, update: ["model": model.id])
-                                }
+                                }.disabled(configuration?.switchModel.available != true)
                             }
-                            .disabled(!configuration.switchModel.available)
-                        }
-                        if configuration?.models.isEmpty != false {
-                            Text(workspace.configuringComposer ? "正在加载模型…" : "暂无可用模型")
-                                .foregroundStyle(.secondary)
                         }
                     }
-                    if !reasoningLevels.isEmpty {
-                        Section("推理强度") {
+                } options: {
+                    if (browsed ?? provider.id) == provider.id, !reasoningLevels.isEmpty {
+                        Menu("推理强度 · " + ComposerModelLabel.reasoningTitle(currentReasoningLevel)) {
                             ForEach(reasoningLevels, id: \.self) { level in
                                 option(ComposerModelLabel.reasoningTitle(level), icon: "brain",
                                        selected: level == currentReasoningLevel) {
@@ -569,17 +591,16 @@ private struct PadModelMenu: View {
                             }
                         }
                     }
+                    if let note = failure ?? store.error { Text(note).font(.caption) }
                 }
-                .disabled(workspace.configuringComposer)
+                .disabled(workspace.configuringComposer || store.busy)
+                .task {
+                    browsed = nil; search = ""; failure = nil
+                    await store.observe(sessionID: sessionID, connection: connection)
+                }
                 .navigationTitle("模型设置")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("刷新模型", systemImage: "arrow.clockwise") {
-                            Task { await workspace.configureComposer(connection) }
-                        }
-                        .disabled(workspace.configuringComposer)
-                    }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("完成") { isPresented = false }
                     }

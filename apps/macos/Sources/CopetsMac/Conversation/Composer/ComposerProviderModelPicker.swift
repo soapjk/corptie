@@ -1,4 +1,5 @@
 import SwiftUI
+import CorptieConversation
 
 enum ComposerModelPickerContext {
     case session(TaskSession)
@@ -51,9 +52,8 @@ struct ComposerProviderModelPicker<Options: View>: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 3) {
+        ConversationModelPicker(search: $search, searchTitle: L10n("Search models"), refreshTitle: L10n("Reload models"),
+            refresh: { reload += 1 }) {
                     ForEach(providers) { provider in
                         Button {
                             browsed = provider.id
@@ -75,24 +75,7 @@ struct ComposerProviderModelPicker<Options: View>: View {
                         .accessibilityAddTraits(target == provider.id ? .isSelected : [])
                         .disabled(!provider.matches(context.provider) && context.session?.canSwitchProviderNow == false)
                     }
-                }.padding(6)
-            }.frame(width: 122)
-            Divider()
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    TextField(L10n("Search models"), text: $search)
-                    Button { reload += 1 } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 12))
-                            .frame(width: 22, height: 22)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(L10n("Reload models"))
-                    .help(L10n("Reload models"))
-                }
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
+        } models: {
                         if case .draft = context {
                             Button(L10n("默认模型")) { apply(nil) }
                                 .buttonStyle(.link)
@@ -115,17 +98,15 @@ struct ComposerProviderModelPicker<Options: View>: View {
                             if loadedID != target && loadError == nil { ProgressView().controlSize(.small) }
                             else if loadError == nil { Text(L10n("No matching models")).foregroundStyle(.secondary) }
                         }
-                    }
-                }
+        } options: {
                 if current { options() }
                 if current, let session = context.session, session.status == .running || session.status == .blocked {
                     Text(L10n("Model and reasoning changes apply next turn."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if let message = note ?? loadError { Text(message).font(.caption).textSelection(.enabled) }
-            }.padding(10).frame(width: 240)
         }
-        .frame(height: 285)
+        .frame(width: 363, height: 285)
         .disabled(applying || context.session?.external?.providerSwitchInFlight == true)
         .task(id: reload) {
             if catalog.agentProviders.isEmpty {
