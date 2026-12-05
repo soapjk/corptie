@@ -3,8 +3,7 @@ import CorptieConversation
 import QuartzCore
 import SwiftUI
 
-/// Code-drawn, transparent startup mark. Only the two group transforms animate;
-/// no timer or per-frame SwiftUI state updates are needed.
+/// Native startup mark with window-aware playback.
 struct CorptieLoadingLogo: NSViewRepresentable {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -24,7 +23,7 @@ struct CorptieLoadingLogo: NSViewRepresentable {
 }
 
 final class CorptieLoadingLogoView: NSView {
-    private let artwork = CorptieLogoArtworkLayer()
+    private let artwork = CorptieStartupTieLayer()
     private var reduceMotion = false
 
     override var isFlipped: Bool { true }
@@ -35,7 +34,6 @@ final class CorptieLoadingLogoView: NSView {
         layer = CALayer()
         layer?.isGeometryFlipped = true
         layer?.addSublayer(artwork)
-        updateColors()
         setAccessibilityElement(true)
         setAccessibilityRole(.image)
         setAccessibilityLabel("Corptie")
@@ -48,7 +46,7 @@ final class CorptieLoadingLogoView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         artwork.position = CGPoint(x: bounds.midX, y: bounds.midY)
-        let scale = min(bounds.width, bounds.height) / CorptieLogoArtworkLayer.designSize
+        let scale = min(bounds.width, bounds.height) / CorptieStartupTieLayer.designSize
         artwork.setAffineTransform(CGAffineTransform(scaleX: scale, y: scale))
         CATransaction.commit()
     }
@@ -65,11 +63,6 @@ final class CorptieLoadingLogoView: NSView {
             }
         }
         updatePlayback()
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateColors()
     }
 
     deinit { NotificationCenter.default.removeObserver(self) }
@@ -91,13 +84,5 @@ final class CorptieLoadingLogoView: NSView {
             return
         }
         artwork.setAnimating(true)
-    }
-
-    private func updateColors() {
-        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let neutral = isDark
-            ? NSColor(srgbRed: 250/255, green: 243/255, blue: 231/255, alpha: 1)
-            : NSColor(srgbRed: 16/255, green: 39/255, blue: 71/255, alpha: 1)
-        artwork.setNeutralColor(neutral.cgColor)
     }
 }

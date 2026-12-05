@@ -64,37 +64,54 @@ public final class CorptieBrandLogoView: UIView {
     }
 }
 
-/// Use for primary loading surfaces; ordinary row/button spinners stay compact.
-public struct CorptieBrandProgress: View {
-    private let title: String
-    private let prominent: Bool
+/// Mounted only during the initial restore at the mobile app root.
+public struct CorptieStartupTie: UIViewRepresentable {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
-    public init(_ title: String, prominent: Bool = false) {
-        self.title = title
-        self.prominent = prominent
+    public init() {}
+
+    public func makeUIView(context: Context) -> CorptieStartupTieView {
+        CorptieStartupTieView()
     }
 
-    public var body: some View {
-        Group {
-            if prominent {
-                VStack(spacing: 20) {
-                    logo.frame(width: 112, height: 112)
-                    Text(title).multilineTextAlignment(.center)
-                }
-            } else {
-                HStack(spacing: 10) {
-                    logo.frame(width: 28, height: 28)
-                    Text(title)
-                }
-            }
-        }
-        .font(.callout)
-        .foregroundStyle(.secondary)
-        .accessibilityElement(children: .combine)
+    public func updateUIView(_ view: CorptieStartupTieView, context: Context) {
+        view.playing = !reduceMotion && scenePhase == .active
     }
 
-    private var logo: some View {
-        CorptieBrandLogo(animated: true).accessibilityHidden(true)
+    public static func dismantleUIView(_ view: CorptieStartupTieView, coordinator: ()) {
+        view.playing = false
+    }
+}
+
+public final class CorptieStartupTieView: UIView {
+    private let artwork = CorptieStartupTieLayer()
+    fileprivate var playing = false {
+        didSet { artwork.setAnimating(playing && window != nil) }
+    }
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = false
+        isUserInteractionEnabled = false
+        layer.addSublayer(artwork)
+    }
+
+    public required init?(coder: NSCoder) { nil }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        artwork.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        let scale = min(bounds.width, bounds.height) / CorptieStartupTieLayer.designSize
+        artwork.setAffineTransform(CGAffineTransform(scaleX: scale, y: scale))
+        CATransaction.commit()
+    }
+
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        artwork.setAnimating(playing && window != nil)
     }
 }
 #endif
