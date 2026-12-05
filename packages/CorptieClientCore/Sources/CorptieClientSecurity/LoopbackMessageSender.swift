@@ -7,7 +7,7 @@ public enum LoopbackSubmissionError: Error { case awaitingConfirmation }
 /// Desktop transport adapter for the same durable, encrypted outbox used by
 /// remote clients. A transport failure never creates a new message identity.
 public actor LoopbackMessageSender {
-    public typealias SynchronizedSend = @Sendable (ReliableOutgoingMessage, String) async throws -> String
+    public typealias SynchronizedSend = @Sendable (ReliableOutgoingMessage, String, @Sendable () async throws -> Void) async throws -> String
     public typealias SynchronizedReceipt = @Sendable (ReliableOutgoingMessage) async throws -> ClientCommandReceipt
     private let synchronizedReceipt: SynchronizedReceipt?
     private let synchronizedSend: SynchronizedSend?
@@ -161,9 +161,11 @@ public actor LoopbackMessageSender {
         if current.submissionStartedAt == nil, record.sessionSyncVersion == 1 {
             guard let synchronizedSend else { throw LoopbackSubmissionError.awaitingConfirmation }
             do {
-                current.submissionStartedAt = Date()
-                try await outbox.save(current)
-                let acceptedID = try await synchronizedSend(record, messageID)
+                let acceptedID = try await synchronizedSend(record, messageID) {
+                    var submitting = record
+                    submitting.submissionStartedAt = Date()
+                    try await outbox.save(submitting)
+                }
                 let data = try JSONEncoder().encode(["messageId": acceptedID])
                 try await outbox.remove(record.id)
                 return (data, HTTPURLResponse(url: baseURL, statusCode: 202, httpVersion: nil, headerFields: nil)!)

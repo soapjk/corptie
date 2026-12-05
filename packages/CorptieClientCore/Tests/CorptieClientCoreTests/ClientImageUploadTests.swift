@@ -28,6 +28,29 @@ import Testing
             createdAt: "now", text: "", images: [image], previousAttempts: 2)
         #expect(await probe.submissions == 1)
     }
+    @Test func synchronizedUploadResumesBeforeMarkingSubmission() async throws {
+        let probe = ImageUploadProbe()
+        let api = ClientSessionAPI(transport: BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
+            data: { try await probe.handle($0) }, bytes: { _ in throw URLError(.cancelled) }))
+        let client = SessionSyncClient(connect: { throw URLError(.unsupportedURL) },
+                                      history: { _, _ in throw URLError(.unsupportedURL) })
+        let image = ClientDraftImage(fileName: "photo.png", data: Data(repeating: 1, count: 600_000))
+        for attempt in 1...2 {
+            do {
+                _ = try await api.sendSynchronized(using: client, sessionID: "session", commandID: "request_image",
+                    messageID: "client:photo", createdAt: "now", text: "", images: [image], mentions: []) {
+                    #expect(attempt == 2)
+                    #expect(await probe.uploaded == image.data)
+                    throw URLError(.cannotWriteToFile)
+                }
+                Issue.record("Expected an interrupted upload or a failed submission marker")
+            } catch let error as URLError {
+                #expect(error.code == (attempt == 1 ? .networkConnectionLost : .cannotWriteToFile))
+            }
+        }
+        #expect(await probe.offsets == [0, 524288])
+    }
+
     @Test func uploadProgressIsNotUnconfirmed() {
         let progress = UserMessageStatusPresentation(authoritativeStatus: nil, legacyStatus: nil, localDeliveryState: "上传图片 45%")
         #expect(progress?.kind == .uploading)
