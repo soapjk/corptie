@@ -21,7 +21,7 @@ struct ConversationToolStrip<QuickMessages: View>: View {
         ConversationShortcutBar(checklistBadge: plan.flatMap { $0.closed == true ? nil : "\($0.completedCount ?? 0)/\($0.steps.count)" } ?? (hasDeliveries ? "" : nil),
             childCount: count, runningChildren: (parent?.hierarchy?.runningChildCount ?? 0) > 0,
             noticeCount: notices.count, showsQuickMessages: showsQuickMessages,
-            background: Color(nsColor: .windowBackgroundColor), control: Color(nsColor: .controlBackgroundColor), quickMessages: quickMessages) { tool, close in
+            quickMessages: quickMessages) { tool, close in
             switch tool {
             case .quick: EmptyView()
             case .checklist:
