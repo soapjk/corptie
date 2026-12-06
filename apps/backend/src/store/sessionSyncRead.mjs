@@ -83,25 +83,38 @@ export function readSessionSync(store, sessionId, after) {
       WHERE session_id=? AND revision>CAST(? AS INTEGER) ORDER BY revision`, [sessionId, after]);
     if (rows.length && BigInt(rows[0].cursor) === BigInt(after) + 1n) {
       const changes = [];
+      const turnIds = [...new Set(rows.filter(row => row.kind !== "item").map(row => row.object_id))];
+      const turns = turnIds.length ? store.selectAll(`SELECT * FROM session_turns WHERE session_id=?
+        AND turn_id IN (SELECT value FROM json_each(?))`, [sessionId, JSON.stringify(turnIds)]) : [];
+      const turnKey = (binding, id) => JSON.stringify([binding, id]);
+      const byTurn = new Map(turns.map(turn => [turnKey(turn.binding_id, turn.turn_id), turn]));
+      const provider = store.getSession(sessionId)?.external?.provider ?? "";
       const items = new Map();
-      const getItem = id => {
-        if (!items.has(id)) items.set(id, store.getSessionItem(sessionId, id));
-        return items.get(id);
-      };
       let bytes = 0;
       const baseline = {};
-      for (const row of rows) {
+      for (const [index, row] of rows.entries()) {
+        // Keep hydration bounded even when an early change exhausts the wire budget.
+        if (index % 16 === 0) {
+          const ids = new Set(rows.slice(index, index + 16).map(entry => entry.kind === "item"
+            ? entry.object_id : byTurn.get(turnKey(entry.binding_id, entry.object_id))?.final_item_id));
+          ids.delete(undefined);
+          ids.delete(null);
+          const missing = [...ids].filter(id => !items.has(id));
+          for (const id of missing) items.set(id, null);
+          const fetched = store.timelineReadRepository.getSessionItems(sessionId, missing, provider, byTurn);
+          for (const item of fetched) items.set(item.id, item);
+        }
         const ops = [];
         const id = row.object_id;
         if (row.kind === "item") {
-          const item = getItem(id);
+          const item = items.get(id);
           ops.push(item ? itemOperation(item) : { op: "timeline.delete", itemId: id });
           const legacy = item && legacyFinish(item);
-          if (legacy && !(item.bindingId && store.getSessionTurn(sessionId, item.bindingId, item.turnId))) ops.push(legacy);
+          if (legacy && !(item.bindingId && byTurn.get(turnKey(item.bindingId, item.turnId)))) ops.push(legacy);
         } else {
-          const turn = store.getSessionTurn(sessionId, row.binding_id, id);
+          const turn = byTurn.get(turnKey(row.binding_id, id));
           if (!turn) break;
-          const final = turn.final_item_id && getItem(turn.final_item_id);
+          const final = turn.final_item_id && items.get(turn.final_item_id);
           if (final) ops.push(itemOperation(final));
           ops.push(turnOperation(turn));
         }
@@ -117,7 +130,7 @@ export function readSessionSync(store, sessionId, after) {
   if (after != null) return {revision, cursorExpired: true};
   const session = store.getSession(sessionId);
   const window = store.getLatestTimelineItemWindow(sessionId, { limit: DEFAULT_SESSION_HISTORY_WINDOW, reason: after == null ? "history.syncOpen" : "history.syncGap", provider: session.external?.provider });
-  const latestTurn = store.selectOne("SELECT * FROM session_turns WHERE session_id=? ORDER BY updated_at DESC, rowid DESC LIMIT 1", [sessionId]);
+  const latestTurn = store.selectOne("SELECT turn_id FROM session_turns WHERE session_id=? ORDER BY updated_at DESC, rowid DESC LIMIT 1", [sessionId]);
   const activeTurn = store.selectOne("SELECT turn_id FROM session_turns WHERE session_id=? AND execution_status IN ('running','blocked') ORDER BY updated_at DESC, rowid DESC LIMIT 1", [sessionId]);
   const active = activeTurn?.turn_id ?? session.external?.activeTurnId;
   const ids = [...new Set([...window.items.map(item => item.turnId), active, latestTurn?.turn_id].filter(Boolean))];

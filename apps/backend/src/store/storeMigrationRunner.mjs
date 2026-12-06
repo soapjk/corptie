@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
 
 function runStoreWorker(options, operation, onProgress) {
@@ -28,6 +29,7 @@ function runStoreWorker(options, operation, onProgress) {
       const error = new Error(message?.error?.message ?? "Store migration worker failed.");
       error.name = message?.error?.name ?? "Error";
       if (message?.error?.code) error.code = message.error.code;
+      error.errcode = message?.error?.errcode;
       if (message?.error?.stack) error.stack = message.error.stack;
       reject(error);
     });
@@ -58,6 +60,16 @@ export function repairCoordinationSummariesOffMainThread(options) {
   return runStoreWorker(options, "repair");
 }
 
-export function backfillHistoryOffMainThread(options, onProgress) {
-  return runStoreWorker(options, "history", onProgress);
+export async function backfillHistoryOffMainThread(options) {
+  for (;;) {
+    try {
+      return await runStoreWorker(options, "history");
+    } catch (error) {
+      const primaryCode = error.errcode & 0xff;
+      if (primaryCode !== 5 && primaryCode !== 6) throw error;
+      // The failed worker closed its connection. Resume from the last
+      // committed page with fresh temporary tables and a new WAL snapshot.
+      await delay(500);
+    }
+  }
 }

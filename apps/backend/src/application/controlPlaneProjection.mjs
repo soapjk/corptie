@@ -2,13 +2,12 @@
 // in the central Worker. Only transient Provider observations stay on the host.
 export function createControlPlaneProjection({ store, environmentName, decorateSessionForClient }) {
   const input = () => ({ environment: environmentName ?? null });
-  async function stable(read, decorate) {
+  async function stable(read, decorate, needsRuntime = () => true) {
     const value = await read();
+    if (!needsRuntime(value)) return value;
     for (let attempt = 0; attempt < 4; attempt += 1) {
-      await decorateSessionForClient.waitForProjection?.();
       const generation = decorateSessionForClient.projectionGeneration?.();
       const result = await decorate(value);
-      await decorateSessionForClient.waitForProjection?.();
       if (generation === decorateSessionForClient.projectionGeneration?.()) return result;
     }
     throw Object.assign(new Error('Runtime readiness changed while projecting state.'), { code: 'STATE_SNAPSHOT_UNSTABLE' });
@@ -21,11 +20,13 @@ export function createControlPlaneProjection({ store, environmentName, decorateS
   const controlPlaneSnapshot = async () => (await readControlPlaneSnapshotEnvelope()).state;
   const readControlPlaneChanges = after => stable(
     () => store.readClientControlPlaneChanges(after, input()),
-    async changes => changes.snapshotRequired ? changes : ({ ...changes, upserts: await decorateState(changes.upserts) })
+    async changes => ({ ...changes, upserts: await decorateState(changes.upserts) }),
+    changes => Boolean(changes.upserts?.sessions?.length)
   );
   const readControlPlaneEntity = (type, id) => stable(
     () => store.readClientControlPlaneEntity(type, id, input()),
-    value => type === 'session' ? decorateSessionForClient(value) : value
+    value => decorateSessionForClient(value),
+    value => type === 'session' && value != null
   );
   const presentTaskForClient = task => task ? store.readClientTaskProjection(task.id, input()) : Promise.resolve(null);
   return { controlPlaneSnapshot, readControlPlaneSnapshotEnvelope, readControlPlaneChanges, readControlPlaneEntity, presentTaskForClient };

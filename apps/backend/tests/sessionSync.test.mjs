@@ -358,3 +358,43 @@ for (const scenario of scenarios) {
     } finally { socket.emit("close"); }
   });
 }
+
+test('loopback WebSocket opens real stored history and resumes from a disconnected cursor', async t => {
+  const store = await database(t);
+  const add = id => store.upsertTimelineItemProjection(sessionId, {id, type:'agentMessage',
+    turnId:'historical', text:id, createdAt:new Date().toISOString()});
+  add('first');
+  const gateway = {sockets:new Map(), authenticateRequest:() => ({deviceId:'local-test'}), sessionAPI:{
+    session: async () => ({sessionId}), store:{readSessionSync:(id, after) => readSessionSync(store,id,after)}
+  }};
+  const hub = new SessionSyncSocketServer(gateway);
+  const server = createServer();
+  server.on('upgrade',(req,socket,head) => hub.upgrade(req,socket,head));
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  async function subscribe(afterRevision) {
+    const ws = new WebSocket(`ws://127.0.0.1:${server.address().port}/api/session-sync`, 'corptie.session.v1');
+    await once(ws,'open');
+    const frames = [];
+    const caughtUp = Promise.withResolvers();
+    ws.on('message', data => {
+      const frame = JSON.parse(data);
+      frames.push(frame);
+      if (frame.type === 'caughtUp') caughtUp.resolve();
+      if (frame.type === 'error') caughtUp.reject(new Error(frame.error.code));
+    });
+    try {
+      ws.send(JSON.stringify({type:'hello',version:1}));
+      ws.send(JSON.stringify({type:'subscribe',scope:'session',subscriptionId:'s',sessionId,afterRevision}));
+      await caughtUp.promise;
+    } finally { ws.close(); await once(ws,'close'); }
+    return frames;
+  }
+  const initial = await subscribe(null);
+  assert.deepEqual(initial.find(frame => frame.type === 'page').page.items.map(item => item.id), ['first']);
+  add('second');
+  const resumed = await subscribe(initial.at(-1).revision);
+  assert.deepEqual(resumed.map(frame => frame.type), ['ready','delta','caughtUp']);
+  assert.equal(resumed[1].changes.at(-1).ops[0].messageId, 'second');
+});

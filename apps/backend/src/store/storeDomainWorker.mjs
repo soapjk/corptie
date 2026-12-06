@@ -381,7 +381,18 @@ if (initialized) parentPort.on("message", message => {
     const started = performance.now();
     let serializationMs = 0;
     let encoded = null;
-    const result = operation.kind === "write"
+    // Already-acknowledged positions have no mutation to recover. Validate the
+    // observed position in one read snapshot before opening a writer transaction.
+    let unchangedReceipt;
+    if (operation.method === "markSessionMessagesRead") {
+      const [sessionId, through, reportChange] = message.args;
+      const position = store.sessionEventRepository.sessionReadPosition(sessionId, through, true);
+      if (position) {
+        unchangedReceipt = {lastAgentMessageSequence: position.latest, lastReadMessageSequence: position.alreadyRead,
+          ...(reportChange ? {changed: false} : {})};
+      }
+    }
+    const result = unchangedReceipt ?? (operation.kind === "write"
       ? store.runInTransaction(() => {
           const value = execute();
           const beforeEncode = performance.now();
@@ -390,8 +401,8 @@ if (initialized) parentPort.on("message", message => {
           recordStoreWriteReceipt(store, message.requestId, operation.method, encoded);
           return value;
         })
-      : readSnapshot(execute);
-    committed = operation.kind === "write";
+      : readSnapshot(execute));
+    committed = operation.kind === "write" && !unchangedReceipt;
     const databaseMs = Math.round(performance.now() - started - serializationMs);
     const beforePayload = performance.now();
     if (!committed) encoded = JSON.stringify({ value: result });

@@ -129,3 +129,25 @@ test("mobile inventory resumes at the page cursor and removes an archived sessio
   const unchanged = await fixture.store.readClientInventoryChanges(delta.revision);
   assert.deepEqual(unchanged.upserts, {projects: [], tasks: [], sessions: []});
 });
+
+test('provider transition records one change without rewriting session rows', async t => {
+  const f = await clientProjectionFixture(t);
+  for (const id of ['one','two','three']) f.addSession(id, {provider:'test-provider'});
+  const before = await f.store.readClientStateRevision();
+  await f.store.touchClientProviderReadiness(['test-provider']);
+  assert.deepEqual(f.seed.stateChangesAfter(before).map(row => row.entityType), ['providerReadiness']);
+  const changes = await f.store.readClientControlPlaneChanges(before);
+  assert.deepEqual(changes.upserts.sessions.map(row => row.id).sort(), ['one','three','two']);
+});
+
+test('repeated read acknowledgement creates no durable worker receipt', async t => {
+  const f = await clientProjectionFixture(t);
+  const {id} = f.addSession();
+  f.seed.appendSessionEvent({eventId:'agent-message',sessionId:id,type:'AgentTurnCompleted',payload:{hasAgentMessage:true}});
+  const sequence = f.seed.lastSessionEventSequence(id);
+  const count = () => f.seed.selectOne("SELECT COUNT(*) AS n FROM store_write_receipts WHERE method='markSessionMessagesRead'").n;
+  const before = count();
+  assert.equal((await f.store.markSessionMessagesRead(id, sequence, true)).changed, true);
+  assert.equal((await f.store.markSessionMessagesRead(id, sequence, true)).changed, false);
+  assert.equal(count(), before + 1);
+});

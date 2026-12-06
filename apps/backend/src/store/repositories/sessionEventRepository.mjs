@@ -219,12 +219,14 @@ export class SessionEventRepository {
     return Number(row?.sequence ?? 0);
   }
 
-  markSessionMessagesRead(sessionId, throughSequence, reportChange = false) {
+  sessionReadPosition(sessionId, throughSequence, onlyIfAcknowledged = false) {
     const cursor = this.selectOne(`SELECT
       COALESCE((SELECT MAX(sequence) FROM session_events WHERE session_id=s.id AND ${agentMessageEventSQL("session_events")}),0) AS latest,
       COALESCE(r.last_read_agent_message_sequence,0) AS alreadyRead
       FROM sessions s LEFT JOIN session_read_receipts r ON r.session_id=s.id
-      WHERE s.id=? AND s.deleted_at IS NULL`, [sessionId]);
+      WHERE s.id=? AND s.deleted_at IS NULL ${onlyIfAcknowledged ? "AND COALESCE(r.last_read_agent_message_sequence,0)>=?" : ""}`,
+      onlyIfAcknowledged ? [sessionId, Number(throughSequence)] : [sessionId]);
+    if (!cursor && onlyIfAcknowledged) return null;
     if (!cursor) {
       const error = new Error("Session not found.");
       error.code = "SESSION_NOT_FOUND";
@@ -238,6 +240,11 @@ export class SessionEventRepository {
       throw error;
     }
     const alreadyRead = Number(cursor.alreadyRead);
+    return { latest, alreadyRead, through };
+  }
+
+  markSessionMessagesRead(sessionId, throughSequence, reportChange = false) {
+    const {latest, alreadyRead, through} = this.sessionReadPosition(sessionId, throughSequence);
     if (alreadyRead >= through) {
       return {
         lastAgentMessageSequence: latest,

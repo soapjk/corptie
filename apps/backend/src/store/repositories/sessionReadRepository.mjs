@@ -88,6 +88,17 @@ export class SessionReadRepository {
        WHERE COALESCE(projection_provider_id, provider) = ? LIMIT 1`, [0, providerId]));
   }
 
+  visibleSessionIdsForProviders(names) {
+    return this.selectAll(`SELECT sessions.id FROM sessions
+      LEFT JOIN logical_sessions l ON l.legacy_session_id=sessions.id AND l.deleted_at IS NULL
+      LEFT JOIN provider_thread_bindings b ON b.provider_thread_id=l.active_thread_id
+        AND b.logical_session_id=l.logical_session_id AND b.state='active'
+      WHERE sessions.deleted_at IS NULL AND ${effectiveSessionArchivedSQL()}=0
+        AND lower(COALESCE(b.provider_id,sessions.provider)) IN (SELECT value FROM json_each(?))
+        AND NOT EXISTS (SELECT 1 FROM coordination_shadow_sessions sh JOIN logical_sessions sl ON sl.logical_session_id=sh.shadow_session_id WHERE sl.legacy_session_id=sessions.id)
+        AND NOT EXISTS (SELECT 1 FROM coordination_requests rq JOIN logical_sessions rl ON rl.logical_session_id=rq.shadow_session_id WHERE rl.legacy_session_id=sessions.id)`, [JSON.stringify(names)]);
+  }
+
   listSessions(options = {}) {
     const archived = options.archived === true ? 1 : 0;
     const rows = this.selectAll(

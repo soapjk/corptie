@@ -57,3 +57,16 @@ for (const failure of [
     assert.deepEqual(f.calls, [['publish']]);
   });
 }
+
+test('reading another provider does not wait for an uncommitted readiness write', {timeout:1000}, async () => {
+  const write = Promise.withResolvers();
+  const f = fixture({touchClientProviderReadiness: () => write.promise});
+  const pending = f.setProviderRuntimeReadiness('provider', {state:'ready'});
+  try {
+    const row = await f.decorateSessionForClient({id:'other-session', provider:'other', __clientReadiness:{}});
+    assert.equal(row.id, 'other-session');
+  } finally {
+    write.resolve();
+    await pending;
+  }
+});

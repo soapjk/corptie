@@ -37,7 +37,6 @@ function identityUpgradePending(dbPath) {
 }
 
 let verifyReferences = false;
-let historyPending = false;
 
 try {
   if (workerData.operation === "optimize") {
@@ -50,9 +49,7 @@ try {
     await store.close({ checkpoint: false });
   } else if (workerData.operation === "history") {
     await store.initialize({ performMigrations: false, initializeRuntimeIndexes: false });
-    await backfillStoreHistory(store.db, { background: true,
-      onResidentReady: () => parentPort.postMessage({type:"migration-progress",step:"residentTimesReady"}),
-      onMessageTimesReady: () => parentPort.postMessage({type:"migration-progress",step:"messageTimesReady"}) });
+    await backfillStoreHistory(store.db, { background: true });
     await store.close({ checkpoint: false });
   } else if (workerData.operation === "repair") {
     // Share the WAL writer with normal traffic by pruning in short transactions.
@@ -72,10 +69,9 @@ try {
       deferHistoryBackfill: true,
       onMigrationProgress: progress => parentPort?.postMessage({ type: "migration-progress", ...progress })
     });
-    historyPending = !store.db.get("SELECT 1 FROM data_migrations WHERE migration_id='session-event-message-projections-v1'");
     await store.close({ checkpoint: false });
   }
-  parentPort?.postMessage({ ok: true, historyPending });
+  parentPort?.postMessage({ ok: true });
   if (workerData.operation === "migrate") {
     // The upgrade committed its whole result into the WAL (gigabytes of frames
     // on a large Store). Applying them back to the database file is real work,
@@ -124,7 +120,7 @@ try {
     }
   }
 } catch (error) {
-  logError("store-worker.migrate", error, { stage: "migration" });
+  logError("store-worker.migrate", error, { stage: workerData.operation });
   try {
     await store.close({ checkpoint: false });
   } catch {
@@ -136,6 +132,7 @@ try {
       name: error?.name ?? "Error",
       message: error?.message ?? String(error),
       code: error?.code ?? null,
+      errcode: error?.errcode,
       stack: error?.stack ?? null
     }
   });

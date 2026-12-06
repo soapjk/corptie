@@ -12,7 +12,8 @@ export function createSessionReadinessProjection({
     state: "not_ready", reasonCode: "PROVIDER_INITIALIZING",
     message: `${provider.displayName} is preparing to accept Session messages.`, retryable: true
   }]));
-  let pendingReadiness = Promise.resolve(), generation = 0;
+  const updatesByProvider = new Map();
+  let generation = 0;
   const deferredObservations = new Map();
   function setProviderRuntimeReadiness(providerId, readiness) {
     const resolved = agentProviderRegistry.resolveId(providerId) ?? providerId;
@@ -21,7 +22,8 @@ export function createSessionReadinessProjection({
     if (previous?.timer) clearTimeout(previous.timer);
     const observation = { timer: null };
     deferredObservations.set(resolved, observation);
-    const update = pendingReadiness.catch(() => {}).then(async () => {
+    const pending = updatesByProvider.get(resolved) ?? Promise.resolve();
+    const update = pending.catch(() => {}).then(async () => {
       if (deferredObservations.get(resolved) !== observation
         || JSON.stringify(providerRuntimeReadiness.get(resolved)) === JSON.stringify(next)) return;
       if (next?.state !== "ready") readBindingProbe?.()?.invalidateProvider(resolved);
@@ -46,7 +48,7 @@ export function createSessionReadinessProjection({
       generation += 1;
       scheduleStateSyncPublish();
     });
-    pendingReadiness = update;
+    updatesByProvider.set(resolved, update);
     // Some runtime observers are event callbacks. Keep the rejected barrier so
     // readers fail closed, but do not create an unhandled rejection for them.
     update.catch(() => {});
@@ -54,7 +56,9 @@ export function createSessionReadinessProjection({
   }
   async function decorateSessionForClient(session, options = {}) {
     if (!session) return session;
-    await pendingReadiness;
+    const identity = session.external?.provider ?? session.provider;
+    const providerId = identity ? agentProviderRegistry.resolveId(identity) : null;
+    await updatesByProvider.get(providerId);
     const { __clientReadiness, ...plain } = session;
     const facts = __clientReadiness ?? (await store.readClientReadinessSnapshots([session.id]))[0] ?? {};
     const decorated = { ...withResolvedSessionActions(plain, agentProviderRegistry) };
@@ -68,8 +72,6 @@ export function createSessionReadinessProjection({
     if (decorated.executionWait && !["running", "blocked"].includes(decorated.executionStatus ?? decorated.status)) {
       decorated.activityStatus = decorated.executionWait.message;
     }
-    const identity = decorated.external?.provider ?? decorated.provider;
-    const providerId = identity ? agentProviderRegistry.resolveId(identity) : null;
     const logical = facts.logicalSession ?? null, binding = logical?.activeBinding ?? null;
     const probed = logical?.logicalSessionId ? readBindingProbe?.()?.readiness(
       logical.logicalSessionId, binding?.bindingId ?? binding?.providerThreadId ?? null
@@ -83,7 +85,7 @@ export function createSessionReadinessProjection({
       toolMaterialization: facts.toolMaterialization, readOnly: options.readOnly === true
     });
   }
-  decorateSessionForClient.waitForProjection = () => pendingReadiness;
+  decorateSessionForClient.waitForProjection = () => Promise.all(updatesByProvider.values());
   decorateSessionForClient.projectionGeneration = () => generation;
   return { setProviderRuntimeReadiness, decorateSessionForClient };
 }

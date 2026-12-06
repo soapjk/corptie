@@ -2944,7 +2944,7 @@ startupStage("ownership");
 // to the ownership handshake that already finished.
 startupStage("migration");
 let lastMigrationStep = null;
-const migration = await migrateStoreOffMainThread({
+await migrateStoreOffMainThread({
   dbPath: dataLocation.dbPath,
   configPath: dataLocation.configPath,
   dataRoot: dataLocation.dataRoot
@@ -2975,9 +2975,6 @@ const migration = await migrateStoreOffMainThread({
 // Any state left here means the worker emitted progress; the pass is over now.
 schemaMigrationStatus = null;
 startupStage("migrated");
-const messageTimes = Promise.withResolvers();
-const residentTimes = Promise.withResolvers();
-if (migration.historyPending) domainStore.waitForMessageTimes(residentTimes.promise, messageTimes.promise);
 await domainStore.initialize({ dbPath: dataLocation.dbPath, configPath: dataLocation.configPath, dataRoot: dataLocation.dataRoot, config: dataLocation.config, defaultProviderId: agentProviderRegistry.defaultProviderId,
   readRuntimeConfiguration: () => ({ config: dataLocation.config, defaultProviderId: agentProviderRegistry.defaultProviderId }) });
 startupStage("domainWorkersReady");
@@ -3247,7 +3244,6 @@ if (!developmentPreview) {
       console.warn(`[startup-interruption-reconcile] ${JSON.stringify(reconciled)}`);
     }
   } catch (error) {
-    if (migration.historyPending) { residentTimes.reject(error); messageTimes.reject(error); }
     console.error(`[startup-interruption-reconcile] readiness blocked code=${error?.code ?? "STARTUP_RECOVERY_FAILED"} error=${error?.message ?? error}`);
     emitEvent("BackendStartupRecoveryFailed", {
       code: error?.code ?? "STARTUP_RECOVERY_FAILED", error: error?.message ?? String(error)
@@ -3257,12 +3253,9 @@ if (!developmentPreview) {
 if (startupExecutionRecovered) {
   backendStoreReady = true;
   startupStage("storeReady");
-  trackStartupMaintenance(backfillHistoryOffMainThread(dataLocation, progress => {
-    if (progress.step === "residentTimesReady") residentTimes.resolve();
-    if (progress.step === "messageTimesReady") messageTimes.resolve();
-  }).then(() => console.info("[backend-startup]",
+  trackStartupMaintenance(backfillHistoryOffMainThread(dataLocation).then(() => console.info("[backend-startup]",
     JSON.stringify({stage: "historyBackfillComplete", elapsedMs: Math.round(performance.now() - startupBegin)})))
-    .catch(error => { if (migration.historyPending) { residentTimes.reject(error); messageTimes.reject(error); } logError("store.history-backfill", error, { stage: "post-ready" }); }));
+    .catch(error => logError("store.history-backfill", error, { stage: "post-ready" })));
   firstScreenMaintenance.run(() => turnObservability.initialize().catch(error => logError("turn-observability.initialize", error)));
   emitEvent("BackendStoreReady", { ready: true, time: now() }, { recordSessionEvent: false });
   startBackendRuntime();

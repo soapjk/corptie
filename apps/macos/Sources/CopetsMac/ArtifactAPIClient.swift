@@ -69,9 +69,23 @@ final class ArtifactAPIClient: ObservableObject {
         return artifacts.first { $0.artifactId == artifactId }
     }
 
+    private struct VisibleCollection: Hashable {
+        let projectId: String
+        let taskId: String?
+    }
+    private var visibleCollections: [UUID: VisibleCollection] = [:]
+
+    func showCollection(_ view: UUID, projectId: String, taskId: String?) {
+        visibleCollections[view] = VisibleCollection(projectId: projectId, taskId: taskId)
+    }
+
+    func hideCollection(_ view: UUID) {
+        visibleCollections.removeValue(forKey: view)
+    }
+
     /// State change sets can contain several rows for one atomic publish and
     /// fixed-reference repin. Debounce the burst and refresh only collections
-    /// this process has actually loaded; this is event-driven cache repair,
+    /// with a visible view; this is event-driven cache repair,
     /// not a polling loop.
     func refreshLoadedCollectionsAfterExternalChange() {
         NotificationCenter.default.post(name: .corptieResourceCatalogChanged, object: nil)
@@ -79,17 +93,11 @@ final class ArtifactAPIClient: ObservableObject {
         externalRefreshTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(80))
             guard !Task.isCancelled, let self else { return }
-            let projectIds = Set(self.artifactsByProject.keys)
-                .union(self.projectLoadStates.keys)
-            let taskIds = Set(self.artifactsByCorptieTask.keys)
-                .union(self.taskLoadStates.keys)
-            for projectId in projectIds.sorted() {
+            for collection in Set(self.visibleCollections.values) {
                 guard !Task.isCancelled else { return }
-                await self.refresh(projectId: projectId)
-            }
-            for taskId in taskIds.sorted() {
-                guard !Task.isCancelled else { return }
-                await self.refresh(taskId: taskId)
+                guard self.visibleCollections.values.contains(collection) else { continue }
+                if let taskId = collection.taskId { await self.refresh(taskId: taskId) }
+                else { await self.refresh(projectId: collection.projectId) }
             }
         }
     }
@@ -106,7 +114,7 @@ final class ArtifactAPIClient: ObservableObject {
                 url: Self.endpointURL(baseURL: baseURL, path: "projects/\(projectId)/artifacts"),
                 resolvingAgainstBaseURL: false
             )!
-            components.queryItems = [URLQueryItem(name: "limit", value: "100")]
+            components.queryItems = [URLQueryItem(name: "includeTotal", value: "false"), URLQueryItem(name: "limit", value: "100")]
             let envelope: ArtifactListEnvelope = try await get(components.url!)
             try Self.validateArtifactEnvelope(envelope)
             try Task.checkCancellation()
@@ -134,7 +142,7 @@ final class ArtifactAPIClient: ObservableObject {
                 url: Self.endpointURL(baseURL: baseURL, path: "tasks/\(taskId)/artifacts"),
                 resolvingAgainstBaseURL: false
             )!
-            components.queryItems = [URLQueryItem(name: "limit", value: "100")]
+            components.queryItems = [URLQueryItem(name: "includeTotal", value: "false"), URLQueryItem(name: "limit", value: "100")]
             let envelope: ArtifactListEnvelope = try await get(components.url!)
             try Self.validateArtifactEnvelope(envelope)
             try Task.checkCancellation()
@@ -176,7 +184,7 @@ final class ArtifactAPIClient: ObservableObject {
                 resolvingAgainstBaseURL: false
             )!
             components.queryItems = [
-                URLQueryItem(name: "limit", value: "100"),
+                URLQueryItem(name: "includeTotal", value: "false"), URLQueryItem(name: "limit", value: "100"),
                 URLQueryItem(name: "offset", value: String(offset))
             ]
             let envelope: ArtifactListEnvelope = try await get(components.url!)

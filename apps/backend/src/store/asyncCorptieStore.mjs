@@ -22,8 +22,6 @@ export class AsyncCorptieStore {
   #initializing = null;
   #suspending = null;
   #paused = false;
-  #messageTimesReady;
-  #residentTimesReady;
   #queueGeneration = 0;
 
   constructor(options = {}) {
@@ -137,29 +135,10 @@ export class AsyncCorptieStore {
     finally { this.#reads = null; this.#writes = null; this.#initializing = null; this.#suspending = null; }
   }
 
-  // Only multi-session reads depend on the complete timestamp index. Hold them
-  // outside the read pool so detail, recovery and writes retain their slots.
-  waitForMessageTimes(resident, promise) {
-    this.#residentTimesReady = resident;
-    resident.then(() => { this.#residentTimesReady = null; }, () => {});
-    this.#messageTimesReady = promise;
-    promise.then(() => { this.#messageTimesReady = null; }, () => {});
-  }
-
   query(method, args = [], options = {}) {
     try { requireStoreDomainOperation(method, "read"); }
     catch (error) { return Promise.reject(error); }
     if (!this.#reads || this.#paused || this.#closed) return Promise.reject(unavailable(this.#closed));
-    if (this.#messageTimesReady) {
-      const sessionPage = method === "readClientSessionPage";
-      const inventoryPage = method === "readClientInventoryPage" && args[0] === "sessions";
-      const archived = (sessionPage && (args[0]?.archived === true || args[0]?.includeArchived === true)) ||
-        (inventoryPage && new URLSearchParams(args[1]).get("archived") === "true");
-      const resident = sessionPage || inventoryPage || ["readClientControlPlaneSnapshot",
-        "readClientControlPlaneChanges","readClientInventorySnapshot"].includes(method);
-      const pending = archived ? this.#messageTimesReady : resident && this.#residentTimesReady;
-      if (pending) return pending.then(() => this.query(method,args,options));
-    }
     try { return this.#reads.request(method, args, this.#requestOptions(options)); }
     catch (error) { return Promise.reject(error); }
   }

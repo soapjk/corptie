@@ -1,7 +1,6 @@
 import Foundation
 import AppKit
 import SwiftUI
-import Combine
 import Testing
 @testable import CorptieMac
 
@@ -283,11 +282,11 @@ struct FirstRunSetupTests {
     }
     @Test @MainActor
     func delayedStoreReadinessLoadsConfigurationWithoutManualRetry() async throws {
-        let readiness = CurrentValueSubject<Bool, Never>(false)
+        var readable = false
         var loads = 0
         let status = try decode(enabled: false, executable: false, checkState: "missing")
         let view = NSHostingView(rootView: FirstRunSetupRoot(
-            storeReadiness: readiness.eraseToAnyPublisher(), loadStatus: {
+            loadHealth: { BackendHealthSnapshot(stateReadable: readable, schemaMigration: nil) }, loadStatus: {
                 loads += 1
                 return status
             }
@@ -302,10 +301,9 @@ struct FirstRunSetupTests {
         // The transport may already be connected while Store readiness remains
         // false. No first-run API request may race the migration boundary.
         #expect(loads == 0)
-        readiness.send(true)
-        try await Task.sleep(for: .milliseconds(100))
+        readable = true
+        try await Task.sleep(for: .milliseconds(650))
         #expect(loads == 1)
-        readiness.send(true)
         try await Task.sleep(for: .milliseconds(50))
         #expect(loads == 1)
     }
@@ -344,7 +342,6 @@ struct FirstRunSetupTests {
             let status = FirstRunStatus(providers: [], completed: completed, hasProjects: false,
                 defaultProviderId: nil, assistantSessionId: nil, projectSessionId: nil)
             let host = NSHostingView(rootView: FirstRunSetupRoot(initialStatus: status,
-                storeReadiness: Empty<Bool, Never>().eraseToAnyPublisher(),
                 onSetupRequired: { sizingRequests += 1 }) { EmptyView() })
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 952, height: 695),
                 styleMask: .borderless, backing: .buffered, defer: false)
@@ -368,8 +365,7 @@ struct FirstRunSetupTests {
         }
         let status = FirstRunStatus(providers: providers, completed: false, hasProjects: false,
             defaultProviderId: nil, assistantSessionId: nil, projectSessionId: nil)
-        let host = NSHostingView(rootView: FirstRunSetupRoot(initialStatus: status,
-            storeReadiness: Empty<Bool, Never>().eraseToAnyPublisher()) { EmptyView() })
+        let host = NSHostingView(rootView: FirstRunSetupRoot(initialStatus: status) { EmptyView() })
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 720),
             styleMask: .borderless, backing: .buffered, defer: false)
         window.contentView = host

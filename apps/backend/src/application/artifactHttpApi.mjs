@@ -54,7 +54,10 @@ export function handleArtifactHttpRequest({ request, response, url, service, req
         const includeRevoked = url.searchParams.get("includeRevoked") === "true";
         const limit = boundedQueryInteger(url, "limit", 1, 200, 100);
         const offset = boundedQueryInteger(url, "offset", 0, Number.MAX_SAFE_INTEGER, 0);
-        const artifacts = await service.list(context, { includeRevoked, limit, offset, currentProjectOnly: true });
+        const withTotal = url.searchParams.get("includeTotal") !== "false";
+        const artifacts = await service.list(context, { includeRevoked, limit: withTotal ? limit : limit + 1, offset, currentProjectOnly: true });
+        if (!withTotal) return sendJson(response, 200, { artifacts: artifacts.slice(0, limit),
+          nextOffset: artifacts.length > limit ? offset + limit : null });
         const totalCount = await service.store.countArtifactsByProject(projectId, { includeRevoked });
         const nextOffset = offset + artifacts.length < totalCount ? offset + artifacts.length : null;
         return sendJson(response, 200, { artifacts, totalCount, nextOffset });
@@ -76,7 +79,10 @@ export function handleArtifactHttpRequest({ request, response, url, service, req
       const context = localContext(task.project_id);
       const limit = boundedQueryInteger(url, "limit", 1, 200, 100);
       const offset = boundedQueryInteger(url, "offset", 0, Number.MAX_SAFE_INTEGER, 0);
-      const artifacts = await service.listForTask(context, taskId, { limit, offset });
+      const withTotal = url.searchParams.get("includeTotal") !== "false";
+      const artifacts = await service.listForTask(context, taskId, { limit: withTotal ? limit : limit + 1, offset });
+      if (!withTotal) return sendJson(response, 200, { artifacts: artifacts.slice(0, limit),
+        nextOffset: artifacts.length > limit ? offset + limit : null });
       const totalCount = await service.store.countArtifactsReferencedByTask(taskId);
       const nextOffset = offset + artifacts.length < totalCount ? offset + artifacts.length : null;
       return sendJson(response, 200, { artifacts, totalCount, nextOffset });

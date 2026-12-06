@@ -12,6 +12,7 @@ struct ArtifactSectionView: View {
     @State private var showCreate = false
     @State private var importReceipt: ArtifactImportReceipt?
     @State private var isImporting = false
+    @State private var collectionObserver = UUID()
     @State private var showsAllReferences = false
 
     private var loadState: ArtifactCollectionLoadState {
@@ -68,12 +69,16 @@ struct ArtifactSectionView: View {
                     .font(.system(size: 9)).foregroundStyle(.green)
             }
         }
-        .task(id: taskId ?? projectId) { showsAllReferences = false; await refresh() }
+        .task(id: taskId.map { "task:\($0)" } ?? "project:\(projectId)") {
+            client.showCollection(collectionObserver, projectId: projectId, taskId: taskId)
+            showsAllReferences = false
+            await refresh()
+        }
         .task(id: "\(taskId ?? projectId):\(showsAllReferences)") {
             guard showsAllReferences, let taskId else { return }
             await client.loadRemainingTaskReferences(projectId: projectId, taskId: taskId)
         }
-        .onDisappear { if let taskId { client.cancelRefresh(taskId: taskId) } }
+        .onDisappear { client.hideCollection(collectionObserver) }
         .sheet(item: $selection) { artifact in
             ArtifactDetailContainer(
                 artifactId: artifact.artifactId,

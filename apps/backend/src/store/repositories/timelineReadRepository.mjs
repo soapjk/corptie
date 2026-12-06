@@ -53,11 +53,11 @@ export class TimelineReadRepository {
     this.getDatabase = getDatabase ?? (() => reader);
   }
 
-  normalizeItem(item,provider,sessionId,operations=null) {
+  normalizeItem(item,provider,sessionId,operations=null,turns=null) {
     // Input creation includes its queue wait. Resolve the execution clock using
     // the same binding and turn for history, snapshots and incremental reads.
     if (item.type === "userMessage" && item.bindingId && item.turnId) {
-      const turn = this.selectOne("SELECT started_at, ended_at, execution_status FROM session_turns WHERE session_id=? AND binding_id=? AND turn_id=?",
+      const turn = turns ? turns.get(JSON.stringify([item.bindingId, item.turnId])) : this.selectOne("SELECT started_at, ended_at, execution_status FROM session_turns WHERE session_id=? AND binding_id=? AND turn_id=?",
         [sessionId, item.bindingId, item.turnId]);
       if (turn) {
         item.executionTurn = { turnId: item.turnId, bindingId: item.bindingId, status: turn.execution_status,
@@ -69,10 +69,10 @@ export class TimelineReadRepository {
     // so a late SSE drop does not leave a final answer rendered as in-flight.
     if (item.presentationRole === "final_answer" && item.bindingId && item.turnId
         && !["completed", "cancelled", "failed"].includes(item.turnStatus)) {
-      const turn = this.selectOne(`SELECT execution_status FROM session_turns
+      const turn = turns ? turns.get(JSON.stringify([item.bindingId, item.turnId])) : this.selectOne(`SELECT execution_status, final_item_id FROM session_turns
         WHERE session_id=? AND binding_id=? AND turn_id=? AND final_item_id=?
         LIMIT 1`, [sessionId, item.bindingId, item.turnId, item.id]);
-      if (["completed", "failed", "cancelled"].includes(turn?.execution_status)) {
+      if (turn?.final_item_id === item.id && ["completed", "failed", "cancelled"].includes(turn.execution_status)) {
         item = { ...item, turnStatus: turn.execution_status };
       }
     }
@@ -639,17 +639,36 @@ export class TimelineReadRepository {
   }
 
   getSessionItem(sessionId, itemId) {
-    const row = this.selectOne(
+    return this.getSessionItems(sessionId, [itemId])[0] ?? null;
+  }
+
+  getSessionItems(sessionId, ids, provider, turns = new Map()) {
+    if (!ids.length) return [];
+    const rows = this.selectAll(
       `SELECT id, turn_id, ${TURN_STATUS_COLUMN}, type, title, text, options_json,
               raw_metadata_json, binding_id, presentation_role, presentation_text,
               status, created_at
-       FROM session_items WHERE session_id = ? ${historyVisibility(this.getDatabase())} AND id = ?`,
-      [sessionId, itemId]
+       FROM session_items WHERE session_id = ? ${historyVisibility(this.getDatabase())} AND id IN (SELECT value FROM json_each(?))`,
+      [sessionId, JSON.stringify(ids)]
     );
-    if (!row) return null;
-    const provider = this.getSession(sessionId)?.external?.provider ?? "";
-    return this.normalizeItem({
-      id: row.id, messageHandlers: this.messageHandlers([row], sessionId).get(row.id),
+    if (!rows.length) return [];
+    provider ??= this.getSession(sessionId)?.external?.provider ?? "";
+    const missingTurns = new Map();
+    for (const row of rows) {
+      if (!row.turn_id || !row.binding_id || (row.type !== "userMessage" && row.presentation_role !== "final_answer")) continue;
+      const key = JSON.stringify([row.binding_id, row.turn_id]);
+      if (!turns.has(key)) missingTurns.set(key, row.turn_id);
+    }
+    if (missingTurns.size) {
+      const turnRows = this.selectAll(`SELECT * FROM session_turns WHERE session_id=?
+        AND turn_id IN (SELECT value FROM json_each(?))`, [sessionId, JSON.stringify([...new Set(missingTurns.values())])]);
+      for (const key of missingTurns.keys()) turns.set(key, null);
+      for (const turn of turnRows) turns.set(JSON.stringify([turn.binding_id, turn.turn_id]), turn);
+    }
+    const handlers = this.messageHandlers(rows, sessionId);
+    const operations = this.legacyTerminalOperations(rows, sessionId);
+    return rows.map(row => this.normalizeItem({
+      id: row.id, messageHandlers: handlers.get(row.id),
       turnId: row.turn_id,
       turnStatus: row.turn_status,
       type: row.type,
@@ -662,7 +681,7 @@ export class TimelineReadRepository {
       presentationText: row.presentation_text ?? null,
       status: row.status,
       createdAt: row.created_at
-    }, provider, sessionId);
+    }, provider, sessionId, operations, turns));
   }
 
   getItemsForBinding(sessionId, bindingId, limit = 20_000) {

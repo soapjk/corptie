@@ -19,7 +19,8 @@ export function migrateSessionEventStorage({ ensureColumn, migrateSessionEventAg
     migrateCanonicalCompletionAgentMessageFlag();
     db.run("CREATE INDEX IF NOT EXISTS idx_session_events_producer ON session_events(session_id, producer)");
     db.run("CREATE INDEX IF NOT EXISTS idx_session_events_call_id ON session_events(session_id, call_id)");
-    db.run(`CREATE TABLE IF NOT EXISTS session_formal_messages (
+    db.run(`CREATE TABLE IF NOT EXISTS migration_row_progress(id TEXT PRIMARY KEY,last_row INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS session_formal_messages (
       event_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, created_at TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS idx_formal_message_time ON session_formal_messages(session_id, created_at DESC);
       CREATE TRIGGER IF NOT EXISTS formal_message_insert AFTER INSERT ON session_events
@@ -44,7 +45,6 @@ export function migrateSessionEventStorage({ ensureColumn, migrateSessionEventAg
     const scheduleBackfill = !db.get("SELECT 1 FROM data_migrations WHERE migration_id='automation-run-timeline-v2'");
     if (scheduleBackfill) db.run("CREATE TABLE IF NOT EXISTS scheduled_timeline_backfill(event_id TEXT UNIQUE)");
     db.run("DROP INDEX IF EXISTS idx_session_events_memory_messages");
-    db.run("DROP INDEX IF EXISTS idx_session_events_formal_message");
     db.run("DROP INDEX IF EXISTS idx_session_events_conversation_activity");
     db.run("DROP INDEX IF EXISTS idx_session_events_latest_message");
     runDataMigrationOnce("session-events-agent-message-index-v1", () => {

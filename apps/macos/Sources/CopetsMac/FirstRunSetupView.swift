@@ -1,6 +1,5 @@
 import CorptieClientCore
 import AppKit
-import Combine
 import Foundation
 import os
 import SwiftUI
@@ -36,7 +35,8 @@ struct SchemaMigrationProgress: Decodable, Equatable {
     }
 }
 
-private struct BackendHealthSnapshot: Decodable {
+struct BackendHealthSnapshot: Decodable {
+    let stateReadable: Bool
     let schemaMigration: SchemaMigrationProgress?
 }
 
@@ -163,7 +163,7 @@ struct ProviderProgramChoice: Identifiable {
 @MainActor
 struct FirstRunSetupRoot<Content: View>: View {
     @ViewBuilder let content: () -> Content
-    private let storeReadiness: AnyPublisher<Bool, Never>
+    private let loadHealth: @MainActor () async throws -> BackendHealthSnapshot
     private let loadStatus: @MainActor () async throws -> FirstRunStatus
     private let onSetupRequired: @MainActor () -> Void
     @State private var storeReady = false
@@ -178,13 +178,13 @@ struct FirstRunSetupRoot<Content: View>: View {
     @State private var expandedProviderID: String?
 
     init(initialStatus: FirstRunStatus? = nil,
-         storeReadiness: AnyPublisher<Bool, Never>? = nil,
+         loadHealth: (@MainActor () async throws -> BackendHealthSnapshot)? = nil,
          loadStatus: (@MainActor () async throws -> FirstRunStatus)? = nil,
          onSetupRequired: @escaping @MainActor () -> Void = {},
          @ViewBuilder content: @escaping () -> Content) {
         self.content = content
         self.onSetupRequired = onSetupRequired
-        self.storeReadiness = storeReadiness ?? AppStateStore.shared.$isReachable.eraseToAnyPublisher()
+        self.loadHealth = loadHealth ?? { try await FirstRunSetupAPI.request(.health) }
         self.loadStatus = loadStatus ?? { try await FirstRunSetupAPI.request(.status(launch: true)) }
         _status = State(initialValue: initialStatus)
         let draft = ProviderSettingsDraft()
@@ -217,27 +217,21 @@ struct FirstRunSetupRoot<Content: View>: View {
         .onChange(of: status?.completed, initial: true) { _, completed in
             if completed == false { onSetupRequired() }
         }
-        .onReceive(storeReadiness.removeDuplicates()) { ready in
-            // SSE/health connectivity precedes SQLite initialization. The
-            // existing snapshot-backed readiness signal crosses that boundary
-            // and recovers automatically after delayed startup or reconnect.
-            storeReady = ready
-            guard ready, status == nil else { return }
-            perform { try await refresh() }
-        }
-        // Only the launch page polls health. It reports progress while
-        // a schema upgrade runs and stops as soon as the page is gone or ready.
         .task(id: status == nil && error == nil) { await pollMigrationProgress() }
     }
 
     private func pollMigrationProgress() async {
         while !Task.isCancelled, status == nil, error == nil, !storeReady {
             do {
-                let health: BackendHealthSnapshot = try await FirstRunSetupAPI.request(.health)
+                let health = try await loadHealth()
+                guard !Task.isCancelled else { return }
+                if health.stateReadable {
+                    storeReady = true
+                    perform { try await refresh() }
+                    return
+                }
                 migration = health.schemaMigration
             } catch {
-                // health may not be up yet; the readiness signal still drives
-                // the existing retry path, so a failed poll is harmless here.
                 migration = nil
             }
             try? await Task.sleep(nanoseconds: 500_000_000) // 0.5s

@@ -80,8 +80,20 @@ export class ClientStateDatabase {
     // control-plane collection for one Session progress update.
     const state = this.entityReader ? null : this.snapshot().state;
     const latestByEntity = new Map();
+    const changedProviders = new Set();
     for (const row of rows) {
+      if (row.entityType === "providerReadiness") {
+        for (const name of JSON.parse(row.entityId)) changedProviders.add(name);
+        continue;
+      }
       latestByEntity.set(`${row.entityType}\0${row.entityId}`, row);
+    }
+    if (changedProviders.size) {
+      // Older clients consume session upserts. Expand once on the reader,
+      // without rewriting every resident session on the shared writer.
+      for (const { id } of this.store.sessionReadRepository.visibleSessionIdsForProviders([...changedProviders])) {
+        latestByEntity.set(`session\0${id}`, {entityType: "session", entityId: id, operation: "upsert"});
+      }
     }
     const upserts = emptyCollections();
     const deletes = emptyCollections();

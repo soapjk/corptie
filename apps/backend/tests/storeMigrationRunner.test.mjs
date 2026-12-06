@@ -4,7 +4,8 @@ import os from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
-import { migrateStoreOffMainThread, optimizeStoreOffMainThread, repairCoordinationSummariesOffMainThread } from "../src/store/storeMigrationRunner.mjs";
+import { setTimeout as delay } from "node:timers/promises";
+import { backfillHistoryOffMainThread, migrateStoreOffMainThread, optimizeStoreOffMainThread, repairCoordinationSummariesOffMainThread } from "../src/store/storeMigrationRunner.mjs";
 
 test("Store migration Worker prepares a database that the main connection opens without migrating", async () => {
   const root = await mkdtemp(join(os.tmpdir(), "corptie-store-worker-"));
@@ -61,4 +62,27 @@ test("startup migration stays free of the bounded duplicate-summary repair", asy
   const gateIndex = source.lastIndexOf("firstScreenMaintenance.run(", dispatch);
   assert.ok(gateIndex >= 0 && dispatch - gateIndex < 160,
     "detached repair must wait for the first successful snapshot");
+});
+
+test("history backfill resumes after a foreground writer outlasts SQLite's busy timeout", async t => {
+  const root = await mkdtemp(join(os.tmpdir(), "corptie-busy-history-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const options = { dbPath: join(root, "database", "corptie.sqlite"), configPath: join(root, "config.json"), dataRoot: root };
+  await migrateStoreOffMainThread(options);
+  const store = new CorptieStore(options);
+  await store.initialize({ performMigrations: false });
+  t.after(() => store.close());
+  store.upsertSession({ id: "resident", title: "resident", provider: "test", status: "complete" });
+  store.appendSessionEvent({ sessionId: "resident", eventId: "message", type: "user/message", createdAt: "2026-01-01" });
+  store.db.run("DELETE FROM session_formal_messages");
+  store.db.run("BEGIN IMMEDIATE");
+  const backfill = backfillHistoryOffMainThread(options);
+  try {
+    assert.equal(store.listLatestSessionMessageTimes(["resident"]).get("resident"), "2026-01-01");
+    await delay(6500);
+  } finally {
+    store.db.run("COMMIT");
+  }
+  await backfill;
+  assert.equal(store.selectOne("SELECT COUNT(*) AS count FROM session_formal_messages").count, 1);
 });

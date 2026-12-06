@@ -91,6 +91,8 @@ function* backfillPages(db, onResidentReady, onMessageTimesReady) {
   if (!done(events)) yield* eventPages(db, scheduled, onResidentReady);
   else onResidentReady?.();
   onMessageTimesReady?.();
+  // Older stores can use this partial index for exact reads until the projection is complete.
+  db.run("DROP INDEX IF EXISTS idx_session_events_formal_message");
   if (scheduled) yield* migrateAutomationTimelineV2({db,selectOne,selectAll});
 
   const fixOwners = !done(tools);

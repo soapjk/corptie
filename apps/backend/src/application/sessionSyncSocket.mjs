@@ -262,11 +262,23 @@ export class SessionSyncSocketServer {
       if (heartbeatBusy) return;
       heartbeatBusy = true;
       try {
-        authenticate();
-        await Promise.all([...subscriptions.values()].map(pump));
+        try { authenticate(); } catch (error) { authExpired(error); return; }
+        const idle = [...subscriptions.values()].filter(sub => sub.caughtUp && !sub.running);
+        if (idle.length) {
+          const sessions = [...new Set(idle.filter(sub => sub.scope === "session").map(sub => sub.canonicalId))];
+          const projects = [...new Set(idle.filter(sub => sub.scope === "summaries").map(sub => sub.projectId))];
+          const heads = await gateway.sessionAPI.store.readSessionSyncHeads(sessions, projects);
+          const sessionHeads = new Map(heads.sessions.map(row => [row.id, row.revision]));
+          const projectHeads = new Map(heads.projects.map(row => [row.id, row.revision]));
+          await Promise.all(idle.filter(sub => current(sub) && (sub.scope === "session"
+            ? sessionHeads.get(sub.canonicalId) : projectHeads.get(sub.projectId)) !== sub.revision).map(pump));
+        }
+        for (const sub of subscriptions.values()) {
+          if (!sub.caughtUp && !sub.running) await pump(sub);
+        }
         send({ type: "heartbeat", subscriptions: [...subscriptions.values()].filter(s => s.caughtUp)
           .map(({subscriptionId, revision}) => ({subscriptionId, revision})) });
-      } catch (error) { authExpired(error); }
+      } catch (error) { logError("session-sync.heartbeat", error, {operationId: connectionId, stage: "read-heads"}); }
       finally { heartbeatBusy = false; }
     }, heartbeatMs);
     timer.unref();

@@ -99,3 +99,16 @@ function exchange({ method, path, service, body = null, requestTimeoutMs = 100 }
     if (!handled) return reject(new Error(`Route was not handled: ${path}`));
   });
 }
+
+test('count-free project and task pages use a lookahead and retain the next offset', async () => {
+  const list = (_context, options) => {
+    assert.equal(options.limit, 3);
+    return [1,2,3];
+  };
+  const service = {list, listForTask: (context, _id, options) => list(context, options),
+    store: {getTask: () => ({project_id:'p'})}};
+  for (const path of ['/projects/p/artifacts','/tasks/t/artifacts']) {
+    const result = await exchange({method:'GET',path:path+'?limit=2&offset=4&includeTotal=false',service});
+    assert.deepEqual(result.body,{artifacts:[1,2],nextOffset:6});
+  }
+});

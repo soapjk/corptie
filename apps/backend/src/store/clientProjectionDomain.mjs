@@ -87,6 +87,16 @@ export function createClientProjectionDomain(store) {
   });
  }
  return {
+  readSessionSyncHeads(sessionIds, projectIds) {
+    const sessions = sessionIds.length ? store.selectAll(`SELECT s.id,
+      CAST(COALESCE((SELECT MAX(revision) FROM session_sync_changes c WHERE c.session_id=s.id),0) AS TEXT) AS revision
+      FROM sessions s WHERE s.deleted_at IS NULL AND s.archived=0 AND s.id IN (SELECT value FROM json_each(?))`,
+      [JSON.stringify(sessionIds)]) : [];
+    const projects = projectIds.length ? store.selectAll(`SELECT value AS id, CAST(COALESCE(
+      (SELECT MAX(revision) FROM session_sync_summary_changes c WHERE c.project_id=p.value),0) AS TEXT) AS revision
+      FROM json_each(?) p`, [JSON.stringify(projectIds)]) : [];
+    return {sessions, projects};
+  },
   readSessionSyncSummaries(projectId, after) {
     const revision = store.selectOne(`SELECT CAST(COALESCE(MAX(revision),0) AS TEXT) AS revision
       FROM session_sync_summary_changes WHERE project_id=?`, [projectId]).revision;
@@ -216,6 +226,16 @@ export function createClientProjectionDomain(store) {
   readClientBindingSnapshot(sessionId,logicalId,bindingId){const binding=store.getAgentSessionBinding(bindingId);if(!binding||binding.logicalSessionId!==logicalId)throw Object.assign(new Error('Session Binding not found.'),{code:'SESSION_BINDING_NOT_FOUND',statusCode:404});return {summary:store.getSession(sessionId),storedDetail:{items:store.getItemsForBinding(sessionId,bindingId)}};},
   readClientArtifactRevision:()=>store.selectOne("SELECT revision FROM state_change_log WHERE entity_type='artifact' ORDER BY revision DESC LIMIT 1")?.revision??null,
   readClientStoredSessionDetail:(id,options)=>store.getDetail(id,options),
-  touchClientProviderReadiness(identities){if(!Array.isArray(identities)||identities.length>100)fail('CLIENT_PROVIDER_IDENTITIES_INVALID','Invalid Provider aliases.');const accepted=new Set(identities.map(value=>String(value).trim().toLowerCase()));let count=0;for(const session of store.listSessions({archived:false})){if(!accepted.has(String(session.external?.provider??session.provider??'').trim().toLowerCase()))continue;store.touchSessionProjectionDependency(session.id);count++;}return {count};}
+  touchClientProviderReadiness(identities) {
+    if (!Array.isArray(identities) || !identities.length || identities.length > 100) {
+      fail('CLIENT_PROVIDER_IDENTITIES_INVALID', 'Invalid Provider aliases.');
+    }
+    const names = [...new Set(identities.map(id => String(id).trim().toLowerCase()))];
+    store.db.run("UPDATE state_sync_clock SET revision=revision+1 WHERE singleton=1");
+    store.db.run(`INSERT INTO state_change_log(revision,entity_type,entity_id,operation,changed_at)
+      SELECT revision,'providerReadiness',?,'upsert',strftime('%Y-%m-%dT%H:%M:%fZ','now')
+      FROM state_sync_clock WHERE singleton=1`, [JSON.stringify(names)]);
+    store.db.run("DELETE FROM state_change_log WHERE revision < (SELECT revision-10000 FROM state_sync_clock WHERE singleton=1)");
+  }
  };
 }
