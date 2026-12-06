@@ -60,6 +60,7 @@ test("one batch charges once and retries never rerun or duplicate outputs", asyn
   const f = await fixture(t);
   const first = await f.service.execute(f.metadata, f.input("run:1"));
   assert.equal(first.results[0].stdout, "passed"); assert.equal(first.budget.used, 1);
+  f.service.workingDirectory = () => assert.fail("a receipt must not resolve the working directory");
   const retry = await f.service.execute(f.metadata, { ...f.input("run:1"), commands: [{ file: "changed", args: [] }] });
   assert.equal(retry.launch, false); assert.equal(f.calls.length, 1);
   assert.equal(f.store.selectOne("SELECT * FROM verification_budget_charges").stdout, undefined);
@@ -152,8 +153,8 @@ test("invalid scope, incomplete development, and invalid commands spend nothing"
   assert.equal((await f.service.list(f.task.id)).length, 0);
 });
 
-test("idle Session reads its budget while run requires a live operation", async t => {
-  const f = await fixture(t);
+test("a bound session runs a real command after its delivery operation completed", async t => {
+  const f = await fixture(t, { run: promisify(execFile) });
   f.store.db.run("UPDATE agent_operations SET status='completed' WHERE task_id='instruction:1'");
   const store = Object.create(f.store, { getRunningAgentTaskForSession: {
     value: () => assert.fail("unexpected operation lookup")
@@ -167,9 +168,11 @@ test("idle Session reads its budget while run requires a live operation", async 
   assert.equal(result.budget, null);
   assert.equal(result.admission.canStart, true);
   assert.match((await f.service.contextForSession(f.sessionId)).prompt, /"used":0/);
-  await assert.rejects((f.service.execute(f.metadata, f.input("no-binding"))), { code: "VERIFICATION_INSTRUCTION_UNAVAILABLE" });
-  assert.equal(f.calls.length, 0);
-  assert.deepEqual(await f.service.list(f.task.id), []);
+  const run = await callVerificationBudgetTool(f.service, { context: f.metadata,
+    arguments: { ...f.input("completed-delivery"), action: "run",
+      commands: [{ file: process.execPath, args: ["-p", "'started'"] }] } });
+  assert.equal(run.results[0].stdout.trim(), "started");
+  assert.equal(run.budget.used, 1);
   await assert.rejects(f.service.inspect({ ...f.metadata, binding: null }));
 });
 
@@ -182,8 +185,10 @@ test("verification cannot charge a new operation that arrived during workspace l
     f.store.claimAgentTask("replacement");
     return "/tmp";
   };
-  await assert.rejects(f.service.execute(f.metadata, f.input("new:run")), { code: "VERIFICATION_EXECUTION_CHANGED" });
-  assert.equal(f.calls.length, 0);
+  const result = await f.service.execute(f.metadata, f.input("new:run"));
+  assert.equal(result.budget.used, 1);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.store.selectOne("SELECT operation_id FROM verification_budget_charges").operation_id, null);
 });
 
 test("known spawn failure refunds while interrupted or unknown execution remains charged", async t => {
@@ -237,13 +242,36 @@ test("an interrupted verification aborts only its own executor", async t => {
   const f = await fixture(t, { run: async (_file, _args, { signal }) => {
     started(); return new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { code: "ABORT_ERR" }))));
   } });
-  const execution = f.service.execute(f.metadata, f.input("r")); await start;
+  const request = f.input("r");
+  request.commands.push({ file: "must-not-run", args: [] });
+  const execution = f.service.execute(f.metadata, request); await start;
+  assert.equal((await f.service.execute(f.metadata, request)).launch, false);
   (await f.service.cancelSession("other")); assert.equal(f.service.active.size, 1);
   (await f.service.cancelSession(f.sessionId));
-  const result = await execution; assert.equal(result.results[0].reason, "ABORT_ERR"); assert.equal(result.budget.used, 1);
+  const result = await execution; assert.equal(result.results.length, 1); assert.equal(result.budget.runs[0].status, "cancelled"); assert.equal(result.results[0].reason, "ABORT_ERR"); assert.equal(result.budget.used, 1);
 });
 
 
+
+test("a stop during admission settles without starting a command or consuming quota", async t => {
+  const f = await fixture(t);
+  f.service.workingDirectory = () => {
+    f.service.cancelSession(f.sessionId);
+    return "/tmp";
+  };
+  const result = await f.service.execute(f.metadata, f.input("stop-before-launch"));
+  assert.equal(f.calls.length, 0);
+  assert.equal(result.budget.runs[0].status, "not_started");
+  assert.equal(result.budget.used, 0);
+});
+
+test("missing workspace for a new batch leaves no budget or receipt", async t => {
+  const f = await fixture(t);
+  f.service.workingDirectory = () => { throw new Error("missing workspace"); };
+  await assert.rejects(f.service.execute(f.metadata, f.input("missing-cwd")), /missing workspace/);
+  assert.equal((await f.service.inspect(f.metadata)).budget, null);
+  assert.equal(f.calls.length, 0);
+});
 
 test("paired budget API authenticates, scopes the task, and deduplicates user extensions", async t => {
   const f = await fixture(t); await f.service.execute(f.metadata, f.input("r"));

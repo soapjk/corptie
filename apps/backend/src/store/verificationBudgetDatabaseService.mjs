@@ -62,13 +62,22 @@ export class VerificationBudgetDatabaseService {
     const sessionId = this.store.getLogicalSessionByLegacySessionId(session.id)?.logicalSessionId ?? session.id;
     return sessionRoot(sessionId, session.taskId);
   }
-  current(context) {
+  current(context, executionId) {
     const { task, logical, session } = this.scope(context);
-    const operation = this.store.selectOne("SELECT * FROM agent_operations WHERE session_id=? AND status='running' LIMIT 1", [session.id]);
-    if (!operation) throw Object.assign(new Error("当前会话没有可用于启动验证的执行记录，验证命令未启动。"),
-      { code: "VERIFICATION_INSTRUCTION_UNAVAILABLE", statusCode: 409 });
     const root = sessionRoot(logical.logicalSessionId, task.id);
-    return { ...root, operationId: operation.task_id, executorSessionId: session.id, executorTaskId: task.id, logicalSessionId: logical.logicalSessionId };
+    const scope = { ...root, executorSessionId: session.id, executorTaskId: task.id,
+      logicalSessionId: logical.logicalSessionId, bindingId: logical.activeBinding.bindingId,
+      turnId: context.metadata.turnId ?? null };
+    if (executionId !== undefined) {
+      const receipt = this.executionReceipt(root.instructionId, executionId);
+      if (receipt) return { ...scope, receipt };
+    }
+    return scope;
+  }
+  executionReceipt(instructionId, executionId) {
+    const old = this.store.selectOne("SELECT status FROM verification_budget_charges WHERE instruction_id=? AND execution_id=?",
+      [instructionId, executionId]);
+    return old ? { launch: false, status: old.status, budget: this.read(instructionId) } : null;
   }
   policy(sessionId) {
     const row = this.store.selectOne("SELECT * FROM verification_budget_policies WHERE session_id=?",[sessionId]);
@@ -209,14 +218,14 @@ export class VerificationBudgetDatabaseService {
   reserve(scope, executionId) {
     this.writable(); identity(executionId);
     return this.store.runInTransaction(() => {
+      const receipt = this.executionReceipt(scope.instructionId, executionId);
+      if (receipt) return receipt;
       this.store.db.run(`INSERT OR IGNORE INTO verification_budgets(instruction_id,task_id,session_id,limit_count,created_at)
         VALUES(?,?,?,?,?)`, [scope.instructionId, scope.taskId, scope.sessionId, this.defaultLimit(), new Date().toISOString()]);
       if(Number(this.store.selectOne("SELECT changes() AS n").n)) {
         const policy = this.policy(scope.sessionId);
         this.store.db.run("UPDATE verification_budgets SET enabled=?,limit_count=?,policy_source='captured' WHERE instruction_id=?",[Number(policy.enabled),policy.limit,scope.instructionId]);
       }
-      const old = this.store.selectOne("SELECT status FROM verification_budget_charges WHERE instruction_id=? AND execution_id=?", [scope.instructionId, executionId]);
-      if (old) return { launch: false, status: old.status, budget: this.read(scope.instructionId) };
       const budget = this.read(scope.instructionId);
       if (!budget.admission.canStart) fail(budget.admission.code);
       this.store.db.run("INSERT INTO verification_budget_charges(instruction_id,execution_id,status,created_at,operation_id,executor_session_id,executor_task_id) VALUES(?,?,'reserved',?,?,?,?)",
@@ -270,9 +279,10 @@ export class VerificationBudgetDatabaseService {
   notifyPaused(scope,{interrupt=false}={}) {
     let budget=this.read(scope.instructionId);if(!budget?.enabled || ['user','recovery_unknown'].includes(budget.pauseReason))return;
     const legacySession = this.store.getLogicalSession(scope.sessionId)?.legacySessionId ?? scope.sessionId;
-    const targets=this.store.selectAll("SELECT task_id,session_id FROM agent_operations WHERE session_id=? AND task_id=? AND status='running'",
-      [legacySession,scope.operationId])
+    const targets=this.store.selectAll("SELECT task_id,session_id FROM agent_operations WHERE session_id=? AND target_turn_id=? AND status='running' LIMIT 2",
+      [legacySession,scope.turnId ?? null])
       .map(op=>({operationId:op.task_id,sessionId:op.session_id}));
+    if (targets.length > 1) targets.length = 0;
     this.store.runInTransaction(()=>{
       const row=this.store.selectOne('SELECT * FROM verification_budgets WHERE instruction_id=?',[scope.instructionId]);
       if(!row.notified) {
