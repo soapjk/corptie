@@ -467,7 +467,7 @@ struct SessionDetailPanel: View {
     }
     private func detailCoordinator(selected: ClientDetailAPI, canonicalSessionID: String) async throws -> ClientDetailActionCoordinator {
         let generation = activity?.generation ?? 0
-        guard isPresentationActive, canManageReferences else { throw CancellationError() }
+        guard isPresentationActive else { throw CancellationError() }
         let origin = CorptieAppEnvironment.backendBaseURL
         let scope = ClientDetailActionScope(serverID: origin.absoluteString, principalID: "local-user",
             sessionID: canonicalSessionID, accountID: "os-user:\(NSUserName())",
@@ -476,7 +476,7 @@ struct SessionDetailPanel: View {
         let directory = CorptieAppEnvironment.detailActionRecoveryDirectory
         let key = try await MacCredentialServices.store.cacheKey(purpose: "detail-action-recovery",
                                                                legacyDirectories: MacCredentialServices.legacyRecoveryDirectories)
-        guard !Task.isCancelled, allows(generation), canManageReferences else { throw CancellationError() }
+        guard !Task.isCancelled, allows(generation) else { throw CancellationError() }
         let journal = ClientDetailActionFileJournal(directory: directory, key: key)
         let transport = ClientDetailDynamicActionTransport(api: {
             ClientDetailActionAPI(transport: try BackendTransport(endpoint: BackendEndpoint(origin)), route: .desktop,

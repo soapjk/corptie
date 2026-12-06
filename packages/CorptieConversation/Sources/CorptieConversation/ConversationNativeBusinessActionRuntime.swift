@@ -15,6 +15,9 @@ import CorptieClientCore
         let old = coordinator; coordinator = nil
         if let old { Task { try? await old.invalidate(clearRecoveryIdentity: false) } }
     }
+    func isSubmitting(cardID: String, actionID: String) -> Bool {
+        busy.contains(cardID + ":" + actionID)
+    }
     func canPerform(cardID: String, action: ClientDetailAction) -> Bool {
         coordinator != nil && action.available && action.kind == "command" && ClientDetailActionCoordinator.supports(action)
             && !busy.contains(cardID + ":" + action.id)
@@ -64,7 +67,8 @@ import CorptieClientCore
                             store.confirmCoordination(enabled, cardID: cardID, from: card.revision, requestID: receipt.requestId)
                         } else { try await refresh(store, selected: selected, api: api, token: current) }
                     }
-                    else { error = needsRecovery ? "结果未知，请核对回执，不会自动重发" : "操作被拒绝" }
+                    else if needsRecovery { error = "等待确认操作结果，请核对回执" }
+                    else { error = receipt.errorCode ?? (action.operation == "task.coordination.update" ? "模式切换失败" : "操作被拒绝") }
                 case .cancelled: break
                 case .read, .navigation: break
                 }

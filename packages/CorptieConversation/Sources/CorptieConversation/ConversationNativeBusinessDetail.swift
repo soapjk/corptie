@@ -14,6 +14,7 @@ struct ConversationNativeBusinessDetail: View {
     let refresh: @MainActor () async -> Void
     var renderState: ConversationDetailRenderState? = nil
     var activity: ConversationDetailPresentationActivity? = nil
+    var isSubmitting: (String, String) -> Bool = { _, _ in false }
     let canCommand: (String, ClientDetailAction) -> Bool
     let perform: (String, ClientDetailAction, [String: ClientInspectorValue]) -> Void
     #if os(macOS)
@@ -66,7 +67,7 @@ struct ConversationNativeBusinessDetail: View {
                 Group {
                     if state.card.loadState == "error" {
                         NativeBusinessCard(state: state, api: api, store: store, commandStore: operationStore, activity: activity, actions: actions, references: adapters.referenceManagement, openArtifact: adapters.openArtifact, projectID: context.projectID,
-                            canCommand: { canCommand(state.id, $0) }, perform: { perform(state.id, $0, $1) }, retry: { Task { await refresh() } })
+                            isSubmitting: { isSubmitting(state.id, $0) }, canCommand: { canCommand(state.id, $0) }, perform: { perform(state.id, $0, $1) }, retry: { Task { await refresh() } })
                             .environment(\.detailSectionPrefix, state.id)
                     } else {
                         sharedCard(state).environment(\.detailSectionPrefix, state.id)
@@ -123,7 +124,7 @@ struct ConversationNativeBusinessDetail: View {
                 .disabled(!store.isCurrent)
         default:
             NativeBusinessCard(state: state, api: api, store: store, commandStore: operationStore, activity: activity, actions: actions, references: adapters.referenceManagement, openArtifact: adapters.openArtifact, projectID: context.projectID,
-                canCommand: { canCommand(state.id, $0) }, perform: { perform(state.id, $0, $1) }, retry: { Task { await refresh() } })
+                isSubmitting: { isSubmitting(state.id, $0) }, canCommand: { canCommand(state.id, $0) }, perform: { perform(state.id, $0, $1) }, retry: { Task { await refresh() } })
         }
     }
 }
@@ -161,6 +162,7 @@ private struct NativeBusinessCard: View {
     let references: ConversationReferenceManagement?
     let openArtifact: ((ClientResourceFocus) -> Void)?
     let projectID: String?
+    let isSubmitting: (String) -> Bool
     let canCommand: (ClientDetailAction) -> Bool
     let perform: (ClientDetailAction, [String: ClientInspectorValue]) -> Void
     let retry: () -> Void
@@ -313,12 +315,21 @@ private struct NativeBusinessCard: View {
             NativeBusinessProperty(title: "当前重点", value: value.summary.focus.isEmpty ? "暂无" : value.summary.focus)
             NativeBusinessProperty(title: "进展", value: value.summary.progress.isEmpty ? "暂无" : value.summary.progress)
             let action = command("task.coordination.update", target: value.taskId)
-            TaskCoordinationToggle(enabled: value.coordinationEnabled ?? false,
+            let updating = action.map { isSubmitting($0.id) } ?? false
+            TaskCoordinationToggle(enabled: value.coordinationEnabled ?? false, updating: updating,
                 supported: value.coordinationExecution?.status != "unsupported") { enabled in
-                    guard let action, canCommand(action) else { return }
-                    perform(action, ["coordinationEnabled": .bool(enabled)])
+                    if let action { perform(action, ["coordinationEnabled": .bool(enabled)]) }
                 }
                 .disabled(action.map { !canCommand($0) } ?? true)
+            if updating {
+                Text("正在切换模式…").font(.caption)
+            } else if value.coordinationExecution?.status == "unsupported" {
+                Text(value.coordinationExecution?.reason ?? "当前 Provider 不支持协调模式").font(.caption)
+            } else if action?.available != true {
+                Text("当前详情只读").font(.caption)
+            } else if let action, !canCommand(action) {
+                Text("模式切换暂不可用").font(.caption)
+            }
             if let shadow = value.coordinationExecution?.shadow {
                 let recovery = command("task.shadow.recover", target: value.taskId)
                 ShadowCoordinationStatus(shadow: shadow, canRecover: recovery.map { canCommand($0) } ?? false) {
