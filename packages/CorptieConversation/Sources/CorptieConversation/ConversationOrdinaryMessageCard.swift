@@ -8,6 +8,7 @@ public struct ConversationOrdinaryMessageCard<Reply: View, Images: View, Prose: 
     private let commentary: Bool
     private let width: CGFloat
     private let status: UserMessageStatusPresentation?
+    private let showFailure: (() -> Void)?
     private let resend: (() -> Void)?
     private let surface: ConversationSurfaceRole?
     private let scrollsContent: Bool
@@ -23,7 +24,7 @@ public struct ConversationOrdinaryMessageCard<Reply: View, Images: View, Prose: 
     private let actions: Actions
 
     public init(id: String, fromUser: Bool, commentary: Bool, width: CGFloat, status: UserMessageStatusPresentation?,
-                resend: (() -> Void)? = nil, surface: ConversationSurfaceRole?, scrollsContent: Bool = false,
+                resend: (() -> Void)? = nil, showFailure: (() -> Void)? = nil, surface: ConversationSurfaceRole?, scrollsContent: Bool = false,
                 topInset: CGFloat = MessageCardMetrics.contentInset, menu: MessageTextCardMenuConfiguration? = nil,
                 source: String?, copy: @escaping () -> Void, @ViewBuilder reply: () -> Reply,
                 @ViewBuilder images: @escaping () -> Images, @ViewBuilder prose: @escaping (Binding<Bool>) -> Prose,
@@ -35,6 +36,7 @@ public struct ConversationOrdinaryMessageCard<Reply: View, Images: View, Prose: 
         self.width = width
         self.status = status
         self.resend = resend
+        self.showFailure = showFailure
         self.surface = surface
         self.scrollsContent = scrollsContent
         self.topInset = topInset
@@ -52,7 +54,7 @@ public struct ConversationOrdinaryMessageCard<Reply: View, Images: View, Prose: 
     public var body: some View {
         MessageTextCard(messageID: id, role: fromUser ? .user : (commentary ? .commentary : .agent),
             timestamp: "", showsActions: false, actionsAlwaysVisible: false, cardWidth: width, status: status,
-            resend: resend, surfaceRole: surface, scrollsContent: scrollsContent, contentTopInset: topInset,
+            resend: resend, showFailure: showFailure, surfaceRole: surface, scrollsContent: scrollsContent, contentTopInset: topInset,
             contextMenu: menu, copy: copy) { selection in
             VStack(alignment: .leading, spacing: MessageCardMetrics.contentSpacing) {
                 if !fromUser { reply }
