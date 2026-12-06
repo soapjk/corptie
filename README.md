@@ -5,7 +5,7 @@
 <h1 align="center">Corptie</h1>
 
 <p align="center">
-  <strong>面向专业开发者的多 Agent 协同与并行开发工作台</strong>
+  <strong>跨Agent自进化工作台</strong>
 </p>
 
 <p align="center">
