@@ -7,29 +7,21 @@ import CryptoKit
 
 @Suite(.serialized) @MainActor
 struct PadRealtimeTests {
-    @Test func diskBaselineRestoresMessagesAndCursorWithoutRestoringPermissions() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let key = SymmetricKey(size: .bits256)
-        let cache = PersistentTimelineCache(directory: directory, keyProvider: { key })
-        await cache.save(PersistedClientTimeline(sessionID: "selected", revision: 8,
-            messages: [ClientMessage(id: "message", text: "cached reply")], before: "message"), scope: "server|device")
-        try await cache.flush()
+    @Test func switchingServerDiscardsResidentMessagesAndCursor() async throws {
         let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
             data: { _ in throw URLError(.cancelled) }, bytes: { _ in throw URLError(.cancelled) })
         let connection = PadConnection(transportOverride: transport, credentials: DeviceCredentials(serverId: "server", deviceId: "device",
             accessToken: "test", refreshToken: "test", accessExpiresAt: .greatestFiniteMagnitude, refreshExpiresAt: .greatestFiniteMagnitude))
         connection.serverID = "server"
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
-        let workspace = PadWorkspace(defaults: defaults, persistentTimelineCache: cache)
+        let workspace = PadWorkspace(defaults: defaults)
         workspace.selection = "selected"
-        await workspace.restorePersistentTimelines(connection)
-        #expect(workspace.messages.first?.text == "cached reply")
-        #expect(workspace.realtimeResumeRevisions["selected"] == 8)
-        #expect(workspace.before == "message")
-        #expect(workspace.capabilities == nil)
+        workspace.prepareTimelineScope(connection)
+        workspace.messages = [ClientMessage(id: "message", text: "cached reply")]
+        workspace.lastTimelineRevision = 8
+        workspace.saveResidentState(for: "selected")
         connection.serverID = "other-server"
-        await workspace.restorePersistentTimelines(connection)
+        workspace.prepareTimelineScope(connection)
         #expect(workspace.messages.isEmpty)
         #expect(workspace.realtimeResumeRevisions.isEmpty)
     }

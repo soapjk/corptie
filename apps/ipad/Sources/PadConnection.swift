@@ -1149,11 +1149,9 @@ final class PadConnection {
         return value
     }
 
-    func sessionSyncClient(outbox: ReliableMessageOutbox) async -> SessionSyncClient {
+    func sessionSyncClient() async -> SessionSyncClient {
         let scope = automationNotificationScope + "|" + address
-        return await pageBinding.client(scope: scope, cache: {
-            try? await SessionSyncCache(scope: scope, key: outbox.timelinePersistenceKey())
-        }, transport: { [weak self] in
+        return await pageBinding.client(scope: scope, transport: { [weak self] in
             guard let self else { throw CancellationError() }
             return try await self.pageTransport(scope: scope)
         })

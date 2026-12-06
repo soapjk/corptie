@@ -5,6 +5,30 @@ import Testing
 
 @Suite(.timeLimit(.minutes(1)))
 struct SessionSyncTests {
+    @Test func textChangesRequireThePresentedBaseAndALiveSubscription() throws {
+        let row = try JSONDecoder().decode(ClientMessage.self, from: Data(#"{"id":"m","type":"agentMessage","text":"hello"}"#.utf8))
+        var update = SessionViewUpdate(sessionID: "s")
+        update.messages = [row]
+        update.status = .live
+        update.revision = "13"
+        update.textChangeIndex = 0
+        update.textChangeBase = "11"
+        #expect(update.textChange(after: "11")?.message.text == "hello")
+        #expect(update.textChange(after: "10") == nil)
+        update.status = .reconnecting
+        #expect(update.textChange(after: "11") == nil)
+    }
+
+    @Test func inventoryChangesPreserveOrderAndLeaveUnaffectedCollectionsAlone() throws {
+        let bytes = Data(#"{"baseRevision":3,"revision":4,"reset":false,"upserts":{"projects":[],"tasks":[],"sessions":[{"id":"b","title":"new","executionStatus":"running","updatedAt":"now"}]},"deletes":{"projects":[],"tasks":[],"sessions":["a"]}}"#.utf8)
+        let delta = try JSONDecoder().decode(ClientInventoryDelta.self, from: bytes)
+        let old = try JSONDecoder().decode([ClientSession].self, from: Data(#"[{"id":"a","title":"remove","executionStatus":"running","updatedAt":"now"},{"id":"b","title":"old","executionStatus":"running","updatedAt":"now"}]"#.utf8))
+        try delta.validate(after: 3)
+        #expect(throws: ClientConnectionError.self) { try delta.validate(after: 2) }
+        #expect(delta.applying(\.sessions, removing: \.sessions, to: old)?.map(\.title) == ["new"])
+        #expect(delta.applying(\.projects, removing: \.projects, to: []) == nil)
+    }
+
     @MainActor @Test func routeSharesOneClientUntilRetired() async {
         let binding = SessionSyncBinding()
         var preparations = 0
@@ -193,6 +217,24 @@ struct SessionSyncTests {
         #expect(cached?.revision == "81")
         #expect(cached?.messages.first?.text == "已经收到")
         _ = try await foreground.handshake(after: "81")
+        await page.close()
+        await client.shutdown()
+    }
+
+    @Test func inventoryHintResumesLivePageFromCommittedRevision() async throws {
+        let socket = TestSessionSocket()
+        let client = SessionSyncClient(connect: { socket }, history: { _, _ in throw CancellationError() })
+        let page = await client.openSession("s1")
+        let sub = try await socket.handshake()
+        socket.push(["type": .string("snapshot"), "subscriptionId": .string(sub),
+                     "revision": .string("81"), "snapshot": .object(["items": .array([])])])
+        socket.push(["type": .string("caughtUp"), "subscriptionId": .string(sub), "revision": .string("81")])
+        for await update in page.updates where update.status == .live { break }
+        await page.catchUp()
+        var writes = socket.outgoing.stream.makeAsyncIterator()
+        let request = await writes.next()
+        #expect(request?["subscriptionId"].text == sub)
+        #expect(request?["type"].text == "catchUp")
         await page.close()
         await client.shutdown()
     }

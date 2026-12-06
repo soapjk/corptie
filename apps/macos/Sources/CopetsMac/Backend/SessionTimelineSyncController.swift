@@ -35,10 +35,7 @@ enum DesktopSessionSync {
                                      history: { _, _ in throw ClientConnectionError.invalidCredential })
         }
         let scope = CorptieAppEnvironment.backendBaseURL.absoluteString + "|" + dataRoot
-        let client = await binding.client(scope: scope, cache: {
-            try? await SessionSyncCache(scope: scope, key: MacCredentialServices.store.cacheKey(
-                purpose: "timeline-cache", legacyDirectories: MacCredentialServices.legacyRecoveryDirectories))
-        }, transport: { try await authenticatedTransport(expectedRoot: dataRoot) })
+        let client = await binding.client(scope: scope, transport: { try await authenticatedTransport(expectedRoot: dataRoot) })
         guard BackendClient.shared.settings?.dataRoot == dataRoot else { return await Self.client() }
         return client
     }
@@ -95,6 +92,13 @@ extension BackendClient {
                     isLoadingDetail = false
                 }
                 break
+            }
+            if let change = update.textChange(after: state.syncRevision), update.stoppingTurnID == nil,
+               state.syncActivity == nil, update.before == state.syncBefore,
+               let current = appState.session(session.id), SessionTimelineBindingReconciler.sameRoute(session, current),
+               state.applyTextChange(index: change.index, message: change.message, revision: change.revision) {
+                if firstPageOnly { break }
+                continue
             }
             do {
                 let (page, items) = try await Task.detached(priority: .userInitiated) {

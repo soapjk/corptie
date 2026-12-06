@@ -54,6 +54,19 @@ public struct SessionViewUpdate: Sendable {
     /// Original optimistic bubble for a rejection that predates turn assignment.
     public internal(set) var rejectedMessageIDs: [String: String] = [:]
     var rejectedSendDates: [String: String] = [:]
+    public internal(set) var textChangeBase: String?
+    public internal(set) var textChangeIndex: Int?
+    /// Only a contiguous update can patch an already presented row. An observer
+    /// may have missed intermediate updates when its stream buffer coalesces.
+    public func textChange(after appliedRevision: String?) -> (index: Int, message: ClientMessage, revision: String)? {
+        guard status == .live, let appliedRevision, textChangeBase == appliedRevision,
+              let index = textChangeIndex, messages.indices.contains(index),
+              messages[index].type == "agentMessage", let revision else { return nil }
+        return (index, messages[index], revision)
+    }
+
+    var summaryBaseRevision: String?
+    var changedSummaryIDs: Set<String> = []
     public internal(set) var summaries: [String: ClientInspectorValue] = [:]
 }
 
@@ -81,6 +94,7 @@ public final class SessionHandle: Sendable {
         self.observerID = observerID
     }
 
+    public func catchUp(to revision: String? = nil) async { await client.catchUp(key, observerID, to: revision) }
     public func close() async { await client.close(key, observerID) }
     public func loadEarlier(before cursor: String) async throws -> ClientMessagePage {
         try await client.loadEarlier(key, observerID, cursor)

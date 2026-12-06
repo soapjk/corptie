@@ -18,6 +18,13 @@ extension PadWorkspace {
         }
     }
 
+    func applyTerminalHint(_ session: ClientSession) {
+        guard let turn = session.terminalTurn(aheadOf: syncPageRevision, activeTurnID: syncActiveTurnID) else { return }
+        syncTurn = turn
+        syncExecutionStatus = turn.status
+        syncActivity = "正在补齐消息"
+    }
+
     func selectedCapabilityKey(_ connection: PadConnection) -> String {
         "\(selection ?? "")|\(timelineGeneration)|\(connection.serverID)|\(connection.address)|\(connection.deviceID ?? "")|\(connection.connected)|\(connection.recoveryRevision)|\(capabilityRefreshRevision)|\(selectedSessionIsRunning)"
     }
@@ -55,7 +62,7 @@ extension PadWorkspace {
         stopSubmissionInFlight = true
         defer { stopSubmissionInFlight = false }
         do {
-            try await connection.sessionSyncClient(outbox: messageOutbox).stop(turnID: turnID, in: sessionID)
+            try await connection.sessionSyncClient().stop(turnID: turnID, in: sessionID)
         } catch {
             ClientFailureDiagnostics.log(error, operation: "PadRealtime." + #function)
             if selection == sessionID { status = error.localizedDescription }
@@ -109,7 +116,7 @@ extension PadWorkspace {
 
     /// Owned by the scene. Cancellation closes the stream and pending refreshes.
     func runRealtime(_ connection: PadConnection) async {
-        await restorePersistentTimelines(connection)
+        prepareTimelineScope(connection)
         guard !Task.isCancelled else { return }
         synchronizeTimelineAuthorityScope(connection)
         let generation = UUID()
@@ -191,20 +198,36 @@ extension PadWorkspace {
                         // The visible conversation owns one capability-only
                         // refresh, independent of cached timeline readiness.
                         capabilityRefreshRevision &+= 1
-                    case .state(let snapshot):
-                        applyRealtimeState(snapshot)
+                    case .inventory(let delta):
+                        try applyInventory(delta)
+                        if let selected = selection, let row = sessionsByID[selected],
+                           let target = row.syncRevision, let handle = syncHandle {
+                            await handle.catchUp(to: target)
+                            applyTerminalHint(row)
+                        }
                         liveStatus = "实时连接正常"
+                    case .state(let snapshot):
+                        let selected = selection
+                        let previousStatus = selected.flatMap { sessionsByID[$0]?.executionStatus }
+                        let previousRevision = realtimeStateRevision
+                        applyRealtimeState(snapshot)
+                        if snapshot.revision > previousRevision, let selected, selected == selection,
+                           let current = sessionsByID[selected]?.executionStatus,
+                           current != previousStatus,
+                           SessionExecutionState(executionStatus: current) != SessionExecutionState(executionStatus: syncExecutionStatus) {
+                            await syncHandle?.catchUp()
+                        }
+                        liveStatus = "实时连接正常"
+                    case .controlPage(let page):
+                        controlPages[page.kind] = page
+                        controlResourceRevision = page.resourceRevision
+                        controlRevision += 1
                     case .control(let snapshot):
+                        controlResourceRevision = snapshot.resourceRevision
                         directControlSnapshot = snapshot
                         controlRevision += 1
-                    case .timelineChanged(let id):
-                        if !isSelectedTimeline(id) {
-                            let client = await connection.sessionSyncClient(outbox: messageOutbox)
-                            guard realtimeGeneration == generation, !Task.isCancelled else { return }
-                            await client.preloadChangedSession(id)
-                        }
-                    case .timelineSnapshot, .timelineDelta:
-                        // The visible page subscribes through Session Sync.
+                    case .timelineChanged, .timelineSnapshot, .timelineDelta:
+                        // The open page owns its subscription. Background sessions need only their summary.
                         break
                     case .receipt(let receipt):
                         pushedReceipt = receipt

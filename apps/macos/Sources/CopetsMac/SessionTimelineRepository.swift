@@ -40,6 +40,21 @@ final class SessionTimelineState: ObservableObject {
         return true
     }
 
+    func applyTextChange(index: Int, message: ClientMessage, revision: String) -> Bool {
+        guard var resident = detail, var presented = presentationDetail,
+              resident.items.indices.contains(index), presented.items.indices.contains(index),
+              resident.items[index].id == message.id, presented.items[index].id == message.id,
+              resident.items[index].type == "agentMessage" else { return false }
+        resident.items[index].text = message.text
+        presented.items[index].text = message.text
+        syncRevision = revision
+        presentationRevision &+= 1
+        tailContentRevision = timelineTailContentRevision(for: resident.items)
+        presentationDetail = presented
+        detail = resident
+        return true
+    }
+
     func clearSyncPage() {
         syncRevision = nil
         syncStatus = nil

@@ -43,6 +43,7 @@ struct SyncRevision: Comparable {
 
 struct SessionSyncProjection {
     var view: SessionViewUpdate
+    private var contentBaseline: (id: String, revision: String)?
     private var index: [String: Int] = [:]
     private(set) var deleted: Set<String> = []
 
@@ -95,10 +96,10 @@ struct SessionSyncProjection {
         let revision = try SyncRevision(frame["revision"])
         let prior = try view.revision.map { try SyncRevision(.string($0)) }
         switch frame["type"].text {
-        case "snapshot":
+        case "page", "snapshot":
             if let prior, revision < prior { throw SyncMergeError.gap }
             var next = Self(id: view.sessionID)
-            let snapshot = frame["snapshot"]
+            let snapshot = frame[frame["type"].text == "page" ? "page" : "snapshot"]
             guard case .object = snapshot else { throw SyncMergeError.invalid }
             if scope == "session" {
                 for row in try snapshot.list("items") { next.put(try row.decode(ClientMessage.self)) }
@@ -125,13 +126,21 @@ struct SessionSyncProjection {
             let base = try SyncRevision(frame["baseRevision"])
             guard prior == base else { throw SyncMergeError.gap }
             var next = self
+            next.view.summaryBaseRevision = base.raw
+            next.view.changedSummaryIDs.removeAll(keepingCapacity: true)
+            var textOnly = true
+            var textID: String?
             var last = base
             for change in try frame.list("changes") {
                 let r = try SyncRevision(change["revision"])
                 guard last.successor() == r.raw else { throw SyncMergeError.gap }
                 let ops = try change.list("ops")
                 guard !ops.isEmpty else { throw SyncMergeError.invalid }
-                for op in ops { try next.perform(op) }
+                for op in ops {
+                    if op["op"].text == "message.append", let id = op["messageId"].text,
+                       textID == nil || textID == id { textID = id } else { textOnly = false }
+                    try next.perform(op, revision: r.raw)
+                }
                 for op in ops where op["op"].text == "turn.finish" && op["outcome"].text == "succeeded" {
                     for ref in op["finalMessageIds"].items {
                         guard let id = ref.text, let i = next.index[id],
@@ -141,6 +150,8 @@ struct SessionSyncProjection {
                 last = r
             }
             guard last == revision else { throw SyncMergeError.gap }
+            next.view.textChangeIndex = textOnly ? textID.flatMap { next.index[$0] } : nil
+            next.view.textChangeBase = next.view.textChangeIndex == nil ? nil : base.raw
             next.view.revision = revision.raw
             self = next
         default: throw SyncMergeError.unsupported
@@ -170,7 +181,7 @@ struct SessionSyncProjection {
         view.turns[id] = .init(turnID: id, status: status, outcomeSummary: summary, error: error, finalMessageIDs: ids)
     }
 
-    private mutating func perform(_ op: SyncValue) throws {
+    private mutating func perform(_ op: SyncValue, revision: String) throws {
         switch try op.required("op") {
         case "turn.start": try installTurn(op, status: "running")
         case "turn.wait": try installTurn(op, status: "waiting")
@@ -182,6 +193,15 @@ struct SessionSyncProjection {
             let row = try op["item"].decode(ClientMessage.self)
             guard try row.id == op.required("itemId") else { throw SyncMergeError.invalid }
             put(row)
+        case "message.append":
+            let id = try op.required("messageId")
+            guard let i = index[id], contentBaseline?.id == id,
+                  contentBaseline?.revision == op["baseContentRevision"].text,
+                  op["contentRevision"].text == revision,
+                  view.messages[i].turnId == op["turnId"].text,
+                  let suffix = op["text"].text else { throw SyncMergeError.gap }
+            view.messages[i].text.append(contentsOf: suffix)
+            contentBaseline = (id, revision)
         case "message.upsert":
             let id = try op.required("messageId")
             let role = try op.required("role")
@@ -203,6 +223,7 @@ struct SessionSyncProjection {
             if role == "assistant" { fields["presentationRole"] = .string(phase == "final" ? "final_answer" : "commentary") }
             for key in ["createdAt", "images", "rawMetadataJSON"] where op[key] != .null { fields[key] = op[key] }
             put(try SyncValue.object(fields).decode(ClientMessage.self))
+            contentBaseline = phase == "partial" ? (id, revision) : nil
         case "timeline.delete":
             let id = try op.required("itemId")
             if let i = index[id] { view.messages.remove(at: i); rebuildIndex() }
@@ -211,7 +232,9 @@ struct SessionSyncProjection {
             guard case .object = op["summary"] else { throw SyncMergeError.invalid }
             view.summaries[try op.required("sessionId")] = op["summary"]
         case "summary.delete":
-            view.summaries[try op.required("sessionId")] = nil
+            let id = try op.required("sessionId")
+            view.summaries[id] = nil
+            view.changedSummaryIDs.insert(id)
         default: throw SyncMergeError.unsupported
         }
     }

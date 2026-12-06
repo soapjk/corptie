@@ -223,6 +223,41 @@
               "minLength": 1
             }
           }
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "turnId",
+            "messageId",
+            "baseContentRevision",
+            "contentRevision",
+            "text"
+          ],
+          "properties": {
+            "op": {
+              "const": "message.append"
+            },
+            "turnId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "messageId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "baseContentRevision": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "contentRevision": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "text": {
+              "type": "string"
+            }
+          }
         }
       ]
     },
@@ -584,6 +619,47 @@
               }
             }
           }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "subscriptionId"
+      ],
+      "properties": {
+        "type": {
+          "const": "catchUp"
+        },
+        "subscriptionId": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "subscriptionId",
+        "revision",
+        "page"
+      ],
+      "properties": {
+        "type": {
+          "const": "page"
+        },
+        "subscriptionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "page": {
+          "type": "object"
         }
       }
     }

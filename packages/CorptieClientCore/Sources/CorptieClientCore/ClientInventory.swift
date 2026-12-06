@@ -104,6 +104,7 @@ public struct ClientTask: Decodable, Sendable, Identifiable, Equatable {
     }
 }
 public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
+    public var syncRevision: String? = nil
     public var executionTurn: ConversationExecutionTurn? = nil
     public var verificationPause: ClientVerificationPause? = nil
     public let summary: String?
@@ -125,12 +126,13 @@ public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
     public let sessionPurpose: SessionPurpose?
 
     enum CodingKeys: String, CodingKey {
-        case sessionPurpose
+        case sessionPurpose, syncRevision
         case id, logicalSessionId, title, projectId, taskId, sessionKind, executionStatus, activityStatus, summary
         case lastAgentMessageSequence, lastReadMessageSequence, lastMessageAt, updatedAt, verificationPause, executionTurn
     }
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        syncRevision = try container.decodeIfPresent(String.self, forKey: .syncRevision)
         executionTurn = try container.decodeIfPresent(ConversationExecutionTurn.self, forKey: .executionTurn)
         sessionPurpose = try container.decodeIfPresent(SessionPurpose.self, forKey: .sessionPurpose)
         verificationPause = try container.decodeIfPresent(ClientVerificationPause.self, forKey: .verificationPause)
@@ -204,5 +206,17 @@ public struct ClientInventory: Sendable {
         let result = try JSONDecoder().decode(ClientInventoryPage<Item>.self, from: data)
         guard result.schemaVersion == 1 else { throw ClientConnectionError.invalidResponse }
         return result
+    }
+}
+
+extension ClientSession {
+    public func terminalTurn(aheadOf pageRevision: String?, activeTurnID: String?) -> ConversationExecutionTurn? {
+        guard let pageRevision, let syncRevision,
+              let local = try? SyncRevision(.string(pageRevision)),
+              let remote = try? SyncRevision(.string(syncRevision)), local < remote,
+              let turn = executionTurn, turn.turnId == activeTurnID,
+              let state = SessionExecutionState(executionStatus: turn.status),
+              [.complete, .failed, .cancelled].contains(state) else { return nil }
+        return turn
     }
 }

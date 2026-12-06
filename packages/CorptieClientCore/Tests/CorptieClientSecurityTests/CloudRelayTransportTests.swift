@@ -183,12 +183,12 @@ private actor SilentRelayChannel: CloudRelaySecureChannel {
     private var closed = false
     init(sendHead: Bool) { self.sendHead = sendHead }
     func send(_ plaintext: Data) async throws {
-        let message = try JSONDecoder().decode(CloudRelayApplicationMessage.self, from: plaintext)
+        let message = try PropertyListDecoder().decode(CloudRelayApplicationMessage.self, from: plaintext)
         if message.kind == .cancel { cancelCount += 1; return }
         guard message.kind == .request else { return }
         requestCount += 1
         if sendHead {
-            let head = try JSONEncoder().encode(CloudRelayApplicationMessage.response(
+            let head = try PropertyListEncoder().encode(CloudRelayApplicationMessage.response(
                 id: message.id, status: 200, headers: ["Content-Type": "text/event-stream"]))
             if let waiter { self.waiter = nil; waiter.resume(returning: head) }
             else { responses.append(head) }
@@ -212,7 +212,7 @@ private actor RelayLoopbackChannel: CloudRelaySecureChannel {
     private var uploads: [UUID: (CloudRelayApplicationMessage, Data)] = [:]
 
     func send(_ plaintext: Data) async throws {
-        let message = try JSONDecoder().decode(CloudRelayApplicationMessage.self, from: plaintext)
+        let message = try PropertyListDecoder().decode(CloudRelayApplicationMessage.self, from: plaintext)
         if message.kind == .chunk, var upload = uploads[message.id], let body = message.body {
             upload.1.append(body)
             if message.final == true {
@@ -240,24 +240,24 @@ private actor RelayLoopbackChannel: CloudRelaySecureChannel {
     private func respond(to message: CloudRelayApplicationMessage) throws {
         requests.append(message)
         if message.path?.contains("/events/large") == true {
-            enqueue(try JSONEncoder().encode(CloudRelayApplicationMessage.response(
+            enqueue(try PropertyListEncoder().encode(CloudRelayApplicationMessage.response(
                 id: message.id, status: 200, headers: ["Content-Type": "text/event-stream"]
             )))
             for index in 0..<16 {
-                enqueue(try JSONEncoder().encode(CloudRelayApplicationMessage.chunk(
+                enqueue(try PropertyListEncoder().encode(CloudRelayApplicationMessage.chunk(
                     id: message.id, body: Data(repeating: 65, count: 16 * 1_024), final: index == 15
                 )))
             }
         } else if message.path?.contains("/events") == true {
-            enqueue(try JSONEncoder().encode(CloudRelayApplicationMessage.response(
+            enqueue(try PropertyListEncoder().encode(CloudRelayApplicationMessage.response(
                 id: message.id, status: 200, headers: ["Content-Type": "text/event-stream"]
             )))
-            enqueue(try JSONEncoder().encode(CloudRelayApplicationMessage.chunk(
+            enqueue(try PropertyListEncoder().encode(CloudRelayApplicationMessage.chunk(
                 id: message.id, body: Data("event: heartbeat\ndata: {}\n\n".utf8), final: true
             )))
         } else {
-            enqueue(try JSONEncoder().encode(CloudRelayApplicationMessage.response(id: message.id, status: 201, headers: [:])))
-            enqueue(try JSONEncoder().encode(CloudRelayApplicationMessage.chunk(id: message.id, body: Data("accepted".utf8), final: true)))
+            enqueue(try PropertyListEncoder().encode(CloudRelayApplicationMessage.response(id: message.id, status: 201, headers: [:])))
+            enqueue(try PropertyListEncoder().encode(CloudRelayApplicationMessage.chunk(id: message.id, body: Data("accepted".utf8), final: true)))
         }
     }
 

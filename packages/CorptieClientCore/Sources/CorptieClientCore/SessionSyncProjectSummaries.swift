@@ -37,21 +37,21 @@ public final class SessionSyncProjectSummaries {
         generation = token
         rows.removeAll()
         let handle = await client.observeSessions(in: project)
+        var appliedRevision: String?
         for await update in handle.updates {
             guard !Task.isCancelled, generation == token else { break }
-            guard update.revision != nil else { continue }
+            guard let revision = update.revision, revision != appliedRevision else { continue }
             do {
-                let summaries = try await Task.detached(priority: .utility) {
-                    let bytes = try JSONEncoder().encode(update.summaries)
-                    return try JSONDecoder().decode([String: Summary].self, from: bytes)
-                }.value
-                guard !Task.isCancelled, generation == token else { break }
-                for id in rows.keys where summaries[id] == nil { rows[id] = nil }
-                for (id, summary) in summaries {
+                let ids = appliedRevision != nil && appliedRevision == update.summaryBaseRevision
+                    ? update.changedSummaryIDs : Set(rows.keys).union(update.summaries.keys)
+                for id in ids {
+                    guard let value = update.summaries[id] else { rows[id] = nil; continue }
+                    let summary = try value.decode(Summary.self)
                     if let row = rows[id] {
                         if row.value != summary { row.value = summary }
                     } else { rows[id] = Row(summary) }
                 }
+                appliedRevision = revision
             } catch {
                 ClientFailureDiagnostics.log(error, operation: "SessionSyncProjectSummaries.decode")
             }

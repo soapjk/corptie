@@ -78,7 +78,7 @@ export function readSessionSync(store, sessionId, after) {
   if (!head) throw Object.assign(new Error("Session unavailable"), {code: "SESSION_NOT_AVAILABLE"});
   const {revision} = head;
   if (revision === after) return { revision };
-  if (after != null && BigInt(after) < BigInt(revision) && BigInt(revision) - BigInt(after) <= 128n) {
+  if (after != null && BigInt(after) < BigInt(revision) && BigInt(revision) - BigInt(after) <= 512n) {
     const rows = store.selectAll(`SELECT CAST(revision AS TEXT) AS cursor,kind,object_id,binding_id FROM session_sync_changes
       WHERE session_id=? AND revision>CAST(? AS INTEGER) ORDER BY revision`, [sessionId, after]);
     if (rows.length && BigInt(rows[0].cursor) === BigInt(after) + 1n) {
@@ -114,11 +114,15 @@ export function readSessionSync(store, sessionId, after) {
       if (changes.length === rows.length) return { revision, baseRevision: after, changes };
     }
   }
+  if (after != null) return {revision, cursorExpired: true};
   const session = store.getSession(sessionId);
   const window = store.getLatestTimelineItemWindow(sessionId, { limit: DEFAULT_SESSION_HISTORY_WINDOW, reason: after == null ? "history.syncOpen" : "history.syncGap", provider: session.external?.provider });
-  const turns = store.selectAll("SELECT * FROM session_turns WHERE session_id=? ORDER BY updated_at DESC LIMIT 100", [sessionId]).reverse();
-  const active = turns.findLast(turn => ["running","blocked"].includes(turn.execution_status))?.turn_id
-    ?? session.external?.activeTurnId;
+  const latestTurn = store.selectOne("SELECT * FROM session_turns WHERE session_id=? ORDER BY updated_at DESC, rowid DESC LIMIT 1", [sessionId]);
+  const activeTurn = store.selectOne("SELECT turn_id FROM session_turns WHERE session_id=? AND execution_status IN ('running','blocked') ORDER BY updated_at DESC, rowid DESC LIMIT 1", [sessionId]);
+  const active = activeTurn?.turn_id ?? session.external?.activeTurnId;
+  const ids = [...new Set([...window.items.map(item => item.turnId), active, latestTurn?.turn_id].filter(Boolean))];
+  const turns = ids.length ? store.selectAll(`SELECT * FROM session_turns WHERE session_id=?
+    AND turn_id IN (${ids.map(() => "?").join(",")}) ORDER BY updated_at, rowid`, [sessionId, ...ids]) : [];
   const known = new Set(turns.map(row => row.turn_id));
   const legacy = window.items.map(legacyFinish).filter(op => op && !known.has(op.turnId));
   const snapshots = turns.map(turn => {
@@ -134,7 +138,7 @@ export function readSessionSync(store, sessionId, after) {
     items.push(item);
   }
   items.reverse();
-  return { revision, snapshot: { items,
+  return { revision, page: { items,
     nextBefore: items.length < window.items.length ? items[0].id : window.hasEarlier ? window.authoritativeItemIds?.[0] ?? window.items[0]?.id : null,
     execution: { activeTurnId: active ?? null, turns: [...legacy.map(op => ({...op, status: op.outcome})), ...snapshots] } } };
 }

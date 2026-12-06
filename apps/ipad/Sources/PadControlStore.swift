@@ -125,6 +125,17 @@ final class PadControlStore {
         return .automations
     }
 
+    func apply(_ pages: [ClientControlKind: ClientControlUpdate]) {
+        for (kind, page) in pages {
+            if items[kind]?.prefix(page.items.count).elementsEqual(page.items) != true || page.nextCursor == nil {
+                if items[kind] != page.items { items[kind] = page.items }
+                cursors[kind] = page.nextCursor
+            }
+            dirty.remove(kind)
+        }
+        pushSynchronized = true
+    }
+
     func apply(_ snapshot: ClientControlSnapshot) {
         guard snapshot.schemaVersion == 2 else { return }
         let next: [ClientControlKind: [ClientControlItem]] = [
