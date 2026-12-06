@@ -29,7 +29,7 @@ export function parseRealtimeResumeQuery(query) {
   const quickMessages = query.get("quickMessageNotifications");
   if (quickMessages != null && !["true", "false"].includes(quickMessages)) throw deviceError("INVALID_QUERY", 400);
   if (operations != null && !["true", "false"].includes(operations)) throw deviceError("INVALID_QUERY", 400);
-  return { timelineRevisions, backgroundTimelineLimit, timelineCoalescing: coalescing === "true",
+  return { ...(query.get("inventoryMode") === "paged" ? {pagedInventory: true} : {}), timelineRevisions, backgroundTimelineLimit, timelineCoalescing: coalescing === "true",
     ...(automations != null ? { automationNotifications: automations === "true", automationCursor } : {}),
     ...(operations != null ? { operationNotifications: operations === "true" } : {}),
     ...(quickMessages != null ? { quickMessageNotifications: quickMessages === "true" } : {}) };
@@ -40,7 +40,7 @@ export function parseRealtimeResumeQuery(query) {
  */
 export class ClientEventStream {
   constructor({ onSessionChange = () => {}, coalesceMs = 500, heartbeatMs = 10000, stateSnapshot = null,
-    controlSnapshot = null, timeline = null, automationNotifications = null, operationNotices = null, userDecisionNotices = null, backgroundTimelineLimit = 48,
+    inventoryChanges = null, controlPage = null, controlSnapshot = null, timeline = null, automationNotifications = null, operationNotices = null, userDecisionNotices = null, backgroundTimelineLimit = 48,
     backgroundTimelineBatchSize = 2, backgroundTimelineBatchDelayMs = 1000,
     backgroundTimelineBytesPerSecond = 128 * 1024 } = {}) {
     this.onSessionChange = onSessionChange;
@@ -52,6 +52,9 @@ export class ClientEventStream {
     this.control = false;
     this.sessions = new Set();
     this.allSessions = false;
+    this.controlPage = controlPage;
+    this.changedControlKinds = new Set();
+    this.inventoryChanges = inventoryChanges;
     this.stateSnapshot = stateSnapshot;
     this.controlSnapshot = controlSnapshot;
     this.timeline = timeline;
@@ -125,7 +128,7 @@ export class ClientEventStream {
   }
 
   attachV2(response, authenticate, { sessionId = null, stateRevision = 0, timelineRevision = 0,
-    timelineRevisions = {}, backgroundTimelineLimit = null, timelineCoalescing = false, operationNotifications = false,
+    pagedInventory = false, timelineRevisions = {}, backgroundTimelineLimit = null, timelineCoalescing = false, operationNotifications = false,
     quickMessageNotifications = false, automationNotifications = false, automationCursor = null } = {}) {
     const identity = authenticate();
     response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8",
@@ -141,6 +144,7 @@ export class ClientEventStream {
     };
     const client = {
       version: 2,
+      pagedInventory,
       operationNotifications,
       quickMessageNotifications,
       automationNotifications,
@@ -272,12 +276,15 @@ export class ClientEventStream {
     this.statePublishTimer.unref?.();
   }
 
-  publishControl() {
+  publishControl(kind) {
+    for (const affected of kind ? [kind] : ["agents", "skills", "repositories", "automations"]) this.changedControlKinds.add(affected);
     if (this.controlPublishTimer) return;
     this.controlPublishTimer = setTimeout(() => {
       this.controlPublishTimer = null;
+      const kinds = [...this.changedControlKinds];
+      this.changedControlKinds.clear();
       for (const client of this.clients) if (client.version === 2) {
-        this.#enqueue(client, () => this.#pushControl(client));
+        this.#enqueue(client, () => this.#pushControl(client, kinds));
       }
     }, 20);
     this.controlPublishTimer.unref?.();
@@ -335,6 +342,16 @@ export class ClientEventStream {
 
   async #pushState(client, forceSnapshot) {
     const identity = client.authenticate();
+    if (client.pagedInventory) {
+      const after = forceSnapshot && !client.stateRevision ? null : client.stateRevision;
+      const delta = await this.inventoryChanges(after);
+      if (client.closed) return null;
+      if (forceSnapshot || delta.revision !== after) {
+        await client.waitForWritable(client.write("inventory-delta", delta));
+        client.stateRevision = delta.revision;
+      }
+      return null;
+    }
     if (!this.stateSnapshot) return null;
     const snapshot = await this.stateSnapshot(identity, forceSnapshot ? 0 : client.stateRevision);
     if (!snapshot || client.closed) return null;
@@ -360,7 +377,7 @@ export class ClientEventStream {
     return snapshot;
   }
 
-  async #pushControl(client) {
+  async #pushControl(client, kinds = ["agents", "skills", "repositories", "automations"]) {
     const identity = client.authenticate();
     if (client.automationNotifications && this.automationNotifications) {
       let batch;
@@ -373,6 +390,14 @@ export class ClientEventStream {
         if (batch.hasMore) await new Promise(resolve => setImmediate(resolve));
       } while (batch.hasMore && !client.closed);
       client.automationRecovery = false;
+    }
+    if (client.pagedInventory) {
+      for (const kind of kinds) {
+        if (client.closed) return;
+        const page = await this.controlPage(kind);
+        await client.waitForWritable(client.write("control-page", page));
+      }
+      return;
     }
     if (!this.controlSnapshot) return;
     const snapshot = await this.controlSnapshot(identity);

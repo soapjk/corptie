@@ -221,7 +221,7 @@ extension PadWorkspace {
                 }
                 let receipt: ClientCommandReceipt
                 if let existingReceipt { receipt = existingReceipt } else {
-                    let client = await connection.sessionSyncClient(outbox: messageOutbox)
+                    let client = await connection.sessionSyncClient()
                     receipt = try await api.sendSynchronized(using: client, sessionID: message.sessionID,
                         commandID: message.id, messageID: message.messageID, createdAt: message.createdAt,
                         text: message.text, images: message.images, mentions: message.mentions) { @MainActor in

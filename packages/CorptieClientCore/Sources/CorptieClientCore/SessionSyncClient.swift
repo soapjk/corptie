@@ -11,6 +11,8 @@ public actor SessionSyncClient {
         var projection: SessionSyncProjection
         var observers: [UUID: AsyncStream<SessionViewUpdate>.Continuation] = [:]
         var retiredAt = ContinuousClock.now
+        var hintTask: Task<Void, Never>?
+        var targetRevision: SyncRevision?
         var subscribed = false
         let instanceID = UUID()
         var recovering = false
@@ -181,6 +183,29 @@ public actor SessionSyncClient {
         slot.publish()
     }
 
+    func catchUp(_ key: SessionSubscriptionKey, _ observer: UUID, to revision: String? = nil) {
+        guard ready, let slot = slots[key], slot.observers[observer] != nil,
+              slot.subscribed, !slot.recovering, slot.projection.view.status == .live else { return }
+        if let revision {
+            guard let target = try? SyncRevision(.string(revision)),
+                  let cursor = slot.projection.view.revision.flatMap({ try? SyncRevision(.string($0)) }),
+                  cursor < target, slot.targetRevision.map({ $0 < target }) ?? true else { return }
+            slot.targetRevision = target
+            guard slot.hintTask == nil else { return }
+            slot.hintTask = Task {
+                try? await Task.sleep(for: .milliseconds(200))
+                guard !Task.isCancelled else { return }
+                slot.hintTask = nil
+                if let target = slot.targetRevision, let raw = slot.projection.view.revision,
+                   let current = try? SyncRevision(.string(raw)), current < target {
+                    enqueue(.object(["type": .string("catchUp"), "subscriptionId": .string(slot.id)]))
+                }
+            }
+        } else {
+            enqueue(.object(["type": .string("catchUp"), "subscriptionId": .string(slot.id)]))
+        }
+    }
+
     func close(_ key: SessionSubscriptionKey, _ observer: UUID) {
         guard let slot = slots[key], let continuation = slot.observers.removeValue(forKey: observer) else { return }
         continuation.finish()
@@ -335,7 +360,13 @@ public actor SessionSyncClient {
         batches.removeAll()
         bufferedBytes = 0
         routes.removeAll()
-        for slot in slots.values { slot.subscribed = false; slot.recovering = false }
+        for slot in slots.values {
+            slot.hintTask?.cancel()
+            slot.hintTask = nil
+            slot.targetRevision = nil
+            slot.subscribed = false
+            slot.recovering = false
+        }
     }
 
     private func start() {
@@ -442,6 +473,9 @@ public actor SessionSyncClient {
 
     private func unsubscribe(_ slot: Subscription) {
         bufferedBytes -= batches.removeValue(forKey: slot.id)?.data.count ?? 0
+        slot.hintTask?.cancel()
+        slot.hintTask = nil
+        slot.targetRevision = nil
         routes.removeValue(forKey: slot.id)
         if ready && slot.subscribed {
             enqueue(.object(["type": .string("unsubscribe"), "subscriptionId": .string(slot.id)]))
@@ -488,7 +522,6 @@ public actor SessionSyncClient {
             connectionID = try frame.required("connectionId")
             frameLimit = Int(min(Double(Self.maximumBytes), maxBytes))
             ready = true
-            backoff = 0
             watch(seconds: min(3600, max(3, ms / 1000 * 3)))
             for (key, slot) in slots { subscribe(key, slot) }
             for id in commandOrder { sendPending(id) }
@@ -528,7 +561,7 @@ public actor SessionSyncClient {
                 }
             case "batchPart":
                 try part(frame, subscription: id)
-            case "snapshot", "delta":
+            case "page", "snapshot", "delta":
                 guard batches[id] == nil else { throw SyncMergeError.gap }
                 framesReceived &+= 1
                 if framesReceived % 32 == 1 { record("receive", slot) }
@@ -541,10 +574,13 @@ public actor SessionSyncClient {
                 }
             case "caughtUp":
                 guard try SyncRevision(frame["revision"]).raw == slot.projection.view.revision else { throw SyncMergeError.gap }
+                backoff = 0
                 slot.recovering = false
                 slot.projection.view.status = .live
                 slot.publish()
-            case "resyncRequired": recover(key, slot, snapshot: true)
+            case "resyncRequired":
+                if frame["reason"].text == "CURSOR_AHEAD" { slot.projection = .init(id: key.id) }
+                recover(key, slot, snapshot: true)
             case "error":
                 let error = frame["error"]
                 if error["retryable"].flag {
@@ -566,7 +602,7 @@ public actor SessionSyncClient {
             finish(key, slot, .protocolUnsupported)
         } catch {
             ClientFailureDiagnostics.log(error, operation: "sessionSync.apply", sessionID: key.id)
-            if slot.recovering && type == "snapshot" { finish(key, slot, .failed("INVALID_SNAPSHOT")) }
+            if slot.recovering && (type == "snapshot" || type == "page") { finish(key, slot, .failed("INVALID_SNAPSHOT")) }
             else { recover(key, slot, snapshot: slot.recovering || type == "snapshot") }
         }
     }
@@ -607,7 +643,7 @@ public actor SessionSyncClient {
             bufferedBytes -= batch.data.count
             let logical = try JSONDecoder().decode(SyncValue.self, from: batch.data)
             guard logical["subscriptionId"].text == subscription,
-                  ["snapshot", "delta"].contains(logical["type"].text ?? "") else { throw SyncMergeError.invalid }
+                  ["page", "snapshot", "delta"].contains(logical["type"].text ?? "") else { throw SyncMergeError.invalid }
             try consume(logical)
         }
     }
@@ -688,7 +724,7 @@ public final class SessionSyncBinding {
 
     public init() {}
 
-    public func client(scope: String, cache: @escaping @MainActor () async -> SessionSyncCache?,
+    public func client(scope: String, cache: @escaping @MainActor () async -> SessionSyncCache? = { nil },
                        transport: @escaping @Sendable () async throws -> BackendTransport) async -> SessionSyncClient {
         if self.scope == scope, let creation { return await creation.value }
         retire()

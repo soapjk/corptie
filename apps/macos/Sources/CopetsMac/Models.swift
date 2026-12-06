@@ -1506,7 +1506,7 @@ struct CodexThreadItem: Identifiable, Decodable, Equatable, Sendable {
     let turnStatus: String
     @TimelineItemType var type: String
     let title: String
-    let text: String
+    var text: String
     let options: [CodexApprovalOption]?
     let status: String?
     let createdAt: String?

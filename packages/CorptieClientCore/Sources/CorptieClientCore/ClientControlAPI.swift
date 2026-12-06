@@ -1,6 +1,6 @@
 import Foundation
 
-public enum ClientControlKind: String, CaseIterable, Sendable {
+public enum ClientControlKind: String, CaseIterable, Decodable, Sendable {
     case automations, repositories, roles = "agents", skills
 }
 

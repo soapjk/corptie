@@ -70,6 +70,7 @@ public struct ClientEvents: Sendable {
                                  URLQueryItem(name: "operationNotifications", value: "true"),
                                  URLQueryItem(name: "stateRevision", value: String(stateRevision)),
                                  URLQueryItem(name: "timelineRevision", value: String(timelineRevision))]
+                    if backgroundTimelineLimit == 0 && sessionId == nil { query.append(URLQueryItem(name: "inventoryMode", value: "paged")) }
                     if let sessionId { query.append(URLQueryItem(name: "sessionId", value: sessionId)) }
                     query.append(URLQueryItem(name: "automationNotifications", value: "true"))
                     if let automationCursor { query.append(URLQueryItem(name: "automationCursor", value: automationCursor)) }
@@ -110,11 +111,13 @@ public struct ClientEvents: Sendable {
                             let update: ClientRealtimeUpdate
                             switch event.name {
                             case "stream-ready": update = .ready(try JSONDecoder().decode(ClientRealtimeReady.self, from: data))
+                            case "inventory-delta": update = .inventory(try JSONDecoder().decode(ClientInventoryDelta.self, from: data))
                             case "state-snapshot": update = .state(try JSONDecoder().decode(ClientStateSnapshot.self, from: data))
                             case "user-decision-notice": update = .userDecisionNotice(try JSONDecoder().decode(ClientUserDecisionNotice.self, from: data))
                             case "operation-notice": update = .operationNotice(try JSONDecoder().decode(ClientVerificationNotice.self, from: data))
                             case "operation-job": update = .operation(try JSONDecoder().decode(OperationJobSnapshot.self, from: data))
                             case "automation-notifications": update = .automationNotifications(try JSONDecoder().decode(ClientAutomationNotificationBatch.self, from: data).validated())
+                            case "control-page": update = .controlPage(try JSONDecoder().decode(ClientControlUpdate.self, from: data))
                             case "control-snapshot": update = .control(try JSONDecoder().decode(ClientControlSnapshot.self, from: data))
                             case "timeline-changed": update = .timelineChanged(try JSONDecoder().decode(String.self, from: data))
                             case "timeline-snapshot": update = .timelineSnapshot(try JSONDecoder().decode(ClientTimelineSnapshot.self, from: data))
@@ -154,6 +157,57 @@ public struct ClientStateSnapshot: Decodable, Sendable {
     public let projects: [ClientProject]
     public let tasks: [ClientTask]
     public let sessions: [ClientSession]
+}
+
+public struct ClientInventoryDelta: Decodable, Sendable {
+    public struct Rows: Decodable, Sendable {
+        public let projects: [ClientProject]
+        public let tasks: [ClientTask]
+        public let sessions: [ClientSession]
+    }
+    public struct Removed: Decodable, Sendable {
+        public let projects, tasks, sessions: [String]
+    }
+    public struct Cursors: Decodable, Sendable {
+        public let projects, tasks, sessions: String?
+    }
+    public let baseRevision: Int?
+    public let revision: Int
+    public let reset: Bool
+    public let upserts: Rows
+    public let deletes: Removed
+    public let cursors: Cursors?
+
+    public func validate(after revision: Int) throws {
+        guard reset || baseRevision == revision else { throw ClientConnectionError.invalidResponse }
+    }
+
+    /// Nil leaves an unaffected collection and its observation untouched.
+    public func applying<Row: Identifiable>(_ incoming: KeyPath<Rows, [Row]>,
+                                            removing deleted: KeyPath<Removed, [String]>,
+                                            to rows: [Row]) -> [Row]? where Row.ID == String {
+        let changes = upserts[keyPath: incoming]
+        if reset { return changes }
+        let deletedIDs = deletes[keyPath: deleted]
+        guard !changes.isEmpty || !deletedIDs.isEmpty else { return nil }
+        let removed = Set(deletedIDs)
+        var replacements = Dictionary(changes.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        var result = rows.compactMap { row in
+            removed.contains(row.id) ? nil : replacements.removeValue(forKey: row.id) ?? row
+        }
+        for row in changes {
+            if let inserted = replacements.removeValue(forKey: row.id) { result.append(inserted) }
+        }
+        return result
+    }
+
+}
+
+public struct ClientControlUpdate: Decodable, Sendable {
+    public let kind: ClientControlKind
+    public let items: [ClientControlItem]
+    public let nextCursor: String?
+    public let resourceRevision: Int?
 }
 
 public struct ClientControlSnapshot: Decodable, Sendable {
@@ -206,7 +260,9 @@ public struct ClientTimelineDelta: Decodable, Sendable {
 public enum ClientRealtimeUpdate: Sendable {
     case automationNotifications(ClientAutomationNotificationBatch)
     case ready(ClientRealtimeReady)
+    case inventory(ClientInventoryDelta)
     case state(ClientStateSnapshot)
+    case controlPage(ClientControlUpdate)
     case control(ClientControlSnapshot)
     case operation(OperationJobSnapshot)
     case userDecisionNotice(ClientUserDecisionNotice)

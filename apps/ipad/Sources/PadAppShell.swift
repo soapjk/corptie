@@ -197,10 +197,11 @@ struct PadAppShell: View {
             if scenePhase == .active { controls.activate(navigation.secondaryTab ?? tab, connection: connection) }
         }
         .onChange(of: workspace.controlRevision) {
-            if let snapshot = workspace.directControlSnapshot { controls.apply(snapshot) }
+            if !workspace.controlPages.isEmpty { controls.apply(workspace.controlPages) }
+            else if let snapshot = workspace.directControlSnapshot { controls.apply(snapshot) }
             else { controls.invalidate(connection) }
         }
-        .onChange(of: workspace.directControlSnapshot?.resourceRevision) { _, _ in
+        .onChange(of: workspace.controlResourceRevision) { _, _ in
             NotificationCenter.default.post(name: .corptieResourceCatalogChanged, object: nil)
         }
         .onChange(of: workspace.sessions) { _, sessions in

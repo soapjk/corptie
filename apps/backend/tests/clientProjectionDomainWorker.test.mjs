@@ -115,3 +115,17 @@ test("active thread lookup uses the bound provider and skips archived sessions",
   assert.equal(await f.store.hasProviderActiveThread("provider:test"), true);
   assert.equal(await f.store.hasProviderActiveThread("other"), false);
 });
+
+test("mobile inventory resumes at the page cursor and removes an archived session", async t => {
+  const fixture = await clientProjectionFixture(t);
+  const session = fixture.addSession("session:inventory", {sessionKind: "assistantChat", taskId: null});
+  const page = await fixture.store.readClientInventoryChanges(null);
+  assert.equal(page.reset, true);
+  assert.ok(page.upserts.sessions.some(row => row.id === session.id));
+  fixture.seed.archiveSession(session.id, true);
+  const delta = await fixture.store.readClientInventoryChanges(page.revision);
+  assert.equal(delta.reset, false);
+  assert.deepEqual(delta.deletes.sessions, [session.id]);
+  const unchanged = await fixture.store.readClientInventoryChanges(delta.revision);
+  assert.deepEqual(unchanged.upserts, {projects: [], tasks: [], sessions: []});
+});

@@ -6,7 +6,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
     public let turnId: String?
     public var clientMessageId: String? = nil
     public let type: String
-    public let text: String
+    public var text: String
     public let status: String?
     public let createdAt: String?
     public var executionBlock: ClientExecutionBlock? = nil

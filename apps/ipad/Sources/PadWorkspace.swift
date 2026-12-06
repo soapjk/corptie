@@ -692,8 +692,9 @@ final class PadWorkspace {
     var selection: String? {
         didSet { if oldValue != selection { selectSession(from: oldValue, to: selection) } }
     }
+    @ObservationIgnored private var applyingTextChange = false
     var messages: [ClientMessage] = [] {
-        didSet { if oldValue != messages { reconcileAuthoritativeOutgoing(); refreshDisplayEntries() } }
+        didSet { if !applyingTextChange && oldValue != messages { reconcileAuthoritativeOutgoing(); refreshDisplayEntries() } }
     }
     var outgoingMessages: [String: [ClientMessage]] = [:] {
         didSet {
@@ -1229,49 +1230,26 @@ final class PadWorkspace {
             usage: selectedSessionUsage,
             composer: composerConfiguration
         ), for: sessionID)
-        persistResidentTimeline(sessionID)
     }
 
-    func persistResidentTimeline(_ sessionID: String) {
-        guard let scope = persistentTimelineScope, let state = timelineRepository.peek(sessionID: sessionID),
-              let revision = state.revision else { return }
-        let recent = Array(state.messages.suffix(200))
-        let cursor = recent.count < state.messages.count ? recent.first?.id : state.before
-        let record = PersistedClientTimeline(sessionID: sessionID, revision: revision, messages: recent, before: cursor)
-        Task { await persistentTimelineCache.save(record, scope: scope) }
-    }
-
-    func restorePersistentTimelines(_ connection: PadConnection) async {
+    func prepareTimelineScope(_ connection: PadConnection) {
         prepareDeletedMessageScope(connection)
         guard let deviceID = connection.deviceID, !connection.serverID.isEmpty else { return }
         let scope = connection.serverID + "|" + deviceID
-        guard persistentTimelineScope != scope else { return }
-        if persistentTimelineScope != nil {
+        guard residentTimelineScope != scope else { return }
+        if residentTimelineScope != nil {
+            controlPages.removeAll()
+            directControlSnapshot = nil
+            controlResourceRevision = nil
+            hasReceivedRealtimeState = false
+            realtimeStateRevision = 0
             timelineRepository = ClientTimelineRepository(capacity: 48)
             navigationEpoch = UUID()
             navigationMessages = nil; navigationBefore = nil
             messages = []; before = nil; lastTimelineRevision = nil; capabilities = nil
             messageRevision += 1
         }
-        persistentTimelineScope = scope
-        guard let cached = try? await persistentTimelineCache.load(scope: scope),
-              connection.serverID + "|" + (connection.deviceID ?? "") == scope, !Task.isCancelled else { return }
-        let authoritative = hasReceivedRealtimeState ? Set(sessions.map(\.id)) : nil
-        if let authoritative {
-            let expired = Set(cached.map(\.sessionID)).subtracting(authoritative)
-            removeCachedTimelines(expired, scope: scope)
-        }
-        for record in cached.sorted(by: { $0.savedAt < $1.savedAt }) {
-            if let authoritative, !authoritative.contains(record.sessionID) { continue }
-            if (timelineRepository.peek(sessionID: record.sessionID)?.revision ?? -1) >= record.revision { continue }
-            timelineRepository.store(ClientResidentTimeline(messages: record.messages, before: record.before,
-                revision: record.revision, capabilities: nil, usage: nil, composer: nil), for: record.sessionID)
-        }
-        timelineRepository.pinSessions(Set([selection].compactMap { $0 }))
-        if syncPageRevision == nil, let selection, let state = timelineRepository.peek(sessionID: selection),
-           (lastTimelineRevision ?? -1) < (state.revision ?? -1) {
-            applyLatestWindow(state.messages, cursor: state.before, revision: state.revision)
-        }
+        residentTimelineScope = scope
     }
 
     func hasAuthoritativeMessage(_ messageID: String, sessionID: String) -> Bool {
@@ -1408,7 +1386,6 @@ final class PadWorkspace {
         recordFormalMessageActivity(sessionID: snapshot.sessionId, messages: snapshot.messages.items)
         let key = residentKey(for: snapshot.sessionId) ?? snapshot.sessionId
         _ = timelineRepository.apply(snapshot, sessionKey: key)
-        persistResidentTimeline(key)
     }
 
     @discardableResult
@@ -1419,7 +1396,6 @@ final class PadWorkspace {
         switch timelineRepository.apply(delta, sessionKey: key) {
         case .applied, .duplicate:
             clearDeletedOutgoing(delta, sessionKey: key)
-            persistResidentTimeline(key)
             return true
         case .requiresSnapshot: return false
         }
@@ -1452,8 +1428,7 @@ final class PadWorkspace {
         guard connection.connected, selection == id else { return }
         let scope = connection.automationNotificationScope
         let client: SessionSyncClient
-        if let injected { client = injected } else { client = await connection.sessionSyncClient(outbox: messageOutbox) }
-        await client.resume()
+        if let injected { client = injected } else { client = await connection.sessionSyncClient() }
         let handle = await client.openSession(id)
         guard !Task.isCancelled, selection == id, scope == connection.automationNotificationScope else {
             await handle.close()
@@ -1464,11 +1439,11 @@ final class PadWorkspace {
             guard !Task.isCancelled, syncHandle === handle, selection == id,
                   scope == connection.automationNotificationScope else { break }
             if update.status == .removed || update.status == .authenticationRequired {
-                if let scope = persistentTimelineScope { removeCachedTimelines([id], scope: scope) }
                 clearSelectionState()
                 conversationNotice = update.status == .removed ? "无法访问该会话" : "请重新连接账户"
                 break
             }
+            if applyVisibleTextChange(update) { continue }
             do {
                 let page = try await Task.detached(priority: .userInitiated) {
                     try SessionSyncPagePresentation(update)
@@ -1484,6 +1459,40 @@ final class PadWorkspace {
         await handle.close()
     }
 
+    private func applyVisibleTextChange(_ update: SessionViewUpdate) -> Bool {
+        guard let change = update.textChange(after: syncPageRevision), update.stoppingTurnID == syncStoppingTurnID,
+              update.before == before,
+              !isNavigatingHistory, let selection, projectedSessionID == selection,
+              outgoingMessages[selection]?.isEmpty != false, deletedMessageIDs[selection]?.isEmpty != false,
+              messages.indices.contains(change.index), projectedMessages.indices.contains(change.index) else { return false }
+        let (index, updated, revision) = change
+        let key = "message:" + updated.id
+        guard messages[index].id == updated.id, projectedMessages[index].id == updated.id,
+              let position = displayEntries.firstIndex(where: { $0.id == key }),
+              case .message(let previous) = displayEntries[position].kind,
+              previous.type == "agentMessage", !previous.text.isEmpty,
+              displayEntries[position].mediaItems.isEmpty else { return false }
+        var row = messages[index]
+        row.text = updated.text
+        applyingTextChange = true
+        messages[index] = row
+        applyingTextChange = false
+        projectedMessages[index] = row
+        let old = displayEntries[position]
+        let entry = ConversationEntry(kind: .message(row), processReplyCompleted: old.processReplyCompleted,
+                                      processReplyState: old.processReplyState, processFailureDetail: old.processFailureDetail,
+                                      processRowIdentity: old.processRowIdentity, replyStartedAt: old.replyStartedAt,
+                                      executionTurn: old.executionTurn)
+        displayEntries[position] = entry
+        displayEntryByID[key] = entry
+        if position == displayEntries.count - 1 { tailDisplayRevision &+= 1 }
+        syncPageRevision = revision
+        lastTimelineRevision = Int(revision)
+        messageRevision += 1
+        saveResidentState(for: selection)
+        return true
+    }
+
     func applySyncPage(_ page: SessionSyncPagePresentation, update: SessionViewUpdate, connection: PadConnection) {
         guard let id = selection, update.sessionID == id else { return }
         syncActivity = page.activity
@@ -1492,8 +1501,11 @@ final class PadWorkspace {
         syncActiveTurnID = page.activeTurnID
         syncStoppingTurnID = update.stoppingTurnID
         syncExecutionStatus = page.executionStatus
+        let windowChanged = syncPageRevision != revision || before != update.before
         syncPageRevision = revision
-        if messages != page.messages {
+        if let summary = sessionsByID[id] { applyTerminalHint(summary) }
+        let contentChanged = messages != page.messages
+        if contentChanged {
             messages = page.messages
             messageRevision += 1
             recordFormalMessageActivity(sessionID: id, messages: messages)
@@ -1502,7 +1514,7 @@ final class PadWorkspace {
         lastTimelineRevision = Int(revision)
         isLoadingDetail = false
         markTimelineAuthoritative(connection, sessionIDs: [id])
-        saveResidentState(for: id)
+        if windowChanged || contentChanged { saveResidentState(for: id) }
     }
 
     func selectSession(from oldID: String?, to newID: String?) {
@@ -1622,6 +1634,8 @@ final class PadWorkspace {
     private(set) var hasReceivedRealtimeState = false
     var messageRevision = 0
     var controlRevision = 0
+    var controlPages: [ClientControlKind: ClientControlUpdate] = [:]
+    var controlResourceRevision: Int?
     var directControlSnapshot: ClientControlSnapshot?
     var realtimeStateRevision = 0
     var scrollRequest = 0
@@ -1642,8 +1656,7 @@ final class PadWorkspace {
     @ObservationIgnored let messageOutbox: ReliableMessageOutbox
     @ObservationIgnored let quickMessageCache: ClientQuickMessageCache
     @ObservationIgnored let messageDeliveryLifetime = PadMessageDeliveryLifetime()
-    @ObservationIgnored let persistentTimelineCache: PersistentTimelineCache
-    @ObservationIgnored private var persistentTimelineScope: String?
+    @ObservationIgnored private var residentTimelineScope: String?
     /// Disk/resident timelines are display caches, never proof that the current
     /// server connection supplied a complete latest window.
     @ObservationIgnored private var timelineAuthorityScope = ""
@@ -1659,14 +1672,12 @@ final class PadWorkspace {
         defaults: UserDefaults = .standard,
         initialStateRecoveryDelay: Duration = .seconds(2),
         messageOutbox: ReliableMessageOutbox = ReliableMessageOutbox(),
-        persistentTimelineCache: PersistentTimelineCache? = nil,
         quickMessageCache: ClientQuickMessageCache = .shared
     ) {
         self.defaults = defaults
         self.initialStateRecoveryDelay = initialStateRecoveryDelay
         self.messageOutbox = messageOutbox
         self.quickMessageCache = quickMessageCache
-        self.persistentTimelineCache = persistentTimelineCache ?? PersistentTimelineCache(keyProvider: { try await messageOutbox.timelinePersistenceKey() })
         pending = defaults.data(forKey: "pendingCommand").flatMap { try? JSONDecoder().decode(PendingCommand.self, from: $0) }
     }
 
@@ -1687,12 +1698,29 @@ final class PadWorkspace {
         }
     }
 
-    private func removeCachedTimelines(_ ids: Set<String>, scope: String) {
-        guard !ids.isEmpty else { return }
-        Task {
-            do { try await persistentTimelineCache.remove(sessionIDs: ids, scope: scope) }
-            catch { ClientFailureDiagnostics.log(error, operation: "timelineCache.remove") }
+    func applyInventory(_ delta: ClientInventoryDelta) throws {
+        try delta.validate(after: realtimeStateRevision)
+        inventoryGeneration += 1
+        if let cursors = delta.cursors {
+            projectCursor = cursors.projects
+            taskCursor = cursors.tasks
+            sessionCursor = cursors.sessions
         }
+        hasReceivedRealtimeState = true
+        initialStateRecoveryWorker?.cancel()
+        realtimeStateRevision = delta.revision
+        let nextProjects = delta.applying(\.projects, removing: \.projects, to: projects)
+        let nextTasks = delta.applying(\.tasks, removing: \.tasks, to: tasks)
+        let nextSessions = delta.applying(\.sessions, removing: \.sessions, to: sessions)
+        guard nextProjects != nil || nextTasks != nil || nextSessions != nil else { return }
+        if let nextProjects { projects = nextProjects }
+        if let nextTasks { tasks = nextTasks }
+        if let nextSessions { sessions = nextSessions }
+        if let selection, delta.deletes.sessions.contains(selection) {
+            clearSelectionState()
+            self.selection = nil
+        }
+        rebuildGroups()
     }
 
     func applyRealtimeState(_ snapshot: ClientStateSnapshot) {
@@ -1702,21 +1730,23 @@ final class PadWorkspace {
         initialStateRecoveryWorker = nil
         realtimeStateRevision = snapshot.revision
         let residentSessionIDs = Set(snapshot.sessions.map(\.id))
-        let expired = Set(timelineRepository.sessionIDs).subtracting(residentSessionIDs)
         if let selection, !residentSessionIDs.contains(selection) {
             clearSelectionState()
             self.selection = nil
         }
-        if let scope = persistentTimelineScope { removeCachedTimelines(expired, scope: scope) }
         timelineRepository.retainActiveSessions(
             residentSessionIDs,
             pinnedSessionIDs: Set([selection].compactMap { $0 })
         )
-        if projects != snapshot.projects { projects = snapshot.projects }
-        if tasks != snapshot.tasks { tasks = snapshot.tasks }
-        if sessions != snapshot.sessions { sessions = snapshot.sessions }
+        let projectsChanged = projects != snapshot.projects
+        let tasksChanged = tasks != snapshot.tasks
+        let sessionsChanged = sessions != snapshot.sessions
+        let needsGroups = projectsChanged || tasksChanged || sessionsChanged || sessionCursor != nil
+        if projectsChanged { projects = snapshot.projects }
+        if tasksChanged { tasks = snapshot.tasks }
+        if sessionsChanged { sessions = snapshot.sessions }
         projectCursor = nil; taskCursor = nil; sessionCursor = nil
-        rebuildGroups()
+        if needsGroups { rebuildGroups() }
     }
 
     func applyRealtimeTimeline(_ snapshot: ClientTimelineSnapshot, connection: PadConnection? = nil) {
@@ -1783,33 +1813,25 @@ final class PadWorkspace {
             inventoryGeneration += 1
             let generation = inventoryGeneration
             let api = ClientInventory(transport: try await connection.transport())
-            var fetchMore = more
-            repeat {
-                if !fetchMore || projectCursor != nil {
-                    let page = try await api.projects(cursor: fetchMore ? projectCursor : nil)
-                    guard generation == inventoryGeneration, !Task.isCancelled, presentationScope(connection) == scope else { return }
-                    projects = Self.merge(fetchMore ? projects : [], page.items)
-                    projectCursor = page.nextCursor
-                }
-                if !fetchMore || taskCursor != nil {
-                    let page = try await api.tasks(cursor: fetchMore ? taskCursor : nil)
-                    guard generation == inventoryGeneration, !Task.isCancelled, presentationScope(connection) == scope else { return }
-                    tasks = Self.merge(fetchMore ? tasks : [], page.items)
-                    taskCursor = page.nextCursor
-                }
-                if !fetchMore || sessionCursor != nil {
-                    let page = try await api.sessions(cursor: fetchMore ? sessionCursor : nil)
-                    guard generation == inventoryGeneration, !Task.isCancelled, presentationScope(connection) == scope else { return }
-                    sessions = Self.merge(fetchMore ? sessions : [], page.items)
-                    sessionCursor = page.nextCursor
-                }
-                rebuildGroups()
-                if !more && (projectCursor != nil || taskCursor != nil || sessionCursor != nil) {
-                    fetchMore = true
-                } else {
-                    break
-                }
-            } while !Task.isCancelled
+            if !more || projectCursor != nil {
+                let page = try await api.projects(cursor: more ? projectCursor : nil)
+                guard generation == inventoryGeneration, !Task.isCancelled, presentationScope(connection) == scope else { return }
+                projects = Self.merge(more ? projects : [], page.items)
+                projectCursor = page.nextCursor
+            }
+            if !more || taskCursor != nil {
+                let page = try await api.tasks(cursor: more ? taskCursor : nil)
+                guard generation == inventoryGeneration, !Task.isCancelled, presentationScope(connection) == scope else { return }
+                tasks = Self.merge(more ? tasks : [], page.items)
+                taskCursor = page.nextCursor
+            }
+            if !more || sessionCursor != nil {
+                let page = try await api.sessions(cursor: more ? sessionCursor : nil)
+                guard generation == inventoryGeneration, !Task.isCancelled, presentationScope(connection) == scope else { return }
+                sessions = Self.merge(more ? sessions : [], page.items)
+                sessionCursor = page.nextCursor
+            }
+            rebuildGroups()
         }
     }
 

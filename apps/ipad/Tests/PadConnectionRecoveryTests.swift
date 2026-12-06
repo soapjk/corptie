@@ -174,16 +174,16 @@ private actor RecoveryChannel: CloudRelaySecureChannel {
     private var closed = false
     func send(_ plaintext: Data) async throws {
         guard !closed else { throw CloudRelayTransportError.disconnected }
-        let message = try JSONDecoder().decode(CloudRelayApplicationMessage.self, from: plaintext)
+        let message = try PropertyListDecoder().decode(CloudRelayApplicationMessage.self, from: plaintext)
         guard message.kind == .request else { return }
         methods.append(message.method!)
         let streaming = message.path?.contains("/events") == true
-        enqueue(try JSONEncoder().encode(CloudRelayApplicationMessage.response(id: message.id, status: 200,
+        enqueue(try PropertyListEncoder().encode(CloudRelayApplicationMessage.response(id: message.id, status: 200,
             headers: streaming ? ["Content-Type": "text/event-stream"] : [:])))
         let body = streaming
             ? "event: stream-ready\ndata: {\"schemaVersion\":2,\"pushPayloads\":true,\"eventRecovery\":\"snapshot\"}\n\n"
             : "{}"
-        enqueue(try JSONEncoder().encode(CloudRelayApplicationMessage.chunk(id: message.id,
+        enqueue(try PropertyListEncoder().encode(CloudRelayApplicationMessage.chunk(id: message.id,
             body: Data(body.utf8), final: !streaming)))
     }
     func receive() async throws -> Data {

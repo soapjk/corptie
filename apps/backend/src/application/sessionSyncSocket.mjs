@@ -183,9 +183,37 @@ export class SessionSyncSocketServer {
             send({type: "resyncRequired", ...address, reason: "CURSOR_AHEAD"});
             return;
           }
-          if (result.snapshot) sub.baseline = {};
+          if (result.cursorExpired) {
+            subscriptions.delete(sub.subscriptionId);
+            send({type: "resyncRequired", ...address, reason: "CURSOR_EXPIRED"});
+            return;
+          }
+          if (result.page) sub.baseline = {};
           if (result.changes) compactSyncChanges(result.changes, sub.baseline ??= {});
-          if (result.snapshot || result.changes) send({ type: result.snapshot ? "snapshot" : "delta", ...address, ...result });
+          if (result.page) send({type: "page", ...address, ...result});
+          else if (result.snapshot) send({type: "snapshot", ...address, ...result});
+          else if (result.changes) {
+            let baseRevision = result.baseRevision;
+            let changes = [], size = 0;
+            const flush = () => {
+              const revision = changes.at(-1).revision;
+              send({type: "delta", ...address, baseRevision, revision, changes});
+              baseRevision = revision;
+              changes = [];
+              size = 0;
+            };
+            for (const change of result.changes) {
+              const bytes = Buffer.byteLength(JSON.stringify(change));
+              if (changes.length && size + bytes > 16 * 1024) {
+                flush();
+                await new Promise(resolve => setImmediate(resolve));
+                if (!current(sub)) return;
+              }
+              changes.push(change);
+              size += bytes;
+            }
+            if (changes.length) flush();
+          }
           sub.revision = result.revision;
           if (!sub.caughtUp) { send({ type: "caughtUp", ...address, revision: sub.revision }); sub.caughtUp = true; }
         }
@@ -270,6 +298,12 @@ export class SessionSyncSocketServer {
         }
         const id = frame.subscriptionId;
         if (!isId(id)) fail("INVALID_SUBSCRIPTION");
+        if (frame.type === "catchUp") {
+          const sub = subscriptions.get(id);
+          if (!sub) fail("INVALID_SUBSCRIPTION");
+          await pump(sub);
+          return;
+        }
         if (frame.type === "unsubscribe") {
           clearTimeout(subscriptions.get(id)?.timer);
           subscriptions.delete(id);

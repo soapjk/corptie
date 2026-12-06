@@ -76,20 +76,81 @@ export class ClientInventoryDatabase {
     const page = kind === "projects" ? this.store.listClientProjectPage({ limit, cursor })
       : kind === "tasks" ? this.store.listTaskPage({ limit, cursor, includeCompleted: true })
         : this.store.listSessionPage({ limit, cursor, archived });
+    return { schemaVersion: 1, items: this.projectRows(kind, page.items), hasMore: page.hasMore,
+      nextCursor: page.nextCursor ? Buffer.from(JSON.stringify({ version: 1, kind, archived, position: page.nextCursor })).toString("base64url") : null };
+  }
+
+  projectRows(kind, rows) {
     // One wake / read-cursor query per page instead of one per row.
     const context = { readVerificationPause:this.readVerificationPause,pendingWakeTaskIds: new Set(), messageCursors: new Map(), messageTimes: new Map() };
-    if (kind === "tasks") context.hierarchySummaries = this.store.hierarchySummaries?.(page.items.map(row => row.id));
-    if (kind === "tasks" && page.items.length > 0 && typeof this.store.listTaskIdsWithPendingScheduledWake === "function") {
+    if (kind === "tasks") context.hierarchySummaries = this.store.hierarchySummaries?.(rows.map(row => row.id));
+    if (kind === "tasks" && rows.length > 0 && typeof this.store.listTaskIdsWithPendingScheduledWake === "function") {
       context.pendingWakeTaskIds = new Set(this.store.listTaskIdsWithPendingScheduledWake());
     }
-    if (kind === "sessions" && page.items.length > 0 && typeof this.store.listSessionMessageCursors === "function") {
-      context.messageCursors = this.store.listSessionMessageCursors(page.items.map(row => row.id));
+    if (kind === "sessions" && rows.length > 0 && typeof this.store.listSessionMessageCursors === "function") {
+      context.messageCursors = this.store.listSessionMessageCursors(rows.map(row => row.id));
     }
-    if (kind === "sessions" && page.items.length > 0 && typeof this.store.listLatestSessionMessageTimes === "function") {
-      context.messageTimes = this.store.listLatestSessionMessageTimes(page.items.map(row => row.id));
+    if (kind === "sessions" && rows.length > 0 && typeof this.store.listLatestSessionMessageTimes === "function") {
+      context.messageTimes = this.store.listLatestSessionMessageTimes(rows.map(row => row.id));
     }
-    return { schemaVersion: 1, items: page.items.map(row => projectors[kind](row, this.store, context)), hasMore: page.hasMore,
-      nextCursor: page.nextCursor ? Buffer.from(JSON.stringify({ version: 1, kind, archived, position: page.nextCursor })).toString("base64url") : null };
+    const items = rows.map(row => projectors[kind](row, this.store, context));
+    if (kind === "sessions" && items.length) {
+      const ids = items.map(item => item.id);
+      const revisions = this.store.selectAll(`SELECT session_id, CAST(MAX(revision) AS TEXT) AS revision
+        FROM session_sync_changes WHERE session_id IN (${ids.map(() => "?").join(",")}) GROUP BY session_id`, ids);
+      const byID = new Map(revisions.map(row => [row.session_id, row.revision]));
+      for (const item of items) item.syncRevision = byID.get(item.id) ?? "0";
+    }
+    return items;
+  }
+
+  changes(after) {
+    const revision = this.store.stateRevision();
+    const empty = () => ({projects: [], tasks: [], sessions: []});
+    const result = {revision, baseRevision: after, reset: false, upserts: empty(), deletes: empty()};
+    if (after !== null && after === revision) return result;
+    const initialPage = () => {
+      result.reset = true;
+      result.cursors = {};
+      for (const kind of Object.keys(result.upserts)) {
+        const page = this.list(kind, new URLSearchParams({limit: "50"}));
+        result.upserts[kind] = page.items;
+        result.cursors[kind] = page.nextCursor;
+      }
+      return result;
+    };
+    if (after === null || after > revision || after < this.store.oldestStateChangeRevision() - 1) return initialPage();
+    const changes = this.store.stateChangesAfter(after);
+    const kinds = {project: "projects", task: "tasks", session: "sessions"};
+    const ids = {projects: new Set(), tasks: new Set(), sessions: new Set()};
+    for (const row of changes) {
+      if (row.entityType === "protocol") return initialPage();
+      const kind = kinds[row.entityType];
+      if (kind) ids[kind].add(row.entityId);
+    }
+    if (Object.values(ids).some(group => group.size > 100)) return initialPage();
+    for (const id of ids.sessions) {
+      const page = this.store.listSessionPage({sessionId: id, limit: 1});
+      if (page.items.length) result.upserts.sessions.push(page.items[0]);
+      else result.deletes.sessions.push(id);
+    }
+    result.upserts.sessions = this.projectRows("sessions", result.upserts.sessions);
+    if (ids.sessions.size) {
+      const placeholders = [...ids.sessions].map(() => "?").join(",");
+      for (const row of this.store.selectAll(`SELECT id FROM tasks WHERE current_session_id IN (${placeholders})`, [...ids.sessions])) ids.tasks.add(row.id);
+    }
+    for (const kind of ["tasks", "projects"]) {
+      if (!ids[kind].size) continue;
+      const placeholders = [...ids[kind]].map(() => "?").join(",");
+      const query = kind === "projects"
+        ? "SELECT id,name,status,avatar_path,updated_at FROM projects WHERE status='active'"
+        : "SELECT * FROM task_presentation WHERE creation_state='ready' AND COALESCE(deletion_status,'') <> 'deleted'";
+      const rows = this.store.selectAll(`${query} AND id IN (${placeholders})`, [...ids[kind]]);
+      result.upserts[kind] = this.projectRows(kind, rows);
+      const visible = new Set(rows.map(row => row.id));
+      result.deletes[kind] = [...ids[kind]].filter(id => !visible.has(id));
+    }
+    return result;
   }
 
   /** Complete device-safe resident state for the push stream. Pagination remains

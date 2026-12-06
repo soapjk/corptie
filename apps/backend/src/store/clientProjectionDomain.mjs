@@ -157,6 +157,10 @@ export function createClientProjectionDomain(store) {
     return {events, lastEventSequence: store.lastSessionEventSequence(sessionId)};
   },
   getProviderModelUsage(provider, model) { return store.getProviderModelUsage(provider, model); },
+  readClientInventoryChanges(after) {
+    const budget = new VerificationBudgetDatabaseService({store});
+    return new ClientInventoryDatabase(store, {readVerificationPause: id => budget.pausedForSession(id)}).changes(after);
+  },
   readClientInventorySnapshot() {
     // Compare counters only within this worker's connection. data_version
     // observes external commits, total_changes observes this connection's writes.
