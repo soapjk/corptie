@@ -64,7 +64,8 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         }
         let outline = try XCTUnwrap(find(host))
         XCTAssertEqual(outline.numberOfRows, 9)
-        XCTAssertEqual(outline.rect(ofRow: 1).height, ConsoleSessionItemLayout.chat.height + outline.intercellSpacing.height)
+        let chatRowHeight = ConsoleSessionItemLayout.chat.height + 2 * ConsoleSessionItemLayout.cardVerticalInset
+        XCTAssertEqual(outline.rect(ofRow: 1).height, chatRowHeight + outline.intercellSpacing.height)
         XCTAssertEqual(outline.rect(ofRow: 8).height, ConsoleSessionItemLayout.listedTask.height + outline.intercellSpacing.height)
         let chatHeader = try XCTUnwrap(outline.view(atColumn: 0, row: 0, makeIfNecessary: true))
         let projectHeader = try XCTUnwrap(outline.view(atColumn: 0, row: 7, makeIfNecessary: true))
@@ -85,7 +86,7 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         let groupedRow = try XCTUnwrap(groupedOutline.view(atColumn: 0, row: 1, makeIfNecessary: true))
         XCTAssertEqual(chatRow.frame.minX - chatHeader.frame.minX,
             groupedRow.frame.minX - groupedHeader.frame.minX, accuracy: 0.5)
-        XCTAssertEqual(groupedOutline.rect(ofRow: 1).height, ConsoleSessionItemLayout.chat.height + groupedOutline.intercellSpacing.height)
+        XCTAssertEqual(groupedOutline.rect(ofRow: 1).height, chatRowHeight + groupedOutline.intercellSpacing.height)
         XCTAssertEqual(groupedOutline.rect(ofRow: 6).height, ConsoleChatSection.rowHeight + groupedOutline.intercellSpacing.height)
         XCTAssertEqual(outline.rect(ofRow: 0).height, 24 + outline.intercellSpacing.height)
         for width: CGFloat in [220, 420, 300] {

@@ -10,13 +10,14 @@ private struct ConsoleHoverFeedback: ViewModifier {
     var enabled = true
     var isSelected = false
     var leadingInset: CGFloat = 0
+    @Environment(\.consoleCardSelectionVisible) private var cardSelectionVisible
     @Environment(\.isEnabled) private var isEnabled
     @State private var isHovering = false
 
     func body(content: Content) -> some View {
         content
             .background {
-                if enabled {
+                if enabled && !cardSelectionVisible {
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(Color.primary.opacity((isSelected || (isEnabled && isHovering)) ? 0.055 : 0))
                         .padding(.leading, leadingInset)
@@ -41,6 +42,7 @@ extension View {
 /// and the flat session list must paint hover and selection over the same
 /// rectangle, with the same breathing room around the title and status.
 extension EnvironmentValues {
+    @Entry var consoleCardSelectionVisible = false
     @Entry var consoleTrailingDisclosure: AnyView? = nil
 }
 

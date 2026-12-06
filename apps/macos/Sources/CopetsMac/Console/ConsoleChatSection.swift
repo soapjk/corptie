@@ -14,7 +14,7 @@ import SwiftUI
         return .init(id: "assistant", header: header, rows: entries, isExpanded: true,
             usesSectionStyle: true, allowsCollapse: false, showsDisclosureIndicator: false,
             structureRevision: entries.count, chatPreviewExpanded: showsAll,
-            rowHeight: { $0.sessionRowHeight ?? Self.rowHeight }, headerHeight: Self.headerHeight)
+            rowHeight: { $0.cardRowHeight ?? Self.rowHeight }, headerHeight: Self.headerHeight)
     }
 }
 
