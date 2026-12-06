@@ -7,7 +7,7 @@ export function createSessionWorkspacePresentation({ store }) {
       ? store.getGitWorktree(logical.activeWorkspaceId)
       : null;
     const mainWorktree = logical.repositoryId
-      ? store.listGitWorktrees(logical.repositoryId).find((candidate) => candidate.isMain)
+      ? store.getMainGitWorktree(logical.repositoryId)
       : null;
     const cwd = worktree?.canonicalPath || worktree?.path || logical.activeBinding?.boundCwd || session.external?.cwd;
     const latestTransition = store.getLatestCommittedWorkspaceTransition(logical.logicalSessionId);

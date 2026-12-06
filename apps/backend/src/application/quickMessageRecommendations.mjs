@@ -61,7 +61,7 @@ export function rankQuickMessages(taskRows, commonRows, taskId) {
 // Runs in the existing read-only SQLite worker, not the backend event loop.
 // Scope spans every Session of the Task, including earlier Provider bindings.
 export function readQuickMessages(store, sessionId) {
-  const session = store.getSession(sessionId);
+  const session = store.selectOne("SELECT task_id AS taskId FROM sessions WHERE id=? AND deleted_at IS NULL", [sessionId]);
   if (!session) throw Object.assign(new Error("Session unavailable"), { code: "SESSION_NOT_AVAILABLE", status: 404 });
   const scopeId = session.taskId ?? sessionId;
   const scope = `${session.taskId ? "task" : "session"}:${scopeId}`;

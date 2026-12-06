@@ -191,6 +191,7 @@ export function createStoreRepositories({ getDatabase, getSshWorkspaces, environ
       scheduleSave: (...args) => ports.scheduleSave(...args)
     });
     const timelineReadRepository = new TimelineReadRepository({
+      getDatabase,
       selectAll: (...args) => ports.selectAll(...args),
       selectOne: (...args) => ports.selectOne(...args),
       getSession: (...args) => ports.getSession(...args)

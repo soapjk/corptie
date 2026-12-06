@@ -112,7 +112,7 @@ export class ArtifactReadCoordinator {
       const commit = () => {
         const existingReceipt = this.store.getArtifactReadReceipt?.(readReceiptId) ?? null;
         if (existingReceipt) {
-          if (!receiptMatchesInput(existingReceipt, input) || existingReceipt.byteLength !== page.byteLength) {
+          if (!receiptMatchesInput(existingReceipt, input)) {
             throw artifactError(
               "ARTIFACT_READ_RECEIPT_INVALID",
               "Durable Artifact receipt does not match the verified fixed page.",
@@ -154,8 +154,7 @@ export class ArtifactReadCoordinator {
       reservationCommitted = true;
       entry.byteLength = page.byteLength;
       entry.settled = true;
-      this.cachedBytes += page.byteLength;
-      this.#enforceCacheLimit();
+      if (this.pages.get(artifactPageKey(input)) === entry) this.pages.delete(artifactPageKey(input));
       return Object.freeze({
         ...page,
         authorization,
@@ -194,17 +193,9 @@ export class ArtifactReadCoordinator {
     const page = await withAbort(Promise.resolve().then(input.load), input.signal);
     const authorization = await input.reauthorize();
     throwIfAborted(input.signal);
-    if (page.byteLength !== receipt.byteLength) {
-      throw artifactError(
-        "ARTIFACT_CONTENT_INTEGRITY_FAILED",
-        "Durable Artifact receipt no longer matches the verified page length.",
-        409
-      );
-    }
     entry.byteLength = page.byteLength;
     entry.settled = true;
-    this.cachedBytes += page.byteLength;
-    this.#enforceCacheLimit();
+    if (this.pages.get(artifactPageKey(input)) === entry) this.pages.delete(artifactPageKey(input));
     const usage = this.store.getArtifactTurnReadUsage?.(
       input.logicalSessionId, input.providerBindingId, input.turnExecutionId
     );
@@ -237,23 +228,13 @@ export class ArtifactReadCoordinator {
     for (const [key, turn] of this.turns) if (turn.lastAccessedAt < cutoff) this.turns.delete(key);
   }
 
-  #enforceCacheLimit() {
-    if (this.pages.size <= this.limits.maxCachePages && this.cachedBytes <= this.limits.maxCacheBytes) return;
-    const completed = [...this.pages.entries()]
-      .filter(([, entry]) => entry.settled)
-      .sort((left, right) => left[1].lastAccessedAt - right[1].lastAccessedAt);
-    for (const [key, entry] of completed) {
-      if (this.pages.size <= this.limits.maxCachePages && this.cachedBytes <= this.limits.maxCacheBytes) break;
-      this.pages.delete(key);
-      this.cachedBytes -= entry.byteLength;
-    }
-  }
+
 }
 
 export function artifactPageKey(input = {}) {
   return [
     input.logicalSessionId, input.providerBindingId, input.turnExecutionId,
-    input.artifactId, input.version, input.contentHash,
+    input.artifactId, input.version,
     input.offset, input.limit, input.format
   ].join("\0");
 }
@@ -292,7 +273,6 @@ function receiptMatchesInput(receipt, input) {
     && receipt.turnExecutionId === input.turnExecutionId
     && receipt.artifactId === input.artifactId
     && receipt.version === input.version
-    && receipt.contentHash === input.contentHash
     && receipt.byteOffset === input.offset
     && receipt.format === input.format;
 }

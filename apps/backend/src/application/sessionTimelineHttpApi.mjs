@@ -158,11 +158,11 @@ export function handleSessionTimelineHttpRequest({
     readJson(request)
       .then(async (input) => {
         const reference = await sessionApplicationService.referenceFor(publicSessionId);
-        const receipt = await store.markSessionMessagesRead(
+        const { changed, ...receipt } = await store.markSessionMessagesRead(
           reference.sessionId,
-          input?.throughSequence ?? null
+          input?.throughSequence ?? null, true
         );
-        setImmediate(publishStateChangesIfNeeded);
+        if (changed !== false) setImmediate(publishStateChangesIfNeeded);
         sendJson(response, 200, {
           sessionId: reference.logicalSessionId ?? reference.sessionId,
           legacySessionId: reference.sessionId,

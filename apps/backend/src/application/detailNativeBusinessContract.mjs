@@ -29,7 +29,7 @@ const schemas = {
         lastReportAt: nullable(string(64)), pendingDecisions: { type: "integer", minimum: 0 },
         reports: array(object({ id: string(512), text: string(1200), createdAt: string(64) }), 3) }, { recoveryReason: nullable(string(1000)), canRecover: boolean })) })),
     coordinationDispatches: array(extended({ dispatchId: string(512), taskId: nullable(string(512)), title: string(512), status: string(64), errorCode: nullable(string(512)) }, { errorMessage: nullable(string()) }), 5) }),
-  artifacts: list({ artifactId: string(512), title: string(512), summary: string(), version: integer, contentHash: string(64), readAvailable: boolean }),
+  artifacts: list({ artifactId: string(512), title: string(512), summary: string(), version: integer, readAvailable: boolean }),
   focusTasks: list({ taskId: string(512), title: string(512), sessionId: nullable(string(512)), summary: focusSummary }),
   contextReferences: list({ referenceId: string(512), title: string(512), targetType: string(64), status: string(64), enabled: boolean }),
   memoryResources: list(memory), memoryHits: list(memory),
@@ -70,7 +70,7 @@ export function validateNativeBusinessDocument(document) {
       const rowIds = card.data.items.map(row => identityKeys.map(key => row[key]).find(value => typeof value === "string" && value));
       if (rowIds.some(id => !id) || new Set(rowIds).size !== rowIds.length) fail();
     }
-    if (card.kind === "artifacts" && card.data.items.some(row => row.readAvailable && (!row.version || !/^[a-f0-9]{64}$/.test(row.contentHash)))) fail();
+    if (card.kind === "artifacts" && card.data.items.some(row => row.readAvailable && !row.version)) fail();
     const actionIDs = new Set();
     for (const value of card.actions) {
       if (!action(value) || actionIDs.has(value.id)) fail(); actionIDs.add(value.id);

@@ -1,6 +1,7 @@
+import { memorySequenceSource } from "../historyReadSources.mjs";
 import { readSnapshotEntries, snapshotFields } from "../memoryRecallVersions.mjs";
 import { readMemoryMessageWindow, readExtractionCandidates } from "../dispatchReadQueries.mjs";
-import { activeMemoryIdsForSourceSql, memoryMessageEventPredicate, readMemoryEvidence, readMessageMemoryMarkers, readProvenMemorySources } from "../memoryMessageSources.mjs";
+import { activeMemoryIdsForSourceSql, readMemoryEvidence, readMessageMemoryMarkers, readProvenMemorySources } from "../memoryMessageSources.mjs";
 import { randomUUID } from "node:crypto";
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 
@@ -171,8 +172,8 @@ export class MemorySkillRepository {
       && previous?.reason !== "message_committed" && previous?.reason !== "history";
     const after = firstLive ? this.getMemoryExtractionProgress(sessionId) : 0;
     this.enqueueMemoryExtraction(sessionId, "message_committed", new Date(Date.now() + 2000).toISOString());
-    if (firstLive && sequence - 1 > after && this.selectOne(`SELECT 1 FROM session_events
-        WHERE session_id = ? AND sequence > ? AND sequence < ? AND ${memoryMessageEventPredicate} LIMIT 1`,
+    if (firstLive && sequence - 1 > after && this.selectOne(`SELECT 1 FROM ${memorySequenceSource(this.db)}
+        WHERE session_id = ? AND sequence > ? AND sequence < ? LIMIT 1`,
         [sessionId, after, sequence])) {
       this.db.run(`UPDATE memory_extraction_jobs SET history_after_sequence = ?, history_through_sequence = ?
         WHERE session_id = ?`, [after, sequence - 1, sessionId]);
@@ -266,8 +267,8 @@ export class MemorySkillRepository {
   finishMemoryExtractionJob(sessionId, { error = null, retryAt = null, hasMore = false, processedThrough = null,
     terminalState = null, expectedUpdatedAt = null } = {}) {
     const now = createdAtFromOrNow();
-    const moreLive = processedThrough != null && Boolean(this.selectOne(`SELECT 1 FROM session_events
-      WHERE session_id = ? AND sequence > ? AND ${memoryMessageEventPredicate} LIMIT 1`, [sessionId, processedThrough]));
+    const moreLive = processedThrough != null && Boolean(this.selectOne(`SELECT 1 FROM ${memorySequenceSource(this.db)}
+      WHERE session_id = ? AND sequence > ? LIMIT 1`, [sessionId, processedThrough]));
     const live = !error && (hasMore || moreLive);
     this.db.run(`UPDATE memory_extraction_jobs SET
       state = CASE WHEN ? IS NOT NULL THEN ? WHEN ? OR history_after_sequence IS NOT NULL THEN 'queued' ELSE 'done' END,

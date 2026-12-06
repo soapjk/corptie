@@ -3,7 +3,7 @@
 const reads = [
   "readClientCommandReceipt", "readReliableMessageIntent", "userMessageWithdrawalEligibility", "userMessageDeletionEligibility",
   "getSession", "getLogicalSession", "getLogicalSessionByLegacySessionId", "getTask", "getAgentTask",
-  "getMessageDelivery", "getSessionItem", "getRunningAgentTaskForSession", "listUnsettledSessionTurns"
+  "getMessageDelivery", "getSessionItem", "getRunningAgentTaskForSession", "listUnsettledSessionTurns", "hasUnsettledSessionTurn"
 ];
 const writes = [
   "transitionClientInteraction", "claimClientCommandReceipt", "settleClientCommandReceipt", "initializeReliableMessageSchema", "pruneExpiredReliableMessageReceipts", "admitUserMessage",

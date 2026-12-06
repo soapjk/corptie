@@ -16,9 +16,9 @@ export function nativeBusinessModuleCard(name, result, { editors = false, page =
   const source = result?.data, actions = [...operations]; let data;
   switch (name) {
   case "artifacts":
-    data = { items: (source?.items ?? []).map(row => ({ artifactId: row.resource.id, title: row.title, summary: row.summary, version: row.version, contentHash: row.contentHash, readAvailable: row.readAvailable })), hasMore: source?.hasMore === true };
+    data = { items: (source?.items ?? []).map(row => ({ artifactId: row.resource.id, title: row.title, summary: row.summary, version: row.version, readAvailable: row.readAvailable })), hasMore: source?.hasMore === true };
     actions.push(...data.items.filter(row => row.readAvailable).map(row => ({ id: `content-${nativeBusinessHash(row.artifactId).slice(0, 24)}`, kind: "read", operation: "artifact.content", label: { fallback: "打开 Artifact" }, available: true,
-      target: { resourceType: "artifact", id: row.artifactId }, expectedResourceRevision: `${row.version}:${row.contentHash}` }))); break;
+      target: { resourceType: "artifact", id: row.artifactId }, expectedResourceRevision: String(row.version) }))); break;
   case "focusTasks":
     data = { items: (source?.items ?? []).map(row => ({ taskId: row.resource.id, title: row.title, sessionId: row.sessionTarget?.resourceType === "session" ? row.sessionTarget.id : null, summary: row.summary })), hasMore: source?.hasMore === true };
     actions.push(...data.items.filter(row => row.sessionId).map(row => nav("resource.open", "session", row.sessionId, "打开会话"))); break;

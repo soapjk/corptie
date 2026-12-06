@@ -282,9 +282,9 @@ export class FeishuRepository {
   updateFeishuAssignmentCursor(botId, sequence) {
     this.db.run(
       `UPDATE feishu_session_assignments
-       SET last_event_sequence = MAX(last_event_sequence, ?)
-       WHERE bot_id = ?`,
-      [Number(sequence) || 0, botId]
+       SET last_event_sequence = ?
+       WHERE bot_id = ? AND last_event_sequence < ?`,
+      [Number(sequence) || 0, botId, Number(sequence) || 0]
     );
     this.scheduleSave();
   }

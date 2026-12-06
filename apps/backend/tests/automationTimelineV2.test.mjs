@@ -3,14 +3,14 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { backfillStoreHistory } from "../src/store/migrations/historyBackfill.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
-import { migrateAutomationTimelineV2 } from "../src/store/migrations/automationTimelineV2.mjs";
 
 test("history migration replaces linked events only, emits deletion deltas, and runs once", async () => {
   const dir = await mkdtemp(join(tmpdir(), "corptie-run-cards-"));
   const store = new CorptieStore({dbPath: join(dir, "db.sqlite"), configPath: join(dir, "config.json")});
   try {
-    await store.initialize();
+    await store.initialize({deferHistoryBackfill:true});
     store.upsertSession({id: "session", title: "test", provider: "provider:test", status: "complete"});
     for (const [i, status] of ["pending", "queued", "completed"].entries()) {
       const eventId = `event:${i}`;
@@ -22,17 +22,14 @@ test("history migration replaces linked events only, emits deletion deltas, and 
     }
     store.upsertTimelineItemProjection("session", {id: "ordinary", type: "userMessage", text: "instruction"});
     const revision = store.sessionTimelineRevision("session");
-    let migrated = false;
-    const options = {db: store.db, selectAll: (...args) => store.selectAll(...args), selectOne: (...args) => store.selectOne(...args),
-      runDataMigrationOnce: (_, action) => { if (!migrated) { store.runInTransaction(action); migrated = true; } }};
-    migrateAutomationTimelineV2(options);
+    await backfillStoreHistory(store.db);
     // The newer mailbox-only policy also fences the legacy migration writer.
     assert.equal(store.getSessionItem("session", "automation-run:run"), null);
     assert.equal(store.getSessionItem("session", "ordinary").text, "instruction");
     assert.equal(store.getSessionItem("session", "automation-event:event:0"), null);
     assert.ok(store.sessionTimelineChangesAfter("session", revision).changes.some(c => c.operation === "delete"));
     const after = store.sessionTimelineRevision("session");
-    migrateAutomationTimelineV2(options);
+    await backfillStoreHistory(store.db);
     assert.equal(store.sessionTimelineRevision("session"), after);
   } finally { await store.close(); await rm(dir, {recursive: true, force: true}); }
 });

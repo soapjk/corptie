@@ -1,3 +1,5 @@
+import { installNavigationMessages } from "./navigationMessages.mjs";
+import { migrateRowBatches } from "./rowBatches.mjs";
 import { installPreferenceIndex } from "../preferenceIndex.mjs";
 import { migrateSessionOwnedTaskTitles } from "./sessionOwnedTaskTitles.mjs";
 import { installLatestMemoryHits } from "./latestMemoryHits.mjs";
@@ -15,7 +17,7 @@ import { migrateDispatchReadIndexes } from "./dispatchReadIndexes.mjs";
 import { migrateExecutionChecklist } from "./executionChecklistMigrations.mjs";
 import { migrateVerificationBudget, migrateSessionVerificationBudgets } from "./verificationBudgetMigrations.mjs";
 import { migrateSessionMailbox } from "./sessionMailboxMigrations.mjs";
-import { unifyDecisionItemTypes, archiveLegacyProviderNoise, repairLateToolTurnOwners } from "./sessionHistoryMigrations.mjs";
+import { installLegacyNoiseArchive } from "./sessionHistoryMigrations.mjs";
 import { migrateChannelMailbox } from "./channelMailboxMigrations.mjs";
 import { migrateTaskProjectionColumns, migrateTaskCreationOrigins, migrateTaskLifecycleGuards } from "./taskEvolutionMigrations.mjs";
 import { migrateArtifactTaxonomy } from "./artifactTaxonomyMigrations.mjs";
@@ -35,7 +37,7 @@ import { migrateSessionAssociationGuards } from "./sessionAssociationMigrations.
 import { sessionRuntimeSchemaSql, projectDomainSchemaSql } from "./index.mjs";
 import { migrateTaskDomainV1, migrateTaskGoalRemovalV1, migrateTaskDefinitionRemovalV1 } from "../taskSchemaMigration.mjs";
 import { migrateSshWorkspaces } from "../sshWorkspaceRepository.mjs";
-import { migrateAutomationTimelineV2 } from "./automationTimelineV2.mjs";
+
 import { migrateDispatchResponses, migrateMailboxTimeline } from "./mailboxTimelineMigrations.mjs";
 import { migrateStoreWriteReceipts } from "./writeReceiptMigrations.mjs";
 
@@ -178,6 +180,23 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
       db: db,
       migrateTaskSummary: () => steps.migrateTaskSummary()
     });
+    runDataMigrationOnce("artifact-path-versions-v2", () => {
+      for (const name of ["idx_artifact_versions_storage","idx_artifact_versions_pinned_read","idx_artifact_read_receipts_boundary"]) {
+        db.run(`DROP INDEX IF EXISTS ${name}`);
+      }
+      for (const [table, columns] of Object.entries({
+        artifact_versions: ["content_hash"], artifact_references: ["pinned_hash","pending_hash"],
+        artifact_worker_publish_operations: ["content_hash"], artifact_usage_events: ["content_hash"],
+        artifact_content_operations: ["content_hash"], artifact_read_receipts: ["content_hash"],
+        artifact_storage_audit_events: ["content_hash"], artifact_consumer_pins: ["content_hash"], artifact_search_body_requests: ["content_hash"]
+      })) {
+        const existing = selectAll(`PRAGMA table_info(${table})`);
+        for (const column of columns) if (existing.some(row => row.name === column)) {
+          db.run(`ALTER TABLE ${table} DROP COLUMN ${column}`);
+        }
+      }
+      db.run("CREATE INDEX idx_artifact_read_receipts_boundary ON artifact_read_receipts(logical_session_id,artifact_id,version,byte_offset,byte_length)");
+    });
     migrateArtifactTaxonomy({
       ensureColumn: (...args) => ensureColumn(...args),
       runDataMigrationOnce: (...args) => runDataMigrationOnce(...args),
@@ -248,12 +267,12 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     ensureColumn("session_items", "presentation_role", "TEXT");
     ensureColumn("session_items", "presentation_text", "TEXT");
     steps.backfillSessionItemPresentation();
-    unifyDecisionItemTypes({ runDataMigrationOnce, db });
+
     steps.backfillSessionItemBindings();
     steps.migrateSessionItemIdentity();
     // Cleanup of rows written by adapter code that has been deleted; runs after
     // the identity migration so it cleans the table clients actually read.
-    archiveLegacyProviderNoise({ runDataMigrationOnce, db });
+    installLegacyNoiseArchive(db);
     // Identity migration can replace session_items and drop its old triggers.
     db.run(`CREATE TRIGGER IF NOT EXISTS deleted_user_message_no_reprojection
       BEFORE INSERT ON session_items
@@ -307,14 +326,13 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
       UPDATE memory_dispatch_audits SET status='dispatch_failed',pending=1
         WHERE delivery_id=NEW.delivery_id AND attempt=OLD.attempt_count AND status='context_included'; END`);
     report(5); // pipeline
-    migrateAutomationTimelineV2({ db, selectAll, selectOne, runDataMigrationOnce });
-    runDataMigrationOnce("unreceived-message-delete-capability-v1", () => {
+
+    migrateRowBatches(db, "unreceived-message-delete-capability-v1", "message_deliveries", (start, end) => {
       db.run(`UPDATE session_items SET raw_metadata_json=json_set(
         CASE WHEN json_valid(raw_metadata_json) THEN raw_metadata_json ELSE '{}' END,
         '$.deletionAvailable', json('true'))
-        WHERE type='userMessage'
-          AND EXISTS (SELECT 1 FROM message_deliveries d
-            WHERE d.session_id=session_items.session_id AND d.message_id=session_items.id
+        WHERE type='userMessage' AND (session_id,id) IN (SELECT d.session_id,d.message_id FROM message_deliveries d
+            WHERE d.rowid>? AND d.rowid<=?
               AND d.status IN ('failed','cancelled') AND d.attempt_count=0
               AND d.last_attempt_at IS NULL AND d.provider_turn_id IS NULL
               AND d.provider_acknowledged_at IS NULL)
@@ -325,7 +343,7 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
             WHERE a.session_id=session_items.session_id
               AND (a.task_id=session_items.id OR json_extract(a.source_json,'$.messageId')=session_items.id)
               AND (a.kind!='user' OR a.status NOT IN ('failed','cancelled')
-                OR a.started_at IS NOT NULL OR a.target_turn_id IS NOT NULL))`);
+                OR a.started_at IS NOT NULL OR a.target_turn_id IS NOT NULL))`, [start,end]);
     });
     runDataMigrationOnce("delivered-user-input-cards-v1", () => repairDeliveredUserInputCards({ db, selectAll }));
     steps.repairRegressedTerminalSessionTurns();
@@ -369,21 +387,25 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
 
     report(6); // repair
     runDataMigrationOnce("startup-receipt-signature-v1", () => repairStartupReceiptHashes({ db }));
-    runDataMigrationOnce("retire-task-collaboration-delivery-v1", () => {
+    if (!selectOne("SELECT 1 FROM data_migrations WHERE migration_id=?", ["retire-task-collaboration-delivery-v1"])) {
       db.run(`UPDATE agent_operations SET status='cancelled', completed_at=CURRENT_TIMESTAMP,
         updated_at=CURRENT_TIMESTAMP, last_error='DELIVERY_TYPE_RETIRED'
         WHERE kind='collaboration' AND status='queued' AND channel_delivery_id IS NULL
           AND json_extract(source_json,'$.type')='collaboration'`);
-      db.run(`UPDATE session_items SET status='cancelled', turn_status='completed',
+      migrateRowBatches(db, "retire-task-collaboration-items-v1", "sessions", (start,end) => {
+        db.run(`UPDATE session_items SET status='cancelled', turn_status='completed',
         raw_metadata_json=json_set(COALESCE(raw_metadata_json,'{}'),'$.collaborationConfirmationStatus','cancelled')
-        WHERE type='collaborationConfirmation' AND id LIKE 'collaboration-confirmation:%'
+        WHERE (session_id,id) IN (SELECT s.id,i.id FROM sessions s CROSS JOIN session_items i ON i.session_id=s.id
+          WHERE s.rowid>? AND s.rowid<=? AND i.id GLOB 'collaboration-confirmation:*')
+          AND type='collaborationConfirmation'
           AND status='pending' AND (raw_metadata_json IS NULL OR json_valid(raw_metadata_json))
-          AND COALESCE(json_extract(raw_metadata_json,'$.collaborationAuthorizationKind'),'') <> 'session_channel'`);
-      db.run(`UPDATE event_outbox SET status='failed', last_error='DELIVERY_TYPE_RETIRED',
+          AND COALESCE(json_extract(raw_metadata_json,'$.collaborationAuthorizationKind'),'') <> 'session_channel'`, [start,end]);
+      });
+      runDataMigrationOnce("retire-task-collaboration-delivery-v1", () => db.run(`UPDATE event_outbox SET status='failed', last_error='DELIVERY_TYPE_RETIRED',
         payload_json=json_set(payload_json,'$.phase',CASE json_extract(payload_json,'$.phase')
           WHEN 'executing' THEN 'unknown' ELSE 'rejected' END)
-        WHERE topic='coordination-effects:v1' AND event_type='collaboration.delivery' AND status='pending'`);
-    });
+        WHERE topic='coordination-effects:v1' AND event_type='collaboration.delivery' AND status='pending'`));
+    }
     // Rebuilding the intent CHECK constraint requires all trigger-referenced
     // Session columns to exist (including on a fresh database).
     partitionEventOutbox({db,runInTransaction,onPage:() => report(6)});
@@ -446,7 +468,6 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     migrateChildOutlineActivity(db);
     migrateMemoryMessageSources({ db, ensureColumn, runDataMigrationOnce });
     migrateAgentClaimReceipts(db);
-    db.run("CREATE INDEX IF NOT EXISTS idx_child_discard_approvals ON session_items(status,created_at DESC,session_id,id) WHERE type='choice' AND id GLOB 'child-discard:*'");
     db.run(artifactRetentionTriggers);
     migrateDispatchResponses({ db, selectAll, selectOne, runDataMigrationOnce });
     repairCompletedDispatchTurns({ db, selectAll, runDataMigrationOnce });
@@ -490,16 +511,9 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
           AND COALESCE(json_extract(live.source_json,'$.messageId'),live.task_id)=message_deliveries.message_id);
       END`);
     installSessionErasure({ db, selectOne, runDataMigrationOnce });
-    db.run(`CREATE INDEX IF NOT EXISTS idx_navigation_users
-      ON session_items(session_id, created_at DESC, id DESC) WHERE type='userMessage';
-      CREATE INDEX IF NOT EXISTS idx_session_latest_settled_time
+    installNavigationMessages(db);
+    db.run(`CREATE INDEX IF NOT EXISTS idx_session_latest_settled_time
       ON session_turns(session_id, COALESCE(ended_at,started_at,updated_at));
-      CREATE INDEX IF NOT EXISTS idx_navigation_replies
-      ON session_items(session_id, turn_id, created_at DESC, id DESC)
-      WHERE type='agentMessage' AND COALESCE(presentation_role,'') NOT IN ('commentary','reasoning')
-        AND COALESCE(presentation_text,text,'')<>'';
-      CREATE INDEX IF NOT EXISTS idx_summary_messages
-      ON session_items(session_id, created_at DESC, id DESC) WHERE type IN ('agentMessage','userMessage');
       CREATE INDEX IF NOT EXISTS idx_provider_session_route
       ON provider_thread_bindings(provider_id, provider_session_id, CASE state WHEN 'active' THEN 0 ELSE 1 END, routing_version DESC);
       CREATE INDEX IF NOT EXISTS idx_ready_execution_space
@@ -507,7 +521,6 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
       CREATE INDEX IF NOT EXISTS idx_ready_session_startup
       ON project_session_startup_operations(logical_session_id, updated_at DESC) WHERE state='ready';`);
     runDataMigrationOnce("session-latest-memory-hits-v1", () => installLatestMemoryHits(db));
-    runDataMigrationOnce("late-tool-turn-owners-v1", () => repairLateToolTurnOwners({ db, selectAll }));
     runDataMigrationOnce("preference-selection-v1", () => installPreferenceIndex(db));
     report(7); // finalize
 

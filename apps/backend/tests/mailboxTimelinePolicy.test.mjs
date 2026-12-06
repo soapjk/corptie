@@ -5,13 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { ProviderEventProjector } from "../src/application/providerEventProjector.mjs";
-import { migrateMailboxTimeline } from "../src/store/migrations/mailboxTimelineMigrations.mjs";
+import { backfillStoreHistory } from "../src/store/migrations/historyBackfill.mjs";
 
 test("mailbox input is fenced across queue writes, Provider echoes and history replay without hiding user messages or replies", async () => {
   const directory = await mkdtemp(join(tmpdir(), "corptie-mailbox-timeline-"));
   const store = new CorptieStore({ dbPath: join(directory, "db.sqlite"), configPath: join(directory, "config.json") });
   try {
-    await store.initialize();
+    await store.initialize({deferHistoryBackfill:true});
     store.upsertSession({ id: "session", title: "test", provider: "provider:test", status: "complete" });
     store.createAgent({ id: "role", name: "test", role: "independentContributor" });
     const projector = new ProviderEventProjector({ store });
@@ -34,14 +34,12 @@ test("mailbox input is fenced across queue writes, Provider echoes and history r
     store.upsertTimelineItemProjection("session", { id: "sent-channel", type: "userMessage", sourceChannel: "session_channel",
       collaborationDirection: "outbound", text: "outbound", rawMetadataJSON: JSON.stringify({ sourceChannel: "session_channel", collaborationDirection: "outbound" }) });
     const revision = store.sessionTimelineRevision("session");
-    let migrated = false;
-    const options = { db: store.db, selectAll: (...args) => store.selectAll(...args), selectOne: (...args) => store.selectOne(...args),
-      runDataMigrationOnce: (_, action) => { if (!migrated) { store.runInTransaction(action); migrated = true; } } };
-    migrateMailboxTimeline(options);
+    assert.deepEqual(store.getItems("session").map(item => item.id).sort(), ["real-user", "reply", "sent-channel", "tool"]);
+    await backfillStoreHistory(store.db);
     assert.deepEqual(store.getItems("session").map(item => item.id).sort(), ["real-user", "reply", "sent-channel", "tool"]);
     assert.equal(store.sessionTimelineChangesAfter("session", revision).changes.filter(change => change.operation === "delete").length, 4);
     const after = store.sessionTimelineRevision("session");
-    migrateMailboxTimeline(options);
+    await backfillStoreHistory(store.db);
     assert.equal(store.sessionTimelineRevision("session"), after);
     assert.equal(store.upsertTimelineItemProjection("session", { id: "operation:scheduled_session_task", type: "userMessage", text: "replayed" }), false);
     assert.ok(store.getAgentTask("operation:scheduled_session_task"));

@@ -73,7 +73,7 @@ final class ComposerLocalDraftImageTests: XCTestCase {
         XCTAssertNil(image.previewURL, "A remote reference cannot trigger a hidden HTTP preview")
     }
 
-    func testChangedDraftFileCannotBeSubmittedAndForeignFilesCannotBeDeleted() async throws {
+    func testChangedDraftFileCanBeSubmittedAndForeignFilesCannotBeDeleted() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -82,10 +82,10 @@ final class ComposerLocalDraftImageTests: XCTestCase {
         let store = ComposerDraftImageStore(directory: root.appendingPathComponent("drafts"))
         let image = try await store.importImage(at: source)
         try Data("changed".utf8).write(to: try XCTUnwrap(image.local).fileURL)
-        do { _ = try await store.outgoingImages([image]); XCTFail("Corrupt local images must not be sent") }
-        catch { XCTAssertEqual((error as NSError).code, CocoaError.fileReadCorruptFile.rawValue) }
+        let changed = try await store.outgoingImages([image])
+        XCTAssertEqual(changed.first?.data, Data("changed".utf8))
         let foreign = ComposerDraftImage(local: .init(id: UUID(), fileURL: source, thumbnailURL: source,
-            sha256: "", byteLength: 1))
+            byteLength: 1))
         do { try await store.remove(foreign); XCTFail("Must not remove external originals") }
         catch { XCTAssertTrue(FileManager.default.fileExists(atPath: source.path)) }
     }

@@ -59,7 +59,7 @@ public struct ClientResourceDetail: Decodable, Sendable {
     public struct Version: Decodable, Sendable, Identifiable {
         public var id: Int { version }
         public let version: Int
-        public let contentHash: String
+        public let contentHash: String?
         public let byteLength: Int
         public let mimeType: String
         public let approvalStatus: String
@@ -68,7 +68,7 @@ public struct ClientResourceDetail: Decodable, Sendable {
     }
     public struct Reference: Decodable, Sendable, Identifiable {
         public let id: String; public let taskId: String?; public let sessionId: String?
-        public let version: Int; public let hash: String; public let policy: String
+        public let version: Int; public let hash: String?; public let policy: String
     }
     public let schemaVersion: Int
     public let resource: ClientResourceSummary
@@ -85,7 +85,7 @@ public struct ClientResourceExport: Decodable, Sendable {
 
 public struct ClientResourceRead: Decodable, Sendable {
     public struct Range: Decodable, Sendable { public let offset: Int; public let nextOffset: Int? }
-    public let artifactId: String; public let version: Int; public let contentHash: String
+    public let artifactId: String; public let version: Int; public let contentHash: String?
     public let mimeType: String; public let content: String?; public let encoding: String?
     public let range: Range; public let complete: Bool
 }
@@ -130,13 +130,13 @@ public struct ClientResourceAPI: Sendable {
         let data = try await post([], input: input)
         return try JSONDecoder().decode(ClientResourceDetail.self, from: data)
     }
-    public func export(_ resource: ClientResourceSummary, version: Int, hash: String) async throws -> ClientResourceExport {
-        let data = try await post([resource.id, "commands"], input: ["action": .string("export"), "expectedRevision": .number(Double(resource.revision)), "version": .number(Double(version)), "hash": .string(hash), "confirmed": .bool(true)])
+    public func export(_ resource: ClientResourceSummary, version: Int, hash: String? = nil) async throws -> ClientResourceExport {
+        let data = try await post([resource.id, "commands"], input: ["action": .string("export"), "expectedRevision": .number(Double(resource.revision)), "version": .number(Double(version)), "confirmed": .bool(true)])
         guard data.count <= 24 * 1024 * 1024 else { throw ClientConnectionError.invalidResponse }
         return try JSONDecoder().decode(ClientResourceExport.self, from: data)
     }
-    public func read(_ id: String, version: Int, hash: String, offset: Int, readId: String) async throws -> ClientResourceRead {
-        try await get([id, "read"], query: [.init(name: "version", value: String(version)), .init(name: "hash", value: hash), .init(name: "offset", value: String(offset)), .init(name: "readId", value: readId)])
+    public func read(_ id: String, version: Int, hash: String? = nil, offset: Int, readId: String) async throws -> ClientResourceRead {
+        try await get([id, "read"], query: [.init(name: "version", value: String(version)), .init(name: "offset", value: String(offset)), .init(name: "readId", value: readId)])
     }
     public func command(_ resource: ClientResourceSummary, action: String, fields: [String: ClientInspectorValue] = [:]) async throws {
         var input = fields; input["action"] = .string(action); input["expectedRevision"] = .number(Double(resource.revision))

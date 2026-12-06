@@ -41,7 +41,10 @@ export class ProjectCodeSearchApplicationService {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       result = await this.searchService.search({
         snapshot: resolved.snapshot,
-        validationLease: resolved.validationLease,
+        validationLease: snapshotPolicy === "require_exact" ? resolved.validationLease :
+          createValidatedSnapshotLease(resolved.snapshot, this.snapshotBuilder, {
+            verifyBefore: resolved.validationLease.verifyBefore, verifyAfter: () => true
+          }),
         sessionContext: context.sessionContext,
         searchScenarioId,
         query: input.query, mode: input.mode, paths: input.paths,

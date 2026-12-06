@@ -1,3 +1,4 @@
+import { acceptsBudgetEvent } from "../domain/coordinationEventInterests.mjs";
 import { isMainThread } from "node:worker_threads";
 const execute = () => { throw new Error("Process execution belongs to the host."); };
 const fail = (code, statusCode = 409) => { throw Object.assign(new Error(code), { code, statusCode }); };
@@ -306,7 +307,7 @@ export class VerificationBudgetDatabaseService {
   }
   requestResume(id) { this.store.db.run('UPDATE verification_budgets SET resume_requested=1 WHERE instruction_id=?',[id]);this.store.scheduleSave(); }
   onRuntimeEvent(type,payload) {
-    if(!['AgentWorkCompleted','AgentWorkFailed','SessionRunCompleted','SessionRunFailed','SessionRunInterrupted'].includes(type))return;
+    if (!acceptsBudgetEvent(type)) return;
     for(const row of this.store.selectAll('SELECT instruction_id FROM verification_budgets WHERE resume_requested=1')) {
       this.resumeBudget(row.instruction_id);
     }

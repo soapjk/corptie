@@ -52,7 +52,7 @@ export class CoordinationProgressService {
       review_turn.execution_status AS review_status,op.updated_at AS mailbox_updated_at,op.last_error AS mailbox_error,failed_task.id AS failed_task_id,cleanup.state AS cleanup_state,cleanup.error_message AS cleanup_error,d.status AS dispatch_state,d.created_at AS dispatched_at,d.target_task_id,d.error_message,d.error_code,d.operation_id,d.updated_at,d.runtime_json,
       t.title,t.current_session_id,t.lifecycle_state,t.deletion_status,s.status AS session_status,
       CASE WHEN t.deletion_status='deleted' OR delivery.state='completed' THEN (
-        SELECT json_group_array(json_object('artifactId',p.artifact_id,'title',file.title,'version',p.version,'contentHash',p.content_hash))
+        SELECT json_group_array(json_object('artifactId',p.artifact_id,'title',file.title,'version',p.version))
         FROM artifact_consumer_pins p JOIN artifacts file ON file.artifact_id=p.artifact_id AND file.status!='revoked'
         WHERE p.kind='delivery' AND p.source_part=t.id AND p.source_id=t.parent_task_id) END AS files_json,
       json_extract(d.request_json,'$.creation.title') AS requested_title,

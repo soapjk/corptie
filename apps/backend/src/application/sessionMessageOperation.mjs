@@ -203,7 +203,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
       });
     }
     if (["compact", "review", "model", "reasoning", "rename"].includes(slashCommand.name)
-        && (sessionHasActiveRun(before) || (await store.listUnsettledSessionTurns(routedSessionId)).length > 0)) {
+        && (sessionHasActiveRun(before) || await store.hasUnsettledSessionTurn(routedSessionId))) {
       throw Object.assign(new Error(`/${slashCommand.name} 请在当前执行结束后使用。`), {
         code: "SESSION_BUSY", statusCode: 409
       });

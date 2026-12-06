@@ -1,3 +1,4 @@
+import { acceptsChildDeliveryEvent } from "../domain/coordinationEventInterests.mjs";
 import { isDescendant } from "../domain/sessionAuthorization.mjs";
 import { cleanupSessionBlocker } from "./taskWorktreeInspectionDomain.mjs";
 import { integrationOccupiesWorktree } from "../domain/worktreeIntegrationOccupancy.mjs";
@@ -543,9 +544,7 @@ export class ChildTaskDeliveryDatabaseService {
   onRuntimeEvent(type,payload) {
     if(type==="TaskChanged" && payload?.action==="child-delivery-state") return;
     // Never scan durable deliveries for token deltas or timeline updates.
-    if(!["WorktreeIntegrationJobChanged","SessionRunCompleted","SessionRunFailed","SessionRunInterrupted","SessionCoordinationCompleted",
-      "SessionTurnCompleted","TurnCompleted","AgentTurnCompleted","CodexThreadCompleted","AgentTurnFailed",
-      "AgentWorkCompleted","AgentWorkFailed","MessageDeliveryChanged","ArtifactChanged","GitWorktreeChanged","WorkspaceChanged"].includes(type)) return;
+    if (!acceptsChildDeliveryEvent(type)) return;
     const id=payload?.job?.id ?? payload?.entity?.id ?? payload?.jobId ?? payload?.id;
     const sessionId=payload?.sessionId ?? payload?.task?.sessionId ?? payload?.delivery?.sessionId ?? payload?.session?.id ?? id;
     const session=typeof sessionId === "string" ? this.store.getSession(sessionId) ??

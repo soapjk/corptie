@@ -22,7 +22,7 @@ function runStoreWorker(options, operation, onProgress) {
         // verifying references). That work is best-effort and must never be the
         // reason a quitting backend takes minutes to exit.
         worker.unref();
-        resolve();
+        resolve(message);
         return;
       }
       const error = new Error(message?.error?.message ?? "Store migration worker failed.");
@@ -56,4 +56,8 @@ export function optimizeStoreOffMainThread(options) {
 // handshake. Run it in its own Worker after startup instead.
 export function repairCoordinationSummariesOffMainThread(options) {
   return runStoreWorker(options, "repair");
+}
+
+export function backfillHistoryOffMainThread(options, onProgress) {
+  return runStoreWorker(options, "history", onProgress);
 }

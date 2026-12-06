@@ -23,7 +23,7 @@ export function prepareChildDiscard(store, taskId, input, actor, {plan, requires
     if (!["delete", "project", "retain"].includes(options.artifactDisposition)) fail("TASK_ARTIFACT_DISPOSITION_INVALID", "无效的成果处理方式。");
     const recipient = parent.current_session_id && store.getSession(parent.current_session_id);
     if (!recipient && requiresConfirmation) fail("TASK_PARENT_UNAVAILABLE", "无法定位用户可确认的父会话，未执行删除。");
-    const old = recipient && store.selectOne(`SELECT id FROM session_items WHERE session_id=? AND type='choice' AND id GLOB 'child-discard:*'
+    const old = recipient && store.selectOne(`SELECT id FROM session_items WHERE session_id=? AND type IN ('choice','approval') AND id GLOB 'child-discard:*'
       AND json_extract(raw_metadata_json,'$.childDiscard.requestingSessionId')=?
       AND json_extract(raw_metadata_json,'$.childDiscard.requestKey')=? LIMIT 1`, [recipient.id, actor.id, requestKey]);
     if (old) {
@@ -107,6 +107,6 @@ export function readChildDiscardNotices(store) {
       WHERE s.archived=0 AND s.deleted_at IS NULL ORDER BY a.occurred_at DESC LIMIT 100`);
     const resolved=store.selectAll("SELECT notice_id id,session_id sessionId,resolved_at occurredAt FROM child_progress_resolved_notices ORDER BY resolved_at DESC LIMIT 500")
       .map(row=>({...row,title:"",body:"",resolved:true}));
-    return resolved.concat(attention,store.selectAll("SELECT session_id,id FROM session_items WHERE type='choice' AND status='pending' AND id GLOB 'child-discard:*' ORDER BY created_at DESC LIMIT 50")
+    return resolved.concat(attention,store.selectAll("SELECT i.session_id,i.id FROM sessions s CROSS JOIN session_items i ON i.session_id=s.id WHERE i.id GLOB 'child-discard:*' AND i.type IN ('choice','approval') AND i.status='pending' ORDER BY i.created_at DESC LIMIT 50")
       .map(row => notice(row.session_id, store.getSessionItem(row.session_id, row.id))));
 }

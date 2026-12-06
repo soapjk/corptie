@@ -1,3 +1,4 @@
+import { acceptsBudgetEvent, acceptsChecklistEvent, acceptsChildDeliveryEvent, acceptsCoordinationEvent } from "./domain/coordinationEventInterests.mjs";
 import { providerEnvelope } from "./application/providerEventEnvelope.mjs";
 import { readCurrentDirectUserEvidence } from "./application/directUserMessageEvidence.mjs";
 import { AGENT_PROVIDER_CAPABILITIES } from "./agent-provider/contracts.mjs";
@@ -121,7 +122,7 @@ import { createProjectSessionStartupComposition } from "./application/projectSes
 import { WorkspaceContinuationCoordinator } from "./application/workspaceContinuationCoordinator.mjs";
 import { AsyncArtifactService } from "./application/asyncArtifactService.mjs";
 import { ChatResourceService } from "./application/chatResourceService.mjs";
-import { migrateStoreOffMainThread, repairCoordinationSummariesOffMainThread } from "./store/storeMigrationRunner.mjs";
+import { backfillHistoryOffMainThread, migrateStoreOffMainThread, repairCoordinationSummariesOffMainThread } from "./store/storeMigrationRunner.mjs";
 import { createSessionTimelineReader } from "./application/sessionTimelineReader.mjs";
 import { AsyncContextReadService } from "./application/asyncContextReadService.mjs";
 import { createBenchmarkControlPlaneComposition } from "./application/benchmarkControlPlaneComposition.mjs";
@@ -1238,7 +1239,7 @@ providerRuntimeSettings = new ProviderRuntimeSettings({
   adapters: createProviderCredentialAdapters({ antigravityHome, codexPaths: corptieCodexRuntimePaths,
     claudePaths: corptieClaudeRuntimePaths, openClackyPaths: corptieOpenClackyRuntimePaths,
     nativeCodexHome: codexEnvironmentRegistry.nativeHome }),
-  isBusy: async providerId => (await domainStore.listProviderActiveThreads(providerId)).length > 0
+  isBusy: providerId => domainStore.hasProviderActiveThread(providerId)
     || (agentProviderRegistry.activeExecutions.get(providerId) ?? 0) > 0,
   onChanged: (providerId) => {
     invalidateProviderModels(providerId);
@@ -2217,7 +2218,12 @@ function getProductEventPublisher() {
     reconcileDispatch: (type, payload) => taskCoordinationService.onRuntimeEvent(type, payload),
     onCommittedEvent: (type, payload, options = {}) => {
       const runtimePayload = options.sessionId ? { ...payload, sessionId: options.sessionId } : payload;
-      for (const service of [verificationBudgetService, checklistContinuationService, childTaskDeliveryService, taskCoordinationService]) {
+      const services = [];
+      if (acceptsBudgetEvent(type)) services.push(verificationBudgetService);
+      if (acceptsChecklistEvent(type, runtimePayload)) services.push(checklistContinuationService);
+      if (acceptsChildDeliveryEvent(type)) services.push(childTaskDeliveryService);
+      if (acceptsCoordinationEvent(type, runtimePayload)) services.push(taskCoordinationService);
+      for (const service of services) {
         if (service === taskCoordinationService && isDispatchExecutionEvent(type, payload)) continue;
         // These follow-ups are all Store commands. During a startup outbox
         // replay they used to hit the single-slot write Worker in parallel and
@@ -2932,7 +2938,7 @@ startupStage("ownership");
 // to the ownership handshake that already finished.
 startupStage("migration");
 let lastMigrationStep = null;
-await migrateStoreOffMainThread({
+const migration = await migrateStoreOffMainThread({
   dbPath: dataLocation.dbPath,
   configPath: dataLocation.configPath,
   dataRoot: dataLocation.dataRoot
@@ -2963,6 +2969,9 @@ await migrateStoreOffMainThread({
 // Any state left here means the worker emitted progress; the pass is over now.
 schemaMigrationStatus = null;
 startupStage("migrated");
+const messageTimes = Promise.withResolvers();
+const residentTimes = Promise.withResolvers();
+if (migration.historyPending) domainStore.waitForMessageTimes(residentTimes.promise, messageTimes.promise);
 await domainStore.initialize({ dbPath: dataLocation.dbPath, configPath: dataLocation.configPath, dataRoot: dataLocation.dataRoot, config: dataLocation.config, defaultProviderId: agentProviderRegistry.defaultProviderId,
   readRuntimeConfiguration: () => ({ config: dataLocation.config, defaultProviderId: agentProviderRegistry.defaultProviderId }) });
 startupStage("domainWorkersReady");
@@ -3232,6 +3241,7 @@ if (!developmentPreview) {
       console.warn(`[startup-interruption-reconcile] ${JSON.stringify(reconciled)}`);
     }
   } catch (error) {
+    if (migration.historyPending) { residentTimes.reject(error); messageTimes.reject(error); }
     console.error(`[startup-interruption-reconcile] readiness blocked code=${error?.code ?? "STARTUP_RECOVERY_FAILED"} error=${error?.message ?? error}`);
     emitEvent("BackendStartupRecoveryFailed", {
       code: error?.code ?? "STARTUP_RECOVERY_FAILED", error: error?.message ?? String(error)
@@ -3241,6 +3251,12 @@ if (!developmentPreview) {
 if (startupExecutionRecovered) {
   backendStoreReady = true;
   startupStage("storeReady");
+  trackStartupMaintenance(backfillHistoryOffMainThread(dataLocation, progress => {
+    if (progress.step === "residentTimesReady") residentTimes.resolve();
+    if (progress.step === "messageTimesReady") messageTimes.resolve();
+  }).then(() => console.info("[backend-startup]",
+    JSON.stringify({stage: "historyBackfillComplete", elapsedMs: Math.round(performance.now() - startupBegin)})))
+    .catch(error => { if (migration.historyPending) { residentTimes.reject(error); messageTimes.reject(error); } logError("store.history-backfill", error, { stage: "post-ready" }); }));
   firstScreenMaintenance.run(() => turnObservability.initialize().catch(error => logError("turn-observability.initialize", error)));
   emitEvent("BackendStoreReady", { ready: true, time: now() }, { recordSessionEvent: false });
   startBackendRuntime();

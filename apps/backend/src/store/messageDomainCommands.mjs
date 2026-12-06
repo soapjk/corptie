@@ -137,7 +137,7 @@ export const messageDomainHandlers = Object.freeze({
         || reference.routingVersion != null && route.activeBinding.routingVersion !== reference.routingVersion)) {
       return { allowed: false, code: "STALE_WORKSPACE_ROUTE" };
     }
-    if (sessionHasActiveRun(session) || store.listUnsettledSessionTurns(sessionId).length > 0) {
+    if (sessionHasActiveRun(session) || store.hasUnsettledSessionTurn(sessionId)) {
       return { allowed: false, code: "SESSION_BUSY" };
     }
     const competingDispatch = store.selectOne(`SELECT delivery_id FROM message_deliveries

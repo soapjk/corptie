@@ -8,7 +8,7 @@ function fixture({ provider = 'codex-app-server', kind = 'projectChat', supporte
   const turns=new Map(),items=[],calls=[],terminal=[];
   let delivery={status:'dispatching',sessionId:'session',bindingId:'binding',routingVersion:1};
   const store={getSession:()=>session,getLogicalSessionByLegacySessionId:()=>({legacySessionId:'session',repositoryId:'repo',activeWorkspaceId:'main'}),
-    listWorktreeIntegrationJobsForWorktree:()=>job?[job]:[],getSessionTurn:(_s,_b,id)=>turns.get(id),listUnsettledSessionTurns:()=>[],
+    listWorktreeIntegrationJobsForWorktree:()=>job?[job]:[],getSessionTurn:(_s,_b,id)=>turns.get(id),hasUnsettledSessionTurn:()=>false,
     upsertSessionTurn:t=>turns.set(t.turnId,{execution_status:t.executionStatus}),upsertSession:s=>session=s,
     upsertTimelineItemProjection:(_s,item)=>items.push(item),getSessionTimelineHistoryPage:()=>({items:[{type:'userMessage',text:'earlier discussion'}]}),
     getMessageDelivery:()=>delivery,updateMessageDelivery:(_id,patch)=>delivery={...delivery,...patch}};

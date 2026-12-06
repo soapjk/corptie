@@ -49,7 +49,7 @@ test("Artifact context retains every authorized item and complete summary", asyn
   }
 });
 
-test("pinned Worker reads verify hash and enforce per-Turn unique page budget with dedupe", async () => {
+test("pinned Worker reads ignore legacy hash hints and enforce per-Turn unique page budget with dedupe", async () => {
   const value = await fixture();
   try {
     const body = "x".repeat(200_000);
@@ -63,9 +63,9 @@ test("pinned Worker reads verify hash and enforce per-Turn unique page budget wi
     };
     assert.equal((await value.service.get(value.context, artifact.artifactId, options)).content.length, 8192);
     assert.equal((await value.service.get(value.context, artifact.artifactId, options)).content.length, 8192);
-    await assert.rejects(() => value.service.get(value.context, artifact.artifactId, {
+    assert.equal((await value.service.get(value.context, artifact.artifactId, {
       ...options, contentHash: "0".repeat(64)
-    }), { code: "ARTIFACT_VERSION_HASH_MISMATCH" });
+    })).content.length, 8192);
     for (let page = 1; page < 16; page += 1) {
       await value.service.get(value.context, artifact.artifactId, { ...options, offset: page * 8192 });
     }

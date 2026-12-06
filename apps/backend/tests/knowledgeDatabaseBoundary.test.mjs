@@ -460,6 +460,11 @@ test("large document search indexes text beyond the RPC descriptor without large
   try {
     const body = "ordinary document content ".repeat(14000) + " rareboundaryneedle";
     const created = await service.create(f.local, { title: "Full text", content: body });
+    // Wait for the independently scheduled indexer. Searching never drains its queue.
+    const deadline = Date.now() + 15000;
+    while ((await f.store.readPendingArtifactSearchBodies()).length && Date.now() < deadline)
+      await new Promise(resolve => setTimeout(resolve, 100));
+    if (service.indexFlight) await service.indexFlight;
     const matches = await service.search(f.local, "rareboundaryneedle");
     assert.ok(matches.results.some(value => value.artifact.artifactId === created.artifactId));
     assert.ok(largestRequest < 1024 * 1024);

@@ -12,6 +12,8 @@ export class AsyncCorptieStore {
   #reads;
   #writes;
   #closed = false;
+  #feishuAssignments;
+  #artifactIndexListeners = new Set();
   #stateListener;
   #timelineListener;
   #invalidatedListener;
@@ -20,6 +22,8 @@ export class AsyncCorptieStore {
   #initializing = null;
   #suspending = null;
   #paused = false;
+  #messageTimesReady;
+  #residentTimesReady;
   #queueGeneration = 0;
 
   constructor(options = {}) {
@@ -46,6 +50,7 @@ export class AsyncCorptieStore {
   }
 
   #openQueues() {
+    this.#feishuAssignments = null;
     this.#queueGeneration++;
     const options = this.#options;
     const maintenance = new Set([
@@ -68,8 +73,9 @@ export class AsyncCorptieStore {
         if (!reads) return Promise.resolve(null);
         return reads.request("readStoreWriteReceipt", [requestId], { kind: "read", internal: true });
       },
+      onArtifactIndexChanged: () => { for (const listener of this.#artifactIndexListeners) listener(); },
       committed: notifications => this.#committed(notifications),
-      invalidated: error => this.#notify(this.#invalidatedListener, error),
+      invalidated: error => { this.#feishuAssignments = null; this.#notify(this.#invalidatedListener, error); },
       onSlowOperation: options.onSlowOperation ?? (signal => {
         console.warn(`[store-queue-slow] ${JSON.stringify({ timestamp: new Date().toISOString(), ...signal })}`);
       })
@@ -123,6 +129,7 @@ export class AsyncCorptieStore {
   async suspend(options = {}) {
     if (this.#suspending) return this.#suspending;
     this.#paused = true;
+    this.#feishuAssignments = null;
     this.#queueGeneration++;
     const reads = this.#reads, writes = this.#writes;
     this.#suspending = Promise.all([reads?.close(options), writes?.close(options)]);
@@ -130,10 +137,29 @@ export class AsyncCorptieStore {
     finally { this.#reads = null; this.#writes = null; this.#initializing = null; this.#suspending = null; }
   }
 
+  // Only multi-session reads depend on the complete timestamp index. Hold them
+  // outside the read pool so detail, recovery and writes retain their slots.
+  waitForMessageTimes(resident, promise) {
+    this.#residentTimesReady = resident;
+    resident.then(() => { this.#residentTimesReady = null; }, () => {});
+    this.#messageTimesReady = promise;
+    promise.then(() => { this.#messageTimesReady = null; }, () => {});
+  }
+
   query(method, args = [], options = {}) {
     try { requireStoreDomainOperation(method, "read"); }
     catch (error) { return Promise.reject(error); }
     if (!this.#reads || this.#paused || this.#closed) return Promise.reject(unavailable(this.#closed));
+    if (this.#messageTimesReady) {
+      const sessionPage = method === "readClientSessionPage";
+      const inventoryPage = method === "readClientInventoryPage" && args[0] === "sessions";
+      const archived = (sessionPage && (args[0]?.archived === true || args[0]?.includeArchived === true)) ||
+        (inventoryPage && new URLSearchParams(args[1]).get("archived") === "true");
+      const resident = sessionPage || inventoryPage || ["readClientControlPlaneSnapshot",
+        "readClientControlPlaneChanges","readClientInventorySnapshot"].includes(method);
+      const pending = archived ? this.#messageTimesReady : resident && this.#residentTimesReady;
+      if (pending) return pending.then(() => this.query(method,args,options));
+    }
     try { return this.#reads.request(method, args, this.#requestOptions(options)); }
     catch (error) { return Promise.reject(error); }
   }
@@ -159,6 +185,10 @@ export class AsyncCorptieStore {
     return { ...options, runtimeConfiguration };
   }
 
+  onArtifactIndexChanged(listener) {
+    this.#artifactIndexListeners.add(listener);
+    return () => this.#artifactIndexListeners.delete(listener);
+  }
   setStateDirtyListener(listener) { this.#stateListener = listener; }
   setTimelineDirtyListener(listener) { this.#timelineListener = listener; }
   setInvalidatedListener(listener) { this.#invalidatedListener = listener; }
@@ -168,7 +198,22 @@ export class AsyncCorptieStore {
     catch { /* A consumer failure must never relabel a committed write as failed. */ }
   }
 
+  async enabledFeishuAssignments() {
+    for (;;) {
+      const pending = this.#feishuAssignments ??= this.readEnabledFeishuAssignments()
+        .then(rows => new Map(rows.map(row => [row.sessionId, row.botId])));
+      try {
+        const assignments = await pending;
+        if (pending === this.#feishuAssignments) return assignments;
+      } catch (error) {
+        if (pending === this.#feishuAssignments) this.#feishuAssignments = null;
+        throw error;
+      }
+    }
+  }
+
   #committed(notifications) {
+    if (notifications?.feishuAssignmentsChanged || notifications?.recoverProductEvents) this.#feishuAssignments = null;
     if (notifications?.productEvents?.length) this.#notify(this.#options.onQueueProductEvents, notifications.productEvents);
     if (notifications?.recoverProductEvents) this.#notify(this.#options.onQueueProductEvents, null);
     if (notifications?.stateDirty) this.#notify(this.#stateListener);

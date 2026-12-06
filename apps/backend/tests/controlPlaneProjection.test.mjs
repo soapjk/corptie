@@ -18,13 +18,13 @@ test('control-plane snapshots and deltas await decoration and strip internal rea
  assert.deepEqual(calls,[{environment:'test'}]);
 });
 
-test('a runtime readiness transition during the database read forces a new coherent envelope',async()=>{
+test('a runtime readiness transition during the database read uses the current observation with one database read',async()=>{
  let generation=0,reads=0;const decorate=async session=>({...session,runtime:generation});
  decorate.waitForProjection=async()=>{};decorate.projectionGeneration=()=>generation;
  const projection=createControlPlaneProjection({store:{readClientControlPlaneSnapshot:async()=>{
   reads++;if(reads===1)generation++;return {revision:reads,state:{sessions:[{id:'s1'}]}};
  }},decorateSessionForClient:decorate});
- const snapshot=await projection.readControlPlaneSnapshotEnvelope();assert.equal(reads,2);assert.equal(snapshot.revision,2);assert.equal(snapshot.state.sessions[0].runtime,1);
+ const snapshot=await projection.readControlPlaneSnapshotEnvelope();assert.equal(reads,1);assert.equal(snapshot.revision,1);assert.equal(snapshot.state.sessions[0].runtime,1);
 });
 
 test('persistently changing runtime observations cannot publish an unstable envelope',async()=>{

@@ -99,6 +99,6 @@ export const coordinationProgressSchema={type:'object',additionalProperties:fals
  counts:{type:'object',additionalProperties:{type:'integer',minimum:0},maxProperties:14},total:{type:'integer',minimum:0,maximum:10000},
  items:{type:'array',maxItems:3,items:{type:'object',additionalProperties:false,
  required:['assignmentId','taskId','sessionId','title','state','summary','reason','reportMessageId','updatedAt'],properties:{
- verificationAt:string, reclamationRequested:{type:'boolean'}, deliverables:{type:'array',items:{type:'object',additionalProperties:false,required:['artifactId','title','version','contentHash'],
+ verificationAt:string, reclamationRequested:{type:'boolean'}, deliverables:{type:'array',items:{type:'object',additionalProperties:false,required:['artifactId','title','version'],
    properties:{artifactId:{type:'string'},title:{type:'string'},version:{type:'integer',minimum:1},contentHash:{type:'string',pattern:'^[a-f0-9]{64}$'}}}},
  assignmentId:{type:'string',maxLength:512},taskId:nullableId,sessionId:nullableId,title:string,phase:{type:['string','null'],enum:['preparation','dispatch','execution','shadow','delivery','verification','reclamation',null]},previousExecutionStatus:{type:['string','null'],maxLength:64},state:{enum:COORDINATION_PROGRESS_STATES},summary:string,reason:{type:'string',maxLength:2000},reportMessageId:nullableId,updatedAt:string}}},hasMore:{type:'boolean'},focus:string,decision:string}};

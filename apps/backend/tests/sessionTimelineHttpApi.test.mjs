@@ -86,7 +86,7 @@ test("history and anchor windows retain bounded page sizes and defaults", async 
 test("read receipts commit before deferred state publishing and failures do not publish", async () => {
   const f = fixture();
   const result = await f.dispatch("/sessions/public/read-receipt", "POST", { throughSequence: 6 }).result;
-  assert.deepEqual(f.calls[1], ["read", "stored", 6]);
+  assert.deepEqual(f.calls[1], ["read", "stored", 6, true]);
   assert.deepEqual(result, { status: 200, body: { sessionId: "logical", legacySessionId: "stored", throughSequence: 6 } });
   assert.equal(f.published(), 0);
   await nextImmediate();

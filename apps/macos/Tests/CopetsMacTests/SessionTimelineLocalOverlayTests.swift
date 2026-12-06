@@ -9,7 +9,7 @@ final class SessionTimelineLocalOverlayTests: XCTestCase {
         let fixture = ChatPerformanceFixture.make(configuration: .init(turnCount: 1, rawItemCount: 3, longMessageCharacters: 32))
         let overlay = SessionTimelineLocalOverlay()
         let image = ComposerDraftImage(local: .init(id: UUID(), fileURL: URL(fileURLWithPath: "/tmp/local-draft.png"),
-            thumbnailURL: URL(fileURLWithPath: "/tmp/local-preview.png"), sha256: "test", byteLength: 10))
+            thumbnailURL: URL(fileURLWithPath: "/tmp/local-preview.png"), byteLength: 10))
         let detail = overlay.acknowledge("", localImages: [image], messageID: "local-image", deliveryID: "local-delivery",
             to: fixture.session, residentDetail: fixture.detail, now: fixture.detail.updatedAt, submitting: true)
         let item = try XCTUnwrap(detail.items.first { $0.id == "local-image" })

@@ -70,6 +70,11 @@ export function createRuntimeAgentWorkQueue({
       : provider;
   }
   async function block(task, decision) {
+    const previous = task.source?.dispatchBlock;
+    if (task.status === "queued" && !task.source?.mailboxMessageId && previous && decision.kind !== "rejected"
+      && previous.kind === decision.kind && previous.code === decision.code
+      && previous.message === (decision.message ?? decision.code)
+      && previous.instructionId === decision.instructionId && previous.sessionId === decision.sessionId) return task;
     const current = await store.recordRuntimeQueueBlock(task, decision);
     if (current && current.status !== 'queued' && current.status !== 'running') forgetRuntimeQueuedWork(task.sessionId, task.taskId);
     return current;

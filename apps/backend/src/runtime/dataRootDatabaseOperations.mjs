@@ -1,7 +1,6 @@
 import { backup, DatabaseSync } from "node:sqlite";
 import { isMainThread } from "node:worker_threads";
-import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { safeDescendant, migrationError } from "./dataRootMigrationPaths.mjs";
 
 export async function executeDataRootDatabaseOperation(method, input) {
@@ -52,14 +51,15 @@ async function verifyArtifacts(database, artifactsDirectory) {
   const exists = database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='artifact_versions'").get();
   if (!exists) return { count: 0, bytes: 0 };
   const versions = database.prepare(
-    "SELECT artifact_id, version, storage_key, content_hash, byte_length FROM artifact_versions WHERE storage_key IS NOT NULL"
+    "SELECT artifact_id, version, storage_key FROM artifact_versions WHERE storage_key IS NOT NULL"
   ).all();
   let bytes = 0;
   for (const version of versions) {
     const path = safeDescendant(artifactsDirectory, String(version.storage_key));
-    let content;
+    let info;
     try {
-      content = await readFile(path);
+      info = await stat(path);
+      if (!info.isFile()) throw new Error("Expected an Artifact file.");
     } catch (cause) {
       const code = cause?.code === "ENOENT"
         ? "DATA_ROOT_ARTIFACT_MISSING"
@@ -72,16 +72,7 @@ async function verifyArtifacts(database, artifactsDirectory) {
       error.cause = cause;
       throw error;
     }
-    const hash = createHash("sha256").update(content).digest("hex");
-    if (hash !== version.content_hash || content.byteLength !== Number(version.byte_length)) {
-      const error = migrationError(
-        "DATA_ROOT_ARTIFACT_INTEGRITY_FAILED",
-        "Artifact content referenced by the active database failed hash or length verification."
-      );
-      error.details = artifactFailureDetails(version);
-      throw error;
-    }
-    bytes += content.byteLength;
+    bytes += info.size;
   }
   return { count: versions.length, bytes };
 }

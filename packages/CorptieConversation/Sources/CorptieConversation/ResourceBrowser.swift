@@ -349,13 +349,13 @@ private struct ResourceDetail: View {
                             if detail.resource.capabilities.contains("keep"), let pin = selectedVersion {
                                 Button {
                                     Task {
-                                        await command("keep", fields: ["version": .number(Double(pin.version)), "hash": .string(pin.contentHash)]) {
-                                            copyResourceText("\(detail.resource.id)?version=\(pin.version)&hash=\(pin.contentHash)")
+                                        await command("keep", fields: ["version": .number(Double(pin.version))]) {
+                                            copyResourceText("\(detail.resource.id)?version=\(pin.version)")
                                         }
                                     }
                                 } label: { Label { Text("保留并复制链接", bundle: .module) } icon: { Image(systemName: "link") } }
                                 Button {
-                                    Task { await command(pin.isKept == true ? "unkeep" : "keep", fields: ["version": .number(Double(pin.version)), "hash": .string(pin.contentHash)]) }
+                                    Task { await command(pin.isKept == true ? "unkeep" : "keep", fields: ["version": .number(Double(pin.version))]) }
                                 } label: {
                                     if pin.isKept == true { Label { Text("取消保留此版本", bundle: .module) } icon: { Image(systemName: "bookmark.slash") } }
                                     else { Label { Text("保留此版本", bundle: .module) } icon: { Image(systemName: "bookmark") } }
@@ -476,7 +476,7 @@ private struct ResourceDetail: View {
             let value = try await api().detail(focus.id, version: preserveVersion && version > 0 ? version : focus.version); try Task.checkCancellation()
             guard value.schemaVersion == 1, value.resource.id == focus.id else { throw ClientConnectionError.invalidResponse }
             let selected = preserveVersion && version > 0 ? version : focus.version ?? value.resource.currentVersion
-            guard let candidate = value.versions.first(where: { $0.version == selected }), selected != focus.version || focus.hash == nil || candidate.contentHash == focus.hash else { throw ClientConnectionError.invalidResponse }
+            guard value.versions.contains(where: { $0.version == selected }) else { throw ClientConnectionError.invalidResponse }
             detail = value; error = nil
             version = selected
         } catch is CancellationError { } catch { fail(error) }
@@ -494,7 +494,7 @@ private struct ResourceDetail: View {
             let page = try await api().read(focus.id, version: expectedVersion, hash: selectedVersion.contentHash, offset: requested, readId: expectedRead)
             try Task.checkCancellation()
             guard active, version == expectedVersion, readID == expectedRead else { return }
-            guard page.artifactId == focus.id, page.version == expectedVersion, page.contentHash == selectedVersion.contentHash,
+            guard page.artifactId == focus.id, page.version == expectedVersion,
                   page.range.offset == requested, page.range.nextOffset == nil || page.range.nextOffset! > requested else { throw ClientConnectionError.invalidResponse }
             let isBinary = page.encoding == "base64"
             if !isBinary, let content = page.content {
@@ -549,8 +549,7 @@ private struct ResourceDetail: View {
         do {
             let exported = try await api().export(resource, version: selectedVersion.version, hash: selectedVersion.contentHash)
             try Task.checkCancellation()
-            guard let bytes = Data(base64Encoded: exported.dataBase64), bytes.count == selectedVersion.byteLength,
-                  SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined() == selectedVersion.contentHash else { throw ClientConnectionError.invalidResponse }
+            guard let bytes = Data(base64Encoded: exported.dataBase64) else { throw ClientConnectionError.invalidResponse }
             exportBytes = bytes; exportType = UTType(mimeType: exported.mimeType) ?? .data; exportName = exported.fileName
             exportPresented = true
         } catch is CancellationError { } catch { fail(error) }

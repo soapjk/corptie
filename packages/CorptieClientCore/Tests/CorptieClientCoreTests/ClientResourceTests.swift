@@ -18,14 +18,14 @@ import Testing
             #expect(throws: (any Error).self) { try JSONDecoder().decode(ClientResourcePage.self, from: Data(json.utf8)) }
         }
     }
-    @Test func desktopAndPairedRoutesKeepVersionHashAndReadScope() async throws {
+    @Test func desktopAndPairedRoutesReadByVersionWithoutHash() async throws {
         for route in [ClientResourceAPI.Route.desktop, .pairedDevice] {
             let prefix = route == .desktop ? "/resources/" : "/client/v1/resources/"
             let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1:47321")!), data: { request in
                 #expect(request.url!.path.hasPrefix(prefix))
                 let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems!
                 #expect(query.first { $0.name == "version" }?.value == "3")
-                #expect(query.first { $0.name == "hash" }?.value == String(repeating: "a", count: 64))
+                #expect(!query.contains { $0.name == "hash" })
                 #expect(query.first { $0.name == "offset" }?.value == "0")
                 let json = "{\"artifactId\":\"artifact:one\",\"version\":3,\"contentHash\":\"\(String(repeating: "a", count: 64))\",\"mimeType\":\"text/markdown\",\"content\":\"中文公式\",\"encoding\":\"utf-8\",\"range\":{\"offset\":0,\"nextOffset\":null},\"complete\":true}"
                 return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)

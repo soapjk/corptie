@@ -11,7 +11,6 @@ struct ComposerDraftImage: Codable, Hashable, Identifiable, Sendable {
         let id: UUID
         let fileURL: URL
         let thumbnailURL: URL
-        let sha256: String
         let byteLength: Int
     }
     let local: Local?
@@ -84,7 +83,7 @@ actor ComposerDraftImageStore {
             throw error
         }
         return ComposerDraftImage(local: .init(id: id, fileURL: file, thumbnailURL: preview,
-            sha256: Self.digest(bytes), byteLength: bytes.count))
+            byteLength: bytes.count))
     }
 
     func previewData(at url: URL) throws -> Data {
@@ -99,7 +98,7 @@ actor ComposerDraftImageStore {
             guard let local = image.local else { return nil }
             try assertOwned(local.fileURL)
             let data = try Data(contentsOf: local.fileURL)
-            guard data.count == local.byteLength, Self.digest(data) == local.sha256 else { throw CocoaError(.fileReadCorruptFile) }
+            guard data.count <= ComposerImagePasteboard.maximumBytes else { throw CocoaError(.fileReadTooLarge) }
             return ClientDraftImage(fileName: local.fileURL.lastPathComponent, data: data)
         }
     }
@@ -109,6 +108,10 @@ actor ComposerDraftImageStore {
         // A delayed manifest save or another draft can still own this file.
         // Deletion is deferred until all durable draft references are gone.
         if try isReferenced(image.id) { pendingRemovals[image.id] = image; return }
+        try removeFiles(image, local: local)
+    }
+
+    private func removeFiles(_ image: ComposerDraftImage, local: ComposerDraftImage.Local) throws {
         pendingRemovals.removeValue(forKey: image.id)
         for url in [local.fileURL, local.thumbnailURL] {
             try assertOwned(url)
@@ -121,16 +124,24 @@ actor ComposerDraftImageStore {
         let url = manifest(sessionID)
         try JSONEncoder().encode(draft).write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-        for image in Array(pendingRemovals.values) { try? remove(image) }
+        if !pendingRemovals.isEmpty, let referenced = try? referencedImageIDs() {
+            for image in Array(pendingRemovals.values) where !referenced.contains(image.id) {
+                if let local = image.local { try? removeFiles(image, local: local) }
+            }
+        }
     }
     private func isReferenced(_ id: String) throws -> Bool {
-        guard FileManager.default.fileExists(atPath: directory.path) else { return false }
+        try referencedImageIDs().contains(id)
+    }
+    private func referencedImageIDs() throws -> Set<String> {
+        guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
+        var ids = Set<String>()
         for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             where file.pathExtension == "draft" {
             let draft = try JSONDecoder().decode(PersistedComposerDraft.self, from: Data(contentsOf: file))
-            if draft.images.contains(where: { $0.id == id }) { return true }
+            ids.formUnion(draft.images.map(\.id))
         }
-        return false
+        return ids
     }
     func load(sessionID: String) throws -> PersistedComposerDraft? {
         let url = manifest(sessionID)

@@ -111,7 +111,7 @@ export class ChatResourceService {
     const sourcePath = requiredAbsolutePath(input.sourcePath, "sourcePath");
     const source = await realpath(sourcePath);
     const data = await readImportSource(source);
-    const digest = imageDigest(data);
+    const digest = importDirectory || expectedDigest ? imageDigest(data) : null;
     if (expectedDigest && digest !== expectedDigest) {
       throw resourceError("CHAT_IMAGE_DIGEST_MISMATCH", "The image changed before it could be imported.", 409);
     }
@@ -185,7 +185,7 @@ export class ChatResourceService {
       if (error.code === "ENOENT") throw resourceError("CHAT_IMAGE_MISSING", "The imported image file is missing.", 409);
       throw error;
     });
-    if (!info.isFile() || info.size !== receipt.image.byteLength) {
+    if (!info.isFile()) {
       throw resourceError("CHAT_IMAGE_IMPORT_RECEIPT_INVALID", "The stored image does not match its receipt.", 409);
     }
     return Object.freeze(receipt.image);
@@ -410,17 +410,12 @@ async function readImportSource(path) {
     if (info.size <= 0 || info.size > CHAT_IMAGE_MAX_BYTES) {
       throw resourceError("CHAT_IMAGE_SIZE_INVALID", "Images must be between 1 byte and 20 MB.");
     }
-    // One additional byte detects a source growing during import without an
-    // unbounded readFile allocation. The digest describes exactly what is saved.
-    const data = Buffer.alloc(info.size + 1);
+    const data = Buffer.allocUnsafe(info.size);
     let offset = 0;
     while (offset < data.length) {
       const { bytesRead } = await handle.read(data, offset, data.length - offset, offset);
       if (bytesRead === 0) break;
       offset += bytesRead;
-    }
-    if (offset !== info.size) {
-      throw resourceError("CHAT_IMAGE_SOURCE_CHANGED", "The image changed while it was being imported.", 409);
     }
     return data.subarray(0, offset);
   } finally { await handle.close(); }

@@ -257,12 +257,23 @@ export class WorkspaceRepository {
     return repo.commonGitDirCanonicalPath.replace(/\/\.git$/, "") || null;
   }
 
+  getMainGitWorktree(repositoryId) {
+    const rows = this.selectAll("SELECT * FROM git_worktrees WHERE repository_id=? AND is_main=1 ORDER BY path LIMIT 1", [repositoryId]);
+    return this.presentWorktreeRegistrations(rows)[0] ?? null;
+  }
+
   listGitWorktrees(repositoryId) {
     const rows = this.selectAll(
       "SELECT * FROM git_worktrees WHERE repository_id = ? ORDER BY is_main DESC, path ASC",
       [repositoryId]
     );
     return this.presentWorktreeRegistrations(rows);
+  }
+
+  listGitWorktreesByIds(ids) {
+    if (!ids.length) return [];
+    return this.presentWorktreeRegistrations(this.selectAll(
+      "SELECT * FROM git_worktrees WHERE worktree_id IN (SELECT value FROM json_each(?))", [JSON.stringify(ids)]));
   }
 
   listAllGitWorktrees() {

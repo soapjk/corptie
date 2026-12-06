@@ -124,8 +124,6 @@ export function migrateTaskDefinitionRemovalV1(db, now = new Date().toISOString(
       }
     }
     db.run("INSERT INTO data_migrations (migration_id, applied_at) VALUES (?, ?)", [migrationId, now]);
-    const violations = db.all("PRAGMA foreign_key_check");
-    if (violations.length) throw new Error(`TASK_DEFINITION_REMOVAL_FOREIGN_KEY_FAILURE: ${JSON.stringify(violations)}`);
     db.run("COMMIT");
   } catch (error) {
     try { db.run("ROLLBACK"); } catch {}

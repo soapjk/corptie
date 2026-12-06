@@ -42,7 +42,6 @@ export function createArtifactDomain(store) {
       } else if (!noAuthority.has(name)) args[0] = authority(args[0]);
       if (name === "indexForSession") args[0] = store.getSession(args[0]?.id);
       if (name === "present") args[0] = store.getArtifact(args[0]?.artifactId);
-      if (name === "search") drainIndex(32);
       const implementation = { search: "searchDatabase", updateMetadata: "updateMetadataDatabase" }[name] ?? name;
       const result = service[implementation](...args);
       if (name === "context") return serializableContext(result);
@@ -60,7 +59,7 @@ export function createArtifactDomain(store) {
     const selected = pin.deliveryVersions ?? [{ version: pin.currentVersion, contentHash: pin.versions?.find(value => value.version === pin.currentVersion)?.contentHash }];
     const versions = selected.map(value => {
       const stored = store.getArtifactVersion(pin.artifactId, value.version);
-      if (!stored || value.contentHash && stored.contentHash !== value.contentHash) throw Object.assign(new Error("Delivery version is unavailable."), { code: "CHILD_ARTIFACT_VERSION_UNAVAILABLE" });
+      if (!stored) throw Object.assign(new Error("Delivery version is unavailable."), { code: "CHILD_ARTIFACT_VERSION_UNAVAILABLE" });
       return stored;
     });
     const context = { kind: isSessionDelivery(operation.actor) ? "child_delivery" : "local_user",
@@ -73,6 +72,8 @@ export function createArtifactDomain(store) {
     const plan = childPlan(input);
     return service.commitChildDeliveryDatabase(plan.operation, plan.pin, authority(plan.context));
   });
+  handlers.recordArtifactSearchUsage = request => runKnowledgeCommand(store, "recordArtifactSearchUsage", request,
+    (context, matches) => { service.recordSearchUsageDatabase(authority(context), matches); return true; });
   handlers.drainArtifactIndexJobs = () => drainIndex(32);
   function drainIndex(limit) {
     const rows = store.selectAll("SELECT artifact_id,input_json,body FROM artifact_index_jobs ORDER BY rowid LIMIT ?", [limit]);

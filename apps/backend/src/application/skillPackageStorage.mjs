@@ -207,8 +207,6 @@ export class SkillPackageStorage {
     await mkdir(temporary, { recursive: true, mode: 0o700 });
     try {
       const copied = await this.#walk(canonical, temporary);
-      const [sourceAfter, copyAfter] = await Promise.all([this.#walk(canonical), this.#walk(temporary)]);
-      if (sourceAfter.packageHash !== copied.packageHash || copyAfter.packageHash !== copied.packageHash) throw fail("PACKAGE_SOURCE_CHANGED", "Skill package changed while preparing its snapshot.");
       await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
       await rename(temporary, destination);
       return { managedPackagePath: destination, managedSkillSubpath: skillSubpath,

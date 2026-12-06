@@ -76,7 +76,7 @@ export const projectWorkspaceDataHandlers={
  readTaskDeletionRecoveryScope(store,target){
   const task=store.getTask(target.taskId),binding=store.getTaskDeliveryBinding(target.taskId),source=store.getGitWorktree(target.worktreeId);
   if(!task||source?.isMain||source&&(source.path!==target.path||source.repositoryId!==target.repositoryId)||binding&&(binding.worktree_id!==target.worktreeId||binding.binding_revision!==target.bindingRevision))fail('TASK_DELETE_SCOPE_INVALID','The persisted deletion target binding changed.');
-  const main=store.listGitWorktrees(target.repositoryId).find(tree=>tree.isMain);
+  const main=store.getMainGitWorktree(target.repositoryId);
   if(!main||main.path===target.path)fail('TASK_DELETE_SCOPE_INVALID','The main checkout and deletion target are not distinct.');
   const sessions=store.listLogicalSessionsByWorkspaceId(target.worktreeId);
   for(const route of sessions)if((route.taskId??store.getSession(route.legacySessionId)?.taskId)!==target.taskId)fail('SHARED_WITH_ACTIVE_TASK');

@@ -192,7 +192,23 @@ export function createClientProjectionDomain(store) {
   },
   readClientGatewaySessionDescription(id){const session=store.getSession(id);if(!session)return {agentName:null,taskTitle:null,taskStatus:null};const task=session.taskId?store.getTask(session.taskId):store.getTaskBySessionId(id),agentId=session.agentId??task?.main_agent_id??null,agent=agentId?store.getAgent(agentId):null;return {agentName:agent?.name??agentId,taskTitle:task?.title??null,taskStatus:task?.status??null};},
   readClientGatewayWorkspaceCandidates(){return visibleStoredSessionProjections(store,[...store.listSessions({archived:false}),...store.listSessions({archived:true})]).map(session=>({cwd:session.external?.cwd??null,updatedAt:session.updatedAt,createdAt:session.createdAt}));},
-  readClientSessionWorkspaceInventory(logicalId){const logical=store.getLogicalSession(logicalId);if(!logical)return null;return {logicalSession:logical,workspaces:logical.repositoryId?store.listGitWorktrees(logical.repositoryId):[],history:store.listProviderThreadBindings(logicalId).map(binding=>{const tree=binding.worktreeId?store.getGitWorktree(binding.worktreeId):null;return {bindingId:binding.bindingId,providerId:binding.providerId,providerThreadId:binding.providerThreadId,state:binding.state,readOnly:binding.state!=='active',boundCwd:binding.boundCwd,worktreeId:binding.worktreeId,repositoryId:tree?.repositoryId??null,branchName:tree?.branchName??null,headOid:tree?.headOid??null,availability:tree?.availability??null,createdAt:binding.createdAt,updatedAt:binding.updatedAt};})};},
+  readClientSessionWorkspaceInventory(logicalId) {
+    const logical = store.getLogicalSession(logicalId);
+    if (!logical) return null;
+    const workspaces = logical.repositoryId ? store.listGitWorktrees(logical.repositoryId) : [];
+    const trees = new Map(workspaces.map(tree => [tree.worktreeId,tree]));
+    const bindings = store.listProviderThreadBindings(logicalId);
+    const missing = new Set(bindings.map(binding => binding.worktreeId).filter(id => id && !trees.has(id)));
+    for (const tree of store.listGitWorktreesByIds([...missing])) trees.set(tree.worktreeId,tree);
+    const history = bindings.map(binding => {
+      const tree = trees.get(binding.worktreeId);
+      return { bindingId: binding.bindingId, providerId: binding.providerId, providerThreadId: binding.providerThreadId,
+        state: binding.state, readOnly: binding.state !== "active", boundCwd: binding.boundCwd, worktreeId: binding.worktreeId,
+        repositoryId: tree?.repositoryId ?? null, branchName: tree?.branchName ?? null, headOid: tree?.headOid ?? null,
+        availability: tree?.availability ?? null, createdAt: binding.createdAt, updatedAt: binding.updatedAt };
+    });
+    return { logicalSession: logical, workspaces, history };
+  },
   readClientBindingSnapshot(sessionId,logicalId,bindingId){const binding=store.getAgentSessionBinding(bindingId);if(!binding||binding.logicalSessionId!==logicalId)throw Object.assign(new Error('Session Binding not found.'),{code:'SESSION_BINDING_NOT_FOUND',statusCode:404});return {summary:store.getSession(sessionId),storedDetail:{items:store.getItemsForBinding(sessionId,bindingId)}};},
   readClientArtifactRevision:()=>store.selectOne("SELECT revision FROM state_change_log WHERE entity_type='artifact' ORDER BY revision DESC LIMIT 1")?.revision??null,
   readClientStoredSessionDetail:(id,options)=>store.getDetail(id,options),

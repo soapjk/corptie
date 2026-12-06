@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { projectWorkspaceTestStore } from "./helpers/projectWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -115,10 +116,10 @@ test("explicit migration is bounded, resumable, idempotent and retains corrupted
       results.push(...batch.results);
       after = batch.done ? null : batch.nextCursor;
     } while (after);
-    assert.equal(results.filter(r => r.action === "filename_migrated").length, 2);
-    assert.equal(results.filter(r => r.errorCode === "ARTIFACT_INTEGRITY_FAILED").length, 1);
-    assert.equal(f.store.getArtifactVersion(artifacts[2].artifact.artifactId, 1).storageKey, artifacts[2].key);
-    assert.equal(await readFile(join(f.service.contentRoot, artifacts[2].key), "utf8"), "tampered");
+    assert.equal(results.filter(r => r.action === "filename_migrated").length, 3);
+    assert.equal(results.filter(r => r.errorCode).length, 0);
+    const movedKey = f.store.getArtifactVersion(artifacts[2].artifact.artifactId, 1).storageKey;
+    assert.equal(await readFile(join(f.service.contentRoot, movedKey), "utf8"), "tampered");
     assert.equal((await f.service.migrateStorageLayout()).results.filter(r => r.action === "filename_migrated").length, 0);
     await assert.rejects(f.service.migrateStorageLayout({ limit: 501 }), { code: "ARTIFACT_INVALID_INPUT" });
   } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
@@ -222,7 +223,7 @@ test("promotion records durable exact-path evidence without staging and the Git 
     await assert.rejects(() => f.service.promoteToRepository(context, artifact.artifactId, { ...input, path: "docs/README.md" }), { code: "ARTIFACT_PROMOTION_AUTHORIZATION_REQUIRED" });
     await assert.rejects(() => f.service.promoteToRepository({ ...context, turnExecutionId: "other-turn" }, artifact.artifactId, input),
       { code: "ARTIFACT_PROMOTION_AUTHORIZATION_REQUIRED", reason: "turn_mismatch" });
-    await assert.rejects(() => f.service.promoteToRepository(context, artifact.artifactId, { ...input, contentHash: "0".repeat(64) }),
+    await assert.rejects(() => f.service.promoteToRepository(context, artifact.artifactId, { ...input, version: 99 }),
       { code: "ARTIFACT_VERSION_HASH_MISMATCH" });
     await assert.rejects(readFile(join(root, input.path)), { code: "ENOENT" });
     const receipt = await f.service.promoteToRepository(context, artifact.artifactId, input);
@@ -272,7 +273,7 @@ test("a Worktree decision can approve the exact existing Markdown version withou
       repositoryPath: root,
       path,
       version: version.version,
-      contentHash: version.contentHash,
+      contentHash: createHash("sha256").update(content).digest("hex"),
       decisionId: "job:one:blocker:one:docs/panel.md:track"
     };
 
@@ -311,10 +312,10 @@ test("a graph tracking decision promotes exact receipts only along confirmed sam
     const job = { id: "graph:receipt", repositoryId: identity.repositoryId, status: "paused", phase: "awaiting_commit_policy_resolution",
       details: { plan: { orchestration: { version: 1, steps: [{ sourceWorktreeIds: ["source"], targetWorktreeId: "main" }] }, items: [{ worktreeId: "source", path: source }] },
         graphExecution: { phase: "committing", index: 0, reviewedItems: [{ worktreeId: "source", path: source }, { worktreeId: "main", path: main }, { worktreeId: "unrelated", path: unrelated }] },
-        commitPolicyBlocker: { id: "blocker", version: 1, worktreeId: "source", files: [{ path, contentHash: version.contentHash }] } } };
+        commitPolicyBlocker: { id: "blocker", version: 1, worktreeId: "source", files: [{ path, contentHash: createHash("sha256").update(content).digest("hex") }] } } };
     f.store.getWorktreeIntegrationJob = () => job;
     const decisionId = `${job.id}:blocker:1:${path}:track`;
-    const common = { path, version: version.version, contentHash: version.contentHash };
+    const common = { path, version: version.version, contentHash: createHash("sha256").update(content).digest("hex") };
     await f.service.promoteExistingRepositoryFileFromUserDecision(localUserContext, artifact.artifactId, { ...common, repositoryPath: source, decisionId });
     const target = { ...common, repositoryPath: main, sourceRepositoryPath: source, integrationJobId: job.id, decisionId: `${decisionId}:target:${main}` };
     await f.service.promoteExistingRepositoryFileFromUserDecision(localUserContext, artifact.artifactId, target);
@@ -381,7 +382,7 @@ test("materialization binds the Session workspace, verifies fixed content and le
     f.store.upsertSession({ ...f.store.getSession("session:worker"), cwd: root });
     const artifact = await f.service.create(managerContext(f), { title: "Materialize", content: "fixed body" });
     const input = { version: 1, contentHash: artifact.versions[0].contentHash, path: "artifacts/report.md" };
-    await assert.rejects(() => f.service.materialize(workerContext(f), artifact.artifactId, { ...input, contentHash: "0".repeat(64) }), { code: "ARTIFACT_VERSION_HASH_MISMATCH" });
+    await assert.rejects(() => f.service.materialize(workerContext(f), artifact.artifactId, { ...input, version: 99 }), { code: "ARTIFACT_VERSION_HASH_MISMATCH" });
     for (const path of ["../escape.md", "/tmp/escape.md", "a/../../escape.md", ".git/config", ".gitignore", "report.pdf", "outputs/report.pdf", "runtime/report.pdf", "artifacts", "artifacts/"]) {
       await assert.rejects(() => f.service.materialize(workerContext(f), artifact.artifactId, { ...input, path }), { code: "ARTIFACT_PATH_INVALID" });
     }
@@ -512,7 +513,7 @@ test("Worker patch repins its own Task and rejects another Task's private Artifa
     await assert.rejects(() => f.service.patch(peerContext(f), artifact.artifactId, input), { code: "ARTIFACT_READ_ONLY" });
     const result = await f.service.patch(workerContext(f), artifact.artifactId, input);
     assert.equal(result.version, 2);
-    assert.ok(f.store.listArtifactReferences({ artifactId: artifact.artifactId }).some(ref => ref.pinnedVersion === 2 && ref.pinnedHash === result.contentHash));
+    assert.ok(f.store.listArtifactReferences({ artifactId: artifact.artifactId }).some(ref => ref.pinnedVersion === 2));
     assert.equal((await f.service.patch(workerContext(f), artifact.artifactId, input)).idempotentReplay, true);
   } finally { f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
 });
@@ -622,7 +623,7 @@ test("Project private content is hashed, atomically stored outside repositories,
   try {
     const artifact = await f.service.create(managerContext(f), { title: "Implementation", summary: "Private design", visibility: "project_private", content: "secret specification" });
     assert.equal(artifact.currentVersion, 1);
-    assert.equal(artifact.versions[0].contentHash.length, 64);
+    assert.equal(artifact.versions[0].contentHash, undefined);
     assert.match(artifact.versions[0].storageKey, /^projects\/One--p_one\/artifacts\/Implementation--a_[^/]+\/versions\/v000001\/Implementation.md$/u);
     const stored = await readFile(join(f.directory, "data", "artifacts", artifact.versions[0].storageKey), "utf8");
     assert.equal(stored, "secret specification");
@@ -634,7 +635,7 @@ test("Project private content is hashed, atomically stored outside repositories,
     }));
     assert.equal(page.content, "secret");
     assert.equal(page.range.nextOffset, 6);
-    assert.equal(f.store.selectOne("SELECT operation, content_hash FROM artifact_usage_events").content_hash, artifact.versions[0].contentHash);
+    assert.equal(f.store.selectOne("SELECT operation FROM artifact_usage_events").operation, "get");
   } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
 });
 
@@ -818,7 +819,8 @@ test("filenames replace Chinese punctuation and parentheses with underscores and
 
 async function moveToLegacyObject(f, artifact) {
   const version = artifact.versions[0];
-  const key = join("objects", version.contentHash.slice(0, 2), version.contentHash);
+  const hash = createHash("sha256").update(await readFile(join(f.service.contentRoot, version.storageKey))).digest("hex");
+  const key = join("objects", hash.slice(0, 2), hash);
   await mkdir(dirname(join(f.service.contentRoot, key)), { recursive: true });
   await rename(join(f.service.contentRoot, version.storageKey), join(f.service.contentRoot, key));
   f.store.relocateArtifactVersion(artifact.artifactId, version.version, version.storageKey, key);
@@ -1403,9 +1405,9 @@ test("fixed-triple pages preserve UTF-8 boundaries, raw base64 offsets, hashes, 
       offset: 2, limit: 4, format: "base64", turnExecutionId: "turn:base64"
     }));
     assert.deepEqual(Buffer.from(binary.content, "base64"), Buffer.from(content).subarray(2, 6));
-    await assert.rejects(f.service.get(workerContext(f), artifact.artifactId, pinnedReadOptions(artifact, reference, {
+    assert.equal((await f.service.get(workerContext(f), artifact.artifactId, pinnedReadOptions(artifact, reference, {
       contentHash: "f".repeat(64)
-    })), { code: "ARTIFACT_VERSION_HASH_MISMATCH" });
+    }))).content, content);
 
     const published = await f.service.publishVersion(managerContext(f), artifact.artifactId, {
       content: "new body", mimeType: "text/plain", approvalStatus: "approved"
@@ -1424,7 +1426,7 @@ test("fixed-triple pages preserve UTF-8 boundaries, raw base64 offsets, hashes, 
   } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
 });
 
-test("durable page replay is charged once and fails closed when fixed content changes", async () => {
+test("durable page replay is charged once and reads the current file when its contents change", async () => {
   const f = await fixture();
   try {
     const artifact = await f.service.create(managerContext(f), {
@@ -1452,12 +1454,17 @@ test("durable page replay is charged once and fails closed when fixed content ch
     assert.equal(f.store.selectOne("SELECT COUNT(*) AS count FROM artifact_usage_events WHERE operation='get'").count, 1);
 
     const storedPath = join(f.directory, "data", "artifacts", artifact.versions[0].storageKey);
-    await writeFile(storedPath, "mutated page!!");
-    f.service.readCoordinator = new ArtifactReadCoordinator({ store: f.store });
-    await assert.rejects(
-      f.service.get(workerContext(f), artifact.artifactId, options),
-      { code: "ARTIFACT_CONTENT_INTEGRITY_FAILED" }
-    );
+    await writeFile(storedPath, "new");
+    const changed = await f.service.get(workerContext(f), artifact.artifactId, options);
+    assert.equal(Buffer.from(changed.content, "base64").toString(), "new");
+    assert.equal(changed.totalBytes, 3);
+    assert.equal(changed.readReceiptId, first.readReceiptId);
+    await writeFile(storedPath, Buffer.concat([Buffer.alloc(20, 97), Buffer.from([0xff, 98])]));
+    const grown = await f.service.get(workerContext(f), artifact.artifactId,
+      { ...options, contentHash: undefined, limit: 32, format: "text" });
+    assert.equal(grown.totalBytes, 22);
+    assert.equal(grown.content, "a".repeat(20) + "\uFFFDb");
+
   } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
 });
 
@@ -1667,7 +1674,7 @@ test("Session context is metadata-only and provider-neutral tools expose identic
     assert.deepEqual(artifactDynamicTools.slice(0, 3).map((tool) => tool.name), ["corptie_artifact_list", "corptie_artifact_get", "corptie_artifact_search"]);
     for (const tool of artifactDynamicTools) assert.equal(tool.inputSchema.additionalProperties, false);
     const getSchema = artifactDynamicTools.find((tool) => tool.name === "corptie_artifact_get").inputSchema;
-    assert.deepEqual(getSchema.required, ["artifact_id", "version", "content_hash"]);
+    assert.deepEqual(getSchema.required, ["artifact_id", "version"]);
     assert.equal(getSchema.properties.limit.maximum, 65_536);
   } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
 });
@@ -1834,8 +1841,38 @@ test("message image previews pin legacy links, enforce work scope and recheck re
     assert.equal((await f.service.readMessageImage(input)).version, 1);
     await assert.rejects(f.service.readMessageImage({ ...input, messageCreatedAt: '2026-08-22T12:00:00.000Z' }));
     await assert.rejects(f.service.readMessageImage({ ...input, sessionId: 'session:outsider' }));
-    await assert.rejects(f.service.readMessageImage({ ...input, version: 1, contentHash: '0'.repeat(64) }));
+    assert.equal((await f.service.readMessageImage({ ...input, version: 1, contentHash: '0'.repeat(64) })).version, 1);
     f.service.revokeArtifact(managerContext(f), artifact.artifactId, 'test');
     await assert.rejects(f.service.readMessageImage(input));
   } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
+});
+
+test("upgrading populated hash pins keeps the authorized version and reads the current file at its path", async () => {
+  const f = await fixture();
+  try {
+    const artifact = await f.service.create(managerContext(f), { title: "Upgrade", content: "before" });
+    const reference = f.service.createReference(managerContext(f), artifact.artifactId, { taskId: "task:one", relation: "handoff" });
+    const version = artifact.versions[0];
+    f.store.db.run(`ALTER TABLE artifact_versions ADD COLUMN content_hash TEXT NOT NULL DEFAULT 'legacy';
+      ALTER TABLE artifact_references ADD COLUMN pinned_hash TEXT NOT NULL DEFAULT 'legacy';
+      ALTER TABLE artifact_references ADD COLUMN pending_hash TEXT;
+      CREATE UNIQUE INDEX idx_artifact_versions_storage ON artifact_versions(artifact_id,content_hash);
+      DELETE FROM data_migrations WHERE migration_id='artifact-path-versions-v2';
+      PRAGMA user_version=25`);
+    f.store.migrate();
+    for (const table of ["artifact_versions", "artifact_references"]) {
+      assert.ok(f.store.selectAll(`PRAGMA table_info(${table})`).every(row => !row.name.endsWith("_hash")));
+    }
+    assert.equal(f.store.getArtifactReference(reference.referenceId).pinnedVersion, version.version);
+    assert.equal(f.store.getArtifactVersion(artifact.artifactId, version.version).storageKey, version.storageKey);
+    await writeFile(join(f.service.contentRoot, version.storageKey), "after, with more bytes");
+    const read = await f.service.get(workerContext(f), artifact.artifactId, {
+      referenceId: reference.referenceId, version: version.version, turnExecutionId: "path-upgrade"
+    });
+    assert.equal(read.content, "after, with more bytes");
+    assert.equal(read.totalBytes, Buffer.byteLength(read.content));
+  } finally {
+    await f.store.close();
+    await rm(f.directory, { recursive: true, force: true });
+  }
 });

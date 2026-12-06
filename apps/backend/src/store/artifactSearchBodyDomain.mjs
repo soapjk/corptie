@@ -7,7 +7,7 @@ export function createArtifactSearchBodyDomain(store) {
     readPendingArtifactSearchBodies: () => {
       if (!exists(store)) return [];
       return store.selectAll("SELECT * FROM artifact_search_body_requests ORDER BY artifact_id LIMIT 8")
-        .map(row => ({ artifactId: row.artifact_id, requestedVersion: row.version, contentHash: row.content_hash,
+        .map(row => ({ artifactId: row.artifact_id, requestedVersion: row.version,
           version: store.getArtifactVersion(row.artifact_id, row.version) }));
     },
     appendArtifactSearchBody: request => runKnowledgeCommand(store, "appendArtifactSearchBody", request, input => {
@@ -16,12 +16,11 @@ export function createArtifactSearchBodyDomain(store) {
         || input.offset < 0 || typeof input.text !== "string" || input.text.length > 65536) fail();
       const artifact = store.getArtifact(input.artifactId);
       const version = artifact && store.getArtifactVersion(input.artifactId, artifact.approvedVersion ?? artifact.currentVersion);
-      if (!version || version.version !== input.version || version.contentHash !== input.contentHash) {
-        store.db.run("DELETE FROM artifact_search_body_requests WHERE artifact_id=? AND version=? AND content_hash=?", [input.artifactId, input.version, input.contentHash]);
+      if (!version || version.version !== input.version) {
+        store.db.run("DELETE FROM artifact_search_body_requests WHERE artifact_id=? AND version=?", [input.artifactId, input.version]);
         store.db.run("DELETE FROM artifact_search_body_assembly WHERE artifact_id=? AND index_id=?", [input.artifactId, input.indexId]);
         return false;
       }
-      if (input.offset + input.text.length > version.byteLength) fail();
       if (input.offset === 0) store.db.run(`INSERT INTO artifact_search_body_assembly VALUES(?,?,0,'')
         ON CONFLICT(artifact_id) DO UPDATE SET index_id=excluded.index_id,character_offset=0,body=''`, [input.artifactId, input.indexId]);
       const previous = store.selectOne("SELECT index_id,character_offset FROM artifact_search_body_assembly WHERE artifact_id=?", [input.artifactId]);
@@ -32,7 +31,7 @@ export function createArtifactSearchBodyDomain(store) {
         store.enqueueArtifactSearchDocument({ artifactId: artifact.artifactId, projectId: artifact.projectId,
           title: artifact.title, summary: artifact.summary, kind: artifact.kind, categoryPath: artifact.categoryPath,
           tags: artifact.tags, aliases: artifact.aliases, keywords: artifact.keywords, body });
-        store.db.run("DELETE FROM artifact_search_body_requests WHERE artifact_id=? AND version=? AND content_hash=?", [input.artifactId, input.version, input.contentHash]);
+        store.db.run("DELETE FROM artifact_search_body_requests WHERE artifact_id=? AND version=?", [input.artifactId, input.version]);
         store.db.run("DELETE FROM artifact_search_body_assembly WHERE artifact_id=?", [input.artifactId]);
       }
       return true;
@@ -46,12 +45,13 @@ export function queueArtifactFullSearchBody(store, artifactId, { force = false }
   if (!version?.storageKey || !/^(text\/|application\/(markdown|x-markdown))/i.test(version.mimeType)
     || !force && version.byteLength <= 262140) return;
   initialize(store);
-  store.db.run(`INSERT INTO artifact_search_body_requests VALUES(?,?,?) ON CONFLICT(artifact_id)
-    DO UPDATE SET version=excluded.version,content_hash=excluded.content_hash`, [artifactId, version.version, version.contentHash]);
+  store.db.run(`INSERT INTO artifact_search_body_requests VALUES(?,?) ON CONFLICT(artifact_id)
+    DO UPDATE SET version=excluded.version`, [artifactId, version.version]);
+  store.afterCommit(() => store.scheduleArtifactIndex());
 }
 function exists(store) { return Boolean(store.selectOne("SELECT 1 FROM sqlite_master WHERE name='artifact_search_body_requests'")); }
 function initialize(store) {
-  store.db.run(`CREATE TABLE IF NOT EXISTS artifact_search_body_requests(artifact_id TEXT PRIMARY KEY,version INTEGER NOT NULL,content_hash TEXT NOT NULL);
+  store.db.run(`CREATE TABLE IF NOT EXISTS artifact_search_body_requests(artifact_id TEXT PRIMARY KEY,version INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS artifact_search_body_assembly(artifact_id TEXT PRIMARY KEY,index_id TEXT NOT NULL,character_offset INTEGER NOT NULL,body TEXT NOT NULL);`);
 }
 function fail() { throw Object.assign(new Error("Artifact search body changed during assembly."), { code: "ARTIFACT_INDEX_CONFLICT", statusCode: 409 }); }

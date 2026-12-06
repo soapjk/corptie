@@ -9,11 +9,10 @@ export function readParentDeliveryWorktree(store, worktreeId) {
 }
 
 export function hasBusyWorktreeSession(store, worktreeId, baselineId) {
-  for (const id of new Set([worktreeId, baselineId].filter(Boolean))) {
-    for (const route of store.listLogicalSessionsByWorkspaceId(id)) {
-      if (sessionHasActiveRun(store.getSession(route.legacySessionId))
-        || store.hasUnsettledSessionRuntimeWork(route.legacySessionId)) return true;
-    }
+  const routes = store.selectAll("SELECT DISTINCT legacy_session_id FROM logical_sessions WHERE active_workspace_id IN (?,?) AND legacy_session_id IS NOT NULL",
+    [worktreeId, baselineId ?? null]);
+  for (const { legacy_session_id: id } of routes) {
+    if (sessionHasActiveRun(store.getSession(id)) || store.hasUnsettledSessionRuntimeWork(id)) return true;
   }
   return false;
 }
@@ -22,7 +21,7 @@ export function readCompetingChildDelivery(store,p0,p1) { return store.selectOne
 export function readActiveRepositoryIntegrationJobs(store,p0) { return store.selectAll("SELECT * FROM worktree_integration_jobs WHERE repository_id=? AND status IN ('running','cancellation_requested')",[p0]); }
 export function readGitArtifactPromotionReceipts(store,p0,p1,p2) { return store.selectAll(`SELECT p.authorization_json FROM artifact_repository_promotions p
         JOIN artifacts a ON a.artifact_id=p.artifact_id AND a.status='active'
-        JOIN artifact_versions v ON v.artifact_id=p.artifact_id AND v.version=p.version AND v.content_hash=p.content_hash
+        JOIN artifact_versions v ON v.artifact_id=p.artifact_id AND v.version=p.version
         WHERE p.repository_path=? AND p.target_path=? AND p.content_hash=?`,[p0,p1,p2]); }
 export function readWorktreeDeliveryOwner(store,p0) { return store.selectOne("SELECT 1 FROM task_delivery_worktrees WHERE worktree_id=? LIMIT 1",[p0]); }
 export function readWorktreeDeliveryOwnerForRemoval(store,p0) { return store.selectOne("SELECT 1 FROM task_delivery_worktrees WHERE worktree_id=? LIMIT 1",[p0]); }

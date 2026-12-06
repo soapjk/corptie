@@ -78,7 +78,6 @@ export const artifactSchemaSql = `
       CREATE TABLE IF NOT EXISTS artifact_versions (
         artifact_id TEXT NOT NULL,
         version INTEGER NOT NULL,
-        content_hash TEXT NOT NULL,
         byte_length INTEGER NOT NULL,
         mime_type TEXT NOT NULL DEFAULT 'text/markdown',
         storage_key TEXT,
@@ -95,15 +94,9 @@ export const artifactSchemaSql = `
           REFERENCES artifact_versions(artifact_id, version) ON DELETE RESTRICT
       );
 
-      CREATE UNIQUE INDEX IF NOT EXISTS idx_artifact_versions_storage
-      ON artifact_versions(artifact_id, content_hash);
-
       CREATE INDEX IF NOT EXISTS idx_artifact_versions_storage_key
       ON artifact_versions(storage_key)
       WHERE storage_key IS NOT NULL;
-
-      CREATE INDEX IF NOT EXISTS idx_artifact_versions_pinned_read
-      ON artifact_versions(artifact_id, version, content_hash);
 
       CREATE TABLE IF NOT EXISTS artifact_references (
         reference_id TEXT PRIMARY KEY,
@@ -118,9 +111,7 @@ export const artifactSchemaSql = `
         required INTEGER NOT NULL DEFAULT 0,
         version_policy TEXT NOT NULL CHECK (version_policy IN ('fixed', 'latest_approved')),
         pinned_version INTEGER NOT NULL,
-        pinned_hash TEXT NOT NULL,
         pending_version INTEGER,
-        pending_hash TEXT,
         authorized_by_actor_id TEXT NOT NULL,
         authorized_at TEXT NOT NULL,
         revoked_at TEXT,
@@ -199,7 +190,6 @@ export const artifactSchemaSql = `
         artifact_id TEXT NOT NULL,
         reference_id TEXT NOT NULL,
         version INTEGER NOT NULL,
-        content_hash TEXT NOT NULL,
         operation_status TEXT NOT NULL DEFAULT 'completed',
         created_at TEXT NOT NULL,
         PRIMARY KEY (actor_scope_id, idempotency_key),
@@ -236,7 +226,6 @@ export const artifactSchemaSql = `
         operation_id TEXT PRIMARY KEY,
         artifact_id TEXT NOT NULL,
         version INTEGER NOT NULL,
-        content_hash TEXT NOT NULL,
         temp_path TEXT NOT NULL,
         final_path TEXT NOT NULL,
         status TEXT NOT NULL CHECK (status IN ('prepared', 'file_committed', 'completed', 'rolled_back')),
@@ -249,7 +238,6 @@ export const artifactSchemaSql = `
         usage_id TEXT PRIMARY KEY,
         artifact_id TEXT NOT NULL,
         version INTEGER NOT NULL,
-        content_hash TEXT NOT NULL,
         actor_id TEXT NOT NULL,
         session_id TEXT NOT NULL,
         task_id TEXT,
@@ -268,7 +256,6 @@ export const artifactSchemaSql = `
         turn_execution_id TEXT NOT NULL,
         artifact_id TEXT NOT NULL,
         version INTEGER NOT NULL,
-        content_hash TEXT NOT NULL,
         byte_offset INTEGER NOT NULL,
         byte_length INTEGER NOT NULL,
         format TEXT NOT NULL CHECK (format IN ('text', 'base64')),
@@ -292,7 +279,7 @@ export const artifactSchemaSql = `
       );
 
       CREATE INDEX IF NOT EXISTS idx_artifact_read_receipts_boundary
-      ON artifact_read_receipts(logical_session_id, artifact_id, version, content_hash, byte_offset, byte_length);
+      ON artifact_read_receipts(logical_session_id, artifact_id, version, byte_offset, byte_length);
 
       -- Only new, runtime-owned child files get a lifecycle row. Older content
       -- and user imports have no such row and retain their existing behavior.
@@ -307,7 +294,7 @@ export const artifactSchemaSql = `
         kind TEXT NOT NULL CHECK(kind IN ('message','document','keep','delivery')),
         source_id TEXT NOT NULL, source_part TEXT NOT NULL,
         artifact_id TEXT NOT NULL REFERENCES artifacts(artifact_id) ON DELETE CASCADE,
-        version INTEGER NOT NULL, content_hash TEXT NOT NULL,
+        version INTEGER NOT NULL,
         PRIMARY KEY(kind,source_id,source_part,artifact_id,version)
       );
       CREATE INDEX IF NOT EXISTS artifact_pin_target ON artifact_consumer_pins(artifact_id,kind,source_id);

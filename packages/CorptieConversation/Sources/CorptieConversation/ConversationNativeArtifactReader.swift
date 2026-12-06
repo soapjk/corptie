@@ -7,7 +7,6 @@ struct ConversationNativeArtifactReader: View {
     let title: String
     let artifactID: String
     let version: Int
-    let hash: String
     let action: ClientDetailAction
     let cardID: String
     let documentID: String
@@ -33,7 +32,7 @@ struct ConversationNativeArtifactReader: View {
                     Button("在资源管理器中打开", systemImage: "arrow.up.right.square") {
                         guard let openInResources else { return }
                         visible = false; dismiss()
-                        openInResources(.init(id: artifactID, version: version, hash: hash, projectId: projectID))
+                        openInResources(.init(id: artifactID, version: version, projectId: projectID))
                     }
                     .disabled(version <= 0 || openInResources == nil)
                     .help(openInResources == nil ? "当前界面尚未提供资源管理入口" : "在资源管理器中打开此固定版本")
@@ -81,11 +80,11 @@ struct ConversationNativeArtifactReader: View {
         do {
             let request = ClientDetailActionRequest(requestId: UUID().uuidString, documentId: documentID, cardId: cardID,
                 actionId: action.id, expectedResourceRevision: action.expectedResourceRevision,
-                fields: ["version": .number(Double(version)), "contentHash": .string(hash), "offset": .number(Double(requested)), "readId": .string(readID)])
+                fields: ["version": .number(Double(version)), "offset": .number(Double(requested)), "readId": .string(readID)])
             let value = try await read(request)
             try Task.checkCancellation()
             guard visible, attempt == readAttempt else { return }
-            guard value["artifactId"].text == artifactID, value["contentHash"].text == hash,
+            guard value["artifactId"].text == artifactID,
                   value["version"].number == Double(version), value["range"]["offset"].number == Double(requested) else { throw ClientConnectionError.invalidResponse }
             let next = value["range"]["nextOffset"].number.map(Int.init)
             guard next == nil || next! > requested else { throw ClientConnectionError.invalidResponse }

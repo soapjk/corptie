@@ -57,7 +57,7 @@ export function fixedDeliveryVersions(store, artifact, pins) {
   for (const pin of pins) {
     const number = pin.version ?? artifact.approvedVersion ?? artifact.currentVersion;
     const row = store.getArtifactVersion(artifact.artifactId, number);
-    if (!row || (pin.contentHash && row.contentHash !== pin.contentHash)) {
+    if (!row) {
       throw Object.assign(new Error(`交付文件「${artifact.title}」的 v${number} 缺少匹配的固定版本。`),
         { code: "CHILD_ARTIFACT_VERSION_UNAVAILABLE", statusCode: 409 });
     }

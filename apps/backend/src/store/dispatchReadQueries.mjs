@@ -1,4 +1,5 @@
-import { memoryMessageEventPredicate, resolveMemoryMessageRows, readMemoryEvidence } from "./memoryMessageSources.mjs";
+import { memorySequenceSource } from "./historyReadSources.mjs";
+import { resolveMemoryMessageRows, readMemoryEvidence } from "./memoryMessageSources.mjs";
 import { readIndependentChoice } from "../application/memoryRetention.mjs";
 
 // Global queue discovery only reads the small, live partial index. Ineligible
@@ -22,10 +23,10 @@ export function readMemoryMessageWindow(database, { sessionId, afterSequence = 0
   const last = database.get("SELECT MAX(sequence) AS seq FROM session_events WHERE session_id = ?", [sessionId]);
   const upper = Math.min(throughSequence ?? Infinity, Number(last?.seq ?? 0));
   const size = Math.max(1, Math.min(1000, Math.trunc(limit) || 60));
-  const rows = database.all(`SELECT * FROM session_events
-    WHERE session_id = ? AND sequence > ? AND sequence <= ?
-      AND ${memoryMessageEventPredicate}
-    ORDER BY sequence LIMIT ?`, [sessionId, afterSequence, upper, size + 1]);
+  const rows = database.all(`SELECT e.* FROM ${memorySequenceSource(database)} m CROSS JOIN session_events e
+    ON e.session_id=m.session_id AND e.sequence=m.sequence
+    WHERE m.session_id=? AND m.sequence>? AND m.sequence<=?
+    ORDER BY m.sequence LIMIT ?`, [sessionId, afterSequence, upper, size + 1]);
   const hasMore = rows.length > size;
   const page = rows.slice(0, size);
   const events = resolveMemoryMessageRows(database, page);

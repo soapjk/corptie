@@ -17,15 +17,14 @@ function artifact(row, scope) {
   const references = (row.references ?? []).filter(value => !value.revokedAt && ((scope.task && value.taskId === scope.task.id) || value.sessionId === scope.session.id));
   const pinned = references.find(value => value.versionPolicy === "fixed" && value.pinnedVersion);
   const version = integer(pinned?.pinnedVersion ?? row.approvedVersion ?? row.currentVersion);
-  const hash = string(pinned?.pinnedHash ?? row.versions?.find(value => value.version === version)?.contentHash, 64);
   return { resource: ref("artifact", row.artifactId), title: string(row.title, 512), summary: string(row.summary),
-    status: string(row.status, 64), visibility: string(row.visibility, 64), version, contentHash: hash,
-    readAvailable: version !== null && /^[a-f0-9]{64}$/.test(hash),
+    status: string(row.status, 64), visibility: string(row.visibility, 64), version,
+    readAvailable: version !== null,
     sourceCreated: row.sourceSessionId === scope.session.id, referenced: references.length > 0,
     references: references.slice(0, 20).map(value => ({ resource: ref("artifactReference", value.referenceId),
       required: value.required === true, versionPolicy: string(value.versionPolicy, 64),
-      pinnedVersion: integer(value.pinnedVersion), pinnedHash: string(value.pinnedHash, 64),
-      pendingVersion: integer(value.pendingVersion), pendingHash: string(value.pendingHash, 64),
+      pinnedVersion: integer(value.pinnedVersion),
+      pendingVersion: integer(value.pendingVersion),
       resourceVersion: integer(value.resourceVersion) })),
     audit: (row.audit ?? []).slice(0, 20).map(value => ({ id: id(value.auditId), action: string(value.action, 128), createdAt: date(value.createdAt) })) };
 }

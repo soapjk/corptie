@@ -32,9 +32,7 @@ export function installSessionErasure({db, selectOne, runDataMigrationOnce}) {
     }
   });
   runDataMigrationOnce("session-erasure-event-pages-v2", () => {
-    db.run(`CREATE INDEX IF NOT EXISTS idx_provider_event_inbox_logical_session
-              ON provider_event_inbox(logical_session_id);
-            CREATE INDEX IF NOT EXISTS idx_provider_bindings_erasure_owner
+    db.run(`CREATE INDEX IF NOT EXISTS idx_provider_bindings_erasure_owner
               ON provider_thread_bindings(logical_session_id, binding_id);
             CREATE TABLE erased_provider_event_bindings(binding_id TEXT PRIMARY KEY) WITHOUT ROWID;
             CREATE TRIGGER prevent_erased_inbox_routing BEFORE INSERT ON provider_event_inbox
@@ -51,91 +49,79 @@ export function installSessionErasure({db, selectOne, runDataMigrationOnce}) {
 // can use its own index. Job historyPage 4 from previous releases starts here.
 const ownerBindings = "SELECT binding_id FROM provider_thread_bindings WHERE logical_session_id IN (?,?)";
 export const eventErasurePredicates = [
-  "logical_session_id IN (?,?)",
+  "binding_id IN (SELECT binding_id FROM inbox_owner_bindings WHERE owner IN (?,?)) AND logical_session_id IN (?,?)",
   `binding_id IN (${ownerBindings})`,
-  "session_id IN (?,?)"
+  "binding_id IN (SELECT binding_id FROM inbox_owner_bindings WHERE owner IN (?,?)) AND session_id IN (?,?)"
 ];
 
 export function fenceErasedBindings(store, ids) {
   store.db.run(`INSERT OR IGNORE INTO erased_provider_event_bindings ${ownerBindings}`, ids);
 }
 
-export function eraseSessionRows(store, reference) {
-  const {db} = store;
-  const ids = [...new Set([reference.sessionId,reference.logicalSessionId].filter(Boolean))];
-  const arg = [JSON.stringify(ids)];
-  const matches = "IN (SELECT value FROM json_each(?))";
-  for (const id of ids) db.run("INSERT OR IGNORE INTO erased_session_ids VALUES(?)",[id]);
-  // Release ownership and update recommendations before cascading product rows.
-  store.deleteSession(reference.sessionId);
-  db.run(`DELETE FROM memory_recall_audit_entries WHERE audit_id IN
-    (SELECT id FROM memory_recall_audit WHERE session_id ${matches})`,arg);
-  // Collect only snapshots owned by this session before removing its references.
-  const snapshots = store.selectAll(`SELECT DISTINCT snapshot_id FROM memory_dispatch_audits WHERE session_id ${matches}`, arg);
-  db.run(`DELETE FROM memory_dispatch_audits WHERE session_id ${matches}`, arg);
-  for (const {snapshot_id} of snapshots) {
-    if (store.selectOne("SELECT 1 FROM memory_dispatch_audits WHERE snapshot_id=? LIMIT 1",[snapshot_id])) continue;
-    db.run("DELETE FROM memory_recall_audit_entries WHERE audit_id=?",[snapshot_id]);
-    db.run("DELETE FROM memory_dispatch_snapshots WHERE id=?",[snapshot_id]);
-  }
-  db.run(`DELETE FROM session_context_references WHERE target_type='session' AND target_id ${matches}`,arg);
-  const operations = `SELECT task_id FROM agent_operations WHERE session_id ${matches}`;
+// Each invocation owns one writer transaction. Persist the stage with the job.
+export function eraseSessionRowsPage(store, job) {
+  const ids = [job.sessionId, job.logicalSessionId ?? job.sessionId];
+  const owned = "IN (?,?)";
+  const operations = "SELECT task_id FROM agent_operations WHERE session_id IN (?,?)";
   const batches = `SELECT batch_id FROM session_collaboration_batches WHERE operation_id IN (${operations})`;
-  db.run(`DELETE FROM session_collaboration_batch_items WHERE batch_id IN (${batches})`,arg);
-  db.run(`DELETE FROM session_collaboration_batches WHERE operation_id IN (${operations})`,arg);
-  db.run(`DELETE FROM session_mailbox_messages WHERE operation_id IN (${operations})`,arg);
-  for (const id of ids) {
-    db.run("DELETE FROM session_mailbox_messages WHERE recipient_session_id=? OR adopted_provider_session_id=?",[id,id]);
-    db.run(`UPDATE session_collaboration_channels SET status='revoked' WHERE session_a_id=? OR session_b_id=?`,[id,id]);
-    // The recipient owns delivered messages. Discard remaining private bodies.
-    db.run(`UPDATE session_collaboration_messages SET body='',resource_context_json='{}'
-      WHERE recipient_session_id=? OR (sender_session_id=? AND NOT EXISTS
-      (SELECT 1 FROM session_collaboration_deliveries d WHERE d.message_id=session_collaboration_messages.message_id AND d.status='delivered'))`,[id,id]);
-    db.run("UPDATE tasks SET current_session_id=NULL WHERE current_session_id=?",[id]);
-    db.run("UPDATE agents SET current_session_id=NULL WHERE current_session_id=?",[id]);
-    db.run("UPDATE memories SET source_session_id=NULL,source_event_sequence=NULL,source_event_seqs_json='[]' WHERE source_session_id=?",[id]);
+  const startups = "SELECT startup_operation_id FROM project_session_startup_operations WHERE legacy_session_id IN (?,?) OR logical_session_id IN (?,?)";
+  const pages = [];
+  function add(table, predicate, args = ids, update = null, optional = false) {
+    pages.push({ table, predicate, args, update, optional });
   }
-  const startups = `SELECT startup_operation_id FROM project_session_startup_operations WHERE legacy_session_id ${matches} OR logical_session_id ${matches}`;
-  for (const table of ["project_session_startup_receipts","project_session_startup_audit","project_session_startup_bindings"]) {
-    db.run(`DELETE FROM ${table} WHERE startup_operation_id IN (${startups})`,[...arg,...arg]);
-  }
-  db.run(`DELETE FROM project_session_startup_operations WHERE startup_operation_id IN (${startups})`,[...arg,...arg]);
-  // Observability initializes its schema only when the service has been used.
-  if (store.selectOne("SELECT 1 FROM sqlite_master WHERE name='observation_turn_executions'")) {
-    db.run(`DELETE FROM observation_turn_executions WHERE logical_session_id ${matches}`,arg);
-  }
-  for (const table of ["session_recovery_binding_audit","session_recovery_attempts","workspace_transitions",
-    "scheduled_session_tasks",
-    "session_ability_preferences","session_ability_activations","session_ability_preference_receipts","mcp_runtime_events"]) {
-    db.run(`DELETE FROM ${table} WHERE logical_session_id ${matches}`,arg);
-  }
-  db.run(`UPDATE session_collaboration_channel_requests SET request_json='{}',failure_json=NULL
-    WHERE requesting_session_id ${matches} OR requested_recipient_session_id ${matches}`,[...arg,...arg]);
-  db.run(`DELETE FROM provider_thread_lineage WHERE parent_thread_id IN
-    (SELECT provider_thread_id FROM provider_thread_bindings WHERE logical_session_id ${matches})`,arg);
-  for (const table of ["agent_sessions","agent_operations","session_events","session_items","session_logs","session_item_archive_v1",
-    "memory_recall_audit","session_association_repair_audit","hub_intent_cache",
-    "deleted_user_messages","quick_message_stats_v1","quick_message_revisions_v1",
-    "session_active_tools","skill_runtime_events","feishu_session_assignments"]) {
-    db.run(`DELETE FROM ${table} WHERE session_id ${matches}`,arg);
-  }
-  if (store.selectOne("SELECT 1 FROM sqlite_master WHERE name='client_image_chunks'")) {
-    db.run(`DELETE FROM client_image_chunks WHERE (device_id,upload_id) IN
-      (SELECT device_id,upload_id FROM client_image_uploads WHERE session_id ${matches})`,arg);
-  }
-  for (const [table,column] of [["memory_message_sources","session_id"],["quarantined_task_memories","source_session_id"],
-    ["session_mailbox_settings","recipient_session_id"],["session_fork_operations","source_session_id"],
-    ["scene_command_previews","session_id"],["artifact_read_receipts","logical_session_id"],
-    ["artifact_turn_read_usage","logical_session_id"]]) {
-    db.run(`DELETE FROM ${table} WHERE ${column} ${matches}`,arg);
-  }
-  for (const table of ["client_command_receipts","client_message_receipts","client_image_uploads"]) {
-    if (store.selectOne("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",[table])) {
-      db.run(`DELETE FROM ${table} WHERE session_id ${matches}`,arg);
+  add("memory_recall_audit_entries", "audit_id IN (SELECT id FROM memory_recall_audit WHERE session_id IN (?,?))");
+  pages.push({snapshot: true});
+  add("session_context_references", "target_type='session' AND target_id IN (?,?)");
+  add("session_collaboration_batch_items", `batch_id IN (${batches})`);
+  add("session_collaboration_batches", `operation_id IN (${operations})`);
+  add("session_mailbox_messages", `operation_id IN (${operations})`);
+  add("session_mailbox_messages", "recipient_session_id IN (?,?) OR adopted_provider_session_id IN (?,?)", [...ids,...ids]);
+  add("session_collaboration_channels", "status!='revoked' AND (session_a_id IN (?,?) OR session_b_id IN (?,?))", [...ids,...ids], "status='revoked'");
+  add("session_collaboration_messages", `(body!='' OR resource_context_json!='{}') AND
+    (recipient_session_id IN (?,?) OR (sender_session_id IN (?,?) AND NOT EXISTS
+    (SELECT 1 FROM session_collaboration_deliveries d WHERE d.message_id=session_collaboration_messages.message_id AND d.status='delivered')))`,
+    [...ids,...ids], "body='',resource_context_json='{}'");
+  for (const table of ["tasks","agents"]) add(table, "current_session_id IN (?,?)", ids, "current_session_id=NULL");
+  add("memories","source_session_id IN (?,?)",ids,"source_session_id=NULL,source_event_sequence=NULL,source_event_seqs_json='[]'");
+  for (const table of ["project_session_startup_receipts","project_session_startup_audit","project_session_startup_bindings","project_session_startup_operations"])
+    add(table,`startup_operation_id IN (${startups})`,[...ids,...ids]);
+  add("observation_turn_executions","logical_session_id IN (?,?)",ids,null,true);
+  for (const table of ["session_recovery_binding_audit","session_recovery_attempts","workspace_transitions","scheduled_session_tasks",
+    "session_ability_preferences","session_ability_activations","session_ability_preference_receipts","mcp_runtime_events"]) add(table,"logical_session_id IN (?,?)");
+  add("session_collaboration_channel_requests","(request_json!='{}' OR failure_json IS NOT NULL) AND (requesting_session_id IN (?,?) OR requested_recipient_session_id IN (?,?))",
+    [...ids,...ids],"request_json='{}',failure_json=NULL");
+  add("provider_thread_lineage","parent_thread_id IN (SELECT provider_thread_id FROM provider_thread_bindings WHERE logical_session_id IN (?,?))");
+  for (const table of ["agent_sessions","agent_operations","session_events","session_items","session_logs","session_item_archive_v1","memory_recall_audit","session_association_repair_audit","hub_intent_cache","deleted_user_messages","quick_message_stats_v1","quick_message_revisions_v1","session_active_tools","skill_runtime_events","feishu_session_assignments"]) add(table,"session_id IN (?,?)");
+  add("client_image_chunks","(device_id,upload_id) IN (SELECT device_id,upload_id FROM client_image_uploads WHERE session_id IN (?,?))",ids,null,true);
+  for (const [table,column] of [["memory_message_sources","session_id"],["quarantined_task_memories","source_session_id"],["session_mailbox_settings","recipient_session_id"],["session_fork_operations","source_session_id"],["scene_command_previews","session_id"],["artifact_read_receipts","logical_session_id"],["artifact_turn_read_usage","logical_session_id"]]) add(table,`${column} ${owned}`);
+  for (const table of ["client_command_receipts","client_message_receipts","client_image_uploads"]) add(table,"session_id IN (?,?)",ids,null,true);
+  for (const table of ["platform_admin_operations","platform_admin_confirmations"]) add(table,"actor_session_id IN (?,?)");
+  add("logical_sessions","logical_session_id IN (?,?)");
+  add("sessions","id=?",[job.sessionId]);
+  add("history_tool_candidates","session_id IN (?,?)",ids,null,true);
+  const index = job.cleanupStage ?? 0;
+  const page = pages[index];
+  if (!page) return true;
+  if (page.snapshot) {
+    const snapshot = job.cleanupSnapshot ?? store.selectOne("SELECT snapshot_id FROM memory_dispatch_audits WHERE session_id IN (?,?) LIMIT 1",ids)?.snapshot_id;
+    if (snapshot != null) {
+      job.cleanupSnapshot = snapshot;
+      store.db.run("DELETE FROM memory_dispatch_audits WHERE rowid IN (SELECT rowid FROM memory_dispatch_audits WHERE snapshot_id=? AND session_id IN (?,?) LIMIT 128)",[snapshot,...ids]);
+      if (store.db.getRowsModified() === 128) return false;
+      if (!store.selectOne("SELECT 1 FROM memory_dispatch_audits WHERE snapshot_id=? LIMIT 1",[snapshot])) {
+        store.db.run("DELETE FROM memory_recall_audit_entries WHERE (audit_id,role,memory_id) IN (SELECT audit_id,role,memory_id FROM memory_recall_audit_entries WHERE audit_id=? LIMIT 128)",[snapshot]);
+        if (store.db.getRowsModified() === 128) return false;
+        store.db.run("DELETE FROM memory_dispatch_snapshots WHERE id=?",[snapshot]);
+      }
+      delete job.cleanupSnapshot;
+      return false;
     }
+  } else if (!page.optional || store.selectOne("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",[page.table])) {
+    const command = page.update ? `UPDATE ${page.table} SET ${page.update}` : `DELETE FROM ${page.table}`;
+    const key = page.table === "memory_recall_audit_entries" ? "audit_id,role,memory_id" : "rowid";
+    store.db.run(`${command} WHERE (${key}) IN (SELECT ${key} FROM ${page.table} WHERE ${page.predicate} LIMIT 128)`,page.args);
+    if (store.db.getRowsModified() === 128) return false;
   }
-  db.run(`DELETE FROM platform_admin_operations WHERE actor_session_id ${matches}`,arg);
-  db.run(`DELETE FROM platform_admin_confirmations WHERE actor_session_id ${matches}`,arg);
-  db.run(`DELETE FROM logical_sessions WHERE logical_session_id ${matches}`,arg);
-  db.run("DELETE FROM sessions WHERE id=?",[reference.sessionId]);
+  job.cleanupStage = index + 1;
+  return job.cleanupStage === pages.length;
 }

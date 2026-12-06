@@ -1,5 +1,6 @@
 import { sessionForkDomainHandlers } from "./sessionForkDomain.mjs";
-import { eraseSessionRows, eventErasurePredicates, fenceErasedBindings } from "./sessionErasure.mjs";
+import { migrationComplete } from "./historyReadSources.mjs";
+import { eraseSessionRowsPage, eventErasurePredicates, fenceErasedBindings } from "./sessionErasure.mjs";
 import { childCreationSource } from "./childCreationSource.mjs";
 import { assignedConflictTargets } from "../application/worktreeExecutionBarrier.mjs";
 import { isMainThread } from "node:worker_threads";
@@ -137,7 +138,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       discussion: readWorkspaceDiscussionHandoff(store, session, messageContext.source?.messageId),
       directUserIntentContext: messageContext.hasReservedEvidence ? null : buildDirectUserMessageEvidence(store, reference, messageContext) };
   }
-  function preparePermanentDeletion(reference, logical, paged = false) {
+  function preparePermanentDeletion(reference, logical) {
     const session = store.getSession(reference.sessionId);
     const threads = new Map();
     function add(target) {
@@ -167,20 +168,10 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     }
     const ids = [job.sessionId, job.logicalSessionId ?? job.sessionId];
     fenceErasedBindings(store, ids);
-    // Preserve atomic direct deletion for small sessions with no inbox or large history.
-    if (!paged) {
-      paged = eventErasurePredicates.some(predicate =>
-        store.selectOne(`SELECT 1 FROM provider_event_inbox WHERE ${predicate} LIMIT 1`, ids))
-        || ["session_items","session_events","session_item_archive_v1","session_logs"].some(table =>
-          store.selectOne(`SELECT 1 FROM ${table} WHERE session_id IN (?,?) LIMIT 1 OFFSET 128`, ids));
-    }
-    if (paged) job.historyPage = 0;
+    job.historyPage = 0;
     store.db.run("INSERT INTO session_erasure_jobs VALUES(?,?,?,?)",[job.sessionId,job.logicalSessionId,job.taskId,JSON.stringify(job)]);
-    if (paged) {
-      for (const id of [job.sessionId,job.logicalSessionId].filter(Boolean))
-        store.db.run("INSERT OR IGNORE INTO erased_session_ids VALUES(?)",[id]);
-      store.deleteSession(job.sessionId,{deferItems:true});
-    } else eraseSessionRows(store,job);
+    for (const id of new Set(ids)) store.db.run("INSERT OR IGNORE INTO erased_session_ids VALUES(?)",[id]);
+    store.deleteSession(job.sessionId,{deferItems:true});
     return job;
   }
 
@@ -346,17 +337,36 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
         const ids = [job.sessionId, job.logicalSessionId ?? job.sessionId];
         if (stage === 0) fenceErasedBindings(store, ids); // Includes jobs from before the migration.
         const startedAt = performance.now();
-        store.db.run(`DELETE FROM provider_event_inbox WHERE rowid IN (
-          SELECT rowid FROM provider_event_inbox WHERE ${eventErasurePredicates[stage]} LIMIT 128)`, ids);
-        const rows = store.db.getRowsModified();
+        const directOwner = stage !== 1 && !migrationComplete(store.db,"inbox-owner-bindings-v1");
+        let rows, finished;
+        if (directOwner) {
+          // An unindexed owner lookup must advance even through an empty page.
+          const lower = job.inboxScanAfter ?? Number.MIN_SAFE_INTEGER;
+          const first = store.selectOne("SELECT MIN(rowid) AS id FROM provider_event_inbox WHERE rowid>?", [lower]).id;
+          finished = first == null;
+          rows = 0;
+          if (!finished) {
+            const end = first + 127;
+            const owner = stage === 0 ? "logical_session_id" : "session_id";
+            store.db.run(`DELETE FROM provider_event_inbox WHERE rowid BETWEEN ? AND ? AND ${owner} IN (?,?)`,
+              [first,end,...ids]);
+            rows = store.db.getRowsModified();
+            job.inboxScanAfter = end;
+          }
+        } else {
+          store.db.run(`DELETE FROM provider_event_inbox WHERE rowid IN (
+            SELECT rowid FROM provider_event_inbox WHERE ${eventErasurePredicates[stage]} LIMIT 128)`,
+            stage === 1 ? ids : [...ids,...ids]);
+          rows = store.db.getRowsModified();
+          finished = rows < 128;
+        }
         const executionMs = Math.round(performance.now() - startedAt);
         if (executionMs >= 100) console.warn("[session-erasure.page]", JSON.stringify({
           sessionId, stage: ["logical_session", "binding", "session"][stage], rows, executionMs
         }));
-        if (rows < 128) job.historyPage++;
+        if (finished) { delete job.inboxScanAfter; job.historyPage++; }
       } else {
-        eraseSessionRows(store,job);
-        delete job.historyPage;
+        if (eraseSessionRowsPage(store,job)) delete job.historyPage;
       }
       store.db.run("UPDATE session_erasure_jobs SET targets_json=? WHERE session_id=?",[JSON.stringify(job),sessionId]);
       return job;
@@ -401,7 +411,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
         store.scheduleSave();
       });
     },
-    removeSessionApplicationBinding(reference, permanent = false, paged = false) {
+    removeSessionApplicationBinding(reference, permanent = false) {
       if (permanent) {
         const existing = store.selectOne("SELECT targets_json FROM session_erasure_jobs WHERE session_id=?", [reference.sessionId]);
         if (existing) return JSON.parse(existing.targets_json);
@@ -413,7 +423,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       core.detachSession(reference.providerSessionId);
       let job;
       if (permanent) {
-        job = preparePermanentDeletion(reference, logical, paged);
+        job = preparePermanentDeletion(reference, logical);
       } else {
         store.deleteLogicalSessionByLegacySessionId(reference.sessionId);
         store.deleteSession(reference.sessionId);

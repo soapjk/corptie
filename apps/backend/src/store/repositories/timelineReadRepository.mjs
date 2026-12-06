@@ -1,3 +1,4 @@
+import { historyVisibility, migrationComplete } from "../historyReadSources.mjs";
 import { readChildOutlineActivity } from "./childOutlineActivity.mjs";
 import { parseJson } from "../storedJson.mjs";
 import { sessionEventFromRow } from "../sessionEventRow.mjs";
@@ -44,10 +45,12 @@ const TURN_STATUS_COLUMN = SETTLED_TURN_EXPRESSION;
 const STORED_TURN_STATUS_COLUMN = `turn_status AS turn_status`;
 
 export class TimelineReadRepository {
-  constructor({ selectAll, selectOne, getSession }) {
+  constructor({ getDatabase, selectAll, selectOne, getSession }) {
     this.selectAll = selectAll;
     this.selectOne = selectOne;
     this.getSession = getSession;
+    const reader = {get: selectOne};
+    this.getDatabase = getDatabase ?? (() => reader);
   }
 
   normalizeItem(item,provider,sessionId,operations=null) {
@@ -166,16 +169,17 @@ export class TimelineReadRepository {
       throw Object.assign(new Error("Invalid navigation direction."), { statusCode: 400, code: "INVALID_NAVIGATION_DIRECTION" });
     }
     const ascending = direction === "newer";
+    const filter = historyVisibility(this.getDatabase());
+    const source = !filter && migrationComplete(this.getDatabase(),"navigation-messages-v1") ? "navigation_messages"
+      : `(SELECT id,session_id,turn_id,created_at,type,CASE WHEN COALESCE(presentation_role,'') NOT IN ('commentary','reasoning')
+        THEN substr(COALESCE(presentation_text,text,''),1,180) ELSE '' END AS preview FROM session_items WHERE 1 ${filter})`;
     const rows = this.selectAll(`SELECT u.id, u.created_at,
-        CASE WHEN COALESCE(u.presentation_role,'') NOT IN ('commentary','reasoning')
-          THEN substr(COALESCE(u.presentation_text,u.text,''),1,180) ELSE '' END AS preview,
-        (SELECT substr(COALESCE(r.presentation_text,r.text,''),1,180)
-         FROM session_items r INDEXED BY idx_navigation_replies WHERE r.session_id=u.session_id AND r.turn_id=u.turn_id
-           AND r.type='agentMessage' AND COALESCE(r.presentation_role,'') NOT IN ('commentary','reasoning')
-           AND COALESCE(r.presentation_text,r.text,'')<>''
+        u.preview,
+        (SELECT r.preview FROM ${source} r WHERE r.session_id=u.session_id AND r.turn_id=u.turn_id
+           AND r.type='agentMessage' AND r.preview<>''
            AND (r.created_at,r.id)>(u.created_at,u.id)
          ORDER BY r.created_at DESC,r.id DESC LIMIT 1) AS reply_preview
-      FROM session_items u INDEXED BY idx_navigation_users WHERE u.session_id=? AND u.type='userMessage'
+      FROM ${source} u WHERE u.session_id=? AND u.type='userMessage'
         ${anchor ? `AND (u.created_at,u.id) ${ascending ? ">" : "<"} (?,?)` : ""}
       ORDER BY u.created_at ${ascending ? "ASC" : "DESC"}, u.id ${ascending ? "ASC" : "DESC"} LIMIT 128`,
       [sessionId, ...(anchor ? [anchor.t, anchor.i] : [])]);
@@ -196,7 +200,7 @@ export class TimelineReadRepository {
     const oldest = ascending ? used[0] : used.at(-1);
     const encode = row => row ? Buffer.from(JSON.stringify({ s: sessionId, t: row.created_at, i: row.id })).toString("base64url") : null;
     const exists = (row, comparator) => row && this.selectOne(
-      `SELECT 1 AS found FROM session_items WHERE session_id = ? AND type='userMessage' AND (created_at, id) ${comparator} (?, ?) LIMIT 1`,
+      `SELECT 1 AS found FROM session_items WHERE session_id = ? ${historyVisibility(this.getDatabase())} AND type='userMessage' AND (created_at, id) ${comparator} (?, ?) LIMIT 1`,
       [sessionId, row.created_at, row.id]);
     return { schemaVersion: 1, items: ascending ? entries.reverse() : entries,
       olderCursor: exists(oldest, "<") ? encode(oldest) : null,
@@ -238,7 +242,7 @@ export class TimelineReadRepository {
     const rows = this.selectAll(
       `SELECT id, turn_id, type, presentation_role, substr(text, 1, 6001) AS text, created_at
        FROM session_items
-       WHERE session_id = ? AND type IN ('userMessage', 'agentMessage')
+       WHERE session_id = ? ${historyVisibility(this.getDatabase())} AND type IN ('userMessage', 'agentMessage')
          AND COALESCE(presentation_role, '') NOT IN ('commentary', 'reasoning')
          ${terms.length ? `AND (${terms.map(() => "text LIKE ? ESCAPE '\\'").join(" OR ")})` : ""}
          ${before ? "AND (created_at < ? OR (created_at = ? AND id < ?))" : ""}
@@ -259,7 +263,7 @@ export class TimelineReadRepository {
     const row = this.selectOne(
       `SELECT id, turn_id, type, created_at, length(text) AS text_length,
               substr(text, ?, ?) AS text
-       FROM session_items WHERE session_id = ? AND id = ?
+       FROM session_items WHERE session_id = ? ${historyVisibility(this.getDatabase())} AND id = ?
          AND type IN ('userMessage', 'agentMessage')
          AND COALESCE(presentation_role, '') NOT IN ('commentary', 'reasoning')`,
       [offset + 1, length, sessionId, itemId]
@@ -278,7 +282,7 @@ export class TimelineReadRepository {
               raw_metadata_json, binding_id, presentation_role, presentation_text,
               status, created_at
        FROM session_items
-       WHERE session_id = ? AND turn_id = ?
+       WHERE session_id = ? ${historyVisibility(this.getDatabase())} AND turn_id = ?
        ORDER BY created_at ASC, id ASC`,
       [sessionId, turnId]
     );
@@ -306,7 +310,7 @@ export class TimelineReadRepository {
               raw_metadata_json, binding_id, presentation_role, presentation_text,
               status, created_at
        FROM session_items
-       WHERE session_id = ? AND turn_id = ? AND type = 'fileChange'
+       WHERE session_id = ? ${historyVisibility(this.getDatabase())} AND turn_id = ? AND type = 'fileChange'
        ORDER BY created_at ASC, id ASC LIMIT ?`,
       [sessionId, turnId, pageLimit + 1]
     );
@@ -349,7 +353,7 @@ export class TimelineReadRepository {
                 raw_metadata_json, binding_id, presentation_role, presentation_text,
                 status, created_at
          FROM session_items
-         WHERE session_id = ?
+         WHERE session_id = ? ${historyVisibility(this.getDatabase())}
          ORDER BY created_at DESC, id DESC
          LIMIT ?
        )
@@ -370,7 +374,7 @@ export class TimelineReadRepository {
     const placeholders = representedTurns.map(() => "?").join(", ");
     const conversationRows = this.selectAll(
       `SELECT rowid AS storage_order, ${columns} FROM session_items
-       WHERE session_id = ? AND turn_id IN (${placeholders})
+       WHERE session_id = ? ${historyVisibility(this.getDatabase())} AND turn_id IN (${placeholders})
          AND type IN ('userMessage', 'agentMessage')
        ORDER BY rowid ASC`,
       [sessionId, ...representedTurns]
@@ -414,7 +418,7 @@ export class TimelineReadRepository {
       const first = baseRows[0];
       const context = this.selectAll(
         `SELECT ${columns} FROM session_items
-         WHERE session_id = ? AND created_at >= ? AND (created_at, id) < (?, ?)
+         WHERE session_id = ? ${historyVisibility(this.getDatabase())} AND created_at >= ? AND (created_at, id) < (?, ?)
            AND type IN ('userMessage', 'agentMessage')
            AND (type = 'userMessage' OR COALESCE(presentation_role, '') NOT IN ('commentary', 'reasoning'))
          ORDER BY created_at, id LIMIT ?`,
@@ -445,13 +449,13 @@ export class TimelineReadRepository {
     const anchorRows = anchorKind === "turn"
       ? this.selectAll(
         `SELECT ${columns} FROM session_items
-         WHERE session_id = ? AND turn_id = ?
+         WHERE session_id = ? ${historyVisibility(this.getDatabase())} AND turn_id = ?
          ORDER BY created_at ASC, id ASC LIMIT 200`,
         [sessionId, anchorId]
       )
       : this.selectAll(
         `SELECT ${columns} FROM session_items
-         WHERE session_id = ? AND id = ? LIMIT 1`,
+         WHERE session_id = ? ${historyVisibility(this.getDatabase())} AND id = ? LIMIT 1`,
         [sessionId, anchorId]
       );
     if (anchorRows.length === 0) return null;
@@ -460,14 +464,14 @@ export class TimelineReadRepository {
     const lastAnchor = anchorRows.at(-1);
     const beforeRows = this.selectAll(
       `SELECT ${columns} FROM session_items INDEXED BY idx_session_items_latest
-       WHERE session_id = ?
+       WHERE session_id = ? ${historyVisibility(this.getDatabase())}
          AND (created_at < ? OR (created_at = ? AND id < ?))
        ORDER BY created_at DESC, id DESC LIMIT ?`,
       [sessionId, firstAnchor.created_at, firstAnchor.created_at, firstAnchor.id, beforeLimit]
     ).reverse();
     const afterRows = this.selectAll(
       `SELECT ${columns} FROM session_items
-       WHERE session_id = ?
+       WHERE session_id = ? ${historyVisibility(this.getDatabase())}
          AND (created_at > ? OR (created_at = ? AND id > ?))
        ORDER BY created_at ASC, id ASC LIMIT ?`,
       [sessionId, lastAnchor.created_at, lastAnchor.created_at, lastAnchor.id, afterLimit]
@@ -476,12 +480,12 @@ export class TimelineReadRepository {
     const first = rows[0];
     const last = rows.at(-1);
     const hasEarlier = Boolean(this.selectOne(
-      `SELECT 1 FROM session_items INDEXED BY idx_session_items_latest WHERE session_id = ?
+      `SELECT 1 FROM session_items INDEXED BY idx_session_items_latest WHERE session_id = ? ${historyVisibility(this.getDatabase())}
        AND (created_at < ? OR (created_at = ? AND id < ?)) LIMIT 1`,
       [sessionId, first.created_at, first.created_at, first.id]
     ));
     const hasLater = Boolean(this.selectOne(
-      `SELECT 1 FROM session_items WHERE session_id = ?
+      `SELECT 1 FROM session_items WHERE session_id = ? ${historyVisibility(this.getDatabase())}
        AND (created_at > ? OR (created_at = ? AND id > ?)) LIMIT 1`,
       [sessionId, last.created_at, last.created_at, last.id]
     ));
@@ -516,7 +520,7 @@ export class TimelineReadRepository {
     let boundary = null;
     if (beforeId) {
       boundary = this.selectOne(
-        "SELECT created_at, id FROM session_items WHERE session_id = ? AND id = ? LIMIT 1",
+        `SELECT created_at, id FROM session_items WHERE session_id = ? ${historyVisibility(this.getDatabase())} AND id = ? LIMIT 1`,
         [sessionId, beforeId]
       );
       if (!boundary) {
@@ -525,7 +529,7 @@ export class TimelineReadRepository {
     }
     const pageRows = this.selectAll(
       `SELECT ${columns} FROM session_items INDEXED BY idx_session_items_latest
-       WHERE session_id = ?
+       WHERE session_id = ? ${historyVisibility(this.getDatabase())}
          ${boundary ? "AND (created_at < ? OR (created_at = ? AND id < ?))" : ""}
        ORDER BY created_at DESC, id DESC LIMIT ?`,
       boundary
@@ -579,7 +583,7 @@ export class TimelineReadRepository {
     const first = rows.find((row) => authoritativeIDs.has(row.id));
     const hasEarlier = Boolean(this.selectOne(
       `SELECT 1 FROM session_items INDEXED BY idx_session_items_latest
-       WHERE session_id = ?
+       WHERE session_id = ? ${historyVisibility(this.getDatabase())}
          AND (created_at < ? OR (created_at = ? AND id < ?))
        LIMIT 1`,
       [sessionId, first.created_at, first.created_at, first.id]
@@ -639,7 +643,7 @@ export class TimelineReadRepository {
       `SELECT id, turn_id, ${TURN_STATUS_COLUMN}, type, title, text, options_json,
               raw_metadata_json, binding_id, presentation_role, presentation_text,
               status, created_at
-       FROM session_items WHERE session_id = ? AND id = ?`,
+       FROM session_items WHERE session_id = ? ${historyVisibility(this.getDatabase())} AND id = ?`,
       [sessionId, itemId]
     );
     if (!row) return null;
@@ -669,7 +673,7 @@ export class TimelineReadRepository {
               raw_metadata_json, binding_id, presentation_role, presentation_text,
               status, created_at
        FROM session_items
-       WHERE session_id = ? AND binding_id = ?
+       WHERE session_id = ? ${historyVisibility(this.getDatabase())} AND binding_id = ?
        ORDER BY created_at ASC, id ASC LIMIT ?`,
       [sessionId, bindingId, pageLimit]
     ).map((row) => this.normalizeItem({

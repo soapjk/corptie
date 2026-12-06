@@ -213,7 +213,7 @@ test("Session 列表消息聚合使用稀疏索引且不创建临时排序 B-tre
     const plans = capturedSQL.map((sql) => originalSelectAll(`EXPLAIN QUERY PLAN ${sql}`)
       .map((row) => row.detail)
       .join("\n"));
-    assert.match(plans[0], /idx_session_events_formal_message/);
+    assert.match(plans[0], /idx_formal_message_time/);
     assert.match(plans[1], /idx_session_events_agent_message/);
     assert.doesNotMatch(plans.join("\n"), /USE TEMP B-TREE/);
   } finally {
@@ -329,6 +329,7 @@ test("canonical completion migration repairs history as read and future receipts
       "DELETE FROM data_migrations WHERE migration_id = ?",
       ["session-events-canonical-agent-message-v2"]
     );
+    store.db.run("PRAGMA user_version=0");
     await store.close();
 
     reopened = new CorptieStore({ dbPath, configPath: join(directory, "config.json") });
@@ -392,6 +393,7 @@ test("canonical completion migration tolerates retained events whose historical 
       "DELETE FROM data_migrations WHERE migration_id = ?",
       ["session-events-canonical-agent-message-v2"]
     );
+    store.db.run("PRAGMA user_version=0");
     await store.close();
 
     reopened = new CorptieStore({ dbPath, configPath: join(directory, "config.json") });
@@ -502,7 +504,7 @@ test("deleting a Worker Session clears its active Task pointer but retains audit
     store.createTask({
       id: "task:worker",
       projectId: "work:worker",
-      title: "Project item"
+      title: "Project-item"
     });
     store.bindSessionToTask("session:worker", "task:worker", "work:worker");
     assert.equal(store.getTask("task:worker").current_session_id, "session:worker");
@@ -554,6 +556,7 @@ test("has_agent_message migration is retryable and removes JSON from hot cursor 
     });
     store.db.run("UPDATE session_events SET has_agent_message = 0");
     store.db.run("DELETE FROM data_migrations WHERE migration_id = ?", ["session-events-has-agent-message-v1"]);
+    store.db.run("PRAGMA user_version=0");
     await store.close();
 
     const reopened = new CorptieStore({ dbPath, configPath: join(directory, "config.json") });
@@ -586,6 +589,13 @@ test("legacy schema migrates the cursor column without creating a full database 
     await store.close();
     const legacy = new DatabaseSync(dbPath);
     legacy.exec(`
+      PRAGMA user_version=0;
+      DROP TRIGGER IF EXISTS formal_message_insert;
+      DROP TRIGGER IF EXISTS formal_message_delete;
+      DROP TRIGGER IF EXISTS formal_message_update;
+      DROP TRIGGER IF EXISTS memory_sequence_insert;
+      DROP TRIGGER IF EXISTS memory_sequence_delete;
+      DROP TRIGGER IF EXISTS memory_sequence_update;
       DROP INDEX IF EXISTS idx_session_events_agent_message;
       DROP INDEX IF EXISTS idx_session_events_formal_message;
       DROP INDEX IF EXISTS idx_session_events_conversation_activity;
@@ -660,4 +670,30 @@ test("query observability aggregates safe fingerprints and iterate releases on e
     await store.close();
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("an interrupted resident timestamp backfill serves ordered history and resumes archived sessions", async t => {
+  const {backfillStoreHistory} = await import("../src/store/migrations/historyBackfill.mjs");
+  const store = new CorptieStore({ dbPath: ":memory:", configPath: "/unused", manageProcessEnvironment: false });
+  await store.initialize({ resolveDataPath: false, deferHistoryBackfill: true, initializeRuntimeIndexes: false });
+  t.after(() => store.close());
+  for (const id of ["resident","archived"]) {
+    store.upsertSession({id, title:id, provider:"test", status:"complete"});
+    for (const [sequence,date] of [[1,"2026-09-08"],[2,"2026-01-01"]]) {
+      store.appendSessionEvent({sessionId:id, eventId:id+sequence, type:"user.message.accepted",surface:false,createdAt:date});
+    }
+  }
+  store.db.run("UPDATE sessions SET archived=1 WHERE id='archived'");
+  store.db.run("DELETE FROM session_formal_messages");
+  const times = () => [...store.listLatestSessionMessageTimes(["resident","archived"]).values()];
+  const expected = ["2026-09-08","2026-09-08"];
+  assert.deepEqual(times(),expected);
+  await assert.rejects(backfillStoreHistory(store.db, {onResidentReady() {throw new Error("restart");}}), /restart/);
+  assert.deepEqual(store.selectAll("SELECT DISTINCT session_id FROM session_formal_messages"),[{session_id:"resident"}]);
+  assert.deepEqual(times(),expected);
+  // A process restart discards temporary page storage but retains the committed cursor.
+  store.db.run("DROP TABLE temp.event_page; DROP TABLE temp.confirmed_event_rows");
+  await backfillStoreHistory(store.db);
+  assert.deepEqual(times(),expected);
+  assert.equal(store.selectAll("SELECT * FROM migration_row_progress").length,0);
 });

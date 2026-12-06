@@ -310,6 +310,10 @@ export class ProviderEventRepository {
     return { ...context, account: providerModel?.account ?? null };
   }
 
+  hasUnsettledSessionTurn(sessionId) {
+    return Boolean(this.selectOne("SELECT 1 FROM session_turns WHERE session_id=? AND execution_status IN ('running','blocked') LIMIT 1", [sessionId]));
+  }
+
   listUnsettledSessionTurns(sessionId) {
     return this.selectAll(
       `SELECT * FROM session_turns

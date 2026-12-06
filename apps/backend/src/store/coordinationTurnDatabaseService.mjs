@@ -342,7 +342,7 @@ export class CoordinationTurnDatabaseService {
       if (["completed", "failed", "cancelled"].includes(prior.execution_status)) return {reused:true,receipt};
       throw failure("COORDINATION_OUTCOME_UNCERTAIN", "本轮已有未结算执行；请核对原始状态，不可重复派发。");
     }
-    if (this.store.listUnsettledSessionTurns(reference.sessionId).length) {
+    if (this.store.hasUnsettledSessionTurn(reference.sessionId)) {
       throw failure("SESSION_BUSY", "当前执行尚未结束，请保持排队。");
     }
     const originalSource = saved?.originalSource ?? context.source ?? context.options?.agentTask?.source ?? null;

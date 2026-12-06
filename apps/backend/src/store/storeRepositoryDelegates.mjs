@@ -18,7 +18,7 @@ const foundationalDelegates = Object.freeze({
     "upsertGitWorkspaceSnapshot", "listGitRepositories", "createWorkspace",
     "listWorkspaces", "getWorkspace", "presentWorkspace", "getGitRepositoryForWorkspace",
     "resolveWorkspaceRoot", "getGitRepository", "resolveWorkspacePath",
-    "listGitWorktrees", "listAllGitWorktrees", "getGitWorktree"
+    "getMainGitWorktree", "listGitWorktrees", "listGitWorktreesByIds", "listAllGitWorktrees", "getGitWorktree"
   ],
   sessionRouteRepository: [
     "createLogicalSessionRoute", "getLogicalSession", "getLogicalSessionByLegacySessionId",
@@ -110,7 +110,7 @@ const foundationalDelegates = Object.freeze({
     "upsertProviderBindingCursor", "upsertSessionTurn", "getSessionTurn",
     "hasSessionTurnForBinding", "upsertSessionContextUsage", "getSessionContextUsage",
     "upsertProviderModelUsage", "getProviderModelUsage", "upsertSessionUsageSnapshot",
-    "getSessionUsageSnapshot", "listUnsettledSessionTurns",
+    "getSessionUsageSnapshot", "listUnsettledSessionTurns", "hasUnsettledSessionTurn",
     "latestCompletedSessionTurn", "latestFailedSessionTurn", "enqueueEventOutbox",
     "listPendingEventOutbox", "markEventOutboxPublished"
   ],
@@ -164,7 +164,7 @@ const domainDelegates = Object.freeze({
   ],
   artifactRepository: [
     "createArtifactMetadata", "getArtifact", "listArtifacts", "resourceArtifactPage",
-    "listArtifactsByProject", "countArtifactsByProject", "listArtifactsReferencedByTask",
+    "listArtifactContextCandidates", "listArtifactContextVersions", "listArtifactsByProject", "countArtifactsByProject", "listArtifactsReferencedByTask",
     "countArtifactsReferencedByTask", "listArtifactVersionsByArtifactIds", "listArtifactReferencesByArtifactIds",
     "listArtifactAuditByArtifactIds", "updateArtifact", "upsertArtifactSearchDocument",
     "searchArtifactDocuments", "createArtifactVersion", "getArtifactVersion", "relocateArtifactVersion",

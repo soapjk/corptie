@@ -12,7 +12,7 @@ export function createCoordinationDeliveryDomain(store,{core,channels,channelMai
   function inspect(sessionId) {
     const session=store.getSession(sessionId);
     if(!session)return 'missing';
-    if(store.listUnsettledSessionTurns(sessionId).length)return 'running';
+    if(store.hasUnsettledSessionTurn(sessionId))return 'running';
     return ['failed','cancelled'].includes(session.status)?'stopped':'idle';
   }
   function wake(sessionId,operationId){effect('queue.wake',{sessionId,operationId});}

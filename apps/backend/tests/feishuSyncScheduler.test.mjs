@@ -27,6 +27,7 @@ test("event debounce updates the cursor and close cancels pending timers", async
   const cursors = [];
   const scheduler = new FeishuSyncScheduler({
     store: {
+      enabledFeishuAssignments: async () => new Map([["session","bot"]]),
       getFeishuAssignmentForSession: () => ({ botId: "bot" }),
       getFeishuBot: () => ({ enabled: true }),
       advanceFeishuDeliveryCursor: async (_id, seq) => { cursors.push(["bot", seq]); return {botId:"bot"}; }

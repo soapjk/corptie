@@ -248,7 +248,7 @@ private struct NativeBusinessCard: View {
         .sheet(item: $artifactSelection) { selection in
             if let api {
             ConversationNativeArtifactReader(title: selection.row.title, artifactID: selection.row.id,
-                version: selection.row.version ?? 0, hash: selection.row.contentHash, action: selection.action,
+                version: selection.row.version ?? 0, action: selection.action,
                 cardID: card.id, documentID: store.documentID ?? "", sessionID: store.sessionID ?? "", api: api,
                 openInResources: openArtifact, projectID: projectID)
             }
@@ -537,7 +537,7 @@ private struct NativeBusinessCard: View {
 private struct NativeArtifactSelection: Identifiable {
     let row: ClientDetailBusinessArtifact
     let action: ClientDetailAction
-    var id: String { row.id + ":" + row.contentHash }
+    var id: String { row.id + ":" + String(row.version ?? 0) }
 }
 
 private struct NativeBusinessMemoryRow: View {

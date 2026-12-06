@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash } from "node:crypto";
 import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
 
 export class SessionAuthorizationResolver {
@@ -90,46 +90,28 @@ export class ArtifactReferenceAuthorizer {
     // some related Reference is not an implicit content grant.
     if (!explicitReferenceId) throw hiddenArtifactError();
     const isManager = ["projectChat", "local_user", "platform_admin"].includes(context.kind);
-    const references = this.store.listArtifactReferences({ artifactId }).filter((reference) =>
-      !reference.revokedAt
-      && (context.productSessionId || isManager
-        || reference.authorizedByActorId === "system:work-scope-read"
-        || (reference.sessionId && reference.sessionId === context.productSessionId)
-        || (context.taskId && reference.taskId === context.taskId))
-      && reference.referenceId === explicitReferenceId
-    );
-    if (references.length === 0) throw hiddenArtifactError();
+    const reference = this.store.getArtifactReference(explicitReferenceId);
+    if (!reference || reference.artifactId !== artifactId || reference.revokedAt ||
+      !(context.productSessionId || isManager || reference.authorizedByActorId === "system:work-scope-read" ||
+        (context.taskId && reference.taskId === context.taskId))) throw hiddenArtifactError();
     const version = positiveInteger(request.version, "version");
-    const contentHash = canonicalHash(request.contentHash);
-    const versionReferences = references.filter((reference) => reference.pinnedVersion === version);
-    if (versionReferences.length === 0) {
+    if (reference.pinnedVersion !== version) {
       throw artifactError("ARTIFACT_VERSION_NOT_PINNED", "Requested Artifact version is not pinned by an active Reference.", 403);
     }
-    const reference = versionReferences.find((candidate) => safeHashEqual(candidate.pinnedHash, contentHash));
-    if (!reference) {
-      throw artifactError("ARTIFACT_VERSION_HASH_MISMATCH", "Requested content hash does not match the pinned Artifact Reference.", 409);
-    }
     const artifactVersion = this.store.getArtifactVersion(artifactId, version);
-    if (!artifactVersion || !safeHashEqual(artifactVersion.contentHash, contentHash)) {
-      throw artifactError("ARTIFACT_VERSION_HASH_MISMATCH", "Pinned Artifact version metadata failed hash validation.", 409);
-    }
+    if (!artifactVersion) throw artifactError("ARTIFACT_VERSION_NOT_FOUND", "Pinned Artifact version is missing.", 404);
     const authorizationRevision = revision([
       context.authorizationRevision,
       artifact.resourceVersion,
       reference.referenceId,
       reference.resourceVersion,
       reference.revokedAt ?? "",
-      reference.pinnedVersion,
-      reference.pinnedHash
+      reference.pinnedVersion
     ]);
     return Object.freeze({ artifact, version: artifactVersion, reference, authorizationRevision });
   }
 }
 
-export function safeHashEqual(left, right) {
-  if (!/^[a-f0-9]{64}$/.test(left ?? "") || !/^[a-f0-9]{64}$/.test(right ?? "")) return false;
-  return timingSafeEqual(Buffer.from(left, "ascii"), Buffer.from(right, "ascii"));
-}
 
 export function artifactError(code, message, statusCode, details = null) {
   const error = new Error(message);
@@ -151,11 +133,6 @@ function revision(parts) {
   return createHash("sha256").update(parts.map((value) => String(value ?? "")).join("\0")).digest("hex");
 }
 
-function canonicalHash(value) {
-  const hash = required(value, "contentHash");
-  if (!/^[a-f0-9]{64}$/.test(hash)) throw artifactError("ARTIFACT_HASH_INVALID", "contentHash must be a lowercase SHA-256 digest.", 400);
-  return hash;
-}
 
 function positiveInteger(value, field) {
   if (!Number.isSafeInteger(value) || value < 1) throw artifactError("ARTIFACT_INVALID_INPUT", `${field} must be a positive integer.`, 400);

@@ -27,15 +27,6 @@ export function migrateSessionLogsForeignKey({ selectOne, db }) {
   }
 }
 
-// Codex approvals and Claude permission prompts were stored under two type
-// names for one message kind. Rewrite the historical rows so every reader sees
-// a single `choice`; the renderer keeps `approval` as a read alias anyway.
-export function unifyDecisionItemTypes({ runDataMigrationOnce, db }) {
-  runDataMigrationOnce("session-item-decision-type-v1", () => {
-    db.run("UPDATE session_items SET type = 'choice' WHERE type = 'approval'");
-  });
-}
-
 // Two adapter writers that no longer exist titled their cards themselves:
 // Claude's `appendItem(...)` used the Provider name as the title ("Claude Code"
 // + "Interrupted current Claude Code turn." / "Switched Claude model to …"),
@@ -50,8 +41,7 @@ export const LEGACY_PROVIDER_NOISE_WHERE = [
   "(type = 'taskComplete' AND title = 'Turn failed')"
 ].join(" OR ");
 
-export function archiveLegacyProviderNoise({ runDataMigrationOnce, db }) {
-  runDataMigrationOnce(LEGACY_PROVIDER_NOISE_MIGRATION_ID, () => {
+export function installLegacyNoiseArchive(db) {
     db.run(`
       CREATE TABLE IF NOT EXISTS session_item_archive_v1 (
         session_id TEXT NOT NULL,
@@ -62,17 +52,6 @@ export function archiveLegacyProviderNoise({ runDataMigrationOnce, db }) {
         PRIMARY KEY (session_id, item_id)
       )
     `);
-    const rows = db.all(`SELECT * FROM session_items WHERE ${LEGACY_PROVIDER_NOISE_WHERE}`);
-    const archivedAt = new Date().toISOString();
-    for (const row of rows) {
-      db.run(
-        `INSERT OR REPLACE INTO session_item_archive_v1
-         (session_id, item_id, reason, archived_at, payload) VALUES (?, ?, ?, ?, ?)`,
-        [row.session_id, row.id, LEGACY_PROVIDER_NOISE_MIGRATION_ID, archivedAt, JSON.stringify(row)]
-      );
-    }
-    db.run(`DELETE FROM session_items WHERE ${LEGACY_PROVIDER_NOISE_WHERE}`);
-  });
 }
 
 export function backfillSessionItemPresentation({ runDataMigrationOnce, db }) {  runDataMigrationOnce("session-item-presentation-v1", () => {
@@ -209,10 +188,6 @@ export function migrateSessionItemIdentity({ selectAll, db }) {
     // The composite-aware process must remove it before accepting writes so
     // unrelated Sessions can finally retain the same Provider item id.
     db.run("DROP INDEX IF EXISTS idx_session_items_legacy_global_id_compat");
-    db.run(`CREATE INDEX IF NOT EXISTS idx_session_items_context_messages
-      ON session_items(session_id, created_at DESC, id DESC)
-      WHERE type IN ('userMessage', 'agentMessage')
-        AND COALESCE(presentation_role, '') NOT IN ('commentary', 'reasoning')`);
     return;
   }
 
@@ -258,46 +233,11 @@ export function migrateSessionItemIdentity({ selectAll, db }) {
     db.run("CREATE INDEX idx_session_items_session_id ON session_items(session_id, created_at)");
     db.run("CREATE INDEX idx_session_items_latest ON session_items(session_id, created_at DESC, id DESC)");
     db.run("CREATE INDEX idx_session_items_turn_window ON session_items(session_id, turn_id, created_at, id)");
-    db.run(`CREATE INDEX idx_session_items_context_messages
-      ON session_items(session_id, created_at DESC, id DESC)
-      WHERE type IN ('userMessage', 'agentMessage')
-        AND COALESCE(presentation_role, '') NOT IN ('commentary', 'reasoning')`);
     db.run("COMMIT");
   } catch (error) {
     db.run("ROLLBACK");
     throw error;
   } finally {
     db.run("PRAGMA foreign_keys = ON");
-  }
-}
-
-// An ACP completion used to inherit whichever prompt was active on arrival.
-// A timestamp narrows the candidates; only a uniquely attested start can move a row.
-export function repairLateToolTurnOwners({ db, selectAll }) {
-  const candidates = selectAll(`SELECT i.session_id, i.binding_id, i.id, i.turn_id, t.started_at
-    FROM session_turns t CROSS JOIN session_items i
-    ON i.session_id=t.session_id AND i.turn_id=t.turn_id AND i.created_at<t.started_at
-    WHERE i.binding_id=t.binding_id AND i.type IN ('commandExecution','fileChange','mcpToolCall','webSearch')`);
-  // The inbox is indexed by binding, not item. Read it once per affected
-  // binding even when a large imported history has many early timestamps.
-  for (const [bindingId, items] of Map.groupBy(candidates, item => item.binding_id)) {
-    const starts = selectAll(`SELECT e.session_id, e.item_id, e.turn_id, MIN(e.received_at) AS received_at,
-        t.execution_status, t.ended_at
-      FROM provider_event_inbox e INDEXED BY idx_provider_event_inbox_binding_sequence JOIN session_turns t
-        ON t.session_id=e.session_id AND t.binding_id=e.binding_id AND t.turn_id=e.turn_id
-      WHERE e.binding_id=? AND e.item_id IN (SELECT value FROM json_each(?))
-        AND e.event_type='tool.started' AND e.status='applied'
-      GROUP BY e.session_id,e.item_id,e.turn_id`, [bindingId, JSON.stringify(items.map(item => item.id))]);
-    const startsByItem = Map.groupBy(starts, start => start.item_id);
-    for (const item of items) {
-      const owners = startsByItem.get(item.id)?.filter(start =>
-        start.session_id === item.session_id && start.received_at < item.started_at);
-      if (owners?.length !== 1) continue;
-      const [owner] = owners;
-      if (owner.turn_id === item.turn_id || !owner.ended_at || owner.ended_at > item.started_at
-          || !['completed','failed','cancelled'].includes(owner.execution_status)) continue;
-      db.run("UPDATE session_items SET turn_id=?, turn_status=? WHERE session_id=? AND id=? AND turn_id=?",
-        [owner.turn_id, owner.execution_status, item.session_id, item.id, item.turn_id]);
-    }
   }
 }

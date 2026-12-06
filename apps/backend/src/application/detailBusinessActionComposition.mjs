@@ -31,12 +31,12 @@ export function createDetailBusinessActionService({ commandAPI, inspector, docum
     authorize: async (scope, target) => Boolean(await inspector.artifact(inspector.scope(scope.sessionId, scope.identity), target.id)),
     validateQuery: (scope, target, fields) => {
       const action = scope.nativeDocument?.cards.flatMap(card => card.actions).find(action => action.operation === "artifact.content" && action.target.id === target.id);
-      return action?.expectedResourceRevision === `${fields.version}:${fields.contentHash}`;
+      return action?.expectedResourceRevision === String(fields.version);
     },
     read: (scope, target, fields) => {
       const current = inspector.scope(scope.sessionId, scope.identity);
       if (scope.identity.principalId === "local-user" && !scope.identity.deviceId) current.context = { ...current.context, actorId: scope.identity.principalId };
-      return inspector.artifacts.get(current.context, target.id, { version: fields.version, contentHash: fields.contentHash,
+      return inspector.artifacts.get(current.context, target.id, { version: fields.version,
         offset: fields.offset, limit: 65536, turnExecutionId: `native-detail:${fields.readId}` });
     }
   };

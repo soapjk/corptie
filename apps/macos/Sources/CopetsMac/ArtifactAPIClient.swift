@@ -221,12 +221,11 @@ final class ArtifactAPIClient: ObservableObject {
             return nil
         }
         let reference = artifact.references.first(where: {
-            $0.revokedAt == nil && $0.pinnedVersion == version && $0.pinnedHash == pinnedVersion.contentHash
+            $0.revokedAt == nil && $0.pinnedVersion == version
         })
         var components = URLComponents(url: Self.endpointURL(baseURL: baseURL, path: "artifacts/\(artifact.artifactId)"), resolvingAgainstBaseURL: false)!
         components.queryItems = [
             URLQueryItem(name: "version", value: String(pinnedVersion.version)),
-            URLQueryItem(name: "contentHash", value: pinnedVersion.contentHash),
             URLQueryItem(name: "offset", value: String(offset)),
             URLQueryItem(name: "limit", value: String(ArtifactContentPagingPolicy.pageBytes)),
             URLQueryItem(name: "turnExecutionId", value: turnExecutionId)
@@ -277,7 +276,7 @@ final class ArtifactAPIClient: ObservableObject {
         }
         let requestIdentity = [artifact.artifactId, String(artifact.resourceVersion),
                                reference.referenceId, String(reference.pinnedVersion),
-                               reference.pinnedHash, summary, content].joined(separator: "\u{0}")
+                               summary, content].joined(separator: "\u{0}")
         let idempotencyKey = publishIdempotencyKeys[requestIdentity] ?? UUID().uuidString
         publishIdempotencyKeys[requestIdentity] = idempotencyKey
         let result: ArtifactPublicationEnvelope? = await mutate(
@@ -287,7 +286,6 @@ final class ArtifactAPIClient: ObservableObject {
                 "referenceId": reference.referenceId,
                 "expectedResourceVersion": artifact.resourceVersion,
                 "expectedPinnedVersion": reference.pinnedVersion,
-                "expectedPinnedHash": reference.pinnedHash,
                 "idempotencyKey": idempotencyKey
             ])
         if result != nil {
@@ -327,7 +325,7 @@ final class ArtifactAPIClient: ObservableObject {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: [
                 "destinationPath": destinationURL.path, "version": version,
-                "contentHash": pin.contentHash, "referenceId": pin.referenceId, "confirmed": true,
+                "referenceId": pin, "confirmed": true,
                 "confirmedRepositoryWrite": confirmRepositoryWrite, "confirmedOverwrite": confirmOverwrite
             ])
             let (data, response) = try await urlSession.data(for: request)
@@ -356,8 +354,7 @@ final class ArtifactAPIClient: ObservableObject {
         )!
         components.queryItems = [
             URLQueryItem(name: "version", value: String(version)),
-            URLQueryItem(name: "contentHash", value: pin.contentHash),
-            URLQueryItem(name: "referenceId", value: pin.referenceId)
+            URLQueryItem(name: "referenceId", value: pin)
         ]
         let (data, response) = try await urlSession.data(from: components.url!)
         try Self.validate(response: response, data: data)
@@ -366,19 +363,18 @@ final class ArtifactAPIClient: ObservableObject {
 
     /// Resource management acts as the local user; the host resolves and
     /// authorizes the selected immutable version, never a client-provided path.
-    func localFile(artifactID: String, version: Int, contentHash: String) async throws -> ArtifactLocalFileReceipt {
+    func localFile(artifactID: String, version: Int) async throws -> ArtifactLocalFileReceipt {
         var detailURL = URLComponents(url: Self.endpointURL(baseURL: baseURL,
             path: "resources/\(artifactID)"), resolvingAgainstBaseURL: false)!
         detailURL.queryItems = [.init(name: "version", value: String(version))]
         let detail: ClientResourceDetail = try await get(detailURL.url!)
         guard detail.resource.id == artifactID, detail.resource.capabilities.contains("read"),
-              let reference = detail.references.first(where: { $0.version == version && $0.hash == contentHash }) else {
+              let reference = detail.references.first(where: { $0.version == version }) else {
             throw EntityLaunchError(message: "此版本没有有效的文件访问引用，无法打开所在文件夹。", code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN")
         }
         var components = URLComponents(url: Self.endpointURL(baseURL: baseURL,
             path: "artifacts/\(artifactID)/local-file"), resolvingAgainstBaseURL: false)!
         components.queryItems = [.init(name: "version", value: String(version)),
-                                 .init(name: "contentHash", value: contentHash),
                                  .init(name: "referenceId", value: reference.id)]
         let receipt: ArtifactLocalFileReceipt = try await get(components.url!)
         guard receipt.artifactId == artifactID, receipt.version == version else {
@@ -387,12 +383,12 @@ final class ArtifactAPIClient: ObservableObject {
         return receipt
     }
 
-    private func pinnedReference(artifact: ProjectArtifact, version: Int) throws -> (referenceId: String, contentHash: String) {
+    private func pinnedReference(artifact: ProjectArtifact, version: Int) throws -> String {
         guard let reference = artifact.references.first(where: { $0.revokedAt == nil && $0.pinnedVersion == version }),
-              let artifactVersion = artifact.versions.first(where: { $0.version == version && $0.contentHash == reference.pinnedHash }) else {
+              artifact.versions.contains(where: { $0.version == version }) else {
             throw EntityLaunchError(message: "Artifact content requires an active Reference pinned to this exact version and hash.", code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN")
         }
-        return (reference.referenceId, artifactVersion.contentHash)
+        return reference.referenceId
     }
 
     private func get<T: Decodable & Sendable>(_ path: String) async throws -> T {

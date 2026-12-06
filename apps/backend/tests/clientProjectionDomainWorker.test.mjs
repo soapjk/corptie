@@ -100,3 +100,18 @@ test('Worker delta preserves skill deletions, assigned Agent updates and dedupli
  assert.deepEqual(changes.deletes.skills,['skill:gone']);assert.equal(changes.upserts.agents[0].agentId,f.agent.agentId);
  assert.deepEqual(changes.artifactInvalidations,['artifact:one']);
 });
+
+test("active thread lookup uses the bound provider and skips archived sessions", async t => {
+  const f = await clientProjectionFixture(t);
+  const active = f.addSession("session:active");
+  const archived = f.addSession("session:archived");
+  f.seed.db.run("UPDATE sessions SET raw_json=json_set(raw_json,'$.activeTurnId','turn:active') WHERE id IN (?,?)",
+    [active.id, archived.id]);
+  f.seed.db.run("UPDATE sessions SET archived=1 WHERE id=?", [archived.id]);
+  const expected = f.seed.listSessions().filter(session => session.external.provider === "provider:test" && session.external.activeTurnId)
+    .map(session => session.external.threadId ?? session.id);
+  assert.ok(expected.length);
+  assert.deepEqual(await f.store.listProviderActiveThreads("provider:test"), expected);
+  assert.equal(await f.store.hasProviderActiveThread("provider:test"), true);
+  assert.equal(await f.store.hasProviderActiveThread("other"), false);
+});

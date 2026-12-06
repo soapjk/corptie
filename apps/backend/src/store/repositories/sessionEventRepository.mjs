@@ -1,5 +1,6 @@
+import { migrationComplete } from "../historyReadSources.mjs";
 import { sessionEventFromRow } from "../sessionEventRow.mjs";
-import { surfaceForEventType, agentMessageEventSQL, formalMessageEventSQL, eventHasAgentMessage, producerFromSource } from "../sessionEventSemantics.mjs";
+import { surfaceForEventType, formalMessageEventSQL, agentMessageEventSQL, eventHasAgentMessage, producerFromSource } from "../sessionEventSemantics.mjs";
 
 export class SessionEventRepository {
   constructor({ getDatabase, normalizedSessionIdFilter, selectOne, selectAll, runInTransaction, scheduleSave, getSession }) {
@@ -152,23 +153,19 @@ export class SessionEventRepository {
   listLatestSessionMessageTimes(sessionIds = null) {
     const ids = this.normalizedSessionIdFilter(sessionIds);
     if (ids?.length === 0) return new Map();
-    // SQLite has repeatedly preferred the much larger cursor index for this
-    // sparse predicate when sqlite_stat1 is absent or stale. Resident callers
-    // already supply authoritative, non-deleted Session ids, so keep that hot
-    // path on the purpose-built partial index and avoid the redundant join.
+    const complete = migrationComplete(this.db,"session-event-message-projections-v1");
+    const indexedTime = `(SELECT created_at FROM session_formal_messages WHERE session_id=requested.value
+      ORDER BY created_at DESC LIMIT 1)`;
+    const latest = complete ? indexedTime : `CASE WHEN EXISTS (SELECT 1 FROM migration_row_progress
+      WHERE id='history-events-session:'||requested.value AND last_row=-1) THEN ${indexedTime}
+      ELSE (SELECT MAX(created_at) FROM session_events WHERE session_id=requested.value AND ${formalMessageEventSQL()}) END`;
     const rows = ids ? this.selectAll(
-      `SELECT value AS session_id,
-          (SELECT events.created_at FROM session_events events INDEXED BY idx_session_events_formal_message
-           WHERE events.session_id=requested.value AND ${formalMessageEventSQL("events")}
-           ORDER BY events.created_at DESC LIMIT 1) AS last_message_at
-       FROM json_each(?) requested`,
-      [JSON.stringify(ids)]
+      `SELECT value AS session_id,${latest} AS last_message_at FROM json_each(?) requested`, [JSON.stringify(ids)]
     ) : this.selectAll(
       `SELECT events.session_id, MAX(events.created_at) AS last_message_at
-       FROM session_events events INDEXED BY idx_session_events_formal_message
-       JOIN sessions ON sessions.id = events.session_id AND sessions.deleted_at IS NULL
-       WHERE ${formalMessageEventSQL("events")}
-       GROUP BY events.session_id`
+       FROM ${complete ? "session_formal_messages" : "session_events"} events
+       JOIN sessions ON sessions.id=events.session_id AND sessions.deleted_at IS NULL
+       ${complete ? "" : "WHERE " + formalMessageEventSQL("events")} GROUP BY events.session_id`
     );
     return new Map(rows.filter(row => row.last_message_at != null).map(row => [row.session_id, row.last_message_at]));
   }
@@ -222,28 +219,29 @@ export class SessionEventRepository {
     return Number(row?.sequence ?? 0);
   }
 
-  markSessionMessagesRead(sessionId, throughSequence) {
-    if (!this.getSession(sessionId)) {
+  markSessionMessagesRead(sessionId, throughSequence, reportChange = false) {
+    const cursor = this.selectOne(`SELECT
+      COALESCE((SELECT MAX(sequence) FROM session_events WHERE session_id=s.id AND ${agentMessageEventSQL("session_events")}),0) AS latest,
+      COALESCE(r.last_read_agent_message_sequence,0) AS alreadyRead
+      FROM sessions s LEFT JOIN session_read_receipts r ON r.session_id=s.id
+      WHERE s.id=? AND s.deleted_at IS NULL`, [sessionId]);
+    if (!cursor) {
       const error = new Error("Session not found.");
       error.code = "SESSION_NOT_FOUND";
       throw error;
     }
-    const latest = this.lastAgentMessageSequence(sessionId);
+    const latest = Number(cursor.latest);
     const through = Number(throughSequence);
     if (!Number.isSafeInteger(through) || through < 0 || through > latest) {
       const error = new Error(`Invalid read sequence: expected an integer from 0 through ${latest}.`);
       error.code = "INVALID_READ_SEQUENCE";
       throw error;
     }
-    const existing = this.selectOne(
-      "SELECT last_read_agent_message_sequence FROM session_read_receipts WHERE session_id = ?",
-      [sessionId]
-    );
-    const alreadyRead = Number(existing?.last_read_agent_message_sequence ?? 0);
+    const alreadyRead = Number(cursor.alreadyRead);
     if (alreadyRead >= through) {
       return {
         lastAgentMessageSequence: latest,
-        lastReadMessageSequence: alreadyRead
+        lastReadMessageSequence: alreadyRead, ...(reportChange ? { changed: false } : {})
       };
     }
     const timestamp = new Date().toISOString();
@@ -261,7 +259,7 @@ export class SessionEventRepository {
           THEN excluded.updated_at ELSE session_read_receipts.updated_at END
     `, [sessionId, through, timestamp]);
     this.scheduleSave();
-    return this.listSessionMessageCursors().get(sessionId);
+    return { lastAgentMessageSequence: latest, lastReadMessageSequence: through, ...(reportChange ? { changed: true } : {}) };
   }
 
   lastSessionEventSequence(sessionId) {

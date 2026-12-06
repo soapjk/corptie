@@ -1,3 +1,4 @@
+import { backfillStoreHistory } from "./migrations/historyBackfill.mjs";
 import { Worker } from "node:worker_threads";
 import { ChildArtifactReadPool } from "./childArtifactReadPool.mjs";
 import { DatabaseWorkerPool } from "./databaseWorkerPool.mjs";
@@ -180,6 +181,7 @@ export class CorptieStore {
       if (!readOnly && options.performMigrations !== false) {
         this.migrate(options.onMigrationProgress);
         initializeUnifiedSearch(this);
+        if (!options.deferHistoryBackfill) await backfillStoreHistory(this.db);
       }
       if (!readOnly && options.initializeRuntimeIndexes !== false) this.scheduleArtifactIndex();
       // Schema migration can run in a short-lived Worker. The long-lived Store

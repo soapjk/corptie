@@ -30,13 +30,16 @@ parentPort?.on("message", (message) => {
   const requestId = message?.requestId;
   if (!requestId) return;
   try {
+    const started = performance.now();
     const result = readInOneSnapshot(() => execute(message.operation, message.input ?? {}));
     // Timeline windows contain deeply nested presentation metadata. Letting
     // Worker postMessage recursively structured-clone those objects is orders
     // of magnitude slower than the indexed SQLite read. JSON is also the HTTP
     // wire format, so encode once and transfer ownership of the byte buffer.
+    const finishedRead = performance.now();
     const payload = new TextEncoder().encode(JSON.stringify(result));
-    parentPort?.postMessage({ type: "result", requestId, payload }, [payload.buffer]);
+    parentPort?.postMessage({ type: "result", requestId, payload, timings: { databaseMs: Math.round(finishedRead - started),
+      serializationMs: Math.round(performance.now() - finishedRead), resultBytes: payload.byteLength } }, [payload.buffer]);
   } catch (error) {
     logError("timeline-worker.read", error, { requestId, stage: "read" });
     parentPort?.postMessage({ type: "result", requestId, error: serializeError(error) });

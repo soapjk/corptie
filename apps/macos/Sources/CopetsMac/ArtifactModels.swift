@@ -89,7 +89,7 @@ struct ArtifactVersion: Identifiable, Codable, Hashable, Sendable {
     var id: String { "\(artifactId):\(version)" }
     let artifactId: String
     let version: Int
-    let contentHash: String
+    let contentHash: String?
     let byteLength: Int
     let mimeType: String
     let storageKey: String?
@@ -112,7 +112,7 @@ struct ArtifactReference: Identifiable, Codable, Hashable, Sendable {
     let required: Bool
     let versionPolicy: String
     let pinnedVersion: Int
-    let pinnedHash: String
+    let pinnedHash: String?
     let pendingVersion: Int?
     let pendingHash: String?
     let authorizedByActorId: String
@@ -143,7 +143,7 @@ extension ArtifactReference {
         required = try values.decode(Bool.self, forKey: .required)
         versionPolicy = try values.decode(String.self, forKey: .versionPolicy)
         pinnedVersion = try values.decode(Int.self, forKey: .pinnedVersion)
-        pinnedHash = try values.decode(String.self, forKey: .pinnedHash)
+        pinnedHash = try values.decodeIfPresent(String.self, forKey: .pinnedHash)
         pendingVersion = try values.decodeIfPresent(Int.self, forKey: .pendingVersion)
         pendingHash = try values.decodeIfPresent(String.self, forKey: .pendingHash)
         authorizedByActorId = try values.decode(String.self, forKey: .authorizedByActorId)
@@ -200,7 +200,7 @@ struct ArtifactListEnvelope: Codable, Sendable {
 struct ArtifactDetailEnvelope: Codable, Sendable {
     let artifactId: String
     let version: Int
-    let contentHash: String
+    let contentHash: String?
     let mimeType: String
     let totalBytes: Int
     let encoding: String?
@@ -221,7 +221,7 @@ struct ArtifactReadRange: Codable, Sendable {
 
 struct ArtifactPendingUpdate: Codable, Sendable {
     let version: Int
-    let contentHash: String
+    let contentHash: String?
 }
 
 struct ArtifactTurnReadBudget: Codable, Sendable {
@@ -255,7 +255,7 @@ struct ArtifactPublicationEnvelope: Codable, Sendable {
 struct ArtifactExportReceipt: Codable, Sendable {
     let artifactId: String
     let version: Int
-    let contentHash: String
+    let contentHash: String?
     let destinationPath: String
     let repositoryWrite: Bool
 }

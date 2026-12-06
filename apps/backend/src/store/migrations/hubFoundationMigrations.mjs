@@ -16,7 +16,6 @@ export function ensureHubFoundationTables({ db }) {
         audit_id TEXT PRIMARY KEY,
         action TEXT NOT NULL,
         storage_key TEXT NOT NULL,
-        content_hash TEXT NOT NULL,
         byte_length INTEGER NOT NULL,
         details_json TEXT NOT NULL DEFAULT '{}',
         created_at TEXT NOT NULL,

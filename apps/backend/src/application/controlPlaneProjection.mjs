@@ -3,10 +3,10 @@
 export function createControlPlaneProjection({ store, environmentName, decorateSessionForClient }) {
   const input = () => ({ environment: environmentName ?? null });
   async function stable(read, decorate) {
+    const value = await read();
     for (let attempt = 0; attempt < 4; attempt += 1) {
       await decorateSessionForClient.waitForProjection?.();
       const generation = decorateSessionForClient.projectionGeneration?.();
-      const value = await read();
       const result = await decorate(value);
       await decorateSessionForClient.waitForProjection?.();
       if (generation === decorateSessionForClient.projectionGeneration?.()) return result;

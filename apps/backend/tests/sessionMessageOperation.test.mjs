@@ -49,7 +49,7 @@ function fixture(overrides = {}) {
   options.store = messageDomainTestAdapter({
     getSession: () => getReference().metadata.session,
     getLogicalSessionByLegacySessionId: () => ({ activeBinding: { bindingId: getReference().bindingId ?? "binding", routingVersion: getReference().routingVersion, state: "active" } }),
-    listUnsettledSessionTurns: () => [], getSessionTurn: () => null,
+    hasUnsettledSessionTurn: () => false, getSessionTurn: () => null,
     getAgentSessionBinding: () => null, selectOne: () => null,
     ...fake,
     getMessageDelivery: id => completeDelivery(readDelivery?.(id)),
@@ -83,7 +83,7 @@ test("local context failures settle unsent deliveries without invalidating healt
     });
     const { operation, calls } = fixture({
       store: {
-        getLogicalSession: () => ({}), listUnsettledSessionTurns: () => [],
+        getLogicalSession: () => ({}), hasUnsettledSessionTurn: () => false,
         getMessageDelivery: () => ({ status: "queued", attemptCount: 0 }),
         updateMessageDelivery: (id, patch) => updates.push({ id, ...patch })
       },
@@ -257,7 +257,7 @@ test("dispatch acceptance arms both monitors without native events for every Pro
       const { operation } = fixture({
         requireSessionReference: () => ({ ...binding, metadata: { session: { id: "session", status: "complete" } } }),
         store: {
-          getLogicalSession: () => ({}), listUnsettledSessionTurns: () => [],
+          getLogicalSession: () => ({}), hasUnsettledSessionTurn: () => false,
           getAgentSessionBinding: () => binding,
           getSessionTurn: () => turn,
           upsertSessionTurn: input => { turn = { execution_status: input.executionStatus }; }
@@ -290,7 +290,7 @@ test("an unknown send receipt keeps delivery uncertain without inventing a runni
     providerSessionId: "native", bindingId: "binding", routingVersion: 2 };
   const { operation, calls } = fixture({
     requireSessionReference: () => ({ ...binding, metadata: { session: { id: "session", status: "complete" } } }),
-    store: { getLogicalSession: () => ({}), listUnsettledSessionTurns: () => [],
+    store: { getLogicalSession: () => ({}), hasUnsettledSessionTurn: () => false,
       getMessageDelivery: () => delivery, getAgentSessionBinding: () => binding, getSessionTurn: () => null,
       upsertSessionTurn: () => assert.fail("unknown admission cannot prove execution"),
       updateMessageDelivery: (_id, patch) => { delivery = { ...delivery, ...patch }; },
@@ -314,7 +314,7 @@ test("invalid or conflicting receipts preserve an execution already proven by Pr
     let delivery = { deliveryId: "delivery", bindingId: "binding", attemptCount: 0, status: "queued" };
     let turn;
     const { operation } = fixture({
-      store: { getLogicalSession: () => ({}), listUnsettledSessionTurns: () => [],
+      store: { getLogicalSession: () => ({}), hasUnsettledSessionTurn: () => false,
         getMessageDelivery: () => delivery, getSessionTurn: () => turn,
         updateMessageDelivery: (_id, patch) => { delivery = { ...delivery, ...patch }; },
         settleMessageDeliveryFromTurn: () => delivery },
@@ -343,7 +343,7 @@ test("a late dispatch acknowledgement settles against the durable Turn for every
         providerSessionId:"native",bindingId:"binding",routingVersion:2};
       const {operation} = fixture({
         requireSessionReference:()=>({...binding,metadata:{session:{id:"session",status:"complete"}}}),
-        store:{getLogicalSession:()=>({}),listUnsettledSessionTurns:()=>[],
+        store:{getLogicalSession:()=>({}),hasUnsettledSessionTurn:()=>false,
           getMessageDelivery:()=>delivery,getAgentSessionBinding:()=>binding,
           getSessionTurn:()=>turn,upsertSessionTurn:()=>assert.fail("terminal Turn already exists"),
           updateMessageDelivery:(_id,patch)=>{delivery={...delivery,...patch};},
@@ -386,7 +386,7 @@ test('attachment reads are bounded and parallel, retain order and finish before 
   const gates = [];
   let active = 0, maximum = 0, sentImages;
   const { operation } = fixture({
-    store: { getLogicalSession: () => ({}), listUnsettledSessionTurns: () => [] }, agentProviderRegistry: { supports: () => true },
+    store: { getLogicalSession: () => ({}), hasUnsettledSessionTurn: () => false }, agentProviderRegistry: { supports: () => true },
     chatResourceService: { readImage: async (_reference, managedPath) => {
       active++; maximum = Math.max(maximum, active);
       await new Promise(resolve => gates.push(resolve));
@@ -413,7 +413,7 @@ test('attachment reads are bounded and parallel, retain order and finish before 
 test('a missing required image settles outstanding reads and never dispatches a partial message', async () => {
   let release, settled = false, sends = 0;
   const { operation } = fixture({
-    store: { getLogicalSession: () => ({}), listUnsettledSessionTurns: () => [] }, agentProviderRegistry: { supports: () => true },
+    store: { getLogicalSession: () => ({}), hasUnsettledSessionTurn: () => false }, agentProviderRegistry: { supports: () => true },
     chatResourceService: { readImage: async (_reference, path) => {
       if (path.endsWith('missing.png')) throw Object.assign(new Error('Missing image'), { code: 'ENOENT' });
       await new Promise(resolve => { release = resolve; });
@@ -452,7 +452,7 @@ test("coordinated input hands off without registering or draining the main queue
 test("queue claim rechecks coordination before a busy main Session can reject the input", async () => {
   const claims = [];
   const { operation } = fixture({ store: { getLogicalSession: () => ({}), getMessageDelivery: () => ({ deliveryId: "delivery" }),
-    listUnsettledSessionTurns: () => assert.fail("main execution cannot block request handoff") },
+    hasUnsettledSessionTurn: () => assert.fail("main execution cannot block request handoff") },
     sessionApplicationService: { coordinationRequests: { accepts: () => true,
       admit: (...args) => { claims.push(args); return { request_id: "request:existing" }; } } } });
   const result = await operation.sendUnifiedSessionMessage("session", "old queued input", { type: "desktop", messageId: "same" },
@@ -523,7 +523,7 @@ test("a missing thread and an uncertain outcome each result in one send attempt"
     let sends = 0, probes = 0;
     let delivery = { status: "queued", attemptCount: 0 };
     const { operation } = fixture({
-      store: { getLogicalSession: () => ({}), listUnsettledSessionTurns: () => [],
+      store: { getLogicalSession: () => ({}), hasUnsettledSessionTurn: () => false,
         getMessageDelivery: () => delivery,
         updateMessageDelivery: (_id, patch) => { delivery = { ...delivery, ...patch }; } },
       sessionBindingReadinessProbe: { verify: async () => { probes += 1; return { ready: true }; }, invalidateBinding() {} },

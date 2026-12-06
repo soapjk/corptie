@@ -20,7 +20,7 @@ export function createKnowledgeDomain(store) {
       return true;
     },
     readContextOperation: input => context.execute(input),
-    readSessionSceneList: sessionId => scene.listScenes().filter(value => scene.sessionCanAccess(value.instanceId, sessionId)),
+    readSessionSceneList: sessionId => scene.listForSession(sessionId),
     readSessionSceneView: (sessionId, instanceId, viewId, options) => {
       if (!scene.sessionCanAccess(instanceId, sessionId)) throw Object.assign(new Error("Session is not bound to this Scene."), { code: "SCENE_ACCESS_DENIED", statusCode: 403 });
       return scene.readView(instanceId, viewId, options);

@@ -391,7 +391,7 @@ private struct ArtifactDetailView: View {
         VStack(alignment: .leading, spacing: 5) {
             Text(artifact.summary.isEmpty ? L10n("No summary") : artifact.summary)
             if let detail {
-                Text("SHA-256 \(detail.contentHash) · \(detail.totalBytes) bytes")
+                Text("\(detail.totalBytes) bytes")
                     .font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
             }
         }

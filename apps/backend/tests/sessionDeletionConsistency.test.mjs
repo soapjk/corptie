@@ -48,19 +48,18 @@ async function fixture(t,{lostAcknowledgement=false,providerFailures=0}={}){
   restart:async()=>{await store.close();store=new AsyncCorptieStore({...paths,readConcurrency:1,startupTimeoutMs:10000});await store.initialize();core=new AsyncCollaborationCore({store});}};
 }
 
-test('failed real Worker deletion rolls back ownership, route, aliases and timeline; retry retires exactly one Session',async t=>{
+test('failed final erasure page leaves a fenced, resumable job; retry retires exactly one Session',async t=>{
  const f=await fixture(t),{seed,input,agent}=f,service=f.application();
- const before={session:seed.getSession(input.id),logical:seed.getLogicalSession('logical:delete'),agent:await f.core.getAgent(agent.agentId),items:seed.getItems(input.id),revision:seed.stateRevision()};
- // A real SQLite failure in the writer's final tombstone statement, after the
- // earlier ownership/route writes. A main-thread monkeypatch cannot cause this.
+ seed.db.run(`CREATE TABLE observation_turn_executions(turn_execution_id TEXT, logical_session_id TEXT, provider_binding_id TEXT,raw_manifest_json TEXT);
+  INSERT INTO observation_turn_executions VALUES ('one','logical:delete','old-binding',NULL),('two','session:unrelated','other',NULL)`);
  seed.db.run("CREATE TRIGGER reject_test_session_tombstone BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT,'injected late Session tombstone failure'); END");
  try{await assert.rejects(service.deleteSession('logical:delete'),/injected late Session tombstone failure/);}
  finally{seed.db.run('DROP TRIGGER reject_test_session_tombstone');}
- assert.deepEqual(seed.getSession(input.id),before.session);assert.deepEqual(seed.getLogicalSession('logical:delete'),before.logical);
- assert.deepEqual(await f.core.getAgent(agent.agentId),before.agent);assert.deepEqual(seed.getItems(input.id),before.items);
- assert.equal(seed.stateRevision(),before.revision);assert.equal(f.notifications,0);assert.equal(f.timeline.length,0);assert.equal(f.events.length,0);
- assert.ok(seed.getLogicalSessionByName('Delete_test'));assert.ok(await f.resolve('logical:delete'));
- assert.deepEqual((await f.store.readPendingProductEventOutbox(100)).filter(event=>event.type==='SessionDeleted'),[]);
+ assert.equal(seed.getSession(input.id),null);
+ assert.equal(seed.getItems(input.id).length,0);
+ const pending=await f.store.readSessionErasure(input.id);
+ assert.ok(pending.historyPage != null);
+ assert.deepEqual(f.calls,[]);
  const result=await service.deleteSession('logical:delete');assert.equal(result.deleted,true);
  assert.deepEqual(f.calls,['native:delete']);assert.equal(seed.getSession(input.id),null);assert.equal(seed.getLogicalSession('logical:delete'),null);
  assert.equal(seed.getLogicalSessionByName('Delete_test'),null);assert.equal(await f.resolve(input.id),null);
@@ -69,6 +68,7 @@ test('failed real Worker deletion rolls back ownership, route, aliases and timel
  assert.equal(f.timeline.length,1);assert.equal(f.timeline[0].quickMessagesGlobalChanged,true);
  const events=(await f.store.readPendingProductEventOutbox(100)).filter(event=>event.type==='SessionDeleted');
  assert.equal(events.length,1);assert.equal(events[0].payload.sessionId,input.id);
+ assert.deepEqual(seed.selectAll("SELECT turn_execution_id FROM observation_turn_executions"),[{turn_execution_id:"two"}]);
  assert.equal(seed.getProviderThreadBinding('native:delete'),null);
  assert.equal(seed.selectOne('SELECT * FROM sessions WHERE id=?',[input.id]),null);
  assert.equal(seed.selectOne('SELECT * FROM logical_sessions WHERE logical_session_id=?',['logical:delete']),null);

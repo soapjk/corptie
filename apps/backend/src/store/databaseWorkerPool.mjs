@@ -186,10 +186,7 @@ export class DatabaseWorkerPool {
     const request = slot.request;
     slot.restartCount = 0;
     const durationMs = performance.now() - request.startedAt;
-    if (durationMs > 50 || request.queueWaitMs > 50) console.warn(`[database-worker-read] ${JSON.stringify({
-      timestamp: new Date().toISOString(), requestId: request.requestId, operation: request.operation,
-      queueWaitMs: Math.round(request.queueWaitMs), durationMs: Math.round(durationMs)
-    })}`);
+    const decodeStarted = performance.now();
     clearTimeout(request.timer);
     slot.request = null;
     if (message.error) request.reject(errorFromMessage(message.error, "Timeline read failed."));
@@ -206,6 +203,11 @@ export class DatabaseWorkerPool {
         ));
       }
     }
+    const decodeMs = Math.round(performance.now() - decodeStarted);
+    if (durationMs > 50 || request.queueWaitMs > 50 || decodeMs > 50) console.warn(`[database-worker-read] ${JSON.stringify({
+      timestamp: new Date().toISOString(), requestId: request.requestId, operation: request.operation,
+      queueWaitMs: Math.round(request.queueWaitMs), durationMs: Math.round(durationMs), decodeMs, ...message.timings
+    })}`);
     this.#drain();
   }
 

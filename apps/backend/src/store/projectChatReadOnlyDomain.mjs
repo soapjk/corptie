@@ -48,7 +48,7 @@ export function createProjectChatReadOnlyDomain(store, { terminal }) {
       if (terminalStatuses.has(previous?.execution_status)) return { replay: true };
       const restriction = projectChatReadOnlyRestriction(store, reference, operation);
       if (!restriction) fail("PROJECT_CHAT_POLICY_CHANGED");
-      if (previous || store.listUnsettledSessionTurns(reference.sessionId).length) fail("SESSION_BUSY");
+      if (previous || store.hasUnsettledSessionTurn(reference.sessionId)) fail("SESSION_BUSY");
       const claimId = randomUUID(), startedAt = new Date().toISOString();
       const receiptKey = `projectchat-readonly:${reference.bindingId}:${turnId}`;
       store.setRuntimeState(receiptKey, { claimId, phase: "running", startedAt, sessionId: session.id });

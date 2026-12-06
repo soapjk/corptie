@@ -122,7 +122,7 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
       if (!["running", "queued"].includes(task.status) || !awaitingDispatchReceipt(task) || task.targetTurnId) return null;
       const delivery = store.getMessageDeliveryForMessage(task.source?.messageId ?? taskId);
       if (!delivery || delivery.sessionId !== sessionId || delivery.status !== "failed" || delivery.providerTurnId
-          || delivery.providerAcknowledgedAt || store.listUnsettledSessionTurns(sessionId).length) return null;
+          || delivery.providerAcknowledgedAt || store.hasUnsettledSessionTurn(sessionId)) return null;
       const message = "已结束等待。原消息是否送达仍未知，如需重发请手动发送。";
       const ended = store.updateAgentTask(taskId, { status: "failed", lastError: message, source: { ...task.source,
         dispatchBlock: { code: "RECEIPT_WAIT_ENDED", kind: "settled", message } } });
@@ -141,7 +141,7 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
           text: input.text, source: input.source, createdAt: input.createdAt };
         if (!isInteractiveClientMessage(task) || logical.transitionState || sessionHasActiveRun(session)
             || store.selectOne("SELECT 1 FROM agent_operations WHERE session_id=? AND status IN ('queued','running') LIMIT 1", [session.id])
-            || store.listUnsettledSessionTurns(session.id).length
+            || store.hasUnsettledSessionTurn(session.id)
             || store.selectOne("SELECT 1 FROM message_deliveries WHERE session_id=? AND status IN ('dispatching','accepted','processing') LIMIT 1", [session.id])) return false;
         if (session.taskId && requests.accepts({ sessionId: session.id, logicalSessionId: logical.logicalSessionId }, input.source)) return false;
         return policy(task, options.supportsNoTools, session, logical, bound).allowed;

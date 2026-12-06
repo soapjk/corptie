@@ -36,7 +36,7 @@ export function createArtifactReadDomain(store, service, authority) {
       const existing = store.getArtifactReadReceipt(readReceiptId);
       let deduplicated = Boolean(existing);
       if (existing) {
-        if (existing.authorizationRevision !== input.authorizationRevision || existing.referenceId !== input.referenceId || existing.byteLength !== byteLength) fail("ARTIFACT_READ_CONCURRENT_UPDATE");
+        if (existing.authorizationRevision !== input.authorizationRevision || existing.referenceId !== input.referenceId) fail("ARTIFACT_READ_CONCURRENT_UPDATE");
       } else {
         const row = store.selectOne("SELECT * FROM artifact_page_reservations WHERE receipt_id=?", [readReceiptId]);
         if (!row || row.status !== "reserved" || row.authorization_revision !== input.authorizationRevision) fail("ARTIFACT_READ_CONCURRENT_UPDATE");
@@ -48,7 +48,7 @@ export function createArtifactReadDomain(store, service, authority) {
       }
       const usage = store.getArtifactTurnReadUsage(input.logicalSessionId, input.providerBindingId, input.turnExecutionId), limits = readLimits(current.userRead);
       return { deduplicated, pendingUpdate: current.authorized.reference.pendingVersion == null ? null
-        : { version: current.authorized.reference.pendingVersion, contentHash: current.authorized.reference.pendingHash },
+        : { version: current.authorized.reference.pendingVersion },
       turnBudget: { uniqueBytesUsed: usage?.uniqueBytes ?? 0, uniquePagesUsed: usage?.uniquePages ?? 0,
         uniqueBytesLimit: limits.bytes, uniquePagesLimit: limits.pages } };
     },
@@ -60,9 +60,8 @@ export function createArtifactReadDomain(store, service, authority) {
       store.adjustArtifactTurnReadReservation({ ...input, byteDelta: -row.bytes, pageDelta: -1, updatedAt: new Date().toISOString() });
       store.db.run("UPDATE artifact_page_reservations SET status='canceled' WHERE receipt_id=?", [readReceiptId]); return true;
     },
-    commitArtifactEvidence: (context, id, version, contentHash, byteLength) => {
+    commitArtifactEvidence: (context, id, version, byteLength) => {
       const plan = service.evidenceDatabase(authority(context), id, { version });
-      if (plan.version.contentHash !== contentHash || plan.version.byteLength !== byteLength) fail("ARTIFACT_READ_CONCURRENT_UPDATE");
       const readReceiptId = service.recordReadDatabase(plan, byteLength);
       if (!readReceiptId) fail("ARTIFACT_READ_RECEIPT_UNAVAILABLE");
       return { readReceiptId, approvalStatus: plan.version.approvalStatus, relation: plan.reference?.relation ?? null,

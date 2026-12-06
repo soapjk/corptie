@@ -136,7 +136,8 @@ test("retirement closes only pending task collaboration cards and preserves thei
         VALUES(?,'session','turn','waiting_approval','collaborationConfirmation','','Original message','pending',CURRENT_TIMESTAMP,?)`,
       [id, JSON.stringify({ collaborationAuthorizationKind: kind })]);
     }
-    store.db.run("DELETE FROM data_migrations WHERE migration_id='retire-task-collaboration-delivery-v1'");
+    store.db.run("DELETE FROM data_migrations WHERE migration_id IN ('retire-task-collaboration-delivery-v1','retire-task-collaboration-items-v1')");
+    store.db.run("PRAGMA user_version=0");
     store.migrate();
     assert.deepEqual(store.selectAll("SELECT status,text FROM session_items WHERE session_id='session' ORDER BY id"),
       [{status: "cancelled", text: "Original message"}, {status: "pending", text: "Original message"}]);

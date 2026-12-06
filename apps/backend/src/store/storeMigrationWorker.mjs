@@ -1,3 +1,4 @@
+import { backfillStoreHistory } from "./migrations/historyBackfill.mjs";
 import { repairDuplicateCoordinationSummaries } from "../application/coordinationSummaryRepair.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { parentPort, workerData } from "node:worker_threads";
@@ -36,6 +37,7 @@ function identityUpgradePending(dbPath) {
 }
 
 let verifyReferences = false;
+let historyPending = false;
 
 try {
   if (workerData.operation === "optimize") {
@@ -45,6 +47,12 @@ try {
     // can hold SQLite's writer lock for tens of seconds. Explicit maintenance
     // may optimize only the tables SQLite already identified as useful.
     store.db.run("PRAGMA optimize");
+    await store.close({ checkpoint: false });
+  } else if (workerData.operation === "history") {
+    await store.initialize({ performMigrations: false, initializeRuntimeIndexes: false });
+    await backfillStoreHistory(store.db, { background: true,
+      onResidentReady: () => parentPort.postMessage({type:"migration-progress",step:"residentTimesReady"}),
+      onMessageTimesReady: () => parentPort.postMessage({type:"migration-progress",step:"messageTimesReady"}) });
     await store.close({ checkpoint: false });
   } else if (workerData.operation === "repair") {
     // Share the WAL writer with normal traffic by pruning in short transactions.
@@ -61,11 +69,13 @@ try {
     // cannot cross workerData, so progress travels as postMessage events.
     await store.initialize({
       initializeRuntimeIndexes: false,
+      deferHistoryBackfill: true,
       onMigrationProgress: progress => parentPort?.postMessage({ type: "migration-progress", ...progress })
     });
+    historyPending = !store.db.get("SELECT 1 FROM data_migrations WHERE migration_id='session-event-message-projections-v1'");
     await store.close({ checkpoint: false });
   }
-  parentPort?.postMessage({ ok: true });
+  parentPort?.postMessage({ ok: true, historyPending });
   if (workerData.operation === "migrate") {
     // The upgrade committed its whole result into the WAL (gigabytes of frames
     // on a large Store). Applying them back to the database file is real work,

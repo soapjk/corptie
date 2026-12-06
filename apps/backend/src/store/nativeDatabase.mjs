@@ -1,3 +1,4 @@
+import { isMailboxTimelineInput } from "../application/mailboxTimelinePolicy.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { performance } from "node:perf_hooks";
 import { queryCallerSource, SqliteQueryObservability } from "./queryObservability.mjs";
@@ -16,6 +17,8 @@ export class NativeDatabase {
         quickMessageContribution({ type, text, status, presentation_role, raw_metadata_json }) == null ? 0 : 1);
     this.database.function("corptie_preference_rule_v1", { deterministic: true },
       (content, source, auto, mode, structured, keywords) => JSON.stringify(preferenceRule(content, source, auto, mode, structured, keywords)));
+    this.database.function("corptie_mailbox_input", (id,sessionId,rawMetadataJSON) =>
+      Number(isMailboxTimelineInput({id,sessionId,rawMetadataJSON,type:"userMessage"}, (sql,args) => this.get(sql,args))));
     this.rowsModified = 0;
     this.observability = new SqliteQueryObservability();
     this.writeBlocked = false;

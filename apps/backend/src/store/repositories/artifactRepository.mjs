@@ -72,15 +72,29 @@ export class ArtifactRepository {
     if (status === "approved") clauses.push("v.approval_status = 'approved'");
     if (after) { clauses.push(`(a.${column} < ? OR (a.${column} = ? AND a.artifact_id > ?))`); params.push(after.time, after.time, after.id); }
     return this.selectAll(`SELECT a.*, w.name AS project_name, s.title AS source_title, s.deleted_at AS source_deleted,
-        ${match ? "selected.version AS matched_version,selected.content_hash AS matched_hash," : ""}
-        v.content_hash AS preview_hash, v.mime_type AS preview_mime, v.approval_status AS preview_state
+        ${match ? "selected.version AS matched_version," : ""}
+        v.mime_type AS preview_mime, v.approval_status AS preview_state
       FROM artifacts a ${matchJoin} LEFT JOIN projects w ON w.id = a.project_id
       LEFT JOIN sessions s ON s.id = a.source_session_id
       LEFT JOIN artifact_versions v ON v.artifact_id = a.artifact_id AND v.version = a.current_version
       WHERE ${clauses.join(" AND ")} ORDER BY a.${column} DESC, a.artifact_id LIMIT ? OFFSET ?`, [...params, limit, offset])
       .map(row => ({ ...artifactFromRow(row), projectName: row.project_name, sourceTitle: row.source_title, sourceDeleted: row.source_deleted,
-        ...(match ? { matchedVersion: row.matched_version, matchedHash: row.matched_hash } : {}),
-        previewHash: row.preview_hash, previewMime: row.preview_mime, previewState: row.preview_state }));
+        ...(match ? { matchedVersion: row.matched_version } : {}),
+        previewMime: row.preview_mime, previewState: row.preview_state }));
+  }
+
+  listArtifactContextCandidates(projectId, taskId, sessionId, projectChat, referencedIds) {
+    return this.selectAll(`SELECT * FROM artifacts WHERE project_id=? AND status<>'revoked' AND (
+      (scope='session' AND bound_session_id=?) OR (scope='task' AND bound_task_id IS ?) OR
+      (scope='project' AND (? OR artifact_id IN (SELECT value FROM json_each(?)))))`,
+      [projectId,sessionId,taskId,projectChat ? 1 : 0,JSON.stringify(referencedIds)]).map(artifactFromRow);
+  }
+
+  listArtifactContextVersions(pins) {
+    return this.selectAll(`SELECT v.artifact_id AS artifactId, v.version,
+      v.byte_length AS byteLength, v.mime_type AS mimeType FROM json_each(?) p
+      JOIN artifact_versions v ON v.artifact_id=json_extract(p.value,'$[0]') AND v.version=json_extract(p.value,'$[1]')`,
+      [JSON.stringify(pins)]);
   }
 
   listArtifactsByProject(projectId, { includeRevoked = false, limit = null, offset = 0, query = null } = {}) {
@@ -246,7 +260,7 @@ export class ArtifactRepository {
       }
     }
     const seen = new Set(ranked.map((row) => row.artifact_id));
-    const fallback = this.selectAll(
+    const fallback = ranked.length >= boundedLimit ? [] : this.selectAll(
       `SELECT artifact_id, 1000 AS score FROM artifact_search_fts
        WHERE (? IS NULL OR project_id = ?) AND LOWER(
          title || ' ' || summary || ' ' || kind || ' ' || category_path || ' '
@@ -263,12 +277,12 @@ export class ArtifactRepository {
   createArtifactVersion(input) {
     this.db.run(
       `INSERT INTO artifact_versions (
-         artifact_id, version, content_hash, byte_length, mime_type, storage_key,
+         artifact_id, version, byte_length, mime_type, storage_key,
          source_session_id, source_event_id, supersedes_version, approval_status,
          created_by_actor_id, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        input.artifactId, input.version, input.contentHash, input.byteLength, input.mimeType,
+        input.artifactId, input.version, input.byteLength, input.mimeType,
         input.storageKey ?? null, input.sourceSessionId ?? null, input.sourceEventId ?? null,
         input.supersedesVersion ?? null, input.approvalStatus, input.actorId, input.createdAt
       ]
@@ -309,12 +323,12 @@ export class ArtifactRepository {
     this.db.run(
       `INSERT INTO artifact_references (
          reference_id, artifact_id, project_id, task_id, session_id, relation, required,
-         version_policy, pinned_version, pinned_hash, authorized_by_actor_id, authorized_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         version_policy, pinned_version, authorized_by_actor_id, authorized_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         input.referenceId, input.artifactId, input.projectId, input.taskId ?? null,
         input.sessionId ?? null, input.relation, input.required, input.versionPolicy,
-        input.pinnedVersion, input.pinnedHash, input.actorId, input.authorizedAt
+        input.pinnedVersion, input.actorId, input.authorizedAt
       ]
     );
     this.scheduleSave();
@@ -354,12 +368,12 @@ export class ArtifactRepository {
     this.db.run(
       `INSERT INTO artifact_worker_publish_operations (
          actor_scope_id, project_id, task_id, idempotency_key, request_fingerprint,
-         artifact_id, reference_id, version, content_hash, operation_status, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         artifact_id, reference_id, version, operation_status, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         input.actorScopeId, input.projectId, input.taskId, input.idempotencyKey,
         input.requestFingerprint, input.artifactId, input.referenceId, input.version,
-        input.contentHash, input.operationStatus ?? "completed", input.createdAt
+        input.operationStatus ?? "completed", input.createdAt
       ]
     );
     return this.getArtifactWorkerPublishOperation(input.actorScopeId, input.idempotencyKey);
@@ -423,14 +437,12 @@ export class ArtifactRepository {
     if (!current) return null;
     const has = (key) => Object.prototype.hasOwnProperty.call(patch, key);
     this.db.run(
-      `UPDATE artifact_references SET pinned_version=?, pinned_hash=?, pending_version=?, pending_hash=?,
+      `UPDATE artifact_references SET pinned_version=?, pending_version=?,
        revoked_at=?, revoked_by_actor_id=?, revocation_reason=?, resource_version=resource_version+1
        WHERE reference_id=?`,
       [
         has("pinnedVersion") ? patch.pinnedVersion : current.pinnedVersion,
-        has("pinnedHash") ? patch.pinnedHash : current.pinnedHash,
         has("pendingVersion") ? patch.pendingVersion : current.pendingVersion,
-        has("pendingHash") ? patch.pendingHash : current.pendingHash,
         has("revokedAt") ? patch.revokedAt : current.revokedAt,
         has("revokedByActorId") ? patch.revokedByActorId : current.revokedByActorId,
         has("revocationReason") ? patch.revocationReason : current.revocationReason,
@@ -455,20 +467,20 @@ export class ArtifactRepository {
     );
   }
 
-  listArtifactAudit(projectId, artifactId = null) {
+  listArtifactAudit(projectId, artifactId = null, limit = null) {
     return this.selectAll(
       `SELECT * FROM artifact_audit_events WHERE project_id IS ? ${artifactId ? "AND artifact_id = ?" : ""}
-       ORDER BY created_at DESC`,
-      artifactId ? [projectId, artifactId] : [projectId]
+       ORDER BY created_at DESC ${limit == null ? "" : "LIMIT ?"}`,
+      [projectId, ...(artifactId ? [artifactId] : []), ...(limit == null ? [] : [limit])]
     ).map(artifactAuditFromRow);
   }
 
   createArtifactContentOperation(input) {
     this.db.run(
       `INSERT INTO artifact_content_operations (
-         operation_id, artifact_id, version, content_hash, temp_path, final_path, status, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, 'prepared', ?, ?)`,
-      [input.operationId, input.artifactId, input.version, input.contentHash, input.tempPath,
+         operation_id, artifact_id, version, temp_path, final_path, status, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, 'prepared', ?, ?)`,
+      [input.operationId, input.artifactId, input.version, input.tempPath,
         input.finalPath, input.createdAt, input.createdAt]
     );
   }
@@ -489,10 +501,10 @@ export class ArtifactRepository {
   recordArtifactUsage(input) {
     this.db.run(
       `INSERT INTO artifact_usage_events (
-         usage_id, artifact_id, version, content_hash, actor_id, session_id, task_id,
+         usage_id, artifact_id, version, actor_id, session_id, task_id,
          operation, byte_offset, byte_length, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [input.usageId, input.artifactId, input.version, input.contentHash, input.actorId,
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [input.usageId, input.artifactId, input.version, input.actorId,
         input.sessionId, input.taskId ?? null, input.operation, input.byteOffset ?? 0,
         input.byteLength ?? 0, input.createdAt]
     );
@@ -567,11 +579,11 @@ export class ArtifactRepository {
     this.db.run(
       `INSERT OR IGNORE INTO artifact_read_receipts (
          read_receipt_id, logical_session_id, provider_binding_id, turn_execution_id,
-         artifact_id, version, content_hash, byte_offset, byte_length, format,
+         artifact_id, version, byte_offset, byte_length, format,
          reference_id, authorization_revision, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [input.readReceiptId, input.logicalSessionId, input.providerBindingId, input.turnExecutionId,
-        input.artifactId, input.version, input.contentHash, input.byteOffset, input.byteLength,
+        input.artifactId, input.version, input.byteOffset, input.byteLength,
         input.format, input.referenceId, input.authorizationRevision, input.createdAt]
     );
     const row = this.selectOne(
@@ -594,11 +606,11 @@ export class ArtifactRepository {
     return Boolean(this.selectOne(
       `SELECT 1 FROM artifact_read_receipts
        WHERE logical_session_id=? AND provider_binding_id=? AND turn_execution_id=?
-         AND artifact_id=? AND version=? AND content_hash=?
+         AND artifact_id=? AND version=?
          AND reference_id=? AND authorization_revision=?
          AND format='text' AND byte_offset + byte_length = ? LIMIT 1`,
       [input.logicalSessionId, input.providerBindingId, input.turnExecutionId,
-        input.artifactId, input.version, input.contentHash,
+        input.artifactId, input.version,
         input.referenceId, input.authorizationRevision, input.offset]
     ));
   }
@@ -629,9 +641,9 @@ export class ArtifactRepository {
   appendArtifactStorageAudit(input) {
     this.db.run(
       `INSERT OR IGNORE INTO artifact_storage_audit_events (
-         audit_id, action, storage_key, content_hash, byte_length, details_json, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [input.auditId, input.action, input.storageKey, input.contentHash, input.byteLength,
+         audit_id, action, storage_key, byte_length, details_json, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?)`,
+      [input.auditId, input.action, input.storageKey, input.byteLength,
         JSON.stringify(input.details ?? {}), input.createdAt]
     );
   }
@@ -643,7 +655,6 @@ export class ArtifactRepository {
       auditId: row.audit_id,
       action: row.action,
       storageKey: row.storage_key,
-      contentHash: row.content_hash,
       byteLength: Number(row.byte_length),
       details: parseJson(row.details_json, {}),
       createdAt: row.created_at
@@ -689,7 +700,6 @@ function artifactVersionFromRow(row) {
   return {
     artifactId: row.artifact_id,
     version: Number(row.version),
-    contentHash: row.content_hash,
     byteLength: Number(row.byte_length),
     mimeType: row.mime_type,
     storageKey: row.storage_key ?? null,
@@ -713,9 +723,7 @@ function artifactReferenceFromRow(row) {
     required: Boolean(row.required),
     versionPolicy: row.version_policy,
     pinnedVersion: Number(row.pinned_version),
-    pinnedHash: row.pinned_hash,
     pendingVersion: row.pending_version == null ? null : Number(row.pending_version),
-    pendingHash: row.pending_hash ?? null,
     authorizedByActorId: row.authorized_by_actor_id,
     authorizedAt: row.authorized_at,
     revokedAt: row.revoked_at ?? null,
@@ -768,7 +776,6 @@ function artifactReadReceiptFromRow(row) {
     turnExecutionId: row.turn_execution_id,
     artifactId: row.artifact_id,
     version: Number(row.version),
-    contentHash: row.content_hash,
     byteOffset: Number(row.byte_offset),
     byteLength: Number(row.byte_length),
     format: row.format,

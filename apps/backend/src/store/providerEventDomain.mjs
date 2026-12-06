@@ -160,7 +160,13 @@ export function createProviderEventDomain(store, { terminal }) {
   }
 
   function ingestProviderObservation({ entry, event }) {
-    if (!readProviderTurnContext(entry).isCurrent) return { status: "stale", event };
+    const current = store.selectOne(`SELECT 1 FROM provider_thread_bindings b
+      JOIN logical_sessions l ON l.logical_session_id=b.logical_session_id AND l.active_thread_id=b.provider_thread_id
+      JOIN session_turns t ON t.session_id=l.legacy_session_id AND t.binding_id=b.binding_id
+      WHERE b.binding_id=? AND b.routing_version=? AND b.provider_id=? AND b.provider_session_id=?
+        AND l.deleted_at IS NULL AND l.legacy_session_id=? AND t.turn_id=? AND t.execution_status IN ('running','blocked')
+      LIMIT 1`, [entry.bindingId,entry.routingVersion,entry.providerId,entry.providerSessionId,entry.sessionId,entry.turnId]);
+    if (!current) return { status: "stale", event };
     if (event.bindingId !== entry.bindingId || event.turnId !== entry.turnId
       || event.providerId !== entry.providerId || event.providerSessionId !== entry.providerSessionId
       || event.routingVersion !== entry.routingVersion) {

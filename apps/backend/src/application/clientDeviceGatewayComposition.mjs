@@ -72,7 +72,8 @@ export function startClientDeviceGateway({
       respondToSessionChannelRequest: resolveSessionChannelRequest,
       onReceiptChanged: (deviceId, receipt) => getClientDeviceGateway()?.events.publishReceipt(deviceId, receipt),
       markRead: async (sessionId, throughSequence) => {
-        const receipt = await messageStore.markSessionMessagesRead(sessionId, throughSequence);
+        const { changed, ...receipt } = await messageStore.markSessionMessagesRead(sessionId, throughSequence, true);
+        if (!changed) return receipt;
         setImmediate(publishStateChangesIfNeeded);
         getClientDeviceGateway()?.events.invalidate({ inventory: true });
         return receipt;

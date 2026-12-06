@@ -19,7 +19,7 @@ export function messageArtifactPins(text, presentationText, metadata) {
   const pins = [...linkedArtifactVersions(text), ...linkedArtifactVersions(presentationText)];
   for (const file of [metadata?.artifacts, metadata?.attachments, metadata?.images].flatMap(value => Array.isArray(value) ? value : [])) {
     if (typeof file?.artifactId !== "string" || !file.artifactId.startsWith("artifact:")) continue;
-    if (Number.isSafeInteger(file.version) && file.version > 0 && /^[a-f0-9]{64}$/.test(file.contentHash)) {
+    if (Number.isSafeInteger(file.version) && file.version > 0) {
       pins.push({ artifactId: file.artifactId, version: file.version, contentHash: file.contentHash });
     }
   }
@@ -30,16 +30,16 @@ export function messageArtifactPins(text, presentationText, metadata) {
 // grant access, invent a version or change an Artifact's visibility.
 export function storeArtifactPins(db, kind, sourceId, sourcePart, projectId, pins) {
   for (const pin of pins) {
-    db.run(`INSERT OR IGNORE INTO artifact_consumer_pins(kind,source_id,source_part,artifact_id,version,content_hash)
-      SELECT ?,?,?,a.artifact_id,v.version,v.content_hash FROM artifacts a JOIN artifact_versions v
+    db.run(`INSERT OR IGNORE INTO artifact_consumer_pins(kind,source_id,source_part,artifact_id,version)
+      SELECT ?,?,?,a.artifact_id,v.version FROM artifacts a JOIN artifact_versions v
       ON v.artifact_id=a.artifact_id AND v.version=COALESCE(?,a.approved_version,a.current_version)
-      WHERE a.artifact_id=? AND a.project_id IS ? AND a.status!='revoked' AND (? IS NULL OR v.content_hash=?)`,
-    [kind, sourceId, sourcePart, pin.version ?? null, pin.artifactId, projectId, pin.contentHash ?? null, pin.contentHash ?? null]);
+      WHERE a.artifact_id=? AND a.project_id IS ? AND a.status!='revoked'`,
+    [kind, sourceId, sourcePart, pin.version ?? null, pin.artifactId, projectId]);
   }
 }
 
 export function indexedMessagePins(store, sessionId, messageId) {
-  return store.selectAll(`SELECT artifact_id AS artifactId,version,content_hash AS contentHash
+  return store.selectAll(`SELECT artifact_id AS artifactId,version
     FROM artifact_consumer_pins WHERE kind='message' AND source_id=? AND source_part=?`, [sessionId,messageId]);
 }
 
@@ -55,7 +55,7 @@ export function resolveMessagePins(parsed, previous) {
 export function replaceMessagePins(store, sessionId, id, projectId, parsed) {
   const previous = indexedMessagePins(store, sessionId, id);
   const next = resolveMessagePins(parsed, previous);
-  const key = pin => JSON.stringify([pin.artifactId,pin.version,pin.contentHash]);
+  const key = pin => JSON.stringify([pin.artifactId,pin.version]);
   const wanted = new Set(next.map(key)), existing = new Set(previous.map(key));
   for (const pin of previous) if (!wanted.has(key(pin))) store.db.run(
     "DELETE FROM artifact_consumer_pins WHERE kind='message' AND source_id=? AND source_part=? AND artifact_id=? AND version=?",
@@ -67,9 +67,9 @@ export function indexDocumentPins(store, id, version, projectId, mime, buffer, a
   if (attachments != null) {
     if (!Array.isArray(attachments)) throw new TypeError("attachments must be a list of immutable Artifact versions");
     for (const pin of attachments) {
-      const valid = typeof pin?.artifactId === "string" && Number.isSafeInteger(pin.version) && /^[a-f0-9]{64}$/.test(pin.contentHash)
+      const valid = typeof pin?.artifactId === "string" && Number.isSafeInteger(pin.version)
         && store.selectOne(`SELECT 1 FROM artifacts a JOIN artifact_versions v USING(artifact_id) WHERE a.artifact_id=?
-          AND a.project_id IS ? AND a.status!='revoked' AND v.version=? AND v.content_hash=?`, [pin.artifactId, projectId, pin.version, pin.contentHash]);
+          AND a.project_id IS ? AND a.status!='revoked' AND v.version=?`, [pin.artifactId, projectId, pin.version]);
       if (!valid) throw Object.assign(new Error("附件缺少本项目可读取的固定版本。"), { code: "ARTIFACT_ATTACHMENT_INVALID", statusCode: 400 });
     }
     storeArtifactPins(store.db, "document", id, String(version), projectId, attachments);

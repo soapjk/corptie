@@ -251,7 +251,9 @@ export class SceneApplicationService {
   }
 
   listForSession(sessionId) {
-    return this.listScenes().filter(scene => this.sessionCanAccess(scene.instanceId, sessionId));
+    return this.store.selectAll(`SELECT s.* FROM scene_session_bindings b
+      JOIN scene_instances s ON s.instance_id=b.instance_id WHERE b.session_id=? AND s.status<>'archived'
+      ORDER BY s.updated_at DESC,s.instance_id`, [sessionId]).map(presentScene);
   }
 
   readViewForSession(sessionId, instanceId, viewId, options) {

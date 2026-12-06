@@ -1143,12 +1143,12 @@
       "task-information": {
         "fields": {
           "title": "日期业务",
-          "state": "只读 Task 定义",
-          "body": "描述\n\n只读日期与列表验证\n\n验收标准\n\n\n\n验证标准\n\n"
+          "state": "",
+          "body": ""
         },
         "collections": {},
         "actions": {},
-        "hash": "sha256:fe443e15b96e19e2289772c54247faf175e9b54c0fb70c1f33f3beca698ce25c",
+        "hash": "sha256:5633f98074a79ae0d5927f674ce4ba396ad851d8bed953f0695043a787c58cc1",
         "revision": 1
       },
       "business-focusTasks": {
@@ -1199,7 +1199,7 @@
         "fields": {
           "title": "Artifact",
           "state": "",
-          "body": "固定 Artifact\n\n固定版本：2\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\nrequired\n\n待确认版本：3 / bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          "body": "固定 Artifact\n\n固定版本：2\n\n已关联\n\nrequired\n\n待确认版本：3"
         },
         "collections": {
           "resources": {
@@ -1218,7 +1218,7 @@
           }
         },
         "actions": {},
-        "hash": "sha256:cc80a46fbe99a945028f70f31f519544701abb16d70252dadd261958ec76f550",
+        "hash": "sha256:058227fcd3b16b05ae092d602315d0f13912e7f4897eccef319be2cdb4dec81e",
         "revision": 1
       },
       "business-memories": {
@@ -1466,7 +1466,7 @@
         "fields": {
           "title": "Provider 能力",
           "state": "",
-          "body": "fixture-model\n\nProvider\n\n可用\n\nsession.create\n\nsession.fork\n\nsession.fork.whileBusy\n\nsession.resume\n\nsession.delete\n\nsession.restart\n\nsession.disconnect\n\nsession.rename\n\nsession.execution.prepare\n\nsession.binding.probe\n\nturn.execution.probe\n\nsession.recovery.stabilize\n\nsession.failedBinding.recover\n\nconversation.send\n\nconversation.command\n\nconversation.send.image\n\nconversation.clear\n\nconversation.interrupt\n\nconversation.approve\n\nconversation.userInput\n\nexecution.plan.events\n\nconfiguration.model.list\n\nconfiguration.validate\n\nconnection.test\n\nconfiguration.model.switch\n\nconfiguration.reasoning.switch\n\nconfiguration.permissions.update\n\nworkspace.transition\n\nworkspace.bind\n\nbackground.prompt\n\nusage.account.read\n\nusage.session.read\n\ntools.attach\n\nagent.skills.lazyLoad\n\nagent.skills.mcpDependencies\n\nturn.changes.manage"
+          "body": "fixture-model\n\nProvider\n\n可用\n\nsession.runtime.warmup\n\nsession.create\n\nsession.fork\n\nsession.fork.whileBusy\n\nsession.resume\n\nsession.delete\n\nsession.restart\n\nsession.worktreeProcesses\n\nsession.disconnect\n\nsession.rename\n\nsession.execution.prepare\n\nsession.binding.probe\n\nturn.history.reconcile\n\nturn.execution.probe\n\nsession.recovery.stabilize\n\nsession.failedBinding.recover\n\nconversation.send\n\nconversation.command\n\nconversation.send.image\n\nconversation.clear\n\nconversation.interrupt\n\nconversation.approve\n\nconversation.userInput\n\nexecution.plan.events\n\nconfiguration.model.list\n\nconfiguration.validate\n\nconnection.test\n\nconfiguration.model.switch\n\nconfiguration.reasoning.switch\n\nconfiguration.serviceTier.switch\n\nconfiguration.permissions.update\n\nworkspace.transition\n\nworkspace.bind\n\nbackground.prompt\n\nusage.account.scope\n\nusage.account.read\n\nusage.session.read\n\ntools.attach\n\nagent.skills.lazyLoad\n\nagent.skills.mcpDependencies\n\nturn.changes.manage"
         },
         "collections": {
           "resources": {
@@ -1485,7 +1485,7 @@
           }
         },
         "actions": {},
-        "hash": "sha256:290ef671b0f8eb55d2eaa51cda6277fa159620fd30f50588d078d904bb646cd2",
+        "hash": "sha256:37e41966eda6e79dc11efa7f8002a858c48ded847db2f2c365583f726fcd1225",
         "revision": 1
       },
       "business-turn": {
@@ -1569,7 +1569,7 @@
       "hash": "sha256:30112bb28d48e8d7fd7cfdebf74d3ebda4ae5ddd84dbcef44e062b9219554531",
       "revision": 1
     },
-    "stateHash": "sha256:6354c06ed20f949e3130ac33d9c78e4cc3d69e93e1d0f6e260f51804a40530ea"
+    "stateHash": "sha256:5e39144b2eaa9deb3f5db89630e798125042306c78c56d63aab129a147cc7924"
   },
   "commit": {
     "protocolVersion": 2,
@@ -1578,8 +1578,8 @@
     "generation": "business-date-fixture-v1",
     "baseRevision": 1,
     "revision": 2,
-    "baseStateHash": "sha256:6354c06ed20f949e3130ac33d9c78e4cc3d69e93e1d0f6e260f51804a40530ea",
-    "resultStateHash": "sha256:08ab57ee705c0c6afef12080f479b9286d7921efc22677fdeb2dbaeebdbf1e7a",
+    "baseStateHash": "sha256:5e39144b2eaa9deb3f5db89630e798125042306c78c56d63aab129a147cc7924",
+    "resultStateHash": "sha256:c7771aeffb752fe5a8ebe938ada7cf516731ead302512933dd7a28a3cd15f173",
     "templates": {},
     "manifestChange": null,
     "instanceChanges": [
@@ -1611,7 +1611,7 @@
     ],
     "removeInstanceIds": []
   },
-  "expectedStateHash": "sha256:08ab57ee705c0c6afef12080f479b9286d7921efc22677fdeb2dbaeebdbf1e7a",
+  "expectedStateHash": "sha256:c7771aeffb752fe5a8ebe938ada7cf516731ead302512933dd7a28a3cd15f173",
   "expectedDateInstants": {
     "2026-03-08T01:59:59-08:00": "2026-03-08T09:59:59.000Z",
     "2026-03-08T03:00:00-07:00": "2026-03-08T10:00:00.000Z",

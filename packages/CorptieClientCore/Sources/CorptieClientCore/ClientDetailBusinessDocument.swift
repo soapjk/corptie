@@ -144,7 +144,6 @@ public struct ClientDetailBusinessArtifact: Decodable, Equatable, Identifiable, 
     public let title: String
     public let summary: String
     public let version: Int?
-    public let contentHash: String
     public let readAvailable: Bool
 }
 public struct ClientDetailBusinessArtifacts: Decodable, Equatable, Sendable {
@@ -252,8 +251,7 @@ public struct ClientDetailBusinessCard: Decodable, Equatable, Identifiable, Send
             guard list.items.count <= 20, Set(list.items.map(\.id)).count == list.items.count else { throw ClientDetailFailure.limit }
             for row in list.items {
                 guard !row.id.isEmpty, validText(row.title), validText(row.summary),
-                      !row.readAvailable || (row.version.map { $0 > 0 } == true && row.contentHash.count == 64
-                        && row.contentHash.allSatisfy({ "0123456789abcdef".contains($0) })) else { throw ClientDetailFailure.invalidGraph }
+                      !row.readAvailable || row.version.map({ $0 > 0 }) == true else { throw ClientDetailFailure.invalidGraph }
             }
             guard actions.filter({ $0.kind == "navigation" }).allSatisfy({ action in action.operation == "resource.open"
                 && action.target?.resourceType == "artifact" && list.items.contains { $0.id == action.target?.id && $0.readAvailable } }) else {

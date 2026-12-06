@@ -23,11 +23,9 @@ export function buildArtifactContextIndex({ store, session } = {}) {
   if (!store || !projectId || !sessionId || !["worker", "projectChat"].includes(sessionKind)) {
     return emptyIndex(sessionKind);
   }
-  const references = store.listArtifactReferences({ includeRevoked: false }).filter((reference) =>
-    reference.projectId === projectId
-    && ((reference.sessionId && reference.sessionId === sessionId)
-      || (sessionKind === "worker" && reference.taskId && reference.taskId === taskId))
-  );
+  const scoped = store.listArtifactReferences({ sessionId });
+  if (sessionKind === "worker" && taskId) scoped.push(...store.listArtifactReferences({ taskId }));
+  const references = new Map(scoped.filter(ref => ref.projectId === projectId).map(ref => [ref.referenceId,ref])).values();
   const byArtifact = new Map();
   for (const reference of references) {
     const group = byArtifact.get(reference.artifactId) ?? [];
@@ -35,20 +33,20 @@ export function buildArtifactContextIndex({ store, session } = {}) {
     byArtifact.set(reference.artifactId, group);
   }
   const candidates = [];
-  for (const artifact of store.listArtifactsByProject(projectId)) {
-    const artifactId = artifact.artifactId;
-    if (artifact.scope === "session" && artifact.boundSessionId !== sessionId) continue;
-    if (artifact.scope === "task" && artifact.boundTaskId !== taskId) continue;
-    const activeReferences = byArtifact.get(artifactId) ?? [];
-    if (!artifact || artifact.projectId !== projectId || artifact.status === "revoked") continue;
-    // Project access is not evidence that a document belongs in this Task's prompt.
-    if (sessionKind === "worker" && artifact.scope === "project" && activeReferences.length === 0) continue;
-    const pin = activeReferences.length > 0
-      ? canonicalPin(activeReferences)
+  const artifacts = store.listArtifactContextCandidates(projectId, taskId, sessionId, sessionKind === "projectChat", [...byArtifact.keys()]);
+  const pinned = [];
+  for (const artifact of artifacts) {
+    const activeReferences = byArtifact.get(artifact.artifactId) ?? [];
+    const pin = activeReferences.length ? canonicalPin(activeReferences)
       : { pinnedVersion: artifact.approvedVersion ?? artifact.currentVersion, pinnedHash: null };
-    if (!pin?.pinnedVersion) continue;
-    const version = store.getArtifactVersion(artifactId, pin.pinnedVersion);
-    if (!version || (pin.pinnedHash && version.contentHash !== pin.pinnedHash)) continue;
+    if (pin?.pinnedVersion) pinned.push({ artifact, activeReferences, pin });
+  }
+  const versions = new Map(store.listArtifactContextVersions(pinned.map(({artifact,pin}) =>
+    [artifact.artifactId,pin.pinnedVersion])).map(version => [version.artifactId,version]));
+  for (const { artifact, activeReferences, pin } of pinned) {
+    const artifactId = artifact.artifactId;
+    const version = versions.get(artifactId);
+    if (!version) continue;
     const summary = boundArtifactSummary(artifact.summary);
     const pending = canonicalPending(activeReferences);
     candidates.push({
@@ -120,7 +118,7 @@ export function artifactIndexOrder(left, right) {
 
 function canonicalPin(references) {
   const pins = new Map(references.map((reference) => [
-    `${reference.pinnedVersion}:${reference.pinnedHash}`,
+    `${reference.pinnedVersion}`,
     { pinnedVersion: reference.pinnedVersion, pinnedHash: reference.pinnedHash }
   ]));
   if (pins.size !== 1) return null;
@@ -129,8 +127,8 @@ function canonicalPin(references) {
 
 function canonicalPending(references) {
   const pending = references
-    .filter((reference) => reference.pendingVersion != null && reference.pendingHash)
-    .sort((left, right) => right.pendingVersion - left.pendingVersion || left.pendingHash.localeCompare(right.pendingHash))[0];
+    .filter((reference) => reference.pendingVersion != null)
+    .sort((left, right) => right.pendingVersion - left.pendingVersion)[0];
   return pending ? { version: pending.pendingVersion, contentHash: pending.pendingHash } : null;
 }
 

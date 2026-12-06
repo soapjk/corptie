@@ -1,8 +1,12 @@
 import { isDirectUserMessageSource } from "../application/directUserTaskCreationAuthorization.mjs";
 import { sessionEventFromRow } from "./sessionEventRow.mjs";
 
-export const memoryMessageEventPredicate = `(type IN ('SessionUserMessageCreated', 'user.message.accepted', 'assistant.message.completed')
-  OR (type = 'turn.completed' AND has_agent_message = 1))`;
+export function memoryMessagePredicate(alias = "") {
+  const prefix = alias ? alias + "." : "";
+  return `(${prefix}type IN ('SessionUserMessageCreated', 'user.message.accepted', 'assistant.message.completed')
+    OR (${prefix}type='turn.completed' AND ${prefix}has_agent_message=1))`;
+}
+export const memoryMessageEventPredicate = memoryMessagePredicate();
 
 const visibleItem = `(i.type = 'userMessage' OR (i.type = 'agentMessage' AND i.presentation_role = 'final_answer'))
   AND (CASE WHEN json_valid(i.raw_metadata_json) THEN json_extract(i.raw_metadata_json, '$.withdrawnMessage') END) IS NULL

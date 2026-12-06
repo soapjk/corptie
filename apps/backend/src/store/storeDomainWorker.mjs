@@ -1,3 +1,4 @@
+import { effectiveSessionArchivedSQL } from "./storedSessionProjection.mjs";
 import { createPlatformOperationDatabase } from "./platformOperationDatabase.mjs";
 import { createBenchmarkDatabase } from "./benchmarkDatabase.mjs";
 import { readFailedStartupAllocation, readTaskStartupWorktree, readTaskWorktreeOccupancy } from "./taskWorktreeInspectionDomain.mjs";
@@ -198,7 +199,8 @@ handlers = {
     const assignments = new Map(store.listFeishuAssignments().map(row => [row.botId, row]));
     return store.listFeishuBots().map(bot => ({...bot, assignment:assignments.get(bot.id) ?? null, bindings:store.listFeishuBindings(bot.id)}));
   },
-  readFeishuEnabledAssignmentBots: () => store.listFeishuAssignments().filter(a => store.getFeishuBot(a.botId)?.enabled).map(a => a.botId),
+  readFeishuEnabledAssignmentBots: () => store.selectAll("SELECT a.bot_id FROM feishu_session_assignments a JOIN feishu_bots b ON b.id=a.bot_id WHERE b.enabled=1").map(row => row.bot_id),
+  readEnabledFeishuAssignments: () => store.selectAll("SELECT a.bot_id AS botId,a.session_id AS sessionId FROM feishu_session_assignments a JOIN feishu_bots b ON b.id=a.bot_id WHERE b.enabled=1"),
   advanceFeishuDeliveryCursor(sessionId, sequence) {
     const assignment = store.getFeishuAssignmentForSession(sessionId);
     if (!assignment || !store.getFeishuBot(assignment.botId)?.enabled) return null;
@@ -270,11 +272,8 @@ handlers = {
       .filter(session => session.external?.provider === providerId && session.external.threadId)
       .map(session => session.external.threadId));
   },
-  listProviderActiveThreads(providerId) {
-    return store.listSessions().filter(session => session.external?.provider === providerId
-      && (session.external.activeTurnId || session.activeTurnId || session.rawStatus?.activeTurnId))
-      .map(session => session.external.threadId ?? session.id);
-  },
+  listProviderActiveThreads: providerId => activeProviderThreads(providerId, false),
+  hasProviderActiveThread: providerId => activeProviderThreads(providerId, true),
   providerHasActiveRun(providerId) {
     return store.listSessions().some(session => session.external?.provider === providerId && sessionHasActiveRun(session));
   },
@@ -315,6 +314,7 @@ handlers = {
     if (notifications) notifications.timelines.set(change.sessionId, change);
     else if (workerData.maintainQuickMessageIndex && change.quickMessagesGlobalChanged) parentPort.postMessage({type: "indexTimelineChanged", change});
   });
+  if (workerData.kind === "write") store.scheduleArtifactIndex = () => parentPort.postMessage({ type: "artifactIndexChanged" });
   initialized = true;
   parentPort.postMessage({ type: "ready" });
 
@@ -378,16 +378,22 @@ if (initialized) parentPort.on("message", message => {
     // positive proof that SQLite rolled the write back. The encoded payload is
     // reused for the RPC response so a reconnecting reader hands the caller the
     // original result rather than a placeholder.
+    const started = performance.now();
+    let serializationMs = 0;
     let encoded = null;
     const result = operation.kind === "write"
       ? store.runInTransaction(() => {
           const value = execute();
+          const beforeEncode = performance.now();
           try { encoded = JSON.stringify({ value }); } catch { encoded = null; }
+          serializationMs = performance.now() - beforeEncode;
           recordStoreWriteReceipt(store, message.requestId, operation.method, encoded);
           return value;
         })
       : readSnapshot(execute);
     committed = operation.kind === "write";
+    const databaseMs = Math.round(performance.now() - started - serializationMs);
+    const beforePayload = performance.now();
     if (!committed) encoded = JSON.stringify({ value: result });
     if (encoded === null) {
       throw storeDomainError("STORE_WRITE_COMMITTED_RESULT_UNENCODABLE",
@@ -402,6 +408,7 @@ if (initialized) parentPort.on("message", message => {
         committed ? { committed: true, retryable: false } : {});
     }
     parentPort.postMessage({ type: "result", requestId: message.requestId, committed,
+      timings: { databaseMs, serializationMs: Math.round(serializationMs + performance.now() - beforePayload), resultBytes: payload.byteLength },
       notifications: committed ? committedNotifications(message.method) : undefined, payload }, [payload.buffer]);
   } catch (error) {
     if (error?.databaseConnectionInvalid) {
@@ -446,6 +453,24 @@ function assertMessageAdmission(input) {
   }
 }
 
+function activeProviderThreads(providerId, existsOnly) {
+  const raw = "CASE WHEN json_valid(sessions.raw_json) THEN sessions.raw_json ELSE '{}' END";
+  const thread = `CASE WHEN json_extract(${raw},'$.awaitingStartupBinding') THEN sessions.id
+    ELSE COALESCE(b.provider_thread_id,json_extract(${raw},'$.threadId'),
+      CASE WHEN ?='codex-app-server' AND substr(sessions.id,1,6)='codex:' THEN substr(sessions.id,7) ELSE sessions.id END) END`;
+  const sql = `SELECT ${existsOnly ? "1" : thread + " AS threadId"} FROM sessions
+    LEFT JOIN logical_sessions l ON l.legacy_session_id=sessions.id AND l.deleted_at IS NULL
+    LEFT JOIN provider_thread_bindings b ON b.provider_thread_id=l.active_thread_id
+      AND b.logical_session_id=l.logical_session_id AND b.state='active'
+    WHERE sessions.deleted_at IS NULL AND COALESCE(b.provider_id,sessions.provider)=?
+      AND ${effectiveSessionArchivedSQL()}=0 AND COALESCE(json_extract(${raw},'$.activeTurnId'),'')<>''
+      AND NOT EXISTS (SELECT 1 FROM coordination_shadow_sessions sh JOIN logical_sessions sl ON sl.logical_session_id=sh.shadow_session_id WHERE sl.legacy_session_id=sessions.id)
+      AND NOT EXISTS (SELECT 1 FROM coordination_requests rq JOIN logical_sessions rl ON rl.logical_session_id=rq.shadow_session_id WHERE rl.legacy_session_id=sessions.id)
+    ${existsOnly ? "LIMIT 1" : "ORDER BY sessions.pinned DESC,sessions.sort_order ASC,sessions.updated_at DESC"}`;
+  return existsOnly ? Boolean(store.selectOne(sql,[providerId])) : store.selectAll(sql,[providerId,providerId]).map(row => row.threadId);
+}
+
 function committedNotifications(method) {
-  return { stateDirty: !["advanceSessionErasure","drainSessionErasurePage"].includes(method) || notifications.stateDirty, timelines: [...notifications.timelines.values()], productEvents: notifications.productEvents };
+  return { feishuAssignmentsChanged: ["assignFeishuSession", "releaseFeishuAssignment", "deleteFeishuBot", "revokeFeishuBinding", "updateFeishuBot"].includes(method),
+    stateDirty: !["advanceSessionErasure","drainSessionErasurePage","markSessionMessagesRead","drainArtifactIndexJobs","appendArtifactSearchBody"].includes(method) || notifications.stateDirty, timelines: [...notifications.timelines.values()], productEvents: notifications.productEvents };
 }

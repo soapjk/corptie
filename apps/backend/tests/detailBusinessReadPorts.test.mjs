@@ -18,7 +18,7 @@ test("references and Artifact metadata never expose paths/URLs/content; fixed pe
   const references = await ports.references.read(scope, identity), artifacts = await ports.artifacts.read(scope, identity);
   assert.doesNotMatch(JSON.stringify({ references, artifacts }), /private|evil|secret|locator|storageKey/);
   assert.equal(artifacts.items[0].version, 2);
-  assert.equal(artifacts.items[0].contentHash, hash);
+  assert.equal(artifacts.items[0].contentHash, undefined);
   assert.equal(artifacts.items[0].references[0].pendingVersion, 8);
   assert.equal(artifacts.items[0].references[0].required, true);
   assert.equal(artifacts.items[0].readAvailable, true);

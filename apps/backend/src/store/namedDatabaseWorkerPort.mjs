@@ -32,7 +32,14 @@ export class NamedDatabaseQueue {
 
   reportSlow(request, detail) {
     if (!this.onSlowOperation) return;
-    const signal = { kind: request.kind, method: request.method, requestId: request.requestId, ...detail };
+    const caller = request.method === "artifactSearch" ? request.args?.[0] : null;
+    const active = detail.outcome === "queue_timeout" ? this.slots.flatMap(slot => {
+      const running = slot?.current;
+      return running ? [{ method: running.method, requestId: running.requestId, elapsedMs: Date.now() - running.startedAt }] : [];
+    }) : null;
+    const signal = { kind: request.kind, method: request.method, requestId: request.requestId,
+      ...(active ? { active, queueDepth: this.queue.length } : {}),
+      ...(caller ? { callerKind: caller.kind, sessionId: caller.sessionId, taskId: caller.taskId } : {}), ...detail };
     try { this.onSlowOperation(signal); } catch { /* observability cannot change store behavior */ }
   }
 
@@ -318,6 +325,7 @@ export class NamedDatabaseQueue {
       notify(this.options.committed, {stateDirty: false, timelines: [message.change]});
       return;
     }
+    if (this.kind === "write" && message?.type === "artifactIndexChanged") { this.options.onArtifactIndexChanged?.(); return; }
     if (message?.type === "fatal") { this.retire(slot, fromWire(message.error)); return; }
     if (message?.type === "activeMessageReserved" && slot.current?.method === "admitUserMessage"
         && message.requestId === slot.current.requestId) {
@@ -334,13 +342,19 @@ export class NamedDatabaseQueue {
     if (request.startedAt) {
       const executionMs = Date.now() - request.startedAt;
       if (executionMs >= this.slowOperationMs) {
-        this.reportSlow(request, { outcome: "slow_execution", queueWaitMs: request.queueWaitMs ?? 0, executionMs });
+        this.reportSlow(request, { outcome: "slow_execution", queueWaitMs: request.queueWaitMs ?? 0, executionMs, ...message.timings });
       }
     }
     if (this.kind === "write" && message.committed) notify(this.options.committed, message.notifications);
     if (message.error) request.finish(fromWire(message.error));
     else {
-      try { request.finish(null, JSON.parse(new TextDecoder().decode(message.payload)).value); }
+      try {
+        const started = performance.now();
+        const value = JSON.parse(new TextDecoder().decode(message.payload)).value;
+        const decodeMs = Math.round(performance.now() - started);
+        if (decodeMs >= this.slowOperationMs) this.reportSlow(request, { outcome: "slow_decode", decodeMs, ...message.timings });
+        request.finish(null, value);
+      }
       catch {
         // message.committed is the Worker's own statement about the transaction,
         // so the broken frame never turns a committed write into a retry.

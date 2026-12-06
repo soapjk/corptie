@@ -1,5 +1,4 @@
 import Foundation
-import CryptoKit
 import OSLog
 
 /// A reference, not filesystem authority. The backend validates the exact owning message.
@@ -71,13 +70,7 @@ public extension ClientSessionAPI {
         let log = Logger(subsystem: "com.corptie.client", category: "ImageDownload")
         log.info("Image request started: request=\(requestID, privacy: .public)")
         let data = try await transport.imageData(for: request, transfer: resource.variant == .original ? transfer : nil, preview: resource.variant == .preview, progress: progress)
-        if resource.variant == .original, case .messageReference(let destination) = resource.source,
-           let url = URLComponents(string: destination), url.scheme == "artifact",
-           let expected = url.queryItems?.first(where: { $0.name == "hash" })?.value {
-            let actual = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-            guard actual == expected else { throw URLError(.cannotDecodeContentData) }
-        }
-        log.info("Image verified: request=\(requestID, privacy: .public) bytes=\(data.count)")
+        log.info("Image received: request=\(requestID, privacy: .public) bytes=\(data.count)")
         return data
     }
 }

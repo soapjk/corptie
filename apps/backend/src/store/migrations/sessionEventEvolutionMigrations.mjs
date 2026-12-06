@@ -1,3 +1,4 @@
+import { memoryMessagePredicate } from "../memoryMessageSources.mjs";
 import { agentMessageEventSQL, formalMessageEventSQL } from "../sessionEventSemantics.mjs";
 
 export function migrateSessionEventStorage({ ensureColumn, migrateSessionEventAgentMessageFlag, db, migrateCanonicalCompletionAgentMessageFlag, runDataMigrationOnce, hadSessionReadReceipts }) {
@@ -18,11 +19,32 @@ export function migrateSessionEventStorage({ ensureColumn, migrateSessionEventAg
     migrateCanonicalCompletionAgentMessageFlag();
     db.run("CREATE INDEX IF NOT EXISTS idx_session_events_producer ON session_events(session_id, producer)");
     db.run("CREATE INDEX IF NOT EXISTS idx_session_events_call_id ON session_events(session_id, call_id)");
-    db.run(`
-      CREATE INDEX IF NOT EXISTS idx_session_events_formal_message
-      ON session_events(session_id, created_at DESC)
-      WHERE ${formalMessageEventSQL()}
-    `);
+    db.run(`CREATE TABLE IF NOT EXISTS session_formal_messages (
+      event_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, created_at TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS idx_formal_message_time ON session_formal_messages(session_id, created_at DESC);
+      CREATE TRIGGER IF NOT EXISTS formal_message_insert AFTER INSERT ON session_events
+        WHEN ${formalMessageEventSQL("NEW")} BEGIN
+        INSERT OR REPLACE INTO session_formal_messages VALUES(NEW.event_id, NEW.session_id, NEW.created_at); END;
+      CREATE TRIGGER IF NOT EXISTS formal_message_update AFTER UPDATE OF event_id,session_id,created_at,type,has_agent_message ON session_events
+        WHEN ${formalMessageEventSQL("OLD")} OR ${formalMessageEventSQL("NEW")} BEGIN
+        DELETE FROM session_formal_messages WHERE event_id=OLD.event_id;
+        INSERT OR REPLACE INTO session_formal_messages SELECT NEW.event_id,NEW.session_id,NEW.created_at WHERE ${formalMessageEventSQL("NEW")}; END;
+      CREATE TRIGGER IF NOT EXISTS formal_message_delete AFTER DELETE ON session_events WHEN ${formalMessageEventSQL("OLD")} BEGIN
+        DELETE FROM session_formal_messages WHERE event_id=OLD.event_id; END;`);
+  db.run(`CREATE TABLE IF NOT EXISTS memory_message_sequences(
+      session_id TEXT NOT NULL, sequence INTEGER NOT NULL, PRIMARY KEY(session_id,sequence)) WITHOUT ROWID;
+    CREATE TRIGGER IF NOT EXISTS memory_sequence_insert AFTER INSERT ON session_events WHEN ${memoryMessagePredicate("NEW")} BEGIN
+      INSERT OR IGNORE INTO memory_message_sequences VALUES(NEW.session_id,NEW.sequence); END;
+    CREATE TRIGGER IF NOT EXISTS memory_sequence_delete AFTER DELETE ON session_events WHEN ${memoryMessagePredicate("OLD")} BEGIN
+      DELETE FROM memory_message_sequences WHERE session_id=OLD.session_id AND sequence=OLD.sequence; END;
+    CREATE TRIGGER IF NOT EXISTS memory_sequence_update AFTER UPDATE OF type,has_agent_message,session_id,sequence ON session_events
+      WHEN ${memoryMessagePredicate("NEW")} OR ${memoryMessagePredicate("OLD")} BEGIN
+      DELETE FROM memory_message_sequences WHERE session_id=OLD.session_id AND sequence=OLD.sequence;
+      INSERT OR IGNORE INTO memory_message_sequences SELECT NEW.session_id,NEW.sequence WHERE ${memoryMessagePredicate("NEW")}; END`);
+    const scheduleBackfill = !db.get("SELECT 1 FROM data_migrations WHERE migration_id='automation-run-timeline-v2'");
+    if (scheduleBackfill) db.run("CREATE TABLE IF NOT EXISTS scheduled_timeline_backfill(event_id TEXT UNIQUE)");
+    db.run("DROP INDEX IF EXISTS idx_session_events_memory_messages");
+    db.run("DROP INDEX IF EXISTS idx_session_events_formal_message");
     db.run("DROP INDEX IF EXISTS idx_session_events_conversation_activity");
     db.run("DROP INDEX IF EXISTS idx_session_events_latest_message");
     runDataMigrationOnce("session-events-agent-message-index-v1", () => {

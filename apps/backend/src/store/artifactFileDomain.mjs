@@ -13,7 +13,7 @@ export function createArtifactFileDomain(store, service, authority) {
         store.enqueueEventOutbox({ outboxId: effectId, topic: "artifact-file-effects", eventType: "ArtifactFileEffect",
           sessionId: plan.context.sessionId, createdAt: new Date().toISOString(), payload: { owner: "artifact", kind,
             phase: "executing", artifactId: artifactId ?? null, context, input,
-            contentHash: plan.version?.contentHash ?? null, expectedRevision: plan.artifact?.resourceVersion ?? null } });
+            expectedRevision: plan.artifact?.resourceVersion ?? null } });
         return { effectId };
       }),
     completeArtifactBackupEffect: request => runKnowledgeCommand(store, "completeArtifactBackupEffect", request,
@@ -34,17 +34,17 @@ export function createArtifactFileDomain(store, service, authority) {
     const method = `commitArtifact${suffix}`;
     handlers[method] = request => runKnowledgeCommand(store, method, request,
       (context, id, input, details) => {
-        if (kind !== "download") requireEffect(details.effectId, kind, id, details.contentHash, input);
+        if (kind !== "download") requireEffect(details.effectId, kind, id, input);
         const result = service.commitFileAccessDatabase(authority(context), id, input, kind, details);
         if (kind !== "download") complete(details.effectId, kind);
         return result;
       });
   }
   return handlers;
-  function requireEffect(id, kind, artifactId, contentHash, input) {
+  function requireEffect(id, kind, artifactId, input) {
     const row = store.selectOne("SELECT payload_json FROM host_effect_outbox WHERE outbox_id=? AND topic='artifact-file-effects'", [id]);
     const effect = row && JSON.parse(row.payload_json);
-    if (!effect || effect.owner !== "artifact" || effect.kind !== kind || effect.artifactId !== artifactId || effect.contentHash !== contentHash
+    if (!effect || effect.owner !== "artifact" || effect.kind !== kind || effect.artifactId !== artifactId
       || JSON.stringify(effect.input) !== JSON.stringify(input) || store.getArtifact(artifactId)?.resourceVersion !== effect.expectedRevision) {
       throw Object.assign(new Error("Artifact file effect identity changed."), { code: "ARTIFACT_EFFECT_INVALID" });
     }
