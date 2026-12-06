@@ -3,6 +3,18 @@ import Testing
 @testable import CorptieMac
 
 struct TaskCoordinationInteractionTests {
+    @Test func desktopDetailCommandsUsePanelSessionDuringSelectionChanges() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let panel = try String(contentsOf: root.appendingPathComponent("Sources/CopetsMac/Console/SessionDetailPanel.swift"), encoding: .utf8)
+        let start = try #require(panel.range(of: "private func detailCoordinator("))
+        let end = try #require(panel[start.upperBound...].range(of: "private var statusCard"))
+        let factory = panel[start.upperBound..<end.lowerBound]
+        #expect(factory.contains("sessionID: canonicalSessionID"))
+        #expect(factory.contains("allows(generation)"))
+        #expect(!factory.contains("canManageReferences"))
+        #expect(!factory.contains("selectedSessionID"))
+    }
+
     @Test func coordinationUsesSharedControlBeforeTheCollapsedDefinition() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let shared = try String(contentsOf: root.appendingPathComponent("packages/CorptieConversation/Sources/CorptieConversation/ConversationTaskInformationCard.swift"), encoding: .utf8)

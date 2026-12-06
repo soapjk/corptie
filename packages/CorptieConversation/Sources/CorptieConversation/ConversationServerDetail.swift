@@ -78,6 +78,7 @@ public struct ConversationServerDetail: View {
                         ConversationNativeBusinessDetail(store: displayStore, commandStore: store, api: selected, actions: displayStore.isCurrent && isPresentationActive ? actions : nil, context: context,
                             adapters: adapters, handle: handle, arrangement: presentation.arrangement, refresh: refresh,
                             renderState: activity == nil ? nil : renderState, activity: activity,
+                            isSubmitting: { runtime.isSubmitting(cardID: $0, actionID: $1) },
                             canCommand: { cardID, action in isPresentationActive && !displayRetired && displayStore.isCurrent && runtime.canPerform(cardID: cardID, action: action) },
                             perform: { cardID, action, fields in
                                 guard allows(activity?.generation ?? 0), !handle.retired, store.isCurrent, let selected else { return }
