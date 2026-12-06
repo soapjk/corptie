@@ -4,7 +4,7 @@ import { mapOpenClackyProviderChange } from "../../application/providerEventEnve
 import { OrderedProviderIngress } from "../../application/orderedProviderIngress.mjs";
 
 export function createOpenClackyRuntimeManager({
-  configuredOpenClackyBaseURL, managedOpenClackyRuntime,
+  publishLiveProviderEvent, configuredOpenClackyBaseURL, managedOpenClackyRuntime,
   corptieOpenClackyRuntimePaths, store, eventStore, executeToolCall,
   collaborationAgentContextInstructions, sessionStateDiagnostics,
   providerEventIngestion, handleCommittedProviderTerminalLifecycle, now
@@ -50,7 +50,14 @@ export function createOpenClackyRuntimeManager({
         }
       };
     },
-    onSessionChanged: change => ingress.run(change.event?.session_id ?? change.sessionId ?? change.session?.id ?? "unbound", change, async change => {
+    onSessionChanged: change => {
+      if (change.event) {
+        const physicalId = String(change.event.session_id ?? change.sessionId ?? change.session?.id ?? "").replace(/^openclacky:/, "");
+        publishLiveProviderEvent?.("openclacky", physicalId, binding => mapOpenClackyProviderChange({
+          change, binding, receivedAt: now()
+        }));
+      }
+      return ingress.run(change.event?.session_id ?? change.sessionId ?? change.session?.id ?? "unbound", change, async change => {
       const sessionId = change.session?.id
         ?? (change.sessionId ? `openclacky:${String(change.sessionId).replace(/^openclacky:/, "")}` : null);
       const providerEvent = change.event ?? null;
@@ -130,7 +137,8 @@ export function createOpenClackyRuntimeManager({
           if (binding) await eventStore.markProviderIngressDegraded(binding.bindingId, now());
         }
       } catch { /* Reporting cannot reject an SDK callback. */ }
-    })
+    });
+    }
   });
   manager.closeIngress = () => ingress.close();
   return manager;

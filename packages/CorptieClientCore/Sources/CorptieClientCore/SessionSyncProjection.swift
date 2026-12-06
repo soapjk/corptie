@@ -170,7 +170,7 @@ struct SessionSyncProjection {
         view.turns[id] = .init(turnID: id, status: status, outcomeSummary: summary, error: error, finalMessageIDs: ids)
     }
 
-    private mutating func perform(_ op: SyncValue) throws {
+    mutating func perform(_ op: SyncValue) throws {
         switch try op.required("op") {
         case "turn.start": try installTurn(op, status: "running")
         case "turn.wait": try installTurn(op, status: "waiting")

@@ -830,8 +830,8 @@ public struct ClientSessionAPI: Sendable {
                         throw ClientConnectionError.invalidResponse
                     }
                     return receipt
-                } catch let error as ClientServiceFailure where error.code == "COMMAND_NOT_FOUND" && error.statusCode == 404 {
-                    if attempt == 3 { throw URLError(.networkConnectionLost) }
+                } catch {
+                    throw ClientServiceFailure(statusCode: 503, code: "COMMAND_OUTCOME_UNCERTAIN", message: "投递结果待确认，已保留原消息。")
                 }
             }
         }

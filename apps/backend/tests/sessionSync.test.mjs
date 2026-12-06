@@ -174,6 +174,40 @@ test("a committed wake racing the first read follows the snapshot and caughtUp e
   } finally { ws.emit("close"); }
 });
 
+test("live observations use an authenticated active route while the store read is blocked", async () => {
+  const ws = Object.assign(new EventEmitter(), {readyState: WebSocket.OPEN, bufferedAmount: 0});
+  const frames = [];
+  ws.send = value => frames.push(JSON.parse(value));
+  const read = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  const hub = new SessionSyncSocketServer({sessionAPI: {
+    session: async () => ({sessionId}),
+    store: {readSessionSync: async (_id, after) => {
+      if (after === null) return {revision: "1", snapshot: {items: []}};
+      entered.resolve();
+      return read.promise;
+    }}
+  }});
+  hub.attach(ws, {deviceId: "paired"}, () => ({deviceId: "paired"}));
+  try {
+    ws.emit("message", '{"type":"hello"}', false);
+    ws.emit("message", JSON.stringify({type: "subscribe", live: true, scope: "session", subscriptionId: "s", sessionId}), false);
+    await new Promise(resolve => setImmediate(resolve));
+    hub.wake([sessionId]);
+    await entered.promise;
+    for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) {
+      const envelope = () => ({turnId: "turn", type: "assistant.message.delta",
+        payload: {item: {id: "msg", type: "agentMessage", text: "now"}}});
+      const active = () => ({providerId, providerSessionId: "native"});
+      hub.publishLive(providerId, "native", envelope, active);
+      assert.equal(frames.at(-1).operation.item.text, "now");
+      const count = frames.length;
+      hub.publishLive(providerId, "stale", envelope, active);
+      assert.equal(frames.length, count);
+    }
+  } finally { ws.emit("close"); read.resolve({revision: "1"}); }
+});
+
 function commandConnection(sessionAPI) {
   const ws = new EventEmitter();
   ws.readyState = WebSocket.OPEN;

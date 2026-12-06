@@ -134,11 +134,12 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
         : await reliableReceipt(api.messageStore, identity, input.requestId);
       if (!result) throw new Error("Reliable admission did not commit its receipt");
       console.info(`[client-message] request=${input.requestId} phase=accepted`);
-      await api.onReceiptChanged?.(identity.deviceId, result);
+      void Promise.resolve().then(() => api.onReceiptChanged?.(identity.deviceId, result))
+        .catch(error => console.warn("[client-message] receipt notification deferred", error?.code));
       // Only release staging after the durable message owns its imported images.
       for (const id of uploadIds) {
-        try { await api.imageUploads.remove(identity, sessionId, id); }
-        catch { console.warn(`[client-image] upload=${id} phase=cleanup-deferred`); }
+        void Promise.resolve().then(() => api.imageUploads.remove(identity, sessionId, id))
+          .catch(() => console.warn(`[client-image] upload=${id} phase=cleanup-deferred`));
       }
       // Expired requests can never be admitted again, even after their deduplication key is removed.
       api.pruneExpiredReceipts();

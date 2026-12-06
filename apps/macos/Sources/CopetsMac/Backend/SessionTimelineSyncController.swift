@@ -26,6 +26,11 @@ enum DesktopSessionSync {
         return next
     }
 
+    static func messageTransport() async throws -> BackendTransport {
+        if let transport, let root, BackendClient.shared.settings?.dataRoot == root { return transport }
+        return try await authenticatedTransport()
+    }
+
     private static let binding = SessionSyncBinding()
 
     static func client() async -> SessionSyncClient {
@@ -80,7 +85,10 @@ extension BackendClient {
         let source: SessionSyncClient
         if let client { source = client } else { source = await DesktopSessionSync.client() }
         let handle = await source.openSession(session.id)
-        if client == nil { await messageController.restoreFailedMessages(for: session) }
+        let restore = Task {
+            if client == nil { await messageController.restoreFailedMessages(for: session) }
+        }
+        defer { restore.cancel() }
         let state = SessionTimelineRepository.shared.state(for: session.id)
         let observerID = UUID()
         state.historyHandles[observerID] = handle

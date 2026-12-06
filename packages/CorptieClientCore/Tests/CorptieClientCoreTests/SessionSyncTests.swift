@@ -140,6 +140,31 @@ struct SessionSyncTests {
         await client.shutdown()
     }
 
+    @Test func missingReceiptAfterDisconnectKeepsOriginalIntentUnconfirmed() async throws {
+        let first = TestSessionSocket(), second = TestSessionSocket()
+        let pool = SocketPool([first, second])
+        let client = SessionSyncClient(connect: { try await pool.open() }, history: { _, _ in throw CancellationError() })
+        let handle = await client.openSession("s1")
+        _ = try await first.handshake()
+        let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
+            data: { request in
+                #expect(request.httpMethod == "GET")
+                throw ClientServiceFailure(statusCode: 404, code: "COMMAND_NOT_FOUND")
+            }, bytes: { _ in throw URLError(.cancelled) })
+        let sending = Task {
+            try await ClientSessionAPI(transport: transport).sendSynchronized(using: client, sessionID: "s1",
+                commandID: "original", messageID: "message", createdAt: "now", text: "hello", images: [], mentions: []) {}
+        }
+        var outgoing = first.outgoing.stream.makeAsyncIterator()
+        #expect(await outgoing.next()?["commandId"].text == "original")
+        first.close()
+        _ = try await second.handshake()
+        do { _ = try await sending.value; Issue.record("Missing receipt must remain unconfirmed") }
+        catch let error as ClientServiceFailure { #expect(error.code == "COMMAND_OUTCOME_UNCERTAIN") }
+        await handle.close()
+        await client.shutdown()
+    }
+
     @Test(arguments: ["system", "warning", "error"])
     func historicalProviderFailureStaysWithItsTurn(noticeType: String) throws {
         let failure = SessionSyncFailure(code: "PROVIDER_TURN_FAILED", message: "执行失败", retryable: false)
@@ -194,6 +219,24 @@ struct SessionSyncTests {
         #expect(cached?.messages.first?.text == "已经收到")
         _ = try await foreground.handshake(after: "81")
         await page.close()
+        await client.shutdown()
+    }
+
+    @Test func liveItemDisplaysWithoutAdvancingRecoveryCursor() async throws {
+        let socket = TestSessionSocket()
+        let client = SessionSyncClient(connect: { socket }, history: { _, _ in throw CancellationError() })
+        let window = await client.openSession("s1")
+        let sub = try await socket.handshake()
+        socket.push(["type": .string("snapshot"), "subscriptionId": .string(sub),
+                     "revision": .string("1"), "snapshot": .object(["items": .array([])])])
+        socket.push(["type": .string("caughtUp"), "subscriptionId": .string(sub), "revision": .string("1")])
+        socket.push(["type": .string("live"), "subscriptionId": .string(sub), "sessionId": .string("s1"),
+                     "operation": try json(#"{"op":"timeline.upsert","itemId":"m","item":{"id":"m","type":"agentMessage","turnId":"t","text":"hello"}}"#)])
+        for await update in window.updates where update.messages.first?.text == "hello" {
+            #expect(update.revision == "1")
+            break
+        }
+        await window.close()
         await client.shutdown()
     }
 

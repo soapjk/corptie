@@ -5,7 +5,7 @@ import { OrderedProviderIngress } from "../application/orderedProviderIngress.mj
 // Codex transport notifications enter the shared durable Provider event pipeline.
 // Product terminal lifecycle handling remains an injected provider-neutral port.
 export function createCodexNotificationReceiver({
-  store, codexRuntime, sessionStateDiagnostics, requireSessionReference,
+  publishLiveProviderEvent, store, codexRuntime, sessionStateDiagnostics, requireSessionReference,
   chatResourceService, agentProviderRegistry, providerEventIngestion, now,
   scheduleCodexChoiceParseForText, handleCommittedProviderTerminalLifecycle
 }) {
@@ -33,6 +33,9 @@ export function createCodexNotificationReceiver({
       }
     }
     catch (error) { return reportFailure(message, error); }
+    publishLiveProviderEvent?.("codex-app-server", key, binding => mapCodexProviderNotification({
+      message, binding, liveItems, receivedAt: now()
+    }));
     return ingress.run(key, { message, liveItems }, handleNotification,
       method === "turn/completed" || (method === "item/completed" && params.item?.type === "agentMessage")).catch(error => reportFailure(message, error));
   }

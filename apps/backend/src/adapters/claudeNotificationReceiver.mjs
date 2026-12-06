@@ -4,7 +4,7 @@ import { OrderedProviderIngress } from "../application/orderedProviderIngress.mj
 // Native envelopes and settled callbacks share one physical-Session queue and
 // the same provider-neutral committed terminal lifecycle as other adapters.
 export function createClaudeNotificationReceiver({
-  store, emitEvent, sessionWithLogicalWorkspace, providerEventIngestion,
+  publishLiveProviderEvent, store, emitEvent, sessionWithLogicalWorkspace, providerEventIngestion,
   sessionStateDiagnostics, now, handleCommittedProviderTerminalLifecycle
 }) {
   if (typeof handleCommittedProviderTerminalLifecycle !== "function") {
@@ -21,6 +21,8 @@ export function createClaudeNotificationReceiver({
   }
 
   function submit(event, settled) {
+    publishLiveProviderEvent?.("claude-sdk", event?.providerSessionId, binding =>
+      (settled ? mapClaudeTurnSettled : mapClaudeProviderEvent)({ event, binding, receivedAt: now() }));
     return ingress.run(event?.providerSessionId ?? "unbound", { event, settled }, process,
       settled || ["assistant.message.completed", "turn.completed", "turn.failed", "turn.cancelled"].includes(event?.type))
       .catch(error => reportFailure(event, error));
