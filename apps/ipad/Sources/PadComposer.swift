@@ -77,8 +77,7 @@ struct PadConversationShortcuts: View {
         return ConversationShortcutBar(checklistBadge: plan.map { "\($0.completedCount ?? 0)/\($0.steps.count)" },
             childCount: max(parent?.hierarchy?.childCount ?? 0, children.count),
             runningChildren: (parent?.hierarchy?.runningChildCount ?? 0) > 0,
-            noticeCount: workspace.conversationNotice.isEmpty ? 0 : 1, showsQuickMessages: true,
-            background: Color(uiColor: .systemBackground), control: Color(uiColor: .secondarySystemBackground)) { panel in
+            noticeCount: workspace.conversationNotice.isEmpty ? 0 : 1, showsQuickMessages: true) { panel in
             panel.messages(items: quickMessages,
                 enabled: workspace.sendControlEnabled(connection, sessionID: sessionID)
                     && workspace.importingImagesForSession != sessionID,

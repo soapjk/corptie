@@ -25,8 +25,6 @@ public enum ConversationShortcut: String {
 }
 
 public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
-    let stripBackground: Color
-    let stripControl: Color
     let checklistBadge: String?
     let count: Int
     let running: Bool
@@ -37,11 +35,8 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
     @State private var selected: ConversationShortcut?
 
     public init(checklistBadge: String?, childCount: Int, runningChildren: Bool, noticeCount: Int, showsQuickMessages: Bool,
-                background: Color = Color(.sRGB, white: 0.5, opacity: 0.1), control: Color = .secondary.opacity(0.12),
                 @ViewBuilder quickMessages: @escaping (ConversationQuickPanel) -> Quick,
                 @ViewBuilder panel: @escaping (ConversationShortcut, @escaping () -> Void) -> Panel) {
-        self.stripBackground = background
-        self.stripControl = control
         self.checklistBadge = checklistBadge
         self.count = childCount
         self.running = runningChildren
@@ -83,11 +78,11 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
                 if !badge.isEmpty { Text(badge).monospacedDigit() }
             }
             .fixedSize().padding(.horizontal, 9).frame(height: 26)
-            .foregroundStyle(selected == tool ? stripBackground : .primary)
-            .background(selected == tool ? Color.primary : stripControl, in: Capsule())
-            .overlay(Capsule().strokeBorder(.secondary.opacity(0.18)))
+            .foregroundStyle(selected == tool ? Color.accentColor : .black)
+            .shortcutCardBackground(Capsule())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected == tool ? .isSelected : [])
         .onDisappear { if selected == tool { selected = nil } }
     }
 
@@ -111,11 +106,8 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            shape.fill(stripBackground)
-                .shadow(color: .black.opacity(0.08), radius: 3, y: 1)
-        }
-        .overlay(shape.strokeBorder(.secondary.opacity(0.16)).allowsHitTesting(false))
+        .shortcutCardBackground(shape)
+        .environment(\.colorScheme, .light)
         .environment(\.solidConversationChrome, true)
     }
 
@@ -125,4 +117,13 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
             .keyboardShortcut(.cancelAction)
     }
 
+}
+
+extension View {
+    func shortcutCardBackground<S: Shape>(_ shape: S) -> some View {
+        background {
+            shape.fill(.white)
+                .shadow(color: .black.opacity(0.15), radius: 3, y: 1)
+        }
+    }
 }
