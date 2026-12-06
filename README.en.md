@@ -5,7 +5,7 @@
 <h1 align="center">Corptie</h1>
 
 <p align="center">
-  <strong>Burn tokens more efficiently.</strong>
+  <strong>A workbench that evolves across coding agents.</strong>
 </p>
 
 <p align="center">
