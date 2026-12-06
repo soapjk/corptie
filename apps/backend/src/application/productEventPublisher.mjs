@@ -122,7 +122,9 @@ export function createProductEventPublisher({
       try { gateway = getClientDeviceGateway?.(); } catch (error) { report("device gateway", error, type); }
       if (/^(Worktree|GitRepository|ScheduledSession|Automation|Agent|Skill)/.test(type)) {
         notify("control invalidate", () => gateway?.events.invalidate({ control: true }), type);
-        notify("control publish", () => gateway?.events.publishControl(), type);
+        const kind = type.startsWith("Agent") ? "agents" : type.startsWith("Skill") ? "skills"
+          : /^(Worktree|GitRepository)/.test(type) ? "repositories" : "automations";
+        notify("control publish", () => gateway?.events.publishControl(kind), type);
       }
       if (type === "SessionAbilitiesChanged") notify("inspector invalidate",
         () => gateway?.inspectorEvents.invalidate([sessionId, requestedSessionId].filter(Boolean)), type);

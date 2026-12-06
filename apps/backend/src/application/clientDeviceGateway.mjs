@@ -87,7 +87,11 @@ export class ClientDeviceGateway {
       onSessionChange: (ids, summaries) => this.sessionSync.wake(ids, summaries),
       automationNotifications, operationNotices:()=>verificationBudgetService?.pendingNotices() ?? [],
       userDecisionNotices,
+      inventoryChanges: after => this.readAPI.store.readClientInventoryChanges(after),
       stateSnapshot: async () => this.readAPI?.realtimeSnapshot?.() ?? null,
+      controlPage: async kind => ({
+        kind, ...(await this.controlAPI.list(kind)), resourceRevision: await this.controlAPI.resourceRevision()
+      }),
       controlSnapshot: async () => this.controlAPI?.realtimeSnapshot?.() ?? null,
       timeline: async (identity, sessionId, after, options) =>
         this.sessionAPI?.realtimeTimeline?.(identity, sessionId, after, options) ?? null

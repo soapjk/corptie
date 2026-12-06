@@ -9,14 +9,17 @@ import CorptieClientSecurity
 @Suite(.serialized)
 struct PadSuggestedReplyTests {
     @Test func suggestedReplyUsesOrdinarySendWithoutConsumingTheDraft() async throws {
-        SuggestedReplyProtocol.reset()
+
         let name = "corptie-suggested-reply-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [SuggestedReplyProtocol.self]
-        let transport = try BackendTransport(endpoint: BackendEndpoint(URL(string: "https://suggested.invalid")!),
-            bearerToken: "fixture", configuration: config)
+        let socket = SuggestedReplySocket()
+        let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "https://suggested.invalid")!),
+            data: { request in
+                guard request.url?.lastPathComponent == "me" else { throw URLError(.unsupportedURL) }
+                let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (Data(#"{"deviceId":"device","serverId":"server:a"}"#.utf8), response)
+            }, bytes: { _ in throw URLError(.unsupportedURL) }, sessionSyncSocket: { socket })
         let connection = PadConnection(transportOverride: transport, credentials: .init(serverId: "server:a", deviceId: "device",
             accessToken: "fixture", refreshToken: "fixture", accessExpiresAt: .greatestFiniteMagnitude, refreshExpiresAt: .greatestFiniteMagnitude))
         connection.serverID = "server:a"
@@ -44,55 +47,50 @@ struct PadSuggestedReplyTests {
         await workspace.messageDeliveryLifetime.waitForCurrentWorker()
         #expect(recommendations.revision(for: scope) == beforeAcceptance + 1)
 
-        let body = try #require(SuggestedReplyProtocol.body)
-        #expect(SuggestedReplyProtocol.path == "/client/v1/sessions/session:a/message-deliveries")
-        #expect(body["text"] as? String == "Continue")
-        #expect(body["images"] == nil)
-        #expect(body["mentions"] == nil)
+        let frame = try #require(await socket.lastCommand)
+        let body = try JSONDecoder().decode(ClientInspectorValue.self, from: frame)
+        guard case let .object(fields) = body, case let .object(params)? = fields["params"] else {
+            Issue.record("Expected a message command"); return
+        }
+        #expect(fields["sessionId"] == .string("session:a"))
+        #expect(params["text"] == .string("Continue"))
+        #expect(params["imageUploadIds"] == nil)
+        #expect(params["mentions"] == nil)
         #expect(workspace.pending == nil)
         #expect(workspace.drafts["session:a"] == "Unfinished user draft")
         #expect(workspace.draftImages["session:a"]?.count == 1)
 
-        SuggestedReplyProtocol.reset()
+
         workspace.selection = "session:b"
         await workspace.sendSuggestedReply(connection, sessionID: "session:a", text: "Stale option")
-        #expect(SuggestedReplyProtocol.body == nil)
+        #expect(await socket.submissions == 1)
     }
 }
 
-private final class SuggestedReplyProtocol: URLProtocol, @unchecked Sendable {
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var capturedBody: [String: Any]?
-    nonisolated(unsafe) private static var capturedPath: String?
-    static var body: [String: Any]? { lock.withLock { capturedBody } }
-    static var path: String? { lock.withLock { capturedPath } }
-    static func reset() { lock.withLock { capturedBody = nil; capturedPath = nil } }
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        var data = request.httpBody ?? Data()
-        if let stream = request.httpBodyStream {
-            stream.open()
-            defer { stream.close() }
-            var buffer = [UInt8](repeating: 0, count: 1024)
-            while stream.hasBytesAvailable {
-                let count = stream.read(&buffer, maxLength: buffer.count)
-                if count <= 0 { break }
-                data.append(contentsOf: buffer.prefix(count))
-            }
-        }
-        let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        let isIdentity = request.url?.path.hasSuffix("/me") == true
-        if !isIdentity, body != nil { Self.lock.withLock { Self.capturedBody = body; Self.capturedPath = request.url?.path } }
-        let response: [String: Any] = isIdentity ? ["deviceId": "device", "serverId": "server:a"] : ["schemaVersion": 1, "sessionId": "session:a",
-            "requestId": body?["requestId"] as? String ?? "invalid", "kind": "send",
-            "status": "accepted", "updatedAt": "now",
-            "messageId": ClientSessionAPI.messageID(deviceID: "device", requestID: body?["requestId"] as? String ?? "invalid")]
-        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200,
-            httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!,
-            cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: response))
-        client?.urlProtocolDidFinishLoading(self)
+private actor SuggestedReplySocket: SessionSyncSocket {
+    private var frames = [Data(#"{"type":"ready","connectionId":"fixture","heartbeatMs":15000,"maxFrameBytes":262144}"#.utf8)]
+    private var waiting: CheckedContinuation<Data, Error>?
+    private(set) var lastCommand: Data?
+    private(set) var submissions = 0
+
+    func send(_ text: String) throws {
+        let data = Data(text.utf8)
+        guard let frame = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              frame["type"] as? String == "command", let id = frame["commandId"] as? String,
+              let params = frame["params"] as? [String: Any], let message = params["clientMessageId"] as? String
+        else { return }
+        lastCommand = data
+        submissions += 1
+        let receipt = try JSONSerialization.data(withJSONObject: ["type":"receipt", "status":"accepted",
+            "sessionId":"session:a", "commandId":id, "messageId":message])
+        if let waiting { self.waiting = nil; waiting.resume(returning: receipt) } else { frames.append(receipt) }
     }
-    override func stopLoading() {}
+
+    func receive() async throws -> Data {
+        if !frames.isEmpty { return frames.removeFirst() }
+        return try await withCheckedThrowingContinuation { waiting = $0 }
+    }
+
+    nonisolated func close() { Task { await self.finish() } }
+    private func finish() { waiting?.resume(throwing: CancellationError()); waiting = nil }
 }

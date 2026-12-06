@@ -221,7 +221,7 @@ public actor CloudRelayHTTPClient {
         let pair = AsyncThrowingStream<Data, Error>.makeStream(bufferingPolicy: .bufferingOldest(4))
         syncStreams[id] = SyncStream(stream: pair.continuation)
         do {
-            try await channel.send(JSONEncoder().encode(CloudRelayApplicationMessage.sync(.syncOpen, id)))
+            try await channel.send(PropertyListEncoder().encode(CloudRelayApplicationMessage.sync(.syncOpen, id)))
             return RelaySyncSocket(id: id, client: self, stream: pair.stream)
         } catch {
             syncStreams.removeValue(forKey: id)?.stream.finish(throwing: error)
@@ -232,14 +232,14 @@ public actor CloudRelayHTTPClient {
     fileprivate func sendSync(_ bytes: Data, id: UUID) async throws {
         guard syncStreams[id] != nil else { throw CloudRelayTransportError.disconnected }
         try await relaySyncChunks(bytes, id: id) { [channel] chunk in
-            try await channel.send(JSONEncoder().encode(chunk))
+            try await channel.send(PropertyListEncoder().encode(chunk))
         }
     }
 
     fileprivate func closeSync(_ id: UUID) async {
         guard let slot = syncStreams.removeValue(forKey: id) else { return }
         slot.stream.finish()
-        try? await channel.send(JSONEncoder().encode(CloudRelayApplicationMessage.sync(.syncClose, id)))
+        try? await channel.send(PropertyListEncoder().encode(CloudRelayApplicationMessage.sync(.syncClose, id)))
     }
 
     public func close() async {
@@ -308,7 +308,7 @@ public actor CloudRelayHTTPClient {
             for message in messages {
                 guard pending[id] != nil else { return }
                 try Task.checkCancellation()
-                try await channel.send(try JSONEncoder().encode(message))
+                try await channel.send(try PropertyListEncoder().encode(message))
                 await Task.yield()
             }
         }
@@ -321,11 +321,11 @@ public actor CloudRelayHTTPClient {
     private func cancel(_ id: UUID) async {
         guard pending[id] != nil else { return }
         fail(id, CancellationError())
-        try? await channel.send(JSONEncoder().encode(CloudRelayApplicationMessage.cancel(id: id)))
+        try? await channel.send(PropertyListEncoder().encode(CloudRelayApplicationMessage.cancel(id: id)))
     }
 
     private func consume(_ payload: Data) throws {
-        let message = try JSONDecoder().decode(CloudRelayApplicationMessage.self, from: payload)
+        let message = try PropertyListDecoder().decode(CloudRelayApplicationMessage.self, from: payload)
         if message.kind == .syncClose {
             syncStreams.removeValue(forKey: message.id)?.stream.finish(throwing: CloudRelayTransportError.disconnected)
             return
@@ -458,7 +458,7 @@ public actor CloudRelayHTTPClient {
             Self.log.error("Deadline: request=\(id, privacy: .public) phase=\(stream.response == nil ? "stream-head" : "stream-idle", privacy: .public) receivedBytes=\(stream.receivedBytes) lastActivityAgo=\(String(describing: stream.lastActivity.duration(to: .now)), privacy: .public)")
         }
         fail(id, URLError(.timedOut))
-        try? await channel.send(JSONEncoder().encode(CloudRelayApplicationMessage.cancel(id: id)))
+        try? await channel.send(PropertyListEncoder().encode(CloudRelayApplicationMessage.cancel(id: id)))
     }
 
     private func failAll(_ error: Error) {
@@ -796,7 +796,7 @@ public actor CloudRelayMacAgent {
         // actor is opening the frame. Mutate the current connection record.
         guard let live = connections[connectionID] else { return }
         connection = live
-        let message = try JSONDecoder().decode(CloudRelayApplicationMessage.self, from: plaintext)
+        let message = try PropertyListDecoder().decode(CloudRelayApplicationMessage.self, from: plaintext)
         switch message.kind {
         case .syncOpen:
             guard connection.syncSockets.count < 4, connection.syncSockets[message.id] == nil,
@@ -1067,7 +1067,7 @@ public actor CloudRelayMacAgent {
 
     private func send(_ message: CloudRelayApplicationMessage, on connectionID: UUID,
                       priority: CloudRelaySendPriority = .control) async throws {
-        let plaintext = try JSONEncoder().encode(message)
+        let plaintext = try PropertyListEncoder().encode(message)
         try await sendScheduler.send(bytes: plaintext.count + 41, priority: priority) { [weak self] in
             guard let self else { throw CloudRelayTransportError.disconnected }
             try await self.sealAndSend(plaintext, on: connectionID)

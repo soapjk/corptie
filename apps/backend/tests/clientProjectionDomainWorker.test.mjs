@@ -100,3 +100,17 @@ test('Worker delta preserves skill deletions, assigned Agent updates and dedupli
  assert.deepEqual(changes.deletes.skills,['skill:gone']);assert.equal(changes.upserts.agents[0].agentId,f.agent.agentId);
  assert.deepEqual(changes.artifactInvalidations,['artifact:one']);
 });
+
+test("mobile inventory resumes at the page cursor and removes an archived session", async t => {
+  const fixture = await clientProjectionFixture(t);
+  const session = fixture.addSession("session:inventory", {sessionKind: "assistantChat", taskId: null});
+  const page = await fixture.store.readClientInventoryChanges(null);
+  assert.equal(page.reset, true);
+  assert.ok(page.upserts.sessions.some(row => row.id === session.id));
+  fixture.seed.archiveSession(session.id, true);
+  const delta = await fixture.store.readClientInventoryChanges(page.revision);
+  assert.equal(delta.reset, false);
+  assert.deepEqual(delta.deletes.sessions, [session.id]);
+  const unchanged = await fixture.store.readClientInventoryChanges(delta.revision);
+  assert.deepEqual(unchanged.upserts, {projects: [], tasks: [], sessions: []});
+});

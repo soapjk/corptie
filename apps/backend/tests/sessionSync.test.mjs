@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import { WebSocket } from "ws";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { EXPECTED_SCHEMA_VERSION } from "../src/store/schemaVersion.mjs";
-import { readSessionSync } from "../src/store/sessionSyncRead.mjs";
+import { compactSyncChanges, readSessionSync } from "../src/store/sessionSyncRead.mjs";
 import { SessionSyncSocketServer } from "../src/application/sessionSyncSocket.mjs";
 
 const sessionId = "session:sync";
@@ -39,7 +39,7 @@ test("upgrading an existing version 16 database installs the sync journal withou
   assert.equal(store.selectOne("PRAGMA user_version").user_version, EXPECTED_SCHEMA_VERSION);
   assert.equal(store.migrate(), false);
   const initial = readSessionSync(store, sessionId, null);
-  assert.ok(JSON.stringify(initial.snapshot).includes("existing history"));
+  assert.ok(JSON.stringify(initial.page).includes("existing history"));
 
   turn(store, "after-upgrade", "running");
   const next = readSessionSync(store, sessionId, initial.revision);
@@ -63,7 +63,20 @@ test("body and terminal are delivered together and the committed cursor resumes 
   assert.equal(final[0].text, "完成");
   assert.deepEqual(final[1], {op: "turn.finish", turnId: "t7", outcome: "succeeded", finalMessageIds: ["m9"]});
   assert.deepEqual(readSessionSync(store, sessionId, result.revision), { revision: result.revision });
-  assert.ok(readSessionSync(store, sessionId, "99999999999999999999").snapshot);
+  assert.ok(readSessionSync(store, sessionId, "99999999999999999999").cursorExpired);
+});
+
+test("streaming append carries only the suffix and requires the exact previous revision", () => {
+  const baseline = {};
+  const message = {op: "message.upsert", phase: "partial", turnId: "t", messageId: "m", item: {type: "agentMessage"}};
+  compactSyncChanges([{revision: "11", ops: [{...message, text: "hello"}]}], baseline);
+  const updates = [{revision: "13", ops: [{...message, text: "hello world"}]}];
+  compactSyncChanges(updates, baseline);
+  assert.deepEqual(updates[0].ops, [{op: "message.append", messageId: "m", turnId: "t",
+    baseContentRevision: "11", contentRevision: "13", text: " world"}]);
+  const edit = [{revision: "14", ops: [{...message, text: "corrected"}]}];
+  compactSyncChanges(edit, baseline);
+  assert.equal(edit[0].ops[0].op, "message.upsert");
 });
 
 test("settling an older turn updates only that turn while the newer turn is active", async t => {
@@ -88,7 +101,7 @@ test("Provider quota failure without any assistant text produces a safe, visible
   assert.match(result.error.message, /额度/);
   assert.equal(result.error.retryable, false);
   assert.doesNotMatch(JSON.stringify(result), /secret/);
-  assert.deepEqual(readSessionSync(store, sessionId, null).snapshot.execution.turns.at(-1).error, result.error);
+  assert.deepEqual(readSessionSync(store, sessionId, null).page.execution.turns.at(-1).error, result.error);
 });
 
 test("legacy final timeline write is replayed with a turn-scoped outcome", async t => {
@@ -144,9 +157,9 @@ test("a committed wake racing the first read follows the snapshot and caughtUp e
     ws.emit("message", JSON.stringify({type: "subscribe", scope: "session", subscriptionId: "s", sessionId}), false);
     hub.wake([sessionId]);
     await new Promise(resolve => setTimeout(resolve, 60));
-    release({revision: "1", snapshot: {items: [], execution: {turns: []}}});
+    release({revision: "1", page: {items: [], execution: {turns: []}}});
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(frames.map(f => f.type), ["ready", "snapshot", "caughtUp", "delta"]);
+    assert.deepEqual(frames.map(f => f.type), ["ready", "page", "caughtUp", "delta"]);
     assert.equal(frames.at(-1).baseRevision, "1");
   } finally { ws.emit("close"); }
 });
@@ -283,8 +296,8 @@ for (const scenario of scenarios) {
       }
       assert.deepEqual(actual, expected);
       assert.equal(frames[2].revision, projection.revision);
-      const {snapshot} = readSessionSync(store, id, null);
-      assert.equal(snapshot.execution.activeTurnId, projection.activeTurnId);
+      const {page} = readSessionSync(store, id, null);
+      assert.equal(page.execution.activeTurnId, projection.activeTurnId);
     } finally { socket.emit("close"); }
   });
 }

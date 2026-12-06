@@ -316,7 +316,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
         case "project": choices = workspace.projects.map { ($0.id, $0.name) }
         case "task": choices = workspace.tasks.map { ($0.id, $0.title) }
         case "session": choices = workspace.sessions.filter { $0.id != sessionID }.map { ($0.id, $0.title) }
-        case "agent": choices = workspace.directControlSnapshot?.roles.map { ($0.id, $0.name) } ?? []
+        case "agent": choices = (workspace.controlPages[.roles]?.items ?? workspace.directControlSnapshot?.roles)?.map { ($0.id, $0.name) } ?? []
         default: choices = []
         }
         return PadInspectorEdit(title: "添加\(title)", action: "reference.create",
