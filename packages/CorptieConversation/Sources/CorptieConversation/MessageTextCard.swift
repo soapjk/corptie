@@ -162,6 +162,7 @@ public struct MessageTextCard<Content: View>: View {
     private let cardHeight: CGFloat?
     private let status: UserMessageStatusPresentation?
     private let scrollsContent: Bool
+    private var showFailure: (() -> Void)? = nil
     private var resend: (() -> Void)? = nil
     private let rendersStatusGlow: Bool
     private let copy: () -> Void
@@ -195,7 +196,7 @@ public struct MessageTextCard<Content: View>: View {
     /// user explicitly chooses the menu's text-selection action.
     public init(messageID: String, role: Role, timestamp: String, showsActions: Bool,
                 actionsAlwaysVisible: Bool, cardWidth: CGFloat? = nil, cardHeight: CGFloat? = nil,
-                status: UserMessageStatusPresentation? = nil, resend: (() -> Void)? = nil, surfaceRole: ConversationSurfaceRole? = nil, scrollsContent: Bool = false,
+                status: UserMessageStatusPresentation? = nil, resend: (() -> Void)? = nil, showFailure: (() -> Void)? = nil, surfaceRole: ConversationSurfaceRole? = nil, scrollsContent: Bool = false,
                 contentTopInset: CGFloat = MessageCardMetrics.contentInset,
                 contextMenu: MessageTextCardMenuConfiguration?,
                 copy: @escaping () -> Void,
@@ -206,6 +207,7 @@ public struct MessageTextCard<Content: View>: View {
         self.status = status
         self.contentTopInset = max(0, contentTopInset)
         self.resend = resend
+        self.showFailure = showFailure
         self.contextMenu = contextMenu
         self.rendersStatusGlow = false
         self.surfaceRole = surfaceRole
@@ -306,8 +308,8 @@ public struct MessageTextCard<Content: View>: View {
                     }
                 }
                 .overlay(alignment: .bottomLeading) {
-                    if role == .user, let resend {
-                        FailedMessageResendButton(resend: resend).id(messageID)
+                    if role == .user, resend != nil || showFailure != nil {
+                        FailedMessageResendButton(resend: resend, showFailure: showFailure).id(messageID)
                     } else if role == .user, let status { UserMessageStatusIcon(status: status) }
                 }
                 .accessibilityValue(status?.detail(languageCode: Locale.current.language.languageCode?.identifier ?? "en") ?? "")
@@ -456,22 +458,11 @@ public struct UserMessageStatusGlyph: View {
                     style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round))
             }
             let fill = GraphicsContext.Shading.color(tint)
+            context.fill(Path(ellipseIn: CGRect(x:0,y:0,width:16,height:16)), with: fill)
             switch status.kind {
-            case .sending, .submitting:
-                context.fill(line([point(0,6), point(16,0), point(11,16), point(7,10)], closed: true), with: fill)
-                stroke([point(7,10), point(12,5)])
-            case .preparing:
-                context.fill(line([point(2,0), point(14,0), point(14,3), point(9,8),
-                                   point(14,13), point(14,16), point(2,16), point(2,13),
-                                   point(7,8), point(2,3)], closed: true), with: fill)
-                stroke([point(5,3), point(11,3)])
-            case .deliveryBlocked:
-                context.fill(Path(roundedRect: CGRect(x:4,y:0,width:8,height:10), cornerRadius:4), with: fill)
-                context.fill(Path(roundedRect: CGRect(x:1,y:6,width:14,height:10), cornerRadius:2), with: fill)
-                stroke([point(8,9),point(8,12)])
-            default:
-                context.fill(Path(ellipseIn: CGRect(x:0,y:0,width:16,height:16)), with: fill)
-                switch status.kind {
+                case .sending, .submitting: stroke([point(4,10), point(11,5), point(9,11)])
+                case .preparing: stroke([point(5,4), point(11,4), point(5,12), point(11,12), point(5,4)])
+                case .deliveryBlocked: stroke([point(5,8), point(11,8)])
                 case .queued: stroke([point(8,3),point(8,8),point(12,10)])
                 case .accepted: stroke([point(4,8),point(7,11),point(12,5)])
                 case .cancelled:
@@ -492,8 +483,6 @@ public struct UserMessageStatusGlyph: View {
                         (status.kind == .deliveryUnknown ? "questionmark" : "arrow.clockwise")
                     context.draw(Text(Image(systemName: mark)).font(.system(size: 10, weight: .bold))
                         .foregroundStyle(Color(white: 0.10)), at: point(8,8))
-                default: break
-                }
             }
         }
         .frame(width: UserMessageStatusIcon.symbolSize, height: UserMessageStatusIcon.symbolSize)
@@ -571,22 +560,23 @@ public struct ConversationMessageActions<Items: RandomAccessCollection>: View wh
 
 
 private struct FailedMessageResendButton: View {
-    let resend: () -> Void
+    let resend: (() -> Void)?
+    let showFailure: (() -> Void)?
+    private static let failureStatus = UserMessageStatusPresentation(authoritativeStatus: "failed", legacyStatus: nil)!
     @State private var confirming = false
 
     var body: some View {
-        Button { confirming = true } label: {
-            Image(systemName: "exclamationmark.circle.fill")
-                .symbolRenderingMode(.palette)
-                .foregroundStyle(.white, .red)
-                .frame(width: UserMessageStatusIcon.targetSize, height: UserMessageStatusIcon.targetSize)
-                .contentShape(Rectangle())
+        Button {
+            if resend != nil { confirming = true } else { showFailure?() }
+        } label: {
+            UserMessageStatusIcon(status: Self.failureStatus)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("发送失败，重发消息")
+        .accessibilityLabel(resend == nil ? Text("请求未完成") : Text("发送失败，重发消息"))
         .alert("确认重发这条消息？", isPresented: $confirming) {
             Button("取消", role: .cancel) {}
-            Button("重发", action: resend)
+            if let showFailure { Button("查看详情", action: showFailure) }
+            if let resend { Button("重发", action: resend) }
         }
     }
 }

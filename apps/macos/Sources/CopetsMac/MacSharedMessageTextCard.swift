@@ -361,7 +361,7 @@ struct MacSharedMessageTextCard: View {
                         imageLayout: layout.imageLayout, images: row.images, actions: row.actions,
                         memoryMarkers: row.showsReplyActions && row.nativeStyle == .agent ? [] : row.memoryMarkers,
                         source: row.scheduledMessageSource, handlers: row.messageHandlers,
-                        canCopy: row.canCopyMessage,
+                        attachedFailures: row.attachedFailures, canCopy: row.canCopyMessage,
                         forkItemID: row.forkItemID, scrollsUserContent: layout.scrollsUserContent,
                         resend: row.failedSubmissionID.flatMap { messageID in row.sessionID.map { sessionID in
                             { () -> Void in Task { await BackendClient.shared.messageController.resend(sessionID: sessionID, messageID: messageID) } }
@@ -370,10 +370,10 @@ struct MacSharedMessageTextCard: View {
                         contextMenu: contextMenu, onImageGeometryChanged: onImageGeometryChanged)
                 }
             }
-            .overlay(alignment: .topLeading) {
-                if !row.attachedFailures.isEmpty {
+            .overlay(alignment: .bottomLeading) {
+                if row.nativeStyle != .user && !row.attachedFailures.isEmpty {
                     MacRequestFailureButton(details: row.attachedFailures)
-                        .alignmentGuide(.leading) { $0[.trailing] + 2 }
+
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: nil,
@@ -413,6 +413,8 @@ private struct MacOrdinaryMessageCardRegion: View {
     let memoryMarkers: [AppKitChatTimelineRow.MessageMemoryBadge]
     let source: String?
     let handlers: [MessageHandler]?
+    let attachedFailures: [AppKitChatTimelineRow.FailureDetail]
+    @State private var showingFailure = false
     let canCopy: Bool
     let forkItemID: String?
     let scrollsUserContent: Bool
@@ -440,7 +442,7 @@ private struct MacOrdinaryMessageCardRegion: View {
         }
         let remaining = actions.dropFirst(reply == nil ? 0 : 1)
         return ConversationOrdinaryMessageCard(id: messageID, fromUser: style == .user, commentary: isCommentary,
-            width: cardWidth, status: presentedMessageStatus, resend: resend, surface: surfaceRole, scrollsContent: scrollsUserContent,
+            width: cardWidth, status: presentedMessageStatus, resend: resend, showFailure: attachedFailures.isEmpty ? nil : { showingFailure = true }, surface: surfaceRole, scrollsContent: scrollsUserContent,
             topInset: contentTopInset + (style == .user && !memoryMarkers.isEmpty ? AppKitChatTimelineRow.memoryMarkerInset : 0),
             source: source, copy: copy) {
             if let reply { ConversationMessageReplySummary(label: reply.label) { performAction(reply) } }
@@ -473,6 +475,7 @@ private struct MacOrdinaryMessageCardRegion: View {
                     .padding(.top, 4)
                 }
         }
+        .popover(isPresented: $showingFailure) { MacRequestFailureDetails(details: attachedFailures) }
         .background { if style == .user { ConsoleOverlayScroller() } }
         .accessibilityActions {
             if canCopy {
@@ -1258,17 +1261,24 @@ private struct MacCoordinationProgressCard: View {
 }
 
 private struct MacRequestFailureButton: View {
+    private static let failureStatus = UserMessageStatusPresentation(authoritativeStatus: "failed", legacyStatus: nil)!
     let details: [AppKitChatTimelineRow.FailureDetail]
     @State private var showing = false
     var body: some View {
         Button { showing = true } label: {
-            Image(systemName: "exclamationmark.circle").foregroundStyle(.red)
+            UserMessageStatusIcon(status: Self.failureStatus)
                 .frame(width: 24, height: 24).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(L10n("请求未完成"))
         .help(L10n("请求未完成"))
-        .popover(isPresented: $showing) {
+        .popover(isPresented: $showing) { MacRequestFailureDetails(details: details) }
+    }
+}
+
+private struct MacRequestFailureDetails: View {
+    let details: [AppKitChatTimelineRow.FailureDetail]
+    var body: some View {
             ScrollView {
                 VStack {
                     ForEach(details) { detail in
@@ -1277,7 +1287,6 @@ private struct MacRequestFailureButton: View {
                     }
                 }.padding(8)
             }.frame(width: 360).frame(maxHeight: 340).fixedSize(horizontal: false, vertical: true)
-        }
     }
 }
 
