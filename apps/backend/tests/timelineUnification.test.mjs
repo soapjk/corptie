@@ -75,7 +75,7 @@ test("interrupting a Claude Turn writes no timeline item; the Turn state carries
   assert.equal(summary.status, "complete");
 });
 
-test("one stop notice per Turn for every Provider, and repeated stops keep one card", async () => {
+test("repeated stops settle the Turn without adding a standalone notice for any Provider", async () => {
   for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) {
     const { directory, store, projector } = await fixture();
     try {
@@ -87,11 +87,7 @@ test("one stop notice per Turn for every Provider, and repeated stops keep one c
         }) });
       }
       const stops = store.getItems(binding.sessionId).filter((item) => item.id.startsWith("turn-cancelled:"));
-      assert.equal(stops.length, 1, providerId);
-      assert.equal(stops[0].type, "system");
-      assert.equal(stops[0].title, "已停止");
-      assert.equal(stops[0].text, "本轮执行已停止。");
-      assert.equal(stops[0].turnStatus, "cancelled");
+      assert.equal(stops.length, 0, providerId);
       assert.equal(store.getSession(binding.sessionId).status, "cancelled");
     } finally {
       await store.close();
@@ -164,7 +160,7 @@ test("a late failure cannot relabel a stopped Turn with a second notice", async 
       payload: { error: { code: "NETWORK_ERROR", message: "connection refused" } }
     }) });
     const rows = store.getItems(binding.sessionId);
-    assert.equal(rows.filter((item) => item.id.startsWith("turn-cancelled:")).length, 1);
+    assert.equal(rows.filter((item) => item.id.startsWith("turn-cancelled:")).length, 0);
     assert.equal(rows.filter((item) => item.id.startsWith("turn-failure:")).length, 0);
   } finally {
     await store.close();

@@ -764,7 +764,8 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
         defer { SessionSwitchTrace.shared.finish(trace) }
         // Also picks up a navigation-rail label toggle, which SwiftUI commits
         // through an update pass rather than through the split item's KVO.
-        if isActive { updateWindowMinimumSize() }
+        let resizing = liveResizeOverride ?? (isViewLoaded && ConsoleNativeSplitView.isResizing(view))
+        if isActive && !resizing { updateWindowMinimumSize() }
         // Commit the transition to inactive once, then leave retained hidden
         // hosts alone. Reactivation always receives the latest root values.
         if isActive || self.isActive {
@@ -774,8 +775,7 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
             // O(total works/tasks/sessions). Hold the last committed sidebar
             // tree for the gesture and apply the newest value once at the end.
             // The detail root is always refreshed so message text reflows live.
-            let liveResize = liveResizeOverride ?? (isViewLoaded && view.window?.inLiveResize == true)
-            if liveResize {
+            if resizing {
                 pendingSidebar = sidebar
                 pendingDetail = detail
             } else {
@@ -811,6 +811,11 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
     @objc private func liveResizeDidEnd(_ note: Notification) {
         guard (note.object as? NSWindow) === view.window else { return }
         sidebarController.unfreezeAfterLiveResize()
+        if isActive { updateWindowMinimumSize() }
+        applyPendingRoots()
+    }
+
+    private func applyPendingRoots() {
         if let pending = pendingSidebar {
             pendingSidebar = nil
             sidebarController.host.rootView = pending
@@ -896,9 +901,10 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
     }
 
     @objc private func dividerTrackingDidEnd(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === view.window else { return }
+        applyPendingRoots()
         guard isActive, restoredWidth, !isRestoring,
-              !splitView.isHiddenOrHasHiddenAncestor,
-              let window = notification.object as? NSWindow, window === view.window else { return }
+              !splitView.isHiddenOrHasHiddenAncestor else { return }
         saveWidth()
         if !splitViewItems[0].isCollapsed {
             heldProjectWidth = sidebarController.view.frame.width

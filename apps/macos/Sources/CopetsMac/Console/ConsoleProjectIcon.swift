@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import ImageIO
+import os
 import SwiftUI
 
 struct ConsoleProjectIconSource: Hashable {
@@ -10,13 +11,27 @@ struct ConsoleProjectIconSource: Hashable {
 
 actor ConsoleProjectIconLoader {
     static let shared = ConsoleProjectIconLoader()
-    private var cache: [ConsoleProjectIconSource: (image: CGImage?, expiry: Date)] = [:]
+    private struct Entry: Sendable {
+        let image: CGImage?
+        let expiry: Date
+    }
+    private let cache = OSAllocatedUnfairLock(initialState: [ConsoleProjectIconSource: Entry]())
+
+    // A remounted header can paint its last thumbnail in its first frame.
+    // Refreshing an expired entry stays on the loader actor.
+    nonisolated func displayedImage(for source: ConsoleProjectIconSource) -> CGImage? {
+        cache.withLock { $0[source]?.image }
+    }
 
     func image(for source: ConsoleProjectIconSource) -> CGImage? {
-        if let entry = cache[source], entry.expiry > Date() { return entry.image }
+        if let entry = cache.withLock({ $0[source] }), entry.expiry > Date() { return entry.image }
         let result = resolve(source)
-        if cache.count >= 512 { cache.removeAll(keepingCapacity: true) }
-        cache[source] = (result, Date().addingTimeInterval(result == nil ? 60 : 600))
+        cache.withLock { entries in
+            if entries.count >= 512, entries[source] == nil, let key = entries.keys.first {
+                entries.removeValue(forKey: key)
+            }
+            entries[source] = Entry(image: result, expiry: Date().addingTimeInterval(result == nil ? 60 : 600))
+        }
         return result
     }
 
@@ -106,7 +121,12 @@ actor ConsoleProjectIconLoader {
 struct ConsoleProjectIcon: View {
     let source: ConsoleProjectIconSource
     let isExpanded: Bool
-    @State private var image: CGImage?
+    @State private var resolved: (source: ConsoleProjectIconSource, image: CGImage?)?
+
+    private var image: CGImage? {
+        if let resolved, resolved.source == source { return resolved.image }
+        return ConsoleProjectIconLoader.shared.displayedImage(for: source)
+    }
 
     var body: some View {
         Group {
@@ -121,9 +141,8 @@ struct ConsoleProjectIcon: View {
         .frame(width: 18, height: 18)
         .accessibilityHidden(true)
         .task(id: source) {
-            image = nil
             let loaded = await ConsoleProjectIconLoader.shared.image(for: source)
-            if !Task.isCancelled { image = loaded }
+            if !Task.isCancelled { resolved = (source, loaded) }
         }
     }
 }

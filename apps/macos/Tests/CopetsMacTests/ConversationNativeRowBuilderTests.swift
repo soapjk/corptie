@@ -251,7 +251,8 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
         let card = AppKitChatTimelineRow(id: "functional-card", contentRevision: 0, nativeText: text, copyText: text,
             nativeStyle: .agent, title: "Event", metadata: "", expandableTurnId: nil, isExpanded: false, showsHeader: true)
         for typography in [ConversationTypography.classic, .codexReading] {
-            XCTAssertEqual(LegacyTimelineLayoutReference.shared.layout(for: document, columnWidth: 1600, typography: typography).cardWidth, 1586)
+            // Plain replies reserve only the shared 4-point lane gutter.
+            XCTAssertEqual(LegacyTimelineLayoutReference.shared.layout(for: document, columnWidth: 1600, typography: typography).cardWidth, 1596)
             XCTAssertEqual(LegacyTimelineLayoutReference.shared.layout(for: card, columnWidth: 1600, typography: typography).cardWidth, 480)
             XCTAssertEqual(LegacyTimelineLayoutReference.shared.layout(for: card, columnWidth: 320, typography: typography).cardWidth, 306)
         }

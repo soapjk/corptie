@@ -233,22 +233,6 @@ export class ProviderEventProjector {
         }, event.bindingId) || timelineChanged;
       }
     }
-    if (event.type === "turn.cancelled" && event.turnId
-      && !["completed", "failed"].includes(settledStatus)) {
-      // One stop notice per Turn for every Provider. It is an upsert on a
-      // deterministic id, so repeated stops cannot append more cards; and it is
-      // skipped when the retry card already reports "本轮执行已停止".
-      const connectionId = `connection-status:${event.bindingId}:${event.turnId}`;
-      if (!this.store.getSessionItem?.(sessionId, connectionId)) {
-        timelineChanged = this.persistItem(sessionId, {
-          id: `turn-cancelled:${event.bindingId}:${event.turnId}`,
-          turnId: event.turnId,
-          turnStatus: "cancelled",
-          ...timelineNotice({ kind: "turnCancelled" }),
-          createdAt: event.occurredAt ?? event.receivedAt
-        }, event.bindingId) || timelineChanged;
-      }
-    }
     // Settlement is the writer that converges item snapshots, so it reads the
     // stored value: a projected "completed" here would hide the rows it has to
     // relabel.

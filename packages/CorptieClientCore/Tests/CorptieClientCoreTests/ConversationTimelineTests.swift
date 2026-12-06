@@ -47,6 +47,18 @@ struct ConversationTimelineTests {
         #expect(!legacy.timelineIsWithdrawn)
     }
 
+    @Test func historicalStopNoticeKeepsUserAndStoppedProcess() throws {
+        let items = try [message("input", "userMessage", status: "cancelled"),
+                         message("tool", "commandExecution", status: "cancelled"),
+                         message("turn-cancelled:binding:turn", "system", status: "cancelled")]
+        let entries = ConversationTimeline.makeEntries(from: items)
+        #expect(entries.map(\.id) == ["message:input", "process:turn"])
+        guard case let .process(_, steps) = entries.last?.kind else {
+            Issue.record("Missing stopped process"); return
+        }
+        #expect(steps.map(\.id) == ["tool"])
+    }
+
     @Test func correlatedFailuresShareOneDisclosureWithoutLosingDiagnostics() throws {
         let items = try [message("u", "userMessage", status: "failed"),
                          message("tool", "commandExecution", status: "failed"),

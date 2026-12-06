@@ -332,11 +332,14 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
         func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
             guard let node = item as? Node else { return nil }
             let identifier = NSUserInterfaceItemIdentifier(node.group == nil ? "row" : "header")
-            let host = outlineView.makeView(withIdentifier: identifier, owner: nil) as? NSHostingView<AnyView>
-                ?? ConsoleOutlineHostingView(rootView: content(for: node))
+            let content = content(for: node)
+            if let host = outlineView.makeView(withIdentifier: identifier, owner: nil) as? ConsoleOutlineHostingView {
+                host.rootView = content
+                return host
+            }
+            let host = ConsoleOutlineHostingView(rootView: content)
             host.identifier = identifier
             host.sizingOptions = []
-            host.rootView = content(for: node)
             return host
         }
 

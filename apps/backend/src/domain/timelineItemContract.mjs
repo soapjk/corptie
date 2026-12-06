@@ -230,14 +230,8 @@ function truncate(value, maxLength) {
   return `${text.slice(0, maxLength - 3)}...`;
 }
 
-// Lifecycle notices are execution state, not Provider output. Adapters must not
-// write them: the projector emits exactly one notice per Turn for every
-// Provider, so stopping a Claude Turn and stopping a Codex Turn look identical
-// and repeated stops update the same card instead of appending new ones.
+// Product lifecycle notices shared by all Provider adapters.
 const notices = {
-  turnCancelled: {
-    type: "system", status: "cancelled", title: "已停止", text: "本轮执行已停止。"
-  },
   turnFailed: {
     type: "system", status: "failed", title: "执行失败"
   },
