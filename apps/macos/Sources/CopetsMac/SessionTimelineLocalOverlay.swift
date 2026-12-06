@@ -18,7 +18,7 @@ final class SessionTimelineLocalOverlay {
         to session: TaskSession,
         residentDetail: SessionTimelineSnapshot?,
         now: String,
-        submitting: Bool = false, failed: Bool = false
+        submitting: Bool = false, failed: Bool = false, outcomeUnknown: Bool = false
     ) -> SessionTimelineSnapshot {
         let threadId = session.external?.threadId ?? session.id
         let item = CodexThreadItem(
@@ -29,7 +29,7 @@ final class SessionTimelineLocalOverlay {
             title: "User",
             text: text,
             options: nil,
-            status: failed ? "failed" : "queued",
+            status: outcomeUnknown ? "unknown" : failed ? "failed" : "queued",
             createdAt: now,
             images: images,
             localDraftImages: localImages,

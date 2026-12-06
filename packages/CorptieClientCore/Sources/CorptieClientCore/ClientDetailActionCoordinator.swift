@@ -70,6 +70,44 @@ public actor ClientDetailActionCoordinator {
     private var readKeys: Set<Key> = []
     private var dispatched: Set<Key> = []
     private var active = true
+    private var pendingByID: [String: ClientDetailPendingAction] = [:]
+    private var loaded = false
+    private var recoveryRead: Task<[ClientDetailPendingAction], Error>?
+    private var writes: [String: Task<Void, Never>] = [:]
+
+    private func loadRecovery() async throws {
+        if loaded { return }
+        let read = recoveryRead ?? Task { try await journal.pending(scope: scope) }
+        recoveryRead = read
+        do {
+            let rows = try await read.value
+            guard active else { throw CancellationError() }
+            if !loaded {
+                for row in rows { pendingByID[row.requestID] = row }
+                loaded = true
+            }
+        } catch { recoveryRead = nil; throw error }
+    }
+
+    private func journalPending(_ pending: ClientDetailPendingAction) {
+        pendingByID[pending.requestID] = pending
+        writes[pending.requestID] = Task {
+            do { try await journal.save(pending) }
+            catch { ClientFailureDiagnostics.log(error, operation: "detail.savePending", sessionID: scope.sessionID) }
+            if pendingByID[pending.requestID] != nil { writes[pending.requestID] = nil }
+        }
+    }
+
+    private func forget(_ pending: ClientDetailPendingAction) {
+        pendingByID.removeValue(forKey: pending.requestID)
+        let saving = writes[pending.requestID]
+        writes[pending.requestID] = Task {
+            await saving?.value
+            do { try await journal.remove(scope: scope, requestID: pending.requestID) }
+            catch { ClientFailureDiagnostics.log(error, operation: "detail.removeSettled", sessionID: scope.sessionID) }
+            writes[pending.requestID] = nil
+        }
+    }
     private static let commands: Set<String> = ["schedule.cancel", "memory.update", "memory.delete", "reference.add", "reference.remove", "task.coordination.update", "task.request.control", "task.shadow.recover", "verification.control"]
     private static let destructive: Set<String> = ["schedule.cancel", "memory.delete", "reference.remove"]
 
@@ -108,14 +146,15 @@ public actor ClientDetailActionCoordinator {
         do {
             var fields = fields
             if action.kind == "command" {
-                if let pending = try await journal.pending(scope: scope).first(where: { $0.documentID == key.document && $0.cardID == key.card && $0.actionID == key.action }) {
+                try await loadRecovery()
+                if let pending = pendingByID.values.first(where: { $0.documentID == key.document && $0.cardID == key.card && $0.actionID == key.action }) {
                     dispatched.insert(key)
                     if action.operation != "task.coordination.update" { return .receipt(try await reconcile(pending)) }
                     do {
                         let previous = try await reconcile(pending)
                         if !["completed", "rejected"].contains(previous.status) { return .receipt(previous) }
                     } catch let error as ClientDetailActionUncertain where (error.cause as? ClientServiceFailure)?.code == "COMMAND_NOT_FOUND" {
-                        try await journal.remove(scope: scope, requestID: pending.requestID)
+                        forget(pending)
                     }
                 }
                 guard action.operation == "task.coordination.update" || action.expectedResourceRevision?.isEmpty == false else { throw ClientServiceFailure(statusCode: 409, code: "DETAIL_REVISION_UNSUPPORTED") }
@@ -156,23 +195,17 @@ public actor ClientDetailActionCoordinator {
             }
             let pending = ClientDetailPendingAction(scope: scope, requestID: request.requestId, documentID: key.document,
                 cardID: key.card, actionID: key.action, operation: action.operation, createdAt: Date())
-            try await journal.save(pending) // Must succeed before dispatch.
-            if Task.isCancelled || !active {
-                try await journal.remove(scope: scope, requestID: pending.requestID)
-                throw CancellationError()
-            }
             await changed(action.id, .submitting)
-            if Task.isCancelled || !active {
-                try await journal.remove(scope: scope, requestID: pending.requestID)
-                throw CancellationError()
-            }
+            try Task.checkCancellation()
+            guard active else { throw CancellationError() }
+            journalPending(pending)
             let receipt: ClientCommandReceipt
             dispatched.insert(key)
             do { receipt = try await transport.command(sessionID: scope.sessionID, request: request) }
             catch {
                 if let failure = error as? ClientServiceFailure,
                    ["DETAIL_READ_SUPERSEDED", "DETAIL_FIELDS_INVALID", "CONFIRMATION_REQUIRED", "DETAIL_REVISION_CONFLICT", "DETAIL_REVISION_UNSUPPORTED", "DETAIL_TARGET_INVALID", "DETAIL_ACTION_NOT_FOUND", "DETAIL_ACTION_UNAVAILABLE", "DETAIL_DOCUMENT_CHANGED", "DETAIL_OPERATION_UNSUPPORTED", "CAPABILITY_UNSUPPORTED", "DETAIL_WRITES_UNAVAILABLE"].contains(failure.code) {
-                    try await journal.remove(scope: scope, requestID: pending.requestID)
+                    forget(pending)
                     throw error
                 }
                 // Cancellation or lost transport cannot prove a write failed.
@@ -194,7 +227,7 @@ public actor ClientDetailActionCoordinator {
             throw ClientConnectionError.invalidResponse
         }
         if ["completed", "rejected"].contains(receipt.status) {
-            try await journal.remove(scope: scope, requestID: pending.requestID)
+            forget(pending)
         }
         guard active, !Task.isCancelled else { throw CancellationError() }
         await changed(pending.actionID, receipt.status == "completed" ? .completed : receipt.status == "rejected" ? .rejected : receipt.status == "unknown" ? .unknown : .reconciling)
@@ -217,7 +250,8 @@ public actor ClientDetailActionCoordinator {
     public func recover() async throws -> [ClientCommandReceipt] {
         guard active, scope.isValid else { throw ClientServiceFailure(statusCode: 401, code: "DETAIL_SCOPE_REVOKED") }
         var receipts: [ClientCommandReceipt] = []
-        for pending in try await journal.pending(scope: scope) { receipts.append(try await reconcile(pending)) }
+        try await loadRecovery()
+        for pending in Array(pendingByID.values) { receipts.append(try await reconcile(pending)) }
         return receipts
     }
     /// Read cancellation stops work. A dispatched command retains its recovery
@@ -235,6 +269,9 @@ public actor ClientDetailActionCoordinator {
         flights.removeAll()
         readKeys.removeAll()
         dispatched.removeAll()
+        let pendingWrites = Array(writes.values)
+        for write in pendingWrites { await write.value }
+        pendingByID.removeAll()
         if clearRecoveryIdentity { try await journal.clear(scope: scope) }
     }
 }

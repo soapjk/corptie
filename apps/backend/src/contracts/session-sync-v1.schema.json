@@ -586,6 +586,33 @@
           }
         }
       }
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "subscriptionId",
+        "sessionId",
+        "turnId",
+        "operation"
+      ],
+      "properties": {
+        "type": {
+          "const": "live"
+        },
+        "subscriptionId": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "turnId": {
+          "type": "string"
+        },
+        "operation": {
+          "$ref": "#/$defs/operation"
+        }
+      }
     }
   ]
 }

@@ -16,7 +16,7 @@ enum MacCredentialServices {
             do {
                 let body = try JSONDecoder().decode(Body.self, from: Data(record.text.utf8))
                 stage = "authenticate"
-                let transport = try await DesktopSessionSync.authenticatedTransport()
+                let transport = try await DesktopSessionSync.messageTransport()
                 stage = "submit"
                 let receipt = try await ClientSessionAPI(transport: transport).sendSynchronized(using: DesktopSessionSync.client(),
                     sessionID: record.sessionID, commandID: record.id, messageID: messageID, createdAt: record.createdAt,

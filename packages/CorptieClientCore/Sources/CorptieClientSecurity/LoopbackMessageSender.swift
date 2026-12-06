@@ -37,6 +37,16 @@ public actor LoopbackMessageSender {
     }
     #endif
 
+    private actor DraftOwnership {
+        var notify: (@Sendable () async -> Void)?
+        init(_ notify: @escaping @Sendable () async -> Void) { self.notify = notify }
+        func transferred() async {
+            let callback = notify
+            notify = nil
+            await callback?()
+        }
+    }
+
     private var active: Set<String> = []
 
     public func send(_ request: URLRequest, baseURL: URL, sessionID: String, messageID: String,
@@ -83,7 +93,7 @@ public actor LoopbackMessageSender {
     public func submitMessage(baseURL: URL, sessionID: String, messageID: String, deliveryID: String,
                               text: String, managedImages: [(path: String, original: String?)],
                               images: [ClientDraftImage], mentions: [ClientDraftMention] = [],
-                              choice: Bool = false, ordinary: Bool = true, initial: Bool = false,
+                              choice: Bool = false, ordinary: Bool = true, initial: Bool = false, freshlyAllocated: Bool = false,
                               trace: (id: String, clicked: Int64, started: Int64)? = nil,
                               onPersisted: @escaping @Sendable () async -> Void = {}) async throws -> (Data, URLResponse) {
         let endpoint = try BackendEndpoint(baseURL)
@@ -108,6 +118,46 @@ public actor LoopbackMessageSender {
             },
             "mentions": mentions.map { ["targetType": $0.targetType, "targetId": $0.targetId, "displayName": $0.displayName] }
         ])
+        if freshlyAllocated, let synchronizedSend, request.value(forHTTPHeaderField: "X-Corptie-Session-Sync") == "1",
+           let id = messageID.split(separator: ":").last.map(String.init), UUID(uuidString: id) != nil,
+           let body = request.httpBody, let payload = String(data: body, encoding: .utf8) {
+            // Only the composer that just allocated this UUID can take this path.
+            // Retries continue to use the original durable identity and reconcile its receipt.
+            var outgoing = ReliableOutgoingMessage(serverID: baseURL.absoluteString, deviceID: identity,
+                sessionID: sessionID, displaySessionID: sessionID, text: payload, images: images, id: id)
+            outgoing.sessionSyncVersion = 1
+            outgoing.submissionStartedAt = Date()
+            let record = outgoing
+            guard active.insert(id).inserted else { throw ReliableOutboxError.invalidIdentity }
+            defer { active.remove(id) }
+            let ownership = DraftOwnership(onPersisted)
+            let journal = Task {
+                let outbox = try await resolveOutbox()
+                try await outbox.save(record)
+                await ownership.transferred()
+                return outbox
+            }
+            do {
+                let accepted = try await synchronizedSend(record, messageID, {})
+                await ownership.transferred()
+                Task {
+                    do { try await journal.value.remove(id) }
+                    catch { ClientFailureDiagnostics.log(error, operation: "outbox.cleanupAccepted", sessionID: sessionID) }
+                }
+                return (try JSONEncoder().encode(["messageId": accepted]),
+                    HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
+            } catch {
+                let submissionError = error
+                do {
+                    let outbox = try await journal.value
+                    var rejected = record
+                    rejected.errorCode = (submissionError as? ClientServiceFailure)?.code
+                    rejected.state = .rejected
+                    try await outbox.save(rejected)
+                } catch { ClientFailureDiagnostics.log(error, operation: "outbox.retainFailed", sessionID: sessionID) }
+                throw submissionError
+            }
+        }
         if initial || ordinaryText || !images.isEmpty {
             return try await send(request, baseURL: baseURL, sessionID: sessionID, messageID: messageID,
                                   images: images, onPersisted: onPersisted)
@@ -120,6 +170,7 @@ public actor LoopbackMessageSender {
         public let messageID: String
         public let text: String
         public let createdAt: String
+        public let outcomeUnknown: Bool
     }
 
     public func failedSubmissions(baseURL: URL, sessionID: String) async throws -> [FailedSubmission] {
@@ -128,8 +179,21 @@ public actor LoopbackMessageSender {
             guard record.sessionID == sessionID, record.state == .rejected else { return nil }
             struct Payload: Decodable { let messageId: String; let text: String }
             let payload = try JSONDecoder().decode(Payload.self, from: Data(record.text.utf8))
-            return FailedSubmission(messageID: payload.messageId, text: payload.text, createdAt: record.createdAt)
+            return FailedSubmission(messageID: payload.messageId, text: payload.text, createdAt: record.createdAt, outcomeUnknown: record.errorCode == "COMMAND_OUTCOME_UNCERTAIN")
         }
+    }
+
+    /// Receipt recovery never dispatches a message, including when the backend has no record.
+    public func confirmedAfterRestart(baseURL: URL, sessionID: String, messageID: String) async throws -> Bool {
+        guard let synchronizedReceipt, let id = messageID.split(separator: ":").last.map(String.init) else { return false }
+        let outbox = try await resolveOutbox()
+        guard let record = try await outbox.record(id: id), record.serverID == baseURL.absoluteString,
+              record.deviceID == identity, record.sessionID == sessionID, record.errorCode == "COMMAND_OUTCOME_UNCERTAIN" else { return false }
+        let receipt = try await synchronizedReceipt(record)
+        guard receipt.requestId == id, receipt.sessionId == sessionID, receipt.kind == "send",
+              receipt.status == "accepted", receipt.messageId != nil else { return false }
+        try await outbox.remove(id)
+        return true
     }
 
     public func resend(baseURL: URL, sessionID: String, messageID: String) async throws -> String {

@@ -128,7 +128,7 @@ final class SessionMessageController {
                     managedImages: images.map { ($0.managedPath, $0.originalPath) }, images: outgoingImages,
                     mentions: mentions.map { ClientDraftMention(targetType: $0.targetType.rawValue,
                         targetId: $0.targetId, displayName: $0.displayName) },
-                    choice: isChoiceSelection, ordinary: presentsAcknowledgedUserMessage,
+                    choice: isChoiceSelection, ordinary: presentsAcknowledgedUserMessage, freshlyAllocated: true,
                     trace: (latencyTrace.traceId, latencyTrace.clickedAtMs, requestStartedAtMs),
                     onPersisted: { await onPersisted() })
                 latencyTrace.log(stage: "response_received", requestStartedAtMs: requestStartedAtMs)
@@ -194,11 +194,11 @@ final class SessionMessageController {
                 ClientFailureDiagnostics.log(error, operation: "SessionMessageController.sendText", sessionID: session.id)
                 if presentsAcknowledgedUserMessage,
                    let failures = try? await messageSender.failedSubmissions(baseURL: baseURL, sessionID: session.id),
-                   failures.contains(where: { $0.messageID == messageID }) {
+                   let failure = failures.first(where: { $0.messageID == messageID }) {
                     submissionSettled = true
                     storeDetail(timelineLocalOverlay.acknowledge(trimmed, images: images, localImages: localImages,
                         messageID: messageID, deliveryID: deliveryID, to: session, residentDetail: cachedDetail(session.id),
-                        now: Self.iso8601Formatter.string(from: Date()), failed: true), session.id)
+                        now: Self.iso8601Formatter.string(from: Date()), failed: true, outcomeUnknown: failure.outcomeUnknown), session.id)
                     sendStatusMessage = nil
                     onFailure()
                     return
@@ -226,11 +226,21 @@ final class SessionMessageController {
     func restoreFailedMessages(for session: TaskSession) async {
         do {
             let failed = try await messageSender.failedSubmissions(baseURL: baseURL, sessionID: session.id)
+            guard !Task.isCancelled else { return }
             for message in failed {
                 let detail = timelineLocalOverlay.acknowledge(message.text, messageID: message.messageID,
                     deliveryID: message.messageID, to: session, residentDetail: cachedDetail(session.id),
-                    now: message.createdAt, failed: true)
+                    now: message.createdAt, failed: true, outcomeUnknown: message.outcomeUnknown)
                 storeDetail(detail, session.id)
+            }
+            for message in failed where message.outcomeUnknown {
+                guard !Task.isCancelled else { return }
+                if (try? await messageSender.confirmedAfterRestart(baseURL: baseURL, sessionID: session.id,
+                    messageID: message.messageID)) == true,
+                   let detail = timelineLocalOverlay.removeSubmission(messageID: message.messageID,
+                    sessionID: session.id, from: cachedDetail(session.id)) {
+                    storeDetail(detail, session.id)
+                }
             }
         } catch { ClientFailureDiagnostics.log(error, operation: "restoreFailedMessages", sessionID: session.id) }
     }

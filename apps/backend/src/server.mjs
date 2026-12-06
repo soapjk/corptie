@@ -1079,8 +1079,14 @@ const claudeProviderRuntime = createClaudeProviderRuntime({
   executable: () => firstRunSetup.command("claude-sdk", resolveClaudeCommand),
   resolveRuntimeOptions: (providerSessionId) => claudeRuntimeOptionsForSession(providerSessionId)
 });
+function publishLiveProviderEvent(providerId, physicalId, envelopeFor) {
+  try {
+    clientDeviceGateway?.sessionSync.publishLive(providerId, physicalId, envelopeFor,
+      sessionId => sessionBindingReadinessProbe?.activeReference(sessionId));
+  } catch (error) { logError("session-sync.live", error); }
+}
 const openClackyManager = createOpenClackyRuntimeManager({
-  configuredOpenClackyBaseURL, managedOpenClackyRuntime,
+  publishLiveProviderEvent, configuredOpenClackyBaseURL, managedOpenClackyRuntime,
   corptieOpenClackyRuntimePaths, store:storeSettings, eventStore: domainStore,
   executeToolCall: (input) => toolHostService.execute(input),
   collaborationAgentContextInstructions, sessionStateDiagnostics,
@@ -1223,14 +1229,14 @@ const agentProviderRegistry = createProviderRuntimeRegistryComposition({
 });
 // Composition root: provider-specific executable ports are confined here.
 const codexNotificationReceiver = createCodexNotificationReceiver({
-  store: domainStore, codexRuntime, sessionStateDiagnostics, requireSessionReference: requireAsyncSessionReference,
+  publishLiveProviderEvent, store: domainStore, codexRuntime, sessionStateDiagnostics, requireSessionReference: requireAsyncSessionReference,
   chatResourceService, agentProviderRegistry, providerEventIngestion, now,
   scheduleCodexChoiceParseForText, handleCommittedProviderTerminalLifecycle
 });
 const { handleCodexAppServerNotificationSafely } = codexNotificationReceiver;
 
 const claudeNotificationReceiver = createClaudeNotificationReceiver({
-  store: domainStore, emitEvent, sessionWithLogicalWorkspace, providerEventIngestion,
+  publishLiveProviderEvent, store: domainStore, emitEvent, sessionWithLogicalWorkspace, providerEventIngestion,
   sessionStateDiagnostics, now, handleCommittedProviderTerminalLifecycle
 });
 

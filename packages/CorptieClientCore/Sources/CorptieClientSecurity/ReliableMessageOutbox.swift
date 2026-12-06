@@ -311,6 +311,9 @@ public actor ReliableMessageOutbox {
             // Only an explicit user retry may reclaim an interrupted submission.
             // Project this in memory; merely opening the app never rewrites its payload.
             if record.state == .waiting || record.state == .blocked {
+                if record.sessionSyncVersion == 1 && record.submissionStartedAt != nil {
+                    record.errorCode = "COMMAND_OUTCOME_UNCERTAIN"
+                }
                 record.state = .rejected
             }
             if record.state == .rejected {

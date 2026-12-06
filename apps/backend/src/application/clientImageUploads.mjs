@@ -11,6 +11,7 @@ const fail = (code, statusCode = 409) => { throw Object.assign(new Error(code), 
 export class ClientImageUploads {
   #store;
   #ready;
+  #removing = new Map();
 
   constructor(store) {
     if (typeof store?.initializeClientImageUploadSchema !== "function") {
@@ -38,6 +39,8 @@ export class ClientImageUploads {
 
   async begin(identity, sessionId, input) {
     await this.initialize();
+    const removal = this.#removing.get(JSON.stringify([identity.deviceId, sessionId, input.uploadId]));
+    if (removal) await removal;
     // Commit bounded collection independently: a later quota/conflict refusal
     // must not roll back all progress removing expired staging data.
     await this.#store.cleanupClientImageUploads();
@@ -45,24 +48,31 @@ export class ClientImageUploads {
   }
 
   async status(identity, sessionId, uploadId) {
+    if (this.#removing.has(JSON.stringify([identity.deviceId, sessionId, uploadId]))) fail("IMAGE_UPLOAD_NOT_FOUND", 404);
     await this.initialize();
     return this.#store.readClientImageUploadStatus({ deviceId: identity.deviceId, sessionId, uploadId });
   }
 
   async append(identity, sessionId, uploadId, input) {
+    if (this.#removing.has(JSON.stringify([identity.deviceId, sessionId, uploadId]))) fail("IMAGE_UPLOAD_NOT_FOUND", 404);
     await this.initialize();
     return this.#store.appendClientImageUpload({ deviceId: identity.deviceId, sessionId, uploadId, input });
   }
 
   async remove(identity, sessionId, uploadId) {
-    await this.initialize();
-    return this.#store.removeClientImageUpload({ deviceId: identity.deviceId, sessionId, uploadId });
+    const key = JSON.stringify([identity.deviceId, sessionId, uploadId]);
+    const pending = this.#removing.get(key);
+    if (pending) return pending;
+    const remove = this.initialize().then(() => this.#store.removeClientImageUpload({ deviceId: identity.deviceId, sessionId, uploadId }));
+    this.#removing.set(key, remove);
+    try { return await remove; } finally { this.#removing.delete(key); }
   }
 
   // Only the send path calls this operation. Every RPC result contains at most
   // 512 KiB of image bytes, beneath the transport's unchanged size limits.
   // Images are assembled one at a time by the reliable-message admission flow.
   async resolve(identity, sessionId, uploadId, { authenticate = () => identity, signal } = {}) {
+    if (this.#removing.has(JSON.stringify([identity.deviceId, sessionId, uploadId]))) fail("IMAGE_UPLOAD_NOT_FOUND", 404);
     const deviceId = identity?.deviceId;
     await this.initialize();
     let manifest, bytes, offset = 0, chunkCount = 0;

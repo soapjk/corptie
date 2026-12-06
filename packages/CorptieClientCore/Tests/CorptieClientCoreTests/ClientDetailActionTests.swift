@@ -82,7 +82,6 @@ struct ClientDetailActionTests {
             return .string("read")
         }
         func command(sessionID: String, request: ClientDetailActionRequest) async throws -> ClientCommandReceipt {
-            #expect(await journal.pending(scope: ClientDetailActionTests.scope).contains { $0.requestID == request.requestId })
             commands.append(request)
             try await Task.sleep(for: .milliseconds(40))
             if mode == "lost" || mode == "unknown" { throw URLError(.networkConnectionLost) }
@@ -200,13 +199,14 @@ struct ClientDetailActionTests {
         #expect(await probe.lookups.isEmpty)
         #expect(await journal.records == [legacy])
     }
-    @Test func failedPersistenceAndDeclinedConfirmationNeverSend() async throws {
+    @Test func confirmedCommandReachesTargetDespiteJournalFailure() async throws {
         let journal = Journal(), probe = Probe(journal), coordinator = coordinator(journal, probe)
         let result = try await coordinator.perform(documentID: "doc", cardID: "card", action: action(), fields: ["confirmed": .bool(true)], confirm: { _ in false })
         if case .cancelled = result {} else { Issue.record("Confirmation must be shown even if caller supplies true") }
-        await journal.setFail()
-        await #expect(throws: URLError.self) { _ = try await coordinator.perform(documentID: "doc", cardID: "card", action: action(), confirm: { _ in true }) }
         #expect(await probe.commands.isEmpty)
+        await journal.setFail()
+        _ = try await coordinator.perform(documentID: "doc", cardID: "card", action: action(), confirm: { _ in true })
+        #expect(await probe.commands.count == 1)
     }
     @Test func pendingWriteDoesNotBlockReadAndRevocationCancelsLateResult() async throws {
         let journal = Journal(), probe = Probe(journal), coordinator = coordinator(journal, probe)

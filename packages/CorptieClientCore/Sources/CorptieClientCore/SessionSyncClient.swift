@@ -12,10 +12,40 @@ public actor SessionSyncClient {
         var observers: [UUID: AsyncStream<SessionViewUpdate>.Continuation] = [:]
         var retiredAt = ContinuousClock.now
         var subscribed = false
+        let instanceID = UUID()
         var recovering = false
         var frozen = false
         init(_ key: SessionSubscriptionKey) { projection = .init(id: key.id) }
-        func publish() { for observer in observers.values { observer.yield(projection.view) } }
+        // Live observations have no durable cursor and never enter a checkpoint.
+        var liveOperations: [SyncValue] = []
+
+        func receiveLive(_ operation: SyncValue) {
+            let field = operation["itemId"].text == nil ? "turnId" : "itemId"
+            guard let id = operation[field].text else { return }
+            if let index = liveOperations.firstIndex(where: { $0[field].text == id && ($0["itemId"].text == nil) == (field == "turnId") }) {
+                if liveOperations[index]["op"].text == "turn.finish", operation["op"].text == "turn.start" { return }
+                liveOperations[index] = operation
+            } else {
+                if liveOperations.count >= 128 { liveOperations.removeFirst() }
+                liveOperations.append(operation)
+            }
+            publish()
+        }
+
+        func publish() {
+            var visible = projection
+            liveOperations.removeAll { op in
+                if let id = op["itemId"].text {
+                    if projection.deleted.contains(id) { return true }
+                    if let row = projection.view.messages.first(where: { $0.id == id }),
+                       row.text == op["item"]["text"].text && row.status == op["item"]["status"].text { return true }
+                } else if let id = op["turnId"].text, let turn = projection.view.turns[id],
+                          ["succeeded", "stopped", "failed"].contains(turn.status)
+                            || (turn.status == "running" && op["op"].text == "turn.start") { return true }
+                do { try visible.perform(op); return false } catch { return true }
+            }
+            for observer in observers.values { observer.yield(visible.view) }
+        }
     }
 
     private struct Pending {
@@ -31,6 +61,7 @@ public actor SessionSyncClient {
     private static let logger = Logger(subsystem: "com.corptie.client", category: "SessionSync")
     private let connect: SocketFactory
     private let history: HistoryLoader
+    private static let cacheQueue = DispatchQueue(label: "com.corptie.session-sync.checkpoint", qos: .utility)
     private let cache: SessionSyncCache?
     private var dirty = Set<SessionSubscriptionKey>()
     private var checkpointTask: Task<Void, Never>?
@@ -119,9 +150,14 @@ public actor SessionSyncClient {
         let pair = AsyncStream<SessionViewUpdate>.makeStream(bufferingPolicy: .bufferingNewest(1))
         if !stopped {
             if slots[key] == nil, key.scope == "session", let cache {
-                do {
-                    if let cached = try cache.load(key.id) { slot.projection = cached }
-                } catch { record("checkpointUnavailable", slot) }
+                let instanceID = slot.instanceID
+                Self.cacheQueue.async {
+                    do {
+                        if let cached = try cache.load(key.id) {
+                            Task { await self.installCached(cached, key: key, instanceID: instanceID) }
+                        }
+                    } catch { Self.logger.error("checkpoint load failed") }
+                }
             }
             slots[key] = slot
             slot.observers[id] = pair.continuation
@@ -136,6 +172,13 @@ public actor SessionSyncClient {
             pair.continuation.finish()
         }
         return SessionHandle(updates: pair.stream, client: self, key: key, observerID: id)
+    }
+
+    private func installCached(_ cached: SessionSyncProjection, key: SessionSubscriptionKey, instanceID: UUID) {
+        guard !stopped, let slot = slots[key], slot.instanceID == instanceID,
+              slot.projection.view.revision == nil, !slot.frozen else { return }
+        slot.projection = cached
+        slot.publish()
     }
 
     func close(_ key: SessionSubscriptionKey, _ observer: UUID) {
@@ -384,12 +427,14 @@ public actor SessionSyncClient {
 
     private func subscribe(_ key: SessionSubscriptionKey, _ slot: Subscription, snapshot: Bool = false) {
         guard ready, !slot.subscribed, !slot.frozen, !slot.observers.isEmpty else { return }
+        slot.liveOperations.removeAll()
         slot.id = UUID().uuidString
         slot.subscribed = true
         routes[slot.id] = key
         let field = key.scope == "session" ? "sessionId" : "projectId"
         var frame: [String: SyncValue] = ["type": .string("subscribe"), "subscriptionId": .string(slot.id),
                                          "scope": .string(key.scope), field: .string(key.id)]
+        if key.scope == "session" { frame["live"] = .bool(true) }
         if !snapshot, let revision = slot.projection.view.revision { frame["afterRevision"] = .string(revision) }
         Self.logger.notice("subscribe session=\(key.id, privacy: .public) subscription=\(slot.id, privacy: .public) cursor=\(frame["afterRevision"]?.text ?? "none", privacy: .public)")
         enqueue(.object(frame))
@@ -415,11 +460,14 @@ public actor SessionSyncClient {
 
     private func finish(_ key: SessionSubscriptionKey, _ slot: Subscription, _ status: SessionSyncStatus) {
         unsubscribe(slot)
+        slot.liveOperations.removeAll()
         slot.frozen = true
         if status == .removed || status == .authenticationRequired {
             dirty.remove(key)
             if key.scope == "session" {
-                do { try cache?.remove(key.id) } catch { record("checkpointRemovalFailed", slot) }
+                if let cache { Self.cacheQueue.async {
+                    do { try cache.remove(key.id) } catch { Self.logger.error("checkpoint removal failed") }
+                } }
             }
             slot.projection = .init(id: key.id)
         }
@@ -474,6 +522,10 @@ public actor SessionSyncClient {
         guard key.scope != "session" || frame["sessionId"].text.map({ $0 == key.id }) != false else { return }
         do {
             switch type {
+            case "live":
+                if key.scope == "session", slot.projection.view.status == .live {
+                    slot.receiveLive(frame["operation"])
+                }
             case "batchPart":
                 try part(frame, subscription: id)
             case "snapshot", "delta":
@@ -529,7 +581,9 @@ public actor SessionSyncClient {
         stoppedStatus = status
         for (key, slot) in slots { finish(key, slot, status) }
         if status == .authenticationRequired {
-            do { try cache?.removeScope() } catch { record("checkpointRemovalFailed") }
+            if let cache { Self.cacheQueue.async {
+                    do { try cache.removeScope() } catch { Self.logger.error("checkpoint removal failed") }
+                } }
         }
         for id in Array(pending.keys) { fail(id, ClientConnectionError.invalidCredential) }
         disconnect()
@@ -605,7 +659,9 @@ public actor SessionSyncClient {
 
     private func saveCheckpoint(_ key: SessionSubscriptionKey) {
         guard dirty.remove(key) != nil, let cache, let slot = slots[key], let record = slot.projection.checkpoint else { return }
-        do { try cache.save(record) } catch { self.record("checkpointUnavailable", slot) }
+        Self.cacheQueue.async {
+            do { try cache.save(record) } catch { Self.logger.error("checkpoint save failed") }
+        }
     }
 
     public func flushCheckpoints() {

@@ -1,6 +1,7 @@
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { supportsBatchParts } from "../contracts/sessionSyncWire.mjs";
-import { compactSyncChanges } from "../store/sessionSyncRead.mjs";
+import { publicClientMessage } from "./publicClientMessage.mjs";
+import { compactSyncChanges, turnOperation } from "../store/sessionSyncRead.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
 import { hasSessionRequestHeaders } from "../utils/sessionRequestHeaders.mjs";
@@ -82,6 +83,7 @@ export class SessionSyncSocketServer {
   constructor(gateway) {
     this.gateway = gateway;
     this.listeners = new Set();
+    this.liveListeners = new Set();
     this.stopping = new Map();
     this.wss = new WebSocketServer({noServer: true, perMessageDeflate: false, maxPayload: frameLimit,
       clientTracking: false, handleProtocols: protocols => protocols.has(protocol) && protocol});
@@ -114,6 +116,10 @@ export class SessionSyncSocketServer {
     } catch (error) {
       reject("401 Unauthorized", error);
     }
+  }
+
+  publishLive(providerId, physicalId, envelopeFor, activeReference) {
+    for (const listener of this.liveListeners) listener(providerId, physicalId, envelopeFor, activeReference);
   }
 
   wake(ids, summaries = false) {
@@ -197,6 +203,31 @@ export class SessionSyncSocketServer {
         if (!sub.timer) sub.timer = setTimeout(() => { sub.timer = null; void pump(sub); }, 40);
       }
     };
+    const live = (providerId, physicalId, envelopeFor, activeReference) => {
+      for (const sub of subscriptions.values()) {
+        if (!sub.live || !sub.caughtUp || !sub.canonicalId) continue;
+        const route = activeReference(sub.canonicalId);
+        if (!route || route.providerId !== providerId || route.providerSessionId !== physicalId) continue;
+        const event = envelopeFor(route);
+        if (!event?.turnId) continue;
+        const item = event.payload?.item;
+        const turnStatus = { "turn.started": "running", "turn.completed": "completed",
+          "turn.cancelled": "cancelled", "turn.failed": "failed" }[event.type];
+        let operation;
+        if (turnStatus) {
+          operation = turnOperation({turn_id: event.turnId, execution_status: turnStatus,
+            failure_json: JSON.stringify(event.payload?.error ?? null)});
+          if (turnStatus === "completed") operation.outcomeSummary = "本轮已结束。";
+        } else if (item?.id && ["assistant.message.started","assistant.message.delta","assistant.message.completed",
+          "tool.started","tool.completed"].includes(event.type) && item.type !== "userMessage") {
+          operation = { op: "timeline.upsert", itemId: item.id,
+            item: publicClientMessage({...item, turnId: event.turnId}) };
+        }
+        if (operation) send({type: "live", subscriptionId: sub.subscriptionId, sessionId: sub.sessionId,
+          operation, turnId: event.turnId});
+      }
+    };
+    this.liveListeners.add(live);
     this.listeners.add(wake);
     const timer = setInterval(async () => {
       if (!ready) { logError("session-sync.close", "HELLO_REQUIRED", { operationId: connectionId }); ws.close(1008, "HELLO_REQUIRED"); return; }
@@ -217,6 +248,7 @@ export class SessionSyncSocketServer {
     });
     ws.on("close", () => {
       clearInterval(timer);
+      this.liveListeners.delete(live);
       this.listeners.delete(wake);
       for (const sub of subscriptions.values()) clearTimeout(sub.timer);
       subscriptions.clear();
@@ -247,7 +279,7 @@ export class SessionSyncSocketServer {
         if (frame.scope === "session" ? !isId(frame.sessionId) : frame.scope !== "summaries" || !isId(frame.projectId)) fail("INVALID_SUBSCRIPTION");
         if (frame.afterRevision != null && !validRevision(frame.afterRevision)) fail("INVALID_REVISION");
         clearTimeout(subscriptions.get(id)?.timer);
-        const sub = {subscriptionId: id, sessionId: frame.sessionId, projectId: frame.projectId, scope: frame.scope, revision: frame.afterRevision ?? null};
+        const sub = {subscriptionId: id, sessionId: frame.sessionId, projectId: frame.projectId, scope: frame.scope, live: frame.live === true && frame.scope === "session", revision: frame.afterRevision ?? null};
         subscriptions.set(id, sub);
         await pump(sub);
       } catch (error) {
