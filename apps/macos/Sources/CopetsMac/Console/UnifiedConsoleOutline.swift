@@ -46,31 +46,49 @@ extension UnifiedConsoleView {
             fullyExpandedProjectIDs: outlineFullyExpandedProjectIDs, expandedTaskIDs: expandedParentTaskIDs,
             showingArchive: isShowingWorkerArchive, sidebarActive: sidebarState.isSelected,
             showsAllChats: showsAllChatSessions, flatLayout: navigationMode == .sessionList)) { entry in
-            switch entry {
-            case .session(let row):
-                ConsoleSidebarSessionRow(row: row, task: row.session.taskId.flatMap { entityClient.task($0) },
-                    projectName: navigationMode == .sessionList ? row.session.projectId.flatMap { id in entityClient.projects.first { $0.id == id }?.name } : nil,
-                    isActive: sidebarState.isSelected,
-                    isSelected: selectionController.presentationSessionID == row.id,
-                    select: { openSessionFromUserSelection($0) },
-                    menuContent: { session, isRenaming in
-                        sessionContextMenuContent(for: session, isRenaming: isRenaming)
-                    })
-            case .projectChat(let project):
-                outlineProjectChatRow(project)
-            case .task(let task):
-                hierarchyTaskRow(task, showsHoverFeedback: false, nativeDisclosure: !isShowingWorkerArchive, projectName: navigationMode == .sessionList ? entityClient.projects.first(where: { $0.id == task.projectId })?.name : nil)
-                    .consoleOutlineRowSurface(isSelected: selectedTaskId == task.id, leadingInset: ConsoleSessionItemLayout.compactLeadingInset, nativeRowHeight: navigationMode == .sessionList ? ConsoleSessionItemLayout.listedTask.height : ConsoleSessionItemLayout.groupedTask.height)
-            case .pendingChild(let child, let parent):
-                pendingChildRow(child, parent: parent)
-                    .consoleOutlineRowSurface(isSelected: false, leadingInset: ConsoleSessionItemLayout.compactLeadingInset)
-            case .empty(_, let title):
-                outlineGroupEmptyRow(title)
-            case .more(let projectID, let count):
-                outlineShowAllTasksButton(projectID: projectID, hiddenCount: count)
-            case .moreChats:
-                chatPreviewToggleButton
+            if entry.sessionRowHeight != nil {
+                outlineEntryContent(entry)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                    .environment(\.colorScheme, .light)
+                    .background {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(.white)
+                            .shadow(color: .black.opacity(0.16), radius: 2, y: 1)
+                            .allowsHitTesting(false)
+                    }
+                    .padding(.horizontal, 3)
+            } else {
+                outlineEntryContent(entry)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func outlineEntryContent(_ entry: ConsoleNativeOutlineEntry) -> some View {
+        switch entry {
+        case .session(let row):
+            ConsoleSidebarSessionRow(row: row, task: row.session.taskId.flatMap { entityClient.task($0) },
+                projectName: navigationMode == .sessionList ? row.session.projectId.flatMap { id in entityClient.projects.first { $0.id == id }?.name } : nil,
+                isActive: sidebarState.isSelected,
+                isSelected: selectionController.presentationSessionID == row.id,
+                select: { openSessionFromUserSelection($0) },
+                menuContent: { session, isRenaming in
+                    sessionContextMenuContent(for: session, isRenaming: isRenaming)
+                })
+        case .projectChat(let project):
+            outlineProjectChatRow(project)
+        case .task(let task):
+            hierarchyTaskRow(task, showsHoverFeedback: false, nativeDisclosure: !isShowingWorkerArchive, projectName: navigationMode == .sessionList ? entityClient.projects.first(where: { $0.id == task.projectId })?.name : nil)
+                .consoleOutlineRowSurface(isSelected: selectedTaskId == task.id, leadingInset: ConsoleSessionItemLayout.compactLeadingInset, nativeRowHeight: navigationMode == .sessionList ? ConsoleSessionItemLayout.listedTask.height : ConsoleSessionItemLayout.groupedTask.height)
+        case .pendingChild(let child, let parent):
+            pendingChildRow(child, parent: parent)
+                .consoleOutlineRowSurface(isSelected: false, leadingInset: ConsoleSessionItemLayout.compactLeadingInset)
+        case .empty(_, let title):
+            outlineGroupEmptyRow(title)
+        case .more(let projectID, let count):
+            outlineShowAllTasksButton(projectID: projectID, hiddenCount: count)
+        case .moreChats:
+            chatPreviewToggleButton
         }
     }
 
