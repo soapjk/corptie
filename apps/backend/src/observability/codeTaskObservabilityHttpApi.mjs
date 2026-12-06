@@ -1,3 +1,4 @@
+import { logHttpFailure } from "../utils/errorDiagnostics.mjs";
 export async function handleCodeTaskObservabilityHttpRequest({ request, response, url, service }) {
   const context = requestContext(request);
   const executions = url.pathname.match(/^\/sessions\/([^/]+)\/turns\/([^/]+)\/executions$/);
@@ -31,5 +32,10 @@ function requestContext(request) {
     canReadRawObservability: boundedHeader(request, "x-corptie-observability-raw") === "true" };
 }
 function boundedHeader(request, name) { const value = request?.headers?.[name]; return typeof value === "string" && value.length <= 256 ? value.trim() : null; }
-function send(response, status, body) { response.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }); response.end(JSON.stringify(body)); return true; }
+function send(response, status, body) {
+  logHttpFailure("codeTaskObservabilityHttpApi.response", response, status, body);
+  response.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  response.end(JSON.stringify(body));
+  return true;
+}
 function sendError(response, error) { return send(response, error.statusCode ?? 400, { error: error.message, code: error.code ?? "TURN_OBSERVABILITY_ERROR", details: error.details }); }

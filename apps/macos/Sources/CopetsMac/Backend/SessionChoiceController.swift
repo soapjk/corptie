@@ -1,3 +1,4 @@
+import CorptieClientCore
 import Foundation
 
 @MainActor
@@ -119,6 +120,7 @@ final class SessionChoiceController {
             }
             commands.sendStatusMessage = L10nFormat("Selected %@", option.label)
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "SessionChoiceController." + #function)
             reportError(error.localizedDescription)
             commands.sendStatusMessage = L10nFormat("Choice failed: %@", error.localizedDescription)
         }

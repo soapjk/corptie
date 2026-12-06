@@ -15,7 +15,6 @@ const generationConfig: CloudConfig = {
   maxJsonBytes: 65_536,
   relayMaxFrameBytes: 262_144,
   relayMaxQueuedBytes: 1_048_576,
-  relayMaxConnectionsPerAccount: 20,
   relayHeartbeatMs: 30_000,
   version: "schema-generation",
   environment: "development",

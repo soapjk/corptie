@@ -1,3 +1,4 @@
+import { logError, logHttpFailure } from "../utils/errorDiagnostics.mjs";
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 
@@ -88,11 +89,14 @@ export function handleScheduledSessionTaskHttpRequest({
       }
     }
     return sendJson(response, 405, { error: "Method not allowed", code: "METHOD_NOT_ALLOWED" });
-  }).catch((error) => sendJson(response, statusFor(error), {
-    error: error.message,
-    code: error.code ?? "SCHEDULED_SESSION_TASK_FAILED",
-    field: error.field ?? null
-  }));
+  }).catch((error) => {
+    logError("scheduledSessionTaskHttpApi.request", error);
+    return sendJson(response, statusFor(error), {
+      error: error.message,
+      code: error.code ?? "SCHEDULED_SESSION_TASK_FAILED",
+      field: error.field ?? null
+    });
+  });
   return true;
 }
 
@@ -128,6 +132,7 @@ function statusFor(error) {
 
 function sendJson(response, status, body) {
   if (response.headersSent) return;
+  logHttpFailure("scheduledSessionTaskHttpApi.response", response, status, body);
   response.writeHead(status, { "content-type": "application/json; charset=utf-8" });
   response.end(JSON.stringify(body));
 }

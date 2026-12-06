@@ -312,6 +312,7 @@ final class PadConnection {
     }
 
     static func explain(_ error: Error) -> String {
+        ClientFailureDiagnostics.log(error, operation: "PadConnection.explain")
         if let error = error as? DevicePairingFailure {
             switch error.code {
             case "PAIRING_DENIED": return "Mac 已拒绝此设备。请核对设备后重新扫码。"
@@ -361,6 +362,7 @@ final class PadConnection {
     }
 
     static func explainCloudSignIn(_ error: Error) -> String {
+        ClientFailureDiagnostics.log(error, operation: "PadConnection.explainCloudSignIn")
         if error as? CloudOAuthRefreshError == .invalidGrant || error as? ClientConnectionError == .invalidCredential {
             return "登录已失效，请重新登录。"
         }

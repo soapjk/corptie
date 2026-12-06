@@ -176,12 +176,12 @@ test("approved clients receive the full stream while expired authentication and 
   } finally { hub.close(); }
 });
 
-test("per-device subscription limit and no work when idle", () => {
+test("one device can open many event streams with no work when idle", () => {
   const hub = new ClientEventStream();
   hub.invalidate({ inventory: true }); assert.equal(hub.timer, undefined);
   try {
-    hub.attach(new Response(), () => identity); hub.attach(new Response(), () => identity);
-    assert.throws(() => hub.attach(new Response(), () => identity), { code: "STREAM_LIMIT" });
+    for (let i = 0; i < 24; i++) hub.attach(new Response(), () => identity);
+    assert.equal(hub.clients.size, 24);
   } finally { hub.close(); }
 });
 

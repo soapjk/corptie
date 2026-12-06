@@ -1,3 +1,4 @@
+import { logHttpFailure } from "../utils/errorDiagnostics.mjs";
 import { safeBenchmarkError } from "./canonical.mjs";
 
 export function handleBenchmarkHttpRequest({ request, response, url, controlPlane }) {
@@ -53,6 +54,7 @@ async function readJson(request) {
 
 function send(response, status, value) {
   if (response.writableEnded) return;
+  logHttpFailure("httpApi.response", response, status, value);
   const body = JSON.stringify(value);
   response.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": Buffer.byteLength(body) });
   response.end(body);

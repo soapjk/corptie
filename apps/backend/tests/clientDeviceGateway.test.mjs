@@ -561,7 +561,6 @@ test("real TLS route boundary and authenticated local approval", async () => {
       value: { taskId: "task:failed", startupOperationId: "startup:failed" } })).status, 200);
     assert.equal((await call(recoveryPath, { token: creds.accessToken, method: "POST",
       value: { taskId: "task:failed", providerId: "forged" } })).status, 400);
-    gateway.buckets.clear();
     const newChatPath = "/client/v1/chats/create";
     assert.equal((await call(newChatPath)).status, 401);
     assert.equal((await call(newChatPath, { token: creds.accessToken })).body.schemaVersion, 1);
@@ -571,7 +570,6 @@ test("real TLS route boundary and authenticated local approval", async () => {
     assert.equal(newChat.body.entityResult.sessionId, "session:new");
     assert.equal((await call(`${newChatPath}?x=1`, { token: creds.accessToken })).status, 403);
     assert.equal((await call(newChatPath, { token: creds.accessToken, method: "DELETE" })).status, 404);
-    gateway.buckets.clear();
     const newProjectPath = "/client/v1/projects/create";
     assert.equal((await call(newProjectPath)).status, 401);
     assert.equal((await call(newProjectPath, { token: creds.accessToken })).body.agents[0].id, "agent:test");
@@ -583,7 +581,6 @@ test("real TLS route boundary and authenticated local approval", async () => {
     const createInput = { requestId: "create_123", title: "Task" };
     const cancelPath = "/client/v1/sessions/session%3Atest/cancel-queued-message";
     // Route coverage is independent of the production burst-limit test.
-    gateway.buckets.clear();
     assert.equal((await call(cancelPath, { method: "POST", value: {} })).status, 401);
     assert.equal((await call(cancelPath, { token: creds.accessToken })).status, 404);
     const cancelled = await call(cancelPath, { token: creds.accessToken, method: "POST",
@@ -658,17 +655,14 @@ test("real TLS route boundary and authenticated local approval", async () => {
     const authenticatedSockets = [...gateway.sockets].filter(([, owner]) => owner === creds.deviceId).map(([socket]) => socket);
     assert.ok(authenticatedSockets.length > 0);
     // Keep authorization revocation independent of this fixture's command budget.
-    gateway.buckets.clear();
     await call("/internal/client-devices/revoke", { local: true, token, method: "POST", value: { deviceId: creds.deviceId } });
     assert.ok(authenticatedSockets.every(socket => socket.destroyed));
     await streamClosed;
     remoteAgent.destroy();
     // Isolate revoked-token authentication from the read budget consumed above.
-    gateway.buckets.clear();
     assert.equal((await call("/client/v1/me", { token: creds.accessToken })).status, 401);
     // This route-boundary fixture exercises more than a minute's command
     // budget; deletion assertions are independent of the limiter test.
-    gateway.buckets.clear();
     assert.equal((await call("/internal/client-devices/delete", deleteOptions)).status, 200);
     assert.equal(f.authority.list().devices.some(device => device.id === creds.deviceId), false);
   } finally {

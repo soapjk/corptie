@@ -57,6 +57,7 @@ final class BackendSettingsController: ObservableObject {
             dataRootMigration = settings?.dataRootMigration
             dataRootMigrationPresentationPhase = settings?.dataRootMigration?.phase
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "BackendSettingsController." + #function)
             lastError = error.localizedDescription
         }
     }
@@ -203,6 +204,7 @@ final class BackendSettingsController: ObservableObject {
                     migrationSucceeded = true
                 return true
                 } catch {
+                    ClientFailureDiagnostics.log(error, operation: "BackendSettingsController." + #function)
                     lastError = error.localizedDescription
                     return false
                 }
@@ -400,6 +402,7 @@ final class BackendSettingsController: ObservableObject {
             lastError = nil
             return .success(choiceParserTestMessage(durationMs: decoded.durationMs))
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "BackendSettingsController." + #function)
             lastError = error.localizedDescription
             return .failure(error)
         }

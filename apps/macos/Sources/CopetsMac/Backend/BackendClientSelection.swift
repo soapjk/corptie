@@ -1,3 +1,4 @@
+import CorptieClientCore
 import Foundation
 
 extension BackendClient {
@@ -92,6 +93,7 @@ extension BackendClient {
             try Self.requireSuccess(response, data: data)
             await AppStateSyncController.shared.refreshSnapshot()
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "session.verifyBinding", sessionID: session.id)
             // The Backend records the authoritative unavailable reason before
             // returning. Refresh that projection instead of inventing a
             // client-only Provider status from the transport error.

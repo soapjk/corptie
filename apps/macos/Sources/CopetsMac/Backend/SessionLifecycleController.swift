@@ -148,6 +148,7 @@ final class SessionLifecycleController {
                 }
                 sendStatusMessage = session.isConnected ? L10n("PTY disconnected") : L10n("PTY reconnected")
             } catch {
+                ClientFailureDiagnostics.log(error, operation: "SessionLifecycleController." + #function)
                 lastError = error.localizedDescription
                 sendStatusMessage = session.isConnected
                     ? "Disconnect failed: \(error.localizedDescription)"
@@ -171,6 +172,7 @@ final class SessionLifecycleController {
                 }
                 sendStatusMessage = L10n("Reconnected")
             } catch {
+                ClientFailureDiagnostics.log(error, operation: "SessionLifecycleController." + #function)
                 lastError = error.localizedDescription
                 sendStatusMessage = L10nFormat("Reconnect failed: %@", error.localizedDescription)
             }
@@ -242,6 +244,7 @@ final class SessionLifecycleController {
                 : L10n("Provider 已切换")
             return http.statusCode == 202 ? .queued : .committed
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "SessionLifecycleController." + #function)
             lastError = error.localizedDescription
             return .failed
         }

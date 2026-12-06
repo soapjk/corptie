@@ -57,6 +57,7 @@ extension PadWorkspace {
         do {
             try await connection.sessionSyncClient(outbox: messageOutbox).stop(turnID: turnID, in: sessionID)
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "PadRealtime." + #function)
             if selection == sessionID { status = error.localizedDescription }
         }
     }

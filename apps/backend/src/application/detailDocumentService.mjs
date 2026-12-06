@@ -105,16 +105,16 @@ export class DetailDocumentService {
     this.modules = detailModuleNames(modules);
     this.businessInvalidation = new DetailBusinessInvalidation(databaseStore, change => this.invalidate(change));
     this.events = new ClientInspectorStream({ snapshot: (identity, id) => this.snapshot(id, { identity, invalidatedOnly: true }),
-      eventPrefix: "detail", sessionScopedLimit: true, maxFrameBytes: 256 * 1024 + 1024,
+      eventPrefix: "detail", maxFrameBytes: 256 * 1024 + 1024,
       eventForSnapshot: (previous, next) => previous && previous.generation === next.generation
         ? { name: "detail-patch", value: detailPatch(previous, next) } : { name: "detail-snapshot", value: next } });
     this.v2Journals = new Map();
     this.richHostPending = new Map(); this.businessPortsEpoch = 0;
     this.collectionPager = new DetailBusinessCollectionPager();
     this.v2Events = new ClientInspectorStream({ snapshot: (identity, id) => this.v2Snapshot(id, { identity, invalidatedOnly: true }),
-      eventPrefix: "detail", sessionScopedLimit: true, maxFrameBytes: 256 * 1024 + 1024 });
+      eventPrefix: "detail", maxFrameBytes: 256 * 1024 + 1024 });
     this.nativeEvents = new ClientInspectorStream({ snapshot: () => { throw failure("DETAIL_IDENTITY_REQUIRED", 403); },
-      eventPrefix: "detail", sessionScopedLimit: true, maxFrameBytes: 256 * 1024 + 1024,
+      eventPrefix: "detail", maxFrameBytes: 256 * 1024 + 1024,
       retryableSnapshotError: error => error.code === "DETAIL_READ_SUPERSEDED" });
     this.nativeWriteGuards = new WeakMap(); this.nativeRetireEpoch = 0; this.nativeEntries = new Map();
     const nativeWrite = this.nativeEvents.write.bind(this.nativeEvents);
@@ -464,7 +464,14 @@ export class DetailDocumentService {
         this.collectionPager.validate(current, options.cursor);
       });
     pinned.revalidate();
-    if (this.richHostPending.has(digest(pinned.journal.detailCacheScope))) throw failure("DETAIL_READ_BUSY", 429);
+    const key = digest(pinned.journal.detailCacheScope);
+    while (this.richHostPending.has(key)) {
+      await this.richHostPending.get(key).promise;
+      pinned.revalidate();
+      const current = pinned.journal.detailPageContexts.get(pinned.name);
+      if (!current) throw failure("DETAIL_CURSOR_INVALID", 409);
+      this.collectionPager.validate(current, options.cursor);
+    }
     // Only the host's opaque continuation selects a page. Keep the current
     // page position across unrelated SSE invalidations, never append >20 rows.
     const previous = pinned.journal.detailPagePositions.get(pinned.name);
@@ -581,9 +588,12 @@ export class DetailDocumentService {
       }
     };
     let pending = this.richHostPending.get(key);
-    if (pending && (pageOverride || pending.invalidatedOnly !== invalidatedOnly && !pending.pageOverride)) throw failure("DETAIL_READ_BUSY", 429);
+    while (pending && (pageOverride || pending.invalidatedOnly !== invalidatedOnly && !pending.pageOverride)) {
+      await pending.promise;
+      guard(pending.journal);
+      pending = this.richHostPending.get(key);
+    }
     if (!pending) {
-      if (this.richHostPending.size >= 8) throw failure("DETAIL_READ_BUSY", 429);
       const journal = this.v2Journal(id, { identity, ...profile });
       guard(journal);
       const operation = async () => {

@@ -16,7 +16,6 @@ export class ChatResourceService {
       // subsequent load, so a revoked Artifact cannot survive a server cache.
       const key = JSON.stringify([messageResourceReference(reference), itemId, path]);
       if (this.imageReads.has(key)) return this.imageReads.get(key);
-      if (this.imageReads.size >= 24) throw resourceError("MESSAGE_IMAGE_BUSY", "Retry image loading.", 429);
       const pending = this.#readDeliveredImage({ store: this.store, artifacts: this.artifacts,
         reference, itemId, destination: path, readImage: image => this.readImage(reference, image) })
         .finally(() => this.imageReads.delete(key));

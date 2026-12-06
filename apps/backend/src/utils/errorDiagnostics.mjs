@@ -54,6 +54,17 @@ function text(value, secretValues = []) {
   return safe.length > 4000 ? `${safe.slice(0, 4000)}[truncated: text]` : safe;
 }
 
+// Record direct error responses too. Only the machine code enters the log:
+// arbitrary response text can contain user input, paths or provider payloads.
+// The stack locates the rejecting branch even for older, code-less routes.
+export function logHttpFailure(scope, response, status, body) {
+  if (status < 400) return;
+  const candidate = body?.code ?? body?.error?.code ?? body?.error;
+  const code = typeof candidate === "string" && /^[A-Z][A-Z0-9_]{1,79}$/.test(candidate)
+    ? candidate : "HTTP_" + status;
+  logError(scope, Object.assign(new Error(code), { code }), { method: response.req?.method, status });
+}
+
 export function logError(scope, error, context = {}) {
   try {
     let suppressed = 0;

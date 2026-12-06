@@ -34,7 +34,8 @@ test("backpressure isolates a slow device and preserves its latest invalidation"
     assert.equal(calls.slow, 1); assert.equal(calls.fast, 2);
     slow.writableNeedDrain = false; slow.emit("drain"); await delay(20);
     assert.equal(calls.slow, 2);
-    assert.throws(() => stream.attach(new Response(), auth, "other"), { code: "INSPECTOR_STREAM_LIMIT" });
+    const other = new Response();
+    try { stream.attach(other, auth, "slow"); assert.equal(stream.clients.size, 3); } finally { other.destroy(); }
   } finally { slow.destroy(); fast.destroy(); }
 });
 test("authentication is rechecked after asynchronous projection and before sending", async () => {

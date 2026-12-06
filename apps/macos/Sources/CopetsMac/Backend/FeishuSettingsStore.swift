@@ -34,6 +34,7 @@ final class FeishuSettingsStore: ObservableObject {
             feishuBots = try await api.bots()
             lastError = nil
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "FeishuSettingsStore." + #function)
             lastError = error.localizedDescription
         }
     }
@@ -45,6 +46,7 @@ final class FeishuSettingsStore: ObservableObject {
                 lastError = nil
             }
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "FeishuSettingsStore." + #function)
             lastError = error.localizedDescription
         }
     }
@@ -104,6 +106,7 @@ final class FeishuSettingsStore: ObservableObject {
             lastError = nil
             return .success(pairing)
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "FeishuSettingsStore." + #function)
             lastError = error.localizedDescription
             return .failure(error)
         }
@@ -118,6 +121,7 @@ final class FeishuSettingsStore: ObservableObject {
             await loadFeishuBots()
             return true
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "FeishuSettingsStore." + #function)
             lastError = error.localizedDescription
             return false
         }

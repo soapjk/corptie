@@ -101,7 +101,7 @@ test("legacy final timeline write is replayed with a turn-scoped outcome", async
 });
 
 test("upgrade binds the principal and subprotocol before sending any session frames", async t => {
-  const gateway = {limit() {}, sockets: new Map(), sessionAPI: {}, authenticateRequest(req) {
+  const gateway = {sockets: new Map(), sessionAPI: {}, authenticateRequest(req) {
     if (req.headers.authorization !== "Bearer test") throw new Error();
     return {deviceId: "paired"};
   }};
@@ -123,6 +123,29 @@ test("upgrade binds the principal and subprotocol before sending any session fra
   assert.equal(JSON.parse(ready).type, "ready");
   client.close();
   await once(client, "close");
+});
+
+test("a burst of subscriptions is served on a single connection", async () => {
+  const ws = new EventEmitter();
+  ws.readyState = WebSocket.OPEN;
+  ws.bufferedAmount = 0;
+  const caughtUp = new Set();
+  ws.send = value => {
+    const frame = JSON.parse(value);
+    if (frame.type === "caughtUp") caughtUp.add(frame.subscriptionId);
+  };
+  const hub = new SessionSyncSocketServer({sessionAPI: {store: {
+    readSessionSyncSummaries: async () => ({revision: "0", snapshot: {summaries: []}})
+  }}});
+  hub.attach(ws, {deviceId: "paired"}, () => ({deviceId: "paired"}));
+  try {
+    ws.emit("message", '{"type":"hello"}', false);
+    for (let i = 0; i < 160; i++) {
+      ws.emit("message", JSON.stringify({type: "subscribe", scope: "summaries", projectId: "p", subscriptionId: String(i)}), false);
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(caughtUp.size, 160);
+  } finally { ws.emit("close"); }
 });
 
 test("a committed wake racing the first read follows the snapshot and caughtUp even without further input", async () => {

@@ -20,7 +20,6 @@ export function imageVariant(query) {
 // Gate the authorized read as well as decoding, so queued requests retain no original bytes.
 export async function deliverImageVariant(variant, read) {
   if (variant !== "preview") return read();
-  if (queue.length >= 24) throw Object.assign(failure(), { statusCode: 429 });
   if (active >= 2) await new Promise(resolve => queue.push(resolve));
   else active++;
   let directory;

@@ -7,9 +7,9 @@ const invalidated = () => Object.assign(new Error("Detail read invalidated"), { 
 /** Bounded internal read cache. It does not define a wire envelope, pagination
  * token or component schema. First-page reads run only when explicitly asked. */
 export class DetailBusinessReadCache {
-  constructor(ports, { maxScopes = 64, maxBytes = 2 * 1024 * 1024, concurrency = 2, maxQueued = 32 } = {}) {
+  constructor(ports, { maxScopes = 64, maxBytes = 2 * 1024 * 1024, concurrency = 2 } = {}) {
     this.ports = ports; this.maxScopes = maxScopes; this.maxBytes = maxBytes;
-    this.concurrency = concurrency; this.maxQueued = maxQueued;
+    this.concurrency = concurrency;
     this.scopes = new Map(); this.active = 0; this.queue = []; this.bytes = 0;
   }
   clear(filter = {}) {
@@ -35,7 +35,6 @@ export class DetailBusinessReadCache {
   }
   async admit() {
     if (this.active >= this.concurrency) {
-      if (this.queue.length >= this.maxQueued) throw Object.assign(new Error("Detail read queue full"), { code: "DETAIL_READ_BUSY" });
       await new Promise(resolve => this.queue.push(resolve));
     } else this.active++;
   }

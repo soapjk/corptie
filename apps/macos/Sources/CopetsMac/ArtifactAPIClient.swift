@@ -342,6 +342,7 @@ final class ArtifactAPIClient: ObservableObject {
             errorMessage = nil
             return .success
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "ArtifactAPIClient." + #function)
             errorMessage = error.localizedDescription
             return .failed
         }

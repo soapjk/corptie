@@ -1,3 +1,4 @@
+import { logError, logHttpFailure } from "../utils/errorDiagnostics.mjs";
 import { requestRoleId } from "../utils/sessionRequestHeaders.mjs";
 import { desktopUserIdentity } from "../application/desktopChatCreationHttp.mjs";
 
@@ -377,6 +378,7 @@ export function handleCollaborationHttpRequest({
       throw apiError("NOT_FOUND", "Collaboration endpoint was not found.", 404);
     })
     .catch((error) => {
+      logError("collaborationHttpApi.request", error);
       sendJson(response, error.statusCode ?? statusForCode(error.code), {
         error: safeCollaborationErrorMessage(error),
         code: error.code ?? "COLLABORATION_ERROR",
@@ -619,6 +621,7 @@ async function readJson(request) {
 
 function sendJson(response, status, payload) {
   if (response.headersSent) return;
+  logHttpFailure("collaborationHttpApi.response", response, status, payload);
   response.writeHead(status, { "content-type": "application/json; charset=utf-8" });
   response.end(JSON.stringify(payload));
 }

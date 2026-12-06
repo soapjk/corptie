@@ -495,7 +495,6 @@ export class AsyncArtifactService {
   async publishAndRepin(context, id, input = {}) { return this.mutateContent("prepareArtifactPublishAndRepin", context, id, input); }
   mutateContent(method, contextInput, artifactId, input, patch = null) {
     if (this.closed || this.paused) return Promise.reject(Object.assign(new Error("Artifact service is unavailable."), { code: this.closed ? "ARTIFACT_SERVICE_CLOSED" : "ARTIFACT_SERVICE_PAUSED" }));
-    if (this.contentFlights.size >= 32) return Promise.reject(Object.assign(new Error("Artifact writes are busy."), { code: "ARTIFACT_CREATE_BUSY", statusCode: 429 }));
     const operation = this.performContentMutation(method, contextInput, artifactId, input, patch);
     this.contentFlights.add(operation);
     void operation.finally(() => this.contentFlights.delete(operation)).catch(() => {});

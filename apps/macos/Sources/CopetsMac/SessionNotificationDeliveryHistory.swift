@@ -1,3 +1,4 @@
+import CorptieClientCore
 import Foundation
 
 struct SessionNotificationDeliveryHistory {
@@ -62,6 +63,7 @@ final class SessionNotificationDeliveryCoordinator {
             history.recordDelivered(event.id)
             return .delivered
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "SessionNotificationDeliveryHistory." + #function)
             return .failed(error.localizedDescription)
         }
     }

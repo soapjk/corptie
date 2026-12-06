@@ -1,3 +1,4 @@
+import { logError, logHttpFailure } from "../utils/errorDiagnostics.mjs";
 import { hasSessionRequestHeaders } from "../utils/sessionRequestHeaders.mjs";
 import { desktopUserIdentity } from "./desktopChatCreationHttp.mjs";
 import { DESKTOP_TASK_CREATOR } from "../contracts/projectSessionStartCommand.mjs";
@@ -1436,6 +1437,7 @@ export function handleEntityHttpRequest({
       throw apiError("NOT_FOUND", "Entity endpoint not found.", 404);
     })
     .catch((error) => {
+      logError("entity.http", error);
       finishTaskTiming("failed", error);
       finishFormAssistTiming("failed", error);
       const code = error.code ?? "INTERNAL";
@@ -1720,6 +1722,7 @@ async function readJson(request) {
 
 function sendJson(response, status, payload, extraHeaders = {}) {
   if (response.headersSent) return;
+  logHttpFailure("entityHttpApi.response", response, status, payload);
   response.writeHead(status, { "content-type": "application/json; charset=utf-8", ...extraHeaders });
   response.end(JSON.stringify(payload));
 }

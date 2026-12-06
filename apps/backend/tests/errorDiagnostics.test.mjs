@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { logError } from "../src/utils/errorDiagnostics.mjs";
+import { logError, logHttpFailure } from "../src/utils/errorDiagnostics.mjs";
 
 test("parser payloads, Basic credentials and caller-supplied secrets stay out of logs", () => {
   const secret = "opaque-provider-credential-canary";
@@ -129,4 +129,18 @@ test("unavailable aggregate length preserves outer diagnostics without coercion"
   const output = capture(() => logError("test", error));
   assert.match(output, /outer diagnostics/);
   assert.match(output, /unavailable: aggregate length/);
+});
+
+test("rejected responses log status, method and machine reason without response content", () => {
+  const response = {req: {method: "POST"}};
+  const output = capture(() => {
+    logHttpFailure("http.test", response, 200, {});
+    logHttpFailure("http.test", response, 403, {code: "ACCESS_DENIED", error: "private-message-canary"});
+    logHttpFailure("http.test", response, 404, {error: "private-message-canary"});
+  });
+  assert.equal(output.split("\n").length, 2);
+  assert.match(output, /ACCESS_DENIED/);
+  assert.match(output, /HTTP_404/);
+  assert.match(output, /"method":"POST"/);
+  assert.ok(!output.includes("private-message-canary"));
 });

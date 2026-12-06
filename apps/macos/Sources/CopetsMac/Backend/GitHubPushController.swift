@@ -45,6 +45,7 @@ final class GitHubPushController: ObservableObject {
                 guard selectedSession()?.id == session.id else { return }
                 preparation = try JSONDecoder().decode(GitHubPushPreparation.self, from: data)
             } catch {
+                ClientFailureDiagnostics.log(error, operation: "GitHubPushController." + #function)
                 self.error = error.localizedDescription
                 reportError(error.localizedDescription)
             }

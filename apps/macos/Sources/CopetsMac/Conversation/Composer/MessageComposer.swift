@@ -197,6 +197,7 @@ struct SessionMessageComposerSurface: View {
                                     guard acceptsPresentationUpdates, allowsActions, backendClient.selectedSession?.id == session.id else { return }
                                     capacityPickerSessionID = session.id
                                 } catch {
+                                    ClientFailureDiagnostics.log(error, operation: "MessageComposer." + #function)
                                     if acceptsPresentationUpdates { capacityStopError = error.localizedDescription }
                                 }
                             }
@@ -701,6 +702,7 @@ struct SessionMessageComposerSurface: View {
                 }
             } catch is CancellationError { return }
             catch {
+                ClientFailureDiagnostics.log(error, operation: "MessageComposer." + #function)
                 imageImportState.showError(error.localizedDescription, token: token)
             }
         }

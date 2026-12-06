@@ -444,6 +444,7 @@ struct ProviderAccountsView: View {
                 apply(result)
                 if result.flow?.state != "pending" { return }
             } catch {
+                ClientFailureDiagnostics.log(error, operation: "ProviderAccountsView." + #function)
                 if !Task.isCancelled { self.error = error.localizedDescription }
                 return
             }

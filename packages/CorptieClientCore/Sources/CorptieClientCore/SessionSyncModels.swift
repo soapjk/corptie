@@ -111,6 +111,9 @@ struct NativeSessionSyncSocket: SessionSyncSocket {
         do { message = try await task.receive() }
         catch {
             let http = (task.response as? HTTPURLResponse)?.statusCode
+            if let http, http >= 400 {
+                ClientFailureDiagnostics.log(ClientConnectionError.httpStatus(http), operation: "sessionSync.handshake.\(http)")
+            }
             let reason = task.closeReason.flatMap { String(data: $0, encoding: .utf8) }
             if http == 401 || http == 403 || reason == "AUTH_REQUIRED" { throw ClientConnectionError.invalidCredential }
             if http == 426 || reason == "PROTOCOL_UNSUPPORTED" { throw SyncMergeError.unsupported }

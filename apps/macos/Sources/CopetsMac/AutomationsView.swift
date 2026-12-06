@@ -1,3 +1,4 @@
+import CorptieClientCore
 import SwiftUI
 import Combine
 import CorptieConversation
@@ -565,6 +566,7 @@ private struct AutomationCard: View {
                         historyRows = rows
                         historyError = nil
                     } catch {
+                        ClientFailureDiagnostics.log(error, operation: "AutomationsView." + #function)
                         if !Task.isCancelled { historyError = error.localizedDescription }
                     }
                 }

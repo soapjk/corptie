@@ -2,7 +2,7 @@ import { sessionSyncRequestId, sessionSyncPath, SessionSyncSocketServer } from "
 import { hasSessionRequestHeaders } from "../utils/sessionRequestHeaders.mjs";
 import { withDetailScope, refreshDetailScope } from "./detailRequestScope.mjs";
 import { messageImageResponse } from "./messageImageResponse.mjs";
-import { logError } from "../utils/errorDiagnostics.mjs";
+import { logHttpFailure, logError } from "../utils/errorDiagnostics.mjs";
 import { AsyncCoordinationProgressService } from './asyncCoordinationServices.mjs';
 import https from "node:https";
 import { clientSafeJSONStringify } from "../utils/unicodeText.mjs";
@@ -22,11 +22,23 @@ import { worktreeErrorBody } from "./repositoryWorkspaceHttpApi.mjs";
 import { handleChildTaskDeliveryHttp } from "./childTaskDeliveryHttp.mjs";
 
 export const reply = (response, status, body) => {
+  logHttpFailure("clientDeviceGateway.response", response, status, body);
   response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store",
     "x-content-type-options": "nosniff" });
   response.end(clientSafeJSONStringify(body));
 };
 export const bearer = request => /^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.headers.authorization ?? "")?.[1];
+function isLocalAdmin(request, authority, token) {
+  return request.socket.encrypted !== true
+    && ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(request.socket.remoteAddress)
+    && authority.checkAdmin(token);
+}
+
+function isDesktopRequest(request) {
+  return request.headers["x-corptie-relay-cloud-device-id"] === undefined
+    && (request.headers["x-corptie-local-client"] === "desktop" || request.url === sessionSyncPath);
+}
+
 const decode = (value, code) => {
   try { return decodeURIComponent(value); } catch { throw deviceError(code, 400); }
 };
@@ -92,7 +104,6 @@ export class ClientDeviceGateway {
       timeline: async (identity, sessionId, after, options) =>
         this.sessionAPI?.realtimeTimeline?.(identity, sessionId, after, options) ?? null
     });
-    this.buckets = new Map();
     this.sockets = new Map();
     this.onRevoke = id => {
       if (this.sessionAPI?.inspector?.store) detailServiceFor(this.sessionAPI.inspector.store)
@@ -101,29 +112,12 @@ export class ClientDeviceGateway {
     };
   }
 
-  limit(request) {
-    const now = Date.now();
-    for (const [key, value] of this.buckets) if (value.until <= now) this.buckets.delete(key);
-    const read = request.method === "GET" && /^\/client\/v1\/(resources|projects|tasks|sessions|commands|control|worktrees|task-deletion-operations|search)(\/|\?|$)/.test(request.url);
-    const upload = /^\/client\/v1\/sessions\/[^/]+\/image-uploads(?:\/|$)/.test(request.url);
-    const key = `${request.socket.remoteAddress}:${upload ? "upload" : read ? "read" : "command"}`;
-    let bucket = this.buckets.get(key);
-    if (!bucket) {
-      if (this.buckets.size >= 1024) throw deviceError("RATE_LIMITED", 429);
-      this.buckets.set(key, bucket = { until: now + 60_000, count: 0 });
-    }
-    if (++bucket.count > (upload ? 120 : read ? 600 : 60)) throw deviceError("RATE_LIMITED", 429);
-  }
-
   authenticateRequest(request) {
     const value = bearer(request);
-    const address = request.socket.remoteAddress;
-    if (request.socket.encrypted !== true
-        && ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(address)
-        && this.authority.checkAdmin(value)) {
+    if (isLocalAdmin(request, this.authority, value)) {
       const peer = request.headers["x-corptie-relay-cloud-device-id"];
       if (peer !== undefined) return this.authority.authenticateCloudRelayPeer(peer);
-      if (request.headers["x-corptie-local-client"] === "desktop" || request.url === sessionSyncPath) {
+      if (isDesktopRequest(request)) {
         return { deviceId: "desktop-session-sync", name: "Corptie Desktop", serverId: this.authority.state.serverId };
       }
       // Compatibility for old Mac relays. Never accept a peer header from TLS
@@ -137,7 +131,6 @@ export class ClientDeviceGateway {
   async handle(request, response) {
     let worktreeDiagnosticAllowed = false;
     try {
-      this.limit(request);
       if (request.headers.origin || hasSessionRequestHeaders(request)) {
         throw deviceError("REQUEST_NOT_ALLOWED", 403);
       }
@@ -749,7 +742,6 @@ export class ClientDeviceGateway {
       this.sockets.set(socket, null);
       socket.once("close", () => this.sockets.delete(socket));
     });
-    this.server.maxConnections = 128;
     this.authority.listeners.add(this.onRevoke);
     await new Promise((resolve, reject) => {
       this.server.once("error", reject);
@@ -838,7 +830,6 @@ export class ClientDeviceGateway {
           || request.headers.origin || !this.authority.checkAdmin(bearer(request))) {
         throw deviceError("ADMIN_AUTH_REQUIRED", 403);
       }
-      this.limit(request);
       if (request.method === "GET" && request.url === "/internal/client-devices") return reply(response, 200, this.authority.list());
       if (request.method === "POST" && request.url === "/internal/client-devices/invite") return reply(response, 201, this.authority.invite());
       if (request.method === "POST" && request.url === "/internal/client-devices/approve") {

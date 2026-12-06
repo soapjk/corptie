@@ -27,7 +27,6 @@ test("late read after retirement/revoke and TTL expiration cannot publish a page
     if (mode === "retire") pager.clear(); else if (mode === "revoke") revoked = true; else now = 101;
     gate.resolve();
     await assert.rejects(pending, { code: mode === "revoke" ? "AUTH_REVOKED" : "DETAIL_CURSOR_INVALID" });
-    assert.equal(pager.active, 0);
   }
 });
 test("two concurrent reads, same-cursor single flight, bounded state and page size", async () => {
@@ -35,10 +34,12 @@ test("two concurrent reads, same-cursor single flight, bounded state and page si
   const a = pager.issue(scope, "a"), b = pager.issue(scope, "b");
   const load = async () => { loads++; await gate.promise; return { items: [] }; };
   const first = pager.read(scope, a, load, () => {}), same = pager.read(scope, a, load, () => {}), second = pager.read(scope, b, load, () => {});
-  assert.equal(loads, 2); assert.throws(() => pager.issue(scope, "c"), { code: "DETAIL_READ_BUSY" });
-  gate.resolve(); await Promise.all([first, same, second]); assert.equal(pager.active, 0);
+  const c = pager.issue(scope, "c");
+  const third = pager.read(scope, c, load, () => {});
+  assert.equal(loads, 3);
+  gate.resolve(); await Promise.all([first, same, second, third]);
   await assert.rejects(pager.read(scope, a, () => ({ items: Array(21).fill({}) }), () => {}), { code: "DETAIL_PAGE_TOO_LARGE" });
-  pager.issue(scope, "c"); assert.equal(pager.cursors.size, 2);
+  pager.issue(scope, "d"); assert.equal(pager.cursors.size, 2);
 });
 test("authority retirement preserves another account's continuation", () => {
   const pager = new DetailBusinessCollectionPager(), ours = pager.issue(scope, "a");

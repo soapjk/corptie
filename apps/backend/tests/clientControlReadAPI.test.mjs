@@ -64,7 +64,7 @@ test("oversized descriptions fail explicitly instead of silently truncating", as
   await assert.rejects(api.list("agents"), { code: "CONTROL_RESPONSE_TOO_LARGE" });
 });
 
-test("Git reads are single-flight with bounded parallel inspections", async () => {
+test("Git reads are single-flight per repository across concurrent inspections", async () => {
   let calls = 0;
   const finish = [];
   const api = new ClientControlReadAPI({ lists: {}, repository: id => {
@@ -73,7 +73,8 @@ test("Git reads are single-flight with bounded parallel inspections", async () =
   } });
   const reads = [api.repository("one"), api.repository("one"), api.repository("two"), api.repository("three"), api.repository("four")];
   assert.equal(calls, 4);
-  await assert.rejects(api.repository("five"), { code: "REPOSITORY_INSPECTION_BUSY" });
+  reads.push(api.repository("five"));
+  assert.equal(calls, 5);
   for (const resolve of finish) resolve();
   const results = await Promise.all(reads);
   assert.deepEqual(results[0], results[1]);

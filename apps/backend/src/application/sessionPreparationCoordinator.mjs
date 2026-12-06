@@ -12,7 +12,7 @@ const identity = reference => JSON.stringify([
 // Unknown remote outcomes remain quarantined until binding/runtime invalidation.
 export class SessionPreparationCoordinator {
   constructor({ resolveReference, verify, reconcile = null, invalidate, onChanged = () => {},
-    concurrency = 2, queueLimit = 16, recordLimit = 64, deadlineMs = 120000,
+    concurrency = 2, recordLimit = 64, deadlineMs = 120000,
     persistence = null, deferRestore = false }) {
     this.resolveReference = resolveReference;
     this.verify = verify;
@@ -23,7 +23,6 @@ export class SessionPreparationCoordinator {
     };
     this.onChanged = onChanged;
     this.concurrency = concurrency;
-    this.queueLimit = queueLimit;
     this.recordLimit = recordLimit;
     this.deadlineMs = deadlineMs;
     this.records = new Map();
@@ -47,8 +46,7 @@ export class SessionPreparationCoordinator {
     try {
       const snapshot = await this.persistence.read();
       if (snapshot == null) return;
-      if (snapshot.version !== 1 || !Array.isArray(snapshot.records)
-          || snapshot.records.length > this.recordLimit) throw new Error("Invalid preparation snapshot");
+      if (snapshot.version !== 1 || !Array.isArray(snapshot.records)) throw new Error("Invalid preparation snapshot");
       for (const saved of snapshot.records) {
         if (typeof saved.id !== "string" || typeof saved.reference?.sessionId !== "string"
             || !Number.isFinite(saved.createdAt) || saved.createdAt < 0
@@ -164,7 +162,6 @@ export class SessionPreparationCoordinator {
     }
     if (existing?.remoteDisposition === "unknown" && !existing.running && this.reconcile) {
       if (existing.reconcileAfter > Date.now()) return this.#view(existing);
-      if (this.active + this.queue.length >= this.concurrency + this.queueLimit) return this.#view(existing);
       existing.mode = "reconcile";
       existing.reference = reference;
       existing.stamp = sessionReadinessStamp(reference);
@@ -188,18 +185,10 @@ export class SessionPreparationCoordinator {
         || existing.remoteDisposition === "unknown" || existing.state === "ready")) {
       return this.#view(existing);
     }
-    if (this.active + this.queue.length >= this.concurrency + this.queueLimit) {
-      throw Object.assign(new Error("Session preparation queue is full."), {
-        code: "SESSION_PREPARATION_BUSY", statusCode: 429
-      });
-    }
     if (!existing && this.records.size >= this.recordLimit) {
       const evictable = [...this.records].find(([, record]) =>
         TERMINAL.has(record.state) && !record.running && record.remoteDisposition !== "unknown");
-      if (!evictable) throw Object.assign(new Error("Session preparation capacity is full."), {
-        code: "SESSION_PREPARATION_BUSY", statusCode: 429
-      });
-      this.records.delete(evictable[0]);
+      if (evictable) this.records.delete(evictable[0]);
     }
     const record = { id: randomUUID(), key, reference, state: "queued", reasonCode: null,
       stamp: sessionReadinessStamp(reference),

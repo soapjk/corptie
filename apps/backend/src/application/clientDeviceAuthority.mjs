@@ -80,7 +80,6 @@ export class ClientDeviceAuthority {
 
   invite() {
     for (const [id, item] of this.pending) if (item.expiresAt <= this.now()) this.pending.delete(id);
-    if (this.pending.size >= 20) throw deviceError("PAIRING_LIMIT", 429);
     const id = randomUUID();
     const secret = token();
     const expiresAt = this.now() + 5 * 60_000;
@@ -266,9 +265,12 @@ export class ClientDeviceAuthority {
   }
 
   authenticate(accessToken) {
-    if (!validToken(accessToken)) throw deviceError("INVALID_CREDENTIAL");
+    const invalid = reason => Object.assign(deviceError("INVALID_CREDENTIAL"), { cause: new Error(reason) });
+    if (!validToken(accessToken)) throw invalid("TOKEN_MISSING_OR_MALFORMED");
     const device = this.state.devices.find(d => d.accessHash === hash(accessToken));
-    if (!device || device.revoked || device.accessExpiresAt <= this.now()) throw deviceError("INVALID_CREDENTIAL");
+    if (!device) throw invalid("TOKEN_NOT_RECOGNIZED");
+    if (device.revoked) throw invalid("DEVICE_REVOKED");
+    if (device.accessExpiresAt <= this.now()) throw invalid("ACCESS_TOKEN_EXPIRED");
     return { deviceId: device.id, name: device.name, serverId: this.state.serverId };
   }
 

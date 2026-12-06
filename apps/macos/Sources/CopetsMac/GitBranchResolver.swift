@@ -1,3 +1,4 @@
+import CorptieClientCore
 import Foundation
 
 enum GitHeadState: Equatable {
@@ -158,6 +159,7 @@ enum GitBranchResolver {
             try process.run()
             process.waitUntilExit()
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "GitBranchResolver." + #function)
             return GitCommandResult(didRun: false, status: -1, output: "", error: error.localizedDescription)
         }
 

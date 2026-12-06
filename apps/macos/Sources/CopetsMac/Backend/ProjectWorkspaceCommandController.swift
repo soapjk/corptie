@@ -260,6 +260,7 @@ final class RepositoryWorkspaceCommandController: ObservableObject {
                     ? L10n("Opened the existing conflict-resolution CorptieTask")
                     : L10n("Created and started the conflict-resolution CorptieTask")
             } catch {
+                ClientFailureDiagnostics.log(error, operation: "ProjectWorkspaceCommandController." + #function)
                 recordRepositoryWorktreeActionError(error.localizedDescription)
             }
         }
@@ -285,6 +286,7 @@ final class RepositoryWorkspaceCommandController: ObservableObject {
                     : L10n("Session switched to an available Worktree")
                 await loadWorkspaceStatus(for: session)
             } catch {
+                ClientFailureDiagnostics.log(error, operation: "ProjectWorkspaceCommandController." + #function)
                 lastError = error.localizedDescription
                 await loadWorkspaceRecoveryStatus(for: session)
             }
@@ -310,6 +312,7 @@ final class RepositoryWorkspaceCommandController: ObservableObject {
                 try? await Task.sleep(for: .seconds(1))
                 await loadRepositoryWorktreeStatus(for: session)
             } catch {
+                ClientFailureDiagnostics.log(error, operation: "ProjectWorkspaceCommandController." + #function)
                 recordRepositoryWorktreeActionError(error.localizedDescription)
             }
         }
@@ -352,6 +355,7 @@ final class RepositoryWorkspaceCommandController: ObservableObject {
                 )
                 await loadRepositoryWorktreeStatus(for: session)
             } catch {
+                ClientFailureDiagnostics.log(error, operation: "ProjectWorkspaceCommandController." + #function)
                 recordRepositoryWorktreeActionError(error.localizedDescription)
             }
         }
@@ -415,6 +419,7 @@ final class RepositoryWorkspaceCommandController: ObservableObject {
                     operation: Self.commitReviewOperation(for: action)
                 )
             } catch {
+                ClientFailureDiagnostics.log(error, operation: "ProjectWorkspaceCommandController." + #function)
                 recordRepositoryWorktreeActionError(error.localizedDescription)
             }
         }
@@ -470,6 +475,7 @@ final class RepositoryWorkspaceCommandController: ObservableObject {
             guard worktreeCommitReviewPrompt?.id == prompt.id else { return nil }
             return result.commitMessage
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "ProjectWorkspaceCommandController." + #function)
             recordRepositoryWorktreeActionError(error.localizedDescription)
             return nil
         }
@@ -647,6 +653,7 @@ final class RepositoryWorkspaceCommandController: ObservableObject {
         do {
             unresolvedGitEffects = try await workspaceActionAPI.gitEffects(sessionID: sessionID, worktreeID: worktreeID)
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "ProjectWorkspaceCommandController." + #function)
             gitEffectReviewError = error.localizedDescription
         }
     }
@@ -665,6 +672,7 @@ final class RepositoryWorkspaceCommandController: ObservableObject {
             if remaining.isEmpty { closeGitEffectReview() }
             if let session = selectedSession { await loadRepositoryWorktreeStatus(for: session) }
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "ProjectWorkspaceCommandController." + #function)
             gitEffectReviewError = error.localizedDescription
         }
     }

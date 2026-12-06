@@ -61,18 +61,20 @@ test("asynchronous preparations single-flight per binding and retain ready resul
   assert.equal((await f.preparations.start("one")).id, first.id);
 });
 
-test("global concurrency and queue limits bound real underlying operations", async () => {
-  const f = fixture({ concurrency: 1, queueLimit: 1 });
+test("bursts queue while underlying preparations run in order", async () => {
+  const f = fixture({ concurrency: 1 });
   await f.preparations.start("one");
   const queued = await f.preparations.start("two");
   assert.equal(queued.state, "queued");
-  await assert.rejects(f.preparations.start("three"), { code: "SESSION_PREPARATION_BUSY" });
+  assert.equal((await f.preparations.start("three")).state, "queued");
   await tick();
   assert.equal(f.calls(), 1);
   f.gates.get("one").resolve({});
   await tick();
   assert.equal(f.calls(), 2);
   f.gates.get("two").resolve({});
+  await tick();
+  f.gates.get("three").resolve({});
   await tick();
   assert.equal(f.preparations.active, 0);
 });
@@ -171,13 +173,13 @@ test("route change during a running preparation never makes its replacement read
   assert.notEqual(f.probe.readiness("one", "replacement"), null);
 });
 
-test("record storage is bounded and cannot evict quarantined unknown results", async () => {
+test("new preparations preserve quarantined unknown results", async () => {
   const f = fixture({ recordLimit: 1 });
   await f.preparations.start("one"); await tick();
   f.gates.get("one").reject(Object.assign(new Error("timeout"), { code: "PROVIDER_RPC_TIMEOUT" }));
   await tick();
-  await assert.rejects(f.preparations.start("two"), { code: "SESSION_PREPARATION_BUSY" });
-  assert.equal(f.preparations.records.size, 1);
+  await f.preparations.start("two");
+  assert.equal((await f.preparations.current("one")).remoteDisposition, "unknown");
 });
 
 test("durable intent precedes RPC; restart quarantines verifying and never replays it", async () => {

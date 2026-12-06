@@ -1,3 +1,4 @@
+import { logError, logHttpFailure } from "../utils/errorDiagnostics.mjs";
 export function handleSceneHttpRequest({ request, response, url, service }) {
   if (url.pathname !== "/scene-templates" && !url.pathname.startsWith("/scenes")) return false;
   Promise.resolve().then(async () => {
@@ -53,14 +54,18 @@ export function handleSceneHttpRequest({ request, response, url, service }) {
       return sendJson(response, 200, { scene: value });
     }
     throw apiError("NOT_FOUND", "Not found", 404);
-  }).catch((error) => sendJson(response, error.statusCode ?? 500, {
-    error: error.message, code: error.code ?? "SCENE_REQUEST_FAILED", details: error.details
-  }));
+  }).catch((error) => {
+    logError("sceneHttpApi.request", error);
+    return sendJson(response, error.statusCode ?? 500, {
+      error: error.message, code: error.code ?? "SCENE_REQUEST_FAILED", details: error.details
+    });
+  });
   return true;
 }
 
 function sendJson(response, statusCode, body) {
   if (response.writableEnded) return;
+  logHttpFailure("sceneHttpApi.response", response, statusCode, body);
   response.writeHead(statusCode, { "Content-Type": "application/json; charset=utf-8" });
   response.end(JSON.stringify(body));
 }

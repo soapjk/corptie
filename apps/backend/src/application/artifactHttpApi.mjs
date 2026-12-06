@@ -1,4 +1,4 @@
-import { logError } from "../utils/errorDiagnostics.mjs";
+import { logHttpFailure, logError } from "../utils/errorDiagnostics.mjs";
 import { ClientResourceAPI } from "./clientResourceAPI.mjs";
 
 export function handleArtifactHttpRequest({ request, response, url, service, requestTimeoutMs = 5_000, writesAllowed = true }) {
@@ -226,5 +226,10 @@ function boundedQueryInteger(url, name, min, max, fallback) {
   return number;
 }
 function httpError(code, message, statusCode) { const error = new Error(message); error.code = code; error.statusCode = statusCode; return error; }
-function sendJson(response, statusCode, value) { if (response.writableEnded) return; response.writeHead(statusCode, { "Content-Type": "application/json; charset=utf-8" }); response.end(JSON.stringify(value)); }
+function sendJson(response, statusCode, value) {
+  logHttpFailure("artifactHttpApi.response", response, statusCode, value);
+  if (response.writableEnded) return;
+  response.writeHead(statusCode, { "Content-Type": "application/json; charset=utf-8" });
+  response.end(JSON.stringify(value));
+}
 function readJson(request) { return new Promise((resolve, reject) => { const chunks = []; let length = 0; request.on("data", (chunk) => { length += chunk.length; if (length > 16 * 1024 * 1024) { reject(httpError("ARTIFACT_REQUEST_TOO_LARGE", "Artifact request exceeds 16 MiB.", 413)); request.destroy(); return; } chunks.push(chunk); }); request.on("end", () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {}); } catch { reject(httpError("ARTIFACT_INVALID_JSON", "Invalid JSON body.", 400)); } }); request.on("error", reject); }); }

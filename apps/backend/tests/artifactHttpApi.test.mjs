@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
+import { Readable } from "node:stream";
 import test from "node:test";
 
 import { handleArtifactHttpRequest } from "../src/application/artifactHttpApi.mjs";
@@ -79,9 +79,8 @@ test("Artifact HTTP returns a structured deadline failure instead of hanging", a
 
 function exchange({ method, path, service, body = null, requestTimeoutMs = 100 }) {
   return new Promise((resolve, reject) => {
-    const request = new EventEmitter();
+    const request = Readable.from(body == null ? [] : [Buffer.from(JSON.stringify(body))]);
     request.method = method;
-    request.destroy = () => {};
     const response = {
       writableEnded: false,
       statusCode: null,
@@ -98,9 +97,5 @@ function exchange({ method, path, service, body = null, requestTimeoutMs = 100 }
       request, response, url: new URL(`http://127.0.0.1${path}`), service, requestTimeoutMs
     });
     if (!handled) return reject(new Error(`Route was not handled: ${path}`));
-    if (body != null) queueMicrotask(() => {
-      request.emit("data", Buffer.from(JSON.stringify(body)));
-      request.emit("end");
-    });
   });
 }

@@ -799,7 +799,7 @@ public actor CloudRelayMacAgent {
         let message = try JSONDecoder().decode(CloudRelayApplicationMessage.self, from: plaintext)
         switch message.kind {
         case .syncOpen:
-            guard connection.syncSockets.count < 4, connection.syncSockets[message.id] == nil,
+            guard connection.syncSockets[message.id] == nil,
                   connection.requests[message.id] == nil else { throw CloudRelayTransportError.invalidApplicationMessage }
             do {
                 try await registerPeer(connectionID: connectionID)

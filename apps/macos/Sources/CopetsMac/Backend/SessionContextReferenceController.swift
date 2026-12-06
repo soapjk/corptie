@@ -1,3 +1,4 @@
+import CorptieClientCore
 import Foundation
 
 /// Context-reference operations share the existing supplementary panel state.
@@ -75,6 +76,7 @@ final class SessionContextReferenceController {
             await loadContextReferences(for: session, forceRefresh: true)
             return true
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "SessionContextReferenceController." + #function)
             if isCurrentOwner(session) { reportError(error.localizedDescription) }
             return false
         }
@@ -94,6 +96,7 @@ final class SessionContextReferenceController {
             try await api.refresh(sessionID: session.id, referenceID: reference.referenceId)
             await loadContextReferences(for: session, forceRefresh: true)
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "SessionContextReferenceController." + #function)
             if isCurrentOwner(session) { reportError(error.localizedDescription) }
         }
     }
@@ -104,6 +107,7 @@ final class SessionContextReferenceController {
             try await api.delete(sessionID: session.id, referenceID: reference.referenceId)
             await loadContextReferences(for: session, forceRefresh: true)
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "SessionContextReferenceController." + #function)
             if isCurrentOwner(session) { reportError(error.localizedDescription) }
         }
     }
@@ -114,6 +118,7 @@ final class SessionContextReferenceController {
             try await api.update(sessionID: session.id, referenceID: reference.referenceId, body: body)
             await loadContextReferences(for: session, forceRefresh: true)
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "SessionContextReferenceController." + #function)
             if isCurrentOwner(session) { reportError(error.localizedDescription) }
         }
     }

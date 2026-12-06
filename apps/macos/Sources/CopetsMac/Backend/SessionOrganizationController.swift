@@ -1,3 +1,4 @@
+import CorptieClientCore
 import AppKit
 import Foundation
 
@@ -62,6 +63,7 @@ final class SessionOrganizationController {
                 }
                 await refreshArchivedSessions(archivedSessionsKind)
             } catch {
+                ClientFailureDiagnostics.log(error, operation: "SessionOrganizationController." + #function)
                 lastError = error.localizedDescription
             }
         }
@@ -79,6 +81,7 @@ final class SessionOrganizationController {
                     throw URLError(.badServerResponse)
                 }
             } catch {
+                ClientFailureDiagnostics.log(error, operation: "SessionOrganizationController." + #function)
                 lastError = error.localizedDescription
             }
         }
@@ -151,6 +154,7 @@ final class SessionOrganizationController {
                 }
                 onSuccess()
             } catch {
+                ClientFailureDiagnostics.log(error, operation: "SessionOrganizationController." + #function)
                 lastError = error.localizedDescription
             }
         }
@@ -192,6 +196,7 @@ final class SessionOrganizationController {
                 }
                 await refreshArchivedSessions(archivedSessionsKind)
             } catch {
+                ClientFailureDiagnostics.log(error, operation: "SessionOrganizationController." + #function)
                 lastError = error.localizedDescription
             }
         }

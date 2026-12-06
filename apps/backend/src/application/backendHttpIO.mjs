@@ -1,6 +1,8 @@
+import { logHttpFailure } from "../utils/errorDiagnostics.mjs";
 import { clientSafeJSONStringify } from "../utils/unicodeText.mjs";
 
 export function sendJson(response, statusCode, body) {
+  logHttpFailure("backendHttpIO.response", response, statusCode, body);
   const json = clientSafeJSONStringify(body);
   response.writeHead(statusCode, {
     "content-type": "application/json; charset=utf-8",

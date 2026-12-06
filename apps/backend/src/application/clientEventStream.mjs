@@ -108,7 +108,6 @@ export class ClientEventStream {
   }
   attach(response, authenticate) {
     const identity = authenticate();
-    if (this.clients.size >= 16 || [...this.clients].filter(c => c.deviceId === identity.deviceId).length >= 2) throw deviceError("STREAM_LIMIT", 429);
     response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store, no-transform", "x-accel-buffering": "no" });
     response.flushHeaders?.();
     const close = () => { clearInterval(heartbeat); this.clients.delete(client); if (!response.destroyed) response.destroy(); };
@@ -129,9 +128,6 @@ export class ClientEventStream {
     timelineRevisions = {}, backgroundTimelineLimit = null, timelineCoalescing = false, operationNotifications = false,
     quickMessageNotifications = false, automationNotifications = false, automationCursor = null } = {}) {
     const identity = authenticate();
-    if (this.clients.size >= 16 || [...this.clients].filter(c => c.deviceId === identity.deviceId).length >= 2) {
-      throw deviceError("STREAM_LIMIT", 429);
-    }
     response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8",
       "cache-control": "no-store, no-transform", "x-accel-buffering": "no" });
     response.flushHeaders?.();

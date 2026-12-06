@@ -16,7 +16,7 @@ struct CloudRelaySendSchedulerTests {
         #expect(CloudRelaySendPriority.response(to: request) == .interactive)
     }
     @Test func controlOvertakesHistoryButWritesRemainSerialized() async throws {
-        let scheduler = CloudRelaySendScheduler(backgroundBytesPerSecond: 1_000_000)
+        let scheduler = CloudRelaySendScheduler()
         let probe = SchedulerProbe()
         let first = Task { try await scheduler.send(bytes: 1, priority: .interactive) { await probe.write(0, block: true) } }
         await probe.waitForCount(1)
@@ -30,8 +30,8 @@ struct CloudRelaySendSchedulerTests {
         await scheduler.close()
     }
 
-    @Test func idleBulkTrafficUsesAvailableBandwidthDespiteLowContendedBudget() async throws {
-        let scheduler = CloudRelaySendScheduler(backgroundBytesPerSecond: 1)
+    @Test func idleBulkTrafficUsesAvailableBandwidth() async throws {
+        let scheduler = CloudRelaySendScheduler()
         let probe = SchedulerProbe()
         let start = ContinuousClock.now
         try await scheduler.send(bytes: 100, priority: .background) { await probe.write(0) }
@@ -93,7 +93,7 @@ struct CloudRelaySendSchedulerTests {
     }
 
     @Test func continuousInteractiveTrafficDoesNotStarveReadyBackgroundWork() async throws {
-        let scheduler = CloudRelaySendScheduler(backgroundBytesPerSecond: 1_000_000)
+        let scheduler = CloudRelaySendScheduler()
         let probe = SchedulerProbe()
         let first = Task { try await scheduler.send(bytes: 1, priority: .interactive) { await probe.write(0, block: true) } }
         await probe.waitForCount(1)

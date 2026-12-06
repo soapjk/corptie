@@ -59,7 +59,6 @@ export class ClientControlReadAPI {
     if (!id || id.length > 256) throw deviceError("INVALID_REPOSITORY_ID", 400);
     // Git inspection can be expensive; share concurrent reads and bound fan-out.
     if (this.repositoryFlights.has(id)) return this.repositoryFlights.get(id);
-    if (this.repositoryFlights.size >= 4) throw deviceError("REPOSITORY_INSPECTION_BUSY", 429);
     const flight = this.projectRepository(id);
     this.repositoryFlights.set(id, flight);
     try { return await flight; } finally { this.repositoryFlights.delete(id); }

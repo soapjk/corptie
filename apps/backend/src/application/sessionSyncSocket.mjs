@@ -1,3 +1,4 @@
+import { logError } from "../utils/errorDiagnostics.mjs";
 import { supportsBatchParts } from "../contracts/sessionSyncWire.mjs";
 import { compactSyncChanges } from "../store/sessionSyncRead.mjs";
 import { createHash, randomUUID } from "node:crypto";
@@ -87,15 +88,21 @@ export class SessionSyncSocketServer {
   }
 
   upgrade(request, socket, head) {
-    const reject = status => socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
-    if (request.url !== sessionSyncPath || request.headers.origin || hasSessionRequestHeaders(request)) return reject("403 Forbidden");
-    if (!(request.headers["sec-websocket-protocol"] ?? "").split(",").some(p => p.trim() === protocol)) return reject("426 Upgrade Required");
+    const reject = (status, reason) => {
+      logError("session-sync.upgrade", reason, { status: Number.parseInt(status), stage: "upgrade" });
+      socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+    };
+    if (request.url !== sessionSyncPath) return reject("403 Forbidden", "WRONG_SYNC_PATH");
+    if (request.headers.origin) return reject("403 Forbidden", "ORIGIN_NOT_ALLOWED");
+    if (hasSessionRequestHeaders(request)) return reject("403 Forbidden", "SESSION_HEADERS_NOT_ALLOWED");
+    if (!(request.headers["sec-websocket-protocol"] ?? "").split(",").some(p => p.trim() === protocol)) {
+      return reject("426 Upgrade Required", "PROTOCOL_UNSUPPORTED");
+    }
     const gateway = this.gateway;
     const authenticate = () => gateway.authenticateRequest(request);
     try {
-      gateway.limit(request);
       const identity = authenticate();
-      if (!gateway.sessionAPI || this.listeners.size >= 128) return reject("503 Service Unavailable");
+      if (!gateway.sessionAPI) return reject("503 Service Unavailable", "SESSION_API_UNAVAILABLE");
       this.wss.handleUpgrade(request, socket, head, ws => {
         gateway.sockets.set(socket, identity.deviceId);
         socket.once("close", () => gateway.sockets.delete(socket));
@@ -104,7 +111,9 @@ export class SessionSyncSocketServer {
           return identity;
         });
       });
-    } catch { reject("401 Unauthorized"); }
+    } catch (error) {
+      reject("401 Unauthorized", error);
+    }
   }
 
   wake(ids, summaries = false) {
@@ -115,18 +124,19 @@ export class SessionSyncSocketServer {
     const gateway = this.gateway;
     const subscriptions = new Map();
     const connectionId = randomUUID();
-    let ready = false, pending = 0, heartbeatBusy = false;
-    const authExpired = () => {
+    let ready = false, heartbeatBusy = false;
+    const authExpired = error => {
+      logError("session-sync.revalidate", error, { operationId: connectionId });
       if (ws.readyState !== WebSocket.OPEN) return;
       ws.send(JSON.stringify({type: "error", error: {code: "AUTH_EXPIRED", message: "请重新连接账户。", retryable: false}}));
       ws.close(1008, "AUTH_REQUIRED");
     };
     const send = frame => {
       if (ws.readyState !== WebSocket.OPEN) return;
-      try { authenticate(); } catch { authExpired(); return; }
+      try { authenticate(); } catch (error) { authExpired(error); return; }
       const body = JSON.stringify(frame);
       const bytes = Buffer.byteLength(body);
-      if (bytes > batchLimit || ws.bufferedAmount + bytes * 1.4 > batchLimit * 2) { ws.close(1013, "SYNC_BACKPRESSURE"); return; }
+      if (bytes > batchLimit || ws.bufferedAmount + bytes * 1.4 > batchLimit * 2) { logError("session-sync.close", "SYNC_BACKPRESSURE", { operationId: connectionId }); ws.close(1013, "SYNC_BACKPRESSURE"); return; }
       if (bytes <= fragmentSize) { ws.send(body); return; }
       if (!supportsBatchParts) {
         // RFC 6455 continuations are one UTF-8 JSON message to the receiver.
@@ -175,6 +185,7 @@ export class SessionSyncSocketServer {
         }
       } catch (error) {
         if (current(sub)) {
+          logError("session-sync.read", error, { operationId: connectionId, sessionId: sub.sessionId });
           subscriptions.delete(sub.subscriptionId);
           send({ type: "error", ...address, error: publicError(error) });
         }
@@ -188,7 +199,7 @@ export class SessionSyncSocketServer {
     };
     this.listeners.add(wake);
     const timer = setInterval(async () => {
-      if (!ready) { ws.close(1008, "HELLO_REQUIRED"); return; }
+      if (!ready) { logError("session-sync.close", "HELLO_REQUIRED", { operationId: connectionId }); ws.close(1008, "HELLO_REQUIRED"); return; }
       if (heartbeatBusy) return;
       heartbeatBusy = true;
       try {
@@ -196,11 +207,14 @@ export class SessionSyncSocketServer {
         await Promise.all([...subscriptions.values()].map(pump));
         send({ type: "heartbeat", subscriptions: [...subscriptions.values()].filter(s => s.caughtUp)
           .map(({subscriptionId, revision}) => ({subscriptionId, revision})) });
-      } catch { authExpired(); }
+      } catch (error) { authExpired(error); }
       finally { heartbeatBusy = false; }
     }, heartbeatMs);
     timer.unref();
-    ws.on("error", () => ws.terminate());
+    ws.on("error", error => {
+      logError("session-sync.socket", error, { operationId: connectionId });
+      ws.terminate();
+    });
     ws.on("close", () => {
       clearInterval(timer);
       this.listeners.delete(wake);
@@ -209,7 +223,6 @@ export class SessionSyncSocketServer {
     });
     ws.on("message", async (data, binary) => {
       let frame;
-      if (++pending > 16) { ws.close(1008, "RATE_LIMITED"); return; }
       try {
         authenticate();
         if (binary) fail("PROTOCOL_UNSUPPORTED");
@@ -233,17 +246,17 @@ export class SessionSyncSocketServer {
         if (frame.type !== "subscribe") fail("PROTOCOL_UNSUPPORTED");
         if (frame.scope === "session" ? !isId(frame.sessionId) : frame.scope !== "summaries" || !isId(frame.projectId)) fail("INVALID_SUBSCRIPTION");
         if (frame.afterRevision != null && !validRevision(frame.afterRevision)) fail("INVALID_REVISION");
-        if (!subscriptions.has(id) && subscriptions.size >= 32) fail("SUBSCRIPTION_LIMIT");
         clearTimeout(subscriptions.get(id)?.timer);
         const sub = {subscriptionId: id, sessionId: frame.sessionId, projectId: frame.projectId, scope: frame.scope, revision: frame.afterRevision ?? null};
         subscriptions.set(id, sub);
         await pump(sub);
       } catch (error) {
+        logError("session-sync.frame", error, { operationId: connectionId });
         send(frame?.type === "command" && isId(frame.commandId)
           ? {type: "receipt", commandId: frame.commandId, sessionId: frame.sessionId, status: "rejected", error: publicError(error)}
           : {type: "error", ...(isId(frame?.subscriptionId) && {subscriptionId: frame.subscriptionId}), error: publicError(error)});
         if (!ready) ws.close(1002, "PROTOCOL_UNSUPPORTED");
-      } finally { pending--; }
+      }
     });
   }
 }

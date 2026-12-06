@@ -70,9 +70,9 @@ test("concurrent same-scope refreshes single-flight; read concurrency remains tw
   service.configureBusinessPorts(ports(async () => { reads++; active++; peak = Math.max(peak, active); await gate.promise; active--; return empty(); }));
   const a = service.richBusinessSnapshot("session", options), b = service.richBusinessSnapshot("session", options);
   await tick(); assert.equal(reads, 2); assert.equal(service.richHostPending.size, 1);
-  await assert.rejects(service.richBusinessSnapshot("session", { ...options, invalidatedOnly: true }), { code: "DETAIL_READ_BUSY" });
-  gate.resolve(); const [first, second] = await Promise.all([a, b]);
-  assert.strictEqual(first, second); assert.equal(reads, 9); assert.equal(peak, 2); assert.equal(service.richHostPending.size, 0);
+  const refresh = service.richBusinessSnapshot("session", { ...options, invalidatedOnly: true });
+  gate.resolve(); const [first, second] = await Promise.all([a, b, refresh]);
+  assert.strictEqual(first, second); assert.ok(reads >= 9); assert.equal(peak, 2); assert.equal(service.richHostPending.size, 0);
 });
 
 test("revoke/clear during await retires late result without publishing and isolates another principal", async () => {
@@ -126,12 +126,12 @@ test("catalog/capability and account scopes never reuse a foreign previous state
     detailV2Hash(reduced.clientCapabilities));
 });
 
-test("host admission bounds pending scopes to eight without unbounded module queue", async () => {
+test("distinct scopes queue their module reads without rejecting the ninth scope", async () => {
   const { service } = setup(), gate = deferred(); service.configureBusinessPorts(ports(async () => { await gate.promise; return empty(); }));
   const pending = Array.from({ length: 8 }, (_, i) => service.richBusinessSnapshot(`session-${i}`, options));
   await tick(); assert.equal(service.richHostPending.size, 8); assert.equal(service.businessReader.active, 2);
   assert.ok(service.businessReader.queue.length <= 32);
-  await assert.rejects(service.richBusinessSnapshot("overflow", options), { code: "DETAIL_READ_BUSY", status: 429 });
+  pending.push(service.richBusinessSnapshot("overflow", options));
   gate.resolve(); const states = await Promise.all(pending); assert.equal(service.richHostPending.size, 0);
   for (const state of states) for (const instance of Object.values(state.instances)) assert.notEqual(instance.fields.state, "读取失败");
 });

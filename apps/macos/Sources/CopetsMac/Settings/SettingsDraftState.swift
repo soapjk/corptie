@@ -129,6 +129,7 @@ final class SettingsDraftState {
             saved(settings)
             return true
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "SettingsDraftState." + #function)
             saveError = error.localizedDescription
             return false
         }

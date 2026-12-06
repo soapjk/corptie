@@ -261,6 +261,7 @@ private struct WorktreePatchView: View {
                 try Task.checkCancellation()
                 response = result
             } catch {
+                ClientFailureDiagnostics.log(error, operation: "WorktreePresentation." + #function)
                 if !Task.isCancelled { self.error = error.localizedDescription }
             }
         }

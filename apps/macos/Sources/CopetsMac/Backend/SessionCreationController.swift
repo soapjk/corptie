@@ -1,3 +1,4 @@
+import CorptieClientCore
 import Foundation
 
 /// Creates Provider Sessions while keeping command progress local to creation surfaces.
@@ -91,6 +92,7 @@ final class SessionCreationController: ObservableObject {
                 onSuccess()
                 sendStatusMessage = L10n("Started PTY agent")
             } catch {
+                ClientFailureDiagnostics.log(error, operation: "SessionCreationController." + #function)
                 lastError = error.localizedDescription
                 sendStatusMessage = L10nFormat("Create failed: %@", error.localizedDescription)
             }
@@ -168,6 +170,7 @@ final class SessionCreationController: ObservableObject {
                 onSuccess()
                 sendStatusMessage = usesAppServer ? L10n("Started Codex App Server session") : L10n("Started Codex CLI")
             } catch {
+                ClientFailureDiagnostics.log(error, operation: "SessionCreationController." + #function)
                 lastError = error.localizedDescription
                 sendStatusMessage = L10nFormat("Create failed: %@", error.localizedDescription)
             }
@@ -232,6 +235,7 @@ final class SessionCreationController: ObservableObject {
                 onSuccess()
                 sendStatusMessage = L10n("Started Claude Code")
             } catch {
+                ClientFailureDiagnostics.log(error, operation: "SessionCreationController." + #function)
                 lastError = error.localizedDescription
                 sendStatusMessage = L10nFormat("Create failed: %@", error.localizedDescription)
             }
@@ -293,6 +297,7 @@ final class SessionCreationController: ObservableObject {
                 let providerName = providerDisplayName(trimmedProviderId) ?? trimmedProviderId
                 sendStatusMessage = L10nFormat("Started %@", providerName)
             } catch {
+                ClientFailureDiagnostics.log(error, operation: "SessionCreationController." + #function)
                 lastError = error.localizedDescription
                 sendStatusMessage = L10nFormat("Create failed: %@", error.localizedDescription)
             }
@@ -341,6 +346,7 @@ final class SessionCreationController: ObservableObject {
                 onSuccess()
                 sendStatusMessage = decoded?.warning ?? "Started Codex"
             } catch {
+                ClientFailureDiagnostics.log(error, operation: "SessionCreationController." + #function)
                 lastError = error.localizedDescription
                 sendStatusMessage = L10nFormat("Create failed: %@", error.localizedDescription)
             }

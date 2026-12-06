@@ -28,8 +28,6 @@ actor CloudRelaySendScheduler {
     private var queuedBytes = 0
     private var writing = false
     private var closed = false
-    private var wakeup: Task<Void, Never>?
-    private var nextBackgroundAt = ContinuousClock.now
     private var foregroundStreak = 0
     private var imageStreak = 0
     private static let bulkPriority = CloudRelaySendPriority.image.rawValue
@@ -37,12 +35,10 @@ actor CloudRelaySendScheduler {
     private var sentBytes = 0
     private static let log = Logger(subsystem: "com.corptie.connection", category: "RelaySendScheduler")
     private let maximumQueuedBytes: Int
-    private let backgroundBytesPerSecond: Double
     var pendingCount: Int { queue.count }
 
-    init(maximumQueuedBytes: Int = 512 * 1024, backgroundBytesPerSecond: Double = 64 * 1024) {
+    init(maximumQueuedBytes: Int = 512 * 1024) {
         self.maximumQueuedBytes = max(1, maximumQueuedBytes)
-        self.backgroundBytesPerSecond = max(1, backgroundBytesPerSecond)
     }
 
     func send(bytes: Int, priority: CloudRelaySendPriority,
@@ -54,8 +50,7 @@ actor CloudRelaySendScheduler {
                 guard !closed else { continuation.resume(throwing: CloudRelayTransportError.disconnected); return }
                 // Background producers cannot consume the control reserve.
                 let limit = priority.rawValue >= Self.bulkPriority ? maximumQueuedBytes * 3 / 4 : maximumQueuedBytes
-                let countLimit = priority.rawValue >= Self.bulkPriority ? 192 : 256
-                guard bytes >= 0, bytes <= limit - queuedBytes, queue.count < countLimit else {
+                guard bytes >= 0, bytes <= limit - queuedBytes else {
                     continuation.resume(throwing: CloudRelayTransportError.responseTooLarge); return
                 }
                 queue.append(Entry(id: id, priority: priority, bytes: bytes, operation: operation, continuation: continuation))
@@ -76,7 +71,6 @@ actor CloudRelaySendScheduler {
 
     func close() {
         closed = true
-        wakeup?.cancel(); wakeup = nil
         let abandoned = queue
         queue.removeAll(); queuedBytes = 0
         for entry in abandoned { entry.continuation.resume(throwing: CloudRelayTransportError.disconnected) }
@@ -84,25 +78,17 @@ actor CloudRelaySendScheduler {
 
     private func startWriter() {
         guard !writing, !closed, !queue.isEmpty else { return }
-        let now = ContinuousClock.now
         let history = queue.firstIndex(where: { $0.priority == .background })
         let image = queue.firstIndex(where: { $0.priority == .image })
         let background = imageStreak >= 8 ? (history ?? image) : (image ?? history)
         let foreground = queue.indices.filter { queue[$0].priority.rawValue < Self.bulkPriority }
             .min { queue[$0].priority.rawValue < queue[$1].priority.rawValue }
         let index: Int
-        if let background, foreground == nil || (now >= nextBackgroundAt && foregroundStreak >= 8 && !queue.contains(where: { $0.priority == .control })) {
+        if let background, foreground == nil || (foregroundStreak >= 8 && !queue.contains(where: { $0.priority == .control })) {
             index = background
         } else if let foreground {
             index = foreground
         } else {
-            guard wakeup == nil else { return }
-            let delay = now.duration(to: nextBackgroundAt)
-            wakeup = Task {
-                do { try await Task.sleep(for: delay) } catch { return }
-                self.wakeup = nil
-                self.startWriter()
-            }
             return
         }
         let entry = queue.remove(at: index)
@@ -110,7 +96,6 @@ actor CloudRelaySendScheduler {
         if entry.priority.rawValue >= Self.bulkPriority {
             imageStreak = entry.priority == .image ? imageStreak + 1 : 0
             foregroundStreak = 0
-            nextBackgroundAt = now.advanced(by: .seconds(Double(entry.bytes) / backgroundBytesPerSecond))
         } else { foregroundStreak += 1 }
         writing = true
         Task {

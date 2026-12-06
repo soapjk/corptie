@@ -1,5 +1,8 @@
 import CorptieClientCore
 import Foundation
+import OSLog
+
+private let pageLog = Logger(subsystem: "com.corptie.client", category: "SessionSync")
 
 @MainActor
 enum DesktopSessionSync {
@@ -47,6 +50,14 @@ extension BackendClient {
     /// closes independently and the transport multiplexes concurrent windows.
     func observeSessionPage(_ session: TaskSession, client: SessionSyncClient? = nil, firstPageOnly: Bool = false) async {
         guard ChatTimelineFeatureFlags.current.fixtureMode != .standard else { return }
+        let observation = UUID().uuidString
+        let sessionID = session.id
+        pageLog.notice("pageOpen session=\(sessionID, privacy: .public) observation=\(observation, privacy: .public)")
+        let firstPageDeadline = Task {
+            try await Task.sleep(for: .seconds(10))
+            pageLog.warning("pageWaiting session=\(sessionID, privacy: .public) observation=\(observation, privacy: .public)")
+        }
+        defer { firstPageDeadline.cancel() }
         if client == nil {
             if settings == nil { await loadSettings() }
             if settings?.developmentPreview == true {
@@ -77,6 +88,7 @@ extension BackendClient {
         for await update in handle.updates {
             guard !Task.isCancelled, update.sessionID == session.id else { break }
             if update.status == .removed || update.status == .authenticationRequired {
+                pageLog.error("pageAccessEnded session=\(sessionID, privacy: .public) observation=\(observation, privacy: .public) authRequired=\(update.status == .authenticationRequired) selected=\(self.selectedSession?.id == sessionID) loading=\(self.isLoadingDetail)")
                 state.clearSyncPage()
                 if selectedSession?.id == session.id {
                     selectedTimelineLoadError = state.syncActivity
@@ -91,7 +103,12 @@ extension BackendClient {
                 }.value
                 guard !Task.isCancelled, let current = appState.session(session.id)
                     ?? archivedSessions.first(where: { $0.id == session.id }),
-                      SessionTimelineBindingReconciler.sameRoute(session, current) else { break }
+                      SessionTimelineBindingReconciler.sameRoute(session, current) else {
+                    if !Task.isCancelled {
+                        pageLog.notice("pageRouteChanged session=\(sessionID, privacy: .public) observation=\(observation, privacy: .public)")
+                    }
+                    break
+                }
                 guard state.acceptSyncPage(page, revision: update.revision) else { continue }
                 if selectedSession?.id == session.id {
                     switch update.status {
@@ -126,11 +143,16 @@ extension BackendClient {
                 storeCachedDetail(detailByMergingPendingMessages(detail), for: session.id,
                     timelineRevision: state.timelineRevision)
                 if selectedSession?.id == session.id, update.status == .live { selectedTimelineLoadError = nil }
+                if !firstPageDeadline.isCancelled {
+                    firstPageDeadline.cancel()
+                    pageLog.notice("pageApplied session=\(sessionID, privacy: .public) observation=\(observation, privacy: .public) revision=\(revision, privacy: .public) items=\(items.count)")
+                }
                 if let value = Int(revision) {
                     ChatPerformanceTrace.timelineStage("page-applied", sessionID: session.id, revision: value)
                 }
                 if firstPageOnly { break }
             } catch {
+                ClientFailureDiagnostics.log(error, operation: "sessionSync.present", sessionID: sessionID)
                 if !Task.isCancelled, selectedSession?.id == session.id {
                     selectedTimelineLoadError = error.localizedDescription
                     isLoadingDetail = false

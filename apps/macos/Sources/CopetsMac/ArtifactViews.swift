@@ -492,6 +492,7 @@ private struct ArtifactDetailView: View {
             } catch let error as EntityLaunchError {
                 openError = localizedOpenError(error)
             } catch {
+                ClientFailureDiagnostics.log(error, operation: "ArtifactViews." + #function)
                 openError = L10nFormat("The system could not open this Artifact: %@", error.localizedDescription)
             }
         }

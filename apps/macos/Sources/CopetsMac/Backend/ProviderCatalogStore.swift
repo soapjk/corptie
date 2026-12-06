@@ -46,6 +46,7 @@ final class ProviderCatalogStore: ObservableObject {
             defaultSessionProviderId = catalog.providers.canonicalProviderId(for: catalog.defaultProviderId)
             publishError(nil)
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "ProviderCatalogStore." + #function)
             publishError(error.localizedDescription)
         }
     }
@@ -76,6 +77,7 @@ final class ProviderCatalogStore: ObservableObject {
             acceptModels(decoded, for: provider)
             publishError(nil)
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "ProviderCatalogStore." + #function)
             publishError(error.localizedDescription)
         }
     }

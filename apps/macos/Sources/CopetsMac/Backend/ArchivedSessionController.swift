@@ -1,3 +1,4 @@
+import CorptieClientCore
 import Foundation
 
 /// Bounded archive inventory and deep-link lookup, separate from the active Session index.
@@ -109,6 +110,7 @@ final class ArchivedSessionController: ObservableObject {
             archivedSessionsLoadError = nil
             return session
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "ArchivedSessionController." + #function)
             archivedSessionsLoadError = error.localizedDescription
             return nil
         }
@@ -164,6 +166,7 @@ final class ArchivedSessionController: ObservableObject {
                 lastError = nil
             }
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "ArchivedSessionController." + #function)
             let message = error.localizedDescription
             archivedSessionsLoadError = message
             if lastError != message {

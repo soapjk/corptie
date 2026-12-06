@@ -1,3 +1,4 @@
+import CorptieClientCore
 import Foundation
 
 @MainActor
@@ -284,6 +285,7 @@ final class SceneAPIClient: ObservableObject {
         let data: Data; let response: URLResponse
         do { (data, response) = try await session.data(for: request) }
         catch {
+            ClientFailureDiagnostics.log(error, operation: "SceneAPIClient." + #function)
             throw SceneRequestError(message: error.localizedDescription, code: nil, uncertain: method != "GET")
         }
         guard let http = response as? HTTPURLResponse, http.statusCode < 400 else {

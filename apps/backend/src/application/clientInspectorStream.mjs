@@ -6,8 +6,8 @@ import { deviceError } from "./clientDeviceAuthority.mjs";
 /** A separate, visible-only Detail projection; never reloads the conversation. */
 export class ClientInspectorStream {
   constructor({ snapshot, coalesceMs = 250, heartbeatMs = 10000, eventPrefix = "inspector",
-    sessionScopedLimit = false, maxFrameBytes = 2 * 1024 * 1024, eventForSnapshot = null, retryableSnapshotError = null }) {
-    Object.assign(this, { snapshot, coalesceMs, heartbeatMs, eventPrefix, sessionScopedLimit, maxFrameBytes, eventForSnapshot });
+    maxFrameBytes = 2 * 1024 * 1024, eventForSnapshot = null, retryableSnapshotError = null }) {
+    Object.assign(this, { snapshot, coalesceMs, heartbeatMs, eventPrefix, maxFrameBytes, eventForSnapshot });
     this.clients = new Set();
     if (retryableSnapshotError !== null && typeof retryableSnapshotError !== "function") throw new TypeError("Invalid snapshot retry policy");
     this.retryableSnapshotError = retryableSnapshotError;
@@ -21,10 +21,6 @@ export class ClientInspectorStream {
     if (!principalId) throw deviceError("AUTHENTICATED_PRINCIPAL_REQUIRED", 403);
     for (const client of [...this.clients]) {
       if (client.closed || client.response.destroyed) client.close();
-    }
-    if (this.clients.size >= 8 || [...this.clients].some(c => c.principalId === principalId &&
-        (!this.sessionScopedLimit || c.sessionId === sessionId))) {
-      throw deviceError("INSPECTOR_STREAM_LIMIT", 429);
     }
     response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store, no-transform",
       "x-accel-buffering": "no" });

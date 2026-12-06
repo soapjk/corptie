@@ -1,3 +1,4 @@
+import CorptieClientCore
 import AppKit
 import Combine
 import os
@@ -15,6 +16,7 @@ enum CorptieMacLauncher {
                 guard try ProductionInstanceLock.acquire(in: support.appendingPathComponent("Corptie", isDirectory: true))
                 else { return }
             } catch {
+                ClientFailureDiagnostics.log(error, operation: "CopetsMacApp." + #function)
                 NSLog("Corptie could not acquire its production application lock: %@", error.localizedDescription)
                 let alert = NSAlert(error: error)
                 alert.messageText = L10n("Could not start Corptie.")

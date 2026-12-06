@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 
 public actor SessionSyncClient {
     public typealias SocketFactory = @Sendable () async throws -> any SessionSyncSocket
@@ -27,6 +28,7 @@ public actor SessionSyncClient {
         let tracksSubmission: Bool
     }
 
+    private static let logger = Logger(subsystem: "com.corptie.client", category: "SessionSync")
     private let connect: SocketFactory
     private let history: HistoryLoader
     private let cache: SessionSyncCache?
@@ -40,7 +42,6 @@ public actor SessionSyncClient {
     private var socket: (any SessionSyncSocket)?
     private var receiver: Task<Void, Never>?
     private var writer: Task<Void, Never>?
-    private var queuedWrites = 0
     private var retry: Task<Void, Never>?
     private var watchdog: Task<Void, Never>?
     private var lastFrame = ContinuousClock.now
@@ -129,6 +130,7 @@ public actor SessionSyncClient {
             start()
             subscribe(key, slot)
         } else {
+            Self.logger.notice("openStopped session=\(key.id, privacy: .public) authRequired=\(self.stoppedStatus == .authenticationRequired) generation=\(self.generation.uuidString, privacy: .public)")
             slot.projection.view.status = stoppedStatus
             pair.continuation.yield(slot.projection.view)
             pair.continuation.finish()
@@ -251,6 +253,7 @@ public actor SessionSyncClient {
     }
 
     public func resume() {
+        Self.logger.notice("resume stopped=\(self.stopped) demanded=\(self.demanded) ready=\(self.ready)")
         retry?.cancel()
         retry = nil
         start()
@@ -280,7 +283,6 @@ public actor SessionSyncClient {
         socket?.close()
         receiver = nil
         writer = nil
-        queuedWrites = 0
         retry = nil
         watchdog = nil
         socket = nil
@@ -312,11 +314,17 @@ public actor SessionSyncClient {
                     try consume(JSONDecoder().decode(SyncValue.self, from: bytes))
                 }
             } catch ClientConnectionError.invalidCredential {
-                if generation == token { terminate(.authenticationRequired) }
+                if generation == token {
+                    Self.logger.error("transportInvalidCredential generation=\(token.uuidString, privacy: .public) ready=\(self.ready)")
+                    terminate(.authenticationRequired)
+                }
             } catch SyncMergeError.unsupported {
                 if generation == token { terminate(.protocolUnsupported) }
             } catch {
-                if generation == token { lost() }
+                if generation == token {
+                    ClientFailureDiagnostics.log(error, operation: "sessionSync.receive")
+                    lost()
+                }
             }
         }
     }
@@ -353,14 +361,11 @@ public actor SessionSyncClient {
 
     private func enqueue(_ frame: SyncValue) {
         guard let socket else { return }
-        guard queuedWrites < 128 else { lost(); return }
-        queuedWrites += 1
         let token = generation
         let previous = writer
         writer = Task {
             await previous?.value
             guard token == generation, !Task.isCancelled else { return }
-            defer { if token == generation { queuedWrites -= 1 } }
             do {
                 let bytes = try JSONEncoder().encode(frame)
                 guard bytes.count <= frameLimit else {
@@ -386,6 +391,7 @@ public actor SessionSyncClient {
         var frame: [String: SyncValue] = ["type": .string("subscribe"), "subscriptionId": .string(slot.id),
                                          "scope": .string(key.scope), field: .string(key.id)]
         if !snapshot, let revision = slot.projection.view.revision { frame["afterRevision"] = .string(revision) }
+        Self.logger.notice("subscribe session=\(key.id, privacy: .public) subscription=\(slot.id, privacy: .public) cursor=\(frame["afterRevision"]?.text ?? "none", privacy: .public)")
         enqueue(.object(frame))
     }
 
@@ -439,6 +445,14 @@ public actor SessionSyncClient {
             for (key, slot) in slots { subscribe(key, slot) }
             for id in commandOrder { sendPending(id) }
             return
+        }
+        if type == "error" {
+            let code = frame["error"]["code"].text ?? ""
+            let safeCode = !code.isEmpty && code.utf8.count <= 80 && code.utf8.allSatisfy {
+                (65...90).contains($0) || (48...57).contains($0) || $0 == 95
+            } ? code : "unclassified"
+            let slot = frame["subscriptionId"].text.flatMap { routes[$0] }.flatMap { slots[$0] }
+            Self.logger.error("serverError code=\(safeCode, privacy: .public) scope=\(frame["subscriptionId"] == .null ? "connection" : "subscription", privacy: .public) session=\(slot?.projection.view.sessionID ?? "-", privacy: .public) retryable=\(frame["error"]["retryable"].flag)")
         }
         if type == "error", frame["subscriptionId"] == .null {
             let status = errorStatus(frame["error"])
@@ -499,6 +513,7 @@ public actor SessionSyncClient {
             record("protocolUnsupported", slot)
             finish(key, slot, .protocolUnsupported)
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "sessionSync.apply", sessionID: key.id)
             if slot.recovering && type == "snapshot" { finish(key, slot, .failed("INVALID_SNAPSHOT")) }
             else { recover(key, slot, snapshot: slot.recovering || type == "snapshot") }
         }

@@ -645,7 +645,6 @@ export class ArtifactService {
     if (!key) return this.#create(contextInput, input);
     this.createFlights ??= new Map();
     const scope = `${context.sessionId ?? context.actorId}:${key}`;
-    if (this.createFlights.size >= 32 && !this.createFlights.has(scope)) throw artifactError("ARTIFACT_CREATE_BUSY", "Too many concurrent creations.", 429);
     const previous = this.createFlights.get(scope) ?? Promise.resolve();
     const flight = previous.catch(() => {}).then(() => this.#create(contextInput, input));
     this.createFlights.set(scope, flight);

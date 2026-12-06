@@ -26,7 +26,6 @@ const environmentSchema = z.object({
   CORPTIE_CLOUD_MAX_JSON_BYTES: z.coerce.number().int().min(1_024).max(1_048_576).default(65_536),
   CORPTIE_CLOUD_RELAY_MAX_FRAME_BYTES: z.coerce.number().int().min(1_024).max(4_194_304).default(262_144),
   CORPTIE_CLOUD_RELAY_MAX_QUEUED_BYTES: z.coerce.number().int().min(65_536).max(16_777_216).default(1_048_576),
-  CORPTIE_CLOUD_RELAY_MAX_CONNECTIONS_PER_ACCOUNT: z.coerce.number().int().min(1).max(1_000).default(20),
   CORPTIE_CLOUD_RELAY_HEARTBEAT_MS: z.coerce.number().int().min(5_000).max(120_000).default(30_000),
   CORPTIE_CLOUD_VERSION: z.string().min(1).default("development"),
   CORPTIE_CLOUD_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -63,7 +62,6 @@ export interface CloudConfig {
   maxJsonBytes: number;
   relayMaxFrameBytes: number;
   relayMaxQueuedBytes: number;
-  relayMaxConnectionsPerAccount: number;
   relayHeartbeatMs: number;
   version: string;
   environment: "development" | "test" | "production";
@@ -117,7 +115,6 @@ export function loadCloudConfig(environment: NodeJS.ProcessEnv): CloudConfig {
     maxJsonBytes: parsed.CORPTIE_CLOUD_MAX_JSON_BYTES,
     relayMaxFrameBytes: parsed.CORPTIE_CLOUD_RELAY_MAX_FRAME_BYTES,
     relayMaxQueuedBytes: parsed.CORPTIE_CLOUD_RELAY_MAX_QUEUED_BYTES,
-    relayMaxConnectionsPerAccount: parsed.CORPTIE_CLOUD_RELAY_MAX_CONNECTIONS_PER_ACCOUNT,
     relayHeartbeatMs: parsed.CORPTIE_CLOUD_RELAY_HEARTBEAT_MS,
     version: parsed.CORPTIE_CLOUD_VERSION,
     environment: parsed.CORPTIE_CLOUD_ENV,

@@ -794,10 +794,11 @@ final class BackendClient: ObservableObject {
         await contextReferenceController.deleteContextReference(reference)
     }
 
-    static func requireSuccess(_ response: URLResponse, data: Data) throws {
+    static func requireSuccess(_ response: URLResponse, data: Data, operation: String = #function) throws {
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard (200..<300).contains(http.statusCode) else {
             let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            ClientFailureDiagnostics.log(ClientServiceFailure(statusCode: http.statusCode, code: payload?["code"] as? String ?? "HTTP_ERROR", message: nil), operation: operation)
             throw BackendError.message(payload?["error"] as? String ?? "Context reference request failed (HTTP \(http.statusCode)).")
         }
     }

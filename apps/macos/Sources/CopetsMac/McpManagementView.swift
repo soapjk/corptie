@@ -409,6 +409,7 @@ private final class McpManagementModel: ObservableObject {
             assignmentDetails = loadedDetails
             errorMessage = nil
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "McpManagementView." + #function)
             if loadGeneration == generation, !Task.isCancelled { errorMessage = error.localizedDescription }
         }
     }
@@ -421,6 +422,7 @@ private final class McpManagementModel: ObservableObject {
                                   as: McpServerEnvelope.self)
             await load(roleId: roleId)
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "McpManagementView." + #function)
             errorMessage = error.localizedDescription
         }
     }
@@ -454,6 +456,7 @@ private final class McpManagementModel: ObservableObject {
             errorMessage = nil
             return result.verification
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "McpManagementView." + #function)
             errorMessage = error.localizedDescription
             return nil
         }
@@ -472,6 +475,7 @@ private final class McpManagementModel: ObservableObject {
             computerUseError = nil
             return result
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "McpManagementView." + #function)
             if !Task.isCancelled { computerUseError = error.localizedDescription }
             return nil
         }
@@ -487,6 +491,7 @@ private final class McpManagementModel: ObservableObject {
             errorMessage = nil
             return result.discovery
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "McpManagementView." + #function)
             errorMessage = error.localizedDescription
             return nil
         }
@@ -523,6 +528,7 @@ private final class McpManagementModel: ObservableObject {
             return try await request("mcp-servers/\(server.serverId)/versions",
                                      as: McpPackageVersionsEnvelope.self).versions
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "McpManagementView." + #function)
             errorMessage = error.localizedDescription
             return nil
         }
@@ -537,6 +543,7 @@ private final class McpManagementModel: ObservableObject {
             _ = try await request("sessions/\(id)/actions/resume", method: "POST", as: ResumeResponse.self)
             return true
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "McpManagementView." + #function)
             errorMessage = error.localizedDescription
             return false
         }
@@ -625,6 +632,7 @@ private final class McpManagementModel: ObservableObject {
                                   method: enabled ? "PUT" : "DELETE", as: McpAssignmentEnvelope.self)
             await load(roleId: roleId)
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "McpManagementView." + #function)
             errorMessage = error.localizedDescription
         }
     }
@@ -640,6 +648,7 @@ private final class McpManagementModel: ObservableObject {
             await load(roleId: roleId)
             return true
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "McpManagementView." + #function)
             errorMessage = error.localizedDescription
             return false
         }
@@ -657,6 +666,7 @@ private final class McpManagementModel: ObservableObject {
             await load(roleId: roleId)
             return true
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "McpManagementView." + #function)
             errorMessage = error.localizedDescription
             return false
         }
@@ -670,6 +680,7 @@ private final class McpManagementModel: ObservableObject {
                                   body: ["enabled": enabled], as: McpServerEnvelope.self)
             await load(roleId: roleId)
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "McpManagementView." + #function)
             errorMessage = error.localizedDescription
         }
     }
@@ -685,6 +696,7 @@ private final class McpManagementModel: ObservableObject {
             await load(roleId: roleId)
             return true
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "McpManagementView." + #function)
             errorMessage = error.localizedDescription
             return false
         }
@@ -699,6 +711,7 @@ private final class McpManagementModel: ObservableObject {
             await load(roleId: roleId)
             return true
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "McpManagementView." + #function)
             errorMessage = error.localizedDescription
             return false
         }
@@ -711,6 +724,7 @@ private final class McpManagementModel: ObservableObject {
             return try await request("mcp-servers/\(server.serverId)/deletion-impact",
                                      as: McpDeletionImpactEnvelope.self).impact
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "McpManagementView." + #function)
             errorMessage = error.localizedDescription
             return nil
         }
@@ -723,6 +737,7 @@ private final class McpManagementModel: ObservableObject {
             errorMessage = nil
             return events
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "McpManagementView." + #function)
             errorMessage = error.localizedDescription
             return nil
         }

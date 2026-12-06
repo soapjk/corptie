@@ -7,7 +7,7 @@ import { deviceError } from "./clientDeviceAuthority.mjs";
 export class DetailBusinessCollectionPager {
   constructor({ maximumCursors = 128, ttlMs = 300000, now = Date.now } = {}) {
     this.maximumCursors = maximumCursors; this.ttlMs = ttlMs; this.now = now;
-    this.cursors = new Map(); this.active = 0;
+    this.cursors = new Map();
   }
   key(scope) {
     return detailV2Hash({ authority: scope.authority, sessionId: scope.sessionId, catalog: scope.catalog,
@@ -26,7 +26,7 @@ export class DetailBusinessCollectionPager {
     if (existing) return existing[0];
     while (this.cursors.size >= this.maximumCursors) {
       const idle = [...this.cursors].find(([, entry]) => !entry.pending);
-      if (!idle) throw deviceError("DETAIL_READ_BUSY", 429);
+      if (!idle) break;
       this.cursors.delete(idle[0]);
     }
     const cursor = randomUUID();
@@ -46,8 +46,6 @@ export class DetailBusinessCollectionPager {
     if (entry.pending) {
       const value = await entry.pending; revalidate(); this.validate(scope, cursor); return value;
     }
-    if (this.active >= 2) throw deviceError("DETAIL_READ_BUSY", 429);
-    this.active++;
     const operation = (async () => {
       const value = await loader(entry.continuation);
       revalidate(); this.validate(scope, cursor);
@@ -56,7 +54,7 @@ export class DetailBusinessCollectionPager {
       return value;
     })();
     entry.pending = operation;
-    try { return await operation; } finally { entry.pending = null; this.active--; }
+    try { return await operation; } finally { entry.pending = null; }
   }
   clear(filter = {}) {
     for (const [id, entry] of this.cursors) {

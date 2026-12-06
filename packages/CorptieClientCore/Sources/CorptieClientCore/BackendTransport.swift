@@ -241,87 +241,104 @@ public final class BackendTransport: Sendable {
     }
 
     func httpResponse(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let prepared = try prepare(request)
-        if let dataHandler { return try await dataHandler(prepared) }
-        guard let session else { throw ClientConnectionError.invalidResponse }
-        let (data, response) = try await session.data(for: prepared)
-        guard let http = response as? HTTPURLResponse else { throw ClientConnectionError.invalidResponse }
-        return (data, http)
+        do {
+            let prepared = try prepare(request)
+            let result: (Data, HTTPURLResponse)
+            if let dataHandler {
+                result = try await dataHandler(prepared)
+            } else {
+                guard let session else { throw ClientConnectionError.invalidResponse }
+                let (data, response) = try await session.data(for: prepared)
+                guard let http = response as? HTTPURLResponse else { throw ClientConnectionError.invalidResponse }
+                result = (data, http)
+            }
+            if result.1.statusCode >= 400 {
+                let failure = Self.serviceFailure(result.0, status: result.1.statusCode)
+                ClientFailureDiagnostics.log(failure, operation: "BackendTransport.httpResponse")
+            }
+            return result
+        } catch {
+            ClientFailureDiagnostics.log(error, operation: "BackendTransport.request")
+            throw error
+        }
+    }
+
+    private static func serviceFailure(_ data: Data, status: Int) -> any Error {
+        guard let body = try? JSONDecoder().decode(ServiceFailureBody.self, from: data) else {
+            return ClientConnectionError.httpStatus(status)
+        }
+        return ClientServiceFailure(statusCode: status, code: body.code, message: body.message ?? body.error,
+                                    busyContext: body.busyContext)
     }
 
     public func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let (data, response) = try await httpResponse(for: request)
-        if dataHandler != nil {
-            if !(200..<300).contains(response.statusCode),
-               let body = try? ClientDecodingDiagnostics.decode(ServiceFailureBody.self, from: data, context: "BackendTransport.errorBody") {
-                throw ClientServiceFailure(statusCode: response.statusCode, code: body.code, message: body.message ?? body.error, busyContext: body.busyContext)
+        guard (200..<300).contains(response.statusCode) else {
+            let failure = Self.serviceFailure(data, status: response.statusCode)
+            if dataHandler == nil, pairingOnly, let service = failure as? ClientServiceFailure {
+                throw DevicePairingFailure(code: service.code)
             }
-            guard (200..<300).contains(response.statusCode) else {
-                if response.statusCode >= 500 { ClientFailureDiagnostics.log(NSError(domain: "HTTP", code: response.statusCode, userInfo: ["responseBytes": data.count]), operation: "BackendTransport.dataResponse") }
-                throw ClientConnectionError.httpStatus(response.statusCode)
-            }
-            return (data, response)
+            throw failure
         }
-        if !(200..<300).contains(response.statusCode) {
-            ClientFailureDiagnostics.log(NSError(domain: "HTTP", code: response.statusCode, userInfo: ["responseBytes": data.count]), operation: "BackendTransport.httpFailure")
-        }
-        if pairingOnly, !(200..<300).contains(response.statusCode),
-           let body = try? ClientDecodingDiagnostics.decode(ServiceFailureBody.self, from: data, context: "BackendTransport.pairingErrorBody") {
-            throw DevicePairingFailure(code: body.code)
-        }
-        if !(200..<300).contains(response.statusCode),
-           let body = try? ClientDecodingDiagnostics.decode(ServiceFailureBody.self, from: data, context: "BackendTransport.errorBody") {
-            throw ClientServiceFailure(statusCode: response.statusCode, code: body.code, message: body.message ?? body.error, busyContext: body.busyContext)
-        }
-        return (data, try Self.requireSuccess(response))
+        return (data, response)
     }
 
     public func bytes(for request: URLRequest) async throws -> (BackendByteStream, HTTPURLResponse) {
-        let prepared = try prepare(request)
-        if let byteHandler {
-            let (bytes, response) = try await byteHandler(prepared)
-            try await Self.requireByteSuccess(bytes, response: response)
-            return (bytes, response)
+        do {
+            let prepared = try prepare(request)
+            if let byteHandler {
+                let (bytes, response) = try await byteHandler(prepared)
+                try await Self.requireByteSuccess(bytes, response: response)
+                return (bytes, response)
+            }
+            guard let session else { throw ClientConnectionError.invalidResponse }
+            let (bytes, response) = try await session.bytes(for: prepared)
+            guard let http = response as? HTTPURLResponse else { throw ClientConnectionError.invalidResponse }
+            try await Self.requireByteSuccess(bytes, response: http)
+            return (BackendByteStream(native: bytes), http)
+        } catch {
+            ClientFailureDiagnostics.log(error, operation: "BackendTransport.bytes")
+            throw error
         }
-        guard let session else { throw ClientConnectionError.invalidResponse }
-        let (bytes, response) = try await session.bytes(for: prepared)
-        guard let http = response as? HTTPURLResponse else { throw ClientConnectionError.invalidResponse }
-        try await Self.requireByteSuccess(bytes, response: http)
-        return (BackendByteStream(native: bytes), http)
     }
 
     /// Images retain relay chunks and native URLSession AsyncBytes directly.
     /// Do not pass a multi-megabyte body through the SSE per-byte stream adapter.
     public func imageData(for request: URLRequest, transfer: ClientImageTransfer? = nil, preview: Bool = false,
         progress: @escaping @Sendable (ClientImageProgress) -> Void = { _ in }) async throws -> Data {
-        let prepared = try prepare(transfer?.prepare(request) ?? request)
-        func length(_ response: HTTPURLResponse) -> Int64? {
-            let encoding = response.value(forHTTPHeaderField: "Content-Encoding")?.lowercased()
-            return response.expectedContentLength > 0 && (encoding == nil || encoding == "identity")
-                ? response.expectedContentLength : nil
-        }
-        let stream: BackendByteStream
-        let response: HTTPURLResponse
-        if let byteHandler {
-            (stream, response) = try await byteHandler(prepared)
-        } else {
-            guard let session else { throw ClientConnectionError.invalidResponse }
-            let (native, rawResponse) = try await session.bytes(for: prepared)
-            guard let http = rawResponse as? HTTPURLResponse else { throw ClientConnectionError.invalidResponse }
-            stream = BackendByteStream(native: native); response = http
-        }
-        try await Self.requireByteSuccess(stream, response: response)
-        if preview {
-            guard response.value(forHTTPHeaderField: "X-Corptie-Image-Variant") == "preview",
-                  response.expectedContentLength > 0, response.expectedContentLength <= 300 * 1024 else {
-                throw URLError(.cannotDecodeContentData)
+        do {
+            let prepared = try prepare(transfer?.prepare(request) ?? request)
+            func length(_ response: HTTPURLResponse) -> Int64? {
+                let encoding = response.value(forHTTPHeaderField: "Content-Encoding")?.lowercased()
+                return response.expectedContentLength > 0 && (encoding == nil || encoding == "identity")
+                    ? response.expectedContentLength : nil
             }
+            let stream: BackendByteStream
+            let response: HTTPURLResponse
+            if let byteHandler {
+                (stream, response) = try await byteHandler(prepared)
+            } else {
+                guard let session else { throw ClientConnectionError.invalidResponse }
+                let (native, rawResponse) = try await session.bytes(for: prepared)
+                guard let http = rawResponse as? HTTPURLResponse else { throw ClientConnectionError.invalidResponse }
+                stream = BackendByteStream(native: native); response = http
+            }
+            try await Self.requireByteSuccess(stream, response: response)
+            if preview {
+                guard response.value(forHTTPHeaderField: "X-Corptie-Image-Variant") == "preview",
+                      response.expectedContentLength > 0, response.expectedContentLength <= 300 * 1024 else {
+                    throw URLError(.cannotDecodeContentData)
+                }
+            }
+            let offset = try transfer?.begin(response) ?? 0
+            let data = try await stream.collectImage(total: length(response), maximum: preview ? 300 * 1024 : ClientImageDataCollector.maximum, progress: { value in
+                progress(.init(received: offset + value.received, total: value.total.map { offset + $0 }))
+            }, chunkReceived: { try transfer?.append($0) })
+            return transfer?.complete() ?? data
+        } catch {
+            ClientFailureDiagnostics.log(error, operation: "BackendTransport.image")
+            throw error
         }
-        let offset = try transfer?.begin(response) ?? 0
-        let data = try await stream.collectImage(total: length(response), maximum: preview ? 300 * 1024 : ClientImageDataCollector.maximum, progress: { value in
-            progress(.init(received: offset + value.received, total: value.total.map { offset + $0 }))
-        }, chunkReceived: { try transfer?.append($0) })
-        return transfer?.complete() ?? data
     }
 
     // Relay GETs use the streaming path too. Preserve their structured error
@@ -330,27 +347,12 @@ public final class BackendTransport: Sendable {
     private static func requireByteSuccess<Bytes: AsyncSequence>(_ bytes: Bytes,
         response: HTTPURLResponse) async throws where Bytes.Element == UInt8 {
         guard !(200..<300).contains(response.statusCode) else { return }
-        if response.statusCode >= 500 {
-            ClientFailureDiagnostics.log(NSError(domain: "HTTP", code: response.statusCode), operation: "BackendTransport.byteResponse")
-        }
         var body = Data()
         for try await byte in bytes {
             guard body.count < 64 * 1024 else { throw ClientConnectionError.httpStatus(response.statusCode) }
             body.append(byte)
         }
-        if let failure = try? ClientDecodingDiagnostics.decode(ServiceFailureBody.self, from: body, context: "BackendTransport.streamErrorBody") {
-            throw ClientServiceFailure(statusCode: response.statusCode, code: failure.code, message: failure.message ?? failure.error, busyContext: failure.busyContext)
-        }
-        throw ClientConnectionError.httpStatus(response.statusCode)
-    }
-
-    private static func requireSuccess(_ response: URLResponse) throws -> HTTPURLResponse {
-        guard let http = response as? HTTPURLResponse else { throw ClientConnectionError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else {
-            if http.statusCode >= 500 { ClientFailureDiagnostics.log(NSError(domain: "HTTP", code: http.statusCode), operation: "BackendTransport.response") }
-            throw ClientConnectionError.httpStatus(http.statusCode)
-        }
-        return http
+        throw serviceFailure(body, status: response.statusCode)
     }
 }
 

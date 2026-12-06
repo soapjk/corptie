@@ -113,11 +113,6 @@ export class RelayHub {
         rejectUpgrade(socket, 403, "Device is not active for this account");
         return;
       }
-      const accountPeerCount = [...this.peers].filter((peer) => peer.accountId === principal.accountId).length;
-      if (accountPeerCount >= this.options.config.relayMaxConnectionsPerAccount) {
-        rejectUpgrade(socket, 429, "Account relay connection limit reached");
-        return;
-      }
       this.webSockets.handleUpgrade(request, socket, head, (webSocket) => {
         this.acceptPeer(webSocket, principal.accountId, device);
       });
@@ -154,10 +149,6 @@ export class RelayHub {
       throw new Error("unsupported control message");
     }
     if (peer.device.kind !== "mobile") throw new Error("only mobile devices initiate relay connections");
-    const accountConnectionCount = [...this.connections.values()].filter((connection) => connection.accountId === peer.accountId).length;
-    if (accountConnectionCount >= this.options.config.relayMaxConnectionsPerAccount) {
-      throw new Error("account relay connection limit reached");
-    }
     const target = this.options.devices.getForAccount(peer.accountId, message.targetDeviceId);
     if (!target || target.kind !== "mac" || target.revokedAt) throw new Error("target Mac is unavailable");
     const macPeer = [...this.peers].find((candidate) =>

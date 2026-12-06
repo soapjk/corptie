@@ -1,3 +1,4 @@
+import { logError, logHttpFailure } from "../utils/errorDiagnostics.mjs";
 import { authorizeCredentialMigration } from "./mcpCredentialMigration.mjs";
 // Local management surface for independently installed MCP Servers.
 export async function handleMcpRegistryHttpRequest({ request, response, url, service, availabilityService, onChanged, computerUsePreset }) {
@@ -145,6 +146,7 @@ export async function handleMcpRegistryHttpRequest({ request, response, url, ser
     }
     return send(response, 405, { code: "METHOD_NOT_ALLOWED", error: "Unsupported MCP management operation." });
   } catch (error) {
+    logError("mcpRegistryHttpApi.request", error);
     return send(response, error.statusCode ?? 500, {
       code: error.code ?? "MCP_MANAGEMENT_FAILED",
       error: error.code ? error.message : "MCP management operation failed."
@@ -176,6 +178,7 @@ async function readBody(request, { allowEmpty = false } = {}) {
 }
 
 function send(response, status, body) {
+  logHttpFailure("mcpRegistryHttpApi.response", response, status, body);
   response.writeHead(status, { "content-type": "application/json; charset=utf-8" });
   response.end(JSON.stringify(body));
   return true;

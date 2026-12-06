@@ -7,7 +7,7 @@ public enum ClientDecodingDiagnostics {
     public static func decode<T: Decodable>(_ type: T.Type, from data: Data, context: String) throws -> T {
         do { return try JSONDecoder().decode(type, from: data) }
         catch {
-            ClientFailureDiagnostics.log(error, operation: "ClientDecodingDiagnostics.decode")
+            ClientFailureDiagnostics.log(error, operation: "decode." + String(describing: T.self))
             throw error
         }
     }
@@ -31,6 +31,14 @@ public enum ClientFailureDiagnostics {
         }
     }
 
+    private static func safeCode(_ code: String) -> String {
+        guard !code.isEmpty, code.utf8.count <= 100,
+              code.utf8.allSatisfy({ (65...90).contains($0) || (48...57).contains($0) || $0 == 95 }) else {
+            return "unclassified"
+        }
+        return code
+    }
+
     static func summary(_ error: any Error) -> String {
         let root = error as NSError
         var current: NSError? = root
@@ -44,14 +52,14 @@ public enum ClientFailureDiagnostics {
             current = item.userInfo[NSUnderlyingErrorKey] as? NSError
         }
         if current != nil { chain.append("[cycle-or-depth-limit]") }
-        var detail = chain.joined(separator: " <- ")
+        var detail = String(reflecting: type(of: error)) + " " + chain.joined(separator: " <- ")
+        if let connection = error as? ClientConnectionError { detail += " connection=\(connection)" }
+        if let pairing = error as? DevicePairingFailure { detail += " pairing=\(safeCode(pairing.code))" }
         if root.domain == "HTTP", let bytes = root.userInfo["responseBytes"] as? Int, bytes >= 0 {
             detail += " responseBytes=\(bytes)"
         }
         if let failure = error as? ClientServiceFailure {
-            let valid = !failure.code.isEmpty && failure.code.utf8.count <= 100
-                && failure.code.utf8.allSatisfy { (65...90).contains($0) || (48...57).contains($0) || $0 == 95 }
-            detail += " serviceStatus=\(failure.statusCode) serviceCode=\(valid ? failure.code : "unclassified")"
+            detail += " serviceStatus=\(failure.statusCode) serviceCode=\(safeCode(failure.code))"
         }
         if let failure = error as? ClientDetailFailure { detail += " detailFailure=\(failure)" }
         return detail
@@ -73,7 +81,6 @@ public enum ClientFailureDiagnostics {
            sessionID.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || [45, 58, 95].contains($0) }) {
             safeSession = sessionID
         } else { safeSession = "absent" }
-        guard gate.allows(operation + ":" + safeSession + ":" + detail) else { return }
         logger.error("operation=\(operation, privacy: .public) session=\(safeSession, privacy: .public) causes=\(detail, privacy: .public)")
         let category: String
         let path: [any CodingKey]

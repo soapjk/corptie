@@ -1,3 +1,4 @@
+import { logError, logHttpFailure } from "../utils/errorDiagnostics.mjs";
 export function handleSessionContextReferenceHttpRequest({ request, response, url, service }) {
   const collectionMatch = url.pathname.match(/^\/sessions\/([^/]+)\/context-references$/);
   const memberMatch = url.pathname.match(/^\/sessions\/([^/]+)\/context-references\/([^/]+)$/);
@@ -37,6 +38,7 @@ export function handleSessionContextReferenceHttpRequest({ request, response, ur
     }
     return sendJson(response, 405, { error: "Method not allowed.", code: "METHOD_NOT_ALLOWED" });
   }).catch((error) => {
+    logError("sessionContextReferenceHttpApi.request", error);
     sendJson(response, Number(error?.statusCode) || 500, {
       error: error?.message ?? "Context reference request failed.",
       code: error?.code ?? "CONTEXT_REFERENCE_ERROR"
@@ -54,6 +56,7 @@ async function readJson(request) {
 }
 
 function sendJson(response, status, payload) {
+  logHttpFailure("sessionContextReferenceHttpApi.response", response, status, payload);
   response.writeHead(status, { "content-type": "application/json; charset=utf-8" });
   response.end(JSON.stringify(payload));
 }

@@ -1,3 +1,4 @@
+import CorptieClientCore
 import Combine
 import Foundation
 
@@ -129,6 +130,7 @@ final class ScheduledTaskController: ObservableObject {
             let tasks = try await api.list(logicalSessionId: logicalSessionId)
             return .success(tasks)
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "ScheduledTaskController." + #function)
             return .failure(error.localizedDescription)
         }
     }
@@ -165,6 +167,7 @@ final class ScheduledTaskController: ObservableObject {
             }
             automationsError = nil
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "ScheduledTaskController." + #function)
             automationsError = error.localizedDescription
         }
     }
@@ -180,6 +183,7 @@ final class ScheduledTaskController: ObservableObject {
             await loadAutomations()
             return true
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "ScheduledTaskController." + #function)
             automationsError = error.localizedDescription
             return false
         }
@@ -254,6 +258,7 @@ final class ScheduledTaskController: ObservableObject {
             await loadScheduledTasks(for: session)
             return true
         } catch {
+            ClientFailureDiagnostics.log(error, operation: "ScheduledTaskController." + #function)
             commands.scheduledTaskError = error.localizedDescription
             return false
         }
