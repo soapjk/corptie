@@ -185,6 +185,7 @@ struct ConsoleObservedSessionItem: View {
 enum ConsoleSessionItemLayout {
     case chat, compact, projectDiscussion, groupedTask, listedTask
 
+    static let cardVerticalInset: CGFloat = 3
     static let compactLeadingInset: CGFloat = 8
     static let titleLeadingInset: CGFloat = 9
 

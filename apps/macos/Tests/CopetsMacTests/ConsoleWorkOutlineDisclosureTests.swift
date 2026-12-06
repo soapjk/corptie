@@ -146,8 +146,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         let childCell = try XCTUnwrap(outline.view(atColumn: 0, row: 2, makeIfNecessary: true))
         let indent = outline.convert(childCell.bounds, from: childCell).minX
             - outline.convert(parentCell.bounds, from: parentCell).minX
-        XCTAssertGreaterThan(indent, 0)
-        XCTAssertEqual(indent, outline.indentationPerLevel, accuracy: 1)
+        XCTAssertEqual(indent, 0, accuracy: 0.5)
         let reads = state.childReads
         XCTAssertLessThan(state.mounted.count, 100)
         state.taskExpanded = false

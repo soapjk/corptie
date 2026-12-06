@@ -47,19 +47,33 @@ extension UnifiedConsoleView {
             showingArchive: isShowingWorkerArchive, sidebarActive: sidebarState.isSelected,
             showsAllChats: showsAllChatSessions, flatLayout: navigationMode == .sessionList)) { entry in
             if entry.sessionRowHeight != nil {
+                let selected = isSessionCardSelected(entry)
                 outlineEntryContent(entry)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     .environment(\.colorScheme, .light)
+                    .environment(\.consoleCardSelectionVisible, selected)
                     .background {
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(.white)
+                            .fill(selected ? Color(white: 0.88) : .white)
                             .shadow(color: .black.opacity(0.16), radius: 2, y: 1)
                             .allowsHitTesting(false)
                     }
-                    .padding(.horizontal, 3)
+                    .padding(.trailing, 3)
+                    .padding(.vertical, ConsoleSessionItemLayout.cardVerticalInset)
             } else {
                 outlineEntryContent(entry)
             }
+        }
+    }
+
+    private func isSessionCardSelected(_ entry: ConsoleNativeOutlineEntry) -> Bool {
+        switch entry {
+        case .session(let row): return selectionController.presentationSessionID == row.id
+        case .task(let task): return selectedTaskId == task.id
+        case .projectChat(let project):
+            guard let session = projectChatSession(for: project.id) else { return false }
+            return selectionController.presentationSessionID == session.id
+        default: return false
         }
     }
 
@@ -120,9 +134,9 @@ extension UnifiedConsoleView {
             structureRevision: projectGroups.map(\.structureRevision).hashValue,
             dataRevision: outlineProjectionStore.computationCount &+ Int(truncatingIfNeeded: visibleSessionIndexStore.groupingRevision),
             rowHeight: { entry in
-                if case .task = entry { return ConsoleSessionItemLayout.listedTask.height }
-                if case .projectChat = entry { return ConsoleSessionItemLayout.projectDiscussion.height }
-                return entry.sessionRowHeight ?? 30
+                if case .task = entry { return ConsoleSessionItemLayout.listedTask.height + 2 * ConsoleSessionItemLayout.cardVerticalInset }
+                if case .projectChat = entry { return ConsoleSessionItemLayout.projectDiscussion.height + 2 * ConsoleSessionItemLayout.cardVerticalInset }
+                return entry.cardRowHeight ?? 30
             },
             childRows: { owner($0)?.childRows($0) ?? [] },
             rowIsExpanded: { owner($0)?.rowIsExpanded($0) ?? false },
@@ -186,7 +200,7 @@ extension UnifiedConsoleView {
                 expansionChanged: { outlineProjectExpandedBinding(project.id).wrappedValue = $0 },
                 structureRevision: children.filter { $0.key != nil }.mapValues { $0.map(\.id) }.hashValue,
                 dataRevision: outlineProjectionStore.computationCount &+ Int(truncatingIfNeeded: visibleSessionIndexStore.groupingRevision),
-                rowHeight: { $0.sessionRowHeight ?? 30 },
+                rowHeight: { $0.cardRowHeight ?? 30 },
                 childRows: { entry in
                     guard case .session(let row) = entry else { return [] }
                     return (children[row.id] ?? []).map { .session($0) }
@@ -500,6 +514,10 @@ enum ConsoleNativeOutlineEntry: Identifiable {
         return ProjectOutlineSort.updated.ordered(dated, id: { $0.row.id }, title: { _ in "" },
             updatedAt: { $0.updated }, activityAt: { $0.activity.flatMap { $0.isEmpty ? nil : $0 } },
             prioritizesActivity: true).map(\.row)
+    }
+
+    @MainActor var cardRowHeight: CGFloat? {
+        sessionRowHeight.map { $0 + 2 * ConsoleSessionItemLayout.cardVerticalInset }
     }
 
     @MainActor var sessionRowHeight: CGFloat? {

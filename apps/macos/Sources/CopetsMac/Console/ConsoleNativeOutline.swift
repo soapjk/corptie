@@ -6,6 +6,15 @@ import SwiftUI
 /// paths in AppKit; Project headers supply their own folder toggle instead.
 final class ConsoleNativeOutlineView: NSOutlineView {
     var showsDisclosure: (Any) -> Bool = { _ in true }
+    override func frameOfCell(atColumn column: Int, row: Int) -> NSRect {
+        var frame = super.frameOfCell(atColumn: column, row: row)
+        guard column == 0, row >= 0, row < numberOfRows, level(forRow: row) > 0 else { return frame }
+        let leading = rect(ofColumn: column).minX
+        frame.size.width = frame.maxX - leading
+        frame.origin.x = leading
+        return frame
+    }
+
     override func frameOfOutlineCell(atRow row: Int) -> NSRect {
         if row >= 0, row < numberOfRows, let item = item(atRow: row), !showsDisclosure(item) { return .zero }
         return super.frameOfOutlineCell(atRow: row)
