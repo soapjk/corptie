@@ -20,30 +20,29 @@ struct ConversationNativeRowBuilder {
         var result = rows
         // Reused prefix rows may already have a header. Recompute ownership
         // without changing content revisions or invalidating text caches.
-        for index in result.indices {
-            result[index].replyIdentity = nil
-        }
         var hasReply = false
         var activeTurnID: String?
         for index in entries.indices {
-            let turnID = chatDisplayEntryTurnId(entries[index])
-            switch entries[index].kind {
-            case .message(let item):
+            let entry = entries[index]
+            var isReply = true
+            if case .message(let item) = entry.kind {
                 let kind = ConversationPresentationKind.resolve(type: item.type, presentationRole: item.presentationRole)
                 if kind == .userMessage {
                     hasReply = false
                     activeTurnID = nil
-                    continue
                 }
-                guard item.coordinationEvent == nil, kind == .agentMessage, item.messageOrigin != "scheduled_task" else { continue }
-            case .process: break
+                isReply = kind == .agentMessage && item.coordinationEvent == nil && item.messageOrigin != "scheduled_task"
             }
-            let newTurn = !hasReply || (!turnID.isEmpty && activeTurnID != nil && activeTurnID != turnID)
-            if newTurn {
-                result[index].replyIdentity = replyIdentity
+            var identity: ConversationReplyIdentity?
+            if isReply {
+                let turnID = chatDisplayEntryTurnId(entry)
+                if !hasReply || (!turnID.isEmpty && activeTurnID != nil && activeTurnID != turnID) {
+                    identity = replyIdentity
+                }
+                hasReply = true
+                if !turnID.isEmpty { activeTurnID = turnID }
             }
-            hasReply = true
-            if !turnID.isEmpty { activeTurnID = turnID }
+            if result[index].replyIdentity != identity { result[index].replyIdentity = identity }
         }
         return result
     }

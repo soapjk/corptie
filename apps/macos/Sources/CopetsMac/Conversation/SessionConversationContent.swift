@@ -129,6 +129,7 @@ struct SessionConversationSurface: View {
         usesJumpControlSlot && quickMessagePresentation.showsMessages
     }
     @State private var displayProjectionTask: Task<Void, Never>?
+    @State private var projectionWorker = SessionTimelineProjectionWorker()
     @State private var displayProjectionGeneration = 0
     @State private var pendingProjectionSourceSignature: String?
     @State private var timelineRestorationIntent: TimelineRestorationIntent
@@ -1461,20 +1462,8 @@ struct SessionConversationSurface: View {
         ChatPerformanceRecorder.shared.increment(.displayProjectionRequests)
 
         displayProjectionTask = Task { @MainActor in
-            let worker = Task.detached(priority: .userInitiated) {
-                ChatPerformanceTrace.measure("timeline.display.project.background") {
-                    makeDetailDisplayCache(
-                        for: detail,
-                        sessionId: requestedSessionID,
-                        visibleMessageLimit: requestedLimit,
-                        restorationAnchorRowID: requestedAnchorRowID,
-                        preparedSourceSignature: sourceSignature
-                    )
-                }
-            }
-            let cache = await withTaskCancellationHandler {
-                await worker.value
-            } onCancel: { worker.cancel() }
+            let cache = await projectionWorker.project(detail, sessionID: requestedSessionID,
+                limit: requestedLimit, anchor: requestedAnchorRowID, sourceSignature: sourceSignature)
             let shouldCommit = request.finish(
                 sessionID: sessionId,
                 sourceSignature: appKitDetailRevision,
@@ -1545,32 +1534,24 @@ struct SessionConversationSurface: View {
         guard previousEntries.count == previousRows.count else {
             return nextEntries.map { appKitRow($0, builder: builder) }
         }
-        let previousIdentities = previousRows.map {
-            AppKitChatRowReuseIdentity(id: $0.id, contentRevision: $0.contentRevision)
+        let expanded = expandedProcessTurnIds
+        var rows = previousRows
+        if rows.count > nextEntries.count {
+            rows.removeLast(rows.count - nextEntries.count)
         }
-        let nextIdentities = nextEntries.map {
-            AppKitChatRowReuseIdentity(
-                id: $0.id,
-                contentRevision: builder.appKitContentRevision($0, expandedTurnIds: expandedProcessTurnIds)
-            )
+        var matchesPreviousPrefix = true
+        for index in nextEntries.indices {
+            let entry = nextEntries[index]
+            if index == rows.count {
+                rows.append(appKitRow(entry, expansionSnapshot: expanded, builder: builder))
+            } else if rows[index].sessionID != sessionId || rows[index].id != entry.id
+                        || rows[index].contentRevision != builder.appKitContentRevision(entry, expandedTurnIds: expanded)
+                        || (!matchesPreviousPrefix && previousEntries[index] != entry) {
+                matchesPreviousPrefix = false
+                rows[index] = appKitRow(entry, expansionSnapshot: expanded, builder: builder)
+            }
         }
-        let commonPrefixCount = AppKitChatRowReusePolicy.commonPrefixCount(
-            previous: previousIdentities,
-            next: nextIdentities
-        )
-        if commonPrefixCount == previousEntries.count,
-           nextEntries.count >= previousEntries.count {
-            return previousRows + nextEntries.dropFirst(commonPrefixCount).map { appKitRow($0, builder: builder) }
-        }
-        guard
-              let nextTailTurnId = nextEntries.last.map(chatDisplayEntryTurnId),
-              let nextTailStart = nextEntries.firstIndex(where: { chatDisplayEntryTurnId($0) == nextTailTurnId }),
-              let previousTailStart = previousEntries.firstIndex(where: { chatDisplayEntryTurnId($0) == nextTailTurnId }),
-              nextTailStart == previousTailStart,
-              zip(nextIdentities[..<nextTailStart], previousIdentities[..<previousTailStart]).allSatisfy(==) else {
-            return nextEntries.map { appKitRow($0, builder: builder) }
-        }
-        return Array(previousRows[..<previousTailStart]) + nextEntries[nextTailStart...].map { appKitRow($0, builder: builder) }
+        return rows
     }
 
     private func makeIncrementalTailDisplay(

@@ -60,6 +60,18 @@ func chatDisplayEntryTurnId(_ entry: ChatDisplayEntry) -> String {
     }
 }
 
+// Serialize full rebuilds per mounted timeline. A newer revision cancels its
+// predecessor, but synchronous grouping can take time to reach a cancellation point.
+actor SessionTimelineProjectionWorker {
+    func project(_ detail: SessionTimelineSnapshot, sessionID: String, limit: Int,
+                 anchor: String?, sourceSignature: String) -> DetailDisplayCache {
+        ChatPerformanceTrace.measure("timeline.display.project.background") {
+            makeDetailDisplayCache(for: detail, sessionId: sessionID, visibleMessageLimit: limit,
+                                   restorationAnchorRowID: anchor, preparedSourceSignature: sourceSignature)
+        }
+    }
+}
+
 func makeDetailDisplayCache(
     for detail: SessionTimelineSnapshot,
     sessionId: String,
@@ -98,7 +110,8 @@ private func makeVisibleDetailDisplay(
     let displayItems = Array(detail.items.lazy.prefix { _ in !Task.isCancelled }
         .filter { !isLowSignalDetailProcessItem($0) })
     let displayEntries = PerfStopwatch.measure("timeline.makeChatDisplayEntries") {
-        Task.isCancelled ? [] : makeChatDisplayEntries(from: displayItems)
+        ConversationTimeline.makeEntries(from: displayItems, showsPendingInputAsProcessing: true,
+                                         isCancelled: { Task.isCancelled })
     }
     let uniqueDisplayEntries = uniquedChatDisplayEntries(displayEntries)
     let anchoredWindow = restorationAnchorRowID.flatMap { anchorRowID in

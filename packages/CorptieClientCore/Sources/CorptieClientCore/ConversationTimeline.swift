@@ -101,6 +101,9 @@ public struct ConversationEntry<Item: ConversationTimelineItem>: Identifiable, S
     }
 }
 
+extension ConversationEntry.Kind: Equatable where Item: Equatable {}
+extension ConversationEntry: Equatable where Item: Equatable {}
+
 public enum ConversationTimeline {
     private struct TurnBucket<Item: ConversationTimelineItem> {
         let sourceTurnId: String
@@ -111,6 +114,13 @@ public enum ConversationTimeline {
     }
 
 public static func makeEntries<Item: ConversationTimelineItem>(from items: [Item], showsPendingInputAsProcessing: Bool = false) -> [ConversationEntry<Item>] {
+    makeEntries(from: items, showsPendingInputAsProcessing: showsPendingInputAsProcessing, isCancelled: { false })
+}
+
+/// An obsolete background projection can abandon its result between items or turns.
+public static func makeEntries<Item: ConversationTimelineItem>(
+    from items: [Item], showsPendingInputAsProcessing: Bool, isCancelled: () -> Bool
+) -> [ConversationEntry<Item>] {
     let ordered = orderedItems(items)
     guard !ordered.isEmpty else { return [] }
 
@@ -119,6 +129,7 @@ public static func makeEntries<Item: ConversationTimelineItem>(from items: [Item
     var activeConversationBucketIndex: Int?
 
     for item in ordered {
+        if isCancelled() { return [] }
         let turnId = item.timelineTurnID
         let kind = ConversationPresentationKind.resolve(type: item.type, presentationRole: item.presentationRole)
         let isOutboundCollaboration = kind == .collaborationMessage
@@ -215,6 +226,7 @@ public static func makeEntries<Item: ConversationTimelineItem>(from items: [Item
     var entries: [ConversationEntry<Item>] = []
     var segmentCountsByTurnId: [String: Int] = [:]
     for bucket in buckets {
+        if isCancelled() { return [] }
         let sourceTurnId = bucket.sourceTurnId
         let segmentIndex = segmentCountsByTurnId[sourceTurnId, default: 0]
         segmentCountsByTurnId[sourceTurnId] = segmentIndex + 1
@@ -427,6 +439,8 @@ public static func entriesForTurn<Item: ConversationTimelineItem>(
 
     let taskChecklists = items.filter { $0.type == "executionChecklist" }
     for (index, item) in items.enumerated() {
+        // Previously persisted stop notices still supply turn timing above.
+        if item.type == "system" && item.id.hasPrefix("turn-cancelled:") { continue }
         // Older backends left the running notice in otherwise completed read-only turns.
         if isTerminalTurn && item.type == "system" && (item.timelineTurnID.hasPrefix("projectchat-readonly:") || item.timelineTurnID.hasPrefix("workchat-readonly:"))
             && item.id == item.timelineTurnID + ":system" && item.timelineTurnStatus == "running" { continue }
