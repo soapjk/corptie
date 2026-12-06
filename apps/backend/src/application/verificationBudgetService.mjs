@@ -14,7 +14,7 @@ export class VerificationBudgetService extends AsyncCoordinationPort {
   constructor({ store, workingDirectory, interrupt = async () => {}, run = execute, readOnly = false }) {
     super({ store });
     Object.assign(this, { workingDirectory, interrupt, run, readOnly });
-    this.active = new Map();
+    this.active = new Set();
   }
   writable() { if (this.readOnly) fail("DEVELOPMENT_PREVIEW_READ_ONLY", 403); }
   cancelSession(sessionId) {
@@ -25,8 +25,10 @@ export class VerificationBudgetService extends AsyncCoordinationPort {
     do{const page=await this.store.command("verificationBudgetRecover",[{after}]);processed+=page.processed;after=page.nextCursor;}while(after);
     return processed;
   }
-  cancelProcess(instructionId) { this.active.get(instructionId)?.controller.abort(); }
-  current(context) { return this.store.query("verificationBudgetCurrent", [dataContext(context)]); }
+  cancelProcess(instructionId) {
+    for (const entry of this.active) if (entry.instructionId === instructionId) entry.controller.abort();
+  }
+  current(context, executionId) { return this.store.query("verificationBudgetCurrent", [dataContext(context), executionId]); }
   inspect(context, input = {}) { return this.store.query("verificationBudgetInspect", [dataContext(context), input]); }
   async execute(context, input) {
     this.writable();
@@ -40,57 +42,70 @@ export class VerificationBudgetService extends AsyncCoordinationPort {
     }
     const executionId = input.executionId;
     if (typeof executionId !== "string" || !executionId.trim() || executionId.length > 512) fail("VERIFICATION_ID_INVALID", 400);
-    const scope = await this.current(dataContext(context));
-    const cwd = await this.workingDirectory(scope.executorSessionId);
-    // The capability/credential owner is live host state and cannot be replaced
-    // by a stale boolean in a database request.
-    const revalidated = await context.revalidate();
-    let receipt;
-    try {
-      receipt = await this.store.command("admitVerificationExecution", [{ context: dataContext(revalidated),
-        expected: { operationId: scope.operationId, executorSessionId: scope.executorSessionId,
-          instructionId: scope.instructionId }, executionId }]);
-    } catch (error) {
-      if (error.code === "VERIFICATION_BUDGET_EXHAUSTED") await this.notifyPaused(scope, { interrupt: true });
-      throw error;
-    }
-    if (!receipt.launch) return { ...receipt, admission: receipt.budget.admission,
-      instruction: "这是原执行的回执，不会重新运行；验证输出沿用原工具结果。" };
-    console.info("[verification.start]", JSON.stringify({ executionId, taskId: scope.executorTaskId, sessionId: scope.executorSessionId, cwd }));
     const controller = new AbortController();
-    this.active.set(scope.instructionId, { controller, sessionId: scope.executorSessionId });
-    const results = [];
+    const entry = { controller, sessionId: context.metadata?.sessionId, instructionId: context.metadata?.logicalSessionId };
+    this.active.add(entry);
     try {
-      // An unknown write result here must not launch a process. The durable
-      // reservation remains charged and startup recovery marks it unknown.
-      await this.finish(scope.instructionId, executionId, "running");
-      try { await context.revalidate(); }
-      catch (error) {
-        // This guard ran before launching any command. Record that known
-        // non-execution without refunding an uncertain process result.
-        await this.finish(scope.instructionId, executionId, "not_started");
+      return await this.executeBatch(context, { executionId, commands, timeoutSeconds, controller });
+    } finally {
+      this.active.delete(entry);
+    }
+  }
+  async executeBatch(context, { executionId, commands, timeoutSeconds, controller }) {
+    const scope = await this.current(context, executionId);
+    let receipt = scope.receipt;
+    if (!receipt) {
+      const cwd = await this.workingDirectory(scope.executorSessionId);
+      const revalidated = await context.revalidate();
+      try {
+        receipt = await this.store.command("admitVerificationExecution", [{
+          context: dataContext(revalidated), expected: scope, executionId
+        }]);
+      } catch (error) {
+        if (error.code === "VERIFICATION_BUDGET_EXHAUSTED") await this.notifyPaused(scope, { interrupt: true });
         throw error;
       }
-      for (const command of commands) {
-        if (controller.signal.aborted) break;
-        try {
-          const result = await this.run(command.file, command.args, { cwd, signal: controller.signal,
-            timeout: timeoutSeconds * 1000, maxBuffer: 1024 * 1024, encoding: "utf8" });
-          results.push({ ok: true, stdout: result.stdout, stderr: result.stderr });
-        } catch (error) {
-          results.push({ ok: false, exitCode: Number.isInteger(error.code) ? error.code : null,
-            reason: String(error.code ?? "EXECUTION_FAILED"), stdout: error.stdout ?? "", stderr: error.stderr ?? "" });
-        }
+      if (receipt.launch) return this.runReserved(context, scope, { cwd, executionId, commands, timeoutSeconds, controller });
+    }
+    return { ...receipt, admission: receipt.budget.admission,
+      instruction: "这是原执行的回执，不会重新运行；验证输出沿用原工具结果。" };
+  }
+  async runReserved(context, scope, { cwd, executionId, commands, timeoutSeconds, controller }) {
+    console.info("[verification.start]", JSON.stringify({ executionId, taskId: scope.executorTaskId, sessionId: scope.executorSessionId, cwd }));
+    const results = [];
+    // An unknown write result here must not launch a process. The durable
+    // reservation remains charged and startup recovery marks it unknown.
+    await this.finish(scope.instructionId, executionId, "running");
+    try {
+      const current = await context.revalidate();
+      if ((current.metadata.turnId ?? null) !== scope.turnId) fail("VERIFICATION_EXECUTION_CHANGED");
+    }
+    catch (error) {
+      // This guard ran before launching any command. Record that known
+      // non-execution without refunding an uncertain process result.
+      await this.finish(scope.instructionId, executionId, "not_started");
+      throw error;
+    }
+    for (const command of commands) {
+      if (controller.signal.aborted) break;
+      try {
+        const result = await this.run(command.file, command.args, { cwd, signal: controller.signal,
+          timeout: timeoutSeconds * 1000, maxBuffer: 1024 * 1024, encoding: "utf8" });
+        results.push({ ok: true, stdout: result.stdout, stderr: result.stderr });
+      } catch (error) {
+        results.push({ ok: false, exitCode: Number.isInteger(error.code) ? error.code : null,
+          reason: String(error.code ?? "EXECUTION_FAILED"), stdout: error.stdout ?? "", stderr: error.stderr ?? "" });
       }
-      const passed = results.length === commands.length && results.every(result => result.ok);
-      const notStarted = results.length === commands.length && results.every(result => !result.ok && ["ENOENT", "EACCES"].includes(result.reason));
-      const budget = await this.finish(scope.instructionId, executionId, passed ? "passed" : notStarted ? "not_started" : "failed");
-      if (budget.enabled && !passed && !notStarted && budget.used >= budget.limit) await this.notifyPaused(scope);
-      const finalBudget = await this.read(scope.instructionId);
-      return { executionId, results, budget: finalBudget, admission: finalBudget.admission,
-        instruction: finalBudget.admission.reason === "paused_budget"
-          ? "验证预算已用完，暂停本会话的后续验证，等待用户追加次数；不要使用其他通道绕过。" : null };
-    } finally { this.active.delete(scope.instructionId); }
+    }
+    const passed = results.length === commands.length && results.every(result => result.ok);
+    const notStarted = results.every(result => !result.ok && ["ENOENT", "EACCES"].includes(result.reason));
+    const status = notStarted ? "not_started" : passed ? "passed" : controller.signal.aborted ? "cancelled" : "failed";
+    const budget = await this.finish(scope.instructionId, executionId, status);
+    if (budget.enabled && status === "failed" && budget.used >= budget.limit) await this.notifyPaused(scope);
+    const finalBudget = await this.read(scope.instructionId);
+    return { executionId, results, budget: finalBudget, admission: finalBudget.admission,
+      instruction: finalBudget.admission.reason === "paused_budget"
+        ? "验证预算已用完，暂停本会话的后续验证，等待用户追加次数；不要使用其他通道绕过。" : null };
   }
   async executeInterruptEffect(input) {
     const current = await this.store.query("readVerificationInterruptAuthority", [input]);

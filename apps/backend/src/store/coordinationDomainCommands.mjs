@@ -394,7 +394,7 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
   };
   handlers.admitVerificationExecution = ({ context, expected, executionId }) => {
     const scope = budget.current(context);
-    if (scope.operationId !== expected?.operationId || scope.executorSessionId !== expected.executorSessionId
+    if (scope.bindingId !== expected?.bindingId || scope.turnId !== expected.turnId || scope.executorTaskId !== expected.executorTaskId || scope.executorSessionId !== expected.executorSessionId
       || scope.instructionId !== expected.instructionId) fail("VERIFICATION_EXECUTION_CHANGED");
     return budget.reserve(scope, executionId);
   };
