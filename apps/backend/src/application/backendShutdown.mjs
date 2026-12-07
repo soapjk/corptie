@@ -26,7 +26,7 @@ export function createBackendShutdown({
       await mcpRegistryService?.secretStore?.pause?.();
       stateSyncPublisher.cancelPendingPublish();
       runtimeActivity.closeTimelinePublisher();
-      scheduledSessionTaskService.stop();
+      await scheduledSessionTaskService.stop();
       await getResetForecastMonitor()?.stop();
       await openClackyManager.stop();
       await feishuGateway.close();

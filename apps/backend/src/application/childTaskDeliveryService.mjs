@@ -1,4 +1,3 @@
-import { isSqliteLockError } from "../utils/sqliteLockError.mjs";
 import { matchesDeliveryJob, waitingForDeliveryResource } from "../domain/childDeliveryJob.mjs";
 import { lstat } from "node:fs/promises";
 import { DELIVERY_RECEIPT_MISSING, missingDeliveryReceipt } from "../domain/childDeliveryReceipt.mjs";
@@ -37,7 +36,7 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
         cursor = page.nextCursor;
         failures = 0;
       } catch (error) {
-        const transient = isSqliteLockError(error) || ["STORE_QUEUE_TIMEOUT","STORE_WRITE_NOT_COMMITTED"].includes(error.code);
+        const transient = error?.storageBusy === true || ["STORE_QUEUE_TIMEOUT","STORE_WRITE_NOT_COMMITTED"].includes(error.code);
         if (!transient || error.committed || error.outcome === "unknown" || failures >= 4) throw error;
         await new Promise(resolve => setTimeout(resolve, 250 * 2 ** failures++));
       }

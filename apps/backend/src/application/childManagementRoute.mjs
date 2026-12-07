@@ -14,7 +14,7 @@ export function childManagementRelation(store, senderId, recipientId) {
   const executor = parent.logical.logicalSessionId;
   // A delegated summary must be able to instruct children without routing back
   // to itself. Historical main bindings, however, cannot bypass delegation.
-  if (store.selectOne("SELECT 1 FROM coordination_shadow_sessions WHERE shadow_session_id=?", [executor])) return null;
+  if (store.records.childManagementRoute.shadowSession(executor)) return null;
   const current = parent.task.current_session_id && store.getLogicalSessionByLegacySessionId(parent.task.current_session_id);
   return { parentTaskId: parent.task.id, mainSessionId: current?.logicalSessionId ?? null };
 }

@@ -190,7 +190,7 @@ test("authenticated parent stop bypasses the planner and ordinary work queue on 
   }
 });
 
-test("reliable admission is Provider-neutral and never waits for startup or interprets confirmation text", async () => {
+test("reliable admission without a pending card remains Provider-neutral and never waits for startup", async () => {
   for (const providerId of [CODEX_ACP_PROVIDER_ID, CLAUDE_ACP_PROVIDER_ID, OPENCLACKY_PROVIDER_ID]) {
     const session = { id: "session", status: "complete" };
     const { operation, calls } = fixture({
@@ -650,3 +650,23 @@ for (const providerId of [CODEX_ACP_PROVIDER_ID, CLAUDE_ACP_PROVIDER_ID, OPENCLA
     assert.equal(sends, 1);
   });
 }
+
+
+test("a manual retry of reliable confirmation keeps the original card after it leaves memory", async () => {
+  let pending = "B";
+  const decisions = [];
+  const { operation, calls } = fixture({
+    sessionChannelService: { pendingRequestForSession: () => ({ requestId: pending }) },
+    resolveSessionChannelRequest: async (requestId, approved) => {
+      decisions.push([requestId, approved]);
+      if (decisions.length === 1) { pending = "A"; throw new Error("result unavailable"); }
+      return { requestId, status: "confirmed" };
+    }
+  });
+  const source = { type: "remote-client", clientReceipt: { deviceId: "device",
+    requestId: "retry-card-B", payloadHash: "same", expiresAt: new Date(Date.now() + 10000).toISOString() } };
+  await assert.rejects(operation.admitReliableMessage("session", "确认", source), /result unavailable/);
+  assert.equal((await operation.admitReliableMessage("session", "确认", source)).channelRequest.requestId, "B");
+  assert.deepEqual(decisions, [["B", true], ["B", true]]);
+  assert.deepEqual(calls, []);
+});

@@ -50,10 +50,7 @@ export function persistedProviderWorkspaceProof(store, input) {
   const bindingGeneration = positiveInteger(input?.bindingGeneration, "bindingGeneration");
   const expectedCwd = absolute(input?.workingDirectory);
   const actualCwd = active?.boundCwd ? absolute(active.boundCwd) : null;
-  const startupBinding = store.selectOne(
-    "SELECT * FROM project_session_startup_bindings WHERE provider_binding_id=?",
-    [providerBindingId]
-  );
+  const startupBinding = store.records.providerWorkspaceBinding.startupBinding(providerBindingId);
   if (!logical || !active || actualCwd !== expectedCwd
     || !startupBinding
     || startupBinding.logical_session_id !== logical.logicalSessionId

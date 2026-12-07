@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { benchmarkError, contentHash } from "./canonical.mjs";
+import { benchmarkError, contentHash } from "../../benchmark/canonical.mjs";
 
 const TABLES = [
   "benchmark_catalog_entries", "benchmark_experiments", "benchmark_sample_plans", "benchmark_attempts",

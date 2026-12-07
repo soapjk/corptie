@@ -1,0 +1,320 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { storeDomainOperationInventory } from "./storeDomainContract.mjs";
+
+const rules = new Map();
+function register(names, scope, error) {
+  for (const name of names.split(/\s+/).filter(Boolean)) {
+    if (rules.has(name)) throw new Error("Duplicate ordinary send policy for " + name);
+    rules.set(name, { scope, error });
+  }
+}
+const resource = (type, id) => typeof id === "string" && id ? type + ":" + id : null;
+const id = type => ([value]) => [resource(type, value)];
+const identity = ref => [resource("session", ref?.sessionId), resource("logical", ref?.logicalSessionId),
+  resource("binding", ref?.bindingId ?? ref?.providerBindingId)];
+const referenceKeys = ref => [...identity(ref), resource("request", ref?.preparedMessagePolicy?.delegation?.requestId),
+  resource("delegationOwner", ref?.preparedMessagePolicy?.delegation?.mainSessionId),
+  resource("logical", ref?.preparedMessagePolicy?.delegation?.mainSessionId),
+  resource("session", ref?.preparedMessagePolicy?.delegation?.ownerSessionId), resource("task", ref?.metadata?.session?.taskId),
+  resource("task", ref?.metadata?.logicalRoute?.taskId), resource("agent", ref?.metadata?.session?.agentId),
+  resource("project", ref?.metadata?.session?.projectId), resource("workspace", ref?.metadata?.logicalRoute?.activeWorkspaceId)];
+const session = id("session"), task = id("task"), agent = id("agent");
+const reference = ([ref]) => identity(ref);
+const unavailable = "SESSION_NOT_AVAILABLE";
+register("archiveSession", session, ([, archived = true]) => archived ? unavailable : "SESSION_BUSY");
+register("deleteSession", session, () => unavailable);
+register("bindSessionToTask bindSessionToProject projectTaskBindSession setSessionKind coordinationCoreDetachSession bindExistingManagedSessionAgent grantSessionCapability", session);
+register("setTaskArchived", task, ([, archived]) => archived ? unavailable : "SESSION_BUSY");
+register("projectTaskUpdateTask projectTaskReviseTask projectTaskDeleteTask beginAuthorizedTaskDeletion beginTaskDeletionOperation markTaskDeletion finalizeTaskDeletion coordinationTurnPolicyChanged", task);
+register("updateRoleWithRegistrySkills updateRole deleteRole deleteAgent setAgentRegistrySkills coordinationCoreUnbindSession", agent);
+register("projectTaskUpdateProject projectTaskDeleteProject updateProject", id("project"));
+register("updateSessionAbilities activateSessionAbilityMentions resetStartupSessionBinding removeSessionApplicationBinding", reference);
+register("retireLogicalSessionWorkspace restoreLogicalSessionWorkspace beginSessionToolCatalogRefresh cancelSessionToolCatalogMaterialization", id("logical"));
+register("beginWorkspaceTransition freezeSessionRecoveryAttempt rebindActiveWorkspacePath commitManagedProviderWorkspaceProjection writeSessionToolCatalogDesired applySessionToolCatalogReceipt failSessionToolCatalogRefresh invalidateSessionToolCatalogAppliedProof markSessionToolCatalogRecoveryRequired adoptCompatibleSessionToolCatalogDefinition recordSessionToolCatalogPendingReceipt", reference);
+register("retireRepositoryWorktreeSessions", ([workspace, bindings]) =>
+  [resource("workspace", workspace), ...(bindings ?? []).flatMap(identity)], () => unavailable);
+register("upsertSession upsertManagedProviderSession", ([value]) => [resource("session", value?.id)]);
+register("coordinationCoreBindSession", ([value]) => [resource("session", value?.sessionId), resource("logical", value?.sessionId)]);
+register("commitProviderSessionRoute", ([value]) => [resource("session", value?.routeInput?.legacySessionId)]);
+register("persistSessionModelConfiguration", ([value]) => identity(value?.reference));
+register("updateProviderHistoryDelivery", id("binding"));
+
+// These receipts and live projections already have in-memory authorities.
+register(`
+upsertProviderModelUsage recordSkillRuntimeEvent recordScheduledSessionEvent advanceFeishuDeliveryCursor
+mcpRecordRuntimeEvent recordLegacyHistoryRepair pinSession reorderSessions acknowledgeKnowledgeEffect
+writePlatformOperationReceipt pollAutomationNotifications recordArtifactBackupReceipt
+completeArtifactBackupEffect claimDueScheduledSessionTasks createScheduledSessionRun
+createScheduledSessionTask updateScheduledSessionRun updateScheduledSessionTask commitScheduledDispatch
+commitScheduledWorkEvent claimFeishuInboundEvent createFeishuBot updateFeishuBot deleteFeishuBot
+replaceFeishuPairingCode consumeFeishuPairingCode revokeFeishuBinding updateFeishuBindingChat
+assignFeishuSession releaseFeishuAssignment feishuDeliveredItemIds beginClientImageUpload
+appendClientImageUpload removeClientImageUpload cleanupClientImageUploads initializeClientImageUploadSchema
+markArtifactMaintenanceComplete reconcileArtifactReadReservations
+memorySchedulerResumeBlockedMemoryExtractionJobs memorySchedulerSkipDeletedSessionExtractionJobs
+memorySchedulerFinishMemoryExtractionJob taskSummaryRequest taskSummaryCancel taskSummaryBlock taskSummaryFail
+taskSummaryClaim benchmarkCreateExperiment benchmarkRunCreateAttempt benchmarkRunLinkReceipts
+benchmarkRunSaveGateDecision benchmarkRunSaveReport benchmarkRunTransitionExperiment
+benchmarkRunUpdateAttemptControl initializeBenchmarkSchema projectLiveMessageStart projectLiveMessageEnd
+ingestProviderEvent ingestProviderObservation admitUserMessage recordMessageDispatchReceipt
+stageActiveMessageAudits settleRuntimeQueueDispatch markSessionMessagesRead markFeishuItemDelivered
+touchSessionProjectionDependency setRuntimeState acknowledgeProviderOutbox recordProductEvent
+markProductEventPublished claimCoordinationEffect settleCoordinationEffect projectDispatchAudit
+stageStandaloneMemoryAudit settleStandaloneMemoryAudit commitMemoryInjection claimClientCommandReceipt
+settleClientCommandReceipt memorySchedulerEnqueueMemoryExtraction memorySchedulerBackfillMemorySourcePage
+recordArtifactSearchUsage appendArtifactSearchBody commitArtifactSearchBody
+pruneExpiredReliableMessageReceipts initializeReliableMessageSchema upsertTimelineItemProjection
+drainArtifactIndexJobs
+`, false);
+register("mcpUpdateAssignment coordinationCoreRegisterAgent", ([input]) => [resource("agent", input?.agentId)]);
+register("coordinationCoreRegisterRole", ([input]) => [resource("agent", input?.roleId)]);
+register("recordSessionForkTarget beginSessionForkFinalization", ([, target]) => [resource("session", target)]);
+register("commitSessionFork", ([, , target]) => [resource("session", target)]);
+register("commitSessionRecoveryBinding", ([input]) => [resource("binding", input?.expectedSourceBindingId)]);
+register("commitWorkspaceTransition", ([, binding]) => [resource("logical", binding?.logicalSessionId)]);
+register("coordinationRequestCancel coordinationRequestRetry", ([, request]) => [resource("request", request)]);
+register("coordinationRequestCancelForMain coordinationShadowRevise", id("delegationOwner"));
+register("coordinationRequestFinish coordinationRequestPublishDispatch coordinationRequestPublish coordinationRequestRecordNativeReceipt", id("request"));
+register("coordinationRequestSettleNativeTurn", id("logical"));
+register("coordinationRequestRelate", ([, relation, target]) => relation === "cancel" ? [resource("request", target)] : []);
+
+register("completeTaskFromUserIntent", ([, taskId]) => [resource("task", taskId)]);
+register("completeTaskFromSessionIntent", ([, input]) => [resource("task", input?.targetTaskId)]);
+register("restoreCompletedTaskExecution setTaskCreationState markTaskCreationPending commitTaskCreationReady recordTaskCreationFailure", task);
+register("commitTaskDeletionSessionStop advanceWorkspaceTransition", reference);
+register("prepareTaskDeletionSessionStop", session);
+
+// These commands publish committed facts. Refresh prepared contexts only when their observed reads overlap.
+register(`
+createRoleWithRegistrySkills cancelSessionRecoveryAttempt claimSessionRecoveryBoundary
+recordSessionRecoveryReplacement replaceSessionRecoveryReplacement requestSessionRecoveryCancellation
+retryUnstartedSessionRecoveryAttempt saveSessionRecoveryManifest persistClaudeSessionIdentity
+createMcpInteractionItem settleMcpInteractionItem mcpEnqueueCleanup mcpSaveVerified mcpSetEnabled
+mcpFinishCleanup mcpRetryCleanup mcpReplacePackage mcpReplaceConfig mcpRecordCheckSuccess
+mcpRecordCheckFailure mcpRemove createRegistrySkill updateRegistrySkill deleteRegistrySkill
+createSkillDeletionOperation updateSkillDeletionOperation createInstallOperation advanceInstallOperation
+issuePlatformConfirmation resolvePlatformConfirmation consumePlatformConfirmation ensureBuiltinComputerUse
+reconcileInterruptedSkillInstallations importLegacyHistoryRepair importMissingProviderTurns
+failSessionRecoveryAttempt createAgent invalidateProviderSessionProjections sshWorkspaceRegisterConnection
+sshWorkspaceRegisterWorkspace sshWorkspaceRecordObservation sshWorkspaceRecordConnectionState
+taskSummaryComplete putProjectCodeReceipt changeClientInspectorMemory ensureAssistantAgent
+ensureFirstRunAssistantGreeting createSession closeSession renameSession setActiveChoicePrompt
+clearActiveChoicePrompt createTask createProject createWorkspace createUserMessageDelivery
+updateMessageDelivery createSessionContextReference updateSessionContextReference
+deleteSessionContextReference transitionClientInteraction beginMessageDispatch settleDispatchTimeout
+recordMessageDispatchFailure completeParentStopMessage cancelQueuedUserMessage withdrawUnreceivedUserMessage
+deleteUnreceivedUserMessage rerouteUnsentMessageDelivery clearItems markProviderIngressDegraded
+settleTaskSessionExecution settleTaskWorkspaceContinuation reconcileTaskExecutionPage
+claimProviderTerminalEffect settleProviderTerminalEffect recoverProviderTerminalEffects claimSessionUserInput
+settleSessionUserInput coordinationCoreDetachMissingSessionBindings coordinationCoreRegisterService
+coordinationCoreUpdateService coordinationCoreAddServiceConsumer sessionChannelRequestChannel
+sessionChannelTryConfirmPendingPolicyRequest sessionChannelAuthorizedSendReceipt sessionChannelConfirmRequest
+sessionChannelRejectRequest sessionChannelFailRequest sessionChannelSendMessage sessionChannelRevokeChannel
+sessionChannelUpdateDelivery sessionChannelClaimDelivery sessionChannelResolveDeliveryRoute
+channelMailboxRecoverInterruptedBatches channelMailboxReconcileUncertainBatches channelMailboxShouldWake
+channelMailboxCandidates channelMailboxWaitMs channelMailboxPrepareBatch channelMailboxPrepareMixedReports
+channelMailboxMark sessionMailboxSetPaused sessionMailboxMutate sessionMailboxValidate
+sessionMailboxCancelQueued sessionMailboxRetargetUnstarted sessionMailboxAdopt
+sessionMailboxCanDispatchOperation sessionMailboxReportDispatchBlock sessionMailboxDispatchDecision
+sessionMailboxValidateOperation sessionMailboxEnqueueExternalOperation sessionMailboxReceiveEvent
+sessionMailboxImportQueuedAutomations sessionMailboxSettleAdopted executionChecklistSave
+executionChecklistPublish executionChecklistMutate executionChecklistControl
+executionChecklistRetireLegacyContinuations executionChecklistRepositorySave
+executionChecklistRepositorySaveRuntime executionChecklistRepositoryWait executionChecklistRepositoryClearWait
+executionChecklistRepositoryBindBatch coordinationProgressEnsure coordinationProgressAttach
+coordinationProgressScheduleDispatch coordinationProgressSchedule coordinationProgressRemoveBatchCard
+coordinationProgressRefresh coordinationProgressRefreshGroup coordinationProgressMilestone
+coordinationProgressAnnotate coordinationProgressCorrelateReports coordinationProgressScheduleTask
+coordinationProgressAdoptManualTask coordinationProgressAnnotateHostReports coordinationProgressReport
+verificationBudgetSetDefault verificationBudgetUpdatePolicy verificationBudgetReserve verificationBudgetFinish
+verificationBudgetExtend verificationBudgetStop verificationBudgetRequestResume verificationBudgetRecover
+verificationBudgetControl verificationBudgetNotifyPaused verificationBudgetResumeBudget
+verificationBudgetOnRuntimeEvent coordinationShadowReserve coordinationShadowRetryAfterLifecycleChange
+coordinationShadowChannelRecipient coordinationShadowCaptureAutomationOwner coordinationShadowRecordDelivery
+coordinationShadowAdmitReadyChildren coordinationShadowRestoreUnstartedDeliveryNotice
+coordinationShadowPublish coordinationShadowAdmit coordinationShadowDeliverRequest
+coordinationShadowReconcileMailbox coordinationShadowRecover coordinationShadowAnswer
+coordinationShadowDeliveryBlocked taskCoordinationUpdate taskCoordinationRetireDuplicateCreation
+taskCoordinationAcceptDispatch taskCoordinationDeliverChild taskCoordinationSetAutoReclaim
+taskCoordinationReclaimAll taskCoordinationValidateMailbox taskCoordinationRetryDispatch
+taskCoordinationOnRuntimeEvent taskCoordinationScheduleReports taskCoordinationObserveChildOperation
+taskCoordinationActivateShadow taskCoordinationHandleModeChanged taskCoordinationFlushReports
+taskCoordinationRecordResultReceipt taskCoordinationReconcileReportedResult taskCoordinationResumeManagement
+taskCoordinationRecover coordinationDecisionPropose coordinationDecisionPublish
+coordinationDecisionReconcilePlan coordinationDecisionRepairExisting coordinationDecisionRetire
+coordinationDecisionAnswer coordinationDecisionRecoverLegacyPage executionChecklistContinuationChanged
+executionChecklistContinuationSchedule executionChecklistContinuationReconcile
+executionChecklistContinuationDrive executionChecklistContinuationUpdate executionChecklistContinuationNotice
+executionChecklistContinuationPublish executionChecklistContinuationOnTurnSettled
+executionChecklistContinuationOnDependencyChanged executionChecklistContinuationBindInstructionResume
+executionChecklistContinuationRetargetOperation executionChecklistContinuationBindDecisionAnswer
+executionChecklistContinuationRecordDeliveredChild executionChecklistContinuationPauseTurn
+executionChecklistContinuationRecover executionChecklistContinuationOnRuntimeEvent
+sessionCollaborationCreateTask sessionCollaborationRelateTasks sessionCollaborationShareArtifact
+sessionCollaborationPrepareChildTasksBatch sessionCollaborationPrepareTaskCreation
+sessionCollaborationCompleteTaskCreation sessionCollaborationCompleteTaskStart
+sessionCollaborationPrepareChannelRequestTarget coordinationRequestAdmit coordinationRequestMigrateQueued
+coordinationRequestSchedule coordinationRequestPrepareRun coordinationRequestSaveContext
+coordinationRequestPrepareSessionCreation coordinationRequestBeginExecution coordinationRequestPreview
+coordinationRequestProjectFailure coordinationRequestPublishStatus coordinationRequestWakeDependents
+coordinationRequestReclaim coordinationRequestCompleteReclaim coordinationRequestFailReclaim
+coordinationRequestRecover coordinationTurnQueueContinuation coordinationTurnRecoverPendingShadowReviews
+coordinationTurnRecover coordinationTurnAdmit coordinationTurnCheckpoint coordinationTurnProgress
+coordinationTurnApplyPlan coordinationTurnSettle childDeliveryClaimOperation childDeliveryWake
+childDeliveryRequestShadowDelivery childDeliveryPrepareStartupCleanup childDeliveryPrepareShadow
+childDeliveryCommitShadow childDeliveryPreparationFailed childDeliveryRefreshInputs
+childDeliveryResumeChangedSource childDeliveryAdvance childDeliveryClaimCleanupResource childDeliveryPark
+childDeliveryRetry childDeliveryOnRepositoryCommitReleased childDeliveryRecover childDeliveryOnRuntimeEvent
+childReclamationSchedule childReclamationFailed childReclamationPurge recoverCoordinationTurns
+recoverCoordinationShadowReviews requestNativeChildReclamation retryChildModelReview
+reconcileChildReclamationHistory removeUnstartedCoordinationMessage scheduleSessionMailboxWake
+notifySessionMailbox synchronizeChannelDeliveryQueue prepareSessionChannelDeliveryDispatch
+settleCoordinationDeliveryDispatch childDeliveryNotifyShadowBlocked mutateExecutionChecklistTool
+mutateSessionMailboxTool recordManualChildStop maintainCleanupClaims recoverCoordinationEffects
+synchronizeMailboxQueuePage admitVerificationExecution prepareCoordinationDispatchExecution
+commitCoordinationDispatchExecution failCoordinationDispatchExecution prepareCoordinationShadowCreation
+commitCoordinationShadowCreation failCoordinationShadowCreation scheduleCoordinationShadowRequests
+admitCoordinationShadowDelivery retryRejectedCoordinationEffect beginParentChildStop completeParentChildStop
+changeWorktreeAutoFollow prepareChildDiscard recordChildDiscardDecision finishChildDiscardDecision
+commitInitialMessageTitle finalizeConflictResolutionLaunch upsertGitWorkspaceSnapshot
+updateTaskDeletionOperation markTaskWorktreeRemoved recordConflictSessionCleanup createWorktreeIntegrationJob
+createWorktreeIntegrationJobIdempotently retireWorktreeIntegrationJob createRepositoryIntegrationRun
+updateRepositoryIntegrationItem updateRepositoryIntegrationRun updateWorkspaceTransition
+recordProviderThreadBinding clearSessionRuntimeReleaseReceipt markSessionRuntimeReleased
+claimWorkspacePathEffect prepareSessionRuntimeRestore settleSessionRuntimeRestore cancelTaskDeletionWakeups
+recordTaskDeletionTarget markProjectInitializationWorkspaceOwned rollbackProjectInitializationResources
+recordStartupSessionCompensationFailure claimWorkspaceProviderEffect settleWorkspaceProviderEffect
+recordChildStartupWorktreeIntent claimWorktreeForStartup transitionWorktreeIntegrationJob
+claimArchivedSessionRuntimeRelease settleArchivedSessionRuntimeRelease claimTaskDeletionPass
+settleTaskDeletionPass holdTaskDeletionOutcome holdWorktreeIntegrationOutcome allocateProjectSessionStartup
+allocateProjectSessionProviderBinding recordProjectSessionWorktreePrepared recordProjectSessionSessionBound
+acceptProjectSessionProviderProof recordProjectSessionProviderActivation commitProjectSessionStartupReady
+takeProjectSessionStartupLease reconcileAbandonedStartupEffect claimProjectSessionStartupEffect
+resolveProjectSessionStartupEffect recordProjectSessionInitialTurnReceipt
+recordProjectSessionInitialTurnFailure beginProjectSessionCompensation
+releaseProjectSessionCompensationSession completeProjectSessionCompensation projectTaskCreateProject
+projectTaskCreateTask projectTaskRejectTaskAcceptance projectTaskRecordAcceptanceAssessment
+projectTaskAddDependency projectTaskRemoveDependency authorizeTaskCompletionPreparation
+issueTaskCompletionUserIntent rejectTaskCompletionNonDirectAttempt resolveTaskDeliveryProof
+captureTaskIntegrationSnapshot prepareTaskIntegrationApproval confirmTaskIntegrationApproval
+claimSessionWorkspaceCreation recordSessionWorkspaceCreationResult recordSessionWorkspaceCreationFailure
+claimSessionFork recordSessionForkFailure appendSessionForkTimeline settleManagedSandboxTurn
+allocateManagedSandboxStartup recordManagedSandboxPrepared recordManagedSandboxSessionBound
+releaseManagedSandboxStartup recordManagedSandboxFailure claimManagedSandboxEffect settleManagedSandboxEffect
+commitManagedSandboxReady enqueueWorkspaceTransitionContinuation recoverWorkspaceTransitionContinuations
+recordWorkspaceContinuationRequeued recordWorkspaceContinuationStarted recordWorkspaceContinuationSettled
+createRoleWithRegistrySkillsIdempotently createUserMemoryRecord updateUserMemoryRecord setUserMemoryRevoked
+reviewUserMemoryRecord rollbackUserMemoryAudit sceneCreateScene sceneExecuteCommand sceneBindSession
+scenePreviewCommand sceneCommitPreview memoryLifecyclePreserveBeforeCompaction memoryLifecycleConsolidate
+memoryLifecycleRollbackConsolidation mutateProjectChatOperation commitMemoryExtraction
+commitLegacyMemoryClassification commitMemoryRecall commitMemoryApplicablePreferences commitMemorySelection
+commitMemoryEmbedding executeMemoryToolOperation searchMemoryHub proposeMemorySkill registerMemoryTool
+commitMemoryTopicProfile reserveMemoryTopicRequest commitContextReferenceCreate commitContextReferenceUpdate
+commitContextReferenceDelete artifactCommitTaskDisposalDatabase artifactCreateReference
+artifactCreatePreparedTaskReference artifactRevokeReference artifactSetVersionKept artifactUpdateMetadata
+artifactRestoreArtifact artifactSupersede artifactRevokeArtifact artifactAcknowledgePendingReference
+admitArtifactFileEffect commitArtifactExistingPromotion prepareArtifactRestoreEntry commitArtifactRestoreEntry
+commitArtifactChildDelivery recoverArtifactContentOperation claimArtifactOrphan prepareArtifactPatch
+prepareArtifactStorageMigration prepareArtifactVisibility commitArtifactDownload commitArtifactExport
+commitArtifactMaterialize commitArtifactPromotion prepareArtifactCreate prepareArtifactOwnership
+prepareArtifactRetiredRelocation prepareArtifactPublish prepareArtifactPublishAndRepin commitArtifactMutation
+prepareArtifactPage commitArtifactPage cancelArtifactPage commitArtifactEvidence stageChildArtifactCleanup
+collectChildArtifactCleanup claimChildArtifactCleanupFile finishChildArtifactCleanupFile
+recordChildArtifactCleanupFailure drainSessionErasurePage advanceSessionErasure replaySessionErasure
+applyProviderChoicePrompt reviseBoundTaskForActor persistCreatedProviderSession
+commitCreatedSessionReservation releaseLiveQueuedMessage decideRuntimeQueueOperation recordRuntimeQueueBlock
+rerouteRuntimeQueueOperation endMessageReceiptWait recoverRuntimeQueueOperation claimRuntimeQueueOperation
+claimIdleUserDispatch prepareRuntimeQueueDispatch claimPreparedProjectSessionLaunch
+prepareStartupSessionInventory touchClientProviderReadiness
+`, null);
+
+for (const name of storeDomainOperationInventory.writes) {
+  if (!rules.has(name)) throw new Error("Missing ordinary send policy for " + name);
+}
+if (rules.size !== storeDomainOperationInventory.writes.length) throw new Error("Obsolete ordinary send policy");
+
+export class OrdinarySendPolicy {
+  scopes = new Map();
+  tables = new Map();
+  capture = new AsyncLocalStorage();
+  revision = 0;
+  uncertainRevision = 0;
+
+  observe(tables) {
+    const dependency = this.capture.getStore();
+    if (dependency) for (const table of tables ?? []) dependency.tables.add(table);
+  }
+
+  async prepare(load) {
+    const start = this.revision;
+    const dependencies = { tables: new Set() };
+    const ref = await this.capture.run(dependencies, load);
+    ref.ordinaryTables = [...dependencies.tables];
+    const epoch = this.epoch(ref);
+    if (epoch > start || epoch === null) {
+      this.assertAllowed(ref);
+      throw Object.assign(new Error("Session policy changed during preparation."),
+        { code:"SESSION_BINDING_CHANGED", statusCode:409, dispatchState:"not_sent" });
+    } else if (ref.ordinaryScopeEpoch != null) {
+      ref.ordinaryScopeEpoch = epoch;
+      if (ref.ordinaryDispatch) ref.ordinaryDispatch.epoch = epoch;
+    }
+    return ref;
+  }
+
+  epoch(ref) {
+    let version = this.uncertainRevision;
+    for (const key of referenceKeys(ref)) {
+      const scope = this.scopes.get(key);
+      if (scope?.pending.size) return null;
+      version = Math.max(version, scope?.version ?? 0);
+    }
+    for (const table of ref.ordinaryTables ?? []) version = Math.max(version, this.tables.get(table) ?? 0);
+    return version;
+  }
+
+  assertAllowed(ref) {
+    for (const key of referenceKeys(ref)) {
+      const scope = this.scopes.get(key);
+      if (!scope?.pending.size) continue;
+      const code = [...scope.pending.values()].includes(unavailable) ? unavailable : "SESSION_BUSY";
+      throw Object.assign(new Error(code === unavailable ? "Session is not available." : "Session policy is changing."),
+        {code, statusCode:409, dispatchState:"not_sent"});
+    }
+  }
+
+  begin(method, args) {
+    const rule = rules.get(method);
+    if (!rule.scope) return;
+    const keys = new Set(rule.scope(args).filter(Boolean));
+    if (!keys.size) return;
+    const token = Symbol();
+    const scopes = [];
+    for (const key of keys) {
+      const scope = this.scopes.get(key) ?? {pending:new Map(), version:0};
+      this.scopes.set(key, scope);
+      scope.version = ++this.revision;
+      scope.pending.set(token, rule.error?.(args) ?? "SESSION_BUSY");
+      scopes.push(scope);
+    }
+    return () => {
+      for (const scope of scopes) {
+        scope.pending.delete(token);
+        scope.version = ++this.revision;
+      }
+    };
+  }
+
+  committed(method, tables) {
+    if (rules.get(method)?.scope === false) return false;
+    if (!tables) {
+      this.uncertainRevision = ++this.revision;
+      return true;
+    }
+    if (!tables.length || method === "archiveSession") return false;
+    // Compound commands can also update resources outside their primary scope.
+    const version = ++this.revision;
+    for (const table of tables) this.tables.set(table, version);
+    return true;
+  }
+}

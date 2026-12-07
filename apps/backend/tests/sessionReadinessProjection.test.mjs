@@ -33,7 +33,7 @@ test('one supplied snapshot supplies mailbox, Tool and verification facts withou
 test('null Sessions stay absent',async()=>{assert.equal(await fixture().decorateSessionForClient(null),null);});
 
 for (const failure of [
-  { name: 'a rejected SQLite lock', code: 'ERR_SQLITE_ERROR', message: 'database is locked' },
+  { name: 'a rejected SQLite lock', code: 'ERR_SQLITE_ERROR', storageBusy: true, message: 'database is locked' },
   { name: 'a queue timeout before submission', code: 'STORE_QUEUE_TIMEOUT', outcome: 'not_submitted',
     message: 'The operation expired before submission to SQLite.' }
 ]) {
@@ -41,7 +41,7 @@ for (const failure of [
     let attempts = 0;
     const f = fixture({ touchClientProviderReadiness: async () => {
       if (++attempts === 1) throw Object.assign(new Error(failure.message),
-        { code: failure.code, outcome: failure.outcome });
+        { code: failure.code, storageBusy: failure.storageBusy, outcome: failure.outcome });
     } });
     const session = { id: 's1', provider: 'provider', __clientReadiness: {
       logicalSession: { logicalSessionId: 'logical:s1', activeBinding: { bindingId: 'live', state: 'active' } }

@@ -1,3 +1,4 @@
+import { refreshMessageContribution } from "./quickMessageIndex.mjs";
 import { awaitingDispatchReceipt } from '../utils/dispatchDecision.mjs';
 import { isDirectUserMessageSource } from "../application/directUserTaskCreationAuthorization.mjs";
 import { parseJson } from "./storedJson.mjs";
@@ -160,9 +161,11 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
       db.run(`UPDATE session_turns SET execution_status='failed', ended_at=?, updated_at=?, failure_json=?
         WHERE session_id=? AND binding_id=? AND turn_id=?`, [timestamp,timestamp,
         JSON.stringify({code:"HOST_RESTARTED",message:RESTART_INTERRUPTION}),turn.session_id,turn.binding_id,turn.turn_id]);
+      const affected = db.all("SELECT id FROM session_items WHERE session_id=? AND binding_id=? AND turn_id=? AND status='running' AND type='userMessage'", [turn.session_id,turn.binding_id,turn.turn_id]);
       db.run(`UPDATE session_items SET status='failed',turn_status='failed',text=?
         WHERE session_id=? AND binding_id=? AND turn_id=? AND status='running'`,
         [RESTART_INTERRUPTION,turn.session_id,turn.binding_id,turn.turn_id]);
+      for (const item of affected) refreshMessageContribution(db, turn.session_id, item.id);
       db.run("UPDATE runtime_state SET value_json=json_set(value_json,'$.phase','failed'),updated_at=? WHERE key=?", [timestamp,turn.key]);
     }
     counts.turns = turns.length;
@@ -399,6 +402,7 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
         '$.userMessageStatus', ?, '$.queuePosition', NULL, '$.processingError', ?, '$.executionBlock', json(?))
       WHERE session_id=? AND id=? AND type='userMessage'`,
     [status, status, status, error, JSON.stringify(block), operation.session_id, source.messageId ?? operation.task_id]);
+    if (db.getRowsModified()) refreshMessageContribution(db, operation.session_id, source.messageId ?? operation.task_id);
   }
 }
 

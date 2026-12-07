@@ -102,18 +102,7 @@ export class ContextReadService {
       const offset = position?.inner?.offset ?? 0;
       if (!Number.isSafeInteger(offset) || offset < 0) throw failure("CONTEXT_CURSOR_INVALID","Invalid offset.");
       const limit = Math.min(boundedLimit(args.limit), 8);
-      const query = {
-        checklist: `SELECT c.plan_id AS planId,json_extract(s.value,'$.stepId') AS stepId,json_extract(s.value,'$.status') AS status,
-          substr(json_extract(s.value,'$.text'),1,300) AS text,substr(json_extract(s.value,'$.reason'),1,200) AS reason
-          FROM execution_checklist_plans c,json_each(c.body_json,'$.steps') s WHERE c.task_id=? ORDER BY c.updated_at DESC,c.plan_id,s.key`,
-        deliveries: `SELECT operation_id AS operationId,child_task_id AS childTaskId,parent_task_id AS parentTaskId,
-          state,phase,error_code AS errorCode,substr(error_message,1,300) AS errorMessage
-          FROM child_task_delivery_operations WHERE child_task_id=? OR parent_task_id=? ORDER BY rowid DESC`,
-        verification: `SELECT execution_id AS executionId,status,created_at AS createdAt
-          FROM verification_budget_charges WHERE executor_task_id=? ORDER BY rowid DESC`
-      }[section];
-      const params = section === "deliveries" ? [target.id,target.id] : [target.id];
-      const rows = this.store.selectAll(query+" LIMIT ? OFFSET ?",[...params,limit+1,offset]);
+      const rows = this.store.records.contextRead.taskSection(section, target.id, limit + 1, offset);
       result = {items:rows.slice(0,limit),truncated:rows.length>limit,nextCursor:rows.length>limit
         ? encodeCursor(signature,revision,{inner:{offset:offset+limit}}) : null};
     } else if (section === "definition") {

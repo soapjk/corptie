@@ -1,3 +1,4 @@
+import { createCoordinationDelegationRecords } from "./business/coordinationDelegation.mjs";
 import { coordinationDelegation } from "../../domain/coordinationDelegation.mjs";
 import { ACTIVE_DELIVERY_STATUSES, ACTIVE_DELIVERY_STATUSES_WITH_QUEUED } from "../../domain/sessionActivityPolicy.mjs";
 import { randomUUID } from "node:crypto";
@@ -20,6 +21,7 @@ export class SessionRouteRepository {
     getTask
   }) {
     this.getDatabase = getDatabase;
+    this.records = { coordinationDelegation: createCoordinationDelegationRecords(this) };
     this.sessionProjectionSelectSQL = sessionProjectionSelectSQL;
     this.sessionPresentationTitle = sessionPresentationTitle;
     this.selectOne = selectOne;

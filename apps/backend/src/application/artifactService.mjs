@@ -3,7 +3,6 @@ import { PROJECT_BACKUP_FORMAT } from "./artifactBackupManifest.mjs";
 import { isSessionDelivery } from "../domain/childDeliveryActor.mjs";
 import { isDatabaseArtifactContent } from "./artifactContentDescriptor.mjs";
 import { ChildArtifactCleanup } from "./childArtifactCleanup.mjs";
-import { indexDocumentPins, storeArtifactPins, notifyArtifactRetention } from "./artifactRetention.mjs";
 import { messageImageBytes } from "./messageImageBytes.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
@@ -122,7 +121,7 @@ export class ArtifactService {
     this.contentRoot = layout.artifactsDirectory;
     await mkdir(join(this.contentRoot, "objects"), { recursive: true, mode: 0o700 });
     await mkdir(join(this.contentRoot, "tmp"), { recursive: true, mode: 0o700 });
-    const rows = this.store.selectAll("SELECT storage_key FROM artifact_versions WHERE storage_key IS NOT NULL");
+    const rows = this.store.records.artifact.storedVersionPaths();
     for (const row of rows) await access(this.#safeStoragePath(row.storage_key), constants.R_OK);
     return { verifiedArtifacts: rows.length };
   }
@@ -756,9 +755,8 @@ export class ArtifactService {
         this.#defaultCreateReference(contextInput, artifactId, input);
         const sourceTask = binding.boundTaskId ?? (binding.boundSessionId && this.store.getSession(
           this.store.getLogicalSession(binding.boundSessionId)?.legacySessionId ?? binding.boundSessionId)?.taskId);
-        if (sourceTask && this.store.getTask(sourceTask)?.parent_task_id) this.store.db.run(
-          "INSERT INTO child_artifact_lifecycle(artifact_id,origin_task_id,source_class) VALUES(?,?,'original')", [artifactId, sourceTask]);
-        indexDocumentPins(this.store, artifactId, 1, context.projectId, input.mimeType ?? "text/markdown", buffer, input.attachments);
+        if (sourceTask && this.store.getTask(sourceTask)?.parent_task_id) this.store.records.artifact.markOriginalChildArtifact(artifactId, sourceTask);
+        this.store.records.artifactRetention.documentPins(artifactId, 1, context.projectId, input.mimeType ?? "text/markdown", buffer, input.attachments);
       });
       this.store.updateArtifactContentOperation(prepared.operationId, "completed");
       const created = this.store.getArtifact(artifactId);
@@ -870,9 +868,8 @@ export class ArtifactService {
           versionPolicy, pinnedVersion: 1,
           actorId: workerActorId, authorizedAt: createdAt
         });
-        if (currentTask.parent_task_id) this.store.db.run(
-          "INSERT INTO child_artifact_lifecycle(artifact_id,origin_task_id) VALUES(?,?)", [artifactId, context.taskId]);
-        indexDocumentPins(this.store, artifactId, 1, context.projectId, mimeType, buffer, input.attachments);
+        if (currentTask.parent_task_id) this.store.records.artifact.markChildArtifact(artifactId, context.taskId);
+        this.store.records.artifactRetention.documentPins(artifactId, 1, context.projectId, mimeType, buffer, input.attachments);
         this.#audit(workerAuditContext, artifactId, "artifact.created", {
           visibility: "task_private", source: "worker"
         }, null, 1);
@@ -948,7 +945,7 @@ export class ArtifactService {
     const sessionId = context.sessionId ?? `local-actor:${context.actorId}`;
     const requestHash = requiredText(input.requestHash, "requestHash");
     const replay = () => {
-      const row = this.store.selectOne("SELECT * FROM artifact_patch_operations WHERE session_id=? AND idempotency_key=?", [sessionId, key]);
+      const row = this.store.records.artifact.patchReceipt(sessionId, key);
       if (!row) return null;
       if (row.request_hash !== requestHash) throw artifactError("ARTIFACT_IDEMPOTENCY_CONFLICT", "Patch key was used with different input.", 409);
       return { ...JSON.parse(row.receipt_json), idempotentReplay: true };
@@ -984,8 +981,14 @@ export class ArtifactService {
     }
     const receipt = { artifactId, version: versionNumber,
       auditAction: "artifact.patched", idempotencyKey: input.idempotencyKey, idempotentReplay: false };
-    this.store.db.run("INSERT INTO artifact_patch_operations VALUES (?, ?, ?, ?, ?, ?)",
-      [sessionId, input.idempotencyKey, input.requestHash, artifactId, JSON.stringify(receipt), this.clock()]);
+    this.store.records.artifact.savePatchReceipt({
+      sessionId,
+      key: input.idempotencyKey,
+      requestHash: input.requestHash,
+      artifactId,
+      receipt: JSON.stringify(receipt),
+      createdAt: this.clock()
+    });
     this.#audit(context, artifactId, "artifact.patched", { idempotencyKey: input.idempotencyKey,
       editCount: input.editCount }, input.version, versionNumber);
     return receipt;
@@ -1000,7 +1003,7 @@ export class ArtifactService {
     const sessionId = context.sessionId ?? `local-actor:${context.actorId}`;
     const requestHash = sha256(Buffer.from(JSON.stringify({ artifactId, ...input })));
     const replay = () => {
-      const row = this.store.selectOne("SELECT * FROM artifact_patch_operations WHERE session_id=? AND idempotency_key=?", [sessionId, key]);
+      const row = this.store.records.artifact.patchReceipt(sessionId, key);
       if (!row) return null;
       if (row.request_hash !== requestHash) throw artifactError("ARTIFACT_IDEMPOTENCY_CONFLICT", "Patch key was used with different input.", 409);
       return { ...JSON.parse(row.receipt_json), idempotentReplay: true };
@@ -1046,8 +1049,14 @@ export class ArtifactService {
       if (!(context.kind === "worker" && artifact.scope === "task")) checkReference();
       receipt = { artifactId, version: versionNumber,
         auditAction: "artifact.patched", idempotencyKey: key, idempotentReplay: false };
-      this.store.db.run("INSERT INTO artifact_patch_operations VALUES (?, ?, ?, ?, ?, ?)",
-        [sessionId, key, requestHash, artifactId, JSON.stringify(receipt), this.clock()]);
+      this.store.records.artifact.savePatchReceipt({
+        sessionId,
+        key,
+        requestHash,
+        artifactId,
+        receipt: JSON.stringify(receipt),
+        createdAt: this.clock()
+      });
       this.#audit(context, artifactId, "artifact.patched", { idempotencyKey: key,
         editCount: input.edits.length }, input.version, versionNumber);
     };
@@ -1108,7 +1117,7 @@ export class ArtifactService {
         this.#audit(context, artifact.artifactId, "artifact.version_published", {
           approvalStatus, affectedReferences: affected
         }, artifact.currentVersion, versionNumber);
-        indexDocumentPins(this.store, artifact.artifactId, versionNumber, context.projectId, input.mimeType ?? "text/markdown", buffer, input.attachments);
+        this.store.records.artifactRetention.documentPins(artifact.artifactId, versionNumber, context.projectId, input.mimeType ?? "text/markdown", buffer, input.attachments);
         onPublished?.(versionNumber);
       });
       this.store.updateArtifactContentOperation(prepared.operationId, "completed");
@@ -1234,7 +1243,7 @@ export class ArtifactService {
           referenceId: reference.referenceId, version: versionNumber,
           operationStatus: "completed", createdAt
         });
-        indexDocumentPins(this.store, artifact.artifactId, versionNumber, context.projectId, mimeType, buffer, input.attachments);
+        this.store.records.artifactRetention.documentPins(artifact.artifactId, versionNumber, context.projectId, mimeType, buffer, input.attachments);
         onPublished?.(versionNumber);
       });
       this.store.updateArtifactContentOperation(prepared.operationId, "completed");
@@ -1420,7 +1429,7 @@ export class ArtifactService {
       revokedAt: this.clock(), revokedByActorId: context.actorId, revocationReason: requiredText(reason, "reason")
     });
     this.#audit(context, reference.artifactId, "artifact.access_revoked", { referenceId, reason });
-    notifyArtifactRetention(this.store.db);
+    this.store.records.artifactRetention.notify();
     return revoked;
   }
 
@@ -1434,15 +1443,15 @@ export class ArtifactService {
         throw artifactError("RESOURCE_VERSION_NOT_FOUND", "找不到对应的固定版本。", 404);
       }
       const key = [id, version];
-      const already = Boolean(this.store.selectOne("SELECT 1 FROM artifact_consumer_pins WHERE kind='keep' AND artifact_id=? AND version=?", key));
+      const already = Boolean(this.store.records.artifact.keptVersion(key));
       if (already === kept) return false;
       if (row.resourceVersion !== expectedRevision) throw artifactError("RESOURCE_REVISION_CONFLICT", "资源已更新。", 409);
-      if (kept) storeArtifactPins(this.store.db, "keep", "user", "", row.projectId, [{ artifactId: id, version }]);
-      else this.store.db.run("DELETE FROM artifact_consumer_pins WHERE kind='keep' AND artifact_id=? AND version=?", key);
+      if (kept) this.store.records.artifactRetention.savePins("keep", "user", "", row.projectId, [{ artifactId: id, version }]);
+      else this.store.records.artifact.dropKeep(key);
       this.store.updateArtifact(id, { updatedAt: this.clock() });
       return true;
     });
-    if (updated && !kept) notifyArtifactRetention(this.store.db);
+    if (updated && !kept) this.store.records.artifactRetention.notify();
   }
 
   commitChildDeliveryDatabase(operation, pin, context) {
@@ -1457,7 +1466,7 @@ export class ArtifactService {
         && ref.versionPolicy === "fixed" && ref.pinnedVersion === version)) {
         this.createReference(context, pin.artifactId, { taskId: operation.parentTaskId, relation: "handoff", versionPolicy: "fixed", version });
       }
-      if (pin.disposition === "deliver") storeArtifactPins(this.store.db, "delivery", operation.parentTaskId,
+      if (pin.disposition === "deliver") this.store.records.artifactRetention.savePins("delivery", operation.parentTaskId,
         operation.taskId, operation.projectId, [{ artifactId: pin.artifactId, version, contentHash: stored.contentHash }]);
     }
     return { artifactId: pin.artifactId, resourceVersion: current.resourceVersion };
@@ -1497,7 +1506,7 @@ export class ArtifactService {
           && ref.pinnedVersion === version)) {
           this.createReference(context,pin.artifactId,{taskId:operation.parentTaskId,relation:"handoff",versionPolicy:"fixed",version});
         }
-        if (pin.disposition === "deliver") storeArtifactPins(this.store.db, "delivery", operation.parentTaskId,
+        if (pin.disposition === "deliver") this.store.records.artifactRetention.savePins("delivery", operation.parentTaskId,
           operation.taskId, operation.projectId, [{ artifactId: pin.artifactId, version, contentHash: stored.contentHash }]);
       }
     });
@@ -1512,7 +1521,7 @@ export class ArtifactService {
     const key = requiredText(input.idempotencyKey, "idempotencyKey");
     const requestHash = sha256(Buffer.from(JSON.stringify({ artifactId, ...input })));
     const artifact = this.#sameProjectArtifact(context, artifactId);
-    const prior = this.store.selectOne("SELECT * FROM artifact_ownership_operations WHERE session_id=? AND idempotency_key=?", [sessionId, key]);
+    const prior = this.store.records.artifact.ownershipReceipt(sessionId, key);
     if (prior) {
       if (prior.request_hash !== requestHash) throw artifactError("ARTIFACT_IDEMPOTENCY_CONFLICT", "Ownership operation key changed.", 409);
       return { ...JSON.parse(prior.receipt_json), idempotentReplay: true };
@@ -1564,7 +1573,7 @@ export class ArtifactService {
         receipt = { artifactId, scope, projectId: updated.projectId, taskId: updated.boundTaskId,
           sessionId: updated.boundSessionId, resourceVersion: updated.resourceVersion,
           auditAction: "artifact.ownership_changed", idempotencyKey: key, idempotentReplay: false };
-        this.store.db.run("INSERT INTO artifact_ownership_operations VALUES (?, ?, ?, ?)", [sessionId, key, requestHash, JSON.stringify(receipt)]);
+        this.store.records.artifact.saveOwnershipReceipt(sessionId, key, requestHash, JSON.stringify(receipt));
       });
     } catch (error) {
       for (const { prepared } of moved) yield { kind: "rollback", prepared, error };
@@ -1664,7 +1673,7 @@ export class ArtifactService {
     this.#assertCanManageArtifact(context, artifact);
     const updated = this.store.updateArtifact(artifact.artifactId, { status: "revoked", updatedAt: this.clock() });
     this.#indexArtifact(updated);
-    notifyArtifactRetention(this.store.db);
+    this.store.records.artifactRetention.notify();
     this.#audit(context, artifact.artifactId, "artifact.revoked", { reason: requiredText(reason, "reason") });
     return this.present(updated);
   }
@@ -1821,9 +1830,17 @@ export class ArtifactService {
     let promotionId = null;
     if (kind === "promote") {
       promotionId = `artifact_promotion:${this.idFactory()}`;
-      this.store.db.run("INSERT INTO artifact_repository_promotions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        [promotionId, details.repositoryPath, details.path, id, plan.version.version, details.contentHash,
-          plan.context.sessionId, JSON.stringify(plan.authorization), this.clock()]);
+      this.store.records.artifact.recordPromotion({
+        promotionId,
+        repositoryPath: details.repositoryPath,
+        path: details.path,
+        artifactId: id,
+        version: plan.version.version,
+        contentHash: details.contentHash,
+        sessionId: plan.context.sessionId,
+        result: JSON.stringify(plan.authorization),
+        createdAt: this.clock()
+      });
     }
     this.#audit(plan.context, id, action, { ...details, ...(promotionId ? { promotionId, authorization: plan.authorization } : {}) }, plan.version.version, plan.version.version);
     return { promotionId, auditAction: action };
@@ -1865,9 +1882,7 @@ export class ArtifactService {
       if (!messageCreatedAt || !Number.isFinite(Date.parse(messageCreatedAt))) {
         throw artifactError("MESSAGE_IMAGE_VERSION_REQUIRED", "Image version is unavailable.", 404);
       }
-      version = this.store.selectOne(
-        "SELECT version FROM artifact_versions WHERE artifact_id=? AND created_at<=? ORDER BY version DESC LIMIT 1",
-        [artifactId, messageCreatedAt])?.version;
+      version = this.store.records.artifact.versionAt(artifactId, messageCreatedAt)?.version;
     }
     const selected = version == null ? null : this.store.getArtifactVersion(artifactId, version);
     if (!selected?.storageKey
@@ -1896,9 +1911,7 @@ export class ArtifactService {
       if (!messageCreatedAt || !Number.isFinite(Date.parse(messageCreatedAt))) {
         throw artifactError("MESSAGE_IMAGE_VERSION_REQUIRED", "Image version is unavailable.", 404);
       }
-      version = this.store.selectOne(
-        "SELECT version FROM artifact_versions WHERE artifact_id=? AND created_at<=? ORDER BY version DESC LIMIT 1",
-        [artifactId, messageCreatedAt])?.version;
+      version = this.store.records.artifact.versionAt(artifactId, messageCreatedAt)?.version;
     }
     const selected = version == null ? null : this.store.getArtifactVersion(artifactId, version);
     if (!selected?.storageKey
@@ -1997,9 +2010,17 @@ export class ArtifactService {
     // Only a completed file publication earns commit evidence. A DB failure
     // leaves an unapproved file, never a permission to commit it.
     this.store.runInTransaction(() => {
-      this.store.db.run("INSERT INTO artifact_repository_promotions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        [promotionId, destination.repositoryPath, destination.path, artifactId, version.version,
-          promotedHash, current.sessionId, JSON.stringify(authorization), this.clock()]);
+      this.store.records.artifact.recordPromotion({
+        promotionId,
+        repositoryPath: destination.repositoryPath,
+        path: destination.path,
+        artifactId,
+        version: version.version,
+        contentHash: promotedHash,
+        sessionId: current.sessionId,
+        result: JSON.stringify(authorization),
+        createdAt: this.clock()
+      });
       this.#audit(current, artifact.artifactId, "artifact.promoted_to_repository", {
         promotionId, ...destination, contentHash: promotedHash, authorization
       }, version.version, version.version);
@@ -2037,10 +2058,7 @@ export class ArtifactService {
     if (plan.jobProof !== input.jobProof) throw artifactError("ARTIFACT_PROMOTION_AUTHORIZATION_REQUIRED", "Reviewed integration changed during file verification.", 409);
     const { context, artifact, version } = plan, { repositoryPath, sourceRepositoryPath, path, decisionId } = input;
     const promotionId = `artifact_promotion:worktree:${sha256(Buffer.from(decisionId, "utf8"))}`;
-    const existing = this.store.selectOne(
-      "SELECT * FROM artifact_repository_promotions WHERE promotion_id=?",
-      [promotionId]
-    );
+    const existing = this.store.records.artifact.promotionById(promotionId);
     if (existing) {
       if (existing.repository_path !== repositoryPath || existing.target_path !== path
         || existing.artifact_id !== artifactId || existing.version !== version.version
@@ -2063,9 +2081,17 @@ export class ArtifactService {
       ...(sourceRepositoryPath !== repositoryPath ? { sourceRepositoryPath, integrationJobId: input.integrationJobId } : {})
     };
     this.store.runInTransaction(() => {
-      this.store.db.run("INSERT INTO artifact_repository_promotions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        [promotionId, repositoryPath, path, artifactId, version.version, input.contentHash,
-          authorization.sessionId, JSON.stringify(authorization), this.clock()]);
+      this.store.records.artifact.recordPromotion({
+        promotionId,
+        repositoryPath,
+        path,
+        artifactId,
+        version: version.version,
+        contentHash: input.contentHash,
+        sessionId: authorization.sessionId,
+        result: JSON.stringify(authorization),
+        createdAt: this.clock()
+      });
       this.#audit(context, artifact.artifactId, "artifact.promoted_to_repository", {
         promotionId, repositoryPath, path, contentHash: input.contentHash, authorization
       }, version.version, version.version);
@@ -2130,10 +2156,7 @@ export class ArtifactService {
       throw artifactError("ARTIFACT_VERSION_HASH_MISMATCH", "The repository file no longer matches the approved Artifact version.", 409);
     }
     const promotionId = `artifact_promotion:worktree:${sha256(Buffer.from(decisionId, "utf8"))}`;
-    const existing = this.store.selectOne(
-      "SELECT * FROM artifact_repository_promotions WHERE promotion_id=?",
-      [promotionId]
-    );
+    const existing = this.store.records.artifact.promotionById(promotionId);
     if (existing) {
       if (existing.repository_path !== repositoryPath || existing.target_path !== path
         || existing.artifact_id !== artifactId || existing.version !== version.version
@@ -2156,9 +2179,17 @@ export class ArtifactService {
       ...(sourceRepositoryPath !== repositoryPath ? { sourceRepositoryPath, integrationJobId: input.integrationJobId } : {})
     };
     this.store.runInTransaction(() => {
-      this.store.db.run("INSERT INTO artifact_repository_promotions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        [promotionId, repositoryPath, path, artifactId, version.version, input.contentHash,
-          authorization.sessionId, JSON.stringify(authorization), this.clock()]);
+      this.store.records.artifact.recordPromotion({
+        promotionId,
+        repositoryPath,
+        path,
+        artifactId,
+        version: version.version,
+        contentHash: input.contentHash,
+        sessionId: authorization.sessionId,
+        result: JSON.stringify(authorization),
+        createdAt: this.clock()
+      });
       this.#audit(context, artifact.artifactId, "artifact.promoted_to_repository", {
         promotionId, repositoryPath, path, contentHash: input.contentHash, authorization
       }, version.version, version.version);
@@ -2169,7 +2200,7 @@ export class ArtifactService {
   }
 
   verifyRepositoryPromotion({ repositoryPath, path, contentHash }) {
-    const rows = this.store.selectAll("SELECT * FROM artifact_repository_promotions WHERE repository_path=? AND target_path=? AND content_hash=?", [repositoryPath, path, contentHash]);
+    const rows = this.store.records.artifact.promotionsForContent(repositoryPath, path, contentHash);
     return rows.some(row => {
       const artifact = this.store.getArtifact(row.artifact_id);
       const version = this.store.getArtifactVersion(row.artifact_id, row.version);
@@ -2465,7 +2496,7 @@ export class ArtifactService {
         continue;
       }
       await unlink(tempPath).catch(() => {});
-      const referenced = this.store.selectOne(`SELECT 1 FROM artifact_versions WHERE storage_key = ?`, [storageKey]);
+      const referenced = this.store.records.artifact.versionUsingPath(storageKey);
       if (!referenced) await unlink(finalPath).catch(() => {});
       this.store.updateArtifactContentOperation(operation.operation_id, "rolled_back", "ARTIFACT_RECOVERED_ORPHAN");
       recovered.push({ operationId: operation.operation_id, action: "rolled_back_orphan" });
@@ -2486,7 +2517,7 @@ export class ArtifactService {
       for (const entry of await readdir(join(objectsRoot, prefix.name), { withFileTypes: true })) {
         if (!entry.isFile() || !/^[a-f0-9]{64}$/.test(entry.name)) continue;
         const storageKey = join("objects", prefix.name, entry.name);
-        const referenced = this.store.selectOne(`SELECT 1 FROM artifact_versions WHERE storage_key = ?`, [storageKey]);
+        const referenced = this.store.records.artifact.versionUsingPath(storageKey);
         if (referenced) continue;
         const path = this.#safeStoragePath(storageKey);
         const info = await stat(path);
@@ -2508,9 +2539,9 @@ export class ArtifactService {
     })) {
       if (!entry.isFile()) continue;
       const storageKey = join("files", entry.name);
-      if (this.store.selectOne("SELECT 1 FROM artifact_versions WHERE storage_key=? UNION ALL SELECT 1 FROM child_artifact_cleanup_files WHERE storage_key=? LIMIT 1", [storageKey, storageKey])) continue;
+      if (this.store.records.artifact.retainedPath(storageKey, storageKey)) continue;
       const path = this.#safeStoragePath(storageKey);
-      if (this.store.selectOne("SELECT 1 FROM artifact_content_operations WHERE final_path = ? AND status IN ('prepared', 'file_committed')", [path])) continue;
+      if (this.store.records.artifact.pendingPath(path)) continue;
       const { size } = await stat(path);
       this.store.appendArtifactStorageAudit({
         auditId: `artifact_storage_audit:${this.idFactory()}`, action: "orphan_content_detected",
@@ -2530,9 +2561,9 @@ export class ArtifactService {
           const child = join(key, entry.name);
           if (entry.isDirectory()) { await walk(child, depth + 1); continue; }
           if (!entry.isFile()) continue; // Do not follow symlinks or remove unknown files.
-          if (this.store.selectOne("SELECT 1 FROM artifact_versions WHERE storage_key = ?", [child])) continue;
+          if (this.store.records.artifact.versionUsingPath(child)) continue;
           const path = this.#safeStoragePath(child);
-          if (this.store.selectOne("SELECT 1 FROM artifact_content_operations WHERE final_path = ? AND status IN ('prepared', 'file_committed')", [path])) continue;
+          if (this.store.records.artifact.pendingPath(path)) continue;
           const { size } = await stat(path);
           this.store.appendArtifactStorageAudit({
             auditId: `artifact_storage_audit:${this.idFactory()}`, action: "orphan_content_detected",
@@ -2551,12 +2582,7 @@ export class ArtifactService {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw artifactError("ARTIFACT_INVALID_INPUT", "Migration batch must contain 1 to 500 versions.", 400);
     if (after && (typeof after.artifactId !== "string" || !Number.isSafeInteger(after.version))) throw artifactError("ARTIFACT_INVALID_INPUT", "Invalid migration cursor.", 400);
     const results = [];
-    const rows = this.store.selectAll(
-      `SELECT artifact_id, version FROM artifact_versions WHERE storage_key IS NOT NULL
-       ${after ? "AND (artifact_id > ? OR (artifact_id = ? AND version > ?))" : ""}
-       ORDER BY artifact_id, version LIMIT ?`,
-      [...(after ? [after.artifactId, after.artifactId, after.version] : []), limit]
-    );
+    const rows = this.store.records.artifact.storagePage(after, limit);
     for (const row of rows) {
       const artifact = this.store.getArtifact(row.artifact_id);
       const version = this.store.getArtifactVersion(row.artifact_id, Number(row.version));
@@ -2618,9 +2644,9 @@ export class ArtifactService {
         for (const {version, prepared} of copies) {
           this.store.relocateArtifactVersion(id, version.version, version.storageKey, prepared.storageKey);
           this.store.updateArtifactContentOperation(prepared.operationId, "completed");
-          this.store.db.run("INSERT OR IGNORE INTO child_artifact_cleanup_files(storage_key,task_id,bytes) VALUES(?,?,?)", [version.storageKey, child, version.byteLength]);
+          this.store.records.artifact.enqueueRetiredFile(version.storageKey, child, version.byteLength);
         }
-        this.store.db.run("UPDATE child_artifact_lifecycle SET relocated=1 WHERE artifact_id=? AND retired_task_id=?", [id, child]);
+        this.store.records.artifact.markRelocated(id, child);
       });
     } catch (error) {
       for (const { prepared } of copies) yield { kind: "rollback", prepared, error };
@@ -2666,7 +2692,7 @@ export class ArtifactService {
   }
 
   async #retireStoredFile(storageKey) {
-    if (!this.store.selectOne("SELECT 1 FROM artifact_versions WHERE storage_key = ?", [storageKey])) {
+    if (!this.store.records.artifact.versionUsingPath(storageKey)) {
       await unlink(this.#safeStoragePath(storageKey)).catch(() => {});
     }
   }
@@ -2688,9 +2714,7 @@ export class ArtifactService {
   }
 
   #assertCanManageArtifact(context, artifact) {
-    const closing=this.store.selectOne(`SELECT operation_id FROM child_task_delivery_operations
-      WHERE state IN ('queued','running','waiting') AND (child_task_id=? OR EXISTS
-        (SELECT 1 FROM sessions s WHERE s.task_id=child_task_id AND s.id=?)) LIMIT 1`,[artifact.boundTaskId ?? null,artifact.boundSessionId ?? null]);
+    const closing=this.store.records.artifact.closingDelivery(artifact.boundTaskId ?? null, artifact.boundSessionId ?? null);
     if(closing && context.kind!=="parent_task_deletion" && context.childDeliveryOperationId!==closing.operation_id) throw artifactError("CHILD_DELIVERY_IN_PROGRESS","子任务正在交付，暂不允许修改其 Artifact。",409);
     if (this.#canManageArtifact(context, artifact)) return;
     if (context.kind !== "worker") throw artifactError("ARTIFACT_WRITE_FORBIDDEN", "Session cannot manage Project Artifacts.", 403);
@@ -2931,7 +2955,7 @@ export class ArtifactService {
       const storageKey = join(dirname(desired), number === 1 ? filename : `${stem}_${number}${extension}`);
       const finalPath = await ensureArtifactStorageParent(this.contentRoot, storageKey);
       // Reserve existing names even when a user has deleted their file.
-      if (this.store.selectOne("SELECT 1 FROM artifact_versions WHERE storage_key=? UNION ALL SELECT 1 FROM child_artifact_cleanup_files WHERE storage_key=? LIMIT 1", [storageKey, storageKey])) continue;
+      if (this.store.records.artifact.retainedPath(storageKey, storageKey)) continue;
       const operationId = `artifact_content_operation:${this.idFactory()}`;
       const tempPath = await ensureArtifactStorageParent(this.contentRoot, join("tmp", `${operationId.replaceAll(":", "-")}.tmp`));
       this.store.createArtifactContentOperation({ operationId, artifactId, version, tempPath, finalPath, createdAt: this.clock() });
@@ -2963,7 +2987,7 @@ export class ArtifactService {
   async #rollbackPrepared(prepared, error) {
     await unlink(prepared.tempPath).catch(() => {});
     if (prepared.createdFinal) {
-      const referenced = this.store.selectOne(`SELECT 1 FROM artifact_versions WHERE storage_key = ?`, [prepared.storageKey]);
+      const referenced = this.store.records.artifact.versionUsingPath(prepared.storageKey);
       if (!referenced) await unlink(prepared.finalPath).catch(() => {});
     }
     this.store.updateArtifactContentOperation(prepared.operationId, "rolled_back", error?.code ?? "ARTIFACT_METADATA_COMMIT_FAILED");

@@ -33,6 +33,9 @@ test("mailbox input is fenced across queue writes, Provider echoes and history r
     store.upsertTimelineItemProjection("session", { id: "tool", type: "commandExecution", text: "verification" });
     store.upsertTimelineItemProjection("session", { id: "sent-channel", type: "userMessage", sourceChannel: "session_channel",
       collaborationDirection: "outbound", text: "outbound", rawMetadataJSON: JSON.stringify({ sourceChannel: "session_channel", collaborationDirection: "outbound" }) });
+    // Simulate opening the imported legacy rows before the background cleanup.
+    const { indexLegacyMailboxItems } = await import("../src/store/migrations/indexLegacyMailboxItems.mjs");
+    indexLegacyMailboxItems(store.db);
     const revision = store.sessionTimelineRevision("session");
     assert.deepEqual(store.getItems("session").map(item => item.id).sort(), ["real-user", "reply", "sent-channel", "tool"]);
     await backfillStoreHistory(store.db);
@@ -49,7 +52,7 @@ test("mailbox input is fenced across queue writes, Provider echoes and history r
 test("child outbound correspondence stays out of chat while unrelated correspondence remains", async () => {
   const { isMailboxTimelineInput } = await import("../src/application/mailboxTimelinePolicy.mjs");
   const item = { type: "userMessage", collaborationDirection: "outbound", collaborationSourceTaskId: "parent", collaborationTargetTaskId: "child" };
-  assert.equal(isMailboxTimelineInput(item, (sql, ids) => ids[0] === "parent" && ids[1] === "child" ? { found: 1 } : null), true);
-  assert.equal(isMailboxTimelineInput({ ...item, collaborationTargetTaskId: "unrelated" }, () => null), false);
-  assert.equal(isMailboxTimelineInput({ type: "userMessage", text: "real user" }, () => null), false);
+  assert.equal(isMailboxTimelineInput(item, { areParentAndChild: (a, b) => a === "parent" && b === "child" }), true);
+  assert.equal(isMailboxTimelineInput({ ...item, collaborationTargetTaskId: "unrelated" }, { areParentAndChild: () => false, operationById: () => null }), false);
+  assert.equal(isMailboxTimelineInput({ type: "userMessage", text: "real user" }, { areParentAndChild: () => false, operationById: () => null }), false);
 });

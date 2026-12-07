@@ -1,10 +1,9 @@
-import { isMailboxTimelineInput } from "../application/mailboxTimelinePolicy.mjs";
-import { DatabaseSync } from "node:sqlite";
+import { invalidateDatabaseQueries } from "./queryCache.mjs";
+import { isSqliteLockError } from "../utils/sqliteLockError.mjs";
+import { DatabaseSync, constants } from "node:sqlite";
 import { performance } from "node:perf_hooks";
 import { queryCallerSource, SqliteQueryObservability } from "./queryObservability.mjs";
-import { quickMessageContribution } from "../application/quickMessageRecommendations.mjs";
 
-import { preferenceRule } from "../application/preferenceSelection.mjs";
 
 export class NativeDatabase {
   constructor(path, options = {}) {
@@ -12,16 +11,31 @@ export class NativeDatabase {
     this.readOnly = options.readOnly === true;
     try { this.database = new DatabaseSync(path, { readOnly: options.readOnly === true }); }
     catch (error) { throw withDatabasePath(error, path); }
-    this.database.function("corptie_quick_message_eligible_v1", { deterministic: true },
-      (type, text, status, presentation_role, raw_metadata_json) =>
-        quickMessageContribution({ type, text, status, presentation_role, raw_metadata_json }) == null ? 0 : 1);
-    this.database.function("corptie_preference_rule_v1", { deterministic: true },
-      (content, source, auto, mode, structured, keywords) => JSON.stringify(preferenceRule(content, source, auto, mode, structured, keywords)));
-    this.database.function("corptie_mailbox_input", (id,sessionId,rawMetadataJSON) =>
-      Number(isMailboxTimelineInput({id,sessionId,rawMetadataJSON,type:"userMessage"}, (sql,args) => this.get(sql,args))));
+    this.pendingTables = new Set();
+    // SQLite reports table access when compiling each statement, including trigger bodies and nested views.
+    // Observe dependencies only. Authorization stays in the Session contract.
+    this.database.setAuthorizer?.((action, table) => {
+      if (action === constants.SQLITE_READ) this.readTables?.add(table);
+      if (action === constants.SQLITE_INSERT || action === constants.SQLITE_DELETE || action === constants.SQLITE_UPDATE) {
+        this.writeTables?.add(table);
+        if (!this.namedCommandActive) this.pendingTables.add(table);
+      }
+      return constants.SQLITE_OK;
+    });
     this.rowsModified = 0;
     this.observability = new SqliteQueryObservability();
     this.writeBlocked = false;
+  }
+
+  trackDependencies() {
+    this.readTables = new Set();
+    this.writeTables = new Set();
+  }
+
+  dependencies(kind) {
+    const tables = kind === "read" ? this.readTables : this.writeTables;
+    if (!this.database.setAuthorizer || !tables || tables.has("sqlite_master") || tables.has("sqlite_schema")) return undefined;
+    return [...tables];
   }
 
   measure(sql, source, operation, action) {
@@ -36,7 +50,7 @@ export class NativeDatabase {
       error.statusCode = 503;
       throw error;
     }
-    return this.measure(sql, queryCallerSource(), "run", () => {
+    const result = this.measure(sql, queryCallerSource(), "run", () => {
       const bindings = normalizeSqliteBindings(params);
       if (bindings.length > 0) {
         const result = this.database.prepare(sql).run(...bindings);
@@ -48,6 +62,19 @@ export class NativeDatabase {
       const result = this.database.prepare("SELECT changes() AS changes").get();
       this.rowsModified = Number(result?.changes ?? 0);
     });
+    if (!this.readOnly && !this.namedCommandActive) {
+      if (!/^\s*(?:BEGIN|COMMIT|END|ROLLBACK|SAVEPOINT|RELEASE)\b/i.test(sql) && isMutatingSQL(sql)) this.pendingMutation = true;
+      if (!this.database.isTransaction && this.pendingMutation) {
+        this.pendingMutation = false;
+        const rollback = /^\s*ROLLBACK(?:\s+TRANSACTION)?\s*;?\s*$/i.test(sql);
+        if (!rollback && (this.pendingTables.size || !this.database.setAuthorizer)) {
+          const tables = this.database.setAuthorizer && !this.pendingTables.has("sqlite_master") ? [...this.pendingTables] : undefined;
+          invalidateDatabaseQueries(this.path, undefined, undefined, tables);
+        }
+        this.pendingTables.clear();
+      }
+    }
+    return result;
   }
 
   setWriteBlocked(blocked) {
@@ -111,6 +138,12 @@ export class NativeDatabase {
     this.observability.resetEventLoopDelay();
   }
 
+  get inTransaction() { return this.database.isTransaction; }
+
+  readVersion() {
+    return this.get("PRAGMA data_version").data_version;
+  }
+
   getRowsModified() {
     return this.rowsModified;
   }
@@ -172,6 +205,7 @@ function isMutatingSQL(sql) {
 // Preserve the original Error and stack; never log SQL text or bound values.
 function withDatabasePath(error, path) {
   if (error && typeof error === "object") {
+    try { if (isSqliteLockError(error)) error.storageBusy = true; } catch { /* Preserve driver errors. */ }
     try { Object.defineProperty(error, "databasePath", { value: path, configurable: true }); }
     catch { /* Diagnostics must not replace the original failure. */ }
   }

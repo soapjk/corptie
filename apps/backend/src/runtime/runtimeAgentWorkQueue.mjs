@@ -9,7 +9,7 @@ import { normalizeSessionMessageLatencyTrace, logSessionMessageLatency } from ".
 // Runtime membership is local. Ownership, policy, dispatch intent and outcomes
 // are fixed transactional commands in the database Worker.
 export function createRuntimeAgentWorkQueue({
-  store, sessionChannelService,
+  store, sessionChannelService, publishLiveTerminal = () => {},
   inspectCollaborationSession,
   scheduleAgentWorkDrain, dispatchSessionChannelDelivery, sendUnifiedSessionMessage,
   syncSessionChannelDeliveriesIntoAgentWorkQueue,
@@ -43,9 +43,12 @@ export function createRuntimeAgentWorkQueue({
     // Each RPC is bounded; no global scan or unbounded IN clause can hold the writer.
     const pages = [];
     for (let offset = 0; offset < Math.max(1, ids.length); offset += 1000) {
-      pages.push(await store.readRuntimeQueueSnapshot(sessionId, ids.slice(offset, offset + 1000)));
+      const page = ids.slice(offset, offset + 1000);
+      pages.push(offset === 0 && liveSessions.get(sessionId)?.waitingForPrior
+        ? await store.readRuntimeQueueSnapshot(sessionId, page, true)
+        : await store.readRuntimeQueueSnapshot(sessionId, page));
     }
-    const result = pages.at(-1);
+    const result = pages[0];
     if (result.running) watchedSessions.add(sessionId);
     else watchedSessions.delete(sessionId);
     result.queued = pages.flatMap(page => page.queued).sort((a, b) =>
@@ -144,8 +147,10 @@ export function createRuntimeAgentWorkQueue({
     const status = terminalStatus.get(event?.type);
     if (!status || !event.turnId || event.bindingId !== entry.reference.bindingId
         || event.routingVersion !== entry.reference.routingVersion) return;
-    if (!entry.turnId) entry.earlyEnds.set(event.turnId, status);
-    else if (entry.turnId === event.turnId) finishLiveTurn(lane, entry, status);
+    if (!entry.turnId) entry.earlyEnds.set(event.turnId, event);
+    else if (entry.turnId === event.turnId) finishLiveTurn(lane, entry, event);
+    else return false;
+    return true;
   }
 
   function advanceLive(lane, persistence) {
@@ -162,7 +167,9 @@ export function createRuntimeAgentWorkQueue({
     }).catch(() => {});
   }
 
-  function finishLiveTurn(lane, entry, status) {
+  function finishLiveTurn(lane, entry, event) {
+    publishLiveTerminal(entry.reference, event);
+    const status = terminalStatus.get(event.type);
     const persisted = entry.finished.then(() => store.projectLiveMessageEnd(lane.sessionId, entry.task.taskId,
       entry.reference.bindingId, entry.turnId, status));
     advanceLive(lane, persisted);
@@ -191,9 +198,9 @@ export function createRuntimeAgentWorkQueue({
     });
     submitted.promise.then(result => {
       entry.turnId = result.turnId ?? result.turn?.id;
-      const status = entry.earlyEnds.get(entry.turnId);
+      const terminal = entry.earlyEnds.get(entry.turnId);
       entry.earlyEnds.clear();
-      if (status) finishLiveTurn(lane, entry, status);
+      if (terminal) finishLiveTurn(lane, entry, terminal);
     }, error => {
       if (error.dispatchState === "not_sent" || error.dispatchState === "not_dispatched")
         advanceLive(lane, entry.finished.catch(() => {}));
@@ -219,7 +226,7 @@ export function createRuntimeAgentWorkQueue({
           liveSessions.set(sessionId, owner);
           physicalRoutes.set(owner.key, owner);
         }
-        if (owner.current) owner.waiting.splice(index, 0, entry);
+        if (owner.current || owner.waitingForPrior) owner.waiting.splice(index, 0, entry);
         else startLive(owner, entry);
       }
       throw error;
@@ -262,16 +269,17 @@ export function createRuntimeAgentWorkQueue({
     let lane = liveSessions.get(sessionId);
     if (ordinaryDispatch && lane && lane.key !== routeKey(reference))
       throw Object.assign(new Error("Previous Session binding still has live work."), {code:"SESSION_BINDING_CHANGED", dispatchState:"not_sent"});
-    if (ordinaryDispatch && (lane || (!ordinaryDispatch.busy && !draining.has(sessionId)
-        && !queuedBySession.has(sessionId) && !watchedSessions.has(sessionId) && !pendingSettlements.has(sessionId)))) {
+    if (ordinaryDispatch) {
       assertBindingCurrent();
       if (!lane) {
-        lane = {sessionId, key:routeKey(reference), current:null, waiting:[], tail:Promise.resolve()};
+        const waitingForPrior = ordinaryDispatch.busy || draining.has(sessionId) || queuedBySession.has(sessionId)
+          || watchedSessions.has(sessionId) || pendingSettlements.has(sessionId);
+        lane = {sessionId, key:routeKey(reference), current:null, waiting:[], waitingForPrior, tail:Promise.resolve()};
         liveSessions.set(sessionId, lane);
         physicalRoutes.set(lane.key, lane);
       }
       const {clientReceipt, ...source} = input.source;
-      const queued = Boolean(lane.current);
+      const queued = Boolean(lane.current || lane.waitingForPrior);
       const task = {kind:"user", sessionId, taskId:input.messageId, agentId:input.agentId,
         status:queued ? "queued" : "running", createdAt:input.createdAt, text:input.text, source};
       const entry = {input, reference, assertBindingCurrent, ordinaryDispatch, superAgentEnabled,
@@ -280,6 +288,10 @@ export function createRuntimeAgentWorkQueue({
         entry.projection = persistLiveAdmission({...input, source:{...input.source, liveDispatchReserved:true}}, {requireBoundRole:true});
         entry.projection.catch(error => logError("agent-work.persist-queued-admission", error, {sessionId,taskId:task.taskId}));
         lane.waiting.push(entry);
+        if (lane.waitingForPrior) {
+          watchedSessions.add(sessionId);
+          scheduleAgentWorkDrain?.(sessionId, source.latencyTrace, task.taskId);
+        }
       } else startLive(lane, entry);
       onScheduled?.();
       if (!queued) {
@@ -287,20 +299,9 @@ export function createRuntimeAgentWorkQueue({
       }
       return {inserted:true, memoryAccepted:true, task, projection:entry.projection};
     }
-    if (lane || ordinaryDispatch?.busy || draining.has(sessionId) || queuedBySession.has(sessionId) ||
+    if (lane || draining.has(sessionId) || queuedBySession.has(sessionId) ||
         watchedSessions.has(sessionId) || pendingSettlements.has(sessionId)) {
-      if (!ordinaryDispatch) return scheduled(store.admitUserMessage(input, { requireBoundRole: true }));
-      assertBindingCurrent();
-      const { clientReceipt, ...source } = input.source;
-      const task = { kind: "user", sessionId, taskId: input.messageId, agentId: input.agentId,
-        status: "queued", createdAt: input.createdAt, text: input.text, source };
-      const projection = scheduled(persistLiveAdmission(input, { requireBoundRole: true }));
-      projection.then(result => {
-        if (result.task?.status !== "queued") return;
-        registerRuntimeQueuedWork(sessionId, task.taskId, superAgentEnabled);
-        scheduleAgentWorkDrain(sessionId, source.latencyTrace, task.taskId);
-      }).catch(error => logError("agent-work.persist-queued-admission", error, {sessionId,taskId:task.taskId}));
-      return { inserted: true, memoryAccepted: true, task, projection };
+      return scheduled(store.admitUserMessage(input, { requireBoundRole: true }));
     }
     draining.add(sessionId);
     let dispatch;
@@ -322,7 +323,7 @@ export function createRuntimeAgentWorkQueue({
     }
   }
   async function drainAgentWork(sessionId) {
-    if (liveSessions.has(sessionId) || draining.has(sessionId)) return;
+    if ((liveSessions.has(sessionId) && !liveSessions.get(sessionId).waitingForPrior) || draining.has(sessionId)) return;
     draining.add(sessionId);
     try {
       let result;
@@ -366,6 +367,24 @@ export function createRuntimeAgentWorkQueue({
       const recovered = await store.recoverRuntimeQueueOperation(state.running, state.runIdentity);
       if (recovered?.status === 'queued') registerRuntimeQueuedWork(sessionId, recovered.taskId);
       return;
+    }
+    const lane = liveSessions.get(sessionId);
+    if (lane?.waitingForPrior) {
+      watchedSessions.add(sessionId);
+      const reserved = new Set(lane.waiting.map(entry => entry.task.taskId));
+      state.queued = state.queued.filter(task => !reserved.has(task.taskId));
+      if (!state.queued.length) {
+        if (state.priorUnsettled) return;
+        if (sessionHasActiveRun(state.session) && !["idle", "stopped"].includes(await inspect(sessionId, state))) {
+          watchedSessions.add(sessionId);
+          return;
+        }
+        lane.waitingForPrior = false;
+        const next = lane.waiting.shift();
+        if (next) startLive(lane, next);
+        else advanceLive(lane, lane.tail);
+        return;
+      }
     }
     if (!state.boundAgent) { await wait(state, dispatchBlocked('SESSION_ROLE_UNBOUND', 'blocked')); return; }
     let next = null, claimed = null, host;

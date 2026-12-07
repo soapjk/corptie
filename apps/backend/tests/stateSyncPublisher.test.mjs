@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createStateSyncPublisher } from "../src/application/stateSyncPublisher.mjs";
+import { mapClaudeTurnSettled, mapCodexProviderNotification, mapOpenClackyProviderChange } from "../src/application/providerEventEnvelope.mjs";
+
 
 function fixture() {
   const timers = [];
@@ -113,4 +115,50 @@ test('late reads do not resurrect disconnected streams or regress a replaced cur
  resolve({baseRevision:1,revision:4,upserts:{sessions:[]}});await publishing;
  assert.deepEqual(first.frames,[]);assert.equal(f.publisher.stateSyncClients.has(first.response),false);
  assert.deepEqual(second.frames,[]);assert.equal(f.publisher.stateSyncClients.get(second.response),8);
+});
+
+test("terminal events reach both live subscribers while a durable read is blocked", async () => {
+  const blocked = Promise.withResolvers();
+  const publisher = createStateSyncPublisher({
+    readService: () => ({ changesAfter: () => blocked.promise }),
+    readRevision: () => 2, invalidateDevices() {}, recordSessionDiagnostic() {}
+  });
+  const receivers = [[], []];
+  for (const frames of receivers) {
+    const response = { write: frame => frames.push(frame) };
+    publisher.attachLiveState(response);
+    publisher.stateSyncClients.set(response, 1);
+  }
+  const publishing = publisher.publishStateChangesIfNeeded();
+  await Promise.resolve();
+  const reference = { sessionId: "session", bindingId: "binding", routingVersion: 3 };
+  publisher.publishLiveTerminal(reference, { ...reference, type: "turn.completed", turnId: "turn" });
+  for (const frames of receivers) {
+    assert.equal(frames.length, 1);
+    assert.match(frames[0], /^event: session-terminal\n/);
+    assert.match(frames[0], /"turnId":"turn"/);
+  }
+  blocked.resolve({ revision: 2, baseRevision: 1, upserts: {} });
+  await publishing;
+});
+
+test("shared terminal publication accepts all three Provider envelopes and rejects a stale binding", () => {
+  const mappings = {
+    "codex-app-server": binding => mapCodexProviderNotification({ binding, message: {
+      method: "turn/completed", params: { threadId: binding.providerSessionId, turn: { id: "A", status: "completed" } }
+    } }),
+    "claude-sdk": binding => mapClaudeTurnSettled({ binding, event: { turnId: "A", status: "completed" } }),
+    openclacky: binding => mapOpenClackyProviderChange({ binding, change: { event: { type: "task_finished", turn_id: "A" } } })
+  };
+  for (const [providerId, map] of Object.entries(mappings)) {
+    const frames = [];
+    const publisher = createStateSyncPublisher({});
+    publisher.attachLiveState({ write: frame => frames.push(frame) });
+    const binding = { providerId, providerSessionId: "native", sessionId: "session", bindingId: "binding", routingVersion: 2 };
+    publisher.publishLiveTerminal(binding, map({ ...binding, routingVersion: 1 }));
+    assert.deepEqual(frames, []);
+    publisher.publishLiveTerminal(binding, map(binding));
+    assert.equal(frames.length, 1, providerId);
+    assert.match(frames[0], /"status":"completed"/);
+  }
 });

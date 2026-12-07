@@ -7,7 +7,6 @@ import { CollaborationRouter } from "../application/collaborationRouter.mjs";
 import { readMcpInteractionRoute, createMcpInteractionItem, settleMcpInteractionItem } from "./mcpInteractionDomain.mjs";
 import { McpRegistryDatabase } from "./mcpRegistryDatabase.mjs";
 import { PlatformConfirmationService } from "../application/platformConfirmationService.mjs";
-import { BenchmarkControlStore } from "../benchmark/controlStore.mjs";
 import { ensureBuiltinComputerUse, reconcileInterruptedSkillInstallations } from "./startupCatalogDomain.mjs";
 import { readBootstrapCandidates } from "./toolBootstrapCandidates.mjs";
 import { codexAppliedToolProofIsCurrent } from "../application/codexToolPlanConfirmation.mjs";
@@ -227,7 +226,7 @@ handlers = {
     return previous ? store.getProviderThreadBinding(previous.source_thread_id)?.providerSessionId ?? null : null;
   },
   rankCollaborationResources: input => new CollaborationRouter({store}).route(input),
-  initializeBenchmarkSchema() { new BenchmarkControlStore({store}).initialize(); return true; },
+  initializeBenchmarkSchema() { store.createBenchmarkControlStore().initialize(); return true; },
   ensureBuiltinComputerUse: config => ensureBuiltinComputerUse(store, config),
   reconcileInterruptedSkillInstallations: () => reconcileInterruptedSkillInstallations(store),
   issuePlatformConfirmation: input => new PlatformConfirmationService({store}).issue(input),
@@ -359,6 +358,8 @@ function runDeferredWriteMaintenance() {
 if (initialized) parentPort.on("message", message => {
   if (message?.type !== "execute" || typeof message.requestId !== "string") return;
   let committed = false;
+  store.db.namedCommandActive = true;
+  store.db.trackDependencies();
   notifications = { stateDirty: false, timelines: new Map(), items: new Map(), productEvents: [] };
   try {
     const operation = requireStoreDomainOperation(message.method,
@@ -425,7 +426,7 @@ if (initialized) parentPort.on("message", message => {
         committed ? { committed: true, retryable: false } : {});
     }
     parentPort.postMessage({ type: "result", requestId: message.requestId, committed,
-      timings: { databaseMs, serializationMs: Math.round(serializationMs + performance.now() - beforePayload), resultBytes: payload.byteLength },
+      readTables: store.db.dependencies("read"), timings: { databaseMs, serializationMs: Math.round(serializationMs + performance.now() - beforePayload), resultBytes: payload.byteLength },
       notifications: committed ? committedNotifications(message.method) : undefined, payload }, [payload.buffer]);
   } catch (error) {
     if (error?.databaseConnectionInvalid) {
@@ -440,7 +441,7 @@ if (initialized) parentPort.on("message", message => {
     parentPort.postMessage({ type: "result", requestId: message.requestId, committed,
       notifications: committed ? committedNotifications(message.method) : undefined,
       error: serializeError(error) });
-  } finally { notifications = null; }
+  } finally { notifications = null; store.db.namedCommandActive = false; }
 });
 
 function readSnapshot(execute) {
@@ -494,6 +495,8 @@ function refreshGatewaySessions() {
 function committedNotifications(method) {
   const feishuAssignmentsChanged = ["assignFeishuSession", "releaseFeishuAssignment", "deleteFeishuBot", "revokeFeishuBinding", "updateFeishuBindingChat", "updateFeishuBot"].includes(method);
   if (feishuAssignmentsChanged) refreshGatewaySessions();
-  return { feishuAssignmentsChanged,
+  const writeTables = store.db.dependencies("write");
+  const stateProjectionChanged = writeTables ? writeTables.includes("state_sync_clock") || writeTables.includes("state_change_log") : true;
+  return { writeTables, stateProjectionChanged, feishuAssignmentsChanged,
     stateDirty: !["advanceSessionErasure","drainSessionErasurePage","markSessionMessagesRead","drainArtifactIndexJobs","appendArtifactSearchBody"].includes(method) || notifications.stateDirty, timelines: [...notifications.timelines.values()].map(change => notifications.items.has(change.sessionId) ? {...change, items: [...notifications.items.get(change.sessionId).values()]} : change), productEvents: notifications.productEvents };
 }

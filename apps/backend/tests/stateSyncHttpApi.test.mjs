@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { EventEmitter } from "node:events";
 import { handleStateSyncHttpRequest } from "../src/application/stateSyncHttpApi.mjs";
+import { createStateSyncPublisher } from "../src/application/stateSyncPublisher.mjs";
 
 function fixture() {
   const timers = [];
@@ -85,16 +86,15 @@ test("state event delivery tracks the revision actually sent and closes cleanly"
   }
 });
 
-test("state initialization failure returns JSON before opening a stream", async () => {
+test("a failed catch-up keeps the live stream connected and reports synchronization pending", async () => {
   const f = fixture();
   f.dependencies.stateSyncService.changesAfter = () => ({ snapshotRequired: true });
   f.dependencies.stateSyncService.snapshot = () => { throw new Error("not ready"); };
-  const { response } = (await f.dispatch("/state/events"));
-  assert.equal(response.status, 503);
-  assert.equal(response.body.code, "STATE_SNAPSHOT_FAILED");
-  assert.equal(response.headers, undefined);
+  const { request, response } = await f.dispatch("/state/events");
+  assert.equal(response.status, 200);
+  assert.match(response.chunks.join(""), /event: state-sync-pending/);
   assert.equal(f.dependencies.stateSyncClients.size, 0);
-  assert.deepEqual(f.timers, []);
+  request.emit("close");
 });
 
 test("a successful snapshot is the only signal that releases first-screen maintenance", async () => {
@@ -126,3 +126,31 @@ test("diagnostics remain opt-in and snapshot-required changes retain HTTP 410", 
   assert.equal((await f.dispatch("/state/events", "POST")).handled, false);
   assert.equal((await f.dispatch("/other")).handled, false);
 });
+
+for (const blockedPhase of ["changes", "snapshot"]) {
+  test(`two streams receive and replay terminal frames while ${blockedPhase} is blocked`, async () => {
+    const f = fixture();
+    const gate = Promise.withResolvers();
+    const changes = { baseRevision: 8, revision: 9, snapshotRequired: blockedPhase === "snapshot" };
+    f.dependencies.stateSyncService.changesAfter = () => blockedPhase === "changes" ? gate.promise : changes;
+    f.dependencies.stateSyncService.snapshot = () => gate.promise;
+    const publisher = createStateSyncPublisher({ invalidateDevices() {} });
+    f.dependencies.attachLiveState = publisher.attachLiveState;
+    const a = await f.dispatch("/state/events?after=8");
+    const b = await f.dispatch("/state/events?after=8");
+    const route = { sessionId: "session", bindingId: "binding", routingVersion: 2 };
+    publisher.publishLiveTerminal(route, { ...route, type: "turn.completed", turnId: "turn" });
+    for (const { response } of [a, b]) {
+      assert.equal(response.frames.length, 0);
+      assert.match(response.chunks.join(""), /event: session-terminal\ndata: .*"status":"completed"/);
+    }
+    a.request.emit("close");
+    const reconnected = await f.dispatch("/state/events?after=8");
+    assert.match(reconnected.response.chunks.join(""), /event: session-terminal/);
+    gate.resolve(blockedPhase === "changes" ? changes : { revision: 9 });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(reconnected.response.frames[0].data.revision, 9);
+    b.request.emit("close");
+    reconnected.request.emit("close");
+  });
+}

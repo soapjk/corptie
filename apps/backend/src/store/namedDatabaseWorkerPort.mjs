@@ -1,3 +1,4 @@
+import { timelineWriteSession } from "./queryCachePolicy.mjs";
 import { deserializeStoreDomainError as fromWire } from "./storeDomainErrorWire.mjs";
 import { randomUUID } from "node:crypto";
 import { storeDomainError, validateStoreDomainArguments } from "./storeDomainContract.mjs";
@@ -331,7 +332,7 @@ export class NamedDatabaseQueue {
       return;
     }
     if (this.kind === "write" && slot.ready && message?.type === "indexTimelineChanged") {
-      notify(this.options.committed, {stateDirty: false, timelines: [message.change]});
+      notify(this.options.committed, {method: "quickMessageIndexChanged", writeTables: ["quick_message_build_v1", "quick_message_revisions_v1", "quick_message_stats_v1"], stateDirty: false, timelines: [message.change]});
       return;
     }
     if (this.kind === "write" && message?.type === "artifactIndexChanged") { this.options.onArtifactIndexChanged?.(); return; }
@@ -350,7 +351,10 @@ export class NamedDatabaseQueue {
         this.reportSlow(request, { outcome: "slow_execution", queueWaitMs: request.queueWaitMs ?? 0, executionMs, ...message.timings });
       }
     }
-    if (this.kind === "write" && message.committed) notify(this.options.committed, message.notifications);
+    if (this.kind === "write" && message.committed) {
+      notify(this.options.committed, { ...message.notifications, method: request.method,
+        cacheSessionId: timelineWriteSession(request.method, request.args) });
+    }
     if (message.error) request.finish(fromWire(message.error));
     else {
       try {
@@ -358,6 +362,7 @@ export class NamedDatabaseQueue {
         const value = JSON.parse(new TextDecoder().decode(message.payload)).value;
         const decodeMs = Math.round(performance.now() - started);
         if (decodeMs >= this.slowOperationMs) this.reportSlow(request, { outcome: "slow_decode", decodeMs, ...message.timings });
+        request.options.onReadTables?.(message.readTables);
         request.finish(null, value);
       }
       catch {

@@ -13,7 +13,7 @@ export function readDetailDocumentScope(store, id, coordinationState, bindingOnl
       bindingId: logical?.activeBinding?.bindingId ?? null, task: rawTask, project: projectId ? { id: projectId } : null };
   }
   const task = rawTask ? { ...rawTask,
-    coordinationProgress: store.db && store.selectOne ? coordinationProgressFor(store).latest(rawTask.id) : null,
+    coordinationProgress: store.storageOpen && store.records?.coordinationProgress ? coordinationProgressFor(store).latest(rawTask.id) : null,
     coordinationExecution: coordinationState?.(session.id, logicalSessionId) ?? null,
     coordinationDispatches: store.listTaskCoordinationDispatches?.(rawTask.id) ?? [] } : null;
   const projectId = task?.project_id ?? session.projectId;

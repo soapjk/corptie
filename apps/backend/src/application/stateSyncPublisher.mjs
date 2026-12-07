@@ -1,11 +1,61 @@
 import {deliveredStateRevision} from './stateSyncService.mjs';
 
+// A matching in-flight turn remains authoritative for its own terminal after
+// readiness invalidation. Other events can only use a currently verified route.
+export function routeLiveProviderTerminal(providerId, physicalId, envelopeFor, receiveLiveProviderEvent, readiness, publish) {
+  if (receiveLiveProviderEvent(providerId, physicalId, envelopeFor)) return;
+  const reference = readiness?.activeProviderReference(providerId, physicalId);
+  if (reference) publish(reference, envelopeFor(reference));
+}
+
 export function createStateSyncPublisher({
   readService, readRevision, invalidateDevices, recordSessionDiagnostic,
   scheduleTimeout = setTimeout, cancelTimeout = clearTimeout,
   warn = message => console.warn(message)
 }) {
   const stateSyncClients = new Map();
+  const liveStateClients = new Map();
+  let liveStreamSequence = 0;
+  const liveTerminals = new Map();
+
+  function writeLive(response, name, payload) {
+    if (response.destroyed) return false;
+    try {
+      response.write(`event: ${name}\ndata: ${JSON.stringify(payload)}\n\n`);
+      return true;
+    } catch (error) {
+      warn(`[state-sync] live write failed code=${error.code ?? "unknown"}`);
+      return false;
+    }
+  }
+
+  function attachLiveState(response) {
+    const subscriptionId = String(++liveStreamSequence);
+    liveStateClients.set(response, subscriptionId);
+    for (const terminal of liveTerminals.values()) {
+      writeLive(response, "session-terminal", { ...terminal, subscriptionId });
+    }
+    return () => liveStateClients.delete(response);
+  }
+
+  function publishLiveTerminal(reference, event) {
+    const status = { "turn.completed": "completed", "turn.failed": "failed", "turn.cancelled": "cancelled" }[event?.type];
+    const sessionId = reference.sessionId;
+    if (!status || !event.turnId || event.bindingId !== reference.bindingId ||
+        event.routingVersion !== reference.routingVersion) return;
+    const terminal = { sessionId, bindingId: reference.bindingId, turnId: event.turnId, status };
+    const key = JSON.stringify([sessionId, terminal.bindingId, terminal.turnId]);
+    if (liveTerminals.has(key)) return;
+    liveTerminals.set(key, terminal);
+    if (liveTerminals.size > 4096) liveTerminals.delete(liveTerminals.keys().next().value);
+    for (const [response, subscriptionId] of liveStateClients) {
+      if (writeLive(response, "session-terminal", { ...terminal, subscriptionId })) {
+        recordSessionDiagnostic?.(sessionId, "liveTerminalPublished", {
+          subscriptionId, turnId: terminal.turnId, status
+        });
+      } else liveStateClients.delete(response);
+    }
+  }
   let stateSyncPublishTimer = null, publishing = null, publishAgain = false;
   function writeStateSyncFrame(response, name, data) {
     response.write(`id: ${data.revision}\nevent: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
@@ -63,5 +113,5 @@ export function createStateSyncPublisher({
     if (stateSyncPublishTimer) cancelTimeout(stateSyncPublishTimer);
     stateSyncPublishTimer = null;
   }
-  return {stateSyncClients, writeStateSyncFrame, publishStateChangesIfNeeded, scheduleStateSyncPublish, cancelPendingPublish};
+  return {stateSyncClients, attachLiveState, publishLiveTerminal, writeStateSyncFrame, publishStateChangesIfNeeded, scheduleStateSyncPublish, cancelPendingPublish};
 }

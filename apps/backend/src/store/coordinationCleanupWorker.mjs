@@ -14,6 +14,8 @@ try {
   parentPort.postMessage({type:'ready'});
 } catch(error) { parentPort.postMessage({type:'fatal',error:serialize(error)}); }
 parentPort.on('message', ({requestId,operation,input}) => {
+  db.trackDependencies();
+  db.namedCommandActive = true;
   try {
     if(operation!=='coordinationCleanupPage' || !tables.has(input.table)) throw new Error('Unsupported cleanup operation');
     const column=input.table==='session_context_references'?'owner_session_id':'session_id';
@@ -28,7 +30,8 @@ parentPort.on('message', ({requestId,operation,input}) => {
       db.run('COMMIT');
     } catch(error) { db.run('ROLLBACK'); throw error; }
     const payload=new TextEncoder().encode(JSON.stringify(result));
-    parentPort.postMessage({type:'result',requestId,payload},[payload.buffer]);
+    parentPort.postMessage({type:'result',requestId,payload, readTables: db.dependencies("read"), writeTables: db.dependencies("write")},[payload.buffer]);
   } catch(error) { parentPort.postMessage({type:'result',requestId,error:serialize(error)}); }
+  finally { db.namedCommandActive = false; }
 });
 function serialize(error) { return {name:error.name,message:error.message,code:error.code,statusCode:error.statusCode}; }

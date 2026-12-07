@@ -54,9 +54,7 @@ export class ProviderEventProjector {
     // to it or to later work. Only use exact Turn associations in that case.
     const exactDelivery = event.turnId && this.store.getMessageDeliveryForProviderTurn?.(sessionId, event.bindingId, event.turnId);
     const exactTask = event.turnId && this.store.getAgentTaskForTurn?.(sessionId, event.turnId);
-    const ambiguous = event.turnId && (!exactDelivery || !exactTask) && this.store.selectOne?.(
-      `SELECT 1 FROM agent_operations WHERE session_id=? AND status='failed' AND target_turn_id IS NULL
-       AND json_extract(source_json,'$.dispatchBlock.code')='RECEIPT_WAIT_ENDED' LIMIT 1`, [sessionId]);
+    const ambiguous = event.turnId && (!exactDelivery || !exactTask) && this.store.records?.providerEventProjector.ambiguousDelivery(sessionId);
     const correlatedDelivery = event.turnId
       ? exactDelivery ?? (!ambiguous && this.store.claimDispatchingMessageDeliveryForProviderTurn?.(
           sessionId,

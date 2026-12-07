@@ -195,18 +195,23 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
       }
       if (!terminalStatuses.has(delivery.status)) store.updateMessageDelivery(delivery.deliveryId, { status });
     },
-    readRuntimeQueueSnapshot(sessionId, taskIds = []) {
+    readRuntimeQueueSnapshot(sessionId, taskIds = [], includePredecessors = false) {
       if (!Array.isArray(taskIds) || taskIds.length > 1000) throw new Error('Runtime queue pages are bounded to 1000 operations.');
       const session = store.getSession(sessionId), logical = store.getLogicalSessionByLegacySessionId(sessionId);
       const running = store.getRunningAgentTaskForSession(sessionId);
+      const prior = includePredecessors ? store.selectAll(`SELECT task_id FROM agent_operations
+        WHERE session_id=? AND status='queued' AND COALESCE(json_extract(source_json,'$.liveDispatchReserved'),0)=0
+        ORDER BY priority DESC,created_at,task_id LIMIT 1000`, [sessionId]) : [];
       const rows = taskIds.length ? store.selectAll(`SELECT task_id FROM agent_operations
         WHERE session_id=? AND status='queued' AND task_id IN (${taskIds.map(() => '?').join(',')})
         ORDER BY CASE WHEN json_extract(source_json,'$.coordinationPurpose')='parent_report' THEN 1 ELSE 0 END,
           priority DESC,created_at ASC,task_id ASC`, [sessionId, ...taskIds]) : [];
       return { session, logical, boundAgent: core.getAgentForSession(sessionId), running,
+        ...(includePredecessors && { priorUnsettled: store.hasUnsettledSessionTurn(sessionId) ||
+          Boolean(store.selectOne("SELECT 1 FROM message_deliveries WHERE session_id=? AND status IN ('dispatching','accepted','processing') LIMIT 1", [sessionId])) }),
         receiptTurnId: recoveredReceiptTurn(running),
         terminal: running ? store.terminalTurnForAgentWork(running) : null,
-        queued: rows.map(row => store.getAgentTask(row.task_id)),
+        queued: [...new Set([...prior, ...rows].map(row => row.task_id))].map(id => store.getAgentTask(id)),
         runIdentity: runtimeQueueRunIdentity(session, logical) };
     },
     decideRuntimeQueueOperation(expected, supportsNoTools = false) {

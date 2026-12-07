@@ -185,3 +185,31 @@ test("ordinary Codex follow-up reaches startTurn with zero application context",
     assert.equal(request.options.additionalContext, undefined);
   }
 });
+
+test("standalone memory audit can finish after Provider acceptance, in stage then settle order", async () => {
+  const gate = Promise.withResolvers(), settled = Promise.withResolvers();
+  const steps = [];
+  const provider = createClaudeAcpProvider({ send: async () => {
+    steps.push("send");
+    return {turnId:"audit-turn", delivery:"accepted"};
+  }});
+  const active = {...reference, providerId:provider.descriptor.id};
+  const service = new SessionApplicationService({
+    registry: new AgentProviderRegistry([provider]), resolveSessionReference: () => active,
+    resolveMessageContext: (_reference, {dispatchAuditRecords}) => {
+      dispatchAuditRecords.push({id:"audit", phase:"recall", diagnostics:{}});
+      return context();
+    },
+    standaloneMemoryAudit: {
+      stage: async () => { await gate.promise; steps.push("stage"); },
+      settle: (_id, ids, status) => { steps.push(status); settled.resolve(ids); }
+    }
+  });
+  service.ensureActiveBindingToolsReady = async () => ({reference:active});
+  try {
+    assert.equal((await service.sendMessage("s", "test")).turnId, "audit-turn");
+    assert.deepEqual(steps, ["send"]);
+  } finally { gate.resolve(); }
+  assert.deepEqual(await settled.promise, ["audit"]);
+  assert.deepEqual(steps, ["send", "stage", "provider_accepted"]);
+});

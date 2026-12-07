@@ -1,7 +1,10 @@
+import { AsyncQueryCache, invalidateDatabaseQueries } from "./queryCache.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
 import os from "node:os";
 import { randomUUID } from "node:crypto";
 import { Worker } from "node:worker_threads";
+
+const WRITE_OPERATIONS = new Set(["drainArtifactIndex", "claimSessionWork", "admitUserMessage", "coordinationCleanupPage"]);
 
 const DEFAULT_POOL_SIZE = Math.max(1, Math.min(4, os.availableParallelism?.() ?? os.cpus().length));
 
@@ -9,6 +12,7 @@ export class DatabaseWorkerPool {
   constructor(options) {
     if (!options?.dbPath) throw new Error("Timeline read pool requires a database path.");
     this.options = options;
+    this.queryCache = new AsyncQueryCache(options.dbPath);
     this.size = Math.max(1, Math.min(16, Number(options.size) || DEFAULT_POOL_SIZE));
     this.maxQueueDepth = Math.max(this.size, Number(options.maxQueueDepth) || 512);
     this.createWorker = options.createWorker ?? (workerData => new Worker(new URL("./timelineReadWorker.mjs", import.meta.url), { workerData }));
@@ -20,11 +24,11 @@ export class DatabaseWorkerPool {
     for (let index = 0; index < this.size; index += 1) this.#spawn(index);
   }
 
-  readChildArtifacts(input) { return this.#singleFlight("childArtifactSelection", input); }
+  readChildArtifacts(input) { return this.#read("childArtifactSelection", input); }
 
   readSessionMessageReceipt(input) { return this.#singleFlight("sessionMessageReceipt", input); }
 
-  searchArtifactDocuments(input) { return this.#enqueue("searchArtifactDocuments", input); }
+  searchArtifactDocuments(input) { return this.#read("searchArtifactDocuments", input); }
 
   drainArtifactIndex() { return this.#enqueue("drainArtifactIndex", {}); }
 
@@ -38,46 +42,47 @@ export class DatabaseWorkerPool {
     return this.#singleFlight("mailboxDispatchPage", input);
   }
 
-  readExtractionCandidates(input) { return this.#enqueue("memoryCandidates", input); }
+  readExtractionCandidates(input) { return this.#read("memoryCandidates", input); }
 
   readMemoryMessageWindow(input) {
-    return this.#singleFlight("memoryMessageWindow", input);
+    return this.#read("memoryMessageWindow", input);
   }
 
   readStoredTimelineSnapshot(input) {
-    return this.#singleFlight("storedTimelineSnapshot", input);
+    return this.#read("storedTimelineSnapshot", input);
   }
 
   readTimelineHistoryPage(input) {
-    return this.#singleFlight("timelineHistoryPage", input);
+    return this.#read("timelineHistoryPage", input);
   }
 
   readTimelineWindow(input) {
-    return this.#singleFlight("timelineWindow", input);
+    return this.#read("timelineWindow", input);
   }
 
   readTimelineChanges(input) {
-    return this.#singleFlight("timelineChanges", input);
+    return this.#read("timelineChanges", input);
   }
 
   readUnifiedSearch(input) {
-    return this.#singleFlight("unifiedSearch", input);
+    return this.#read("unifiedSearch", input);
   }
 
   readUserMessageNavigation(input) {
-    return this.#singleFlight("userMessageNavigation", input);
+    return this.#read("userMessageNavigation", input);
   }
 
   readMessageMemoryMarkers(input) {
-    return this.#singleFlight("messageMemoryMarkers", input);
+    return this.#read("messageMemoryMarkers", input);
   }
 
   readQuickMessages(input) {
-    return this.#singleFlight("quickMessages", input);
+    return this.#read("quickMessages", input);
   }
 
   async close() {
     if (this.closing) return;
+    const interruptedWrite = this.slots.some(slot => WRITE_OPERATIONS.has(slot?.request?.operation));
     this.closing = true;
     const error = timelineReadError("Timeline read pool is closing.", "TIMELINE_READ_POOL_CLOSED", 503);
     for (const request of this.queue.splice(0)) request.reject(error);
@@ -89,14 +94,22 @@ export class DatabaseWorkerPool {
     }
     this.inFlightByKey.clear();
     await Promise.allSettled([...this.slots.filter(Boolean).map((slot) => slot.worker.terminate()), ...this.retiringWorkers]);
+    if (interruptedWrite) invalidateDatabaseQueries(this.options.dbPath);
     this.slots = [];
   }
 
-  #singleFlight(operation, input) {
-    const key = `${operation}:${stableInputKey(input)}`;
+  #read(operation, input) {
+    if (this.closing) return this.#enqueue(operation, input);
+    return this.#singleFlight(operation, input, () =>
+      this.queryCache.read(operation, [input], onReadTables => this.#enqueue(operation, input, onReadTables)));
+  }
+
+  #singleFlight(operation, input, load = () => this.#enqueue(operation, input)) {
+    const generation = this.queryCache.versionFor(operation, [input]);
+    const key = `${operation}:${generation}:${stableInputKey(input)}`;
     const existing = this.inFlightByKey.get(key);
     if (existing) return existing;
-    const request = this.#enqueue(operation, input);
+    const request = load();
     this.inFlightByKey.set(key, request);
     request.finally(() => {
       if (this.inFlightByKey.get(key) === request) this.inFlightByKey.delete(key);
@@ -104,7 +117,7 @@ export class DatabaseWorkerPool {
     return request;
   }
 
-  #enqueue(operation, input) {
+  #enqueue(operation, input, onReadTables) {
     if (this.closing) {
       return Promise.reject(timelineReadError(
         "Timeline read pool is unavailable.",
@@ -124,7 +137,7 @@ export class DatabaseWorkerPool {
     }
     return new Promise((resolve, reject) => {
       const request = {
-        requestId: `timeline-read:${randomUUID()}`, operation, input, enqueuedAt: performance.now(),
+        requestId: `timeline-read:${randomUUID()}`, operation, input, onReadTables, enqueuedAt: performance.now(),
         resolve: value => { clearTimeout(request.queueTimer); resolve(value); },
         reject: error => { clearTimeout(request.queueTimer); reject(error); }
       };
@@ -184,6 +197,7 @@ export class DatabaseWorkerPool {
     }
     if (message?.type !== "result" || message.requestId !== slot.request?.requestId) return;
     const request = slot.request;
+    if (WRITE_OPERATIONS.has(request.operation)) invalidateDatabaseQueries(this.options.dbPath, request.operation, request.input?.sessionId, message.writeTables);
     slot.restartCount = 0;
     const durationMs = performance.now() - request.startedAt;
     const decodeStarted = performance.now();
@@ -192,6 +206,7 @@ export class DatabaseWorkerPool {
     if (message.error) request.reject(errorFromMessage(message.error, "Timeline read failed."));
     else {
       try {
+        request.onReadTables?.(message.readTables);
         request.resolve(JSON.parse(new TextDecoder().decode(message.payload)));
       } catch (error) {
         // Parser messages may contain Timeline bytes; never log that payload.
@@ -213,6 +228,7 @@ export class DatabaseWorkerPool {
 
   async #retire(slot, error, respawn = true) {
     if (this.slots[slot.index] !== slot) return;
+    const interruptedWrite = WRITE_OPERATIONS.has(slot.request?.operation);
     this.slots[slot.index] = null;
     clearTimeout(slot.startupTimer);
     if (slot.request) { clearTimeout(slot.request.timer); slot.request.reject(error); }
@@ -220,6 +236,7 @@ export class DatabaseWorkerPool {
     const termination = slot.worker.terminate().catch(() => {});
     this.retiringWorkers.add(termination);
     await termination;
+    if (interruptedWrite) invalidateDatabaseQueries(this.options.dbPath);
     this.retiringWorkers.delete(termination);
     if (!this.closing && respawn && slot.restartCount < 2) {
       this.#spawn(slot.index, slot.restartCount + 1);

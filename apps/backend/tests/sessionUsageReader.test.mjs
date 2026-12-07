@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createSessionUsageReader } from "../src/application/sessionUsageReader.mjs";
 
-function fixture({ readOnly = false } = {}) {
+function fixture({ readOnly = false, persist = value => value } = {}) {
   const calls = [];
   const stored = { account: { available: true, provider: "test-provider", model: "model", remaining: 10 }, context: { tokens: 5 } };
   const service = { readAccountUsage: async () => stored.account };
@@ -15,7 +15,7 @@ function fixture({ readOnly = false } = {}) {
       } } : null,
       getSessionContextUsage: () => ({ providerId: "test-provider", bindingId: "binding:one", model: stored.contextModel ?? "model", context: stored.context }),
       getProviderModelUsage: () => ({ account: stored.account }),
-      upsertProviderModelUsage: (value) => { calls.push(["persist", value]); return value; }
+      upsertProviderModelUsage: (value) => { calls.push(["persist", value]); return persist(value); }
     },
     sessionApplicationService: service,
     publishTimeline: (id) => calls.push(["publish", id]),
@@ -32,10 +32,10 @@ test("account refresh preserves stored context and publishes only a changed acco
   f.calls.length = 0;
   f.service.readAccountUsage = async () => ({ available: true, remaining: 9 });
   await f.reader.readSessionUsage("one");
-  assert.deepEqual(f.calls.map(([name]) => name), ["persist", "publish"]);
-  assert.equal(f.calls[0][1].providerId, "test-provider");
-  assert.equal(f.calls[0][1].model, "model");
-  assert.deepEqual(f.calls[1], ["publish", "one"]);
+  assert.deepEqual(f.calls.map(([name]) => name), ["publish", "persist"]);
+  assert.equal(f.calls[1][1].providerId, "test-provider");
+  assert.equal(f.calls[1][1].model, "model");
+  assert.deepEqual(f.calls[0], ["publish", "one"]);
 });
 
 test("failed account refresh returns stored quota without writing or publishing", async () => {
@@ -177,4 +177,14 @@ test("desktop, gateway and explicit reads across models share the backend accoun
   scope = "B";
   assert.equal((await reader.getGatewayUsage("first")).available, false);
   assert.equal(reads, 2);
+});
+
+test("a pending usage snapshot is immediately visible to the gateway", async () => {
+  const gate = Promise.withResolvers();
+  const f = fixture({ persist: () => gate.promise });
+  f.service.readAccountUsage = async () => ({ available: true, remaining: 3 });
+  try {
+    assert.equal((await f.reader.readSessionUsage("one")).account.remaining, 3);
+    assert.equal((await f.reader.getGatewayUsage("one")).remaining, 3);
+  } finally { gate.resolve(); }
 });

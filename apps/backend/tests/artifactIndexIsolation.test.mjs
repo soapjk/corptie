@@ -28,3 +28,22 @@ test('Artifact locator uses primary key and FTS rowid; durable coalescing preser
     assert.equal(store.selectOne('SELECT title FROM artifact_search_fts WHERE rowid=?',[locator.fts_rowid]).title,'After');
   } finally {await store.close();await rm(directory,{recursive:true,force:true});}
 });
+
+test("artifact search returns visible matches while usage persistence is held", async () => {
+  const {AsyncArtifactService} = await import("../src/application/asyncArtifactService.mjs");
+  const gate = Promise.withResolvers();
+  const result = { artifact:{artifactId:"one"}, version:{version:1} };
+  const store = {
+    query: async () => ({recordUsage:true, results:[result]}),
+    command: async (method, [{args}]) => {
+      assert.equal(method, "recordArtifactSearchUsage");
+      assert.deepEqual(args[1], [{artifactId:"one",version:1}]);
+      await gate.promise;
+    }
+  };
+  const service = new AsyncArtifactService({store});
+  try {
+    assert.deepEqual(await service.search({sessionId:"one"}, "test"), {results:[result]});
+    assert.equal(service.hostFlights.size, 1);
+  } finally { gate.resolve(); await service.close(); }
+});

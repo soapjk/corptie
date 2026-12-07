@@ -22,5 +22,5 @@ export function historyVisibility(database, alias = "session_items") {
   return `AND NOT (${alias}.type='system' AND ${alias}.title IS 'Claude Code'
     OR ${alias}.type='taskComplete' AND ${alias}.title IS 'Turn failed')
     AND CASE ${alias}.type WHEN 'automationEvent' THEN 0 WHEN 'userMessage' THEN
-      NOT corptie_mailbox_input(${alias}.id,${alias}.session_id,${alias}.raw_metadata_json) ELSE 1 END`;
+      NOT EXISTS (SELECT 1 FROM legacy_mailbox_items m WHERE m.session_id=${alias}.session_id AND m.item_id=${alias}.id) ELSE 1 END`;
 }

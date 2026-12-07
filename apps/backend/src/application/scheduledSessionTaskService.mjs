@@ -17,6 +17,8 @@ const TERMINAL_TASK_STATUSES = new Set(["cancelled", "completed", "expired"]);
 export class ScheduledSessionTaskService {
   constructor(options = {}) {
     this.store = options.store;
+    this.pendingEvents = new Map();
+    this.eventWrites = new Map();
     this.environment = options.environment;
     this.resolveRoute = options.resolveRoute;
     this.resolveActorLogicalSessionId = options.resolveActorLogicalSessionId ?? null;
@@ -52,6 +54,7 @@ export class ScheduledSessionTaskService {
   stop() {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    return Promise.allSettled(this.eventWrites.values());
   }
 
   async create(input, actor) {
@@ -87,7 +90,11 @@ export class ScheduledSessionTaskService {
     await this.#expireDueTasks(this.now());
     const task = await this.#task(taskId);
     await this.#authorize(actor, task.logicalSessionId, "read", task);
-    return { ...task, runs: await this.store.listScheduledSessionRuns(taskId), events: await this.store.listScheduledSessionEvents(taskId) };
+    const runs = await this.store.listScheduledSessionRuns(taskId);
+    const pending = [...this.pendingEvents.values()].filter(event => event.taskId === taskId);
+    const events = await this.store.listScheduledSessionEvents(taskId);
+    const persisted = new Set(events.map(event => event.eventId));
+    return { ...task, runs, events: [...events, ...pending.filter(event => !persisted.has(event.eventId))].slice(-200) };
   }
 
   async list(options = {}, actor) {
@@ -860,7 +867,8 @@ export class ScheduledSessionTaskService {
   }
 
   async #record(type, task, run, actor, payload) {
-    const event = await this.store.recordScheduledSessionEvent({
+    const event = {
+      eventId: randomUUID(),
       taskId: task.taskId,
       runId: run?.runId ?? null,
       type,
@@ -869,8 +877,18 @@ export class ScheduledSessionTaskService {
       payload,
       environment: this.environment,
       createdAt: this.now().toISOString()
-    });
-    await this.onEvent?.(type, { task, run, event, ...payload });
+    };
+    this.pendingEvents.set(event.eventId, event);
+    const previous = this.eventWrites.get(task.taskId) ?? Promise.resolve();
+    const write = previous.then(() => this.store.recordScheduledSessionEvent(event))
+      .catch(error => logError("scheduled-session.event", error, { stage: "persist", taskId: task.taskId }))
+      .finally(() => {
+        this.pendingEvents.delete(event.eventId);
+        if (this.eventWrites.get(task.taskId) === write) this.eventWrites.delete(task.taskId);
+      });
+    this.eventWrites.set(task.taskId, write);
+    void Promise.resolve().then(() => this.onEvent?.(type, { task, run, event, ...payload }))
+      .catch(error => logError("scheduled-session.event", error, { stage: "publish", taskId: task.taskId }));
     return event;
   }
 }

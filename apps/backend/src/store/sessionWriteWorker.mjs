@@ -6,6 +6,8 @@ try {
   parentPort.postMessage({type:'ready'});
 } catch(error) { parentPort.postMessage({type:'fatal',error:serialize(error)}); }
 parentPort.on('message',({requestId,operation,input})=>{
+  store.db.trackDependencies();
+  store.db.namedCommandActive = true;
   try {
     let result;
     if(operation==='admitUserMessage') {
@@ -22,7 +24,8 @@ parentPort.on('message',({requestId,operation,input})=>{
       result=store.runInTransaction(()=>store.claimAgentTask(input.taskId));
     } else throw new Error('Unsupported Session write operation');
     const payload=new TextEncoder().encode(JSON.stringify(result));
-    parentPort.postMessage({type:'result',requestId,payload},[payload.buffer]);
+    parentPort.postMessage({type:'result',requestId,payload, readTables: store.db.dependencies("read"), writeTables: store.db.dependencies("write")},[payload.buffer]);
   } catch(error) { parentPort.postMessage({type:'result',requestId,error:serialize(error)}); }
+  finally { store.db.namedCommandActive = false; }
 });
 function serialize(error) { return {name:error.name,message:error.message,code:error.code,statusCode:error.statusCode}; }

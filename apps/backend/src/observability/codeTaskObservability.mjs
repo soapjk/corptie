@@ -33,7 +33,7 @@ const SAFE_SCALAR_MAX = 256;
 export class CodeTaskObservabilityService {
   constructor({ store, environment = "development", dataRootResolver, resolveArtifactPin, now = () => new Date(),
     quotaBytes, rawTtlDays, summaryTtlDays, maxCleanupEntries = 500, beforeLegacyCutover = null } = {}) {
-    if (!store?.selectOne) throw new Error("CodeTaskObservabilityService requires a Corptie Store.");
+    if (!store?.records?.codeTaskObservability) throw new Error("CodeTaskObservabilityService requires a Corptie Store.");
     if (!new Set(["development", "production", "test"]).has(environment)) throw new Error("Invalid observability environment.");
     this.store = store;
     this.environment = environment;
@@ -54,7 +54,7 @@ export class CodeTaskObservabilityService {
   }
 
   initialize() {
-    if (!this.store.db) throw new Error("CodeTaskObservabilityService requires an initialized Corptie Store.");
+    if (!this.store.storageOpen) throw new Error("CodeTaskObservabilityService requires an initialized Corptie Store.");
     this.#initializeSchema();
     const dependencyManifest = this.manifest.verify();
     try {
@@ -77,11 +77,11 @@ export class CodeTaskObservabilityService {
   eraseSessionFiles(sessionId) {
     if (!this.rawStore) throw storageError("OBSERVATION_DATA_ROOT_UNAVAILABLE");
     while (true) {
-      const rows = this.store.selectAll("SELECT turn_execution_id FROM session_erasure_observations WHERE session_id=? LIMIT 100",[sessionId]);
+      const rows = this.store.records.codeTaskObservability.erasurePage(sessionId);
       if (!rows.length) return;
       for (const row of rows) this.rawStore.remove(row.turn_execution_id);
       this.store.runInTransaction(() => {
-        for (const row of rows) this.store.db.run("DELETE FROM session_erasure_observations WHERE session_id=? AND turn_execution_id=?",[sessionId,row.turn_execution_id]);
+        for (const row of rows) this.store.records.codeTaskObservability.finishErasure(sessionId, row.turn_execution_id);
       });
     }
   }
@@ -109,9 +109,7 @@ export class CodeTaskObservabilityService {
       }
       return { state: "duplicate", observationId: normalized.observationId };
     }
-    const existing = this.store.selectOne(
-      "SELECT canonical_fingerprint FROM observation_correlation_index WHERE observation_id=?", [normalized.observationId]
-    );
+    const existing = this.store.records.codeTaskObservability.fingerprint(normalized.observationId);
     if (existing) {
       if (existing.canonical_fingerprint !== normalized.idempotencyFingerprint) {
         throw codedError("OBSERVATION_ID_CONFLICT", "The Observation id was replayed with different canonical content.", 409);
@@ -147,56 +145,46 @@ export class CodeTaskObservabilityService {
     const summaryHash = sha256(stableStringify(report));
     const completeReport = { ...report, summaryHash };
     const nowIso = this.now().toISOString();
-    this.store.db.run(
-      `INSERT INTO observation_turn_summaries (
-        turn_execution_id,logical_session_id,turn_id,task_id,project_id,repository_id,worktree_id,
-        finalized,ended_at,analysis_version,summary_hash,summary_json,computed_at
-      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
-      ON CONFLICT(turn_execution_id) DO UPDATE SET finalized=excluded.finalized,ended_at=excluded.ended_at,
-        analysis_version=excluded.analysis_version,summary_hash=excluded.summary_hash,summary_json=excluded.summary_json,
-        computed_at=excluded.computed_at`,
-      [row.turn_execution_id, row.logical_session_id, row.turn_id, row.task_id, row.project_id,
-        row.repository_id, row.worktree_id, projection.finalized ? 1 : 0, projection.endedAt,
-        CODE_TASK_ANALYSIS_VERSION, summaryHash, JSON.stringify(completeReport), nowIso]
-    );
-    this.store.db.run(
-      "UPDATE observation_turn_executions SET projection_state=?, status=?, updated_at=? WHERE turn_execution_id=?",
-      [projection.finalized ? "final" : "partial", projection.terminalStatus ?? "running", nowIso, turnExecutionId]
-    );
+    this.store.records.codeTaskObservability.saveSummary({
+      turnExecutionId: row.turn_execution_id,
+      logicalSessionId: row.logical_session_id,
+      turnId: row.turn_id,
+      taskId: row.task_id,
+      projectId: row.project_id,
+      repositoryId: row.repository_id,
+      worktreeId: row.worktree_id,
+      finalized: projection.finalized ? 1 : 0,
+      endedAt: projection.endedAt,
+      analysisVersion: CODE_TASK_ANALYSIS_VERSION,
+      summaryHash,
+      summaryJson: JSON.stringify(completeReport),
+      computedAt: nowIso
+    });
+    this.store.records.codeTaskObservability.settleExecution(projection.finalized ? "final" : "partial", projection.terminalStatus ?? "running", nowIso, turnExecutionId);
     return completeReport;
   }
 
   summary(turnExecutionId, context = {}) {
     const row = this.#executionRow(turnExecutionId);
     this.#authorize(row, context, false);
-    const summary = this.store.selectOne("SELECT summary_json FROM observation_turn_summaries WHERE turn_execution_id=?", [turnExecutionId]);
+    const summary = this.store.records.codeTaskObservability.summaryById(turnExecutionId);
     return summary ? JSON.parse(summary.summary_json) : this.project(turnExecutionId);
   }
 
   latestSummary(logicalSessionId, context = {}) {
-    const row = this.store.selectOne(
-      `SELECT s.summary_json,e.* FROM observation_turn_summaries s JOIN observation_turn_executions e
-       ON e.turn_execution_id=s.turn_execution_id WHERE e.logical_session_id=?
-       ORDER BY COALESCE(s.ended_at,s.computed_at) DESC,e.turn_execution_id DESC LIMIT 1`, [logicalSessionId]
-    );
+    const row = this.store.records.codeTaskObservability.summaryForTurn(logicalSessionId);
     if (!row) return null;
     this.#authorize(row, context, false);
     return JSON.parse(row.summary_json);
   }
 
   executions(logicalSessionId, turnId, context = {}) {
-    const rows = this.store.selectAll(
-      "SELECT * FROM observation_turn_executions WHERE logical_session_id=? AND turn_id=? ORDER BY created_at,turn_execution_id",
-      [logicalSessionId, turnId]
-    );
+    const rows = this.store.records.codeTaskObservability.executions(logicalSessionId, turnId);
     return rows.map((row) => { this.#authorize(row, context, false); return executionProjection(row); });
   }
 
   executionReceiptForTurn(logicalSessionId, turnId, context = {}) {
-    const row = this.store.selectOne(
-      `SELECT * FROM observation_turn_executions WHERE logical_session_id=? AND turn_id=?
-       ORDER BY created_at DESC,turn_execution_id DESC LIMIT 1`, [logicalSessionId, turnId]
-    );
+    const row = this.store.records.codeTaskObservability.latestExecution(logicalSessionId, turnId);
     if (!row) return null;
     this.#authorize(row, context, false);
     return this.#executionReceipt(row);
@@ -270,10 +258,7 @@ export class CodeTaskObservabilityService {
   correlations(turnExecutionId, context = {}) {
     const row = this.#executionRow(turnExecutionId);
     this.#authorize(row, context, false);
-    return { schemaVersion: 4, turnExecutionId, items: this.store.selectAll(
-      `SELECT observation_id AS observationId,operation_kind AS operationKind,operation_id AS operationId,run_id AS runId
-       FROM observation_correlation_index WHERE turn_execution_id=? ORDER BY observed_at_unix_nano,producer_sequence,observation_id`, [turnExecutionId]
-    ).map((item) => ({ ...item, operationRef: item.operationKind ? { kind: item.operationKind, id: item.operationId } : null,
+    return { schemaVersion: 4, turnExecutionId, items: this.store.records.codeTaskObservability.correlations(turnExecutionId).map((item) => ({ ...item, operationRef: item.operationKind ? { kind: item.operationKind, id: item.operationId } : null,
       operationKind: undefined, operationId: undefined })) };
   }
 
@@ -310,48 +295,29 @@ export class CodeTaskObservabilityService {
 
   cleanupCompactSummaries() {
     const cutoff = new Date(this.now().getTime() - this.summaryTtlDays * 86_400_000).toISOString();
-    const rows = this.store.selectAll(
-      "SELECT turn_execution_id FROM observation_turn_summaries WHERE computed_at<? ORDER BY computed_at LIMIT ?",
-      [cutoff, this.maxCleanupEntries]
-    );
-    for (const row of rows) this.store.db.run("DELETE FROM observation_turn_summaries WHERE turn_execution_id=?", [row.turn_execution_id]);
+    const rows = this.store.records.codeTaskObservability.expiredSummaries(cutoff, this.maxCleanupEntries);
+    for (const row of rows) this.store.records.codeTaskObservability.deleteSummary(row.turn_execution_id);
     return rows.length;
   }
 
   finalizeLegacyCutover(turnExecutionId) {
     this.#flushPending();
-    const migration = this.store.selectOne(
-      "SELECT state FROM observation_schema_migrations WHERE migration_id='code_task_observability_v4'"
-    );
+    const migration = this.store.records.codeTaskObservability.migrationState();
     if (migration?.state === "completed") return { state: "completed", idempotentReplay: true };
-    const proof = this.store.selectOne(
-      `SELECT e.turn_execution_id FROM observation_turn_executions e
-       JOIN observation_turn_summaries s ON s.turn_execution_id=e.turn_execution_id
-       JOIN observation_correlation_index c ON c.turn_execution_id=e.turn_execution_id
-       WHERE e.turn_execution_id=? AND s.finalized=1 AND c.producer='provider_event_ingestion' LIMIT 1`,
-      [turnExecutionId]
-    );
+    const proof = this.store.records.codeTaskObservability.cutoverProof(turnExecutionId);
     if (!proof) throw codedError("OBSERVATION_CUTOVER_PROOF_REQUIRED", "A finalized production-path observation is required before legacy cutover.", 409);
     const timestamp = this.now().toISOString();
-    this.store.db.run("BEGIN IMMEDIATE");
+    this.store.records.codeTaskObservability.beginCutover();
     try {
       if (typeof this.beforeLegacyCutover === "function") this.beforeLegacyCutover({ turnExecutionId });
-      this.store.db.run("DROP TABLE IF EXISTS turn_time_summaries");
-      this.store.db.run("DROP TABLE IF EXISTS turn_trace_runs");
-      this.store.db.run(
-        `UPDATE observation_schema_migrations SET state='completed',proof_turn_execution_id=?,completed_at=?,updated_at=?
-         WHERE migration_id='code_task_observability_v4'`,
-        [turnExecutionId, timestamp, timestamp]
-      );
-      this.store.db.run(
-        `INSERT INTO observation_migration_audit (audit_id,migration_id,event,turn_execution_id,created_at)
-         VALUES (?,?,?,?,?)`,
-        [`observation-cutover:${sha256(turnExecutionId)}`, "code_task_observability_v4", "legacy_cutover_completed", turnExecutionId, timestamp]
-      );
-      this.store.db.run("COMMIT");
+      this.store.records.codeTaskObservability.dropTimeSummaries();
+      this.store.records.codeTaskObservability.dropTraceRuns();
+      this.store.records.codeTaskObservability.completeMigration(turnExecutionId, timestamp, timestamp);
+      this.store.records.codeTaskObservability.logCutover(`observation-cutover:${sha256(turnExecutionId)}`, "code_task_observability_v4", "legacy_cutover_completed", turnExecutionId, timestamp);
+      this.store.records.codeTaskObservability.commitCutover();
       return { state: "completed", idempotentReplay: false };
     } catch (error) {
-      this.store.db.run("ROLLBACK");
+      this.store.records.codeTaskObservability.rollbackCutover();
       throw error;
     }
   }
@@ -359,77 +325,23 @@ export class CodeTaskObservabilityService {
   #initializeSchema() {
     // This marker commits atomically with the schema. Existing installations
     // need no DDL/write lock while startup recovery is writing to the Store.
-    if (this.store.selectOne("SELECT 1 FROM sqlite_master WHERE type='table' AND name='observation_schema_migrations'")
-      && this.store.selectOne("SELECT 1 FROM observation_schema_migrations WHERE migration_id='code_task_observability_v4'")) return;
+    if (this.store.records.codeTaskObservability.schemaExists()
+      && this.store.records.codeTaskObservability.migrationExists()) return;
     const timestamp = this.now().toISOString();
-    this.store.db.run("BEGIN IMMEDIATE");
+    this.store.records.codeTaskObservability.beginCutover();
     try {
-      this.store.db.run(`
-      CREATE TABLE IF NOT EXISTS observation_turn_executions (
-        turn_execution_id TEXT PRIMARY KEY, logical_session_id TEXT NOT NULL, turn_id TEXT NOT NULL,
-        project_id TEXT, task_id TEXT, provider_binding_id TEXT NOT NULL, binding_generation INTEGER NOT NULL,
-        repository_id TEXT, worktree_id TEXT, source_commit_oid TEXT, source_tree_oid TEXT,
-        status TEXT NOT NULL DEFAULT 'running', projection_state TEXT NOT NULL DEFAULT 'partial',
-        observation_count INTEGER NOT NULL DEFAULT 0, dropped_event_count INTEGER NOT NULL DEFAULT 0,
-        dropped_reasons_json TEXT NOT NULL DEFAULT '{}', raw_manifest_json TEXT,
-        created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-        UNIQUE(logical_session_id,provider_binding_id,binding_generation,turn_id,turn_execution_id)
-      );
-      CREATE TRIGGER IF NOT EXISTS prevent_erased_observation_execution BEFORE INSERT ON observation_turn_executions
-        WHEN EXISTS(SELECT 1 FROM erased_session_ids WHERE id=NEW.logical_session_id)
-        BEGIN SELECT RAISE(ABORT,'SESSION_PERMANENTLY_DELETED'); END;
-      CREATE INDEX IF NOT EXISTS idx_observation_execution_session_turn
-        ON observation_turn_executions(logical_session_id,turn_id,created_at);
-      CREATE TABLE IF NOT EXISTS observation_correlation_index (
-        observation_id TEXT PRIMARY KEY, turn_execution_id TEXT NOT NULL, logical_session_id TEXT NOT NULL,
-        turn_id TEXT NOT NULL, producer TEXT NOT NULL, producer_sequence INTEGER NOT NULL,
-        observed_at_unix_nano TEXT NOT NULL, operation_kind TEXT, operation_id TEXT, run_id TEXT,
-        canonical_fingerprint TEXT NOT NULL, raw_offset INTEGER NOT NULL, raw_length INTEGER NOT NULL,
-        created_at TEXT NOT NULL,
-        FOREIGN KEY(turn_execution_id) REFERENCES observation_turn_executions(turn_execution_id) ON DELETE CASCADE
-      );
-      CREATE INDEX IF NOT EXISTS idx_observation_correlation_turn
-        ON observation_correlation_index(turn_execution_id,observed_at_unix_nano,producer_sequence,observation_id);
-      CREATE TABLE IF NOT EXISTS observation_turn_summaries (
-        turn_execution_id TEXT PRIMARY KEY, logical_session_id TEXT NOT NULL, turn_id TEXT NOT NULL,
-        task_id TEXT, project_id TEXT, repository_id TEXT, worktree_id TEXT, finalized INTEGER NOT NULL,
-        ended_at TEXT, analysis_version TEXT NOT NULL, summary_hash TEXT NOT NULL, summary_json TEXT NOT NULL,
-        computed_at TEXT NOT NULL,
-        FOREIGN KEY(turn_execution_id) REFERENCES observation_turn_executions(turn_execution_id) ON DELETE CASCADE
-      );
-      CREATE INDEX IF NOT EXISTS idx_observation_summaries_expiry
-        ON observation_turn_summaries(computed_at, turn_execution_id);
-      CREATE INDEX IF NOT EXISTS idx_observation_summary_session ON observation_turn_summaries(logical_session_id,ended_at);
-      CREATE INDEX IF NOT EXISTS idx_observation_summary_task ON observation_turn_summaries(task_id,ended_at);
-      CREATE TABLE IF NOT EXISTS observation_schema_migrations (
-        migration_id TEXT PRIMARY KEY, state TEXT NOT NULL CHECK (state IN ('ready','completed')),
-        proof_turn_execution_id TEXT, started_at TEXT NOT NULL, completed_at TEXT, updated_at TEXT NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS observation_migration_audit (
-        audit_id TEXT PRIMARY KEY, migration_id TEXT NOT NULL, event TEXT NOT NULL,
-        turn_execution_id TEXT, created_at TEXT NOT NULL
-      );
-      `);
-      this.store.db.run(
-        `INSERT INTO observation_schema_migrations (migration_id,state,started_at,updated_at)
-         VALUES ('code_task_observability_v4','ready',?,?) ON CONFLICT(migration_id) DO NOTHING`,
-        [timestamp, timestamp]
-      );
-      this.store.db.run(
-        `INSERT INTO observation_migration_audit (audit_id,migration_id,event,created_at)
-         VALUES ('code-task-observability-v4-ready','code_task_observability_v4','new_path_ready',?)
-         ON CONFLICT(audit_id) DO NOTHING`,
-        [timestamp]
-      );
-      this.store.db.run("COMMIT");
+      this.store.records.codeTaskObservability.createSchema();
+      this.store.records.codeTaskObservability.startMigration(timestamp, timestamp);
+      this.store.records.codeTaskObservability.logMigration(timestamp);
+      this.store.records.codeTaskObservability.commitCutover();
     } catch (error) {
-      this.store.db.run("ROLLBACK");
+      this.store.records.codeTaskObservability.rollbackCutover();
       throw error;
     }
   }
 
   #ensureExecution(observation, authority, nowIso) {
-    const existing = this.store.selectOne("SELECT * FROM observation_turn_executions WHERE turn_execution_id=?", [observation.turnExecutionId]);
+    const existing = this.store.records.codeTaskObservability.execution(observation.turnExecutionId);
     if (existing) {
       if (existing.logical_session_id !== observation.identity.logicalSessionId || existing.turn_id !== observation.identity.turnId
         || existing.provider_binding_id !== observation.identity.providerBindingId
@@ -438,33 +350,33 @@ export class CodeTaskObservabilityService {
       }
       return;
     }
-    this.store.db.run(
-      `INSERT INTO observation_turn_executions (
-        turn_execution_id,logical_session_id,turn_id,project_id,task_id,provider_binding_id,binding_generation,
-        repository_id,worktree_id,source_commit_oid,source_tree_oid,created_at,updated_at
-      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      [observation.turnExecutionId, observation.identity.logicalSessionId, observation.identity.turnId,
-        observation.identity.projectId ?? null, observation.identity.taskId ?? null,
-        observation.identity.providerBindingId, observation.identity.bindingGeneration,
-        observation.identity.repositoryId ?? null, observation.identity.worktreeId ?? null,
-        observation.sourceIdentity?.sourceCommitOid ?? authority.startupBindingReceipt?.sourceCommitOid ?? null,
-        observation.sourceIdentity?.sourceTreeOid ?? authority.startupBindingReceipt?.sourceTreeOid ?? null, nowIso, nowIso]
-    );
+    this.store.records.codeTaskObservability.insertExecution({
+      turnExecutionId: observation.turnExecutionId,
+      logicalSessionId: observation.identity.logicalSessionId,
+      turnId: observation.identity.turnId,
+      projectId: observation.identity.projectId ?? null,
+      taskId: observation.identity.taskId ?? null,
+      providerBindingId: observation.identity.providerBindingId,
+      bindingGeneration: observation.identity.bindingGeneration,
+      repositoryId: observation.identity.repositoryId ?? null,
+      worktreeId: observation.identity.worktreeId ?? null,
+      sourceCommitOid: observation.sourceIdentity?.sourceCommitOid ?? authority.startupBindingReceipt?.sourceCommitOid ?? null,
+      sourceTreeOid: observation.sourceIdentity?.sourceTreeOid ?? authority.startupBindingReceipt?.sourceTreeOid ?? null,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    });
   }
 
   #recordDrop(turnExecutionId, reason, count, nowIso) {
-    const row = this.store.selectOne("SELECT dropped_reasons_json FROM observation_turn_executions WHERE turn_execution_id=?", [turnExecutionId]);
+    const row = this.store.records.codeTaskObservability.dropReasons(turnExecutionId);
     if (!row) return;
     const reasons = parseJson(row.dropped_reasons_json, {}); reasons[reason] = Number(reasons[reason] ?? 0) + count;
-    this.store.db.run(
-      "UPDATE observation_turn_executions SET dropped_event_count=dropped_event_count+?,dropped_reasons_json=?,updated_at=? WHERE turn_execution_id=?",
-      [count, JSON.stringify(reasons), nowIso, turnExecutionId]
-    );
+    this.store.records.codeTaskObservability.recordDrops(count, JSON.stringify(reasons), nowIso, turnExecutionId);
   }
 
   #executionRow(turnExecutionId) {
     this.#flushPending();
-    const row = this.store.selectOne("SELECT * FROM observation_turn_executions WHERE turn_execution_id=?", [turnExecutionId]);
+    const row = this.store.records.codeTaskObservability.execution(turnExecutionId);
     if (!row) throw codedError("TURN_EXECUTION_NOT_FOUND", "Turn execution not found.", 404);
     return row;
   }
@@ -490,21 +402,23 @@ export class CodeTaskObservabilityService {
       for (const { pointer } of batch) this.rawStore.commit(pointer);
       this.store.runInTransaction(() => {
         for (const { normalized, pointer, nowIso } of batch) {
-          this.store.db.run(
-            `INSERT INTO observation_correlation_index (
-              observation_id,turn_execution_id,logical_session_id,turn_id,producer,producer_sequence,observed_at_unix_nano,
-              operation_kind,operation_id,run_id,canonical_fingerprint,raw_offset,raw_length,created_at
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-            [normalized.observationId, normalized.turnExecutionId, normalized.identity.logicalSessionId, normalized.identity.turnId,
-              normalized.producer, normalized.producerSequence, normalized.observedAtUnixNano,
-              normalized.operationRef?.kind ?? null, normalized.operationRef?.id ?? null, normalized.runId ?? null,
-              normalized.idempotencyFingerprint, pointer.offset, pointer.length, nowIso]
-          );
-          this.store.db.run(
-            `UPDATE observation_turn_executions SET observation_count=observation_count+1, raw_manifest_json=?, updated_at=?
-             WHERE turn_execution_id=?`,
-            [JSON.stringify(pointer.manifest), nowIso, normalized.turnExecutionId]
-          );
+          this.store.records.codeTaskObservability.indexCorrelation({
+            observationId: normalized.observationId,
+            turnExecutionId: normalized.turnExecutionId,
+            logicalSessionId: normalized.identity.logicalSessionId,
+            turnId: normalized.identity.turnId,
+            producer: normalized.producer,
+            producerSequence: normalized.producerSequence,
+            observedAtUnixNano: normalized.observedAtUnixNano,
+            operationKind: normalized.operationRef?.kind ?? null,
+            operationId: normalized.operationRef?.id ?? null,
+            runId: normalized.runId ?? null,
+            canonicalFingerprint: normalized.idempotencyFingerprint,
+            rawOffset: pointer.offset,
+            rawLength: pointer.length,
+            createdAt: nowIso
+          });
+          this.store.records.codeTaskObservability.updateExecution(JSON.stringify(pointer.manifest), nowIso, normalized.turnExecutionId);
         }
       });
       for (const { normalized } of batch) this.pendingFingerprints.delete(normalized.observationId);
@@ -537,10 +451,7 @@ export class CodeTaskObservabilityService {
   #contextGrowth(row, observations) {
     const metrics = contextMetrics(observations);
     if (!metrics) return emptyContextGrowth();
-    const previous = this.store.selectOne(
-      `SELECT summary_json FROM observation_turn_summaries WHERE logical_session_id=? AND turn_execution_id<>?
-       ORDER BY COALESCE(ended_at,computed_at) DESC LIMIT 1`, [row.logical_session_id, row.turn_execution_id]
-    );
+    const previous = this.store.records.codeTaskObservability.summaryPage(row.logical_session_id, row.turn_execution_id);
     const previousMetrics = previous ? JSON.parse(previous.summary_json).contextGrowth : null;
     const comparable = previousMetrics && previousMetrics.catalogVersion === metrics.catalogVersion
       && previousMetrics.providerCapabilityRevision === metrics.providerCapabilityRevision;

@@ -1248,3 +1248,20 @@ test("the live authorization card has the committed request identity before its 
   assert.equal(f.service.requestChannel(input).requestId,input.requestId);
   assert.equal(f.service.previewChannelRequest(input),null);
 });
+
+test("a displayed confirmation remains pending when another request opens its channel", async t => {
+  const f = await fixture();
+  t.after(async () => { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); });
+  const input = { requestId: "channel_request:preview", requestingSessionId: "session:a",
+    recipientSessionId: "session:b", body: "Requires my decision", idempotencyKey: "preview" };
+  assert.ok(f.service.previewChannelRequest(input));
+  const other = f.service.requestChannel({ ...input, requestId: "channel_request:other",
+    idempotencyKey: "other", body: "Independent request" });
+  const opened = f.service.confirmRequest(other.requestId);
+  assert.equal(f.service.requestChannel({ ...input, requiresExplicitConfirmation: true }).status, "pending");
+  await f.store.updateSettings({ collaboration: { requireFirstMessageConfirmation: false } });
+  assert.equal(f.service.requestChannel(input).status, "pending");
+  assert.equal(f.service.rejectRequest(input.requestId).status, "rejected");
+  assert.deepEqual(f.service.listMessages(opened.channelId, "session:a").map(message => message.body),
+    ["Independent request"]);
+});

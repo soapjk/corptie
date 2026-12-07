@@ -3,6 +3,17 @@
   "sourceRoots": [
     "apps/backend/src"
   ],
+  "businessRoots": ["apps/backend/src"],
+  "dataAccessPaths": [
+    "apps/backend/src/store",
+    "apps/backend/src/project-code/projectCodeLexicalDatabase.mjs",
+    "apps/backend/src/project-code/projectCodeStartupReceiptRepository.mjs",
+    "apps/backend/src/runIsolation/runIsolationSqlStore.mjs",
+    "apps/backend/src/runIsolation/runIsolationStoreWorker.mjs",
+    "apps/backend/src/runtime/codexStateWorkerOperations.mjs",
+    "apps/backend/src/runtime/dataRootDatabaseOperations.mjs",
+    "apps/backend/src/runtime/projectToolsetOperationWorker.mjs"
+  ],
   "excludedRoots": [
     "apps/backend/src/dsh-adapter/web-dist"
   ],

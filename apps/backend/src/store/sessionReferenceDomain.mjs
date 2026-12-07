@@ -19,7 +19,11 @@ export function getSessionReferenceData(store, requestedSessionId, { includeRead
       tools.providerReceipt?.providerDefinitionsHash, tools.providerReceipt?.providerRevision]) : null;
   }
   if (prepareMessage && logical?.activeBinding?.state === "active" && !logical.transitionState) {
-    data.preparedMessagePolicy = { executionPolicy: coordinationExecutionPolicy(store, logical.logicalSessionId) };
+    const policy = {};
+    policy.executionPolicy = coordinationExecutionPolicy(store, logical.logicalSessionId, delegation => {
+      policy.delegation = {requestId:delegation.requestId, mainSessionId:delegation.mainSessionId, ownerSessionId:delegation.ownerSessionId};
+    });
+    data.preparedMessagePolicy = policy;
   }
   return data;
 }

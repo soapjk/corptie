@@ -5,7 +5,8 @@ import {createClientControlPlaneDatabase} from './clientControlPlaneDatabase.mjs
 import {ClientInventoryDatabase} from './clientInventoryDatabase.mjs';
 import {ClientStateDatabase} from './clientStateDatabase.mjs';
 import {VerificationBudgetDatabaseService} from './verificationBudgetDatabaseService.mjs';
-import {taskLifecycleDispatchBlocker} from '../application/taskLifecycleDispatchBlocker.mjs';
+import {worktreeDispatchBlocker} from "../application/worktreeExecutionBarrier.mjs";
+import {isUserConversation} from "../application/conversationMessage.mjs";
 import {resolveMemorySourceSession} from '../application/memorySourceSession.mjs';
 import {activeStoredSessionProjections,visibleStoredSessionProjections} from '../application/providerSessionProjection.mjs';
 
@@ -71,7 +72,7 @@ export function createClientProjectionDomain(store) {
    const queued=session.deliveryStatus==='queued'?store.listQueuedAgentTasksForSession(session.id,1)[0]:null;
    return {logicalSession:logical,mailbox:logical?(mailbox.get(logical.logicalSessionId)??{pendingCount:0,unreadCount:0}):null,
     verificationPause:budget.pausedForSession(logical?.logicalSessionId??session.id)??budget.pausedForSession(session.id)??null,
-    executionWait:session.deliveryStatus==='queued'?taskLifecycleDispatchBlocker(view,{sessionId:session.id,logicalSession:logical},queued):null,
+    executionWait:queued && !isUserConversation(queued) ? worktreeDispatchBlocker(view,{sessionId:session.id,logicalSession:logical}) : null,
     toolMaterialization:logical?tools.get(logical.logicalSessionId)??null:null};
   };
   const projection=createClientControlPlaneDatabase({store:view,environmentName:input.environment,
@@ -181,13 +182,14 @@ export function createClientProjectionDomain(store) {
     const {data_version} = store.selectOne("PRAGMA data_version");
     const {changes} = store.selectOne("SELECT total_changes() AS changes");
     if (inventoryCache?.data_version === data_version && inventoryCache.changes === changes) {
+      for (const table of inventoryCache.tables ?? []) store.db.readTables?.add(table);
       return inventoryCache.snapshot;
     }
     const budget = new VerificationBudgetDatabaseService({store});
     const snapshot = new ClientInventoryDatabase(store, {
       readVerificationPause: id => budget.pausedForSession(id)
     }).realtimeSnapshot();
-    inventoryCache = {data_version, changes, snapshot};
+    inventoryCache = {data_version, changes, snapshot, tables:store.db.dependencies("read")};
     return snapshot;
   },
   readClientDatabaseQueryMetrics:options=>store.queryMetrics(options),

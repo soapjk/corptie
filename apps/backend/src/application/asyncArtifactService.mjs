@@ -1,3 +1,4 @@
+import { logError } from "../utils/errorDiagnostics.mjs";
 import { PROJECT_BACKUP_FORMAT } from "./artifactBackupManifest.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { access, link, mkdir, open, readFile, readdir, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
@@ -606,8 +607,14 @@ for (const [name, kind] of Object.entries(artifactDatabaseMethods)) {
     const method = `artifact${name[0].toUpperCase()}${name.slice(1)}`;
     if (name === "search") {
       const { recordUsage, ...value } = await this.store.query(method, args);
-      if (recordUsage) await knowledgeCommand(this.store, "recordArtifactSearchUsage", [args[0],
-        value.results.map(({artifact, version}) => ({ artifactId: artifact.artifactId, version: version.version }))]);
+      if (recordUsage) {
+        const usage = [args[0], value.results.map(({artifact, version}) =>
+          ({ artifactId: artifact.artifactId, version: version.version }))];
+        const flight = Promise.resolve().then(() => knowledgeCommand(this.store, "recordArtifactSearchUsage", usage))
+          .catch(error => logError("artifact.search-usage", error, { stage: "persist", operation: "recordArtifactSearchUsage" }))
+          .finally(() => this.hostFlights.delete(flight));
+        this.hostFlights.add(flight);
+      }
       return value;
     }
     return kind === "read" ? this.store.query(method, args) : knowledgeCommand(this.store, method, args);

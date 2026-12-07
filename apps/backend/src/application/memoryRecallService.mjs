@@ -1,5 +1,4 @@
 import { preferenceQuery, selectPreferences } from "./preferenceSelection.mjs";
-import { readPreferenceCandidates } from "../store/preferenceIndex.mjs";
 const TRUSTED_SOURCE_TYPES = new Set(["user", "system", "consolidated", "pre_compaction"]);
 const DEFAULT_STARTUP_LIMIT = 8;
 const DEFAULT_TURN_LIMIT = 5;
@@ -100,7 +99,7 @@ export class MemoryRecallService {
 
   selectPreferences(scope, profile, intent) {
     const query = preferenceQuery(intent, profile);
-    const candidates = readPreferenceCandidates(this.store, scope, query);
+    const candidates = this.store.readPreferenceCandidates(scope, query);
     return selectPreferences(candidates, query, isRecallableMemory);
   }
 

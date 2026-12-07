@@ -1,9 +1,7 @@
 // Derived, Provider-neutral statistics. Live writes and their contributions are
 // one SQLite transaction, including direct SQL, cascade deletes and rollback.
-import { QUICK_MESSAGE_COMMON as commonTexts } from "../application/quickMessageRecommendations.mjs";
+import { QUICK_MESSAGE_COMMON as commonTexts, quickMessageContribution } from "../application/quickMessageRecommendations.mjs";
 const commonSQL = commonTexts.map(text => `'${text.replaceAll("'", "''")}'`).join(",");
-const eligible = alias => `${alias}.type='userMessage' AND length(${alias}.text) BETWEEN 1 AND 80
-  AND corptie_quick_message_eligible_v1(${alias}.type,${alias}.text,${alias}.status,${alias}.presentation_role,${alias}.raw_metadata_json)=1`;
 const builds = new WeakMap();
 
 export function initializeQuickMessageIndex(store, { schedule = true } = {}) {
@@ -41,20 +39,12 @@ export function initializeQuickMessageIndex(store, { schedule = true } = {}) {
         ON CONFLICT(session_id) DO UPDATE SET revision=revision+1;
       UPDATE quick_message_build_v1 SET common_revision=common_revision+1 WHERE trim(old.text) IN (${commonSQL});
     END;
-    CREATE TRIGGER IF NOT EXISTS quick_message_item_insert_v1 AFTER INSERT ON session_items WHEN ${eligible("new")} BEGIN
-      INSERT OR IGNORE INTO quick_message_contributions_v1 VALUES(new.rowid,new.session_id,new.text,new.created_at);
+    CREATE TRIGGER IF NOT EXISTS quick_message_item_retyped AFTER UPDATE OF type ON session_items
+      WHEN old.type='userMessage' AND new.type<>old.type BEGIN
+      DELETE FROM quick_message_contributions_v1 WHERE source_row=old.rowid;
     END;
     CREATE TRIGGER IF NOT EXISTS quick_message_item_delete_v1 AFTER DELETE ON session_items WHEN old.type='userMessage' BEGIN
       DELETE FROM quick_message_contributions_v1 WHERE source_row=old.rowid;
-    END;
-    CREATE TRIGGER IF NOT EXISTS quick_message_item_update_v1
-      AFTER UPDATE OF type,text,status,presentation_role,raw_metadata_json,created_at,session_id ON session_items
-      WHEN (old.type='userMessage' OR new.type='userMessage') AND
-        (old.text IS NOT new.text OR old.session_id IS NOT new.session_id OR old.created_at IS NOT new.created_at
-          OR (${eligible("old")}) IS NOT (${eligible("new")})) BEGIN
-      DELETE FROM quick_message_contributions_v1 WHERE source_row=old.rowid;
-      INSERT OR IGNORE INTO quick_message_contributions_v1
-        SELECT new.rowid,new.session_id,new.text,new.created_at WHERE ${eligible("new")};
     END;
     CREATE TRIGGER IF NOT EXISTS quick_message_session_scope_v1 AFTER UPDATE OF task_id,deleted_at ON sessions
       WHEN old.task_id IS NOT new.task_id OR old.deleted_at IS NOT new.deleted_at BEGIN
@@ -101,10 +91,30 @@ export function buildQuickMessageBatch(store, batchSize = 200) {
   const last = rows.at(-1)?.rowid ?? state.high_row;
   const ready = rows.length < batchSize || last >= state.high_row;
   store.runInTransaction(() => {
-    db.run(`INSERT OR IGNORE INTO quick_message_contributions_v1
-      SELECT i.rowid,i.session_id,i.text,i.created_at FROM session_items i
-      WHERE i.rowid>? AND i.rowid<=? AND ${eligible("i")}`, [state.last_row, last]);
+    for (const row of db.all(`SELECT rowid,session_id,text,type,status,presentation_role,raw_metadata_json,created_at
+        FROM session_items WHERE rowid>? AND rowid<=? AND type='userMessage' AND length(text) BETWEEN 1 AND 80`,
+        [state.last_row, last])) {
+      writeContribution(db, row);
+    }
     db.run("UPDATE quick_message_build_v1 SET last_row=?,ready=? WHERE id=1", [last, ready ? 1 : 0]);
   });
   return ready;
+}
+
+function writeContribution(db, row) {
+  if (!row || row.type !== "userMessage" || !row.text || [...row.text].length > 80 || quickMessageContribution(row) == null) {
+    if (row) db.run("DELETE FROM quick_message_contributions_v1 WHERE source_row=?", [row.rowid]);
+    return;
+  }
+  db.run(`DELETE FROM quick_message_contributions_v1 WHERE source_row=?
+    AND (session_id<>? OR text<>? OR created_at<>?)`, [row.rowid, row.session_id, row.text, row.created_at]);
+  db.run("INSERT OR IGNORE INTO quick_message_contributions_v1 VALUES(?,?,?,?)",
+    [row.rowid, row.session_id, row.text, row.created_at]);
+}
+
+export function refreshMessageContribution(db, sessionId, itemId) {
+  const row = db.get(`SELECT rowid,session_id,type,status,presentation_role,raw_metadata_json,
+    CASE WHEN length(text) BETWEEN 1 AND 80 THEN text END AS text,created_at
+    FROM session_items WHERE session_id=? AND id=?`, [sessionId, itemId]);
+  writeContribution(db, row);
 }

@@ -38,7 +38,7 @@ export async function routeBackendHttpRequest(request, response, ports) {
     mergeSessionWorktreeBeforeDeletion, gitWorkspaces, handleSessionExecutionHttpRequest, sessionBindingReadinessProbe, handleSessionWorkspaceHttpRequest,
     ensureLogicalRouteForProviderSession, reconcileMovedWorkspaceRoutes, sessionWorkspaceRecoveryStatus, switchSessionWorkspace,
     recoverableAgentWorkDir, ensureAgentWorkDir, switchSessionProvider, decorateSessionForClient, handleSessionTurnHttpRequest,
-    handleStateSyncHttpRequest, eventLog, sseClients, stateSyncService, stateSyncClients,
+    handleStateSyncHttpRequest, eventLog, sseClients, stateSyncService, stateSyncClients, attachLiveState,
     sessionStateDiagnostics, writeStateSyncFrame
   } = ports;
   const url = new URL(request.url, `http://${request.headers.host}`);
@@ -327,7 +327,7 @@ export async function routeBackendHttpRequest(request, response, ports) {
 
   if (handleStateSyncHttpRequest({
     request, response, url, store, eventLog, sseClients, stateSyncService,
-    stateSyncClients, sessionStateDiagnostics, writeStateSyncFrame, sendJson
+    stateSyncClients, attachLiveState, sessionStateDiagnostics, writeStateSyncFrame, sendJson
   })) return;
 
   const cancelMatch = url.pathname.match(/^\/tasks\/([^/]+)\/cancel$/);

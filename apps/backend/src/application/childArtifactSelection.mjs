@@ -1,39 +1,31 @@
 import { isMainThread } from "node:worker_threads";
-import { hasSurvivingConsumer, indexedMessagePins, messageArtifactPins, resolveMessagePins } from "./artifactRetention.mjs";
+import { messageArtifactPins, resolveMessagePins } from "./artifactRetention.mjs";
 import { parseJson } from "../store/storedJson.mjs";
-
-const eligibleResult = `i.type='agentMessage' AND COALESCE(i.presentation_role,'') NOT IN ('commentary','reasoning')
-  AND COALESCE(i.status,'completed') NOT IN ('failed','cancelled','running','inProgress')`;
-export const reviewedChildMessageSql = `SELECT i.session_id,i.id,i.text,i.presentation_text,i.raw_metadata_json
-  FROM json_each(?) evidence CROSS JOIN session_items i
-  ON i.session_id=? AND i.id=evidence.value WHERE ${eligibleResult}`;
 
 // A completed review identifies the exact responses it accepted. Reading every
 // assistant turn would turn interim drafts back into final deliverables.
 export function childResultArtifactPins(store, task) {
   assertChildArtifactWorker();
-  const review = store.selectOne("SELECT recovery_json FROM coordination_shadow_reclamation WHERE task_id=?", [task.id]);
+  const review = store.records.childArtifactSelection.reviewRecovery(task.id);
   const reviewed = parseJson(review?.recovery_json ?? "null", null)?.evidence;
   let items;
   if (Array.isArray(reviewed) && reviewed.length) {
     // Fix both components of the message primary key. Starting at session_items
     // made SQLite scan every historical payload for a handful of accepted IDs.
-    const sessions = store.selectAll("SELECT id FROM sessions WHERE task_id=?", [task.id]);
+    const sessions = store.records.childArtifactSelection.taskSessions(task.id);
     items = [];
     for (const session of sessions) {
       for (let offset = 0; offset < reviewed.length; offset += 200) {
-        items.push(...store.selectAll(reviewedChildMessageSql,
-          [JSON.stringify(reviewed.slice(offset, offset + 200)), session.id]));
+        items.push(...store.records.childArtifactSelection.reviewedMessages(reviewed.slice(offset, offset + 200), session.id));
       }
     }
   } else if (!review) {
-    items = store.selectAll(`SELECT i.session_id,i.id,i.text,i.presentation_text,i.raw_metadata_json FROM session_items i
-      WHERE i.session_id=? AND ${eligibleResult} ORDER BY i.created_at DESC,i.rowid DESC LIMIT 1`, [task.current_session_id ?? null]);
+    items = store.records.childArtifactSelection.lastResult(task.current_session_id ?? null);
   } else { items = []; }
   const outputs = new Map();
   for (const item of items) {
     const parsed = messageArtifactPins(item.text, item.presentation_text, parseJson(item.raw_metadata_json, null));
-    const previous = parsed.some(pin => pin.version == null) ? indexedMessagePins(store, item.session_id, item.id) : [];
+    const previous = parsed.some(pin => pin.version == null) ? store.records.artifactRetention.messagePins(item.session_id, item.id) : [];
     for (const pin of resolveMessagePins(parsed, previous)) {
       const versions = outputs.get(pin.artifactId) ?? new Map();
       versions.set(JSON.stringify(pin), pin);
@@ -68,13 +60,7 @@ export function fixedDeliveryVersions(store, artifact, pins) {
 
 export function ownedChildArtifacts(store, taskId, sessionIds, outputIds = null) {
   assertChildArtifactWorker();
-    return store.selectAll(`SELECT a.artifact_id AS artifactId,a.title,a.status,a.resource_version AS resourceVersion,
-      a.current_version AS currentVersion,a.approved_version AS approvedVersion,a.bound_task_id AS boundTaskId,
-      a.bound_session_id AS boundSessionId,l.source_class AS sourceClass FROM artifacts a
-      LEFT JOIN child_artifact_lifecycle l ON l.artifact_id=a.artifact_id
-      WHERE (a.bound_task_id=? OR a.bound_session_id IN (SELECT value FROM json_each(?)))
-        ${outputIds ? "AND (l.artifact_id IS NULL OR a.artifact_id IN (SELECT value FROM json_each(?)))" : ""}
-      ORDER BY a.artifact_id`, [taskId, JSON.stringify(sessionIds), ...(outputIds ? [JSON.stringify(outputIds)] : [])]);
+    return store.records.childArtifactSelection.ownedArtifacts(taskId, sessionIds, outputIds);
 }
 
 export function selectChildArtifacts(store, task, sessionIds, { preview = false } = {}) {
@@ -94,7 +80,7 @@ export function selectChildArtifacts(store, task, sessionIds, { preview = false 
       const deliveryVersions = fixedDeliveryVersions(store, item, outputs.get(item.artifactId)?.values() ?? []);
       const original = item.sourceClass === "original";
       const disposition = childArtifactDisposition({ outputs: deliveryVersions, userKept: original,
-        externallyReferenced: preview && hasSurvivingConsumer(store, item.artifactId, task.id),
+        externallyReferenced: preview && store.records.artifactRetention.hasSurvivingConsumer(item.artifactId, task.id),
         managedWorkingFile: item.sourceClass === "worker" });
       return { ...item, disposition, referenceOnly: item.referenceOnly || original,
         ...(deliveryVersions.length ? { deliveryVersions } : {}) };

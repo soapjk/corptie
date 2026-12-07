@@ -17,10 +17,8 @@ export class SessionAbilityPreferences {
 
   preferences(reference) {
     const { logical } = this.resolve(reference);
-    const row = this.store.selectOne(
-      "SELECT * FROM session_ability_preferences WHERE logical_session_id = ?", [logical.logicalSessionId]);
-    const active = this.store.selectOne(
-      "SELECT * FROM session_ability_activations WHERE logical_session_id = ?", [logical.logicalSessionId]);
+    const row = this.store.records.sessionAbilityPreferences.preferences(logical.logicalSessionId);
+    const active = this.store.records.sessionAbilityPreferences.activations(logical.logicalSessionId);
     const enabledSkillIds = active ? JSON.parse(active.enabled_skills_json) : [];
     const enabledMcpServerIds = [...new Set([
       ...(active ? JSON.parse(active.enabled_mcps_json) : []),
@@ -36,13 +34,11 @@ export class SessionAbilityPreferences {
   isDisabled(reference, kind, id) {
     if (!reference) return true;
     const { logical } = this.resolve(reference);
-    const active = this.store.selectOne(
-      "SELECT * FROM session_ability_activations WHERE logical_session_id = ?", [logical.logicalSessionId]);
+    const active = this.store.records.sessionAbilityPreferences.activations(logical.logicalSessionId);
     const explicitlyEnabled = active ? JSON.parse(kind === "skill" ? active.enabled_skills_json : active.enabled_mcps_json) : [];
     if (explicitlyEnabled.includes(id)) return false;
     if (kind !== "mcp" || !(this.registry.defaultEnabledServerIds?.() ?? []).includes(id)) return true;
-    const overrides = this.store.selectOne(
-      "SELECT disabled_mcps_json FROM session_ability_preferences WHERE logical_session_id = ?", [logical.logicalSessionId]);
+    const overrides = this.store.records.sessionAbilityPreferences.disabledServers(logical.logicalSessionId);
     return JSON.parse(overrides?.disabled_mcps_json ?? "[]").includes(id);
   }
 
@@ -107,9 +103,7 @@ export class SessionAbilityPreferences {
       // a command queued behind another write.
       const { logical } = this.resolve(reference);
       const sessionId = logical.logicalSessionId;
-      const replay = this.store.selectOne(
-        "SELECT input_json, receipt_json FROM session_ability_preference_receipts WHERE logical_session_id = ? AND request_id = ?",
-        [sessionId, input.requestId]);
+      const replay = this.store.records.sessionAbilityPreferences.receipt(sessionId, input.requestId);
       if (replay) {
         if (replay.input_json !== normalized) throw failure("IDEMPOTENCY_CONFLICT", "Request ID reused with different input.", 409);
         return { ...JSON.parse(replay.receipt_json), idempotentReplay: true };
@@ -127,23 +121,12 @@ export class SessionAbilityPreferences {
         const values = input.kind === "skill" ? skills : mcps;
         if (input.disabled) values.delete(input.id); else values.add(input.id);
       }
-      this.store.db.run(`INSERT INTO session_ability_activations
-        (logical_session_id, enabled_skills_json, enabled_mcps_json) VALUES (?, ?, ?)
-        ON CONFLICT(logical_session_id) DO UPDATE SET enabled_skills_json=excluded.enabled_skills_json,
-        enabled_mcps_json=excluded.enabled_mcps_json`,
-      [sessionId, JSON.stringify([...skills].sort()), JSON.stringify([...mcps].sort())]);
+      this.store.records.sessionAbilityPreferences.saveActivations(sessionId, JSON.stringify([...skills].sort()), JSON.stringify([...mcps].sort()));
       const now = new Date().toISOString();
-      this.store.db.run(`INSERT INTO session_ability_preferences
-        (logical_session_id, disabled_skills_json, disabled_mcps_json, resource_version, updated_at)
-        VALUES (?, ?, ?, ?, ?) ON CONFLICT(logical_session_id) DO UPDATE SET
-        disabled_skills_json=excluded.disabled_skills_json, disabled_mcps_json=excluded.disabled_mcps_json,
-        resource_version=excluded.resource_version, updated_at=excluded.updated_at`,
-      [sessionId, JSON.stringify(current.abilities.filter(a => a.kind === "skill" && !skills.has(a.id)).map(a => a.id).sort()), JSON.stringify(current.abilities.filter(a => a.kind === "mcp" && !mcps.has(a.id)).map(a => a.id).sort()), current.resourceVersion + 1, now]);
+      this.store.records.sessionAbilityPreferences.savePreferences(sessionId, JSON.stringify(current.abilities.filter(a => a.kind === "skill" && !skills.has(a.id)).map(a => a.id).sort()), JSON.stringify(current.abilities.filter(a => a.kind === "mcp" && !mcps.has(a.id)).map(a => a.id).sort()), current.resourceVersion + 1, now);
       const receipt = { preferences: this.inspect(reference), requestId: input.requestId,
         idempotentReplay: false, previousResourceVersion: current.resourceVersion, updatedAt: now };
-      this.store.db.run(`INSERT INTO session_ability_preference_receipts
-        (logical_session_id, request_id, input_json, receipt_json, created_at) VALUES (?, ?, ?, ?, ?)`,
-      [sessionId, input.requestId, normalized, JSON.stringify(receipt), now]);
+      this.store.records.sessionAbilityPreferences.saveReceipt(sessionId, input.requestId, normalized, JSON.stringify(receipt), now);
       this.store.scheduleSave();
       return receipt;
     });

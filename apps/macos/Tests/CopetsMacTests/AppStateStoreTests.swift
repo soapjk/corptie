@@ -4,6 +4,36 @@ import Testing
 
 @MainActor
 struct AppStateStoreTests {
+    @Test func twoSidebarsKeepLiveTerminalAcrossOldSnapshotsAndIgnoreItForNextTurn() async throws {
+        let decoder = StateStreamDecoder()
+        let frame = try await decoder.decodeFrame(name: "session-terminal",
+            data: #"{"sessionId":"session:live","bindingId":"binding","turnId":"A","status":"completed"}"#)
+        guard case .terminal(let terminal) = frame else {
+            Issue.record("Expected a terminal frame")
+            return
+        }
+        for store in [AppStateStore(), AppStateStore()] {
+            func snapshot(_ revision: Int64, _ turn: String) async throws -> StateSnapshotEnvelope {
+                try await decoder.decodeSnapshot(Data("""
+                {"revision":\(revision),"state":{"sessions":[{
+                "id":"session:live","title":"Live","agent":"Agent","status":"running","progress":0,
+                "summary":"","accent":"cyan","updatedAt":"2026-12-07T00:00:00Z",
+                "executionTurn":{"turnId":"\(turn)","bindingId":"binding","status":"running"}
+                }],"tasks":[],"projects":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[]}}
+                """.utf8))
+            }
+            let old = try await snapshot(1, "A")
+            _ = store.apply(snapshot: old)
+            store.applyLiveTerminal(terminal)
+            #expect(store.state.sessions["session:live"].flatMap { store.liveExecutionStatus($0) } == "completed")
+            _ = store.apply(snapshot: try await snapshot(2, "A"))
+            #expect(store.state.sessions["session:live"].flatMap { store.liveExecutionStatus($0) } == "completed")
+            _ = store.apply(snapshot: try await snapshot(3, "B"))
+            store.applyLiveTerminal(terminal)
+            #expect(store.state.sessions["session:live"].flatMap { store.liveExecutionStatus($0) } == nil)
+        }
+    }
+
     @Test func taskMenuLookupTracksAuthoritativeUpdatesAndRemovalWithoutAnInventoryScan() throws {
         let store = AppStateStore()
         let client = EntityAPIClient(appState: store)

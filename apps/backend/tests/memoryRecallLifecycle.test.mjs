@@ -333,12 +333,9 @@ test("opening a v24 database without preference indexes backfills existing rules
     createRecallProjectChat(f, id, f.scope.projectId);
     const preference = memory(f.store, { kind: "preference", ownerType: "project", ownerId: f.scope.projectId,
       content: "Always include a concise summary.", appliesTo: ["all"], deliveryMode: "applicable_preference" });
-    f.store.db.run(`DROP TRIGGER memory_preference_insert;
-      DROP TRIGGER memory_preference_edit;
-      DROP TRIGGER memory_preference_delete;
-      DROP TABLE memory_preference_terms;
+    f.store.db.run(`DROP TABLE memory_preference_terms;
       DROP TABLE memory_preference_rules;
-      DELETE FROM data_migrations WHERE migration_id='preference-selection-v1';
+      DELETE FROM data_migrations WHERE migration_id='preference-selection-explicit-writes-v2';
       PRAGMA user_version=24;`);
     await f.store.close();
     f.store = new CorptieStore({ dbPath: f.dbPath, configPath: f.configPath });
@@ -613,7 +610,7 @@ test("reliable sends share immutable preference versions while audit projection 
       memoryRecallService: recallService, resolveContextReferences: async () => null, mcpAssignmentRevisionForAgent: () => null,
       emitEvent: () => {}});
     for (let i = 0; i < 3; i++) {
-      if (i === 2) f.store.db.run("UPDATE memories SET content=? WHERE id=?", ["revised preference", preferences[0].id]);
+      if (i === 2) f.store.updateMemory(preferences[0].id, { content: "revised preference" });
       const deliveryId = `delivery:${i}`;
       f.store.createUserMessageDelivery({deliveryId, messageId: `message:${i}`, sessionId: id, binding,
         agentId: f.scope.agentId, text: "hi", content: {text:"hi", images:[]}, source:{type:"desktop"}});

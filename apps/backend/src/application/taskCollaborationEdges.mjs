@@ -8,7 +8,7 @@ export function taskCollaborationEdges(store) {
     }
     return tasks.get(id);
   };
-  return store.selectAll("SELECT channel_id, session_a_id, session_b_id FROM session_collaboration_channels WHERE status='active'")
+  return store.records.taskCollaborationEdges.activeChannels()
     .flatMap(row => {
       const sourceTaskId = taskFor(row.session_a_id), targetTaskId = taskFor(row.session_b_id);
       return sourceTaskId && targetTaskId && sourceTaskId !== targetTaskId

@@ -22,6 +22,8 @@ actor StateStreamDecoder {
     enum Frame: Sendable {
         case snapshot(StateSnapshotEnvelope)
         case changes(StateChangeSetEnvelope)
+        case terminal(LiveSessionTerminal)
+        case syncPending
         case ignored
     }
     private let decoder: JSONDecoder = {
@@ -37,6 +39,8 @@ actor StateStreamDecoder {
         switch name {
         case "state-snapshot": return .snapshot(try decodeSnapshot(bytes))
         case "state-change-set": return .changes(try decoder.decode(StateChangeSetEnvelope.self, from: bytes))
+        case "session-terminal": return .terminal(try decoder.decode(LiveSessionTerminal.self, from: bytes))
+        case "state-sync-pending": return .syncPending
         default: return .ignored
         }
     }
@@ -53,11 +57,15 @@ final class AppStateSyncController {
     private let decoder = StateStreamDecoder()
     private var streamTask: Task<Void, Never>?
     private var streamWatchdogTask: Task<Void, Never>?
+    private var streamConnected = false
     private var streamGeneration: UInt64 = 0
     private var streamLastActivityAt = Date()
     private var snapshotRequestGeneration: UInt64 = 0
     private var backgroundActivity: NSObjectProtocol?
     private var snapshotTask: Task<Void, Never>?
+    private var repairTask: Task<Void, Never>?
+    private var repairRevision: Int64 = 0
+    private var successfulSnapshots: UInt64 = 0
     private var snapshotMinimumRevision: Int64 = 0
     private var processingGeneration: UInt64?
 
@@ -122,6 +130,9 @@ final class AppStateSyncController {
     }
 
     private func cancelSnapshotRefresh() {
+        repairTask?.cancel()
+        repairTask = nil
+        repairRevision = 0
         snapshotRequestGeneration &+= 1
         snapshotTask?.cancel(); snapshotTask = nil
         snapshotMinimumRevision = 0
@@ -159,7 +170,10 @@ final class AppStateSyncController {
                 let snapshot = try await decoder.decodeSnapshot(data)
                 guard !Task.isCancelled, requestGeneration == snapshotRequestGeneration else { return }
                 if case .applied = store.apply(snapshot: snapshot) { artifactsChanged() }
-                if store.revision >= snapshotMinimumRevision { return }
+                if store.revision >= snapshotMinimumRevision {
+                    successfulSnapshots &+= 1
+                    return
+                }
             }
             store.reportSyncError("State snapshot has not reached the required revision.")
         } catch {
@@ -185,15 +199,18 @@ final class AppStateSyncController {
         streamGeneration &+= 1
         let generation = streamGeneration
         streamLastActivityAt = Date()
+        store.setLiveStateSyncPending(true)
 
         streamTask = Task { [weak self] in
             guard let self else { return }
-            if refreshSnapshotFirst { await refreshSnapshot() }
+            if refreshSnapshotFirst { Task { await self.refreshSnapshot() } }
             guard !Task.isCancelled, generation == streamGeneration else { return }
             streamLastActivityAt = Date()
             while !Task.isCancelled, generation == streamGeneration {
                 await consumeStream(generation: generation)
                 guard !Task.isCancelled, generation == streamGeneration else { return }
+                // Until catch-up arrives, the last running turn may have ended offline.
+                store.setLiveStateSyncPending(true)
                 try? await Task.sleep(for: .seconds(2))
             }
         }
@@ -201,7 +218,7 @@ final class AppStateSyncController {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(10))
                 guard !Task.isCancelled, let self, generation == self.streamGeneration else { return }
-                guard !self.isProcessingEvents,
+                guard self.processingGeneration != generation,
                       StateStreamLivenessPolicy.hasExpired(lastActivityAt: self.streamLastActivityAt) else {
                     continue
                 }
@@ -221,6 +238,8 @@ final class AppStateSyncController {
     }
 
     private func consumeStream(generation: UInt64) async {
+        streamConnected = false
+        defer { if generation == streamGeneration { streamConnected = false } }
         do {
             var components = URLComponents(
                 url: baseURL.appending(path: "state/events"),
@@ -232,6 +251,7 @@ final class AppStateSyncController {
             let (bytes, response) = try await transport.bytes(for: request)
             try Self.requireSuccess(response)
             guard generation == streamGeneration else { return }
+            streamConnected = true
             store.reportStateStreamConnected()
             streamLastActivityAt = Date()
             for try await event in ServerSentEventStream.events(from: bytes) {
@@ -287,8 +307,29 @@ final class AppStateSyncController {
         let result = store.apply(changeSets: batch)
         if result.hasArtifactInvalidations { artifactsChanged() }
         guard let gapRevision = result.gapRevision else { return true }
-        await refreshSnapshot(minimumRevision: gapRevision)
-        return !Task.isCancelled && generation == streamGeneration && store.revision >= gapRevision
+        repairDurableState(generation: generation, minimumRevision: gapRevision)
+        return true
+    }
+
+    private func repairDurableState(generation: UInt64, minimumRevision: Int64 = 0) {
+        repairRevision = max(repairRevision, minimumRevision)
+        store.setLiveStateSyncPending(true)
+        guard repairTask == nil else { return }
+        repairTask = Task { [weak self] in
+            guard let self else { return }
+            while !Task.isCancelled && generation == streamGeneration {
+                let before = successfulSnapshots
+                await refreshSnapshot(minimumRevision: repairRevision)
+                guard !Task.isCancelled, generation == streamGeneration else { return }
+                if successfulSnapshots != before && store.revision >= repairRevision {
+                    repairTask = nil
+                    repairRevision = 0
+                    store.setLiveStateSyncPending(!streamConnected)
+                    return
+                }
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
     }
 
     private func processFrame(_ event: ServerSentEvent, generation: UInt64) async -> Bool {
@@ -305,12 +346,23 @@ final class AppStateSyncController {
             let frame = try await decoder.decodeFrame(name: eventName, data: data)
             guard !Task.isCancelled, generation == streamGeneration else { return false }
             switch frame {
+            case .terminal(let terminal):
+                store.applyLiveTerminal(terminal)
+            case .syncPending:
+                store.setLiveStateSyncPending(true)
             case .snapshot(let snapshot):
                 // Snapshots supersede the stream revision, so drain any pending
                 // change-sets first instead of silently dropping them.
                 guard await flushPendingChangeSets(generation: generation) else { return false }
                 if case .applied = store.apply(snapshot: snapshot) { artifactsChanged() }
+                if snapshot.revision >= repairRevision {
+                    repairTask?.cancel()
+                    repairTask = nil
+                    repairRevision = 0
+                    store.setLiveStateSyncPending(false)
+                }
             case .changes(let changes):
+                if repairTask == nil { store.setLiveStateSyncPending(false) }
                 enqueueChangeSet(changes, generation: generation)
             case .ignored: break
             }
@@ -319,9 +371,8 @@ final class AppStateSyncController {
             discardPendingChangeSets()
             guard !Task.isCancelled, generation == streamGeneration else { return false }
             store.reportSyncError(Self.syncErrorMessage(error))
-            await refreshSnapshot()
-            // Reopen from the durable Store revision after repairing malformed input.
-            return false
+            repairDurableState(generation: generation)
+            return true
         }
     }
 

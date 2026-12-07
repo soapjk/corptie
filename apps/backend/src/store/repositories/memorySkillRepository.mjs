@@ -1,3 +1,4 @@
+import { writePreferenceIndex, readPreferenceCandidates } from "../preferenceIndex.mjs";
 import { memorySequenceSource } from "../historyReadSources.mjs";
 import { readSnapshotEntries, snapshotFields } from "../memoryRecallVersions.mjs";
 import { readMemoryMessageWindow, readExtractionCandidates } from "../dispatchReadQueries.mjs";
@@ -23,7 +24,15 @@ export class MemorySkillRepository {
     return this.getDatabase();
   }
 
+  readPreferenceCandidates(scope, query) {
+    return readPreferenceCandidates(this, scope, query);
+  }
+
   createMemory(input = {}) {
+    return this.runInTransaction(() => this.insertMemory(input));
+  }
+
+  insertMemory(input) {
     if (input.ownerType === "work") input = { ...input, ownerType: "project" };
     const association = this.validateMemoryAssociation(input);
     const id = input.id ?? `memory:${randomUUID()}`;
@@ -74,8 +83,10 @@ export class MemorySkillRepository {
         now
       ]
     );
+    const created = this.getMemory(id);
+    writePreferenceIndex(this.db, created);
     this.scheduleSave();
-    return this.getMemory(id);
+    return created;
   }
 
   getMemory(id) {
@@ -488,6 +499,10 @@ export class MemorySkillRepository {
   }
 
   updateMemory(id, patch = {}) {
+    return this.runInTransaction(() => this.applyMemoryUpdate(id, patch));
+  }
+
+  applyMemoryUpdate(id, patch) {
     const current = this.getMemory(id);
     if (!current) return null;
     this.db.run(
@@ -528,12 +543,15 @@ export class MemorySkillRepository {
     if (patch.content != null && patch.content !== current.content) {
       this.db.run("DELETE FROM memory_embeddings WHERE memory_id = ?", [id]);
     }
+    const updated = this.getMemory(id);
+    if (["content", "structured_json", "keywords_json", "delivery_mode", "auto_applied"]
+        .some(field => current[field] !== updated[field])) writePreferenceIndex(this.db, updated);
     this.scheduleSave();
     if ((this.sourcesChanged || this.durableSourceRowsWriter) && Object.keys(patch).some(key =>
       !["usageCount", "lastAccessedAt", "recencyScore"].includes(key))) {
       this.notifySourceRows(this.listSourceItemsForMemories([id]));
     }
-    return this.getMemory(id);
+    return updated;
   }
 
   deleteMemory(id) {

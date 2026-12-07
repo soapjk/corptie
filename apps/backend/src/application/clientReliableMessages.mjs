@@ -3,6 +3,8 @@ import { createHash } from "node:crypto";
 import { deviceError } from "./clientDeviceAuthority.mjs";
 import { parseSlashCommand } from "../commands/unifiedCommands.mjs";
 
+const confirmationRetriesByAPI = new WeakMap();
+
 export const reliableMessageLifetimeMs = 7 * 86400000;
 
 export async function ensureReliableMessageSchema(store) {
@@ -19,7 +21,7 @@ function receiptFromIntent(intent) {
   return intent.receipt;
 }
 
-/** Only ordinary chat: no schedule, slash command, or implicit authorization reply. */
+/** Accept chat messages and Session Channel confirmation replies. */
 export async function acceptReliableMessage(api, identity, targetId, input, authenticate = () => identity, syncIntent = null) {
   const receivedAt = Date.now();
   if (!api.admitReliableMessage) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
@@ -63,6 +65,10 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
     clientClickedAtMs: Date.parse(syncIntent.createdAt), serverReceivedAtMs: receivedAt };
   logSessionMessageLatency(trace, "server_request_received", {}, { atMs: receivedAt });
   const key = `${identity.deviceId}:${input.requestId}`;
+  let confirmationRetries = confirmationRetriesByAPI.get(api);
+  if (!confirmationRetries) confirmationRetriesByAPI.set(api, confirmationRetries = new Map());
+  const confirmationRetry = confirmationRetries.get(key);
+  if (confirmationRetry && confirmationRetry !== fingerprint) throw deviceError("IDEMPOTENCY_CONFLICT", 409);
   console.info(`[client-message] request=${input.requestId} phase=received`);
   const recent = api.reliableMessagesInFlight.get(key);
   if (recent?.expiresAt <= Date.now()) api.reliableMessagesInFlight.delete(key);
@@ -86,8 +92,10 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
   const operation = (async () => {
     if (previous) await previous;
     const hasImages = Boolean(images.length || uploadIds.length);
+    if (!hasImages && !mentions.length && !api.intentKeys?.has(identity.deviceId))
+      await api.prepareMessageIntents?.(identity.deviceId);
     const known = api.intentKeys?.get(identity.deviceId);
-    if (known?.has(input.requestId) || hasImages || Date.parse(expiresAt) <= Date.now()) {
+    if ((!confirmationRetry && known?.has(input.requestId)) || hasImages || Date.parse(expiresAt) <= Date.now()) {
       const intent = await api.messageStore.readReliableMessageIntent(identity.deviceId, input.requestId);
       const { record: existing, commandConflict } = intent;
       if (existing) {
@@ -123,7 +131,7 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
       const receipt = { deviceId: identity.deviceId, requestId: input.requestId, payloadHash: fingerprint,
         expiresAt, acceptedAt: new Date().toISOString() };
       binding?.assertCurrent();
-      const live = !!known && !!syncIntent && !hasImages && !mentions.length && !known.has(input.requestId);
+      const live = !!known && !hasImages && !mentions.length && !known.has(input.requestId);
       known?.add(input.requestId);
       // A live admission acknowledges Provider submission while its projection is queued.
       const admitted = await api.admitReliableMessage(sessionId, { text: input.text,
@@ -133,6 +141,16 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
         ...(syncIntent && {syncCommandId: syncIntent.commandId, syncClientMessageId: syncIntent.clientMessageId, syncSessionId: targetId}) }, trace || null, releaseAdmission, live);
       logSessionMessageLatency(trace, "reliable_admission_completed");
       releaseAdmission();
+      if (admitted?.mode === "session-channel-authorization") {
+        confirmationRetries.delete(key);
+        const request = admitted.channelRequest;
+        const entry = api.reliableMessagesInFlight.get(key);
+        if (entry) entry.expiresAt = Date.parse(expiresAt);
+        return { schemaVersion: 1, requestId: input.requestId, sessionId: targetId,
+          kind: "send", status: "accepted", errorCode: null, updatedAt: receipt.acceptedAt,
+          messageId: `session-channel-authorization:${request.requestId}`,
+          confirmation: { requestId: request.requestId, status: request.status } };
+      }
       const result = admitted?.inserted && admitted.task
         ? { schemaVersion: 1, requestId: input.requestId, sessionId: admitted.task.sessionId,
           kind: "send", status: "accepted", errorCode: null, updatedAt: receipt.acceptedAt, messageId: admitted.task.taskId }
@@ -162,6 +180,13 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
       return result;
     } catch (error) {
       releaseAdmission();
+      if (error.confirmationReply) {
+        if (!confirmationRetries.has(key)) {
+          confirmationRetries.set(key, fingerprint);
+          setTimeout(() => confirmationRetries.delete(key), Math.max(1, Date.parse(expiresAt) - Date.now())).unref();
+        }
+        throw error;
+      }
       if (error.memoryDispatch) throw error;
       if (error.operation === "admitUserMessage") {
         if (error.outcome === "not_submitted" || error.code === "STORE_WRITE_NOT_COMMITTED") throw error;

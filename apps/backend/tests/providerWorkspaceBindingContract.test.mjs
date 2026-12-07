@@ -114,13 +114,13 @@ test("persisted Provider adapter proof validates Store identity and trusted-cont
         boundCwd: "/Volumes/T9/worktrees/one"
       }
     }),
-    selectOne: () => ({
+    records: { providerWorkspaceBinding: { startupBinding: () => ({
       logical_session_id: "session:one",
       binding_generation: 1,
       provider_id: "codex-app-server",
       canonical_worktree_path: "/Volumes/T9/worktrees/one",
       provider_context_hash: trustedContextHash
-    })
+    }) } }
   };
   const input = { ...binding, providerId: "codex-app-server", trustedContext, trustedContextHash };
   const proof = persistedProviderWorkspaceProof(store, input);

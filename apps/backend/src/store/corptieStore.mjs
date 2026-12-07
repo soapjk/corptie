@@ -1,3 +1,5 @@
+import { BenchmarkControlStore } from "./repositories/benchmarkControlStore.mjs";
+import { createBusinessRecords } from "./repositories/businessRecords.mjs";
 import { backfillStoreHistory } from "./migrations/historyBackfill.mjs";
 import { Worker } from "node:worker_threads";
 import { ChildArtifactReadPool } from "./childArtifactReadPool.mjs";
@@ -66,7 +68,7 @@ import {
 } from "../domain/projectTaskValidation.mjs";
 import { queryCallerSource } from "./queryObservability.mjs";
 import { SshWorkspaceRepository } from "./sshWorkspaceRepository.mjs";
-import { migrateSceneDomain } from "../scenes/sceneSchema.mjs";
+import { migrateSceneDomain } from "./migrations/sceneSchema.mjs";
 
 
 export class CorptieStore {
@@ -91,7 +93,14 @@ export class CorptieStore {
   get config() { return this.dataLocation.config; }
   set config(value) { this.dataLocation.config = value; }
 
+  createBenchmarkControlStore(options = {}) {
+    return new BenchmarkControlStore({ ...options, store: this });
+  }
+
+  get storageOpen() { return this.db != null; }
+
   constructor(options = {}) {
+    this.records = createBusinessRecords(this);
     this.dataLocation = options.dataLocation ?? new StoreDataLocation(options);
     this.db = null;
     Object.assign(this, createStoreRepositories({

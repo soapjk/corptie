@@ -1,4 +1,5 @@
 import { TimelineMutationRepository } from "../repositories/timelineMutationRepository.mjs";
+import { createCoordinationDispatchResponseRecords } from "../repositories/business/coordinationDispatchResponse.mjs";
 import { repairDispatchResponse } from "../../application/coordinationDispatchResponse.mjs";
 
 // Projection-only upgrade: originals, delivery receipts and Turns stay intact.
@@ -39,6 +40,10 @@ export function migrateMailboxTimeline({ db, selectAll, selectOne, runDataMigrat
 export function migrateDispatchResponses({ db, selectAll, selectOne, runDataMigrationOnce }) {
   runDataMigrationOnce("request-dispatch-response-v2", () => {
     const timeline = new TimelineMutationRepository({getDatabase:()=>db,selectAll,selectOne,scheduleSave(){},notifyTimelineDirty(){}});
+    const projection = {
+      records: { coordinationDispatchResponse: createCoordinationDispatchResponseRecords(timeline) },
+      upsertTimelineItemProjection: timeline.upsertTimelineItemProjection.bind(timeline)
+    };
     let cursor = 0;
     for (;;) {
       const rows = selectAll(`SELECT r.rowid AS cursor,r.*,l.legacy_session_id FROM coordination_requests r
@@ -58,7 +63,7 @@ export function migrateDispatchResponses({ db, selectAll, selectOne, runDataMigr
           JOIN task_coordination_dispatches d ON d.dispatch_id=json_extract(item.value,'$.dispatchId')
           WHERE d.parent_task_id=? AND d.source_session_id=? HAVING COUNT(DISTINCT d.progress_batch_id)=1`,
         [row.dispatch_json,row.parent_task_id,row.main_session_id]);
-        repairDispatchResponse(timeline,row.legacy_session_id,row,batch?.id ?? null,dispatches);
+        repairDispatchResponse(projection,row.legacy_session_id,row,batch?.id ?? null,dispatches);
       }
     }
   });

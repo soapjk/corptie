@@ -308,6 +308,11 @@ public struct ClientMessagePage: Decodable, Sendable {
     public let nextBefore: String?
     public let revision: Int?
 }
+public struct SessionChannelConfirmationReceipt: Codable, Sendable {
+    public let requestId: String
+    public let status: String
+}
+
 public struct ClientCommandReceipt: Decodable, Sendable {
     public let schemaVersion: Int
     public let requestId: String
@@ -318,6 +323,7 @@ public struct ClientCommandReceipt: Decodable, Sendable {
     public let errorCode: String?
     public let updatedAt: String
     public let messageId: String?
+    public var confirmation: SessionChannelConfirmationReceipt? = nil
     public let commandResult: ClientConversationCommandResult?
     public let taskResult: ClientTaskCreationResult?
     /// Present for `task_*` / `project_*` management commands.
@@ -807,35 +813,30 @@ public struct ClientSessionAPI: Sendable {
         try Task.checkCancellation()
         try await beforeSubmission()
         let draft = SessionSyncDraft(text: text, clientMessageID: messageID, parameters: params)
-        for attempt in 1...3 {
-            try Task.checkCancellation()
+        try Task.checkCancellation()
+        do {
+            let receipt = try await client.submitMessage(draft, sessionID: sessionID, commandID: commandID)
+            if receipt.status == "accepted" {
+                guard let acceptedID = receipt.messageID else { throw ClientConnectionError.invalidResponse }
+                return ClientCommandReceipt(schemaVersion: 1, requestId: commandID, sessionId: sessionID, kind: "send",
+                    status: "accepted", errorCode: nil, updatedAt: createdAt, messageId: acceptedID,
+                    confirmation: receipt.confirmation, commandResult: nil, taskResult: nil, entityResult: nil)
+            }
+            let error = receipt.error
+            throw ClientServiceFailure(statusCode: error?.retryable == true ? 503 : 409,
+                code: error?.code ?? "COMMAND_REJECTED", message: error?.message)
+        } catch is SessionSyncClient.SubmittedWithoutReceipt {
             do {
-                let receipt = try await client.submitMessage(draft, sessionID: sessionID, commandID: commandID)
-                if receipt.status == "accepted" {
-                    guard let acceptedID = receipt.messageID else { throw ClientConnectionError.invalidResponse }
-                    return ClientCommandReceipt(schemaVersion: 1, requestId: commandID, sessionId: sessionID, kind: "send",
-                        status: "accepted", errorCode: nil, updatedAt: createdAt, messageId: acceptedID,
-                        commandResult: nil, taskResult: nil, entityResult: nil)
+                let receipt = try await synchronizedReceipt(commandID: commandID)
+                guard receipt.requestId == commandID, receipt.sessionId == sessionID,
+                      receipt.kind == "send", receipt.status == "accepted", receipt.messageId != nil else {
+                    throw ClientConnectionError.invalidResponse
                 }
-                let error = receipt.error
-                guard error?.retryable == true && attempt < 3 else {
-                    throw ClientServiceFailure(statusCode: error?.retryable == true ? 503 : 409,
-                        code: error?.code ?? "COMMAND_REJECTED", message: error?.message)
-                }
-            } catch is SessionSyncClient.SubmittedWithoutReceipt {
-                do {
-                    let receipt = try await synchronizedReceipt(commandID: commandID)
-                    guard receipt.requestId == commandID, receipt.sessionId == sessionID,
-                          receipt.kind == "send", receipt.status == "accepted", receipt.messageId != nil else {
-                        throw ClientConnectionError.invalidResponse
-                    }
-                    return receipt
-                } catch {
-                    throw ClientServiceFailure(statusCode: 503, code: "COMMAND_OUTCOME_UNCERTAIN", message: "投递结果待确认，已保留原消息。")
-                }
+                return receipt
+            } catch {
+                throw ClientServiceFailure(statusCode: 503, code: "COMMAND_OUTCOME_UNCERTAIN", message: "投递结果待确认，已保留原消息。")
             }
         }
-        throw ClientConnectionError.invalidResponse
     }
 
     private func uploadImages(sessionId: String, requestId: String, images: [ClientDraftImage],

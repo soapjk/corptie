@@ -331,6 +331,7 @@ export class SessionProviderSwitchCoordinator {
           })
         : null;
       committedLogical = await this.store.commitWorkspaceTransition(transitionId, {
+        logicalSessionId: transition.logicalSessionId,
         bindingId: newBindingId,
         providerThreadId: newThreadId,
         providerId: resolvedTargetProviderId,

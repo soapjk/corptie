@@ -8,11 +8,13 @@ try {
   parentPort.postMessage({type:'ready'});
 } catch(error) { parentPort.postMessage({type:'fatal',error:{code:error.code,message:'Artifact index initialization failed'}}); }
 parentPort.on('message',({requestId,operation,input})=>{
+  db.trackDependencies();
+  db.namedCommandActive = true;
   try {
     if(operation==='searchArtifactDocuments') {
       const result=repository.searchArtifactDocuments(input.projectId,input.query,input.limit);
       const payload=new TextEncoder().encode(JSON.stringify(result));
-      parentPort.postMessage({type:'result',requestId,payload},[payload.buffer]);
+      parentPort.postMessage({type:'result',requestId,payload, readTables: db.dependencies("read"), writeTables: db.dependencies("write")},[payload.buffer]);
       return;
     }
     if(operation!=='drainArtifactIndex') throw new Error('Unsupported index operation');
@@ -28,6 +30,7 @@ parentPort.on('message',({requestId,operation,input})=>{
       db.run('COMMIT');
     } catch(error) { db.run('ROLLBACK'); throw error; }
     const payload=new TextEncoder().encode(JSON.stringify({processed}));
-    parentPort.postMessage({type:'result',requestId,payload},[payload.buffer]);
+    parentPort.postMessage({type:'result',requestId,payload, readTables: db.dependencies("read"), writeTables: db.dependencies("write")},[payload.buffer]);
   } catch(error) { parentPort.postMessage({type:'result',requestId,error:{code:error.code,message:'Artifact index update failed'}}); }
+  finally { db.namedCommandActive = false; }
 });

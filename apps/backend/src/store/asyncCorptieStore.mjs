@@ -1,5 +1,8 @@
+import { OrdinarySendPolicy } from "./ordinarySendPolicy.mjs";
+import { requiresFreshRead } from "./queryCachePolicy.mjs";
 import { Worker } from "node:worker_threads";
 import { resolve } from "node:path";
+import { AsyncQueryCache, invalidateDatabaseQueries } from "./queryCache.mjs";
 import { NamedDatabaseQueue } from "./namedDatabaseWorkerPort.mjs";
 import {
   storeDomainOperations, requireStoreDomainOperation, storeDomainError,
@@ -10,10 +13,11 @@ import {
 // connection, changing pragmas, or closing/checkpointing belongs to the Worker.
 export class AsyncCorptieStore {
   #reads;
+  #queryCache = new AsyncQueryCache();
   #writes;
   #pendingWrites = new Set();
+  #pendingUsage = new Map();
   #closed = false;
-  #feishuAssignments;
   #artifactIndexListeners = new Set();
   #stateListener;
   #timelineListener;
@@ -45,11 +49,11 @@ export class AsyncCorptieStore {
       config: options.config ?? {},
       defaultProviderId: typeof options.defaultProviderId === "string" ? options.defaultProviderId : null
     }));
+    this.#queryCache = new AsyncQueryCache(this.dbPath);
     this.#openQueues();
   }
 
   #openQueues() {
-    this.#feishuAssignments = null;
     this.#queueGeneration++;
     const options = this.#options;
     const maintenance = new Set([
@@ -74,7 +78,12 @@ export class AsyncCorptieStore {
       },
       onArtifactIndexChanged: () => { for (const listener of this.#artifactIndexListeners) listener(); },
       committed: notifications => this.#committed(notifications),
-      invalidated: error => { this.#feishuAssignments = null; this.#notify(this.#invalidatedListener, error); },
+      invalidated: error => {
+        this.#policy.committed();
+        invalidateDatabaseQueries(this.dbPath);
+        this.#options.onOrdinaryScopeChanged?.();
+        this.#notify(this.#invalidatedListener, error);
+      },
       onSlowOperation: options.onSlowOperation ?? (signal => {
         console.warn(`[store-queue-slow] ${JSON.stringify({ timestamp: new Date().toISOString(), ...signal })}`);
       })
@@ -126,9 +135,9 @@ export class AsyncCorptieStore {
   }
 
   async suspend(options = {}) {
+    this.#queryCache.invalidate();
     if (this.#suspending) return this.#suspending;
     this.#paused = true;
-    this.#feishuAssignments = null;
     this.#queueGeneration++;
     const reads = this.#reads, writes = this.#writes;
     this.#suspending = Promise.all([reads?.close(options), writes?.close(options)]);
@@ -140,46 +149,56 @@ export class AsyncCorptieStore {
     try { requireStoreDomainOperation(method, "read"); }
     catch (error) { return Promise.reject(error); }
     if (!this.#reads || this.#paused || this.#closed) return Promise.reject(unavailable(this.#closed));
-    try { return this.#reads.request(method, args, this.#requestOptions(options)); }
+    try {
+      const reads = this.#reads;
+      const requestOptions = this.#requestOptions(options);
+      validateStoreDomainArguments(requestOptions.runtimeConfiguration == null ? args : [args, requestOptions.runtimeConfiguration], this.#options.maximumInputBytes);
+      if (options.signal?.aborted) return reads.request(method, args, requestOptions);
+      if (method === "getProviderModelUsage" && !options.fresh) {
+        const projection = this.#pendingUsage.get(JSON.stringify([args[0], args[1] ?? ""]));
+        if (projection) return Promise.resolve(structuredClone(projection));
+      }
+      return this.#queryCache.read(method, [args, requestOptions.runtimeConfiguration],
+        onReadTables => reads.request(method, args, { ...requestOptions, onReadTables }), {
+          scopeArgs: args, onTables: tables => this.#policy.observe(tables),
+          fresh: options.fresh === true || requiresFreshRead(method),
+          isolated: Boolean(options.signal) || options.queueTimeoutMs != null || options.executionTimeoutMs != null || options.timeoutMs != null
+        });
+    }
     catch (error) { return Promise.reject(error); }
   }
 
-  #policy = { epoch: 0, pending: 0 };
-  #sessionPolicies = new Map();
-
-  ordinaryMessageEpoch(reference) {
-    const physical = this.#sessionPolicies.get(reference.sessionId);
-    const logical = this.#sessionPolicies.get(reference.logicalSessionId);
-    if (this.#policy.pending || physical?.pending || logical?.pending) return null;
-    return [this.#policy.epoch, physical?.epoch ?? 0, logical?.epoch ?? 0].join("/");
-  }
+  #policy = new OrdinarySendPolicy();
+  ordinaryMessageEpoch(reference) { return this.#policy.epoch(reference); }
+  assertOrdinarySendAllowed(reference) { this.#policy.assertAllowed(reference); }
+  prepareOrdinaryReference(load) { return this.#policy.prepare(load); }
 
   command(method, args = [], options = {}) {
     try { requireStoreDomainOperation(method, "write"); }
     catch (error) { return Promise.reject(error); }
     if (!this.#writes || this.#paused || this.#closed) return Promise.reject(unavailable(this.#closed));
-    const sessionId = sessionPolicyWrites.has(method) && typeof args[0] === "string" ? args[0] : null;
-    let policy = this.#policy;
-    if (sessionId) {
-      policy = this.#sessionPolicies.get(sessionId) ?? {epoch: 0, pending: 0};
-      this.#sessionPolicies.set(sessionId, policy);
-    }
-    const invalidates = !ordinaryProjectionWrites.has(method);
-    if (invalidates) { policy.epoch++; policy.pending++; }
-    const settled = () => {
-      policy.pending--;
-      policy.epoch++;
-      if (!policy.pending) this.#options.onOrdinaryScopeChanged?.();
-    };
+    let settlePolicy;
     try {
+      validateStoreDomainArguments(args, this.#options.maximumInputBytes);
+      let usageKey, usage;
+      if (method === "upsertProviderModelUsage" && args[0]?.providerId && !options.signal?.aborted) {
+        const {providerId, model, account, observedAt, updatedAt} = args[0];
+        const timestamp = updatedAt ?? new Date().toISOString();
+        usage = {providerId, model:model || null, account:structuredClone(account), observedAt:observedAt ?? timestamp, updatedAt:timestamp};
+        usageKey = JSON.stringify([providerId, model ?? ""]);
+        args = [usage];
+      }
+      if (!options.signal?.aborted) settlePolicy = this.#policy.begin(method, args);
       const write = this.#writes.request(method, args, { ...this.#requestOptions(options), waitForWriter: options.queueTimeoutMs == null });
+      if (usage) this.#pendingUsage.set(usageKey, usage);
       this.#pendingWrites.add(write);
       return write.finally(() => {
         this.#pendingWrites.delete(write);
-        if (invalidates) settled();
+        if (usage && this.#pendingUsage.get(usageKey) === usage) this.#pendingUsage.delete(usageKey);
+        if (settlePolicy) { settlePolicy(); this.#options.onOrdinaryScopeChanged?.(); }
       });
     } catch (error) {
-      if (invalidates) settled();
+      if (settlePolicy) { settlePolicy(); this.#options.onOrdinaryScopeChanged?.(); }
       return Promise.reject(error);
     }
   }
@@ -211,31 +230,27 @@ export class AsyncCorptieStore {
   }
 
   async enabledFeishuAssignments() {
-    for (;;) {
-      const pending = this.#feishuAssignments ??= this.readEnabledFeishuAssignments()
-        .then(rows => {
-          const routes = new Map();
-          for (const row of rows) {
-            if (!routes.has(row.sessionId)) routes.set(row.sessionId, []);
-            routes.get(row.sessionId).push(row);
-          }
-          return routes;
-        });
-      try {
-        const assignments = await pending;
-        if (pending === this.#feishuAssignments) return assignments;
-      } catch (error) {
-        if (pending === this.#feishuAssignments) this.#feishuAssignments = null;
-        throw error;
-      }
+    const routes = new Map();
+    for (const row of await this.readEnabledFeishuAssignments()) {
+      if (!routes.has(row.sessionId)) routes.set(row.sessionId, []);
+      routes.get(row.sessionId).push(row);
     }
+    return routes;
   }
 
   #committed(notifications) {
-    if (notifications?.feishuAssignmentsChanged || notifications?.recoverProductEvents) this.#feishuAssignments = null;
+    if (this.#policy.committed(notifications?.method, notifications?.writeTables)) this.#options.onOrdinaryScopeChanged?.();
+    invalidateDatabaseQueries(this.dbPath, notifications?.method, notifications?.cacheSessionId, notifications?.writeTables);
     if (notifications?.productEvents?.length) this.#notify(this.#options.onQueueProductEvents, notifications.productEvents);
     if (notifications?.recoverProductEvents) this.#notify(this.#options.onQueueProductEvents, null);
-    if (notifications?.stateDirty) this.#notify(this.#stateListener);
+    if (notifications?.stateDirty) {
+      const tables = notifications.writeTables;
+      this.#notify(this.#stateListener, {
+        projection: notifications.stateProjectionChanged !== false,
+        knowledgeEffects: !tables || tables.includes("host_effect_outbox"),
+        coordinationEffects: !tables || tables.includes("coordination_effect_queue")
+      });
+    }
     for (const change of notifications?.timelines ?? []) this.#notify(this.#timelineListener, change);
   }
 
@@ -268,19 +283,3 @@ function unavailable(closed) {
   return storeDomainError(closed ? "STORE_CLOSED" : "STORE_NOT_READY",
     "The database port is not accepting work.", 503, { outcome: "not_submitted" });
 }
-
-// These commands can only change the addressed Session's admission or content.
-const sessionPolicyWrites = new Set(["drainSessionErasurePage", "advanceSessionErasure", "closeSession", "archiveSession",
-  "clearItems", "renameSession", "setActiveChoicePrompt", "clearActiveChoicePrompt", "setSessionKind"]);
-
-const ordinaryProjectionWrites = new Set([
-  "projectLiveMessageStart", "projectLiveMessageEnd", "ingestProviderEvent", "ingestProviderObservation",
-  "admitUserMessage", "recordMessageDispatchReceipt", "stageActiveMessageAudits", "settleRuntimeQueueDispatch",
-  "markSessionMessagesRead", "markFeishuItemDelivered", "touchSessionProjectionDependency", "setRuntimeState",
-  "acknowledgeProviderOutbox", "recordProductEvent", "markProductEventPublished",
-  "claimCoordinationEffect", "settleCoordinationEffect", "projectDispatchAudit", "stageStandaloneMemoryAudit",
-  "settleStandaloneMemoryAudit", "commitMemoryInjection", "claimClientCommandReceipt", "settleClientCommandReceipt",
-  "memorySchedulerEnqueueMemoryExtraction", "memorySchedulerBackfillMemorySourcePage",
-  "recordArtifactSearchUsage", "appendArtifactSearchBody", "commitArtifactSearchBody", "pruneExpiredReliableMessageReceipts",
-  "initializeReliableMessageSchema", "upsertTimelineItemProjection", "drainArtifactIndexJobs"
-]);

@@ -18,7 +18,7 @@ export function resolveMessageMentionContext(store, ownerSessionId, mentions = [
     }
     if (["skill", "mcp"].includes(mention.targetType)) {
       const target = mention.targetType === "skill" ? store.getRegistrySkill(mention.targetId)
-        : store.selectOne("SELECT server_id, name FROM mcp_server_registry WHERE server_id = ?", [mention.targetId]);
+        : store.records.messageMentionContext.registryServer(mention.targetId);
       if (target) targets.push({ targetType: mention.targetType, targetId: mention.targetId,
         displayName: target.manifestName || target.name });
       continue;

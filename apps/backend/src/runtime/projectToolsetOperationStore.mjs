@@ -1,3 +1,4 @@
+import { AsyncQueryCache, invalidateDatabaseQueries } from "../store/queryCache.mjs";
 import { Worker } from "node:worker_threads";
 import { resolve } from "node:path";
 import { NamedDatabaseQueue } from "../store/namedDatabaseWorkerPort.mjs";
@@ -7,8 +8,13 @@ import { requireToolsetStoreOperation } from "./projectToolsetOperationContract.
 
 // This facade owns data-only RPC queues. Opening, migrating, querying and closing
 // SQLite all happen in projectToolsetOperationWorker; there is no sync fallback.
+export function createProjectToolsetStore(dataRoot) {
+  return new SqliteProjectToolsetStore({ databasePath: resolve(dataRoot, "project-toolset", "control.sqlite") });
+}
+
 export class SqliteProjectToolsetStore {
   #reads;
+  #cache;
   #writes;
   #initialization = null;
   #writersReady = false;
@@ -23,8 +29,14 @@ export class SqliteProjectToolsetStore {
     if (options.database != null) throw new TypeError("Toolset SQLite connections cannot be supplied from the main thread.");
     const metadata = Object.freeze({ databasePath: resolve(options.databasePath) });
     Object.defineProperty(this, "databasePath", { value: metadata.databasePath, enumerable: true });
+    this.#cache = new AsyncQueryCache(this.databasePath);
     this.#readCapacity = limit(options.readQueueCapacity, 128, 4096);
     const common = { ...options, metadata, size: 1,
+      committed: ({method}) => {
+        const table = toolsetTables[method];
+        invalidateDatabaseQueries(this.databasePath, method, null, table && [table, "commandReceipts"]);
+      },
+      invalidated: () => invalidateDatabaseQueries(this.databasePath),
       // A lost write acknowledgement is settled from the command receipt, which
       // every write journals in the same transaction. The lookup runs on the
       // read-only Worker so it works while a writer waits for a lock.
@@ -47,6 +59,7 @@ export class SqliteProjectToolsetStore {
     const kind = requireToolsetStoreOperation(method);
     validateStoreDomainArguments(args);
     if (this.#closed) throw storeDomainError("STORE_CLOSED", "The Toolset Store is closed.", 503, { outcome: "not_submitted" });
+    if (options.signal?.aborted) throw storeDomainError("STORE_CANCELLED", "The Toolset operation was cancelled.", 503, { outcome: "not_submitted" });
     if (kind === "write") return this.#writes.request(method, args, options);
     // Readers open read-only after the writer's schema transaction has finished.
     // Count these startup waiters as well as the transport queue: lazy startup
@@ -57,7 +70,11 @@ export class SqliteProjectToolsetStore {
       try { await this.#waitForWriter(options); }
       finally { this.#startingReads--; }
     }
-    return this.#reads.request(method, args, options);
+    return this.#cache.read(method, args, report => {
+      report?.([toolsetTables[method]]);
+      return this.#reads.request(method, args, options);
+    }, { fresh: method === "getCommandReceipt", isolated: options.signal || options.queueTimeoutMs != null || options.executionTimeoutMs != null || options.timeoutMs != null });
+
   }
 
   #waitForWriter(options) {
@@ -97,3 +114,10 @@ export class SqliteProjectToolsetStore {
 }
 
 function limit(value, fallback, maximum) { return Number.isFinite(value) ? Math.max(1, Math.min(maximum, Math.trunc(value))) : fallback; }
+
+const toolsetTables = {
+  get: "operations", findByIdempotency: "operations", listRecoverable: "operations", latestForRepository: "operations",
+  create: "operations", compareAndSwap: "operations", requestCancel: "operations",
+  put: "validationReceipts", getReceipt: "validationReceipts",
+  putValidationPlan: "validationPlans", getValidationPlan: "validationPlans", getCommandReceipt: "commandReceipts"
+};

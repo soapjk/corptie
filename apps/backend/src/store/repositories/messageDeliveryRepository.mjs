@@ -1,3 +1,4 @@
+import { refreshMessageContribution } from "../quickMessageIndex.mjs";
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 import { parseJson } from "../storedJson.mjs";
 import { requiredText } from "../validation.mjs";
@@ -181,6 +182,7 @@ export class MessageDeliveryRepository {
           AND json_extract(raw_metadata_json,'$.executionBlock.code') IN ('PROCESS_RESTART_DELIVERY_UNKNOWN','PROVIDER_RECEIPT_PENDING_AFTER_RESTART','PROVIDER_RECEIPT_PENDING','RECEIPT_WAIT_ENDED')`,
       [messageStatus, value("lastError", current.lastError), messageStatus, current.sessionId, current.messageId]);
       recoveryProjectionChanged = this.db.getRowsModified() > 0;
+      if (itemChanged || recoveryProjectionChanged) refreshMessageContribution(this.db, current.sessionId, current.messageId);
       if (itemChanged || recoveryProjectionChanged) this.notifyTimelineDirty(current.sessionId, {
         quickMessagesChanged: ["failed", "cancelled"].includes(current.status) !== ["failed", "cancelled"].includes(status)
       });

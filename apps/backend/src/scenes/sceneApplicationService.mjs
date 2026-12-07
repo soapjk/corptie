@@ -11,10 +11,7 @@ export class SceneApplicationService {
   }
 
   listTemplates() {
-    return this.store.selectAll(
-      `SELECT template_id, version, title, description
-       FROM scene_template_versions ORDER BY title, version DESC`
-    ).map((row) => ({
+    return this.store.records.sceneApplication.templates().map((row) => ({
       templateId: row.template_id,
       version: Number(row.version),
       title: row.title,
@@ -23,10 +20,7 @@ export class SceneApplicationService {
   }
 
   getTemplate(templateId, version = 1) {
-    const row = this.store.selectOne(
-      `SELECT definition_json FROM scene_template_versions WHERE template_id=? AND version=?`,
-      [requiredString(templateId, "templateId"), requiredInteger(version, "version")]
-    );
+    const row = this.store.records.sceneApplication.template(requiredString(templateId, "templateId"), requiredInteger(version, "version"));
     return row ? JSON.parse(row.definition_json) : null;
   }
 
@@ -46,20 +40,26 @@ export class SceneApplicationService {
     const createdAt = this.now();
 
     this.store.runInTransaction(() => {
-      this.store.db.run(
-        `INSERT INTO scene_instances (
-           instance_id, owner_scope, template_id, template_version, name, timezone,
-           unit_preferences_json, status, instance_revision, resource_version, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', 0, 1, ?, ?)`,
-        [instanceId, ownerScope, templateId, templateVersion, name, timezone,
-          JSON.stringify(unitPreferences), createdAt, createdAt]
-      );
+      this.store.records.sceneApplication.insertInstance({
+        instanceId,
+        ownerScope,
+        templateId,
+        templateVersion,
+        name,
+        timezone,
+        unitPreferencesJson: JSON.stringify(unitPreferences),
+        createdAt,
+        updatedAt: createdAt
+      });
       template.defaultViews.forEach((view, index) => {
-        this.store.db.run(
-          `INSERT INTO scene_views (instance_id, view_id, title, kind, definition_json, sort_order)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-          [instanceId, view.viewId, view.title, view.kind, JSON.stringify(view), index]
-        );
+        this.store.records.sceneApplication.insertView({
+          instanceId,
+          viewId: view.viewId,
+          title: view.title,
+          kind: view.kind,
+          definitionJson: JSON.stringify(view),
+          sortOrder: index
+        });
       });
       this.store.scheduleSave();
     });
@@ -67,40 +67,25 @@ export class SceneApplicationService {
   }
 
   getScene(instanceId) {
-    const row = this.store.selectOne(
-      `SELECT * FROM scene_instances WHERE instance_id=?`,
-      [requiredString(instanceId, "instanceId")]
-    );
+    const row = this.store.records.sceneApplication.instance(requiredString(instanceId, "instanceId"));
     return row ? presentScene(row) : null;
   }
 
   listScenes({ includeArchived = false } = {}) {
-    const rows = this.store.selectAll(
-      `SELECT * FROM scene_instances ${includeArchived ? "" : "WHERE status <> 'archived'"}
-       ORDER BY updated_at DESC, instance_id`
-    );
+    const rows = this.store.records.sceneApplication.instances(includeArchived);
     return rows.map(presentScene);
   }
 
   readView(instanceId, viewId, { limit = 100, offset = 0 } = {}) {
     const scene = this.requireScene(instanceId);
-    const viewRow = this.store.selectOne(
-      `SELECT * FROM scene_views WHERE instance_id=? AND view_id=?`,
-      [scene.instanceId, requiredString(viewId, "viewId")]
-    );
+    const viewRow = this.store.records.sceneApplication.view(scene.instanceId, requiredString(viewId, "viewId"));
     if (!viewRow) throw sceneError("SCENE_VIEW_NOT_FOUND", 404, "Scene view was not found.");
     const view = JSON.parse(viewRow.definition_json);
     const types = Array.isArray(view.recordTypes) ? view.recordTypes : [];
     const boundedLimit = Math.min(500, Math.max(1, Number(limit) || 100));
     const boundedOffset = Math.max(0, Number(offset) || 0);
     if (types.length === 0) return { scene, view, records: [], nextOffset: null };
-    const placeholders = types.map(() => "?").join(",");
-    const rows = this.store.selectAll(
-      `SELECT * FROM scene_records
-       WHERE instance_id=? AND deleted_at IS NULL AND record_type IN (${placeholders})
-       ORDER BY updated_at DESC, record_id LIMIT ? OFFSET ?`,
-      [scene.instanceId, ...types, boundedLimit + 1, boundedOffset]
-    );
+    const rows = this.store.records.sceneApplication.records(scene.instanceId, types, boundedLimit + 1, boundedOffset);
     return {
       scene,
       view,
@@ -110,11 +95,7 @@ export class SceneApplicationService {
   }
 
   getRecord(instanceId, recordId, { includeArchived = false } = {}) {
-    const row = this.store.selectOne(
-      `SELECT * FROM scene_records WHERE instance_id=? AND record_id=?
-       ${includeArchived ? "" : "AND deleted_at IS NULL"}`,
-      [requiredString(instanceId, "instanceId"), requiredString(recordId, "recordId")]
-    );
+    const row = this.store.records.sceneApplication.record(requiredString(instanceId, "instanceId"), requiredString(recordId, "recordId"), includeArchived);
     return row ? presentRecord(row) : null;
   }
 
@@ -133,19 +114,11 @@ export class SceneApplicationService {
       sourceKind: input?.sourceKind ?? "manual"
     });
     const requestHash = createHash("sha256").update(canonicalRequest).digest("hex");
-    const existingReceipt = this.store.selectOne(
-      `SELECT request_hash, result_json FROM scene_command_receipts
-       WHERE instance_id=? AND idempotency_key=?`,
-      [instanceId, idempotencyKey]
-    );
+    const existingReceipt = this.store.records.sceneApplication.commandReceipt(instanceId, idempotencyKey);
     if (existingReceipt) return receiptResult(existingReceipt, requestHash);
 
     return this.store.runInTransaction(() => {
-      const concurrentReceipt = this.store.selectOne(
-        `SELECT request_hash, result_json FROM scene_command_receipts
-         WHERE instance_id=? AND idempotency_key=?`,
-        [instanceId, idempotencyKey]
-      );
+      const concurrentReceipt = this.store.records.sceneApplication.commandReceipt(instanceId, idempotencyKey);
       if (concurrentReceipt) return receiptResult(concurrentReceipt, requestHash);
 
       const scene = this.requireScene(instanceId);
@@ -166,32 +139,25 @@ export class SceneApplicationService {
         : [this.applySingle(scene, template, command, input?.payload)];
       const revision = scene.instanceRevision + 1;
       const updatedAt = this.now();
-      this.store.db.run(
-        `UPDATE scene_instances
-         SET instance_revision=?, resource_version=resource_version+1, updated_at=?
-         WHERE instance_id=? AND instance_revision=?`,
-        [revision, updatedAt, instanceId, scene.instanceRevision]
-      );
-      if (this.store.db.getRowsModified() !== 1) {
+      const changed = this.store.records.sceneApplication.updateRevision(revision, updatedAt, instanceId, scene.instanceRevision);
+      if (changed !== 1) {
         throw conflict("SCENE_REVISION_CONFLICT", "Scene changed while committing the command.");
       }
       const mutationId = `scene-mutation:${this.createId()}`;
       const summary = summarize(command, changes);
-      this.store.db.run(
-        `INSERT INTO scene_mutations (
-           mutation_id, instance_id, instance_revision, source_session_id, source_kind,
-           command_name, summary, changes_json, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [mutationId, instanceId, revision, sourceSessionId, sourceKind,
-          command, summary, JSON.stringify(changes), updatedAt]
-      );
+      this.store.records.sceneApplication.insertMutation({
+        mutationId,
+        instanceId,
+        instanceRevision: revision,
+        sourceSessionId,
+        sourceKind,
+        commandName: command,
+        summary,
+        changesJson: JSON.stringify(changes),
+        createdAt: updatedAt
+      });
       const result = { mutationId, instanceId, instanceRevision: revision, summary, changes };
-      this.store.db.run(
-        `INSERT INTO scene_command_receipts (
-           instance_id, idempotency_key, request_hash, result_json, created_at
-         ) VALUES (?, ?, ?, ?, ?)`,
-        [instanceId, idempotencyKey, requestHash, JSON.stringify(result), updatedAt]
-      );
+      this.store.records.sceneApplication.recordReceipt(instanceId, idempotencyKey, requestHash, JSON.stringify(result), updatedAt);
       this.store.scheduleSave();
       return result;
     });
@@ -199,12 +165,7 @@ export class SceneApplicationService {
 
   changesAfter(instanceId, revision = 0, limit = 200) {
     this.requireScene(instanceId);
-    return this.store.selectAll(
-      `SELECT * FROM scene_mutations
-       WHERE instance_id=? AND instance_revision>?
-       ORDER BY instance_revision LIMIT ?`,
-      [instanceId, Math.max(0, Number(revision) || 0), Math.min(500, Math.max(1, Number(limit) || 200))]
-    ).map((row) => ({
+    return this.store.records.sceneApplication.mutations(instanceId, Math.max(0, Number(revision) || 0), Math.min(500, Math.max(1, Number(limit) || 200))).map((row) => ({
       mutationId: row.mutation_id,
       instanceId: row.instance_id,
       instanceRevision: Number(row.instance_revision),
@@ -226,17 +187,9 @@ export class SceneApplicationService {
     const createdAt = this.now();
     this.store.runInTransaction(() => {
       if (makeDefault) {
-        this.store.db.run(
-          `UPDATE scene_session_bindings SET is_default=0 WHERE instance_id=?`,
-          [scene.instanceId]
-        );
+        this.store.records.sceneApplication.resetDefault(scene.instanceId);
       }
-      this.store.db.run(
-        `INSERT INTO scene_session_bindings (instance_id, session_id, is_default, created_at)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(instance_id, session_id) DO UPDATE SET is_default=excluded.is_default`,
-        [scene.instanceId, normalizedSessionId, makeDefault ? 1 : 0, createdAt]
-      );
+      this.store.records.sceneApplication.bindSession(scene.instanceId, normalizedSessionId, makeDefault ? 1 : 0, createdAt);
       this.store.scheduleSave();
     });
     return { instanceId: scene.instanceId, sessionId: normalizedSessionId, isDefault: makeDefault };
@@ -244,16 +197,11 @@ export class SceneApplicationService {
 
   sessionCanAccess(instanceId, sessionId) {
     if (!sessionId) return false;
-    return Boolean(this.store.selectOne(
-      `SELECT 1 FROM scene_session_bindings WHERE instance_id=? AND session_id=?`,
-      [instanceId, sessionId]
-    ));
+    return Boolean(this.store.records.sceneApplication.binding(instanceId, sessionId));
   }
 
   listForSession(sessionId) {
-    return this.store.selectAll(`SELECT s.* FROM scene_session_bindings b
-      JOIN scene_instances s ON s.instance_id=b.instance_id WHERE b.session_id=? AND s.status<>'archived'
-      ORDER BY s.updated_at DESC,s.instance_id`, [sessionId]).map(presentScene);
+    return this.store.records.sceneApplication.sessionScenes(sessionId).map(presentScene);
   }
 
   readViewForSession(sessionId, instanceId, viewId, options) {
@@ -285,7 +233,7 @@ export class SceneApplicationService {
     let changes;
     // The preview may run inside the central writer's transaction. A nested
     // coordinator call does not roll back its writes; an explicit savepoint does.
-    this.store.db.run("SAVEPOINT scene_preview_simulation");
+    this.store.records.sceneApplication.beginPreview();
     try {
       const template = this.getTemplate(scene.templateId, scene.templateVersion);
       if (!template.allowedActions.includes(command)) {
@@ -295,8 +243,8 @@ export class SceneApplicationService {
         ? this.applyBatch(scene, template, commandInput.payload)
         : [this.applySingle(scene, template, commandInput.command, commandInput.payload)];
     } finally {
-      this.store.db.run("ROLLBACK TO scene_preview_simulation");
-      this.store.db.run("RELEASE scene_preview_simulation");
+      this.store.records.sceneApplication.rollbackPreview();
+      this.store.records.sceneApplication.releasePreview();
     }
     const createdAt = this.now();
     const expiresAt = new Date(Date.parse(createdAt) + ttlMilliseconds).toISOString();
@@ -309,15 +257,17 @@ export class SceneApplicationService {
       changes,
       expiresAt
     };
-    this.store.db.run(
-      `INSERT INTO scene_command_previews (
-         preview_token, instance_id, session_id, command_json, command_hash,
-         expected_instance_revision, preview_json, expires_at, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [previewToken, instanceId, commandInput.sourceSessionId ?? null,
-        JSON.stringify(commandInput), commandHash, scene.instanceRevision,
-        JSON.stringify(preview), expiresAt, createdAt]
-    );
+    this.store.records.sceneApplication.savePreview({
+      previewToken,
+      instanceId,
+      sessionId: commandInput.sourceSessionId ?? null,
+      commandJson: JSON.stringify(commandInput),
+      commandHash,
+      expectedInstanceRevision: scene.instanceRevision,
+      previewJson: JSON.stringify(preview),
+      expiresAt,
+      createdAt
+    });
     this.store.scheduleSave();
     return preview;
   }
@@ -341,9 +291,7 @@ export class SceneApplicationService {
   commitPreview(previewToken, { sessionId, idempotencyKey } = {}) {
     const token = requiredString(previewToken, "previewToken");
     return this.store.runInTransaction(() => {
-      const row = this.store.selectOne(
-        `SELECT * FROM scene_command_previews WHERE preview_token=?`, [token]
-      );
+      const row = this.store.records.sceneApplication.preview(token);
       if (!row) throw sceneError("SCENE_PREVIEW_NOT_FOUND", 404, "Scene command preview was not found.");
       if (row.consumed_at) throw conflict("SCENE_PREVIEW_CONSUMED", "Scene command preview was already committed.");
       if (Date.parse(row.expires_at) <= Date.parse(this.now())) {
@@ -365,10 +313,7 @@ export class SceneApplicationService {
         idempotencyKey: idempotencyKey ?? commandInput.idempotencyKey,
         sourceSessionId: row.session_id ?? commandInput.sourceSessionId
       });
-      this.store.db.run(
-        `UPDATE scene_command_previews SET consumed_at=? WHERE preview_token=? AND consumed_at IS NULL`,
-        [this.now(), token]
-      );
+      this.store.records.sceneApplication.consumePreview(this.now(), token);
       this.store.scheduleSave();
       return { ...result, previewToken: token };
     });
@@ -391,10 +336,7 @@ export class SceneApplicationService {
   applySingle(scene, template, command, payload) {
     if (command === "createRecord") return this.createRecord(scene, template, payload);
     const recordId = requiredString(payload?.recordId, "payload.recordId");
-    const currentRow = this.store.selectOne(
-      `SELECT * FROM scene_records WHERE instance_id=? AND record_id=? AND deleted_at IS NULL`,
-      [scene.instanceId, recordId]
-    );
+    const currentRow = this.store.records.sceneApplication.activeRecord(scene.instanceId, recordId);
     if (!currentRow) throw sceneError("SCENE_RECORD_NOT_FOUND", 404, "Scene record was not found.");
     const current = presentRecord(currentRow);
     if (payload?.expectedRecordVersion == null
@@ -403,12 +345,8 @@ export class SceneApplicationService {
     }
     if (command === "archiveRecord") {
       const archivedAt = this.now();
-      this.store.db.run(
-        `UPDATE scene_records SET deleted_at=?, record_version=record_version+1, updated_at=?
-         WHERE instance_id=? AND record_id=? AND record_version=? AND deleted_at IS NULL`,
-        [archivedAt, archivedAt, scene.instanceId, recordId, current.recordVersion]
-      );
-      assertOneRecordUpdated(this.store, current);
+      const changed = this.store.records.sceneApplication.deleteRecord(archivedAt, archivedAt, scene.instanceId, recordId, current.recordVersion);
+      assertOneRecordUpdated(changed, current);
       return { operation: command, before: current, after: null };
     }
     const patch = command === "completeItem" ? { completed: true } : plainObject(payload?.patch, "payload.patch");
@@ -418,12 +356,8 @@ export class SceneApplicationService {
     const data = { ...current.data, ...patch };
     this.validateRecord(scene, template, current.recordType, data, recordId);
     const updatedAt = this.now();
-    this.store.db.run(
-      `UPDATE scene_records SET data_json=?, record_version=record_version+1, updated_at=?
-       WHERE instance_id=? AND record_id=? AND record_version=? AND deleted_at IS NULL`,
-      [JSON.stringify(data), updatedAt, scene.instanceId, recordId, current.recordVersion]
-    );
-    assertOneRecordUpdated(this.store, current);
+    const changed = this.store.records.sceneApplication.updateRecord(JSON.stringify(data), updatedAt, scene.instanceId, recordId, current.recordVersion);
+    assertOneRecordUpdated(changed, current);
     return {
       operation: command,
       before: current,
@@ -440,12 +374,14 @@ export class SceneApplicationService {
     this.validateRecord(scene, template, recordType, data, recordId);
     const createdAt = this.now();
     try {
-      this.store.db.run(
-        `INSERT INTO scene_records (
-           instance_id, record_id, record_type, data_json, record_version, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, 1, ?, ?)`,
-        [scene.instanceId, recordId, recordType, JSON.stringify(data), createdAt, createdAt]
-      );
+      this.store.records.sceneApplication.insertRecord({
+        instanceId: scene.instanceId,
+        recordId,
+        recordType,
+        dataJson: JSON.stringify(data),
+        createdAt,
+        updatedAt: createdAt
+      });
     } catch (error) {
       if (String(error?.message).includes("UNIQUE constraint failed")) {
         throw conflict("SCENE_RECORD_EXISTS", "Scene record already exists.");
@@ -470,11 +406,7 @@ export class SceneApplicationService {
       if (data[field] === currentRecordId) {
         throw sceneError("SCENE_REFERENCE_INVALID", 422, `Field ${field} cannot reference its own record.`);
       }
-      const target = this.store.selectOne(
-        `SELECT record_type FROM scene_records
-         WHERE instance_id=? AND record_id=? AND deleted_at IS NULL`,
-        [scene.instanceId, data[field]]
-      );
+      const target = this.store.records.sceneApplication.recordType(scene.instanceId, data[field]);
       if (!target || target.record_type !== referenceSchema.recordType) {
         throw sceneError(
           "SCENE_REFERENCE_INVALID", 422,
@@ -580,8 +512,8 @@ function receiptResult(row, requestHash) {
   return JSON.parse(row.result_json);
 }
 
-function assertOneRecordUpdated(store, record) {
-  if (store.db.getRowsModified() !== 1) {
+function assertOneRecordUpdated(changed, record) {
+  if (changed !== 1) {
     throw conflict("SCENE_RECORD_VERSION_CONFLICT", "Scene record changed while committing.", { record });
   }
 }

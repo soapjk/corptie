@@ -887,7 +887,7 @@ test("grandparent message survives two levels of reclamation without inheriting 
 
 test("accepted child messages use the compound key and cannot scan the message payload table", async t => {
   const f = await fixture(t);
-  const { reviewedChildMessageSql } = await import('../src/application/childArtifactSelection.mjs');
+  const { reviewedChildMessageSql } = await import('../src/store/repositories/business/childArtifactSelection.mjs');
   const plan = f.store.selectAll('EXPLAIN QUERY PLAN ' + reviewedChildMessageSql,
     [JSON.stringify(['result']), 'session:child']).map(row => row.detail).join('\n');
   assert.match(plan, /SEARCH i .*session_id=\? AND id=\?/);
@@ -1314,7 +1314,7 @@ test("recovery retries a rolled back page at its original cursor", async () => {
   const store = {async command(name,[position]) {
     calls.push(position);
     if (calls.length === 1) return {processed:1,nextCursor:cursor};
-    if (calls.length === 3) throw Object.assign(new Error("database is locked"),{code:"ERR_SQLITE_ERROR"});
+    if (calls.length === 3) throw Object.assign(new Error("storage busy"), { storageBusy: true });
     if (calls.length === 2) throw Object.assign(new Error("rolled back"),{code:"STORE_WRITE_NOT_COMMITTED"});
     return {processed:2,nextCursor:null};
   }};

@@ -294,51 +294,62 @@ public actor LoopbackMessageSender {
                 throw error
             }
         }
-        for attempt in 0..<3 {
+        func readOriginalReceipt() async throws -> (Data, URLResponse, Bool) {
+            var receipt = URLRequest(url: baseURL.appending(path: "sessions/\(record.sessionID)/messages/\(messageID)/receipt"))
+            receipt.timeoutInterval = 10
+            let (data, response) = try await transport(receipt)
+            guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+            let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            let accepted = http.statusCode == 200 && body?["accepted"] as? Bool == true
+                && body?["messageId"] as? String == messageID && body?["sessionId"] as? String == record.sessionID
+            if accepted {
+                try await outbox.remove(record.id)
+                removeStagedImages(record)
+            }
+            let missing = http.statusCode == 404 && body?["code"] as? String == "MESSAGE_NOT_RECEIVED"
+            guard accepted || missing else { throw LoopbackSubmissionError.awaitingConfirmation }
+            return (data, response, missing)
+        }
+        var submitted = false
+        do {
+            if current.submissionStartedAt != nil || !fresh {
+                let (data, response, missing) = try await readOriginalReceipt()
+                if (response as? HTTPURLResponse)?.statusCode == 200 { return (data, response) }
+                guard missing, current.submissionStartedAt == nil || confirmed else {
+                    throw LoopbackSubmissionError.awaitingConfirmation
+                }
+            }
+            let outgoing = try await importingImages(record, request: request, baseURL: baseURL)
+            current.submissionStartedAt = Date()
+            try await outbox.save(current)
+            submitted = true
+            let result = try await transport(outgoing)
+            guard let received = result.1 as? HTTPURLResponse else { throw LoopbackSubmissionError.awaitingConfirmation }
             do {
-                if current.submissionStartedAt != nil || !fresh || attempt > 0 {
-                    var receipt = URLRequest(url: baseURL.appending(path: "sessions/\(record.sessionID)/messages/\(messageID)/receipt"))
-                    receipt.timeoutInterval = 10
-                    let (data, response) = try await transport(receipt)
-                    guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-                    let receiptBody = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-                    if http.statusCode == 200, receiptBody?["accepted"] as? Bool == true,
-                       receiptBody?["messageId"] as? String == messageID,
-                       receiptBody?["sessionId"] as? String == record.sessionID {
-                        try await outbox.remove(record.id)
-                        removeStagedImages(record)
-                        return (data, response)
-                    }
-                    guard (current.submissionStartedAt == nil || confirmed), http.statusCode == 404, receiptBody?["code"] as? String == "MESSAGE_NOT_RECEIVED" else { throw LoopbackSubmissionError.awaitingConfirmation }
+                if (200..<300).contains(received.statusCode) {
+                    try await outbox.remove(record.id)
+                    removeStagedImages(record)
                 }
-                let outgoing = try await importingImages(record, request: request, baseURL: baseURL)
-                current.submissionStartedAt = Date()
-                try await outbox.save(current)
-                let result = try await transport(outgoing)
-                guard let received = result.1 as? HTTPURLResponse else { throw LoopbackSubmissionError.awaitingConfirmation }
-                do {
-                    if (200..<300).contains(received.statusCode) {
-                        try await outbox.remove(record.id)
-                        removeStagedImages(record)
-                    }
-                    else if (400..<500).contains(received.statusCode), ![408,429].contains(received.statusCode) {
-                        var rejected = record; rejected.state = .rejected
-                        try await outbox.save(rejected)
-                    } else { throw LoopbackSubmissionError.awaitingConfirmation }
-                }
-                return result
-            } catch let failure as LoopbackImageImportFailure {
-                if failure.permanent {
+                else if (400..<500).contains(received.statusCode), ![408,429].contains(received.statusCode) {
                     var rejected = record; rejected.state = .rejected
                     try await outbox.save(rejected)
-                    throw failure
-                }
-                if attempt == 2 { throw LoopbackSubmissionError.awaitingConfirmation }
-            } catch {
-                if attempt == 2 { throw LoopbackSubmissionError.awaitingConfirmation }
+                } else { throw LoopbackSubmissionError.awaitingConfirmation }
             }
+            return result
+        } catch let failure as LoopbackImageImportFailure {
+            if failure.permanent {
+                var rejected = record; rejected.state = .rejected
+                try await outbox.save(rejected)
+                throw failure
+            }
+            throw LoopbackSubmissionError.awaitingConfirmation
+        } catch {
+            if submitted, let (data, response, _) = try? await readOriginalReceipt(),
+               (response as? HTTPURLResponse)?.statusCode == 200 {
+                return (data, response)
+            }
+            throw LoopbackSubmissionError.awaitingConfirmation
         }
-        throw LoopbackSubmissionError.awaitingConfirmation
     }
     /// Attachments stay in the encrypted outbox until an authoritative receipt.
     /// A stable import identity makes a lost import reply safe to repeat.

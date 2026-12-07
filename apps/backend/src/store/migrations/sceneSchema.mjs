@@ -1,4 +1,4 @@
-import { BUILTIN_SCENE_TEMPLATES } from "./sceneTemplates.mjs";
+import { BUILTIN_SCENE_TEMPLATES } from "../../scenes/sceneTemplates.mjs";
 
 export function migrateSceneDomain(store) {
   store.db.run(`
