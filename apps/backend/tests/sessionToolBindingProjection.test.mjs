@@ -4,6 +4,8 @@ import {
   createSessionToolBindingProjection, desiredToolDomainIds, appliedToolDomainIds
 } from "../src/application/sessionToolBindingProjection.mjs";
 
+import { createBusinessRecords } from "../src/store/repositories/businessRecords.mjs";
+
 function fixture() {
   const session = { id: "session:1", agentId: "agent:1", sessionKind: "worker", taskId: "task:1" };
   const task = { current_session_id: session.id, resource_version: 4 };
@@ -27,6 +29,7 @@ function fixture() {
     }),
     selectOne: (sql, args) => { queries.push({ sql, args }); return null; }
   };
+  store.records = createBusinessRecords(store);
   const projection = createSessionToolBindingProjection({
     store,
     prepareDesiredReplacement: (input) => { preparations.push(input); return input; }

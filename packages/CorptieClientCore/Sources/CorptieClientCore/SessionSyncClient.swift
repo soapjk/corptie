@@ -679,7 +679,10 @@ public actor SessionSyncClient {
             slot?.publish()
         }
         p.continuation.resume(returning: .init(commandID: id, sessionID: p.sessionID, status: status,
-                                              messageID: frame["messageId"].text, turnID: frame["turnId"].text, error: error))
+                                              messageID: frame["messageId"].text, turnID: frame["turnId"].text, error: error,
+                                              confirmation: frame["confirmation"]["requestId"].text.flatMap { requestId in
+                                                  frame["confirmation"]["status"].text.map { SessionChannelConfirmationReceipt(requestId: requestId, status: $0) }
+                                              }))
         stopIfIdle()
     }
 

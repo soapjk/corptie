@@ -28,6 +28,44 @@ export class AsyncSessionChannelService extends AsyncCoordinationPort {
     super(options);
     this.publishSessionItem = options.publishSessionItem;
     this.pendingChannelRequests = new Map();
+    this.pendingRequestRoutes = new Map();
+  }
+
+  async initializePendingRequests() {
+    const routes = await this.listPendingRequestRoutes();
+    for (const route of routes) this.rememberPendingRequest(route);
+  }
+
+  rememberPendingRequest(route) {
+    this.pendingRequestRoutes.set(route.requestId, route);
+  }
+
+  pendingRequestForSession(sessionId) {
+    let latest = null;
+    for (const route of this.pendingRequestRoutes.values()) {
+      if (route.requestingSessionId === sessionId && (!latest || route.createdAt >= latest.createdAt)) latest = route;
+    }
+    return latest;
+  }
+
+  hasPendingRequestRoute(requestId) {
+    return this.pendingRequestRoutes.has(requestId);
+  }
+
+  async waitForRequestCreation(requestId, ownerSessionId) {
+    const route = this.pendingRequestRoutes.get(requestId);
+    if (route?.creation && (!ownerSessionId || route.requestingSessionId === ownerSessionId)) await route.creation;
+  }
+
+  async invoke(operation, args) {
+    const result = await super.invoke(operation, args);
+    if (operation.kind === "write" && result?.requestId) {
+      if (result.status === "pending") this.rememberPendingRequest({
+        requestId: result.requestId, requestingSessionId: result.requestingSessionId, createdAt: result.createdAt
+      });
+      else this.pendingRequestRoutes.delete(result.requestId);
+    }
+    return result;
   }
 
   async requestChannel(input) {
@@ -48,9 +86,11 @@ export class AsyncSessionChannelService extends AsyncCoordinationPort {
     const requestId = input.requestId || "channel_request:" + createHash("sha256").update(key).digest("hex");
     const args = {...input,requestId};
     const preview = await this.previewChannelRequest(args);
-    const committed = this.invoke(coordinationDomainOperations.sessionChannelRequestChannel, [args]);
-    if (!preview?.sessionId) return committed;
-    const {sessionId,item} = preview;
+    const operation = coordinationDomainOperations.sessionChannelRequestChannel;
+    if (!preview?.sessionId) return this.invoke(operation, [args]);
+    const { sessionId, item, requestingSessionId, createdAt } = preview;
+    const committed = Promise.resolve().then(() => this.invoke(operation, [{ ...args, requiresExplicitConfirmation: true }]));
+    this.rememberPendingRequest({ requestId, requestingSessionId, createdAt, creation: committed });
     this.publishSessionItem(sessionId,item);
     try {
       const result = await committed;
@@ -58,6 +98,7 @@ export class AsyncSessionChannelService extends AsyncCoordinationPort {
         collaborationConfirmationStatus:result.status});
       return result;
     } catch (error) {
+      this.pendingRequestRoutes.delete(requestId);
       this.publishSessionItem(sessionId,{...item,status:"failed",collaborationConfirmationStatus:"failed"});
       throw error;
     }

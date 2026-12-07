@@ -9,6 +9,7 @@ const constructors = { TypeError, RangeError, Error };
 // transporting executable prototypes or arbitrary Error properties.
 function fields(error) {
   const result = {};
+  if (error?.storageBusy === true) result.storageBusy = true;
   if (outcomes.has(error?.outcome)) result.outcome = error.outcome;
   if (dispatchStates.has(error?.dispatchState)) result.dispatchState = error.dispatchState;
   if (typeof error?.name === "string" && /^[A-Za-z][A-Za-z0-9]{0,79}$/.test(error.name)) result.name = error.name;

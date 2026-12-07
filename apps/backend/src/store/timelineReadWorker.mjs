@@ -1,7 +1,7 @@
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { unifiedSearch } from "./unifiedSearch.mjs";
 import { parentPort, workerData } from "node:worker_threads";
-import { readQuickMessages } from "../application/quickMessageRecommendations.mjs";
+import { readQuickMessages } from "./repositories/quickMessageReadRepository.mjs";
 
 const { CorptieStore } = await import("./corptieStore.mjs");
 
@@ -29,6 +29,7 @@ try {
 parentPort?.on("message", (message) => {
   const requestId = message?.requestId;
   if (!requestId) return;
+  store.db.trackDependencies();
   try {
     const started = performance.now();
     const result = readInOneSnapshot(() => execute(message.operation, message.input ?? {}));
@@ -38,7 +39,7 @@ parentPort?.on("message", (message) => {
     // wire format, so encode once and transfer ownership of the byte buffer.
     const finishedRead = performance.now();
     const payload = new TextEncoder().encode(JSON.stringify(result));
-    parentPort?.postMessage({ type: "result", requestId, payload, timings: { databaseMs: Math.round(finishedRead - started),
+    parentPort?.postMessage({ type: "result", requestId, payload, readTables: store.db.dependencies("read"), writeTables: store.db.dependencies("write"), timings: { databaseMs: Math.round(finishedRead - started),
       serializationMs: Math.round(performance.now() - finishedRead), resultBytes: payload.byteLength } }, [payload.buffer]);
   } catch (error) {
     logError("timeline-worker.read", error, { requestId, stage: "read" });

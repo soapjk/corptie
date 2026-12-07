@@ -203,6 +203,7 @@ const domainDelegates = Object.freeze({
     "finalizeTaskDeletion"
   ],
   memorySkillRepository: [
+    "readPreferenceCandidates",
     "createMemory", "getMemory", "listMemoriesByOwner", "getSessionMemoryTopics", "upsertSessionMemoryTopics",
     "listMemoriesForExtraction", "findMemoryByContent",
     "readMemoryEvidence", "linkMemorySource", "copyMemorySources", "listActiveMemoryMarkers", "listSourceItemsForMemories",

@@ -1,4 +1,3 @@
-import { readMailboxDispatchPage } from "../store/dispatchReadQueries.mjs";
 import { redactInlineSecrets } from "../utils/providerRawMetadata.mjs";
 import { boundedUnicodeText } from "../utils/unicodeText.mjs";
 import { randomUUID } from "node:crypto";
@@ -31,15 +30,13 @@ export class SessionMailboxService {
 
   settings(sessionId) {
     const id = this.logical(sessionId).logicalSessionId;
-    return { paused: Boolean(this.store.selectOne("SELECT paused FROM session_mailbox_settings WHERE recipient_session_id=?", [id])?.paused) };
+    return { paused: Boolean(this.store.records.sessionMailbox.settings(id)?.paused) };
   }
 
   setPaused(sessionId, paused) {
     if (typeof paused !== "boolean") fail("MAILBOX_INVALID_SETTINGS", 400);
     const logical = this.logical(sessionId);
-    this.store.db.run(`INSERT INTO session_mailbox_settings(recipient_session_id,paused,updated_at) VALUES(?,?,?)
-      ON CONFLICT(recipient_session_id) DO UPDATE SET paused=excluded.paused,updated_at=excluded.updated_at`,
-      [logical.logicalSessionId, paused ? 1 : 0, this.clock()]);
+    this.store.records.sessionMailbox.setPaused(logical.logicalSessionId, paused ? 1 : 0, this.clock());
     this.notify(logical);
     if (!paused) this.wakeAfterCommit(logical.legacySessionId);
     return this.settings(sessionId);
@@ -60,41 +57,10 @@ export class SessionMailboxService {
     if (!Number.isInteger(size) || size < 1 || size > 100) fail("MAILBOX_INVALID_LIMIT", 400);
     if (beforeCursor && !/^[1-9][0-9]*$/.test(String(beforeCursor))) fail("MAILBOX_INVALID_CURSOR", 400);
     if (sourceType && !["channel", "automation", "background", "system"].includes(sourceType)) fail("MAILBOX_INVALID_SOURCE", 400);
-    const where = ["mm.recipient_session_id=?"], args = [logical.logicalSessionId];
-    if (sourceType) { where.push("mm.source_type=?"); args.push(sourceType); }
-    if (beforeCursor) { where.push("mm.sequence < ?"); args.push(Number(beforeCursor)); }
-    if (filter === "pending") where.push("mm.disposition='pending' AND COALESCE(d.status,'pending')!='delivered' AND (op.status IS NULL OR op.status='queued') AND (mm.intent IN ('action_required','response_required','notification') OR mm.manual_requested=1)");
-    if (filter === "abnormal") where.push("(d.status='failed' OR b.status='unknown' OR op.status='failed' OR (op.status='cancelled' AND json_extract(op.source_json,'$.mailboxDispatchAttempted')=1))");
-    const rows = this.store.selectAll(`${this.selectSql(body)} WHERE ${where.join(" AND ")} ORDER BY mm.sequence DESC LIMIT ?`, [...args, size + 1]);
+    const rows = this.store.records.sessionMailbox.listMessages(logical.logicalSessionId, filter, sourceType, beforeCursor, size + 1);
     return { messages: rows.slice(0, size).map(row => this.present(row, body)), hasMore: rows.length > size,
       beforeCursor: rows.length ? String(rows[Math.min(rows.length, size) - 1].sequence) : null,
       ...this.summary(logical.logicalSessionId) };
-  }
-
-  selectSql(body) {
-    return `SELECT mm.sequence,mm.message_id,mm.recipient_session_id,mm.source_type,mm.source_id,mm.intent,mm.priority,
-      mm.disposition,mm.manual_requested,mm.read_at,mm.adopted_turn_id,mm.created_at, ${body ? "COALESCE(m.body,mm.body)" : "substr(COALESCE(m.body,mm.body),1,240)"} AS content,
-      COALESCE(m.sender_session_id,json_extract(mm.authorization_json,'$.sourceSessionId')) AS sender_session_id,m.message_id AS original_message_id,m.created_at AS sent_at,
-      d.status AS delivery_status,d.target_turn_id,b.batch_id,b.status AS batch_status,
-      COALESCE(adopted.execution_status,external_turn.execution_status,op.status,cop.status) AS execution_status,
-      COALESCE(mm.adopted_provider_session_id,external_delivery.session_id,op.session_id,cop.session_id) AS execution_session_id,
-      COALESCE(mm.adopted_binding_id,external_delivery.binding_id) AS execution_binding_id,
-      COALESCE(op.target_turn_id,cop.target_turn_id,external_delivery.provider_turn_id) AS execution_turn_id,
-      json_extract(op.source_json,'$.mailboxDispatchAttempted') AS dispatch_attempted,
-      json_extract(op.source_json,'$.dispatchBlock') AS dispatch_block,op.last_error AS last_error,
-      (SELECT COUNT(*) FROM session_collaboration_batch_items bi WHERE bi.batch_id=b.batch_id) AS batch_count
-      FROM session_mailbox_messages mm
-      LEFT JOIN session_collaboration_deliveries d ON d.delivery_id=mm.channel_delivery_id
-      LEFT JOIN session_collaboration_messages m ON m.message_id=d.message_id
-      LEFT JOIN session_collaboration_batch_items i ON i.delivery_id=d.delivery_id
-      LEFT JOIN session_collaboration_batches b ON b.batch_id=i.batch_id
-      LEFT JOIN agent_operations op ON op.task_id=mm.operation_id
-      LEFT JOIN agent_operations cop ON cop.task_id=b.operation_id
-      LEFT JOIN session_turns adopted ON adopted.session_id=mm.adopted_provider_session_id
-        AND adopted.binding_id=mm.adopted_binding_id AND adopted.turn_id=mm.adopted_turn_id
-      LEFT JOIN message_deliveries external_delivery ON external_delivery.delivery_id=json_extract(op.source_json,'$.deliveryId')
-      LEFT JOIN session_turns external_turn ON external_turn.session_id=external_delivery.session_id
-        AND external_turn.binding_id=external_delivery.binding_id AND external_turn.turn_id=external_delivery.provider_turn_id`;
   }
 
   present(row, full) {
@@ -117,34 +83,26 @@ export class SessionMailboxService {
 
   get(sessionId, messageId) {
     const id = this.logical(sessionId).logicalSessionId;
-    const row = this.store.selectOne(`${this.selectSql(true)} WHERE mm.message_id=? AND mm.recipient_session_id=?`, [messageId, id]);
+    const row = this.store.records.sessionMailbox.messageDetail(messageId, id);
     if (!row) fail("MAILBOX_MESSAGE_NOT_FOUND", 404);
     const message = this.present(row, true);
     // Detail-only indexed lookup. Listing the mailbox never loads Turn items.
     const processingItem = message.turnId && row.execution_session_id
-      ? this.store.selectOne(`SELECT id FROM session_items WHERE session_id=? AND turn_id=?
-        AND (? IS NULL OR binding_id=?) AND type NOT IN ('userMessage','automationEvent')
-        ORDER BY created_at,id LIMIT 1`, [row.execution_session_id, message.turnId,
-          row.execution_binding_id, row.execution_binding_id]) : null;
+      ? this.store.records.sessionMailbox.finalMessage(row.execution_session_id, message.turnId, row.execution_binding_id, row.execution_binding_id) : null;
     return { ...message, processingSessionId: processingItem ? row.execution_session_id : null,
       processingItemId: processingItem?.id ?? null };
   }
 
   raw(sessionId, messageId) {
     const id = this.logical(sessionId).logicalSessionId;
-    const row = this.store.selectOne("SELECT * FROM session_mailbox_messages WHERE recipient_session_id=? AND message_id=?", [id, messageId]);
+    const row = this.store.records.sessionMailbox.recipientMessage(id, messageId);
     if (!row) fail("MAILBOX_MESSAGE_NOT_FOUND", 404);
     return row;
   }
 
   summary(sessionId) {
     const id = this.logical(sessionId).logicalSessionId;
-    const result = this.store.selectOne(`SELECT
-      SUM(CASE WHEN mm.disposition='pending' AND (mm.intent IN ('action_required','response_required','notification') OR mm.manual_requested=1)
-        AND COALESCE(d.status,'pending') IN ('pending','queued') AND (op.status IS NULL OR op.status='queued') THEN 1 ELSE 0 END) AS pending,
-      SUM(CASE WHEN mm.read_at IS NULL THEN 1 ELSE 0 END) AS unread
-      FROM session_mailbox_messages mm LEFT JOIN session_collaboration_deliveries d ON d.delivery_id=mm.channel_delivery_id
-      LEFT JOIN agent_operations op ON op.task_id=mm.operation_id WHERE mm.recipient_session_id=?`, [id]);
+    const result = this.store.records.sessionMailbox.pendingSummary(id);
     return { pendingCount: Number(result?.pending ?? 0), unreadCount: Number(result?.unread ?? 0), ...this.settings(id) };
   }
 
@@ -155,11 +113,10 @@ export class SessionMailboxService {
       const row = this.raw(sessionId, messageId);
       const message = this.get(sessionId, messageId);
       if (action !== "read" && !message.canHandle) fail("MAILBOX_MESSAGE_ALREADY_CLAIMED");
-      if (action === "read") this.store.db.run("UPDATE session_mailbox_messages SET read_at=?,updated_at=? WHERE message_id=?", [this.clock(), this.clock(), messageId]);
+      if (action === "read") this.store.records.sessionMailbox.markRead(this.clock(), this.clock(), messageId);
       else if (action === "process") {
         this.validate(row);
-        const pending = !row.operation_id && this.store.selectOne(
-          "SELECT 1 FROM session_mailbox_pending_operations WHERE message_id=?", [messageId]);
+        const pending = !row.operation_id && this.store.records.sessionMailbox.pendingOperation(messageId);
         if (pending) this.attachPendingOperation(messageId);
         if (!pending && !row.operation_id && !row.channel_delivery_id) {
           const operation = this.store.enqueueAgentTask({ taskId: `mailbox-work:${messageId}`,
@@ -167,14 +124,14 @@ export class SessionMailboxService {
             kind: "user", priority: 50, text: row.body,
             source: { type: "mailbox_event", mailboxMessageId: messageId, deliveryId: messageId }, createdAt: this.clock() });
           this.ensureMailboxDelivery(operation, logical);
-          this.store.db.run("UPDATE session_mailbox_messages SET operation_id=? WHERE message_id=?", [operation.taskId, messageId]);
+          this.store.records.sessionMailbox.setOperation(operation.taskId, messageId);
         }
         const queuedWork = row.operation_id ? this.store.getAgentTask(row.operation_id)
           : row.channel_delivery_id ? this.store.getAgentTaskForDelivery(row.channel_delivery_id) : this.store.getAgentTask(`mailbox-work:${messageId}`);
-        if (queuedWork?.status === "queued") this.store.db.run("UPDATE agent_operations SET priority=90,updated_at=? WHERE task_id=?", [this.clock(), queuedWork.taskId]);
-        this.store.db.run("UPDATE session_mailbox_messages SET manual_requested=1,priority=90,updated_at=? WHERE message_id=?", [this.clock(), messageId]);
+        if (queuedWork?.status === "queued") this.store.records.sessionMailbox.prioritizeOperation(this.clock(), queuedWork.taskId);
+        this.store.records.sessionMailbox.requestManual(this.clock(), messageId);
       } else if (action === "ignore") {
-        this.store.db.run("UPDATE session_mailbox_messages SET disposition='ignored',updated_at=? WHERE message_id=?", [this.clock(), messageId]);
+        this.store.records.sessionMailbox.ignore(this.clock(), messageId);
         ignoredWork = this.cancelQueued(row, "ignored");
       } else fail("MAILBOX_INVALID_ACTION", 400);
     });
@@ -214,13 +171,13 @@ export class SessionMailboxService {
 
   canRetarget(row) {
     if (!row || row.disposition !== "pending" || row.adopted_turn_id) return false;
-    if (row.channel_delivery_id && this.store.selectOne("SELECT 1 FROM session_collaboration_batch_items WHERE delivery_id=?", [row.channel_delivery_id])) return false;
+    if (row.channel_delivery_id && this.store.records.sessionMailbox.batchedDelivery(row.channel_delivery_id)) return false;
     const work = row.operation_id ? this.store.getAgentTask(row.operation_id)
       : row.channel_delivery_id ? this.store.getAgentTaskForDelivery(row.channel_delivery_id) : null;
     if (!work || work.targetTurnId || work.startedAt || work.source?.mailboxDispatchAttempted || work.source?.deleted) return false;
     const receipt = work.deliveryId && this.store.getMessageDelivery(work.deliveryId);
     if (receipt) return false;
-    const previous = this.store.selectOne("SELECT deleted_at FROM sessions WHERE id=?", [work.sessionId]);
+    const previous = this.store.records.sessionMailbox.deletedSession(work.sessionId);
     // Store deletion cancels queued operations. Only a provably unstarted
     // operation on a deleted Session may be resumed here; user cancellation isn't.
     return work.status === "queued" || work.status === "cancelled" && Boolean(previous?.deleted_at)
@@ -232,7 +189,7 @@ export class SessionMailboxService {
     if (logical.deletedAt || logical.archived || logical.activeBinding?.state !== "active") fail("MAILBOX_ROUTE_UNAVAILABLE");
     let previousId, previousSessionId, operation;
     this.store.runInTransaction(() => {
-      const row = this.store.selectOne("SELECT * FROM session_mailbox_messages WHERE message_id=?", [messageId]);
+      const row = this.store.records.sessionMailbox.byId(messageId);
       if (!this.canRetarget(row)) return;
       previousId = row.recipient_session_id;
       const auth = { ...decode(row.authorization_json), ...authorization, ownerLogicalSessionId: logical.logicalSessionId };
@@ -242,13 +199,18 @@ export class SessionMailboxService {
       if (receipt && operation.kind === "user") {
         if (receipt.status !== "queued" || receipt.attemptCount || receipt.providerTurnId) return;
         const binding = logical.activeBinding;
-        this.store.db.run(`UPDATE message_deliveries SET session_id=?,binding_id=?,routing_version=?,provider_id=?,provider_session_id=?
-          WHERE delivery_id=?`, [logical.legacySessionId,binding.bindingId,binding.routingVersion,binding.providerId,binding.providerSessionId,receipt.deliveryId]);
+        this.store.records.sessionMailbox.rebindDelivery({
+          legacySessionId: logical.legacySessionId,
+          bindingId: binding.bindingId,
+          routingVersion: binding.routingVersion,
+          providerId: binding.providerId,
+          providerSessionId: binding.providerSessionId,
+          deliveryId: receipt.deliveryId
+        });
       }
       if (previousId === logical.logicalSessionId && operation.sessionId === logical.legacySessionId
         && JSON.stringify(auth) === row.authorization_json && operation.status === "queued") { operation = null; return; }
-      this.store.db.run("UPDATE session_mailbox_messages SET recipient_session_id=?,authorization_json=?,updated_at=? WHERE message_id=?",
-        [logical.logicalSessionId, JSON.stringify(auth), this.clock(), messageId]);
+      this.store.records.sessionMailbox.rebindRecipient(logical.logicalSessionId, JSON.stringify(auth), this.clock(), messageId);
       operation = this.store.updateAgentTask(operation.taskId, { sessionId: logical.legacySessionId,
         status: "queued", lastError: null, completedAt: null,
         source: { ...operation.source, coordinationPurpose: auth.purpose, dispatchBlock: null } });
@@ -286,8 +248,14 @@ export class SessionMailboxService {
         const row = this.raw(sessionId, messageId);
         if (row.disposition === "adopted" && row.adopted_turn_id === turnId) continue;
         this.cancelQueued(row, "adopted");
-        this.store.db.run(`UPDATE session_mailbox_messages SET disposition='adopted',adopted_turn_id=?,adopted_binding_id=?,adopted_provider_session_id=?,read_at=?,updated_at=? WHERE message_id=?`,
-          [turnId, logical.activeBinding.bindingId, logical.legacySessionId, this.clock(), this.clock(), messageId]);
+        this.store.records.sessionMailbox.adopt({
+          turnId,
+          bindingId: logical.activeBinding.bindingId,
+          legacySessionId: logical.legacySessionId,
+          readAt: this.clock(),
+          updatedAt: this.clock(),
+          messageId
+        });
         if (row.channel_delivery_id) this.channelService.updateDelivery(row.channel_delivery_id, {
           status: "delivered", deliveredAt: this.clock(), targetTurnId: turnId });
         if ((row.source_type === "automation" || decode(row.authorization_json).coordinationDispatchId) && row.operation_id) {
@@ -321,7 +289,7 @@ export class SessionMailboxService {
     if (operation.source?.type === "scheduled_session_task" && this.resolveAutomationRecipient) {
       try {
         const target = this.resolveAutomationRecipient(operation);
-        const row = operation.source.mailboxMessageId && this.store.selectOne("SELECT * FROM session_mailbox_messages WHERE message_id=?", [operation.source.mailboxMessageId]);
+        const row = operation.source.mailboxMessageId && this.store.records.sessionMailbox.byId(operation.source.mailboxMessageId);
         if (target && row && target !== row.recipient_session_id) {
           if (!this.canRetarget(row)) return dispatchBlocked("SHADOW_HANDOFF_PENDING", "waiting");
           this.retargetUnstarted(row.message_id, target, {});
@@ -329,7 +297,7 @@ export class SessionMailboxService {
       } catch (error) { return dispatchBlocked(error.code ?? "SHADOW_SESSION_PREPARING", "waiting"); }
     }
     if (this.channelService?.resolveDelegatedRecipient && operation.source?.type === "session_channel" && operation.deliveryId) {
-      const message = this.store.selectOne("SELECT * FROM session_mailbox_messages WHERE channel_delivery_id=?", [operation.deliveryId]);
+      const message = this.store.records.sessionMailbox.channelMessage(operation.deliveryId);
       if (message) {
         try {
           const route = this.channelService.resolveDeliveryRoute(operation.deliveryId);
@@ -345,8 +313,8 @@ export class SessionMailboxService {
     this.reconcileCoordination?.(operation);
     const current = this.store.getAgentTask(operation.taskId);
     if (current && current.sessionId !== operation.sessionId) return dispatchBlocked("MAILBOX_ROUTE_CHANGED", "waiting");
-    const row = operation.source?.mailboxMessageId ? this.store.selectOne("SELECT * FROM session_mailbox_messages WHERE message_id=?", [operation.source.mailboxMessageId])
-      : operation.source?.type === "session_channel" ? this.store.selectOne("SELECT * FROM session_mailbox_messages WHERE channel_delivery_id=?", [operation.deliveryId]) : null;
+    const row = operation.source?.mailboxMessageId ? this.store.records.sessionMailbox.byId(operation.source.mailboxMessageId)
+      : operation.source?.type === "session_channel" ? this.store.records.sessionMailbox.channelMessage(operation.deliveryId) : null;
     if (!row) return operation.source?.mailboxMessageId ? dispatchBlocked("MAILBOX_MESSAGE_NOT_FOUND","rejected") : dispatchReady();
     if (row.disposition !== "pending") return dispatchBlocked(row.disposition === "ignored" ? "MAILBOX_MESSAGE_IGNORED" : "MAILBOX_MESSAGE_ADOPTED","settled");
     let logical;
@@ -379,10 +347,7 @@ export class SessionMailboxService {
 
   resumeUnsentReceipt(work) {
     if (!this.hasUnsentReceipt(work)) return false;
-    this.store.db.run(`UPDATE message_deliveries SET status='queued',last_error=NULL,updated_at=?
-      WHERE delivery_id=? AND message_id=? AND session_id=? AND status='failed'
-        AND attempt_count=0 AND last_attempt_at IS NULL AND provider_turn_id IS NULL AND provider_acknowledged_at IS NULL`,
-      [this.clock(),work.source?.deliveryId ?? null,work.taskId,work.sessionId]);
+    this.store.records.sessionMailbox.retryDelivery(this.clock(), work.source?.deliveryId ?? null, work.taskId, work.sessionId);
     return true;
   }
 
@@ -405,16 +370,22 @@ export class SessionMailboxService {
     const task = { ...input, source, status: "queued" };
     let inserted;
     this.store.runInTransaction(() => {
-      this.store.db.run(`INSERT INTO session_mailbox_messages
-        (message_id,recipient_session_id,source_type,source_id,body,intent,priority,authorization_json,created_at,updated_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(message_id) DO NOTHING`, [messageId, logical.logicalSessionId, sourceType,
-        input.source?.scheduledTaskId ?? authorization.sourceId ?? input.taskId, input.text, intent, input.priority,
-        JSON.stringify(authorization), input.createdAt ?? this.clock(), this.clock()]);
-      inserted = this.store.db.getRowsModified() === 1;
+      const changed = this.store.records.sessionMailbox.insertMessage({
+        messageId,
+        recipientSessionId: logical.logicalSessionId,
+        sourceType,
+        sourceId: input.source?.scheduledTaskId ?? authorization.sourceId ?? input.taskId,
+        body: input.text,
+        intent,
+        priority: input.priority,
+        authorizationJson: JSON.stringify(authorization),
+        createdAt: input.createdAt ?? this.clock(),
+        updatedAt: this.clock()
+      });
+      inserted = changed === 1;
       if (!inserted) return;
       const { text, ...descriptor } = task;
-      this.store.db.run("INSERT INTO session_mailbox_pending_operations(message_id,descriptor_json) VALUES(?,?)",
-        [messageId, JSON.stringify(descriptor)]);
+      this.store.records.sessionMailbox.stageOperation(messageId, JSON.stringify(descriptor));
       this.store.afterCommit(() => this.attachPendingOperation(messageId));
     });
     this.notify(logical);
@@ -422,8 +393,7 @@ export class SessionMailboxService {
   }
 
   attachPendingOperation(messageId) {
-    const row = this.store.selectOne(`SELECT m.*,p.descriptor_json FROM session_mailbox_pending_operations p
-      JOIN session_mailbox_messages m USING(message_id) WHERE p.message_id=?`, [messageId]);
+    const row = this.store.records.sessionMailbox.pendingMessage(messageId);
     if (!row) return;
     const logical = this.store.getLogicalSession(row.recipient_session_id);
     if (!logical) return;
@@ -437,16 +407,15 @@ export class SessionMailboxService {
         const { task } = this.store.enqueueAgentTaskWithResult({ ...input, sessionId, agentId, priority: row.priority, text: row.body });
         this.ensureMailboxDelivery(task, logical);
         if (!task.source?.mailboxMessageId) this.store.updateAgentTask(task.taskId, { source: { ...task.source, ...input.source } });
-        this.store.db.run("UPDATE session_mailbox_messages SET operation_id=? WHERE message_id=?", [task.taskId, messageId]);
+        this.store.records.sessionMailbox.setOperation(task.taskId, messageId);
         if (task.status === "queued") this.wakeAfterCommit(sessionId, task.taskId);
       }
-      this.store.db.run("DELETE FROM session_mailbox_pending_operations WHERE message_id=?", [messageId]);
+      this.store.records.sessionMailbox.clearPending(messageId);
     });
   }
 
   recoverPendingOperations(limit = 100) {
-    const rows = this.store.selectAll(`SELECT rowid,message_id FROM session_mailbox_pending_operations
-      WHERE rowid>? ORDER BY rowid LIMIT ?`, [this.pendingCursor ?? 0, limit]);
+    const rows = this.store.records.sessionMailbox.pendingPage(this.pendingCursor ?? 0, limit);
     this.pendingCursor = rows.length === limit ? rows.at(-1).rowid : 0;
     for (const row of rows) this.attachPendingOperation(row.message_id);
   }
@@ -461,12 +430,7 @@ export class SessionMailboxService {
       || !Number.isInteger(priority) || priority < 0 || priority > 100) fail("MAILBOX_INVALID_EVENT", 400);
     const logical = this.logical(recipientSessionId);
     if (authorization?.ownerLogicalSessionId !== logical.logicalSessionId || authorization?.sourceId !== sourceId) fail("MAILBOX_EVENT_SCOPE_REQUIRED", 403);
-    const existing = this.store.selectOne(`SELECT m.message_id,COALESCE(m.operation_id,
-      json_extract(p.descriptor_json,'$.taskId')) AS operation_id FROM session_mailbox_messages m
-      LEFT JOIN session_mailbox_pending_operations p USING(message_id)
-      WHERE m.source_type=? AND m.source_id=? AND m.recipient_session_id=?
-      AND json_extract(m.authorization_json,'$.idempotencyKey')=?`,
-      [sourceType, sourceId, logical.logicalSessionId, idempotencyKey]);
+    const existing = this.store.records.sessionMailbox.dispatchState(sourceType, sourceId, logical.logicalSessionId, idempotencyKey);
     if (existing) {
       const message = this.get(logical.logicalSessionId, existing.message_id);
       if (message.body !== body || message.intent !== intent) fail("MAILBOX_IDEMPOTENCY_CONFLICT");
@@ -483,20 +447,25 @@ export class SessionMailboxService {
       return { ...this.get(logical.logicalSessionId, `mailbox:${id}`), operationId: id };
     }
     const messageId = `mailbox:${randomUUID()}`;
-    this.store.db.run(`INSERT INTO session_mailbox_messages
-      (message_id,recipient_session_id,source_type,source_id,body,intent,authorization_json,created_at,updated_at)
-      VALUES(?,?,?,?,?,?,?,?,?)`, [messageId, logical.logicalSessionId, sourceType, sourceId, body, intent,
-      JSON.stringify({ ...authorization, idempotencyKey }), this.clock(), this.clock()]);
+    this.store.records.sessionMailbox.insertRecovered({
+      messageId,
+      recipientSessionId: logical.logicalSessionId,
+      sourceType,
+      sourceId,
+      body,
+      intent,
+      authorizationJson: JSON.stringify({ ...authorization, idempotencyKey }),
+      createdAt: this.clock(),
+      updatedAt: this.clock()
+    });
     // Acknowledgements settle as receipts; they never schedule an ACK-to-ACK turn.
-    this.store.db.run("UPDATE session_mailbox_messages SET disposition='adopted',read_at=?,updated_at=? WHERE message_id=?",[this.clock(),this.clock(),messageId]);
+    this.store.records.sessionMailbox.markAdopted(this.clock(), this.clock(), messageId);
     this.notify(logical);
     return this.get(logical.logicalSessionId, messageId);
   }
 
   importQueuedAutomations() {
-    const rows = this.store.selectAll(`SELECT task_id FROM agent_operations WHERE status IN ('queued','running')
-      AND json_extract(source_json,'$.type')='scheduled_session_task'
-      AND json_extract(source_json,'$.mailboxMessageId') IS NULL`);
+    const rows = this.store.records.sessionMailbox.pendingDispatches();
     for (const row of rows) {
       const work = this.store.getAgentTask(row.task_id);
       this.enqueueExternalOperation(work, { sourceType: "automation", authorization: { sourceId: work.source.scheduledTaskId } });
@@ -507,14 +476,14 @@ export class SessionMailboxService {
     this.recoverPendingOperations();
     const page = this.store.getBackgroundReadPool
       ? await this.store.getBackgroundReadPool().readMailboxDispatchPage({ after: this.queueSyncCursor ?? 0, limit: 500 })
-      : readMailboxDispatchPage(this.store.db, { after: this.queueSyncCursor ?? 0, limit: 500 });
+      : this.store.records.sessionMailbox.dispatchPage( { after: this.queueSyncCursor ?? 0, limit: 500 });
     this.queueSyncCursor = page.nextCursor;
     const rows = page.rows;
     for (const row of rows) {
       const operation = this.store.getAgentTask(row.operation_id);
       // The read snapshot may be stale by the time its response arrives.
       if (!operation || operation.status !== "queued") continue;
-      const current = this.store.selectOne("SELECT disposition,recipient_session_id FROM session_mailbox_messages WHERE operation_id=?", [row.operation_id]);
+      const current = this.store.records.sessionMailbox.operationDisposition(row.operation_id);
       if (current?.disposition !== "pending" || current.recipient_session_id !== row.recipient_session_id) continue;
       let logical;
       try { logical=this.logical(row.recipient_session_id); }
@@ -527,9 +496,7 @@ export class SessionMailboxService {
   settleAdopted(sessionId, turnId, status) {
     const logical = this.store.getLogicalSession(sessionId) ?? this.store.getLogicalSessionByLegacySessionId(sessionId);
     if (!logical) return;
-    const rows = this.store.selectAll(`SELECT operation_id FROM session_mailbox_messages
-      WHERE recipient_session_id=? AND adopted_turn_id=? AND (source_type='automation'
-        OR json_extract(authorization_json,'$.coordinationDispatchId') IS NOT NULL)`, [logical.logicalSessionId, turnId]);
+    const rows = this.store.records.sessionMailbox.adoptedOperations(logical.logicalSessionId, turnId);
     if (!rows.length) return;
     for (const row of rows) {
       const work = this.store.getAgentTask(row.operation_id);

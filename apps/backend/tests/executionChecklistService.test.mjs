@@ -2,10 +2,10 @@ import { sessionToolTestContext } from "./helpers/sessionToolTestAuthority.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
-import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
 import { SessionMailboxService } from "../src/application/sessionMailboxService.mjs";
 import { ExecutionChecklistService } from "../src/application/executionChecklistService.mjs";
-import { executionChecklistDynamicTools, callExecutionChecklistTool } from "../src/application/executionChecklistDynamicTools.mjs";
+import { executionChecklistDynamicTools } from "../src/application/executionChecklistDynamicTools.mjs";
+import { executeChecklistTool } from "../src/store/coordinationChecklistTool.mjs";
 import Ajv from "ajv";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -17,7 +17,7 @@ async function fixture(t, providerId = "codex-app-server", dbPath = ":memory:") 
   const store = new CorptieStore({ dbPath, configPath: "/unused-checklist-config", manageProcessEnvironment: false });
   await store.initialize({ resolveDataPath: false }); t.after(() => store.close());
   const role = store.createAgent({ name: "Worker" });
-  const project = new ProjectApplicationService({ store }).createProject({ name: "Checklists", contributorAgentIds: [role.agentId] });
+  const project = store.createProject({ name: "Checklists", contributorAgentIds: [role.agentId] });
   const task = store.createTask({ projectId: project.id, title: "Finite_project", mainAgentId: role.agentId });
   const sessionId = "provider:checklist";
   store.createSession({ id: sessionId, agentId: role.agentId, title: "Checklist", provider: providerId, projectId: project.id, taskId: task.id, raw: { activeTurnId: "initial" }, sessionKind: "worker" });
@@ -63,7 +63,7 @@ test("Session scope and model tool schema cannot target another Task or create w
   assert.equal(validate({ action: "get" }), true);
   assert.equal(validate({ action: "status", itemId: "item" }), false);
   assert.equal(validate({ action: "get", taskId: "other" }), false);
-  assert.equal(callExecutionChecklistTool(f.service, { context: metadata, arguments: { action: "get" } }).checklist.revision, 0);
+  assert.equal(executeChecklistTool(f.service, { context: metadata, arguments: { action: "get" } }).checklist.revision, 0);
 });
 
 test("SQLite reopen retains progress and dedup receipts without any continuation", async t => {
@@ -111,11 +111,11 @@ test("desktop HTTP mutations require local user authority and preview remains re
 test("model tool creates through authenticated binding and returns bounded remaining pages", async t => {
   const f = await fixture(t);
   const metadata = sessionToolTestContext(f.store, { sessionId: f.logical.logicalSessionId, providerBindingId: f.context.bindingId });
-  const response = callExecutionChecklistTool(f.service, { context: metadata, arguments: { action: "create", expectedRevision: 0,
+  const response = executeChecklistTool(f.service, { context: metadata, arguments: { action: "create", expectedRevision: 0,
     operationId: "tool-create", steps: Array.from({ length: 100 }, (_, index) => ({ text: `Project ${index}` })) } });
   assert.equal(response.totalSteps, 100); assert.equal(response.checklist.steps.length, 8);
   assert.equal(response.remaining.length, 8); assert.equal(response.checklist.authorizationRef, undefined);
-  const page = callExecutionChecklistTool(f.service, { context: metadata, arguments: { action: "get", offset: 20, limit: 10 } });
+  const page = executeChecklistTool(f.service, { context: metadata, arguments: { action: "get", offset: 20, limit: 10 } });
   assert.equal(page.checklist.steps[0].text, "Project 20"); assert.equal(page.nextOffset, 30);
 
 });

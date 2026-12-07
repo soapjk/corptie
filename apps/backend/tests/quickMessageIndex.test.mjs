@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { buildQuickMessageBatch, initializeQuickMessageIndex } from "../src/store/quickMessageIndex.mjs";
-import { readQuickMessages } from "../src/application/quickMessageRecommendations.mjs";
+import { readQuickMessages } from "../src/store/repositories/quickMessageReadRepository.mjs";
 import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
 
 async function fixture() {
@@ -79,8 +79,8 @@ test("history build is bounded, resumable and idempotent with concurrent live ed
   let reopened;
   try {
     const { store, write } = f;
-    store.db.run("DROP TRIGGER quick_message_item_insert_v1");
     for (let i = 0; i < 25; i++) write(`old-${i}`, "历史指令");
+    store.db.run("DELETE FROM quick_message_contributions_v1");
     store.db.run("UPDATE quick_message_build_v1 SET last_row=0,high_row=(SELECT MAX(rowid) FROM session_items),ready=0");
     initializeQuickMessageIndex(store, { schedule: false });
     assert.equal(readQuickMessages(store, "one").preparationStatus, "building");

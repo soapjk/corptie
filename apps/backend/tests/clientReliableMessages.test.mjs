@@ -424,3 +424,40 @@ test("expired messages cannot be re-admitted after receipt cleanup; unsafe opera
     assert.equal((await makeAPI(f.store, { admitReliableMessage: null }).capabilities(identity, "session:reliable")).reliableMessages, null);
   } finally { await f.close(); }
 });
+
+test("a reliable channel decision returns its own receipt without querying a message record", async () => {
+  const body = { ...input(), text: "确认" };
+  let decisions = 0;
+  const api = {
+    reliableMessagesInFlight: new Map(), reliableAdmissions: new Map(), captureActiveMessageBinding: () => null,
+    admitReliableMessage() {
+      decisions++;
+      return { mode: "session-channel-authorization", channelRequest: { requestId: "card-B", status: "confirmed" } };
+    },
+    messageStore: { readReliableMessageIntent() { assert.fail("confirmation receipt queried as a chat message"); } }
+  };
+  const first = await acceptReliableMessage(api, identity, "logical:one", body);
+  assert.equal(first.requestId, body.requestId);
+  assert.equal(first.messageId, "session-channel-authorization:card-B");
+  assert.deepEqual(first.confirmation, { requestId: "card-B", status: "confirmed" });
+  assert.deepEqual(await acceptReliableMessage(api, identity, "logical:one", body), first);
+  assert.equal(decisions, 1);
+});
+
+test("an explicit confirmation retry skips chat receipt lookup even after the request becomes known", async () => {
+  const body = { ...input(), text: "确认" };
+  let attempts = 0;
+  const api = {
+    reliableMessagesInFlight: new Map(), reliableAdmissions: new Map(), captureActiveMessageBinding: () => null,
+    intentKeys: new Map([[identity.deviceId, new Set()]]),
+    admitReliableMessage() {
+      if (++attempts === 1) throw Object.assign(new Error("unknown"), { confirmationReply: true });
+      return { mode: "session-channel-authorization", channelRequest: { requestId: "card-B", status: "confirmed" } };
+    },
+    messageStore: { readReliableMessageIntent() { assert.fail("manual confirmation retry looked up a chat receipt"); } }
+  };
+  await assert.rejects(acceptReliableMessage(api, identity, "logical:one", body), /unknown/);
+  assert.equal(attempts, 1);
+  assert.equal((await acceptReliableMessage(api, identity, "logical:one", body)).confirmation.requestId, "card-B");
+  assert.equal(attempts, 2);
+});

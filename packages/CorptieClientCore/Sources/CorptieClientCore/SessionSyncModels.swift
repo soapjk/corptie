@@ -25,6 +25,7 @@ public struct SessionSyncReceipt: Sendable {
     public let messageID: String?
     public let turnID: String?
     public let error: SessionSyncFailure?
+    public var confirmation: SessionChannelConfirmationReceipt? = nil
 }
 
 public enum SessionSyncStatus: Sendable, Equatable {

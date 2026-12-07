@@ -343,6 +343,7 @@ export class ForkingWorkspaceTransitionManager {
         recovered: false
       });
       const switched = (await this.store.commitWorkspaceTransition(transitionId, {
+        logicalSessionId: transition.logicalSessionId,
         bindingId: newBindingId,
         providerThreadId: newThreadId,
         providerId: candidateResponse.providerId,
@@ -556,6 +557,7 @@ export class ForkingWorkspaceTransitionManager {
         recovered: true
       });
       const switched = (await this.store.commitWorkspaceTransition(transitionId, {
+        logicalSessionId: transition.logicalSessionId,
         bindingId: newBindingId,
         providerThreadId: transition.newThreadId,
         providerId: response.providerId,

@@ -128,3 +128,11 @@ test("reviewed computed imports stay confined to their approved standalone proce
   await writeFile(join(input.root, "src/main.mjs"), files["src/main.mjs"] + "import './loader.mjs';");
   assert.ok((await auditDatabaseBoundary(input)).issues.some(issue => issue.code === "ISOLATED_LOADER_REVIEW_FAILED"));
 });
+
+
+test("business contracts accept named reads and reject embedded SQL and raw store access", async () => {
+  const { businessDatabaseAccess } = await import("../check-database-boundary.mjs");
+  assert.deepEqual([...businessDatabaseAccess("store.records.executionChecklist.currentPlan(taskId)")], []);
+  assert.deepEqual([...businessDatabaseAccess("store.db.run(statement)")], [1]);
+  assert.deepEqual([...businessDatabaseAccess("const query = `SELECT id FROM tasks`;")], [1]);
+});

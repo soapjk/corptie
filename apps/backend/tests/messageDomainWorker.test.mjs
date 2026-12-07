@@ -1,4 +1,10 @@
+import { createClaudeAcpProvider } from "../src/agent-provider/providers/claudeAcpProvider.mjs";
+import { AgentProviderRegistry } from "../src/agent-provider/agentProviderRegistry.mjs";
 import { DatabaseSync } from "node:sqlite";
+import { SessionBindingReadinessProbe } from "../src/application/sessionBindingReadinessProbe.mjs";
+import { createStateSyncPublisher, routeLiveProviderTerminal } from "../src/application/stateSyncPublisher.mjs";
+import { handleStateSyncHttpRequest } from "../src/application/stateSyncHttpApi.mjs";
+
 import { createClaudeNotificationReceiver } from "../src/adapters/claudeNotificationReceiver.mjs";
 import { AsyncProviderEventIngestionService } from "../src/application/asyncProviderEventIngestionService.mjs";
 import { AsyncSessionChannelService } from "../src/application/asyncCoordinationServices.mjs";
@@ -63,7 +69,7 @@ async function fixture(options = {}) {
       error_code TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(device_id, request_id))`);
     for (let i = 0; i < (options.pairCount ?? 0); i++) {
       const sessionId = "session-" + i, native = "native-" + i;
-      seed.upsertSession({id:sessionId, title:"Pair", agentId:"agent", agent:"Agent", provider:"claude-sdk", status:"complete"});
+      seed.upsertSession({id:sessionId, sessionKind:"assistantChat", title:"Pair", agentId:"agent", agent:"Agent", provider:"claude-sdk", status:"complete"});
       seed.createLogicalSessionRoute({logicalSessionId:"logical-" + i, legacySessionId:sessionId, bindingId:"binding-" + i,
         providerThreadId:native, providerId:"claude-sdk", providerSessionId:native, boundCwd:directory});
       new CollaborationCore(seed).bindSession({agentId:"agent", sessionId});
@@ -617,26 +623,44 @@ test("live turn completion sends the queued successor once while the shared writ
   const blocked = process.env.CORPTIE_PAIR_WRITER !== "normal";
   const gate = new Int32Array(new SharedArrayBuffer(12));
   Atomics.store(gate, 0, 2);
-  const f = await fixture({pairCount:count, writerGate:gate});
+  const f = await fixture({pairCount:count+1, writerGate:gate});
   t.after(f.close);
   const {store} = f;
   const refs = new Map(), calls = new Map(), receipts = new Map(), sent = new Map(), ends = new Map();
   const errors = [], subscribed = [new Map(), new Map()], terminalJobs = [];
   const ref = id => refs.get(id);
   const now = () => new Date().toISOString();
-  const registry = {supports:()=>true, invoke(_provider, _capability, _target, message, context) {
+  const registry = new AgentProviderRegistry([createClaudeAcpProvider({send(_physicalId, message, context) {
     context.assertDispatchCurrent();
     const history = calls.get(message.text) ?? [];
     history.push(performance.now());
     calls.set(message.text, history);
     return {turnId:message.text, delivery:"accepted"};
-  }};
+  }})]);
   const service = createSessionApplicationComposition({store, agentProviderRegistry:registry,
     sessionBindingRepository:{resolve:ref}, memoryRecallService:new AsyncMemoryRecallService({store, hubService:new HubService({store})}),
     resolveContextReferences:async()=>null, mcpAssignmentRevisionForAgent:()=>null});
-  const queue = createRuntimeAgentWorkQueue({store, sendUnifiedSessionMessage:(...args)=>operation.sendUnifiedSessionMessage(...args)});
+  const readiness = new SessionBindingReadinessProbe({
+    ordinaryMessageEpoch: reference => store.ordinaryMessageEpoch(reference),
+    assertOrdinarySendAllowed: reference => store.assertOrdinarySendAllowed(reference),
+    probe: async () => ({ready: true}),
+    resolveReference: async (id, {prepareMessage} = {}) => {
+      if (!prepareMessage) return {...ref(id)};
+      return store.prepareOrdinaryReference(async () => {
+        const {session, logical, preparedMessagePolicy} = await store.getSessionReferenceData(id, {prepareMessage:true});
+        const reference = {...ref(id), metadata:{session, logicalRoute:logical}, preparedMessagePolicy};
+        const scope = await store.readOrdinaryMessageScope(reference.sessionId, false);
+        reference.ordinaryScopeEpoch = store.ordinaryMessageEpoch(reference);
+        if (scope) reference.ordinaryDispatch = {...scope, epoch: reference.ordinaryScopeEpoch,
+          sessionContext: await service.prepareOrdinaryMessage(reference)};
+        return reference;
+      });
+    }
+  });
+  const queue = createRuntimeAgentWorkQueue({store, publishLiveTerminal:(...args)=>statePublisher.publishLiveTerminal(...args),
+    sendUnifiedSessionMessage:(...args)=>operation.sendUnifiedSessionMessage(...args)});
   const operation = createSessionMessageOperation({store, agentProviderRegistry:registry, sessionApplicationService:service,
-    requireSessionReference:ref, sessionBindingReadinessProbe:{activeReference:ref,dispatchGuard:()=>()=>{},verify:()=>({ready:true})},
+    requireSessionReference:ref, sessionBindingReadinessProbe:readiness,
     collaborationCore:{getAgentForSession:()=>assert.fail("cold lookup")}, admitActiveUserMessage:queue.admitActiveUserMessage,
     publishSessionItem:(id,item)=>gateway.sessionSync.publishItem(id,item), readDeviceMessageGrant:()=>1,
     providerTurnResponseWatchdog:{watch(){}}, emitEvent(){}, now});
@@ -644,12 +668,22 @@ test("live turn completion sends the queued successor once while the shared writ
     admitReliableMessage:operation.admitReliableMessage,captureActiveMessageBinding:operation.captureActiveMessageBinding});
   const token = "a".repeat(43);
   const gateway = new ClientDeviceGateway({state:{serverId:"local"},checkAdmin:value=>value===token},{sessionAPI});
-  const server = createServer();
+  const catchUp = Promise.withResolvers();
+  const statePublisher = createStateSyncPublisher({});
+  const server = createServer((request, response) => handleStateSyncHttpRequest({
+    request, response, url: new URL(request.url, "http://127.0.0.1"), ...statePublisher,
+    stateSyncService: { changesAfter: () => catchUp.promise }
+  }));
+  const liveReaders = [];
+  t.after(() => { catchUp.resolve({ revision: 0, baseRevision: 0 }); server.closeAllConnections(); });
   const sockets = [];
   server.on("upgrade",(req,socket,head)=>gateway.sessionSync.upgrade(req,socket,head));
   server.listen(0,"127.0.0.1");
   await once(server,"listening");
-  const receiver = createClaudeNotificationReceiver({store,now,publishLiveProviderEvent:queue.receiveLiveProviderEvent,
+  const receiver = createClaudeNotificationReceiver({store,now,publishLiveProviderEvent(provider, physicalId, map) {
+      routeLiveProviderTerminal(provider, physicalId, map, queue.receiveLiveProviderEvent,
+        {activeProviderReference: () => null}, statePublisher.publishLiveTerminal);
+    },
     sessionStateDiagnostics:{record(){}},providerEventIngestion:new AsyncProviderEventIngestionService({store}),
     handleCommittedProviderTerminalLifecycle:async()=>{}});
   const wait = async predicate => {
@@ -698,21 +732,32 @@ test("live turn completion sends the queued successor once while the shared writ
         await wait(()=>caught===i+1);
       }
     }
-    for(let i=0;i<count;i++){
+    for(let i=0;i<=count;i++){
       const requestedSessionId="logical-"+i;
       const {session,logical,preparedMessagePolicy}=await store.getSessionReferenceData(requestedSessionId,{prepareMessage:true});
       const reference={...logical.activeBinding,sessionId:session.id,logicalSessionId:requestedSessionId,requestedSessionId,
         metadata:{session,logicalRoute:logical},preparedMessagePolicy};
-      const scope=await store.readOrdinaryMessageScope(session.id,false);
-      reference.ordinaryDispatch={...scope,epoch:store.ordinaryMessageEpoch(reference),sessionContext:await service.prepareOrdinaryMessage(reference)};
       refs.set(requestedSessionId,reference);
       refs.set(session.id,reference);
     }
-    let lock;
+    for (let index = 0; index < 2; index++) {
+      const response = await fetch(`http://127.0.0.1:${server.address().port}/state/events?after=0`);
+      assert.equal(response.status, 200);
+      liveReaders.push(response.body.getReader());
+    }
+    const target = "logical-" + count;
+    assert.equal((await readiness.warmForOpen(target)).ready, true);
+    let lock, archive;
     if(blocked){
       Atomics.store(gate,0,4);
-      lock=store.drainSessionErasurePage("unrelated-deleted-session");
+      lock=store.upsertProviderModelUsage({providerId:"unrelated", model:"other", account:{available:true}});
       await wait(()=>Atomics.load(gate,0)===1);
+      archive = store.archiveSession("session-" + count);
+      await assert.rejects(operation.admitReliableMessage(target, {text:"blocked"}, {type:"desktop"}, null, null, true),
+        {code:"SESSION_NOT_AVAILABLE"});
+      assert.equal(calls.has("blocked"), false);
+      assert.equal(Atomics.load(gate,0),1);
+      assert.deepEqual((await store.getProviderModelUsage("unrelated", "other")).account, {available:true});
     }
     Atomics.store(gate,1,0);
     Atomics.store(gate,2,0);
@@ -747,6 +792,18 @@ test("live turn completion sends the queued successor once while the shared writ
       terminalJobs.push(end(i));
     }
     await wait(()=>calls.size===2*count);
+    await Promise.all(liveReaders.map(async reader => {
+      const decoder = new TextDecoder();
+      let frames = "";
+      while (!frames.includes('"turnId":"A0"')) {
+        const { value, done } = await reader.read();
+        assert.equal(done, false);
+        frames += decoder.decode(value, { stream: true });
+      }
+      assert.match(frames, /event: session-terminal/);
+      await reader.cancel();
+    }));
+    catchUp.resolve({ revision: 0, baseRevision: 0 });
     terminalJobs.push(end(0));
     await queue.tickAgentWorkQueue({forceDiscovery:false});
     if(blocked){
@@ -756,6 +813,12 @@ test("live turn completion sends the queued successor once while the shared writ
     const released=performance.now();
     release();
     await lock;
+    if (archive) {
+      assert.equal(Boolean((await archive).archived), true);
+      await assert.rejects(operation.admitReliableMessage(target, {text:"still-blocked"}, {type:"desktop"}, null, null, true),
+        {code:"SESSION_NOT_AVAILABLE"});
+      assert.equal(calls.has("still-blocked"), false);
+    }
     await Promise.all(terminalJobs);
     await receiver.close();
     await queue.flushLiveWrites();
@@ -798,4 +861,39 @@ test("live turn completion sends the queued successor once while the shared writ
     sockets.forEach(socket=>socket.terminate());
     await new Promise(resolve=>server.close(resolve));
   }
+});
+
+test("two store owners see each other's committed writes", async t => {
+  const f = await fixture();
+  t.after(f.close);
+  const other = new AsyncCorptieStore(f.paths);
+  await other.initialize();
+  t.after(() => other.close());
+  assert.equal(await f.store.getRuntimeState("review"), null);
+  await other.setRuntimeState("review", "updated");
+  assert.equal(await f.store.getRuntimeState("review"), "updated");
+});
+
+test("observed SQL dependencies preserve unrelated hot reads and expire changed usage", async t => {
+  const f = await fixture();
+  t.after(f.close);
+  const calls = [];
+  const reader = new AsyncCorptieStore({...f.paths, readConcurrency: 1, createWorker: data => {
+    const worker = testWorkerAt(new URL("../src/store/storeDomainWorker.mjs", import.meta.url))(data);
+    const post = worker.postMessage.bind(worker);
+    worker.postMessage = message => {
+      if (data.kind === "read" && message.type === "execute") calls.push(message.method);
+      return post(message);
+    };
+    return worker;
+  }});
+  await reader.initialize();
+  t.after(() => reader.close());
+  await reader.getSession("session");
+  assert.equal(await reader.getProviderModelUsage("fixture", null), null);
+  calls.length = 0;
+  await f.store.upsertProviderModelUsage({providerId:"fixture", account:{available:true}});
+  assert.equal((await reader.getSession("session")).id, "session");
+  assert.deepEqual((await reader.getProviderModelUsage("fixture", null)).account, {available:true});
+  assert.deepEqual(calls, ["getProviderModelUsage"]);
 });

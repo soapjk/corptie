@@ -690,3 +690,26 @@ test("a repeated terminal before the Provider acknowledgement releases only its 
   await queue.tickAgentWorkQueue({forceDiscovery:false});
   assert.deepEqual(both,["A","B"]);
 });
+
+test("memory queued successor dispatches once after prior work clears with its admission write still held", async () => {
+  const f = fixture(), gate = Promise.withResolvers(), sent = [];
+  const reference = {sessionId:"session", bindingId:"binding", routingVersion:1, metadata:{session:{id:"session"}}};
+  const input = {sessionId:"session", messageId:"later", deliveryId:"delivery:later", text:"later", source:{type:"desktop"}};
+  const task = {taskId:"later", sessionId:"session", status:"queued", source:input.source};
+  f.deps.store.command = () => gate.promise;
+  f.deps.store.projectLiveMessageStart = () => ({task});
+  const queue = createRuntimeAgentWorkQueue({...f.deps, sendUnifiedSessionMessage:async (_id, _text, _source, options) => {
+    sent.push(options.agentTask.taskId);
+    const result = {turnId:"next",delivery:"accepted"};
+    options.activeAdmission.submitted.resolve(result);
+    return {result};
+  }});
+  const accepted = await queue.admitActiveUserMessage(input, reference, () => {}, false, undefined, {busy:true});
+  assert.equal(accepted.memoryAccepted, true);
+  assert.deepEqual(sent, []);
+  await queue.drainAgentWork("session");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(sent, ["later"]);
+  gate.resolve({task});
+  await queue.flushLiveWrites();
+});

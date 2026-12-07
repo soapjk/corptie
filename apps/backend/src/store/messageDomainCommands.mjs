@@ -1,3 +1,4 @@
+import { refreshMessageContribution } from "./quickMessageIndex.mjs";
 import { stageDispatchAudits } from "./dispatchMemoryAudit.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
@@ -187,6 +188,7 @@ export const messageDomainHandlers = Object.freeze({
             raw_metadata_json=json_set(COALESCE(raw_metadata_json,'{}'),'$.dispatchFailure',json(?))
         WHERE session_id=? AND id=? AND status IN ('queued','submitted','dispatching')`,
         [JSON.stringify(failure), input.sessionId, input.messageId]);
+      if (store.db.getRowsModified()) refreshMessageContribution(store.db, input.sessionId, input.messageId);
     }
     if (input.bindingId) {
       store.upsertSessionTurn({

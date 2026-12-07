@@ -146,9 +146,39 @@ struct AppStateCommitToken: Equatable {
     var sequence: UInt64 = 0
 }
 
+struct LiveSessionTerminal: Decodable, Sendable {
+    let sessionId: String
+    let bindingId: String
+    let turnId: String
+    let status: String
+}
+
 @MainActor
 final class AppStateStore: ObservableObject {
     static let shared = AppStateStore()
+
+    @Published private(set) var liveTerminals: [String: LiveSessionTerminal] = [:]
+    @Published private(set) var liveStateSyncPending = false
+
+    func setLiveStateSyncPending(_ pending: Bool) {
+        if liveStateSyncPending != pending { liveStateSyncPending = pending }
+    }
+
+    func applyLiveTerminal(_ terminal: LiveSessionTerminal) {
+        let key = Self.liveTerminalKey(terminal.sessionId, terminal.bindingId, terminal.turnId)
+        guard liveTerminals[key] == nil else { return }
+        if liveTerminals.count >= 4096, let first = liveTerminals.keys.first { liveTerminals.removeValue(forKey: first) }
+        liveTerminals[key] = terminal
+    }
+
+    func liveExecutionStatus(_ session: TaskSession) -> String? {
+        guard let turn = session.executionTurn, turn.processState == .running else { return nil }
+        return liveTerminals[Self.liveTerminalKey(session.id, turn.bindingId, turn.turnId)]?.status
+    }
+
+    private static func liveTerminalKey(_ session: String, _ binding: String, _ turn: String) -> String {
+        [session, binding, turn].map { "\($0.utf8.count):\($0)" }.joined()
+    }
 
     @Published private(set) var revision: Int64 = 0
     /// The single normalized control-plane value. Cache invalidation is driven

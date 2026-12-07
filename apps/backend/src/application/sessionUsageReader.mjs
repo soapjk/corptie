@@ -1,3 +1,4 @@
+import { logError } from "../utils/errorDiagnostics.mjs";
 import { loadSessionUsageSnapshot } from "./sessionUsageSnapshot.mjs";
 
 // Stored context usage is authoritative; account quota refresh goes through the
@@ -7,6 +8,10 @@ export function createSessionUsageReader({
 }) {
   const recent = new Map();
   const pending = new Map();
+  const pendingAccounts = new Map();
+  const accountKey = (providerId, model) => JSON.stringify([providerId, model]);
+  const readStored = (providerId, model) => pendingAccounts.get(accountKey(providerId, model))
+    ?? store.getProviderModelUsage(providerId, model);
   const currentScope = (sessionId, providerId) => sessionApplicationService.accountUsageScope?.(sessionId, providerId);
 
   async function refreshAccount(sessionId, providerId, key, scope) {
@@ -56,7 +61,7 @@ export function createSessionUsageReader({
         route: { providerId, model, bindingId: route?.bindingId ?? null,
           routingVersion: route?.routingVersion ?? logical?.routingVersion ?? null } };
     }
-    const storedProviderModel = await store.getProviderModelUsage(providerId, model);
+    const storedProviderModel = await readStored(providerId, model);
     const scope = readOnly ? null : await currentScope(sessionId, providerId);
     const key = scope ? JSON.stringify([providerId, scope, model]) : null;
     const previous = key ? recent.get(key) : null;
@@ -76,13 +81,18 @@ export function createSessionUsageReader({
         // Adapter payload names are presentation details; ownership comes only
         // from the active route and current Session model.
         const authoritativeAccount = { ...account, provider: providerId, model, ...(scope ? { accountScope: scope } : {}) };
-        const result = await store.upsertProviderModelUsage({
-          providerId, model, account: authoritativeAccount
+        const identity = accountKey(providerId, model);
+        const projection = { providerId, model, account: authoritativeAccount };
+        pendingAccounts.set(identity, projection);
+        void Promise.resolve().then(() => store.upsertProviderModelUsage(projection)).catch(error => {
+          logError("session-usage.persist", error, { stage: "persist", operation: "upsertProviderModelUsage", providerId });
+        }).finally(() => {
+          if (pendingAccounts.get(identity) === projection) pendingAccounts.delete(identity);
         });
         if (JSON.stringify(storedProviderModel?.account) !== JSON.stringify(authoritativeAccount)) {
           publishTimeline(sessionId);
         }
-        return result;
+
       },
       resetForecast: resetForecastForSession(session)
     });
@@ -106,7 +116,7 @@ export function createSessionUsageReader({
     const providerId = logical?.activeBinding?.providerId ?? session.external?.provider ?? "unknown";
     const model = session.external?.currentModel ?? null;
     if (providerId === quotaMonitor?.providerId) return (await quotaMonitor.read(model)).account;
-    const account = (await store.getProviderModelUsage(providerId, model))?.account;
+    const account = (await readStored(providerId, model))?.account;
     const scope = readOnly ? null : await currentScope(sessionId, providerId);
     return account && (!scope || account.accountScope === scope) ? account : { available: false, provider: providerId, model };
   }

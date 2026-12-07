@@ -1,4 +1,4 @@
-import { retireArtifactReferenceTarget } from "../../application/artifactRetention.mjs";
+import { retireArtifactReferenceTarget } from "./artifactRetention.mjs";
 import { randomUUID } from "node:crypto";
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 import { inferSessionKind, assertExplicitSessionKind, SESSION_KIND } from "../../utils/sessionKinds.mjs";

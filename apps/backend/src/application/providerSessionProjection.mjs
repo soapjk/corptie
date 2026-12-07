@@ -11,7 +11,7 @@ export function persistProviderSessionProjection(store, session, {
   projectId = null,
   taskId = null
 } = {}) {
-  if (!store?.db || !session?.id) return null;
+  if (!store?.storageOpen || !session?.id) return null;
   const suppliedSessionKind = sessionKind ?? session.sessionKind;
   if (suppliedSessionKind != null) {
     assertExplicitSessionKind(suppliedSessionKind, { allowLegacy: true });

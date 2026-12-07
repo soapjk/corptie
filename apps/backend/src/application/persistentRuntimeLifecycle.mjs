@@ -22,7 +22,7 @@ async function quiescePersistentRuntime() {
   runtimeActivity.stopTimers();
   stateSyncPublisher.cancelPendingPublish();
   runtimeActivity.closeTimelinePublisher();
-  scheduledSessionTaskService.stop();
+  await scheduledSessionTaskService.stop();
   await getResetForecastMonitor()?.stop();
   await openClackyManager.stop();
   const stopped = await Promise.allSettled([

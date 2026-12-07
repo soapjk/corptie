@@ -1,4 +1,3 @@
-import { isSqliteLockError } from "../utils/sqliteLockError.mjs";
 import { withResolvedSessionActions } from "../agent-provider/sessionActions.mjs";
 import { withSessionReadiness } from "./sessionReadiness.mjs";
 
@@ -93,5 +92,5 @@ export function createSessionReadinessProjection({
 function canRetryReadinessWrite(error) {
   if (error?.committed || error?.outcome === "unknown") return false;
   if (error?.code === "STORE_QUEUE_TIMEOUT") return error.outcome === "not_submitted";
-  return isSqliteLockError(error);
+  return error?.storageBusy === true;
 }

@@ -1,7 +1,6 @@
 import { assertClosedObject, benchmarkError, contentHash } from "./canonical.mjs";
 import { BenchmarkCatalog } from "./catalog.mjs";
 import { DEPENDENCY_CONTRACT_MANIFEST, DEPENDENCY_MANIFEST_IDENTITY } from "./contracts.mjs";
-import { BenchmarkControlStore } from "./controlStore.mjs";
 import { BenchmarkOrchestrator } from "./orchestrator.mjs";
 import { DEFAULT_GATE_POLICY, ReleaseGate } from "./releaseGate.mjs";
 import { alternatingPairPlan, validateNoiseProfile } from "./statistics.mjs";
@@ -11,7 +10,7 @@ export class BenchmarkControlPlane {
   constructor({ store, ports = {}, catalog = new BenchmarkCatalog(), now, idFactory, dependencyVerifier }) {
     this.store = store;
     this.catalog = catalog;
-    this.controlStore = new BenchmarkControlStore({ store, now: now ? () => new Date(now()).toISOString() : undefined, idFactory });
+    this.controlStore = store.createBenchmarkControlStore({ now: now ? () => new Date(now()).toISOString() : undefined, idFactory });
     this.correlator = new TelemetryCorrelator();
     this.releaseGate = new ReleaseGate();
     this.orchestrator = new BenchmarkOrchestrator({ controlStore: this.controlStore, correlator: this.correlator, releaseGate: this.releaseGate, ports, now, dependencyVerifier });

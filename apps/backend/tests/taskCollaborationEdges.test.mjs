@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { taskCollaborationEdges } from '../src/application/taskCollaborationEdges.mjs';
 
+import { createTaskCollaborationEdgesRecords } from '../src/store/repositories/business/taskCollaborationEdges.mjs';
+
 test('edges resolve actual logical Session bindings, omit missing and same-Task endpoints', () => {
   const rows = [
     { channel_id: 'valid', session_a_id: 'a', session_b_id: 'b' },
@@ -13,5 +15,6 @@ test('edges resolve actual logical Session bindings, omit missing and same-Task 
     getLogicalSession(id) { return id === 'missing' ? null : { legacySessionId: id }; },
     getSession(id) { return { taskId: id === 'b' ? 'task-b' : 'task-a' }; }
   };
+  store.records = { taskCollaborationEdges: createTaskCollaborationEdgesRecords(store) };
   assert.deepEqual(taskCollaborationEdges(store), [{ id: 'valid', sourceTaskId: 'task-a', targetTaskId: 'task-b', sourceSessionId: 'a', targetSessionId: 'b' }]);
 });

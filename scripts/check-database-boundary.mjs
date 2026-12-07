@@ -65,8 +65,17 @@ export async function auditDatabaseBoundary({ root, manifest }) {
     return null;
   }
   // Map iteration also visits newly discovered relative dependencies.
+  const businessRoots = (manifest.businessRoots ?? []).map(pathWithinRoot);
+  const dataAccessPaths = (manifest.dataAccessPaths ?? []).map(pathWithinRoot);
   for (const [path] of modules) {
-    const scan = scanDependencies(await readFile(path, "utf8"));
+    const source = await readFile(path, "utf8");
+    const scan = scanDependencies(source);
+    if (businessRoots.some(directory => path.startsWith(directory + sep)) &&
+        !dataAccessPaths.some(base => path === base || path.startsWith(base + sep))) {
+      for (const line of businessDatabaseAccess(source)) {
+        issues.push({ code: "BUSINESS_DATABASE_ACCESS", file: display(path), line });
+      }
+    }
     const edges = [];
     for (const item of scan.imports) {
       const target = await localTarget(path, item.specifier);
@@ -136,6 +145,19 @@ export async function auditDatabaseBoundary({ root, manifest }) {
   }
   issues.sort((a, b) => a.file.localeCompare(b.file) || (a.line ?? 0) - (b.line ?? 0) || a.code.localeCompare(b.code));
   return { version: 1, passed: issues.length === 0, modules: modules.size, issues };
+}
+
+// Business modules may compose named repository operations and transactions.
+export function businessDatabaseAccess(source) {
+  const { tokens } = tokenize(source);
+  const lines = new Set();
+  for (const [index, token] of tokens.entries()) {
+    if (token.kind === "id" && ["selectOne", "selectAll", "getRowsModified"].includes(token.value)) lines.add(token.line);
+    if (token.value === "db" && tokens[index - 1]?.value === "." && tokens[index - 2]?.value === "store") lines.add(token.line);
+    if (["string", "template", "template-literal"].includes(token.kind) &&
+        /(?:^|[;\n])\s*(?:SELECT\b[\s\S]*?\bFROM\s+\w|INSERT (?:OR \w+ )?INTO |UPDATE \w+ SET |DELETE FROM |CREATE (?:VIRTUAL )?TABLE |PRAGMA )/.test(token.value)) lines.add(token.line);
+  }
+  return lines;
 }
 
 function reachability(roots, modules) {

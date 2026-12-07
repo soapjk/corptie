@@ -321,7 +321,7 @@ import { createPostTurnWorkspaceOperations } from "./application/postTurnWorkspa
 import { createGatewayInventoryReader } from "./application/gatewayInventoryReader.mjs";
 import { createCollaborationConfirmationCommands } from "./collaboration/collaborationConfirmationCommands.mjs";
 import { createProviderResponseHandlers } from "./application/providerResponseHandlers.mjs";
-import { createStateSyncPublisher } from "./application/stateSyncPublisher.mjs";
+import { createStateSyncPublisher, routeLiveProviderTerminal } from "./application/stateSyncPublisher.mjs";
 
 // Best-effort background writes (product events, config previews, runtime-state
 // snapshots, forecast state...) are intentionally fire-and-forget. Startup runs
@@ -1086,7 +1086,8 @@ function publishSessionItem(sessionId, item) {
 }
 function publishLiveProviderEvent(providerId, physicalId, envelopeFor) {
   try {
-    receiveLiveProviderEvent(providerId, physicalId, envelopeFor);
+    routeLiveProviderTerminal(providerId, physicalId, envelopeFor, receiveLiveProviderEvent,
+      sessionBindingReadinessProbe, stateSyncPublisher.publishLiveTerminal);
     const activeReference = sessionId => sessionBindingReadinessProbe?.activeReference(sessionId);
     clientDeviceGateway?.sessionSync.publishLive(providerId, physicalId, envelopeFor, activeReference);
     if (!developmentPreview) feishuGateway.forwardLive(providerId, physicalId, envelopeFor, activeReference);
@@ -1618,6 +1619,7 @@ sessionBindingReadinessProbe = new SessionBindingReadinessProbe({
   // maintenance (or the first admitted request) after the Store is open.
   readRuntimeEpoch: readSessionRuntimeEpoch,
   ordinaryMessageEpoch: reference => domainStore.ordinaryMessageEpoch(reference),
+  assertOrdinarySendAllowed: reference => domainStore.assertOrdinarySendAllowed(reference),
   observed: (id, logicalId) => clientDeviceGateway?.sessionSync?.hasLiveSubscription(id, logicalId),
   canWarm: reference => {
     const { session, logicalRoute } = reference.metadata;
@@ -1632,21 +1634,24 @@ sessionBindingReadinessProbe = new SessionBindingReadinessProbe({
     write: snapshot => domainStore.setRuntimeState("session-preparations/v1", snapshot)
   },
   resolveReference: async (sessionId, { prepareMessage = false } = {}) => {
-    const reference = await requireAsyncSessionReference(sessionId, { includeLogicalRoute: true, includeReadinessContract: true, prepareMessage });
-    const epoch = domainStore.ordinaryMessageEpoch(reference);
-    if (prepareMessage && epoch !== null && reference.preparedMessagePolicy && !reference.metadata.providerMetadata?.historyHandoff) {
-      reference.ordinaryScopeEpoch = epoch;
-      try {
-        const scope = await domainStore.readOrdinaryMessageScope(reference.sessionId, false);
-        if (scope) {
-          const sessionContext = await sessionApplicationService.prepareOrdinaryMessage(reference);
-          reference.ordinaryDispatch = { sessionContext, epoch, busy: scope.busy };
+    const load = async () => {
+      const reference = await requireAsyncSessionReference(sessionId, { includeLogicalRoute: true, includeReadinessContract: true, prepareMessage });
+      const epoch = domainStore.ordinaryMessageEpoch(reference);
+      if (prepareMessage && epoch !== null && reference.preparedMessagePolicy && !reference.metadata.providerMetadata?.historyHandoff) {
+        reference.ordinaryScopeEpoch = epoch;
+        try {
+          const scope = await domainStore.readOrdinaryMessageScope(reference.sessionId, false);
+          if (scope) {
+            const sessionContext = await sessionApplicationService.prepareOrdinaryMessage(reference);
+            reference.ordinaryDispatch = { sessionContext, epoch, busy: scope.busy };
+          }
+        } catch (error) {
+          logError("session.prepare-ordinary-message", error, { sessionId: reference.sessionId, stage: "open" });
         }
-      } catch (error) {
-        logError("session.prepare-ordinary-message", error, { sessionId: reference.sessionId, stage: "open" });
       }
-    }
-    return { ...reference, readinessRuntimeEpoch: readSessionRuntimeEpoch(reference) };
+      return { ...reference, readinessRuntimeEpoch: readSessionRuntimeEpoch(reference) };
+    };
+    return prepareMessage ? domainStore.prepareOrdinaryReference(load) : load();
   },
   probe: (sessionId, context, reference) => sessionApplicationService.probeBindingReadiness(sessionId, context, reference),
   recoverMissing: createAutomaticSessionRecovery({
@@ -2152,6 +2157,7 @@ const {
   admitActiveUserMessage, receiveLiveProviderEvent, withLiveQueueRemoval, releaseLiveReceiptWait, closeLiveWrites, runtimeQueuePosition, drainAgentWork, tickAgentWorkQueue
 } = createRuntimeAgentWorkQueue({
   store: domainStore, collaborationCore, sessionChannelService, channelMailbox, sessionMailbox,
+  publishLiveTerminal: stateSyncPublisher.publishLiveTerminal,
   providerDispatchDecision: (item, session) => {
     const id = session?.external?.provider;
     return !id || firstRunSetup.isEnabled(id) ? { allowed: true }
@@ -2890,12 +2896,14 @@ const backendHttpPorts = Object.freeze({
   get handleStateSyncHttpRequest() {
     return input => handleStateSyncHttpRequest({
       ...input, store: domainStore,
-      onSnapshotReady: () => firstScreenMaintenance.release()
+      onSnapshotReady: () => firstScreenMaintenance.release(),
+      onStreamReady: () => stateSyncPublisher.scheduleStateSyncPublish()
     });
   },
   get eventLog() { return eventLog; },
   get sseClients() { return sseClients; },
   get stateSyncService() { return stateSyncService; },
+  get attachLiveState() { return stateSyncPublisher.attachLiveState; },
   get stateSyncClients() { return stateSyncClients; },
   get sessionStateDiagnostics() { return sessionStateDiagnostics; },
   get writeStateSyncFrame() { return writeStateSyncFrame; },
@@ -3021,6 +3029,7 @@ startupStage("migrated");
 await domainStore.initialize({ dbPath: dataLocation.dbPath, configPath: dataLocation.configPath, dataRoot: dataLocation.dataRoot, config: dataLocation.config, defaultProviderId: agentProviderRegistry.defaultProviderId,
   readRuntimeConfiguration: () => ({ config: dataLocation.config, defaultProviderId: agentProviderRegistry.defaultProviderId }) });
 startupStage("domainWorkersReady");
+await sessionChannelService.initializePendingRequests();
 await domainStore.initializeReliableMessageSchema();
 startupStage("reliableMessageSchema");
 if (!developmentPreview) await dataRootMigrationCoordinator.initialize();
@@ -3034,10 +3043,10 @@ const mcpCleanupInterval = setInterval(() => {
 }, 5 * 60 * 1000);
 mcpCleanupInterval.unref();
 
-domainStore.setStateDirtyListener(() => {
-  scheduleStateSyncPublish();
-  if (!developmentPreview && backendStoreReady) void drainKnowledgeEffects().catch(error => logError("knowledge.effects", error));
-  if (!developmentPreview && backendStoreReady) void drainCoordinationEffects().catch(error => logError("coordination.effects", error));
+domainStore.setStateDirtyListener(impact => {
+  if (impact.projection) scheduleStateSyncPublish();
+  if (impact.knowledgeEffects && !developmentPreview && backendStoreReady) void drainKnowledgeEffects().catch(error => logError("knowledge.effects", error));
+  if (impact.coordinationEffects && !developmentPreview && backendStoreReady) void drainCoordinationEffects().catch(error => logError("coordination.effects", error));
 });
 domainStore.setTimelineDirtyListener(({ items, ...change }) => {
   if (items?.length && !developmentPreview) feishuGateway.forwardUpdate(change.sessionId, items);

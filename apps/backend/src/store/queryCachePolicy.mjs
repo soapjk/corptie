@@ -1,0 +1,59 @@
+// Actual SQLite dependencies cover all named commands. These families refine
+// Session-scoped timelines and support Workers without dependency metadata.
+const families = {
+  runtime: ["getRuntimeState"],
+  projects: ["getProject", "listProjects", "listClientProjectPage"],
+  tasks: ["getTask", "listTasks", "listTasksByProject"],
+  checklist: ["readExecutionChecklistTool"],
+  artifacts: ["getArtifact", "getArtifactVersion", "getArtifactReference", "searchArtifactDocuments"],
+  timeline: ["getItems", "getItemsForTurn", "timelineWindow", "timelineHistoryPage", "timelineChanges", "storedTimelineSnapshot", "quickMessages"]
+};
+const readFamilies = new Map(Object.entries(families).flatMap(([family, names]) => names.map(name => [name, family])));
+const writes = {
+  // User admission and receipt projection update session content and the active
+  // instruction. Checklist selection can depend on that instruction.
+  admitUserMessage: ["timeline", "checklist", "tasks", "artifacts"],
+  recordMessageDispatchReceipt: ["timeline", "checklist", "tasks", "artifacts"],
+  claimClientCommandReceipt: [], settleClientCommandReceipt: [], pruneExpiredReliableMessageReceipts: [],
+  acknowledgeProviderOutbox: [], markProductEventPublished: [],
+  quickMessageIndexChanged: ["allTimelines"],
+  setRuntimeState: ["runtime"],
+  markSessionMessagesRead: ["timeline"],
+  upsertTimelineItemProjection: ["timeline", "checklist", "tasks", "artifacts"],
+  projectLiveMessageStart: ["timeline", "checklist"], projectLiveMessageEnd: ["timeline", "checklist"],
+  appendArtifactSearchBody: ["artifacts"], commitArtifactSearchBody: ["artifacts"],
+  drainArtifactIndex: ["artifacts"], drainArtifactIndexJobs: ["artifacts"]
+};
+const freshReads = new Set([
+  // The work can become due without another SQL mutation.
+  "readPendingCoordinationEffects",
+  "readStoreWriteReceipt", "authorizePlatformTaskCreation", "readPlatformOperationReceipt", "readBenchmarkSearchReceipt",
+  "requireProjectCodeStartupReceipt", "readProjectStartupReceiptByReference", "getProjectCodeReceipt", "getProjectCodeReceiptById",
+  "readClientCommandReceipt", "readProviderIngressContext", "readProviderEventReceipt", "sessionChannelResolveParentChildAuthorization",
+  "sessionChannelResolveTaskFamilyAuthorization", "sessionChannelResolveAutomaticAuthorization", "taskCoordinationReceipt",
+  "coordinationReadDiagnostics", "childDeliveryAuthorizesCleanup", "authorizeWorktreeAutoFollow", "readGitArtifactPromotionReceipts",
+  "readTaskDeletionAuthorization", "readProjectSessionStartupReceipt", "authorizeProjectSessionStartup", "readManagedSandboxReceipt",
+  "readKnowledgeOperationReceipt", "readClientDatabaseQueryMetrics", "readClientStateDiagnostics", "readClientReadinessSnapshots",
+  "readRuntimeQueueSnapshot", "readOrdinaryMessageScope", "readReliableMessageIntent", "readClientIntentKeys"
+]);
+export const queryFamily = method => readFamilies.get(method) ?? "composite";
+export const requiresFreshRead = method => freshReads.has(method);
+export const affectedFamilies = method => writes[method];
+
+// Quick recommendations aggregate across sessions and intentionally omit an ID.
+export function timelineReadSession(method, args) {
+  if (queryFamily(method) !== "timeline" || method === "quickMessages") return null;
+  const id = typeof args[0] === "string" ? args[0] : args[0]?.sessionId;
+  return typeof id === "string" && id ? id : null;
+}
+
+export function timelineWriteSession(method, args) {
+  switch (method) {
+    case "admitUserMessage": case "recordMessageDispatchReceipt":
+      return args[0]?.sessionId;
+    case "markSessionMessagesRead": case "upsertTimelineItemProjection":
+    case "projectLiveMessageStart": case "projectLiveMessageEnd":
+      return args[0];
+    default: return null;
+  }
+}

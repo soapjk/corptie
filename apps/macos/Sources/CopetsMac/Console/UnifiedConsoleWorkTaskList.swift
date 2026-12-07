@@ -168,10 +168,15 @@ extension UnifiedConsoleView {
     func taskRow(_ task: CorptieTask, ownsContextMenu: Bool = true, showsHoverFeedback: Bool = true, projectName: String? = nil) -> some View {
         let session = workerSession(for: task)
             ?? archivedSessionIndexStore.taskSessionLookup.firstSession(for: task.id)
+        let presentedTask: CorptieTask = {
+            var value = task
+            if pendingTaskDeletionIds.contains(task.id) { value.deletionStatus = "deleting" }
+            return value
+        }()
         let rowView = Group {
             if let session, let row = sessionIndexStore.row(id: session.id)
                 ?? archivedSessionIndexStore.row(id: session.id) {
-                ConsoleObservedSessionItem(row: row, title: row.session.title, task: task, projectName: projectName,
+                ConsoleObservedSessionItem(row: row, title: row.session.title, task: presentedTask, projectName: projectName,
                     showsHoverFeedback: showsHoverFeedback,
                     isSelected: selectedTaskId == task.id, isActive: sidebarState.isSelected) {
                         openTask(task, session: row.session)
@@ -179,7 +184,7 @@ extension UnifiedConsoleView {
             } else {
                 ConsoleTaskRowContent(
             showsHoverFeedback: showsHoverFeedback,
-            task: task,
+            task: presentedTask,
             projectName: projectName,
             session: session,
             isSelected: selectedTaskId == task.id,

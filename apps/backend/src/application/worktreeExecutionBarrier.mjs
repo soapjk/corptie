@@ -29,17 +29,15 @@ export function ownedPausedConflictTarget(store, taskId, job) {
       job.details.conflictResolution?.status === "running") return null;
   const owned = job.details.plan.taskScope?.rootTaskId === taskId
     || store.getTaskDeliveryBinding?.(taskId)?.worktree_id === target
-    || store.selectOne?.("SELECT 1 FROM child_task_delivery_operations WHERE parent_task_id=? AND state='blocked' AND json_extract(progress_json,'$.gitJobId')=?", [taskId, job.id]);
+    || store.records?.worktreeExecutionBarrier.blockedParentDelivery(taskId, job.id);
   if (owned) return target;
   const task = store.getTask?.(taskId);
-  return task && store.selectAll && relatedTaskWorktrees(store,task).some(tree => tree.id === target) ? target : null;
+  return task && store.records?.coordinationDelegation && relatedTaskWorktrees(store,task).some(tree => tree.id === target) ? target : null;
 }
 
 export function assignedConflictTargets(store, task) {
   if (!task.parent_task_id) return [];
-  const rows = store.selectAll(`SELECT DISTINCT json_extract(request_json,'$.conflictJobId') AS id
-    FROM task_coordination_dispatches WHERE parent_task_id=? AND target_task_id=? AND status NOT IN ('cancelled','failed')
-      AND json_extract(request_json,'$.conflictJobId') IS NOT NULL`, [task.parent_task_id, task.id]);
+  const rows = store.records.worktreeExecutionBarrier.conflictDispatches(task.parent_task_id, task.id);
   return rows.flatMap(({id}) => {
     const job = store.getWorktreeIntegrationJob(id);
     const target = ownedPausedConflictTarget(store, task.parent_task_id, job);
@@ -55,7 +53,7 @@ export function worktreeDispatchBlocker(store, reference, {inspectOwnedConflict 
   const logical = reference.logicalSession ?? (reference.logicalSessionId ? store.getLogicalSession?.(reference.logicalSessionId) : null)
     ?? store.getLogicalSessionByLegacySessionId?.(reference.sessionId);
   const taskId = logical?.taskId ?? store.getSession?.(logical?.legacySessionId ?? reference.sessionId)?.taskId;
-  if(taskId && store.selectOne?.("SELECT 1 FROM child_task_delivery_operations WHERE child_task_id=? AND state IN ('queued','running','waiting') LIMIT 1",[taskId])) {
+  if(taskId && store.records?.worktreeExecutionBarrier.pendingChildDelivery(taskId)) {
     return {reason:"CHILD_DELIVERY_IN_PROGRESS",worktreeId:logical?.activeWorkspaceId ?? null,message:"子任务已验收，正在自动交付和清理。"};
   }
   if (taskId && ["deleting", "delete_failed"].includes(store.getTask?.(taskId)?.deletion_status)) return {

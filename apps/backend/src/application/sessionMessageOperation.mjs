@@ -25,6 +25,7 @@ export function createSessionMessageOperation({
   runtimeQueuePosition, publishProviderEventOutbox, scheduleAgentWorkDrain,
   scheduleMemoryExtraction = null, stopChildren = null, providerDispatchTimeoutMs = undefined
 }) {
+const confirmationIntents = new Map();
 const waitForDispatchReceipt = receipt => waitForProviderAcknowledgement(receipt, providerDispatchTimeoutMs);
 
 async function recordDispatchError(error, sessionId, deliveryId, status, taskId) {
@@ -78,7 +79,8 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   const message = normalizeConversationMessage(input);
   const value = message.text;
   let reference = activeAdmission?.reference ?? (!options.fromAgentWorkQueue ? sessionBindingReadinessProbe.activeReference?.(sessionId) : null)
-    ?? await beforeMessageDispatch(() => requireSessionReference(sessionId));
+    ?? await beforeMessageDispatch(() => requireSessionReference(sessionId, { includeLogicalRoute: true }));
+  store.assertOrdinarySendAllowed?.(reference);
   const directAdmission = !options.fromAgentWorkQueue && !options.agentTask && isUserConversation({ kind: "user", source });
   if (!directAdmission && !activeAdmission) await beforeMessageDispatch(() => assertSessionRecoveryMessageBoundary(reference));
   if (message.images.length > 0 && !agentProviderRegistry.supports(
@@ -104,21 +106,14 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     return enqueueUserAgentWork(before, message, source, latencyTrace, reference);
   }
 
-  const confirmationReply = directAdmission && message.images.length === 0 ? collaborationConfirmationReply(value) : null;
-  const pendingChannelRequest = confirmationReply
-    ? await beforeMessageDispatch(() => sessionChannelService.pendingRequestForSession(publicSessionId))
-    : null;
-  if (pendingChannelRequest) {
-    const request = await resolveSessionChannelRequest(
-      pendingChannelRequest.requestId,
-      confirmationReply === "confirm",
-      source
-    );
-    return { accepted: true, mode: "session-channel-authorization", sessionId: publicSessionId, channelRequest: request };
-  }
+  const confirmation = directAdmission && await resolveConfirmation(reference, message, source);
+  if (confirmation) return confirmation;
 
   const slashCommand = parseSlashCommand(value);
-  if (directAdmission && !slashCommand && !isClearCommand(value)) return admitResolvedMessage(reference, message, source, latencyTrace);
+  if (directAdmission && !slashCommand && !isClearCommand(value)) {
+    const freshIntent = !source.messageId && !source.deliveryId && !source.clientReceipt;
+    return admitResolvedMessage(reference, message, source, latencyTrace, undefined, freshIntent);
+  }
   if (directAdmission) await beforeMessageDispatch(() => assertSessionRecoveryMessageBoundary(reference));
 
   // A successful probe is scoped to the exact logical Session + Binding
@@ -184,6 +179,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
 
   const assertBindingCurrent = !activeAdmission && !hostExecution && !discussion ? sessionBindingReadinessProbe.dispatchGuard?.(reference) : undefined;
   const assertDispatchCurrent = () => {
+    store.assertOrdinarySendAllowed?.(reference);
     assertBindingCurrent?.();
     activeAdmission?.assertBindingCurrent();
     assertDeviceGrantCurrent(source);
@@ -403,19 +399,56 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   };
 }
 
-// Durable admission is independent of Provider startup. The existing queue
-// verifies runtime readiness when it dispatches. This entry point never treats
-// chat text as a command or an authorization response.
+async function resolveConfirmation(reference, message, source) {
+  if (message.images.length) return null;
+  const reply = collaborationConfirmationReply(message.text);
+  if (!reply) return null;
+  const sessionId = reference.logicalSessionId ?? reference.sessionId;
+  const receipt = source.clientReceipt;
+  const key = receipt && JSON.stringify([receipt.deviceId, receipt.requestId]);
+  let intent = key && confirmationIntents.get(key);
+  if (intent && (intent.payloadHash !== receipt.payloadHash || intent.sessionId !== sessionId)) {
+    throw Object.assign(new Error("Confirmation request identity changed."), { code: "IDEMPOTENCY_CONFLICT", statusCode: 409 });
+  }
+  if (!intent) {
+    const route = sessionChannelService?.pendingRequestForSession?.(sessionId);
+    if (!route) return null;
+    intent = { requestId: route.requestId, sessionId, payloadHash: receipt?.payloadHash };
+    if (key) {
+      confirmationIntents.set(key, intent);
+      setTimeout(() => confirmationIntents.delete(key), Math.max(1, Date.parse(receipt.expiresAt) - Date.now())).unref();
+    }
+  }
+  assertDeviceGrantCurrent(source);
+  let request;
+  try {
+    request = await resolveSessionChannelRequest(intent.requestId, reply === "confirm", source, sessionId);
+  } catch (error) {
+    throw Object.assign(new Error(error.message, { cause: error }), {
+      code: error.code, statusCode: error.statusCode, outcome: error.outcome, confirmationReply: true
+    });
+  }
+  return { accepted: true, mode: "session-channel-authorization", sessionId, channelRequest: request };
+}
+
+// Durable admission can queue ordinary messages before Provider startup.
 async function admitReliableMessage(sessionId, input, source, latencyTrace = null, onScheduled, freshIntent = false) {
   source = captureDeviceGrant(source);
-  const reference = sessionBindingReadinessProbe.activeReference?.(sessionId) ?? await requireSessionReference(sessionId);
-  return admitResolvedMessage(reference, normalizeConversationMessage(input), source, latencyTrace, onScheduled, freshIntent);
+  const reference = sessionBindingReadinessProbe.activeReference?.(sessionId) ?? await requireSessionReference(sessionId, { includeLogicalRoute: true });
+  const message = normalizeConversationMessage(input);
+  const confirmation = await resolveConfirmation(reference, message, source);
+  if (confirmation) return confirmation;
+  return admitResolvedMessage(reference, message, source, latencyTrace, onScheduled, freshIntent);
 }
 
 async function admitResolvedMessage(reference, message, source, latencyTrace, onScheduled, freshIntent = false) {
   if (parseSlashCommand(message.text)) throw Object.assign(new Error("Use the explicit command endpoint"), {
     code: "INVALID_MESSAGE", statusCode: 400
   });
+  store.assertOrdinarySendAllowed?.(reference);
+  const stalePolicy = reference.ordinaryScopeEpoch != null && reference.ordinaryScopeEpoch !== store.ordinaryMessageEpoch?.(reference);
+  if ((freshIntent || stalePolicy) && sessionBindingReadinessProbe.prepareForDispatch)
+    reference = await sessionBindingReadinessProbe.prepareForDispatch(reference);
   const logical = reference.metadata.logicalRoute ?? await store.getLogicalSessionByLegacySessionId(reference.sessionId);
   if (reference.metadata.session.archived || reference.metadata.session.deletedAt || logical?.archived || logical?.deletedAt || !logical?.activeBinding || logical.activeBinding.state !== "active") {
     throw Object.assign(new Error("Session is not available"), { code: "SESSION_NOT_AVAILABLE", statusCode: 409 });
@@ -555,6 +588,7 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
     if (active) {
       const guard = sessionBindingReadinessProbe.dispatchGuard(reference);
       created = await admitActiveUserMessage(admission, reference, () => {
+        store.assertOrdinarySendAllowed?.(reference);
         guard();
         if (ordinary && !current()) throw Object.assign(new Error("会话状态在发送前发生变化。"), {code:"SESSION_BINDING_CHANGED",dispatchState:"not_sent"});
       }, mode, onScheduled, ordinary);

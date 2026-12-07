@@ -1,3 +1,4 @@
+import { mailboxFacts } from "../repositories/mailboxFacts.mjs";
 import { setTimeout as delay } from "node:timers/promises";
 import { formalMessageEventSQL } from "../sessionEventSemantics.mjs";
 import { memoryMessagePredicate } from "../memoryMessageSources.mjs";
@@ -118,7 +119,7 @@ function* backfillPages(db, onResidentReady, onMessageTimesReady) {
           db.run("INSERT OR REPLACE INTO session_item_archive_v1 VALUES(?,?,?,?,?)",
             [row.session_id,row.id,noise,new Date().toISOString(),JSON.stringify(original)]);
           db.run("DELETE FROM session_items WHERE rowid=?",[row.rowid]);
-        } else if (cleanMailbox && isMailboxTimelineInput({type:row.type,id:row.id,sessionId:row.session_id,rawMetadataJSON:row.metadata},selectOne)) {
+        } else if (cleanMailbox && isMailboxTimelineInput({type:row.type,id:row.id,sessionId:row.session_id,rawMetadataJSON:row.metadata},mailboxFacts(selectOne))) {
           timeline.removeItem(row.session_id,row.id);
         } else if (fixDecisions && row.type === "approval") {
           db.run("UPDATE session_items SET type='choice' WHERE rowid=?",[row.rowid]);
@@ -131,6 +132,7 @@ function* backfillPages(db, onResidentReady, onMessageTimesReady) {
         }
       }
     },256);
+    if (cleanMailbox) db.run("DELETE FROM legacy_mailbox_items");
     for (const id of [mailbox,noise,decision,navigation]) {
       db.run("DELETE FROM migration_row_progress WHERE id=?", [id]);
       finish(id);

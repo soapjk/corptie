@@ -532,7 +532,7 @@ async function handleProductRequest({ request, response, url, core, sessionChann
   const compatibilityConfirmationMatch = url.pathname.match(/^\/collaboration\/confirmations\/([^/]+)\/(confirm|reject)$/);
   if (request.method === "POST" && compatibilityConfirmationMatch && sessionChannelService) {
     const requestId = decodeURIComponent(compatibilityConfirmationMatch[1]);
-    if ((await sessionChannelService.getRequest(requestId))) {
+    if (sessionChannelService.hasPendingRequestRoute?.(requestId) || await sessionChannelService.getRequest(requestId)) {
       if (!onChannelRequestResolved) throw apiError("SESSION_CHANNEL_UNAVAILABLE", "Channel confirmation is unavailable.", 503);
       const resolved = await onChannelRequestResolved(
         requestId, compatibilityConfirmationMatch[2] === "confirm", { type: "desktop" }

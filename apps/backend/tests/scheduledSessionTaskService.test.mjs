@@ -90,7 +90,7 @@ async function fixture(options = {}) {
 }
 
 async function cleanup(value) {
-  value.service.stop();
+  await value.service.stop();
   await value.store.close();
   await rm(value.directory, { recursive: true, force: true });
 }
@@ -921,6 +921,9 @@ test("deleted logical Session keeps its schedule audit and records a diagnostic 
     const failed = f.store.getScheduledSessionTask(task.taskId);
     assert.equal(failed.status, "error");
     assert.equal(failed.lastErrorCode, "SESSION_NOT_FOUND");
+    assert.equal((await f.service.get(task.taskId, f.actor)).events.at(-1).type, "ScheduledSessionRunFailed");
+    // Verify the independent durable audit after the realtime projection.
+    await f.service.stop();
     assert.equal(f.store.listScheduledSessionEvents(task.taskId).at(-1).type, "ScheduledSessionRunFailed");
     assert.equal(f.queued.length, 0);
   } finally {
@@ -1403,4 +1406,31 @@ test("only explicit user takeover reactivates the selected sourceless Automation
     assert.equal(claimed.status, "active");
     assert.equal(f.store.getScheduledSessionTask(second.taskId).status, "error");
   } finally { await cleanup(f); }
+});
+
+test("Run Now dispatches while its due-event history is pending", async () => {
+  const f = await fixture();
+  const gate = Promise.withResolvers();
+  const written = Promise.withResolvers();
+  try {
+    const task = await f.service.create({logicalSessionId:"logical:stable", message:"run",
+      scheduleType:"once", runAt:"2026-08-22T15:00:00Z", timezone:"UTC"}, f.actor);
+    const actual = f.service.store;
+    f.service.store = new Proxy({}, { get(_target, key) {
+      if (key === "recordScheduledSessionEvent") return async event => {
+        if (event.type !== "ScheduledSessionTaskDue") return actual[key](event);
+        await gate.promise;
+        const result = await actual[key](event);
+        written.resolve(result.eventId);
+        return result;
+      };
+      return actual[key];
+    }});
+    await f.service.runNow(task.taskId, f.actor);
+    assert.equal(f.queued.length, 1);
+    const due = (await f.service.get(task.taskId, f.actor)).events.filter(event => event.type === "ScheduledSessionTaskDue");
+    assert.equal(due.length, 1);
+    gate.resolve();
+    assert.equal(await written.promise, due[0].eventId);
+  } finally { gate.resolve(); await cleanup(f); }
 });

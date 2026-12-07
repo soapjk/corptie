@@ -8,10 +8,7 @@ const escape = (value, limit = 160) => String(value ?? "").slice(0, limit)
 export function assignedCapabilitySummary(store, agentId) {
   if (!agentId || !store.getAgent(agentId)) return [];
   // Global installation metadata is never activation evidence.
-  return store.selectAll(`SELECT skill_id AS id, 'skill' AS kind,
-    COALESCE(NULLIF(manifest_name, ''), name) AS name, 0 AS enabled FROM skill_registry
-    UNION ALL SELECT server_id AS id, 'mcp' AS kind, name, 0 AS enabled FROM mcp_server_registry
-    ORDER BY kind, id LIMIT 13`, []).map(entry => ({ ...entry, enabled: false }));
+  return store.records.skillMcpTurnContext.capabilityCatalog().map(entry => ({ ...entry, enabled: false }));
 }
 
 export function skillMcpTurnContext(assignmentRevision, capabilities = []) {

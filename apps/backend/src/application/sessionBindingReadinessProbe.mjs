@@ -23,6 +23,7 @@ export class SessionBindingReadinessProbe {
     this.messagePreparations = new Map();
     this.openSessions = new Set();
     this.ordinaryMessageEpoch = options.ordinaryMessageEpoch;
+    this.assertOrdinarySendAllowed = options.assertOrdinarySendAllowed;
     this.observed = options.observed ?? (() => true);
     this.canWarm = options.canWarm ?? (() => true);
     if (typeof this.resolveReference !== "function" || typeof this.probe !== "function") {
@@ -48,6 +49,15 @@ export class SessionBindingReadinessProbe {
   activeReference(sessionId) {
     const record = this.states.get(sessionId) ?? this.states.get(this.logicalIds.get(sessionId));
     return record?.readiness === null && this.#runtimeCurrent(record.reference) ? record.reference : null;
+  }
+
+  activeProviderReference(providerId, providerSessionId) {
+    for (const record of this.states.values()) {
+      const reference = record.reference;
+      if (record.readiness === null && reference.providerId === providerId &&
+          reference.providerSessionId === providerSessionId && this.#runtimeCurrent(reference)) return reference;
+    }
+    return null;
   }
 
   #runtimeCurrent(reference) {
@@ -100,7 +110,8 @@ export class SessionBindingReadinessProbe {
         for (const id of this.openSessions) {
           const previous = this.activeReference(id);
           if (!previous || !this.observed(id, previous.logicalSessionId)) { this.openSessions.delete(id); continue; }
-          if (previous.ordinaryScopeEpoch != null && previous.ordinaryScopeEpoch === this.ordinaryMessageEpoch?.(previous)) continue;
+          const epoch = this.ordinaryMessageEpoch?.(previous);
+          if (epoch === null || (previous.ordinaryScopeEpoch != null && previous.ordinaryScopeEpoch === epoch)) continue;
           try {
             const reference = await this.resolveReference(id, { prepareMessage: true });
             if (this.activeReference(id) === previous && sessionReadinessStamp(previous) === sessionReadinessStamp(reference))
@@ -118,6 +129,36 @@ export class SessionBindingReadinessProbe {
       }
     }, 100);
     this.refreshTimer.unref();
+  }
+
+  async prepareForDispatch(reference) {
+    this.assertOrdinarySendAllowed?.(reference);
+    const id = reference.sessionId;
+    let current = this.activeReference(id);
+    if (!this.canWarm(current ?? reference)) {
+      if (current?.ordinaryScopeEpoch != null && this.ordinaryMessageEpoch(current) !== current.ordinaryScopeEpoch)
+        return this.resolveReference(id, { prepareMessage: true });
+      return reference;
+    }
+    if (!current) {
+      const verified = await this.verify(id, { reuseReady: true });
+      if (!verified.ready) return reference;
+      current = this.activeReference(id);
+    }
+    if (!current || current.bindingId !== reference.bindingId || current.routingVersion !== reference.routingVersion)
+      throw supersededDispatch();
+    this.assertOrdinarySendAllowed?.(current);
+    const epoch = this.ordinaryMessageEpoch?.(current);
+    if (epoch == null || current.ordinaryScopeEpoch === epoch) return current;
+    const prepared = await this.resolveReference(id, { prepareMessage: true });
+    this.assertOrdinarySendAllowed?.(prepared);
+    const {session, logicalRoute} = prepared.metadata ?? {};
+    if (session?.archived || session?.deletedAt || logicalRoute?.archived || logicalRoute?.deletedAt)
+      throw Object.assign(new Error("Session is not available."), {code:"SESSION_NOT_AVAILABLE", statusCode:409, dispatchState:"not_sent"});
+    if (current !== this.activeReference(id) || sessionReadinessStamp(current) !== sessionReadinessStamp(prepared))
+      throw supersededDispatch();
+    this.#set(prepared, prepared.bindingId, null, false);
+    return this.activeReference(id);
   }
 
   async warmForOpen(sessionId) {
@@ -313,6 +354,10 @@ export class SessionBindingReadinessProbe {
 
 function unavailable(code, message) {
   return Object.freeze({ state: "not_ready", reasonCode: code, message, retryable: true });
+}
+
+function supersededDispatch() {
+  return Object.assign(new Error("Session changed while preparing the message."), { code: "SESSION_BINDING_CHANGED", dispatchState: "not_sent" });
 }
 
 function supersededVerification() {

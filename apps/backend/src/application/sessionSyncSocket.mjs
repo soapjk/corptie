@@ -49,7 +49,7 @@ async function runCommand(gateway, identity, frame, authenticate, stopping) {
     const result = await api.reliableMessage(identity, sessionId, {
       schemaVersion: 1, requestId, createdAt: createdAt ?? new Date().toISOString(), text, mentions, imageUploadIds
     }, authenticate, { clientMessageId, createdAt, commandId });
-    return { messageId: result.messageId, clientMessageId };
+    return { messageId: result.messageId, clientMessageId, ...(result.confirmation && { confirmation: result.confirmation }) };
   }
   if (operation !== "interrupt" || !isId(params.turnId) || Object.keys(params).length !== 1) fail("INVALID_COMMAND");
   const resolved = await api.session(sessionId);

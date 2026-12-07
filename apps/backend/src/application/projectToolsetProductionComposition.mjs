@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { ExternalValidationCacheStore, ProjectToolsetDeclarationStore } from "../runtime/projectToolsetDeclarationStore.mjs";
 import { ProjectToolsetOrchestrator } from "../runtime/projectToolsetOrchestrator.mjs";
-import { SqliteProjectToolsetStore } from "../runtime/projectToolsetOperationStore.mjs";
+import { createProjectToolsetStore } from "../runtime/projectToolsetOperationStore.mjs";
 import { contractError } from "../runtime/projectToolsetCanonical.mjs";
 import {
   ProjectToolsetAuthorityResolver, ProjectToolsetBackgroundAgentPort, ProjectToolsetService
@@ -20,9 +20,7 @@ export function createProjectToolsetProductionComposition(options = {}) {
   const backgroundAgent = required(options.backgroundAgentService, "Background Agent service");
   const dataRoot = required(options.dataRoot, "external dataRoot");
   const declarationStore = options.declarationStore ?? new ProjectToolsetDeclarationStore();
-  const toolsetStore = options.toolsetStore ?? new SqliteProjectToolsetStore({
-    databasePath: resolve(dataRoot, "project-toolset", "control.sqlite")
-  });
+  const toolsetStore = options.toolsetStore ?? createProjectToolsetStore(dataRoot);
   const commandDescriptors = new ProjectToolsetCommandDescriptorPort();
   const runIsolationPort = new ProjectToolsetRunIsolationPort({ coordinator: runCoordinator, commandDescriptors });
   const sessionAuthorityPort = {

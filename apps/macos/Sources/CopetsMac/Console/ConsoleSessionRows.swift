@@ -211,6 +211,7 @@ enum ConsoleSessionItemLayout {
 /// Shared interactive row in grouped and flat navigation. The container owns
 /// hierarchy disclosure, selection routing and resource-specific menus.
 struct ConsoleSessionListItem: View {
+    @ObservedObject private var liveState = AppStateStore.shared
     @Environment(\.consoleTrailingDisclosure) private var trailingDisclosure
     var showsHoverFeedback = true
     var inProjectOutline = false
@@ -226,7 +227,7 @@ struct ConsoleSessionListItem: View {
 
     private var sessionActivity: TaskSessionActivity {
         .resolve(hasBinding: session != nil,
-            sessionExecutionStatus: session?.executionTaskStatus.rawValue,
+            sessionExecutionStatus: session.flatMap { liveState.liveExecutionStatus($0) } ?? session?.executionTaskStatus.rawValue,
             taskExecutionStatus: nil)
     }
 
@@ -297,6 +298,8 @@ struct ConsoleSessionListItem: View {
             TaskReclaimingLabel()
         } else if let outlineActivity {
             if outlineActivity.sessionId == nil { OutlineActivityLabel(activity: outlineActivity) }
+        } else if sessionActivity == .processing && liveState.liveStateSyncPending {
+            Text("状态同步中").foregroundStyle(.secondary)
         } else if sessionActivity == .processing {
             activityIndicator
             Text(sessionActivity.label).foregroundStyle(Color.accentColor)

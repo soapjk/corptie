@@ -1,3 +1,4 @@
+import { logError } from "../utils/errorDiagnostics.mjs";
 import { randomUUID } from "node:crypto";
 import { providerToolSchemaCapabilities } from "./toolSchemaCapabilities.mjs";
 import { associateStartupGateway, bindStartupGateway, issueStartupGateway, revokeStartupGateway } from "../application/startupGatewayAttachment.mjs";
@@ -806,10 +807,11 @@ export class SessionApplicationService {
     }
     const dispatchAuditRecords = claim || this.standaloneMemoryAudit ? [] : null;
     let stagedIds = [];
-    const settleAudit = async status => {
+    let auditStaged;
+    const settleAudit = status => {
       if (!stagedIds.length) return;
-      try { await this.standaloneMemoryAudit.settle(reference.sessionId, stagedIds, status); }
-      catch (error) { console.warn("[session-memory] standalone audit settlement failed", error.code ?? error.name); }
+      void auditStaged.then(staged => staged && this.standaloneMemoryAudit.settle(reference.sessionId, stagedIds, status))
+        .catch(error => logError("session-memory.audit", error, { stage: "settle", sessionId: reference.sessionId }));
     };
     try {
     let sessionContext;
@@ -889,7 +891,11 @@ export class SessionApplicationService {
       context.signal?.throwIfAborted();
       if (claim) await claim(dispatchAuditRecords, dispatchReference);
       else if (dispatchAuditRecords?.length) {
-        await this.standaloneMemoryAudit.stage(reference.sessionId, dispatchAuditRecords);
+        auditStaged = Promise.resolve().then(() => this.standaloneMemoryAudit.stage(reference.sessionId, dispatchAuditRecords))
+          .then(() => true, error => {
+            logError("session-memory.audit", error, { stage: "stage", sessionId: reference.sessionId });
+            return false;
+          });
         stagedIds = dispatchAuditRecords.map(record => record.id);
       }
       const range = dispatchReference.metadata?.providerMetadata?.historyHandoff;
@@ -921,18 +927,16 @@ export class SessionApplicationService {
         await this.updateHistoryDelivery(dispatchReference.bindingId, historyDelivery, "unsent");
       }
       contextReceipt.reject();
-      await settleAudit(error.dispatchState === "not_sent" ? "provider_rejected" : "dispatch_failed");
-      if (ordinary && !dispatchAuditRecords?.length) void this.#recordMemoryDispatch(sessionContext, "provider_rejected");
-      else if (!dispatchAuditRecords?.length) await this.#recordMemoryDispatch(sessionContext, "provider_rejected");
+      settleAudit(error.dispatchState === "not_sent" ? "provider_rejected" : "dispatch_failed");
+      if (!dispatchAuditRecords?.length) void this.#recordMemoryDispatch(sessionContext, "provider_rejected");
       throw error;
     }
     // The Provider has returned from dispatch. Keep context admission committed
     // even when its receipt is malformed; rejecting it as unsent can replay work.
     contextReceipt.commit();
-    if (ordinary && !dispatchAuditRecords?.length) void this.#recordMemoryDispatch(sessionContext, "provider_accepted");
-    else if (!dispatchAuditRecords?.length) await this.#recordMemoryDispatch(sessionContext, "provider_accepted");
+    if (!dispatchAuditRecords?.length) void this.#recordMemoryDispatch(sessionContext, "provider_accepted");
     const receipt = validateConversationSendReceipt(result);
-    if (receipt.delivery === "accepted") await settleAudit("provider_accepted");
+    if (receipt.delivery === "accepted") settleAudit("provider_accepted");
     if (historyDelivery && receipt.delivery === "accepted") {
       await this.updateHistoryDelivery(dispatchReference.bindingId, historyDelivery, "accepted");
     }
@@ -987,7 +991,7 @@ export class SessionApplicationService {
       try {
         await this.observeMemoryDispatch?.(recall, status);
       } catch (error) {
-        console.warn(`[session-memory] dispatch audit failed: ${error?.message ?? error}`);
+        logError("session-memory.audit", error, {stage:"observe", operation:status});
       }
     }
   }

@@ -67,6 +67,34 @@ private actor SnapshotTestServer {
         XCTAssertEqual(store.revision, 0)
         XCTAssertFalse(controller.isProcessingEvents)
     }
+    func testMalformedStateFrameDoesNotBlockFollowingTerminalWhileSnapshotIsHeld() async throws {
+        let url = URL(string: "http://127.0.0.1:54321")!
+        let server = SnapshotTestServer()
+        let transport = BackendTransport(endpoint: try BackendEndpoint(url), data: { request in
+            let data = await server.fetch()
+            return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }, bytes: { request in
+            let stream = AsyncThrowingStream<Data, Error> { continuation in
+                let frames = "event: state-change-set\ndata: {broken}\n\n" +
+                    "event: session-terminal\n" +
+                    #"data: {"sessionId":"S","bindingId":"binding","turnId":"T","status":"completed"}"# + "\n\n"
+                continuation.yield(Data(frames.utf8))
+                continuation.finish()
+            }
+            return (BackendByteStream(chunks: stream),
+                    HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        })
+        let store = AppStateStore()
+        let controller = AppStateSyncController(store: store, baseURL: url, transport: transport, artifactsChanged: {})
+        controller.start()
+        let deadline = ContinuousClock.now + .seconds(3)
+        while store.liveTerminals.isEmpty && ContinuousClock.now < deadline { await Task.yield() }
+        XCTAssertEqual(store.liveTerminals.values.first?.turnId, "T")
+        XCTAssertEqual(store.revision, 0)
+        controller.stop()
+        await server.release()
+    }
+
     func testTypedDecoderKeepsUnknownEventsOutOfState() async throws {
         let decoder = StateStreamDecoder()
         let frame = try await decoder.decodeFrame(name: "unknown", data: "not-json")

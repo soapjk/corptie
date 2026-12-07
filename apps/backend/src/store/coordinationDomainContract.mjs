@@ -7,7 +7,7 @@ export const coordinationDomainServices = Object.freeze({
   }),
   channels: Object.freeze({
     prefix: "SessionChannel",
-    read: Object.freeze(['previewChannelRequest', 'resolveParentChildAuthorization', 'taskLineage', 'resolveTaskFamilyAuthorization', 'resolveAutomaticAuthorization', 'getRequest', 'pendingRequestForSession', 'findActiveChannel', 'hasChannelHistory', 'getChannel', 'listChannels', 'listMessages', 'listMessagePage', 'listPendingDeliveries', 'listQueuedDeliveries', 'getDelivery', 'getDeliveryByMessage', 'getDeliveryEnvelope']),
+    read: Object.freeze(['previewChannelRequest', 'resolveParentChildAuthorization', 'taskLineage', 'resolveTaskFamilyAuthorization', 'resolveAutomaticAuthorization', 'getRequest', 'pendingRequestForSession', 'listPendingRequestRoutes', 'findActiveChannel', 'hasChannelHistory', 'getChannel', 'listChannels', 'listMessages', 'listMessagePage', 'listPendingDeliveries', 'listQueuedDeliveries', 'getDelivery', 'getDeliveryByMessage', 'getDeliveryEnvelope']),
     write: Object.freeze(['requestChannel', 'tryConfirmPendingPolicyRequest', 'authorizedSendReceipt', 'confirmRequest', 'rejectRequest', 'failRequest', 'sendMessage', 'revokeChannel', 'updateDelivery', 'claimDelivery', 'resolveDeliveryRoute'])
   }),
   channelMailbox: Object.freeze({

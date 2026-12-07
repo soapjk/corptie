@@ -17,20 +17,20 @@ function readableName(value, fallback) {
 // Keys are allocated once in SQLite; extending a collision never renames peers.
 function directorySegment(store, kind, id, title) {
   if (!id) throw storageError(`Missing ${kind} ownership identity.`);
-  const existing = store.selectOne("SELECT directory_name FROM artifact_storage_directories WHERE entity_kind=? AND entity_id=?", [kind, id]);
+  const existing = store.records.artifactStorageLayout.directoryName(kind, id);
   if (existing) return existing.directory_name;
   return store.runInTransaction(() => {
-    const existing = store.selectOne("SELECT directory_name FROM artifact_storage_directories WHERE entity_kind=? AND entity_id=?", [kind, id]);
+    const existing = store.records.artifactStorageLayout.directoryName(kind, id);
     if (existing) return existing.directory_name;
     const identity = id.slice(id.indexOf(":") + 1).replace(/[^a-zA-Z0-9]/gu, "").toLowerCase() || kind;
     let length = Math.min(4, identity.length);
     let key = identity.slice(0, length);
     let suffix = 1;
-    while (store.selectOne("SELECT 1 FROM artifact_storage_directories WHERE entity_kind=? AND directory_key=?", [kind, key])) {
+    while (store.records.artifactStorageLayout.reservedDirectory(kind, key)) {
       key = length < identity.length ? identity.slice(0, ++length) : `${identity}_${++suffix}`;
     }
     const name = `${readableName(title, kind)}--${kind[0]}_${key}`;
-    store.db.run("INSERT INTO artifact_storage_directories(entity_kind, entity_id, directory_key, directory_name) VALUES (?, ?, ?, ?)", [kind, id, key, name]);
+    store.records.artifactStorageLayout.insertDirectory(kind, id, key, name);
     return name;
   });
 }
@@ -87,7 +87,7 @@ function storageDirectoryIdentities(store, artifacts) {
 
 export function artifactStorageDirectorySnapshots(store, artifacts) {
   return [...storageDirectoryIdentities(store, artifacts).values()].flatMap(identity =>
-    store.selectAll("SELECT * FROM artifact_storage_directories WHERE entity_kind=? AND entity_id=?", identity));
+    store.records.artifactStorageLayout.directoriesForEntity(identity));
 }
 
 export function restoreArtifactStorageDirectories(store, rows = [], artifacts = []) {
@@ -104,11 +104,11 @@ export function restoreArtifactStorageDirectories(store, rows = [], artifacts = 
           && !(row.entity_kind === "project" && row.directory_name.endsWith(`--w_${row.directory_key}`)))) {
         throw storageError("Invalid backed-up Artifact directory identity.");
       }
-      if (store.selectOne("SELECT 1 FROM artifact_storage_directories WHERE entity_kind=? AND entity_id=?", [row.entity_kind, row.entity_id])) continue;
-      if (store.selectOne("SELECT 1 FROM artifact_storage_directories WHERE entity_kind=? AND directory_key=?", [row.entity_kind, row.directory_key])) {
+      if (store.records.artifactStorageLayout.entityHasDirectory(row.entity_kind, row.entity_id)) continue;
+      if (store.records.artifactStorageLayout.reservedDirectory(row.entity_kind, row.directory_key)) {
         throw storageError("Backed-up directory identity is occupied; existing directories were not renamed.");
       }
-      store.db.run("INSERT INTO artifact_storage_directories VALUES (?, ?, ?, ?)", [row.entity_kind, row.entity_id, row.directory_key, row.directory_name]);
+      store.records.artifactStorageLayout.restoreDirectory(row.entity_kind, row.entity_id, row.directory_key, row.directory_name);
     }
   });
 }

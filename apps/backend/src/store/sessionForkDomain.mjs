@@ -1,3 +1,4 @@
+import { refreshMessageContribution } from "./quickMessageIndex.mjs";
 import {isMainThread} from 'node:worker_threads';
 import {deriveSessionTurnsFromItems} from '../domain/sessionTurnDerivation.mjs';
 const fail=(code,message)=>{throw Object.assign(new Error(message??code),{code,statusCode:409});};
@@ -58,7 +59,9 @@ export const sessionForkDomainHandlers=Object.freeze({
   const target=store.getLogicalSessionByLegacySessionId(targetId);if(target?.activeBinding?.bindingId!==bindingId)fail('FORK_BINDING_MISSING');
   const op=store.selectOne('SELECT * FROM session_fork_operations WHERE target_session_id=?',[targetId]);if(!op||op.source_session_id!==source.session.id||op.source_item_id!==source.item.id||op.state!=='finalizing')fail('FORK_TARGET_CHANGED');
   if(!Array.isArray(copies)||copies.length>128)fail('FORK_PAGE_TOO_LARGE');
-  for(const{row,raw}of copies)store.db.run(`INSERT OR IGNORE INTO session_items (session_id,id,turn_id,turn_status,type,title,text,raw_metadata_json,binding_id,presentation_role,presentation_text,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,[targetId,`fork:${targetId}:${row.id}`,row.turn_id,row.turn_status,row.type,row.title,row.text,JSON.stringify(raw),bindingId,row.presentation_role,row.presentation_text,row.type==='userMessage'?'consumed':'completed',row.created_at]);
+  for(const{row,raw}of copies){store.db.run(`INSERT OR IGNORE INTO session_items (session_id,id,turn_id,turn_status,type,title,text,raw_metadata_json,binding_id,presentation_role,presentation_text,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,[targetId,`fork:${targetId}:${row.id}`,row.turn_id,row.turn_status,row.type,row.title,row.text,JSON.stringify(raw),bindingId,row.presentation_role,row.presentation_text,row.type==='userMessage'?'consumed':'completed',row.created_at]);
+    if (row.type === 'userMessage') refreshMessageContribution(store.db,targetId,`fork:${targetId}:${row.id}`);
+  }
   store.notifyTimelineDirty(targetId);return {appended:copies.length};
  },
  commitSessionFork(store,id,source,targetId,taskId){

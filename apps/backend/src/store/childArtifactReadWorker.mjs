@@ -12,6 +12,7 @@ try {
 }
 
 parentPort.on('message', ({ requestId, operation, input }) => {
+  store.db.trackDependencies();
   try {
     if (operation !== 'childArtifactSelection') throw new Error('Unsupported child artifact query');
     // The accepted review, messages and versions must come from one snapshot.
@@ -33,7 +34,7 @@ parentPort.on('message', ({ requestId, operation, input }) => {
       store.db.run('COMMIT');
     } catch (error) { store.db.run('ROLLBACK'); throw error; }
     const payload = new TextEncoder().encode(JSON.stringify(result));
-    parentPort.postMessage({ type: 'result', requestId, payload }, [payload.buffer]);
+    parentPort.postMessage({ type: 'result', requestId, payload, readTables: store.db.dependencies("read"), writeTables: store.db.dependencies("write") }, [payload.buffer]);
   } catch (error) { parentPort.postMessage({ type: 'result', requestId, error: serialize(error) }); }
 });
 

@@ -13,8 +13,8 @@ export function handleStateSyncHttpRequest(ports) {
 
 async function handleMatchedStateSyncRequest({
   request, response, url, store, eventLog, sseClients, stateSyncService,
-  stateSyncClients, sessionStateDiagnostics, writeStateSyncFrame, sendJson,
-  onSnapshotReady = () => {},
+  stateSyncClients, attachLiveState, sessionStateDiagnostics, writeStateSyncFrame, sendJson,
+  onSnapshotReady = () => {}, onStreamReady = () => {},
   scheduleHeartbeat = setInterval, cancelHeartbeat = clearInterval
 }) {
   if (request.method === "GET" && url.pathname === "/events") {
@@ -112,34 +112,39 @@ async function handleMatchedStateSyncRequest({
     const connection = typeof response.once === 'function' ? response : request;
     connection.once('close', onClose);
     request.once('aborted', onClose);
-    let changes;
-    let snapshot = null;
-    try {
-      changes = await stateSyncService.changesAfter(requestedRevision);
-      if (changes.snapshotRequired) snapshot = await stateSyncService.snapshot();
-    } catch (error) {
-      sendJson(response, 503, { error: error.message, code: error.code ?? "STATE_SNAPSHOT_FAILED" });
-      return true;
-    }
-    if (closed || response.destroyed) return true;
     response.writeHead(200, {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache, no-transform",
       Connection: "keep-alive"
     });
     response.flushHeaders?.();
-    if (changes.snapshotRequired) {
-      writeStateSyncFrame(response, "state-snapshot", snapshot);
-    } else if (changes.revision > changes.baseRevision) {
-      writeStateSyncFrame(response, "state-change-set", changes);
-    }
-    stateSyncClients.set(response, deliveredStateRevision(changes, snapshot));
+    const detachLive = attachLiveState?.(response);
     const heartbeat = scheduleHeartbeat(() => response.write(": keepalive\n\n"), 15_000);
     heartbeat.unref?.();
+    let retry = null;
     connection.once("close", () => {
       cancelHeartbeat(heartbeat);
-      stateSyncClients.delete(response);
+      clearTimeout(retry);
+      detachLive?.();
     });
+    const catchUp = async () => {
+      try {
+        const changes = await stateSyncService.changesAfter(requestedRevision);
+        const snapshot = changes.snapshotRequired ? await stateSyncService.snapshot() : null;
+        if (closed || response.destroyed) return;
+        if (snapshot) writeStateSyncFrame(response, "state-snapshot", snapshot);
+        else writeStateSyncFrame(response, "state-change-set", changes);
+        stateSyncClients.set(response, deliveredStateRevision(changes, snapshot));
+        onStreamReady();
+      } catch (error) {
+        if (closed || response.destroyed) return;
+        console.warn(`[state-sync] catch-up deferred code=${error.code ?? "unknown"}`);
+        response.write('event: state-sync-pending\ndata: {}\n\n');
+        retry = setTimeout(catchUp, 1000);
+        retry.unref?.();
+      }
+    };
+    void catchUp();
     return true;
   }
 

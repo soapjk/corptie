@@ -1,3 +1,4 @@
+import { BenchmarkControlStore } from "../src/store/repositories/benchmarkControlStore.mjs";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFile, readdir } from "node:fs/promises";
@@ -211,6 +212,7 @@ function makeHarness(options = {}) {
   database.exec("PRAGMA foreign_keys=ON");
   const db = new TestDatabase(database);
   const store = {
+    createBenchmarkControlStore(options) { return new BenchmarkControlStore({ ...options, store: this }); },
     db, binding: { ...scope },
     assertLogicalProjectSessionBinding(logicalSessionId) {
       if (logicalSessionId !== this.binding.logicalSessionId) throw Object.assign(new Error("not found"), { code: "PROJECT_SESSION_BINDING_INVALID" });
