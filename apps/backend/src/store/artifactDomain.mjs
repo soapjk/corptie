@@ -1,5 +1,4 @@
 import { isSessionDelivery } from "../domain/childDeliveryActor.mjs";
-import { createArtifactSearchBodyDomain } from "./artifactSearchBodyDomain.mjs";
 import { assertChildDeliveryAuthority } from "./childTaskDeliveryDomainCommands.mjs";
 import { createArtifactMaintenanceDomain } from "./artifactMaintenanceDomain.mjs";
 import { createArtifactBackupDomain } from "./artifactBackupDomain.mjs";
@@ -51,7 +50,7 @@ export function createArtifactDomain(store) {
     };
     handlers[method] = kind === "read" ? execute : request => runKnowledgeCommand(store, method, request, execute);
   }
-  Object.assign(handlers, createArtifactSearchBodyDomain(store), createArtifactContentDomain(store, service, authority), createArtifactReadDomain(store, service, authority), createArtifactFileDomain(store, service, authority), createArtifactMaintenanceDomain(store), createArtifactBackupDomain(store, service, authority));
+  Object.assign(handlers, createArtifactContentDomain(store, service, authority), createArtifactReadDomain(store, service, authority), createArtifactFileDomain(store, service, authority), createArtifactMaintenanceDomain(store), createArtifactBackupDomain(store, service, authority));
   function childPlan(input) {
     const operation = assertChildDeliveryAuthority(store, input.operationId, { requiredPhase: "artifacts" });
     const pin = operation.snapshot.artifacts.find(value => value.artifactId === input.artifactId);

@@ -125,7 +125,9 @@ export class MessageDeliveryRepository {
         && current.status === "failed" && !current.providerTurnId && patch.status === "processing" && patch.providerTurnId;
       // Late lifecycle items and command acknowledgements may supplement the
       // correlation, but cannot reopen a settled Delivery or erase its failure.
-      if (terminalStatuses.has(current.status) && !receiptReconciliation) {
+      const manualRetry = options.manualBindingRetry === true && current.status === "failed" && patch.status === "queued"
+        && !current.providerTurnId && !current.providerAcknowledgedAt;
+      if (terminalStatuses.has(current.status) && !receiptReconciliation && !manualRetry) {
         patch = { ...patch, status: current.status, lastError: current.lastError,
           attemptCount: current.attemptCount, lastAttemptAt: current.lastAttemptAt,
           providerTurnId: current.providerTurnId ?? patch.providerTurnId ?? null,

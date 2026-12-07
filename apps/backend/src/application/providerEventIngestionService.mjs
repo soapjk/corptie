@@ -240,8 +240,9 @@ export function durableSessionEventPayload(event) {
     payload.itemReference = providerItemReference(payload.item);
     delete payload.item;
   }
-  if (TERMINAL_TURN_EVENT_TYPES.has(event.type) && Array.isArray(payload.items)) {
-    payload.itemReferences = payload.items.map(providerItemReference).filter(Boolean);
+  if (TERMINAL_TURN_EVENT_TYPES.has(event.type)) {
+    // The timeline already owns the projected items for this turn.
+    delete payload.itemReferences;
     delete payload.items;
   }
   return payload;

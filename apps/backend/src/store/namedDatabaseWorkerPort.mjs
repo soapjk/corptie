@@ -1,3 +1,4 @@
+import { DatabaseWorkerActivity, databaseActivity } from "./databaseWorkerActivity.mjs";
 import { timelineWriteSession } from "./queryCachePolicy.mjs";
 import { deserializeStoreDomainError as fromWire } from "./storeDomainErrorWire.mjs";
 import { randomUUID } from "node:crypto";
@@ -14,6 +15,15 @@ import { storeDomainError, validateStoreDomainArguments } from "./storeDomainCon
 // the execution time. Injected as a callback to keep this transport decoupled
 // from the logging module and trivially assertable in tests.
 const DEFAULT_SLOW_OPERATION_MS = 2000;
+
+// Keep updates to ordered streams in submission order across writer connections.
+function writeOrderingKey(method, args) {
+  if (method === "setRuntimeState") return JSON.stringify(["runtime", args[0]]);
+  if (method === "upsertProviderModelUsage") return JSON.stringify(["usage", args[0]?.providerId, args[0]?.model ?? ""]);
+  const sessionId = method === "withdrawUnreceivedUserMessage" ? args[0]
+    : timelineWriteSession(method, args) ?? args[0]?.sessionId;
+  return typeof sessionId === "string" && sessionId ? JSON.stringify(["session", sessionId]) : null;
+}
 
 export class NamedDatabaseQueue {
   constructor(options) {
@@ -39,6 +49,8 @@ export class NamedDatabaseQueue {
       return running ? [{ method: running.method, requestId: running.requestId, elapsedMs: Date.now() - running.startedAt }] : [];
     }) : null;
     const signal = { kind: request.kind, method: request.method, requestId: request.requestId,
+      threadId: request.slot?.activity.threadId,
+      databaseWorkers: databaseActivity(this.options.metadata?.dbPath),
       ...(active ? { active, queueDepth: this.queue.length } : {}),
       ...(caller ? { callerKind: caller.kind, sessionId: caller.sessionId, taskId: caller.taskId } : {}), ...detail };
     try { this.onSlowOperation(signal); } catch { /* observability cannot change store behavior */ }
@@ -69,8 +81,9 @@ export class NamedDatabaseQueue {
 
   spawn(index) {
     if (this.exhausted(index)) throw notSubmitted("STORE_WORKER_UNAVAILABLE", "The database Worker exceeded its restart budget.");
-    const workerData = { ...this.options.metadata, kind: this.kind,
-      maintainQuickMessageIndex: this.kind === "write" && this.options.maintainQuickMessageIndex === true,
+    const activity = new DatabaseWorkerActivity(this.options.metadata?.dbPath, this.options.activityPool ?? this.kind, index);
+    const workerData = { databaseStatement: activity.statement, ...this.options.metadata, kind: this.kind,
+      maintainQuickMessageIndex: this.kind === "write" && index === 0 && this.options.maintainQuickMessageIndex === true,
       maximumResultBytes: this.options.maximumResultBytes ?? 8 * 1024 * 1024 };
     let worker;
     try {
@@ -80,8 +93,9 @@ export class NamedDatabaseQueue {
       this.lastFailureAt[index] = Date.now();
       throw notSubmitted("STORE_WORKER_STARTUP_FAILED", "The database Worker could not be created.");
     }
+    activity.attach(worker);
     let readyResolve, readyReject;
-    const slot = { index, worker, ready: false, current: null,
+    const slot = { index, worker, activity, ready: false, current: null,
       readyPromise: new Promise((resolve, reject) => { readyResolve = resolve; readyReject = reject; }) };
     // Request callers can use the lazy API without awaiting initialize().
     slot.readyPromise.catch(() => {});
@@ -117,6 +131,7 @@ export class NamedDatabaseQueue {
     }
     return new Promise((resolve, reject) => {
       const request = { requestId, method, schedulingClass, kind: operationKind, internal: options.internal === true,
+        orderingKey: this.kind === "write" ? writeOrderingKey(method, args) : null,
         replayed: options.replayed === true,
         args: structuredClone(args), runtimeConfiguration: options.runtimeConfiguration == null ? undefined : structuredClone(options.runtimeConfiguration), options, resolve, reject, settled: false };
       request.finish = (error, result) => {
@@ -168,7 +183,19 @@ export class NamedDatabaseQueue {
       }
       if (!slot.ready || slot.current || slot.retiring) continue;
       let next = 0;
-      if (this.queue[0].schedulingClass === "maintenance") {
+      if (this.kind === "write" && this.slots.length > 1) {
+        const blocked = new Set(this.slots.map(other => other?.orderingKey).filter(Boolean));
+        let maintenance = -1;
+        next = this.queue.findIndex((item, position) => {
+          if (item.orderingKey && blocked.has(item.orderingKey)) return false;
+          if (item.schedulingClass !== "maintenance") return true;
+          if (maintenance < 0) maintenance = position;
+          if (item.orderingKey) blocked.add(item.orderingKey);
+          return false;
+        });
+        if (next < 0) next = maintenance;
+        if (next < 0) continue;
+      } else if (this.queue[0].schedulingClass === "maintenance") {
         // Leave one reader available to interactive work. On the single writer,
         // only overtake deferrable maintenance; ordinary writes retain FIFO.
         const busy = this.slots.filter(worker => worker?.current).length;
@@ -188,6 +215,8 @@ export class NamedDatabaseQueue {
       slot.worker.ref?.();
       const [request] = this.queue.splice(next, 1);
       slot.current = request;
+      slot.orderingKey = request.orderingKey;
+      slot.activity.start(request.method, request.requestId);
       request.slot = slot;
       clearTimeout(request.queueTimer);
       request.queueWaitMs = Date.now() - request.queuedAt;
@@ -205,6 +234,8 @@ export class NamedDatabaseQueue {
       try { slot.worker.postMessage({ type: "execute", requestId: request.requestId, method: request.method, args: request.args, ...(request.runtimeConfiguration == null ? {} : { runtimeConfiguration: request.runtimeConfiguration }) }); }
       catch {
         slot.current = null;
+        slot.orderingKey = null;
+        slot.activity.phase = "idle";
         slot.bulkRead = false;
         request.finish(notSubmitted("STORE_ARGUMENTS_INVALID", "The operation could not be submitted to the database Worker."));
         this.drain();
@@ -325,6 +356,7 @@ export class NamedDatabaseQueue {
     if (this.slots[slot.index] !== slot || slot.retiring) return;
     if (message?.type === "ready") {
       slot.ready = true;
+      slot.activity.phase = "idle";
       clearTimeout(slot.startupTimer);
       slot.readyResolve();
       this.drain();
@@ -340,6 +372,8 @@ export class NamedDatabaseQueue {
     if (message?.type !== "result" || message.requestId !== slot.current?.requestId) return;
     const request = slot.current;
     slot.current = null;
+    slot.orderingKey = null;
+    slot.activity.phase = "idle";
     slot.bulkRead = false;
     // An internal reconciliation read must not reset the restart budget that a
     // crashed user write just consumed.
@@ -388,6 +422,7 @@ export class NamedDatabaseQueue {
   retire(slot, error, options = {}) {
     if (this.slots[slot.index] !== slot || slot.retiring) return;
     slot.retiring = true;
+    slot.activity.phase = "retiring";
     const counted = options.countFailure !== false && !this.closed
       && !["STORE_READ_TIMEOUT", "STORE_CANCELLED"].includes(error.code);
     if (counted) {
@@ -404,7 +439,7 @@ export class NamedDatabaseQueue {
     // write path that failed for the rest of the process lifetime.
     if (!this.closed) {
       console.warn(`[store-worker-retire] ${JSON.stringify({
-        timestamp: new Date().toISOString(), kind: this.kind, slot: slot.index,
+        timestamp: new Date().toISOString(), kind: this.kind, slot: slot.index, requestId: request?.requestId, threadId: slot.activity.threadId,
         code: error?.code ?? null, message: error?.message ?? null,
         method: request?.method ?? null, ready: slot.ready === true,
         counted, failures: this.failures[slot.index],
@@ -434,6 +469,7 @@ export class NamedDatabaseQueue {
     slot.idleResolve?.();
     slot.worker.ref?.();
     const termination = slot.worker.terminate().catch(() => {}).finally(() => {
+      slot.activity.close();
       this.retiring.delete(termination);
       if (this.slots[slot.index] === slot) this.slots[slot.index] = null;
       this.initializing = null;

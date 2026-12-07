@@ -1,10 +1,37 @@
 import XCTest
 import CryptoKit
 import CorptieClientSecurity
+import CorptieClientCore
 @testable import CorptieMac
 
 @MainActor
 final class SessionTimelineLocalOverlayTests: XCTestCase {
+    func testRestoredFailurePrecedesNewerMessagesAndRetainsRetryOnServerEcho() throws {
+        let fixture = ChatPerformanceFixture.make(configuration: .init(turnCount: 1, rawItemCount: 3, longMessageCharacters: 32))
+        let overlay = SessionTimelineLocalOverlay()
+        var snapshot = fixture.detail
+        func message(_ id: String, at: String?) -> CodexThreadItem {
+            CodexThreadItem(id: id, turnId: id, turnStatus: "", type: "userMessage", title: "", text: "same",
+                options: nil, status: "failed", createdAt: at)
+        }
+        let sentAt = "2026-12-07T10:00:00Z"
+        snapshot.items = [message("earlier", at: "2026-12-07T09:00:00Z"), message("undated", at: nil),
+                          message("later", at: "2026-12-07T10:00:00.100Z")]
+        let first = overlay.acknowledge("same", messageID: "original", deliveryID: "delivery",
+            to: fixture.session, residentDetail: snapshot, now: sentAt, failed: true)
+        XCTAssertEqual(first.items.map(\.id), ["earlier", "undated", "original", "later"])
+        var echo = message("server", at: sentAt)
+        echo.clientMessageId = "original"
+        snapshot.items.insert(echo, at: 2)
+        for _ in 0..<2 {
+            let result = overlay.reconcile(snapshot, for: fixture.session.id)
+            XCTAssertEqual(result.items.map(\.id), ["earlier", "undated", "server", "later"])
+            XCTAssertEqual(result.items[2].localRetryMessageID, "original")
+        }
+        snapshot.items[2].userMessageStatus = "consumed"
+        XCTAssertNil(overlay.reconcile(snapshot, for: fixture.session.id).items[2].localRetryMessageID)
+    }
+
     func testImageOnlyLocalSubmissionKeepsItsPreviewWithoutServerReferences() throws {
         let fixture = ChatPerformanceFixture.make(configuration: .init(turnCount: 1, rawItemCount: 3, longMessageCharacters: 32))
         let overlay = SessionTimelineLocalOverlay()
@@ -79,18 +106,15 @@ final class SessionTimelineLocalOverlayTests: XCTestCase {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: directory) }
             let outbox = ReliableMessageOutbox(directory: directory, key: SymmetricKey(size: .bits256))
-            let sender = LoopbackMessageSender(outbox: outbox, transport: { request in
-                guard rejected else { throw URLError(.cannotConnectToHost) }
-                let status = request.httpMethod == "POST" ? 403 : 404
-                let object = status == 403 ? ["error": "Submission rejected"] : ["code": "MESSAGE_NOT_RECEIVED"]
-                return (try JSONSerialization.data(withJSONObject: object), HTTPURLResponse(url: request.url!,
-                    statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!)
+            let sender = LoopbackMessageSender(outbox: outbox, synchronizedSend: { _, _, _ in
+                throw ClientServiceFailure(statusCode: rejected ? 409 : 503,
+                    code: rejected ? "SESSION_BINDING_CHANGED" : "COMMAND_OUTCOME_UNCERTAIN")
             })
             let fixture = ChatPerformanceFixture.make(configuration: .init(turnCount: 1, rawItemCount: 3, longMessageCharacters: 32))
             let commands = SessionCommandController()
             var current = fixture.detail
             var callbacks: [String] = []
-            let controller = SessionMessageController(baseURL: URL(string: "http://fixture.local")!, commands: commands,
+            let controller = SessionMessageController(baseURL: URL(string: "http://127.0.0.1")!, commands: commands,
                 timelineLocalOverlay: SessionTimelineLocalOverlay(), currentSession: { reloadDetail ? fixture.session : nil },
                 currentDetail: { current }, activeSessions: { [fixture.session] }, cachedDetail: { _ in current },
                 storeDetail: { value, _ in current = value }, publishReplacement: { _ in }, selectSession: { _ in },
@@ -100,10 +124,14 @@ final class SessionTimelineLocalOverlayTests: XCTestCase {
                 isChoiceSelection: false, onSuccess: { callbacks.append("retained") }, onFailure: { callbacks.append("rejected") }))
             XCTAssertEqual(current.items.last?.text, "instant request", "Publication must happen before sendText returns")
             XCTAssertEqual(current.items.last?.sourceType, "local_submission")
-            for _ in 0..<500 where callbacks.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
-            XCTAssertEqual(callbacks, ["persisted", "rejected"])
+            for _ in 0..<500 where callbacks.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(callbacks, ["rejected"])
             XCTAssertEqual(current.items.last?.sourceType, "local_delivery_failed")
-            XCTAssertNil(commands.sendFailures[fixture.session.id])
+            XCTAssertNotNil(commands.sendFailures[fixture.session.id])
+            for _ in 0..<100 {
+                if !(try await outbox.all()).isEmpty { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
             let records = try await outbox.all()
             XCTAssertEqual(records.count, 1)
             XCTAssertEqual(records.first?.state, .rejected)

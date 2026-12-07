@@ -108,6 +108,7 @@ test("usage failures and unmatched methods preserve existing contracts", async (
   f.dependencies.store.getSession = () => null;
   assert.equal((await f.dispatch("/sessions/public/usage").result).status, 404);
   assert.equal(f.dispatch("/sessions/public/history", "POST").handled, false);
+  assert.equal(f.dispatch("/sessions/public/user-message-navigation").handled, false);
   assert.equal(f.dispatch("/other").handled, false);
 });
 

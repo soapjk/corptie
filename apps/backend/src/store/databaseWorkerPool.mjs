@@ -1,3 +1,4 @@
+import { DatabaseWorkerActivity, databaseActivity } from "./databaseWorkerActivity.mjs";
 import { AsyncQueryCache, invalidateDatabaseQueries } from "./queryCache.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
 import os from "node:os";
@@ -68,9 +69,9 @@ export class DatabaseWorkerPool {
     return this.#read("unifiedSearch", input);
   }
 
-  readUserMessageNavigation(input) {
-    return this.#read("userMessageNavigation", input);
-  }
+//   readUserMessageNavigation(input) {
+//     return this.#read("userMessageNavigation", input);
+//   }
 
   readMessageMemoryMarkers(input) {
     return this.#read("messageMemoryMarkers", input);
@@ -93,7 +94,7 @@ export class DatabaseWorkerPool {
       slot.request = null;
     }
     this.inFlightByKey.clear();
-    await Promise.allSettled([...this.slots.filter(Boolean).map((slot) => slot.worker.terminate()), ...this.retiringWorkers]);
+    await Promise.allSettled([...this.slots.filter(Boolean).map((slot) => slot.worker.terminate().finally(() => slot.activity.close())), ...this.retiringWorkers]);
     if (interruptedWrite) invalidateDatabaseQueries(this.options.dbPath);
     this.slots = [];
   }
@@ -145,6 +146,7 @@ export class DatabaseWorkerPool {
         const index = this.queue.indexOf(request);
         if (index < 0) return;
         this.queue.splice(index, 1);
+        this.#reportTimeout(request, "queue_timeout");
         request.reject(timelineReadError("Read queue deadline exceeded.", "TIMELINE_READ_QUEUE_TIMEOUT", 503));
       }, this.options.queueTimeoutMs ?? this.options.requestTimeoutMs ?? 30000);
       request.queueTimer.unref?.();
@@ -153,16 +155,25 @@ export class DatabaseWorkerPool {
     });
   }
 
+  #reportTimeout(request, outcome) {
+    console.warn(`[database-worker-timeout] ${JSON.stringify({ timestamp: new Date().toISOString(), outcome,
+      requestId: request.requestId, operation: request.operation, queueDepth: this.queue.length,
+      databaseWorkers: databaseActivity(this.options.dbPath) })}`);
+  }
+
   #spawn(index, restartCount = 0) {
     if (this.closing) return;
+    const activity = new DatabaseWorkerActivity(this.options.dbPath, this.constructor.name, index);
     const worker = this.createWorker({
+        databaseStatement: activity.statement,
         dbPath: this.options.dbPath,
         configPath: this.options.configPath,
         dataRoot: this.options.dataRoot,
         readCacheSizeKiB: this.options.readCacheSizeKiB ?? 65_536,
         readMmapSizeBytes: this.options.readMmapSizeBytes ?? 268_435_456
     });
-    const slot = { index, worker, ready: false, request: null, restartCount };
+    activity.attach(worker);
+    const slot = { index, worker, activity, ready: false, request: null, restartCount };
     this.slots[index] = slot;
     worker.on("message", (message) => this.#onMessage(slot, message));
     slot.startupTimer = setTimeout(() => this.#retire(slot,
@@ -185,6 +196,7 @@ export class DatabaseWorkerPool {
     if (this.slots[slot.index] !== slot) return;
     if (message?.type === "ready") {
       slot.ready = true;
+      slot.activity.phase = "idle";
       clearTimeout(slot.startupTimer);
       this.#drain();
       return;
@@ -199,6 +211,7 @@ export class DatabaseWorkerPool {
     const request = slot.request;
     if (WRITE_OPERATIONS.has(request.operation)) invalidateDatabaseQueries(this.options.dbPath, request.operation, request.input?.sessionId, message.writeTables);
     slot.restartCount = 0;
+    slot.activity.phase = "idle";
     const durationMs = performance.now() - request.startedAt;
     const decodeStarted = performance.now();
     clearTimeout(request.timer);
@@ -221,7 +234,7 @@ export class DatabaseWorkerPool {
     const decodeMs = Math.round(performance.now() - decodeStarted);
     if (durationMs > 50 || request.queueWaitMs > 50 || decodeMs > 50) console.warn(`[database-worker-read] ${JSON.stringify({
       timestamp: new Date().toISOString(), requestId: request.requestId, operation: request.operation,
-      queueWaitMs: Math.round(request.queueWaitMs), durationMs: Math.round(durationMs), decodeMs, ...message.timings
+      threadId: slot.activity.threadId, queueWaitMs: Math.round(request.queueWaitMs), durationMs: Math.round(durationMs), decodeMs, ...message.timings
     })}`);
     this.#drain();
   }
@@ -229,6 +242,7 @@ export class DatabaseWorkerPool {
   async #retire(slot, error, respawn = true) {
     if (this.slots[slot.index] !== slot) return;
     const interruptedWrite = WRITE_OPERATIONS.has(slot.request?.operation);
+    slot.activity.phase = "retiring";
     this.slots[slot.index] = null;
     clearTimeout(slot.startupTimer);
     if (slot.request) { clearTimeout(slot.request.timer); slot.request.reject(error); }
@@ -236,6 +250,7 @@ export class DatabaseWorkerPool {
     const termination = slot.worker.terminate().catch(() => {});
     this.retiringWorkers.add(termination);
     await termination;
+    slot.activity.close();
     if (interruptedWrite) invalidateDatabaseQueries(this.options.dbPath);
     this.retiringWorkers.delete(termination);
     if (!this.closing && respawn && slot.restartCount < 2) {
@@ -259,11 +274,13 @@ export class DatabaseWorkerPool {
       const request = this.queue.shift();
       clearTimeout(request.queueTimer);
       slot.request = request;
+      slot.activity.start(request.operation, request.requestId);
       request.startedAt = performance.now();
       request.queueWaitMs = request.startedAt - request.enqueuedAt;
       if (this.options.requestTimeoutMs > 0) {
         request.timer = setTimeout(() => {
           if (slot.request !== request) return;
+          this.#reportTimeout(request, "execution_expired");
           // Terminate the read worker, not just its Promise. No writes run here.
           this.#retire(slot, timelineReadError("Background read deadline exceeded.", "BACKGROUND_READ_TIMEOUT", 503));
         }, this.options.requestTimeoutMs);

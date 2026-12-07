@@ -9,6 +9,20 @@ final class ChatTimelineRealHistoryAuditTests: XCTestCase {
         let sessions: [TaskSession]
     }
 
+    func testPersistedTerminalNoticeAppearsOnlyInProcessDetails() throws {
+        let data = Data(#"""
+        [
+          {"id":"input","turnId":"turn","turnStatus":"failed","type":"userMessage","title":"","userMessageStatus":"failed","text":"send"},
+          {"id":"turn-failure:binding:turn","turnId":"turn","turnStatus":"failed","type":"system","title":"Failed","text":"Timed out"}
+        ]
+        """#.utf8)
+        let items = try JSONDecoder().decode([CodexThreadItem].self, from: data)
+        let entries = makeChatDisplayEntries(from: items)
+        XCTAssertEqual(entries.count, 2)
+        XCTAssertEqual(entries.filter { $0.isProcessGroup }.flatMap(underlyingItems).map(\.id),
+                       ["turn-failure:binding:turn"])
+    }
+
     func testFailedCompletionDiagnosticRemainsVisible() throws {
         let failed = try JSONDecoder().decode(CodexThreadItem.self, from: Data(
             #"{"id":"failed","turnId":"turn","turnStatus":"failed","type":"taskComplete","title":"Turn failed","text":"Selected model is at capacity","status":"failed"}"#.utf8))

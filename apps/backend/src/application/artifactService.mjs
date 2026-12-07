@@ -101,16 +101,7 @@ export class ArtifactService {
   async rebuildSearchIndex() {
     let indexedArtifacts = 0;
     for (const artifact of this.store.listArtifacts({ includeRevoked: true })) {
-      let body = "";
-      const versionNumber = artifact.approvedVersion ?? artifact.currentVersion;
-      const version = versionNumber ? this.store.getArtifactVersion(artifact.artifactId, versionNumber) : null;
-      if (version?.storageKey && isTextMime(version.mimeType)) {
-        try { body = (await readFile(this.#safeStoragePath(version.storageKey))).toString("utf8"); }
-        catch (error) { if (error.code !== "ENOENT") throw error; }
-      }
-      const latest = this.store.getArtifact(artifact.artifactId);
-      if (!latest || (latest.approvedVersion ?? latest.currentVersion) !== versionNumber) continue;
-      this.#indexArtifact(latest, body);
+      this.#indexArtifact(artifact);
       indexedArtifacts += 1;
     }
     return { indexedArtifacts };
@@ -723,7 +714,7 @@ export class ArtifactService {
         this.#defaultCreateReference(contextInput, artifactId, input);
       });
       const created = this.store.getArtifact(artifactId);
-      this.#indexArtifact(created, "");
+      this.#indexArtifact(created);
       return this.present(created);
     }
     const buffer = contentBuffer(input.content);
@@ -760,7 +751,7 @@ export class ArtifactService {
       });
       this.store.updateArtifactContentOperation(prepared.operationId, "completed");
       const created = this.store.getArtifact(artifactId);
-      this.#indexArtifact(created, isTextMime(optionalText(input.mimeType) ?? "text/markdown") ? buffer.toString("utf8") : "");
+      this.#indexArtifact(created);
       return this.present(created);
     } catch (error) {
       yield { kind: "rollback", prepared, error };
@@ -889,7 +880,7 @@ export class ArtifactService {
       });
       this.store.updateArtifactContentOperation(prepared.operationId, "completed");
       const created = this.store.getArtifact(artifactId);
-      this.#indexArtifact(created, isTextMime(mimeType) ? buffer.toString("utf8") : "");
+      this.#indexArtifact(created);
       return { ...this.present(created), idempotentReplay: false };
     } catch (error) {
       yield { kind: "rollback", prepared, error };
@@ -1122,8 +1113,7 @@ export class ArtifactService {
       });
       this.store.updateArtifactContentOperation(prepared.operationId, "completed");
       const updated = this.store.getArtifact(artifact.artifactId);
-      const indexedBody = isTextMime(optionalText(input.mimeType) ?? "text/markdown") ? buffer.toString("utf8") : "";
-      this.#indexArtifact(updated, indexedBody);
+      this.#indexArtifact(updated);
       return { artifact: this.present(updated), version: this.store.getArtifactVersion(artifact.artifactId, versionNumber), affected };
     } catch (error) {
       yield { kind: "rollback", prepared, error };
@@ -1248,7 +1238,7 @@ export class ArtifactService {
       });
       this.store.updateArtifactContentOperation(prepared.operationId, "completed");
       const updated = this.store.getArtifact(artifact.artifactId);
-      this.#indexArtifact(updated, isTextMime(mimeType) ? buffer.toString("utf8") : "");
+      this.#indexArtifact(updated);
       return this.#publishAndRepinResult(updated, reference.referenceId, versionNumber, "completed", false);
     } catch (error) {
       yield { kind: "rollback", prepared, error };
@@ -2858,7 +2848,7 @@ export class ArtifactService {
     };
   }
 
-  #indexArtifact(artifact, body = undefined) {
+  #indexArtifact(artifact) {
     if (!artifact) return;
     this.store.enqueueArtifactSearchDocument({
       artifactId: artifact.artifactId,
@@ -2869,8 +2859,7 @@ export class ArtifactService {
       categoryPath: artifact.categoryPath,
       tags: artifact.tags,
       aliases: artifact.aliases,
-      keywords: artifact.keywords,
-      body
+      keywords: artifact.keywords
     });
   }
 

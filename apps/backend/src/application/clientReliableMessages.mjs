@@ -92,22 +92,28 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
   const operation = (async () => {
     if (previous) await previous;
     const hasImages = Boolean(images.length || uploadIds.length);
-    if (!hasImages && !mentions.length && !api.intentKeys?.has(identity.deviceId))
+    if (!api.intentKeys?.has(identity.deviceId))
       await api.prepareMessageIntents?.(identity.deviceId);
     const known = api.intentKeys?.get(identity.deviceId);
-    if ((!confirmationRetry && known?.has(input.requestId)) || hasImages || Date.parse(expiresAt) <= Date.now()) {
-      const intent = await api.messageStore.readReliableMessageIntent(identity.deviceId, input.requestId);
+    if (syncIntent?.retryRejectedAt || (!confirmationRetry && (!known || known.has(input.requestId))) || Date.parse(expiresAt) <= Date.now()) {
+      const intent = await api.messageStore.readReliableMessageIntent(identity.deviceId, input.requestId, Boolean(syncIntent));
       const { record: existing, commandConflict } = intent;
       if (existing) {
         if (existing.payload_hash !== fingerprint) throw deviceError("IDEMPOTENCY_CONFLICT", 409);
-        return receiptFromIntent(intent);
+        if (!syncIntent?.retryRejectedAt) {
+          if (intent.receipt?.status === "rejected") throw deviceError(intent.receipt.errorCode, 409);
+          return receiptFromIntent(intent);
+        }
+        if (intent.deleted || intent.receipt?.status !== "rejected" || intent.receipt.updatedAt !== syncIntent.retryRejectedAt)
+          throw deviceError("MESSAGE_RETRY_STATE_CHANGED", 409);
       }
+      if (!existing && syncIntent?.retryRejectedAt) throw deviceError("MESSAGE_RETRY_STATE_CHANGED", 409);
       if (commandConflict) throw deviceError("IDEMPOTENCY_CONFLICT", 409);
     }
     try {
       let sessionId = targetId;
       if (hasImages) {
-        const resolved = await api.session(targetId);
+        const resolved = binding?.reference ? { sessionId: binding.sessionId, session: binding.reference.metadata.session } : await api.session(targetId);
         if (!(await api.images?.available(resolved.session))) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
         sessionId = resolved.sessionId;
       }
@@ -121,17 +127,17 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
           if (!validImages([image])) throw deviceError("INVALID_MESSAGE", 400);
           imageBytes += Buffer.byteLength(image.dataBase64, "base64");
           if (imageBytes > 20 * 1024 * 1024) throw deviceError("INVALID_MESSAGE", 400);
-          attachments.push(await api.images.import(sessionId, image));
+          attachments.push(await api.images.import(sessionId, image, binding?.reference));
         }
       } else {
-        for (const image of images) attachments.push(await api.images.import(sessionId, image));
+        for (const image of images) attachments.push(await api.images.import(sessionId, image, binding?.reference));
       }
       await authenticate();
       if (Date.parse(expiresAt) <= Date.now()) throw deviceError("MESSAGE_EXPIRED", 410);
       const receipt = { deviceId: identity.deviceId, requestId: input.requestId, payloadHash: fingerprint,
-        expiresAt, acceptedAt: new Date().toISOString() };
+        expiresAt, acceptedAt: new Date().toISOString(), ...(syncIntent?.retryRejectedAt && {retryRejectedAt:syncIntent.retryRejectedAt}) };
       binding?.assertCurrent();
-      const live = !!known && !hasImages && !mentions.length && !known.has(input.requestId);
+      const live = !syncIntent?.retryRejectedAt && !!known && !known.has(input.requestId);
       known?.add(input.requestId);
       // A live admission acknowledges Provider submission while its projection is queued.
       const admitted = await api.admitReliableMessage(sessionId, { text: input.text,
@@ -161,7 +167,7 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
         .catch(error => console.warn("[client-message] receipt notification deferred", error?.code));
       // Only release staging after the durable message owns its imported images.
       for (const id of uploadIds) {
-        void Promise.resolve().then(() => api.imageUploads.remove(identity, sessionId, id))
+        void Promise.resolve(admitted?.projection).then(() => api.imageUploads.remove(identity, sessionId, id))
           .catch(() => console.warn(`[client-image] upload=${id} phase=cleanup-deferred`));
       }
       // Expired requests can never be admitted again, even after their deduplication key is removed.
@@ -187,7 +193,7 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
         }
         throw error;
       }
-      if (error.memoryDispatch) throw error;
+      if (error.memoryDispatch || syncIntent?.retryRejectedAt) throw error;
       if (error.operation === "admitUserMessage") {
         if (error.outcome === "not_submitted" || error.code === "STORE_WRITE_NOT_COMMITTED") throw error;
         // The writer already stopped and its receipt lookup failed. Enqueuing a

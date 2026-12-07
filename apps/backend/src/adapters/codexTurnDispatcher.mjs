@@ -57,7 +57,7 @@ export function createCodexTurnDispatcher({
     logSessionMessageLatency(latencyTrace, "tool_context_started");
     const useFreshGateway = !conflictResolutionSession && threadId === reference.providerSessionId
       && codexRuntime.hasFreshStartupGateway?.(threadId, activeCwd, runtimeWorkspaceRoots, sessionId, logicalRoute?.activeBinding?.bindingId);
-    const threadOptions = useFreshGateway ? null : await collaborationThreadOptionsForSession(sessionId);
+    const threadOptions = useFreshGateway ? null : context.publishedToolOptions ?? await collaborationThreadOptionsForSession(sessionId);
     logSessionMessageLatency(latencyTrace, "tool_context_completed", {
       durationMs: Date.now() - toolContextStartedAt
     });

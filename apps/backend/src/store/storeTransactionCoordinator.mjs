@@ -56,7 +56,7 @@ export class StoreTransactionCoordinator {
     else callback();
   }
 
-  runInTransaction(operation) {
+  runInTransaction(operation, observation) {
     if (operation?.constructor?.name === "AsyncFunction") throw new TypeError("Store transactions require synchronous operations.");
     if (this.invalidDatabase) {
       if (this.readDatabase() === this.invalidDatabase) throw this.invalidDatabaseError;
@@ -76,7 +76,19 @@ export class StoreTransactionCoordinator {
         this.transactionDepth -= 1;
       }
     }
-    this.readDatabase().run("BEGIN IMMEDIATE");
+    const statement = observation?.statement;
+    const beginAt = observation && performance.now();
+    if (statement) Atomics.store(statement, 1, 1n);
+    try {
+      this.readDatabase().run("BEGIN IMMEDIATE");
+    } catch (error) {
+      if (statement) Atomics.store(statement, 1, 0n);
+      throw error;
+    } finally {
+      if (observation) observation.timings.beginImmediateMs = Math.round(performance.now() - beginAt);
+    }
+    const acquiredAt = observation && performance.now();
+    if (statement) Atomics.store(statement, 1, 2n);
     this.transactionDepth = 1;
     let result;
     try {
@@ -109,6 +121,9 @@ export class StoreTransactionCoordinator {
         this.pendingQuickMessagesGlobalDirty.clear();
       }
       throw error;
+    } finally {
+      if (observation) observation.timings.writeTransactionMs = Math.round(performance.now() - acquiredAt);
+      if (statement && !this.invalidDatabase) Atomics.store(statement, 1, 0n);
     }
     this.transactionDepth = 0;
     // Listener failures happen after SQLite has committed and must never be

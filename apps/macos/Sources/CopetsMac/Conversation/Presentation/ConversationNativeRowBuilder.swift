@@ -334,7 +334,9 @@ struct ConversationNativeRowBuilder {
             row.coordinationEvent = event
             if event.kind == "failure" { row.failureOwnerID = item.renderedReplyAssociation?.replyToMessageId }
         }
-        if case .message(let item) = entry.kind, item.sourceType == "local_delivery_failed" { row.failedSubmissionID = item.id }
+        if case .message(let item) = entry.kind {
+            row.failedSubmissionID = item.sourceType == "local_delivery_failed" ? item.id : item.localRetryMessageID
+        }
         row.forkItemID = forkItemID(for: entry)
         row.scheduledTrigger = scheduledTrigger
         if case .message(let item) = entry.kind, item.messageOrigin == "scheduled_task" {
@@ -606,6 +608,8 @@ struct ConversationNativeRowBuilder {
         signatureParts.append(item.type)
         signatureParts.append(item.status ?? "")
         signatureParts.append(item.userMessageStatus ?? "")
+        signatureParts.append(item.sourceType ?? "")
+        signatureParts.append(item.localRetryMessageID ?? "")
         signatureParts.append(item.messageHandlers.map { String($0.hashValue) } ?? "")
         signatureParts.append(item.processingError ?? "")
         signatureParts.append(item.executionBlock?.code ?? "")

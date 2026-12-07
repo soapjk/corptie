@@ -1,3 +1,4 @@
+import { DatabaseWorkerActivity, databaseActivity } from "./databaseWorkerActivity.mjs";
 import { Worker } from 'node:worker_threads';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
@@ -10,15 +11,19 @@ export class AgentClaimPool {
     this.queue = []; this.current = null; this.closed = false; this.ready = false;
   }
   spawn() {
-    const worker = this.options.createWorker({ dbPath: this.options.dbPath });
+    const activity = new DatabaseWorkerActivity(this.options.dbPath, "AgentClaimPool", 0);
+    const worker = this.options.createWorker({ dbPath: this.options.dbPath, databaseStatement: activity.statement });
+    activity.attach(worker);
+    this.activity = activity;
     this.worker = worker; this.ready = false;
     this.startupTimer = setTimeout(() => { void this.retire(worker, 'CLAIM_WORKER_UNAVAILABLE'); }, this.options.timeoutMs);
     this.startupTimer.unref?.();
     worker.on('message', message => {
       if (this.worker !== worker) return;
-      if (message.type === 'ready') { clearTimeout(this.startupTimer); this.ready = true; this.drain(); return; }
+      if (message.type === 'ready') { clearTimeout(this.startupTimer); activity.phase = 'idle'; this.ready = true; this.drain(); return; }
       if (message.type === 'fatal') { void this.retire(worker, message.code); return; }
       if (message.id !== this.current?.id) return;
+      activity.phase = 'idle';
       const request = this.current; this.current = null; clearTimeout(request.timer);
       if (request.queueWaitMs + message.executionMs >= 250) console.info('[database-operation]', JSON.stringify({ timestamp: new Date().toISOString(), requestId: request.input.requestId ?? request.id,
         operation: request.operation, queueWaitMs: request.queueWaitMs, executionMs: message.executionMs }));
@@ -30,6 +35,8 @@ export class AgentClaimPool {
   }
   retire(worker, code) {
     if (!worker || this.worker !== worker) return this.retiring;
+    const activity = this.activity;
+    activity.phase = 'retiring';
     this.worker = null; this.ready = false;
     clearTimeout(this.startupTimer);
     const pending = this.current; this.current = null;
@@ -37,6 +44,7 @@ export class AgentClaimPool {
     const queued = this.queue.splice(0);
     // No replacement writer can start until the old connection has closed.
     this.retiring = worker.terminate().catch(() => {}).then(() => {
+      activity.close();
       this.retiring = null;
       if (pending) pending.reject(failure(code));
       for (const request of queued) {
@@ -57,6 +65,7 @@ export class AgentClaimPool {
         const index = this.queue.indexOf(request);
         if (index < 0) return;
         this.queue.splice(index, 1);
+        this.reportTimeout(request, "queue_timeout");
         reject(failure('CLAIM_QUEUE_TIMEOUT')); // never submitted to SQLite
       }, this.options.timeoutMs);
       request.queueTimer.unref?.();
@@ -64,12 +73,17 @@ export class AgentClaimPool {
       this.drain();
     });
   }
+  reportTimeout(request, outcome) {
+    console.warn(`[database-worker-timeout] ${JSON.stringify({ timestamp: new Date().toISOString(), outcome,
+      operation: request.operation, requestId: request.id, databaseWorkers: databaseActivity(this.options.dbPath) })}`);
+  }
   drain() {
     if (!this.ready || this.current || this.closed || !this.queue.length) return;
     const request = this.current = this.queue.shift();
+    this.activity.start(request.operation, request.id);
     clearTimeout(request.queueTimer);
     request.queueWaitMs = performance.now() - request.queuedAt;
-    request.timer = setTimeout(() => { void this.retire(this.worker, 'CLAIM_RESULT_UNKNOWN'); }, this.options.timeoutMs);
+    request.timer = setTimeout(() => { this.reportTimeout(request, 'execution_expired'); void this.retire(this.worker, 'CLAIM_RESULT_UNKNOWN'); }, this.options.timeoutMs);
     request.timer.unref?.();
     this.worker.postMessage({ id: request.id, operation: request.operation, input: request.input });
   }

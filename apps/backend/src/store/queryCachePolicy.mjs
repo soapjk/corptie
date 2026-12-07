@@ -21,12 +21,12 @@ const writes = {
   markSessionMessagesRead: ["timeline"],
   upsertTimelineItemProjection: ["timeline", "checklist", "tasks", "artifacts"],
   projectLiveMessageStart: ["timeline", "checklist"], projectLiveMessageEnd: ["timeline", "checklist"],
-  appendArtifactSearchBody: ["artifacts"], commitArtifactSearchBody: ["artifacts"],
+  indexArtifactMetadata: ["artifacts"],
   drainArtifactIndex: ["artifacts"], drainArtifactIndexJobs: ["artifacts"]
 };
 const freshReads = new Set([
   // The work can become due without another SQL mutation.
-  "readPendingCoordinationEffects",
+  "readPendingCoordinationEffects", "executionChecklistContinuationPrepareEvent",
   "readStoreWriteReceipt", "authorizePlatformTaskCreation", "readPlatformOperationReceipt", "readBenchmarkSearchReceipt",
   "requireProjectCodeStartupReceipt", "readProjectStartupReceiptByReference", "getProjectCodeReceipt", "getProjectCodeReceiptById",
   "readClientCommandReceipt", "readProviderIngressContext", "readProviderEventReceipt", "sessionChannelResolveParentChildAuthorization",

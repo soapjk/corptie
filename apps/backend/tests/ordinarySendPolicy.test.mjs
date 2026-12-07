@@ -44,3 +44,19 @@ test("a late preparation cannot publish a policy read before a relevant commit",
   await assert.rejects(late, {code:"SESSION_BINDING_CHANGED"});
   assert.notEqual(policy.epoch(valid), valid.ordinaryScopeEpoch);
 });
+
+test("context refresh and authorization revocation have distinct effects after admission", () => {
+  const policy = new OrdinarySendPolicy();
+  const ref = {sessionId:"s", ordinaryTables:["agent_operations","mcp_server_registry"]};
+  const start = policy.dispatchEpoch(ref);
+  policy.committed("executionChecklistContinuationReconcile", ["agent_operations"]);
+  assert.notEqual(policy.epoch(ref), start);
+  assert.equal(policy.dispatchEpoch(ref), start);
+  const settle = policy.begin("archiveSession", ["s"]);
+  assert.equal(policy.dispatchEpoch(ref), null);
+  settle();
+  const archived = policy.dispatchEpoch(ref);
+  assert.notEqual(archived, start);
+  policy.committed("mcpRemove", ["mcp_server_registry"]);
+  assert.notEqual(policy.dispatchEpoch(ref), archived);
+});

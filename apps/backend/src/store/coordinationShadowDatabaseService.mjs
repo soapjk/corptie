@@ -152,7 +152,13 @@ export class CoordinationShadowDatabaseService {
     return { logical, session, task };
   }
   reserve(mainId) {
-    const { task } = this.owner(mainId), now = new Date().toISOString();
+    const { task } = this.owner(mainId);
+    const existing = this.forMain(mainId);
+    if (existing) {
+      if (existing.parent_task_id !== task.id) fail("SHADOW_OWNER_CHANGED");
+      return existing;
+    }
+    const now = new Date().toISOString();
     this.store.db.run(`INSERT OR IGNORE INTO coordination_shadow_sessions
       (main_session_id,parent_task_id,scope_json,created_at,updated_at) VALUES(?,?,?,?,?)`,
       [mainId, task.id, JSON.stringify(SHADOW_SCOPE), now, now]);

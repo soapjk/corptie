@@ -1,3 +1,4 @@
+import { migrateArtifactMetadataIndex } from "./migrations/artifactTaxonomyMigrations.mjs";
 import { BenchmarkControlStore } from "./repositories/benchmarkControlStore.mjs";
 import { createBusinessRecords } from "./repositories/businessRecords.mjs";
 import { backfillStoreHistory } from "./migrations/historyBackfill.mjs";
@@ -15,7 +16,8 @@ import { createStoreRepositories } from "./createStoreRepositories.mjs";
 import { installStoreRepositoryDelegates } from "./storeRepositoryDelegates.mjs";
 import { createUserMessageDelivery as commitUserMessageDelivery } from "./storeUserMessageDelivery.mjs";
 import { artifactAuditPageIndexSql } from "./migrations/artifactSchemaSql.mjs";
-import { migrateStoreDatabase } from "./migrations/migrateStoreDatabase.mjs";
+import { dropCallbackTriggers, installExplicitWriteIndexes, migrateStoreDatabase } from "./migrations/migrateStoreDatabase.mjs";
+import { disableNavigationMessages } from "./migrations/navigationMessages.mjs";
 import { EXPECTED_SCHEMA_VERSION, readSchemaVersion, writeSchemaVersion } from "./schemaVersion.mjs";
 import { StoreSettings } from "./storeSettings.mjs";
 import { StoreDataLocation, environmentName } from "./storeDataLocation.mjs";
@@ -415,10 +417,17 @@ export class CorptieStore {
     // succeeds, so a failed upgrade is retried in full on the next start.
     const version = readSchemaVersion(this.db);
     if (version >= EXPECTED_SCHEMA_VERSION) return false;
-    if (version === 31 && EXPECTED_SCHEMA_VERSION === 32) {
+    if (version >= 31 && EXPECTED_SCHEMA_VERSION === 36) {
       this.runInTransaction(() => {
-        this.db.run(artifactAuditPageIndexSql);
-        writeSchemaVersion(this.db, 32);
+        if (version === 31) this.db.run(artifactAuditPageIndexSql);
+        if (version < 33) {
+          dropCallbackTriggers(this.db);
+          installExplicitWriteIndexes(this.db, this.runDataMigrationOnce.bind(this));
+        }
+        if (version < 34) disableNavigationMessages(this.db);
+        this.db.run("DROP INDEX IF EXISTS idx_session_events_cursor");
+        migrateArtifactMetadataIndex(this.db);
+        writeSchemaVersion(this.db);
       });
       return true;
     }
@@ -584,7 +593,7 @@ export class CorptieStore {
   setTimelineDirtyListener(listener) { return this.transactions.setTimelineDirtyListener(listener); }
   notifyTimelineDirty(sessionId, options) { return this.transactions.notifyTimelineDirty(sessionId, options); }
   afterCommit(callback) { return this.transactions.afterCommit(callback); }
-  runInTransaction(operation) { return this.transactions.runInTransaction(operation); }
+  runInTransaction(operation, observation) { return this.transactions.runInTransaction(operation, observation); }
   setWritesBlocked(blocked) { this.db.setWriteBlocked(blocked); }
   flushCommittedDirtyNotifications() { return this.transactions.flushCommittedDirtyNotifications(); }
 
@@ -611,11 +620,11 @@ export class CorptieStore {
   }
 
   enqueueArtifactSearchDocument(input) {
-    const {body,...metadata}=input;
-    this.db.run(`INSERT INTO artifact_index_jobs(artifact_id,input_json,body) VALUES(?,?,?)
-      ON CONFLICT(artifact_id) DO UPDATE SET input_json=excluded.input_json,
-      body=COALESCE(excluded.body,artifact_index_jobs.body)`,
-      [input.artifactId,JSON.stringify(metadata),body ?? null]);
+    const { artifactId, projectId, title, summary, kind, categoryPath, tags, aliases, keywords } = input;
+    const metadata = { artifactId, projectId, title, summary, kind, categoryPath, tags, aliases, keywords };
+    this.db.run(`INSERT INTO artifact_index_jobs(artifact_id,input_json) VALUES(?,?)
+      ON CONFLICT(artifact_id) DO UPDATE SET input_json=excluded.input_json, body=NULL`,
+      [artifactId, JSON.stringify(metadata)]);
     this.afterCommit(()=>this.scheduleArtifactIndex());
   }
 

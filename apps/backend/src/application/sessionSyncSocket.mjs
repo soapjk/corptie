@@ -45,10 +45,10 @@ async function runCommand(gateway, identity, frame, authenticate, stopping) {
   const requestId = sessionSyncRequestId(commandId);
   if (operation === "send") {
     const {clientMessageId, createdAt, text, mentions, imageUploadIds} = params;
-    if (!isId(clientMessageId) || Object.keys(params).some(key => !["clientMessageId","createdAt","text","mentions","imageUploadIds"].includes(key))) fail("INVALID_COMMAND");
+    if ((params.retryRejectedAt !== undefined && (typeof params.retryRejectedAt !== "string" || !Number.isFinite(Date.parse(params.retryRejectedAt)))) || !isId(clientMessageId) || Object.keys(params).some(key => !["clientMessageId","createdAt","text","mentions","imageUploadIds","retryRejectedAt"].includes(key))) fail("INVALID_COMMAND");
     const result = await api.reliableMessage(identity, sessionId, {
       schemaVersion: 1, requestId, createdAt: createdAt ?? new Date().toISOString(), text, mentions, imageUploadIds
-    }, authenticate, { clientMessageId, createdAt, commandId });
+    }, authenticate, { clientMessageId, createdAt, commandId, retryRejectedAt:params.retryRejectedAt });
     return { messageId: result.messageId, clientMessageId, ...(result.confirmation && { confirmation: result.confirmation }) };
   }
   if (operation !== "interrupt" || !isId(params.turnId) || Object.keys(params).length !== 1) fail("INVALID_COMMAND");

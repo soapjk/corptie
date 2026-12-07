@@ -94,7 +94,7 @@ public actor LoopbackMessageSender {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let ordinaryText = ordinary && !text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/")
-        if managedImages.isEmpty && !choice && ordinaryText {
+        if !choice && ordinaryText {
             request.setValue("1", forHTTPHeaderField: "X-Corptie-Session-Sync")
         }
         if let trace {
@@ -110,7 +110,7 @@ public actor LoopbackMessageSender {
             },
             "mentions": mentions.map { ["targetType": $0.targetType, "targetId": $0.targetId, "displayName": $0.displayName] }
         ])
-        if freshlyAllocated, images.isEmpty, mentions.isEmpty, let synchronizedSend, request.value(forHTTPHeaderField: "X-Corptie-Session-Sync") == "1",
+        if freshlyAllocated, let synchronizedSend, request.value(forHTTPHeaderField: "X-Corptie-Session-Sync") == "1",
            let id = messageID.split(separator: ":").last.map(String.init), UUID(uuidString: id) != nil,
            let body = request.httpBody, let payload = String(data: body, encoding: .utf8) {
             // Only the composer that just allocated this UUID can take this path.
@@ -266,12 +266,16 @@ public actor LoopbackMessageSender {
             do {
                 let receipt = try await synchronizedReceipt(record)
                 guard receipt.requestId == record.id, receipt.sessionId == record.sessionID,
-                      receipt.kind == "send", receipt.status == "accepted", let id = receipt.messageId else {
-                    throw LoopbackSubmissionError.awaitingConfirmation
+                      receipt.kind == "send" else { throw LoopbackSubmissionError.awaitingConfirmation }
+                if confirmed, receipt.status == "rejected", receipt.errorCode == "SESSION_BINDING_CHANGED" {
+                    current.retryRejectedAt = receipt.updatedAt
+                    current.submissionStartedAt = nil
+                } else {
+                    guard receipt.status == "accepted", let id = receipt.messageId else { throw LoopbackSubmissionError.awaitingConfirmation }
+                    let data = try JSONEncoder().encode(["messageId": id])
+                    try await outbox.remove(record.id)
+                    return (data, HTTPURLResponse(url: baseURL, statusCode: 200, httpVersion: nil, headerFields: nil)!)
                 }
-                let data = try JSONEncoder().encode(["messageId": id])
-                try await outbox.remove(record.id)
-                return (data, HTTPURLResponse(url: baseURL, statusCode: 200, httpVersion: nil, headerFields: nil)!)
             } catch let failure as ClientServiceFailure where confirmed && failure.statusCode == 404 && failure.code == "COMMAND_NOT_FOUND" {
                 current.submissionStartedAt = nil
             }
@@ -279,8 +283,9 @@ public actor LoopbackMessageSender {
         if current.submissionStartedAt == nil, record.sessionSyncVersion == 1 {
             guard let synchronizedSend else { throw LoopbackSubmissionError.awaitingConfirmation }
             do {
-                let acceptedID = try await synchronizedSend(record, messageID) {
-                    var submitting = record
+                let submission = current
+                let acceptedID = try await synchronizedSend(submission, messageID) {
+                    var submitting = submission
                     submitting.submissionStartedAt = Date()
                     try await outbox.save(submitting)
                 }

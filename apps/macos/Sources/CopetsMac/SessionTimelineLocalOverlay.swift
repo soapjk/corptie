@@ -1,4 +1,5 @@
 import Foundation
+import CorptieClientCore
 
 /// Per-client in-memory submission/acknowledgement overlay, not a second timeline cache.
 /// Authoritative snapshots and observable publication remain in
@@ -30,20 +31,23 @@ final class SessionTimelineLocalOverlay {
             text: text,
             options: nil,
             status: outcomeUnknown ? "unknown" : failed ? "failed" : "queued",
-            createdAt: now,
+            createdAt: pendingUserMessagesBySessionID[session.id]?.first(where: { $0.id == messageID })?.createdAt ?? now,
             images: images,
             localDraftImages: localImages,
             processingError: failureReason,
             sourceType: failed ? "local_delivery_failed" : submitting ? "local_submission" : "local_acknowledgement"
         )
-        pendingUserMessagesBySessionID[session.id]?.removeAll { $0.id == messageID }
-        pendingUserMessagesBySessionID[session.id, default: []].append(item)
+        if let index = pendingUserMessagesBySessionID[session.id]?.firstIndex(where: { $0.id == messageID }) {
+            pendingUserMessagesBySessionID[session.id]?[index] = item
+        } else {
+            pendingUserMessagesBySessionID[session.id, default: []].append(item)
+        }
 
         guard let residentDetail else {
             return optimisticDetail(for: session, threadId: threadId, now: now)
         }
         var snapshot = SessionTimelineBindingReconciler.rebind(residentDetail, to: session)
-        snapshot.updatedAt = now
+        if !failed { snapshot.updatedAt = now }
         snapshot.items = mergedItems(serverItems: snapshot.items, pendingItems: pendingUserMessagesBySessionID[session.id] ?? [])
         return snapshot
     }
@@ -53,6 +57,10 @@ final class SessionTimelineLocalOverlay {
         guard let detail else { return nil }
         return Self.detailWithItems(detail, items: detail.items.filter {
             !($0.id == messageID && ($0.sourceType == "local_submission" || $0.sourceType == "local_delivery_failed"))
+        }.map { item in
+            var value = item
+            if value.localRetryMessageID == messageID { value.localRetryMessageID = nil }
+            return value
         })
     }
 
@@ -71,7 +79,7 @@ final class SessionTimelineLocalOverlay {
             createdAt: session.updatedAt,
             updatedAt: now,
             turnCount: 0,
-            items: pendingUserMessagesBySessionID[session.id] ?? [],
+            items: mergedItems(serverItems: [], pendingItems: pendingUserMessagesBySessionID[session.id] ?? []),
             lastAgentMessageSequence: nil
         )
     }
@@ -154,12 +162,20 @@ final class SessionTimelineLocalOverlay {
         // Incremental snapshots may contain our own overlay. It is not a server
         // acknowledgement and must not consume or duplicate the pending row.
         var items = serverItems.filter { !isLocalOverlay($0) }
-        var matchedServerIndexes = Set<Int>()
+        var unmatched: [CodexThreadItem] = []
         for pendingItem in pendingItems {
-            if let index = firstMatchingServerUserIndex(for: pendingItem, in: items, excluding: matchedServerIndexes) {
-                matchedServerIndexes.insert(index)
+            if let index = firstMatchingServerUserIndex(for: pendingItem, in: items, excluding: []) {
+                items[index].localRetryMessageID = ownsFailedEcho(pendingItem, items[index]) ? pendingItem.id : nil
             } else {
-                items.append(pendingItem)
+                unmatched.append(pendingItem)
+            }
+        }
+        for item in unmatched {
+            if item.sourceType == "local_delivery_failed", let sentAt = item.createdAt.flatMap(ConversationTimestampText.date) {
+                let next = items.firstIndex { $0.createdAt.flatMap(ConversationTimestampText.date).map { $0 > sentAt } ?? false }
+                items.insert(item, at: next ?? items.endIndex)
+            } else {
+                items.append(item)
             }
         }
         return items
@@ -169,6 +185,7 @@ final class SessionTimelineLocalOverlay {
         var matchedServerIndexes = Set<Int>()
         return pendingItems.filter { pendingItem in
             if let index = firstMatchingServerUserIndex(for: pendingItem, in: serverItems, excluding: matchedServerIndexes) {
+                if ownsFailedEcho(pendingItem, serverItems[index]) { return true }
                 matchedServerIndexes.insert(index)
                 let local = pendingItem.localDraftImages ?? []
                 Task { for image in local { try? await ComposerDraftImageStore.shared.remove(image) } }
@@ -176,6 +193,10 @@ final class SessionTimelineLocalOverlay {
             }
             return true
         }
+    }
+
+    private func ownsFailedEcho(_ pending: CodexThreadItem, _ server: CodexThreadItem) -> Bool {
+        pending.sourceType == "local_delivery_failed" && (server.userMessageStatus ?? server.status) == "failed"
     }
 
     private func firstMatchingServerUserIndex(for pendingItem: CodexThreadItem, in serverItems: [CodexThreadItem], excluding matchedIndexes: Set<Int>) -> Int? {

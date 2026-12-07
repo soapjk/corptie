@@ -23,6 +23,7 @@ public struct ReliableOutgoingMessage: Codable, Sendable, Identifiable {
     public let messageIdentityVersion: Int?
     /// Absent on records persisted before the Session Sync cutover.
     public var sessionSyncVersion: Int?
+    public var retryRejectedAt: String?
     public var authoritativeMessageID: String?
 
     public init(serverID: String, deviceID: String, sessionID: String, displaySessionID: String,

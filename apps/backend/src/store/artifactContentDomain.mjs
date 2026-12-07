@@ -1,4 +1,3 @@
-import { queueArtifactFullSearchBody } from "./artifactSearchBodyDomain.mjs";
 import { createHash } from "node:crypto";
 import { basename, dirname, extname, join } from "node:path";
 import { artifactSuggestedFilename } from "../application/artifactService.mjs";
@@ -118,7 +117,6 @@ export function createArtifactContentDomain(store, service, authority) {
         store.updateArtifactContentOperation(file.operationId, "file_committed");
         outcome = run.steps.next(file);
       }
-      for (const artifactId of new Set(files.map(file => file.artifactId))) queueArtifactFullSearchBody(store, artifactId);
       store.db.run("UPDATE artifact_mutation_plans SET status='completed',result_json=? WHERE operation_id=?",
         [JSON.stringify(outcome.value ?? null), id]);
       return outcome.value;

@@ -147,6 +147,7 @@ export function createClaudeAcpProvider(manager, options = {}) {
     send: (reference, message, context = {}) => manager.send(reference.providerSessionId, message, {
       ...(context.source && typeof context.source === "object" ? context.source : {}),
       ...(context.assertDispatchCurrent && { assertDispatchCurrent: context.assertDispatchCurrent }),
+      publishedToolOptions: context.publishedToolOptions,
       delegatedWorktrees: context.sessionContext?.delegatedWorktrees,
       contextPrompt: context.sessionContext?.prompt ?? null,
       localVisibility: "status_only"

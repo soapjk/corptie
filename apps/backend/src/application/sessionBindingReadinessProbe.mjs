@@ -94,7 +94,7 @@ export class SessionBindingReadinessProbe {
     const verified = this.states.get(session);
     return () => {
       if (!verified || verified.bindingId !== binding || verified.routingVersion !== reference.routingVersion
-          || verified.readiness !== null || this.states.get(session) !== verified || !this.#runtimeCurrent(verified.reference)) {
+          || verified.readiness !== null || this.states.get(session)?.bindingProof !== verified.bindingProof || !this.#runtimeCurrent(verified.reference)) {
         throw Object.assign(new Error("Session binding changed before message submission."), {
           code: "SESSION_BINDING_CHANGED", dispatchState: "not_sent"
         });
@@ -149,13 +149,15 @@ export class SessionBindingReadinessProbe {
       throw supersededDispatch();
     this.assertOrdinarySendAllowed?.(current);
     const epoch = this.ordinaryMessageEpoch?.(current);
-    if (epoch == null || current.ordinaryScopeEpoch === epoch) return current;
+    if (epoch == null || !current.waitingForContext && current.ordinaryScopeEpoch === epoch) return current;
+    const assertBinding = this.dispatchGuard(current);
     const prepared = await this.resolveReference(id, { prepareMessage: true });
     this.assertOrdinarySendAllowed?.(prepared);
     const {session, logicalRoute} = prepared.metadata ?? {};
     if (session?.archived || session?.deletedAt || logicalRoute?.archived || logicalRoute?.deletedAt)
       throw Object.assign(new Error("Session is not available."), {code:"SESSION_NOT_AVAILABLE", statusCode:409, dispatchState:"not_sent"});
-    if (current !== this.activeReference(id) || sessionReadinessStamp(current) !== sessionReadinessStamp(prepared))
+    assertBinding();
+    if (sessionReadinessStamp(current) !== sessionReadinessStamp(prepared))
       throw supersededDispatch();
     this.#set(prepared, prepared.bindingId, null, false);
     return this.activeReference(id);
@@ -344,6 +346,10 @@ export class SessionBindingReadinessProbe {
       providerId: reference.providerId,
       bindingId,
       routingVersion: reference.routingVersion,
+      // A cache refresh can replace the reference while the same verified binding is in use.
+      // Invalidation removes the record, so re-verification always creates a new proof.
+      bindingProof: readiness === null && current?.readiness === null && current.stamp === stamp
+        ? current.bindingProof : Symbol(),
       reference: readiness === null ? reference : null,
       stamp,
       readiness

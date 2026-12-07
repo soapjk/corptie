@@ -1,6 +1,17 @@
 import { createHash } from "node:crypto";
 import { isMainThread } from "node:worker_threads";
 
+// The symbol is Worker-local. A caller cannot supply a trusted hash over RPC.
+const preparedFingerprint = Symbol("prepared knowledge fingerprint");
+
+function fingerprintFor(method, args) {
+  return createHash("sha256").update(JSON.stringify([method, canonical(args)])).digest("hex");
+}
+
+export function prepareKnowledgeWrite(method, request) {
+  if (Array.isArray(request?.args)) request[preparedFingerprint] = fingerprintFor(method, request.args);
+}
+
 export function readKnowledgeOperationReceipt(store, operationId) {
   assertWorker();
   if (!store.selectOne("SELECT 1 FROM sqlite_master WHERE type='table' AND name='knowledge_command_receipts'")) return null;
@@ -16,7 +27,7 @@ export function runKnowledgeCommand(store, method, request, execute) {
   store.db.run(`CREATE TABLE IF NOT EXISTS knowledge_command_receipts (
     operation_id TEXT PRIMARY KEY, method TEXT NOT NULL, request_hash TEXT NOT NULL,
     result_json TEXT NOT NULL, created_at TEXT NOT NULL)`);
-  const fingerprint = createHash("sha256").update(JSON.stringify([method, canonical(request.args)])).digest("hex");
+  const fingerprint = request[preparedFingerprint] ?? fingerprintFor(method, request.args);
   const previous = store.selectOne("SELECT * FROM knowledge_command_receipts WHERE operation_id=?", [request.operationId]);
   if (previous) {
     if (previous.method !== method || previous.request_hash !== fingerprint) {

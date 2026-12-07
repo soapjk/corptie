@@ -1,4 +1,4 @@
-import { historyVisibility, migrationComplete } from "../historyReadSources.mjs";
+import { historyVisibility /*, migrationComplete */ } from "../historyReadSources.mjs";
 import { readChildOutlineActivity } from "./childOutlineActivity.mjs";
 import { parseJson } from "../storedJson.mjs";
 import { sessionEventFromRow } from "../sessionEventRow.mjs";
@@ -153,59 +153,59 @@ export class TimelineReadRepository {
     return new Map(operations.map(row=>[row.task_id,{status:row.status,lastError:[...new Set([row.last_error,row.delivery_error].filter(Boolean))].join('; ')||null,source:parseJson(row.source_json,{})}]));
   }
 
-  // Bounded keyset scan using the existing latest index. No schema changes,
-  // provider history, raw metadata, or unbounded COUNT/OFFSET query.
-  readUserMessageNavigationPage(sessionId, { cursor = null, direction = "older" } = {}) {
-    let anchor = null;
-    if (cursor !== null) {
-      try {
-        if (typeof cursor !== "string" || cursor.length > 4096) throw new Error();
-        anchor = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
-        if (anchor.s !== sessionId || typeof anchor.t !== "string" || anchor.t.length > 128
-          || typeof anchor.i !== "string" || !anchor.i || anchor.i.length > 2048) throw new Error();
-      } catch { throw Object.assign(new Error("Invalid navigation cursor."), { statusCode: 400, code: "INVALID_NAVIGATION_CURSOR" }); }
-    }
-    if (!["older", "newer"].includes(direction) || (!anchor && direction === "newer")) {
-      throw Object.assign(new Error("Invalid navigation direction."), { statusCode: 400, code: "INVALID_NAVIGATION_DIRECTION" });
-    }
-    const ascending = direction === "newer";
-    const filter = historyVisibility(this.getDatabase());
-    const source = !filter && migrationComplete(this.getDatabase(),"navigation-messages-v1") ? "navigation_messages"
-      : `(SELECT id,session_id,turn_id,created_at,type,CASE WHEN COALESCE(presentation_role,'') NOT IN ('commentary','reasoning')
-        THEN substr(COALESCE(presentation_text,text,''),1,180) ELSE '' END AS preview FROM session_items WHERE 1 ${filter})`;
-    const rows = this.selectAll(`SELECT u.id, u.created_at,
-        u.preview,
-        (SELECT r.preview FROM ${source} r WHERE r.session_id=u.session_id AND r.turn_id=u.turn_id
-           AND r.type='agentMessage' AND r.preview<>''
-           AND (r.created_at,r.id)>(u.created_at,u.id)
-         ORDER BY r.created_at DESC,r.id DESC LIMIT 1) AS reply_preview
-      FROM ${source} u WHERE u.session_id=? AND u.type='userMessage'
-        ${anchor ? `AND (u.created_at,u.id) ${ascending ? ">" : "<"} (?,?)` : ""}
-      ORDER BY u.created_at ${ascending ? "ASC" : "DESC"}, u.id ${ascending ? "ASC" : "DESC"} LIMIT 128`,
-      [sessionId, ...(anchor ? [anchor.t, anchor.i] : [])]);
-    const entries = [];
-    let scanned = 0, bytes = 0;
-    for (const row of rows) {
-      const item = { id: row.id, createdAt: row.created_at, preview: row.preview.replace(/\s+/gu, " ").trim(),
-        replyPreview: row.reply_preview?.replace(/\s+/gu, " ").trim() ?? null };
-      if (Buffer.byteLength(item.id) > 2048) throw Object.assign(new Error("Message identity exceeds navigation limits."), { statusCode: 503, code: "NAVIGATION_ITEM_TOO_LARGE" });
-      const size = Buffer.byteLength(JSON.stringify(item));
-      if (entries.length && bytes + size > 100000) break;
-      entries.push(item);
-      bytes += size;
-      scanned += 1;
-    }
-    const used = rows.slice(0, scanned);
-    const newest = ascending ? used.at(-1) : used[0];
-    const oldest = ascending ? used[0] : used.at(-1);
-    const encode = row => row ? Buffer.from(JSON.stringify({ s: sessionId, t: row.created_at, i: row.id })).toString("base64url") : null;
-    const exists = (row, comparator) => row && this.selectOne(
-      `SELECT 1 AS found FROM session_items WHERE session_id = ? ${historyVisibility(this.getDatabase())} AND type='userMessage' AND (created_at, id) ${comparator} (?, ?) LIMIT 1`,
-      [sessionId, row.created_at, row.id]);
-    return { schemaVersion: 1, items: ascending ? entries.reverse() : entries,
-      olderCursor: exists(oldest, "<") ? encode(oldest) : null,
-      newerCursor: exists(newest, ">") ? encode(newest) : null, scannedCount: scanned };
-  }
+//   // Bounded keyset scan using the existing latest index. No schema changes,
+//   // provider history, raw metadata, or unbounded COUNT/OFFSET query.
+//   readUserMessageNavigationPage(sessionId, { cursor = null, direction = "older" } = {}) {
+//     let anchor = null;
+//     if (cursor !== null) {
+//       try {
+//         if (typeof cursor !== "string" || cursor.length > 4096) throw new Error();
+//         anchor = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
+//         if (anchor.s !== sessionId || typeof anchor.t !== "string" || anchor.t.length > 128
+//           || typeof anchor.i !== "string" || !anchor.i || anchor.i.length > 2048) throw new Error();
+//       } catch { throw Object.assign(new Error("Invalid navigation cursor."), { statusCode: 400, code: "INVALID_NAVIGATION_CURSOR" }); }
+//     }
+//     if (!["older", "newer"].includes(direction) || (!anchor && direction === "newer")) {
+//       throw Object.assign(new Error("Invalid navigation direction."), { statusCode: 400, code: "INVALID_NAVIGATION_DIRECTION" });
+//     }
+//     const ascending = direction === "newer";
+//     const filter = historyVisibility(this.getDatabase());
+//     const source = !filter && migrationComplete(this.getDatabase(),"navigation-messages-v1") ? "navigation_messages"
+//       : `(SELECT id,session_id,turn_id,created_at,type,CASE WHEN COALESCE(presentation_role,'') NOT IN ('commentary','reasoning')
+//         THEN substr(COALESCE(presentation_text,text,''),1,180) ELSE '' END AS preview FROM session_items WHERE 1 ${filter})`;
+//     const rows = this.selectAll(`SELECT u.id, u.created_at,
+//         u.preview,
+//         (SELECT r.preview FROM ${source} r WHERE r.session_id=u.session_id AND r.turn_id=u.turn_id
+//            AND r.type='agentMessage' AND r.preview<>''
+//            AND (r.created_at,r.id)>(u.created_at,u.id)
+//          ORDER BY r.created_at DESC,r.id DESC LIMIT 1) AS reply_preview
+//       FROM ${source} u WHERE u.session_id=? AND u.type='userMessage'
+//         ${anchor ? `AND (u.created_at,u.id) ${ascending ? ">" : "<"} (?,?)` : ""}
+//       ORDER BY u.created_at ${ascending ? "ASC" : "DESC"}, u.id ${ascending ? "ASC" : "DESC"} LIMIT 128`,
+//       [sessionId, ...(anchor ? [anchor.t, anchor.i] : [])]);
+//     const entries = [];
+//     let scanned = 0, bytes = 0;
+//     for (const row of rows) {
+//       const item = { id: row.id, createdAt: row.created_at, preview: row.preview.replace(/\s+/gu, " ").trim(),
+//         replyPreview: row.reply_preview?.replace(/\s+/gu, " ").trim() ?? null };
+//       if (Buffer.byteLength(item.id) > 2048) throw Object.assign(new Error("Message identity exceeds navigation limits."), { statusCode: 503, code: "NAVIGATION_ITEM_TOO_LARGE" });
+//       const size = Buffer.byteLength(JSON.stringify(item));
+//       if (entries.length && bytes + size > 100000) break;
+//       entries.push(item);
+//       bytes += size;
+//       scanned += 1;
+//     }
+//     const used = rows.slice(0, scanned);
+//     const newest = ascending ? used.at(-1) : used[0];
+//     const oldest = ascending ? used[0] : used.at(-1);
+//     const encode = row => row ? Buffer.from(JSON.stringify({ s: sessionId, t: row.created_at, i: row.id })).toString("base64url") : null;
+//     const exists = (row, comparator) => row && this.selectOne(
+//       `SELECT 1 AS found FROM session_items WHERE session_id = ? ${historyVisibility(this.getDatabase())} AND type='userMessage' AND (created_at, id) ${comparator} (?, ?) LIMIT 1`,
+//       [sessionId, row.created_at, row.id]);
+//     return { schemaVersion: 1, items: ascending ? entries.reverse() : entries,
+//       olderCursor: exists(oldest, "<") ? encode(oldest) : null,
+//       newerCursor: exists(newest, ">") ? encode(newest) : null, scannedCount: scanned };
+//   }
 
   getItems(sessionId, limit = 240, provider = "") {
     const pageLimit = Math.max(1, Math.min(500, Number.isFinite(limit) && Number(limit) > 0

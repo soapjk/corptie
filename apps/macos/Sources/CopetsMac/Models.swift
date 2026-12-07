@@ -1517,6 +1517,7 @@ struct CodexThreadItem: Identifiable, Decodable, Equatable, Sendable {
     var supplementalHistoryContext: Bool? = nil
     /// Local presentation only, never submitted as backend attachment references.
     var localDraftImages: [ComposerDraftImage]? = nil
+    var localRetryMessageID: String? = nil
     var clientMessageId: String? = nil
     var rawMetadataJSON: String? = nil
     var messageHandlers: [MessageHandler]? = nil

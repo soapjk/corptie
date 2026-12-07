@@ -1,7 +1,7 @@
 import { initializeQuickMessageIndex } from "../quickMessageIndex.mjs";
 import { indexLegacyMailboxItems } from "./indexLegacyMailboxItems.mjs";
 import { migrateSharedFeishuAssignments } from "./feishuSchemaSql.mjs";
-import { installNavigationMessages } from "./navigationMessages.mjs";
+import { disableNavigationMessages /*, installNavigationMessages */ } from "./navigationMessages.mjs";
 import { migrateRowBatches } from "./rowBatches.mjs";
 import { installPreferenceIndex } from "../preferenceIndex.mjs";
 import { migrateSessionOwnedTaskTitles } from "./sessionOwnedTaskTitles.mjs";
@@ -80,8 +80,7 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
       error.code = "PROJECT_DOMAIN_RESET_REQUIRED";
       throw error;
     }
-    db.run("DROP TRIGGER IF EXISTS quick_message_item_insert_v1; DROP TRIGGER IF EXISTS quick_message_item_update_v1;");
-    db.run("DROP TRIGGER IF EXISTS memory_preference_insert; DROP TRIGGER IF EXISTS memory_preference_edit; DROP TRIGGER IF EXISTS memory_preference_delete;");
+    dropCallbackTriggers(db);
     migrateProjectIdentity(db, { onStage: detail => onProgress?.({
       phase: MIGRATION_PHASES[0], completed: 0, total: MIGRATION_PHASES.length,
       progressSeq: ++progressSeq, step: detail.stage, table: detail.table ?? null
@@ -517,7 +516,8 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
           AND COALESCE(json_extract(live.source_json,'$.messageId'),live.task_id)=message_deliveries.message_id);
       END`);
     installSessionErasure({ db, selectOne, runDataMigrationOnce });
-    installNavigationMessages(db);
+    // installNavigationMessages(db);
+    disableNavigationMessages(db);
     db.run(`CREATE INDEX IF NOT EXISTS idx_session_latest_settled_time
       ON session_turns(session_id, COALESCE(ended_at,started_at,updated_at));
       CREATE INDEX IF NOT EXISTS idx_provider_session_route
@@ -527,9 +527,18 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
       CREATE INDEX IF NOT EXISTS idx_ready_session_startup
       ON project_session_startup_operations(logical_session_id, updated_at DESC) WHERE state='ready';`);
     runDataMigrationOnce("session-latest-memory-hits-v1", () => installLatestMemoryHits(db));
-    runDataMigrationOnce("preference-selection-explicit-writes-v2", () => installPreferenceIndex(db));
-    runDataMigrationOnce("legacy-mailbox-visibility-index-v1", () => indexLegacyMailboxItems(db));
-    initializeQuickMessageIndex({ db }, { schedule: false });
+    installExplicitWriteIndexes(db, runDataMigrationOnce);
     report(7); // finalize
 
+}
+
+export function dropCallbackTriggers(db) {
+  db.run("DROP TRIGGER IF EXISTS quick_message_item_insert_v1; DROP TRIGGER IF EXISTS quick_message_item_update_v1;");
+  db.run("DROP TRIGGER IF EXISTS memory_preference_insert; DROP TRIGGER IF EXISTS memory_preference_edit; DROP TRIGGER IF EXISTS memory_preference_delete;");
+}
+
+export function installExplicitWriteIndexes(db, runDataMigrationOnce) {
+  runDataMigrationOnce("preference-selection-explicit-writes-v2", () => installPreferenceIndex(db));
+  runDataMigrationOnce("legacy-mailbox-visibility-index-v1", () => indexLegacyMailboxItems(db));
+  initializeQuickMessageIndex({ db }, { schedule: false });
 }

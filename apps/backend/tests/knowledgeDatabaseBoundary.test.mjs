@@ -449,7 +449,7 @@ test("unknown Artifact commit with unavailable reconciliation keeps referenced b
 });
 
 
-test("large document search indexes text beyond the RPC descriptor without large requests", { timeout: 30000 }, async () => {
+test("large documents stay out of search jobs and Worker requests", { timeout: 30000 }, async () => {
   const f = await fixture();
   let largestRequest = 0;
   const proxy = intercept(f.store, async (method, args, options) => {
@@ -460,15 +460,11 @@ test("large document search indexes text beyond the RPC descriptor without large
   try {
     const body = "ordinary document content ".repeat(14000) + " rareboundaryneedle";
     const created = await service.create(f.local, { title: "Full text", content: body });
-    // Wait for the independently scheduled indexer. Searching never drains its queue.
-    const deadline = Date.now() + 15000;
-    while ((await f.store.readPendingArtifactSearchBodies()).length && Date.now() < deadline)
-      await new Promise(resolve => setTimeout(resolve, 100));
-    if (service.indexFlight) await service.indexFlight;
+    await f.store.drainArtifactIndexJobs();
     const matches = await service.search(f.local, "rareboundaryneedle");
-    assert.ok(matches.results.some(value => value.artifact.artifactId === created.artifactId));
-    assert.ok(largestRequest < 1024 * 1024);
-    assert.deepEqual(await f.store.readPendingArtifactSearchBodies(), []);
+    assert.equal(matches.count, 0);
+    assert.ok((await service.search(f.local, "Full text")).results.some(value => value.artifact.artifactId === created.artifactId));
+    assert.ok(largestRequest < 64 * 1024);
   } finally { await service.close(); await f.close(); }
 });
 

@@ -15,7 +15,9 @@ export function getSessionReferenceData(store, requestedSessionId, { includeRead
   if (includeReadinessContract) {
     const binding = logical?.activeBinding;
     const tools = binding?.bindingId && store.getSessionToolCatalogMaterialization(logical.logicalSessionId, binding.bindingId);
-    data.readinessContractRevision = tools ? JSON.stringify([tools.appliedVersion, tools.appliedCatalogVersion,
+    // Compatible definition adoption keeps the installed Provider receipt.
+    data.readinessContractRevision = tools ? JSON.stringify([tools.providerReceipt?.appliedVersion ?? tools.appliedVersion,
+      tools.providerReceipt?.appliedCatalogVersion ?? tools.appliedCatalogVersion,
       tools.providerReceipt?.providerDefinitionsHash, tools.providerReceipt?.providerRevision]) : null;
   }
   if (prepareMessage && logical?.activeBinding?.state === "active" && !logical.transitionState) {

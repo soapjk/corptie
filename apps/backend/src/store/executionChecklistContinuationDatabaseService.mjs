@@ -15,13 +15,16 @@ export class ExecutionChecklistContinuationDatabaseService {
   }
   changed(plan) {
     if(this.readOnly)return;
-    const completed=plan.steps.filter(s=>s.status==='completed').map(s=>s.stepId);
-    if(completed.length)for(const row of this.store.selectAll("SELECT DISTINCT plan_id FROM execution_checklist_waits WHERE kind='step' AND resource_id IN (SELECT value FROM json_each(?))",[JSON.stringify(completed)])){
-      const dependent=this.store.selectOne('SELECT body_json FROM execution_checklist_plans WHERE plan_id=?',[row.plan_id]);
-      if(dependent&&row.plan_id!==plan.planId)this.schedule(row.plan_id);
-    }
-    this.schedule(plan.planId);
+    for (const id of this.affectedPlans(plan)) this.schedule(id);
   }
+  affectedPlans(plan) {
+    const completed = plan.steps.filter(step => step.status === 'completed').map(step => step.stepId);
+    const rows = completed.length ? this.store.selectAll(
+      "SELECT DISTINCT w.plan_id FROM execution_checklist_waits w JOIN execution_checklist_plans p USING(plan_id) WHERE w.kind='step' AND w.resource_id IN (SELECT value FROM json_each(?))",
+      [JSON.stringify(completed)]) : [];
+    return [...new Set([...rows.map(row => row.plan_id), plan.planId])];
+  }
+
   schedule(planId){return this.scheduleContinuation?.(planId);}
   owner(plan) {
     const route=this.store.getLogicalSession(plan.logicalSessionId),session=route&&this.store.getSession(route.legacySessionId),task=this.store.getTask(plan.taskId);
@@ -215,24 +218,24 @@ export class ExecutionChecklistContinuationDatabaseService {
     const current=this.checklists.read(plan.task_id,{planId:link.planId});this.owner(current);
     if(!link.stepIds.some(id=>current.steps.some(s=>s.stepId===id&&s.status!=='completed'&&(s.executionRevision??0)===(link.stepRevisions?.[id]??0))))throw fault('CHECKLIST_CONTINUATION_RETIRED','原续作事项已完成或定义已更新。');
   }
-  onTurnSettled({event,session}) {
+  collectSettledTurn({event,session}, changes) {
     if(this.readOnly)return;
     const route=this.store.getLogicalSessionByLegacySessionId(session.id);if(!route)return;
     for(const plan of this.repository.activeForSession(route.logicalSessionId)) {
       const runtime=this.repository.runtime(plan.planId),operation=runtime.operationId&&this.store.getAgentTask(runtime.operationId);
       if(event.type==='turn.cancelled'&&(runtime.pauseReason==='user'||event.payload?.reason==='user'&&!manualChildHold(this.store, plan.taskId))) {
-        this.repository.saveRuntime(plan.planId,{...runtime,state:'paused_user',pauseReason:'user',generation:runtime.generation+1});
-      }else if(operation&&operation.targetTurnId===event.turnId) {
+        changes.update(plan, runtime, {state:'paused_user',pauseReason:'user',generation:runtime.generation+1});
+      }else if(runtime.pauseReason!=='user'&&operation&&operation.targetTurnId===event.turnId) {
         const key=progressKey(plan),noProgress=key===runtime.queuedProgressKey;
-        this.repository.saveRuntime(plan.planId,{...runtime,state:'idle',lastCompletedKey:key,lastNoProgress:noProgress?key:null,
+        changes.update(plan, runtime, {state:'idle',lastCompletedKey:key,lastNoProgress:noProgress?key:null,
           ...(event.type==='turn.failed'?{state:'needs_attention',reason:'执行失败，请查看原执行记录；不会盲目重放可能已发生的操作。'}:{})});
       }
-      this.changed(plan);
+      changes.changed(plan);
     }
-    this.onDependencyChanged('operation',this.store.getAgentTaskForTurn(session.id,event.turnId)?.taskId);
+    changes.dependency('operation',this.store.getAgentTaskForTurn(session.id,event.turnId)?.taskId);
     const task=session.taskId&&this.store.getTask(session.taskId);
     if(task?.parent_task_id)for(const row of this.store.selectAll(`SELECT p.body_json FROM execution_checklist_plans p JOIN execution_checklist_runtime r USING(plan_id)
-      WHERE p.task_id=? AND r.enabled=1 AND r.state NOT IN ('completed','cancelled')`,[task.parent_task_id]))this.changed(JSON.parse(row.body_json));
+      WHERE p.task_id=? AND r.enabled=1 AND r.state NOT IN ('completed','cancelled')`,[task.parent_task_id]))changes.changed(JSON.parse(row.body_json));
   }
   onDependencyChanged(kind,id) {
     if(this.readOnly||!id)return;
@@ -356,22 +359,57 @@ export class ExecutionChecklistContinuationDatabaseService {
     if(nextCursor)this.scheduleRecovery?.(nextCursor);
     return {nextCursor};
   }
-  onRuntimeEvent(type,payload){
-    if(this.readOnly)return;
+  prepareEvent(type, payload) {
+    const updates = [], wake = new Set();
+    const changes = {
+      update: (plan, runtime, patch, publish = false) => {
+        updates.push({ planId: plan.planId, taskId: plan.taskId, revision: plan.revision, runtime, patch, publish });
+      },
+      changed: plan => { for (const id of this.affectedPlans(plan)) wake.add(id); },
+      dependency: (kind, id) => {
+        if (id) for (const row of this.store.selectAll(
+          'SELECT DISTINCT plan_id FROM execution_checklist_waits WHERE kind=? AND resource_id=?', [kind, id])) wake.add(row.plan_id);
+      }
+    };
+    if (type === 'turn.settled') this.collectSettledTurn(payload, changes);
+    else this.collectRuntimeEvent(type, payload, changes);
+    return { updates, wake: [...wake] };
+  }
+
+  applyEvent({ updates, wake }) {
+    // The Store owns the write transaction. Check every target before the first
+    // mutation so a concurrent edit cannot cause a partially applied event.
+    const plans = [];
+    for (const update of updates) {
+      const plan = this.repository.get(update.taskId, { planId: update.planId });
+      if (plan?.revision !== update.revision ||
+          JSON.stringify(this.repository.runtime(update.planId)) !== JSON.stringify(update.runtime)) return false;
+      plans.push(plan);
+    }
+    updates.forEach((update, index) => {
+      const runtime = { ...update.runtime, ...update.patch };
+      if (update.publish) this.update(plans[index], runtime);
+      else this.repository.saveRuntime(update.planId, runtime);
+    });
+    for (const id of wake) this.schedule(id);
+    return true;
+  }
+
+  collectRuntimeEvent(type,payload,changes){
     if(type==='SessionCoordinationRequestChanged'&&payload.status==='cancelled'){
       const request=this.store.selectOne('SELECT operation_id FROM coordination_requests WHERE request_id=?',[payload.requestId]);
       if(request)for(const row of this.store.selectAll("SELECT p.body_json,r.body_json AS runtime_json FROM execution_checklist_plans p JOIN execution_checklist_runtime r USING(plan_id) WHERE r.enabled=1 AND json_extract(r.body_json,'$.sourceOperationId')=?",[request.operation_id])){
         const plan=JSON.parse(row.body_json),runtime=this.repository.runtime(plan.planId);
-        this.update(plan,{...runtime,state:'paused_user',pauseReason:'user',generation:runtime.generation+1});
+        changes.update(plan,runtime,{state:'paused_user',pauseReason:'user',generation:runtime.generation+1},true);
       }
     }
     if(type==='SessionCoordinationCompleted'||type==='AgentWorkFailed'||type==='AgentWorkCompleted'){
+      if(payload.continuationOperationId)return;
       const sessionId=payload.sessionId??payload.task?.sessionId;
       const turnId=payload.turnId??payload.task?.targetTurnId;
       const session=sessionId&&this.store.getSession(sessionId);
       const terminal=session&&turnId&&this.store.selectOne('SELECT execution_status FROM session_turns WHERE session_id=? AND turn_id=? ORDER BY started_at DESC LIMIT 1',[session.id,turnId]);
       const operation=payload.task??(sessionId&&turnId&&this.store.getAgentTaskForTurn(sessionId,turnId));
-      if(payload.continuationOperationId)return;
       // A retired checklist continuation is an old generation that was already
       // replaced by a newer operationId. Its failed dispatch is an expected
       // side effect of that replacement, not a signal to drive the plan again.
@@ -382,13 +420,13 @@ export class ExecutionChecklistContinuationDatabaseService {
         const liveRuntime=this.repository.runtime(link.planId);
         if(liveRuntime&&liveRuntime.operationId!==operation.taskId)return;
       }
-      if(session&&turnId)this.onTurnSettled({session,event:{type:terminal?.execution_status==='failed'||operation?.status==='failed'||payload.item?.status==='failed'?'turn.failed':terminal?.execution_status==='cancelled'||operation?.status==='cancelled'?'turn.cancelled':'turn.completed',turnId,payload}});
-      else if(operation?.taskId)this.onDependencyChanged('operation',operation.taskId);
+      if(session&&turnId)this.collectSettledTurn({session,event:{type:terminal?.execution_status==='failed'||operation?.status==='failed'||payload.item?.status==='failed'?'turn.failed':terminal?.execution_status==='cancelled'||operation?.status==='cancelled'?'turn.cancelled':'turn.completed',turnId,payload}},changes);
+      else if(operation?.taskId)changes.dependency('operation',operation.taskId);
     }
-    if(type==='VerificationBudgetChanged')for(const row of this.store.selectAll("SELECT p.body_json FROM execution_checklist_plans p JOIN execution_checklist_runtime r USING(plan_id) WHERE r.enabled=1 AND r.state='paused_budget' AND json_extract(r.body_json,'$.instructionId')=?",[payload.instructionId??null]))this.changed(JSON.parse(row.body_json));
+    if(type==='VerificationBudgetChanged')for(const row of this.store.selectAll("SELECT p.body_json FROM execution_checklist_plans p JOIN execution_checklist_runtime r USING(plan_id) WHERE r.enabled=1 AND r.state='paused_budget' AND json_extract(r.body_json,'$.instructionId')=?",[payload.instructionId??null]))changes.changed(JSON.parse(row.body_json));
     if(type.startsWith('ChildTaskDelivery')||type==='TaskChanged'){
       const parent=payload.operation?.parentTaskId??payload.task?.parentTaskId??payload.parentTaskId??payload.entity?.parent_task_id??payload.entity?.parentTaskId??payload.delivery?.parentTaskId??this.store.getTask(payload.taskId??payload.entity?.id??'')?.parent_task_id;
-      if(parent)for(const row of this.store.selectAll("SELECT p.body_json FROM execution_checklist_plans p JOIN execution_checklist_runtime r USING(plan_id) WHERE p.task_id=? AND r.enabled=1 AND r.state NOT IN ('completed','cancelled')",[parent]))this.changed(JSON.parse(row.body_json));
+      if(parent)for(const row of this.store.selectAll("SELECT p.body_json FROM execution_checklist_plans p JOIN execution_checklist_runtime r USING(plan_id) WHERE p.task_id=? AND r.enabled=1 AND r.state NOT IN ('completed','cancelled')",[parent]))changes.changed(JSON.parse(row.body_json));
     }
   }
 }

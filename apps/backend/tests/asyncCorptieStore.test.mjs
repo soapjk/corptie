@@ -153,7 +153,7 @@ test("writer crash is decided by the receipt and does not poison later reads or 
 });
 
 test("close rejects queued project without submission and settles an active write without an unknown state", async () => {
-  const store = fakeStore({ writeTimeoutMs: 5000 });
+  const store = fakeStore({ writeConcurrency: 1, writeTimeoutMs: 5000 });
   await store.initialize();
   // Shutdown cannot wait for a replacement Worker, so the write is reported as
   // committed-but-unavailable: callers must not replay it.
@@ -167,7 +167,7 @@ test("close rejects queued project without submission and settles an active writ
 });
 
 test("ready-then-crash does not reset the database Worker restart budget", async () => {
-  const store = fakeStore({ maxWorkerRestarts: 1 });
+  const store = fakeStore({ writeConcurrency: 1, maxWorkerRestarts: 1 });
   await store.initialize();
   try {
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -208,6 +208,13 @@ test("real domain Worker performs SQLite reads and transactions without a parent
     const created = await store.createSession({ id: "session:domain-rpc", status: "idle", provider: "mock", title: "Local fixture" });
     assert.equal(created.id, "session:domain-rpc");
     assert.ok(committed > 0);
+    const ref = {sessionId:created.id, ordinaryTables:["session_capability_grants"]};
+    const initialEpoch = store.ordinaryDispatchEpoch(ref);
+    const sibling = await store.createSession({ id:"session:sibling", provider:"mock", status:"idle" });
+    await store.grantSessionCapability(sibling.id, "test");
+    assert.equal(store.ordinaryDispatchEpoch(ref), initialEpoch);
+    await store.grantSessionCapability(created.id, "test");
+    assert.notEqual(store.ordinaryDispatchEpoch(ref), initialEpoch);
     assert.equal((await store.getSession(created.id)).title, "Local fixture");
     assert.equal(await store.getTask("task:missing"), null);
     assert.deepEqual(await store.getItems(created.id), []);

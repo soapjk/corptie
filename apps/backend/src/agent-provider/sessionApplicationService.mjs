@@ -36,6 +36,7 @@ export class SessionApplicationService {
     this.resolveRenameReference = options.resolveRenameReference ?? (id => this.referenceFor(id));
     this.persistRenamedSession = options.persistRenamedSession ?? null;
     this.persistModelSelection = options.persistModelSelection ?? null;
+    this.publishedContexts = options.publishedContexts;
     this.ordinaryContexts = new WeakMap();
     this.resolveMessageContext = options.resolveMessageContext ?? null;
     this.standaloneMemoryAudit = options.standaloneMemoryAudit;
@@ -814,12 +815,14 @@ export class SessionApplicationService {
         .catch(error => logError("session-memory.audit", error, { stage: "settle", sessionId: reference.sessionId }));
     };
     try {
+    let published;
     let sessionContext;
     let dispatchReference;
     try {
       const assemblyStartedAt = Date.now();
       logSessionMessageLatency(context.latencyTrace, "context_assembly_started");
-      const assemble = ordinary && this.ordinaryContexts.get(ordinary.sessionContext);
+      published = await this.publishedContexts?.read(reference);
+      const assemble = published?.assemble ?? (ordinary && this.ordinaryContexts.get(ordinary.sessionContext));
       sessionContext = assemble ? await assemble({ ...context, message, dispatchAuditRecords })
         : ordinary ? ordinary.sessionContext : this.resolveMessageContext
         ? await Promise.resolve().then(() => this.resolveMessageContext(reference, { ...context, message, dispatchAuditRecords })).catch((error) => {
@@ -904,7 +907,10 @@ export class SessionApplicationService {
         let history;
         let claimed;
         try {
-          history = await this.prepareProviderHistory(dispatchReference, range);
+          const preparedRange = published?.metadata?.providerMetadata?.historyHandoff;
+          if (published && (preparedRange?.after !== range.after || preparedRange?.through !== range.through))
+            throw Object.assign(new Error("Provider history boundary changed."), { code: "SESSION_BINDING_CHANGED" });
+          history = published ? published.history : await this.prepareProviderHistory(dispatchReference, range);
           claimed = await this.updateHistoryDelivery(dispatchReference.bindingId, delivery, "claim");
         } catch (error) {
           throw withDispatchStateNotSent(error);
@@ -915,6 +921,9 @@ export class SessionApplicationService {
         }
       }
       context.assertDispatchCurrent?.();
+      if (published && this.publishedContexts.current(dispatchReference)?.authorityVersion !== published.authorityVersion)
+        throw Object.assign(new Error("Session authorization changed."), { code: "SESSION_BINDING_CHANGED", dispatchState: "not_sent" });
+      if (published) context = { ...context, publishedToolOptions: published.toolOptions };
       result = await this.registry.invoke(
         dispatchReference.providerId,
         AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND,

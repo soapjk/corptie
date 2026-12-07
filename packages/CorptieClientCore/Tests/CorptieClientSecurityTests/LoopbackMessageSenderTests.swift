@@ -70,20 +70,24 @@ final class LoopbackMessageSenderTests: XCTestCase {
         await sync.shutdown()
     }
 
-    func testFreshSynchronizedTextNeverOpensOutbox() async throws {
+    func testFreshSynchronizedMessagesNeverOpenOutbox() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         // A regular file makes it impossible to open an outbox below this path.
         try Data().write(to: directory)
         defer { try? FileManager.default.removeItem(at: directory) }
         let outbox = ReliableMessageOutbox(directory: directory.appendingPathComponent("outbox"), key: SymmetricKey(size: .bits256))
-        let messageID = "message:" + UUID().uuidString
-        let sender = LoopbackMessageSender(outbox: outbox, synchronizedSend: { _, id, submitted in
+        let sender = LoopbackMessageSender(outbox: outbox, synchronizedSend: { record, id, submitted in
+            XCTAssertEqual(record.images.count, record.text.contains("attached") ? 1 : 0)
             try await submitted()
             return id
         })
-        let (_, response) = try await sender.submitMessage(baseURL: URL(string: "http://localhost")!, sessionID: "s",
-            messageID: messageID, deliveryID: "delivery", text: "ordinary", managedImages: [], images: [], freshlyAllocated: true)
-        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 202)
+        for attached in [false, true] {
+            let images = attached ? [ClientDraftImage(fileName: "test.png", data: Data([1]))] : []
+            let (_, response) = try await sender.submitMessage(baseURL: URL(string: "http://localhost")!, sessionID: "s",
+                messageID: "message:" + UUID().uuidString, deliveryID: "delivery", text: attached ? "attached" : "ordinary",
+                managedImages: [], images: images, freshlyAllocated: true)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 202)
+        }
     }
 
     func testNativeFailureIsAvailableWhenOutboxCannotBeOpened() async throws {
@@ -102,6 +106,34 @@ final class LoopbackMessageSenderTests: XCTestCase {
         } catch let failure as ClientServiceFailure { XCTAssertEqual(failure.code, "SESSION_BUSY") }
         let failed = try await sender.failedSubmission(baseURL: base, sessionID: "s", messageID: id)
         XCTAssertEqual(failed?.errorCode, "SESSION_BUSY")
+    }
+
+    func testManualRetryUsesOriginalRejectedReceiptAndMessage() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outbox = ReliableMessageOutbox(directory: directory, key: SymmetricKey(size: .bits256))
+        let base = URL(string: "http://localhost")!, requestID = UUID().uuidString
+        let id = "message:" + requestID, stamp = "2026-12-07T13:36:02.482Z"
+        let sender = LoopbackMessageSender(outbox: outbox, synchronizedSend: { record, messageID, submit in
+            XCTAssertEqual(record.id, requestID)
+            XCTAssertEqual(messageID, id)
+            try await submit()
+            guard record.retryRejectedAt == stamp else { throw ClientServiceFailure(statusCode: 409, code: "SESSION_BINDING_CHANGED") }
+            return "accepted-original"
+        }, synchronizedReceipt: { _ in
+            let data = try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "requestId": requestID,
+                "sessionId": "s", "kind": "send", "status": "rejected", "errorCode": "SESSION_BINDING_CHANGED", "updatedAt": stamp])
+            return try JSONDecoder().decode(ClientCommandReceipt.self, from: data)
+        })
+        do {
+            _ = try await sender.submitMessage(baseURL: base, sessionID: "s", messageID: id, deliveryID: "delivery",
+                text: "hello", managedImages: [], images: [], freshlyAllocated: true)
+            XCTFail("expected pre-submission rejection")
+        } catch let error as ClientServiceFailure { XCTAssertEqual(error.code, "SESSION_BINDING_CHANGED") }
+        let result = try await sender.resend(baseURL: base, sessionID: "s", messageID: id)
+        XCTAssertEqual(result, "accepted-original")
+        let remaining = try await outbox.record(id: requestID)
+        XCTAssertNil(remaining)
     }
 
     func testSlashCommandUsesOriginalPayloadAndOneShotTransport() async throws {

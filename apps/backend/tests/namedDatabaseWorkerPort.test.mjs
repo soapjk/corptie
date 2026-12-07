@@ -236,6 +236,10 @@ test("queue timeout emits a timing signal instead of failing silently", async ()
     await assert.rejects(queue.request("starvedWrite", []), { code: "STORE_QUEUE_TIMEOUT" });
     const timeoutSignals = signals.filter(s => s.outcome === "queue_timeout");
     assert.ok(timeoutSignals.some(s => s.method === "starvedWrite" && s.queueWaitMs >= 20));
+    const [holder] = timeoutSignals[0].databaseWorkers.filter(worker => worker.method === "blockingWrite");
+    assert.equal(holder.pool, "write");
+    assert.equal(holder.phase, "executing");
+    assert.ok(holder.requestId);
     assert.equal(await blocker, "done");
   } finally { await queue.close(); }
 });
@@ -282,4 +286,60 @@ for (const readClass of ["maintenance", "bulkRead"]) test(`${readClass} leaves a
     finish(2);
     await Promise.all([a,b]);
   } finally { await queue.close(); }
+});
+
+test("a queue deadline identifies a concurrent SQL statement in another pool without logging its input", async () => {
+  const { DatabaseWorkerPool } = await import("../src/store/databaseWorkerPool.mjs");
+  const { databaseActivity } = await import("../src/store/databaseWorkerActivity.mjs");
+  const { Worker } = await import("node:worker_threads");
+  const dbPath = "shared-activity-test";
+  const gate = new Int32Array(new SharedArrayBuffer(4));
+  const observability = new URL("../src/store/queryObservability.mjs", import.meta.url).href;
+  const background = new DatabaseWorkerPool({ dbPath, size: 1, createWorker(workerData) {
+    return new Worker(`
+      const { parentPort, workerData } = require("node:worker_threads");
+      import(workerData.module).then(({ SqliteQueryObservability }) => {
+        const observer = new SqliteQueryObservability({ slowQueryMilliseconds: Infinity });
+        parentPort.on("message", message => {
+          observer.measure("SELECT 'sensitive-text'", "test", "selectOne", () => {
+            Atomics.store(workerData.gate, 0, 1);
+            Atomics.notify(workerData.gate, 0);
+            Atomics.wait(workerData.gate, 0, 1, 5000);
+          });
+          parentPort.postMessage({ type: "result", requestId: message.requestId,
+            payload: new TextEncoder().encode('{"value":[]}') });
+        });
+        parentPort.postMessage({type:"ready"});
+      });`, { eval: true, workerData: { ...workerData, gate, module: observability } });
+  } });
+  const signals = [];
+  const queue = new NamedDatabaseQueue({ kind: "read", size: 1, capacity: 2, metadata: { dbPath },
+    onSlowOperation: signal => signals.push(signal), createWorker: () => {
+      const worker = new EventEmitter();
+      worker.terminate = async () => 0;
+      worker.postMessage = () => {};
+      setImmediate(() => worker.emit("message", { type: "ready" }));
+      return worker;
+    } });
+  try {
+    const reading = background.readTimelineWindow({ sessionId: "private-input" });
+    await Atomics.waitAsync(gate, 0, 0, 5000).value;
+    assert.equal(Atomics.load(gate, 0), 1);
+    await queue.initialize();
+    await assert.rejects(queue.request("readSessionSync", [], { timeoutMs: 20 }), { code: "STORE_READ_TIMEOUT" });
+    const workers = signals.find(s => s.outcome === "execution_expired").databaseWorkers;
+    const timeline = workers.find(w => w.method === "timelineWindow");
+    assert.match(timeline.sqlFingerprint, /^[a-f0-9]{16}$/);
+    assert.ok(timeline.threadId > 0 && timeline.requestId);
+    assert.ok(workers.some(w => w.method === "readSessionSync"));
+    assert.doesNotMatch(JSON.stringify(workers), /sensitive-text|private-input/);
+    Atomics.store(gate, 0, 2);
+    Atomics.notify(gate, 0);
+    await reading;
+  } finally {
+    Atomics.store(gate, 0, 2);
+    Atomics.notify(gate, 0);
+    await Promise.all([background.close(), queue.close()]);
+  }
+  assert.deepEqual(databaseActivity(dbPath), []);
 });

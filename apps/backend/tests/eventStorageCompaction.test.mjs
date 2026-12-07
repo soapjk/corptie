@@ -52,6 +52,16 @@ test("event storage maintenance compacts legacy applied payloads and removes pub
       payload: event.payload,
       createdAt: event.receivedAt
     });
+    store.appendSessionEvent({
+      eventId: "session-event:projected", sessionId: "session:compact", type: event.type,
+      source: { type: "provider" }, storageVersion: 2,
+      payload: { turnId: event.turnId, hasAgentMessage: true, itemReferences: [{id: event.itemId, summary: "duplicate"}] },
+      createdAt: event.receivedAt
+    });
+    store.enqueueEventOutbox({
+      outboxId: "outbox:pending", topic: "product-events", sessionId: "session:compact",
+      eventType: event.type, payload: {}, createdAt: event.receivedAt
+    });
     store.enqueueEventOutbox({
       outboxId: "outbox:published",
       topic: "provider-events",
@@ -70,7 +80,7 @@ test("event storage maintenance compacts legacy applied payloads and removes pub
     ], { cwd: new URL("..", import.meta.url).pathname });
     const report = JSON.parse(stdout);
     assert.equal(report.appliedInboxCompacted, 1);
-    assert.equal(report.providerSessionEventsCompacted, 1);
+    assert.equal(report.providerSessionEventsCompacted, 2);
     assert.equal(report.publishedOutboxDeleted, 1);
 
     store = new CorptieStore({ dbPath, configPath: join(directory, "config.json") });
@@ -82,9 +92,10 @@ test("event storage maintenance compacts legacy applied payloads and removes pub
     const sessionEvent = store.selectOne(
       "SELECT payload_json, storage_version FROM session_events WHERE event_id='session-event:compact'"
     );
+    assert.deepEqual(store.getSessionEvent("session-event:projected").payload, { turnId: event.turnId, hasAgentMessage: true });
     assert.equal(sessionEvent.storage_version, 2);
     assert.equal(JSON.parse(sessionEvent.payload_json).items, undefined);
-    assert.equal(store.selectOne("SELECT COUNT(*) AS count FROM event_outbox").count, 0);
+    assert.deepEqual(store.selectAll("SELECT outbox_id, status FROM event_outbox"), [{ outbox_id: "outbox:pending", status: "pending" }]);
   } finally {
     await store.close().catch(() => {});
     await rm(directory, { recursive: true, force: true });

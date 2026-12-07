@@ -9,7 +9,7 @@ import { normalizeSessionMessageLatencyTrace, logSessionMessageLatency } from ".
 // Runtime membership is local. Ownership, policy, dispatch intent and outcomes
 // are fixed transactional commands in the database Worker.
 export function createRuntimeAgentWorkQueue({
-  store, sessionChannelService, publishLiveTerminal = () => {},
+  store, hasDispatchContext, sessionChannelService, publishLiveTerminal = () => {},
   inspectCollaborationSession,
   scheduleAgentWorkDrain, dispatchSessionChannelDelivery, sendUnifiedSessionMessage,
   syncSessionChannelDeliveriesIntoAgentWorkQueue,
@@ -20,6 +20,10 @@ export function createRuntimeAgentWorkQueue({
   // A claimed operation is no longer queued, but its Session must remain
   // observable until a durable outcome releases it. This is recovery interest,
   // never permission to dispatch the operation again.
+  const waitingForContext = new Set();
+  function contextPublished(sessionId) {
+    if (waitingForContext.delete(sessionId)) scheduleAgentWorkDrain(sessionId);
+  }
   const selectedModes = new Map();
   const pendingSettlements = new Map();
   const watchedSessions = new Set();
@@ -390,6 +394,12 @@ export function createRuntimeAgentWorkQueue({
     let next = null, claimed = null, host;
     for (const candidate of state.queued) {
       host = await hostDecision(candidate, state);
+      if (host.allowed && candidate.kind === "user" && state.logical?.activeBinding?.state === "active"
+          && !state.logical.archived && !state.session.archived && hasDispatchContext
+          && !hasDispatchContext({ sessionId, bindingId: state.logical.activeBinding.bindingId, routingVersion: state.logical.routingVersion })) {
+        waitingForContext.add(sessionId);
+        return;
+      }
       if (host.allowed && isInteractiveClientMessage(candidate)
           && !sessionHasActiveRun(state.session)) {
         claimed = await store.claimIdleUserDispatch(candidate, state.runIdentity, host.supportsNoTools === true);
@@ -528,6 +538,6 @@ export function createRuntimeAgentWorkQueue({
     await Promise.all([drains, discoveryFlight]);
     await Promise.all(sessions().map(drainAgentWork));
   }
-  return { admitActiveUserMessage, receiveLiveProviderEvent, withLiveQueueRemoval, releaseLiveReceiptWait, closeLiveWrites, flushLiveWrites, registerRuntimeQueuedWork, forgetRuntimeQueuedWork, moveRuntimeQueuedWork,
+  return { contextPublished, admitActiveUserMessage, receiveLiveProviderEvent, withLiveQueueRemoval, releaseLiveReceiptWait, closeLiveWrites, flushLiveWrites, registerRuntimeQueuedWork, forgetRuntimeQueuedWork, moveRuntimeQueuedWork,
     runtimeQueuePosition, drainAgentWork, tickAgentWorkQueue };
 }

@@ -56,9 +56,8 @@ export class AsyncArtifactService {
       this.indexTimer = null;
       this.indexRequested = false;
       this.indexFlight = (async () => {
-        const retryBodies = await this.refreshSearchBodies();
         const result = await this.store.drainArtifactIndexJobs();
-        return result.hasMore || retryBodies;
+        return result.hasMore;
       })().catch(error => {
         console.warn("[artifact-index]", error.code ?? "INDEX_UPDATE_FAILED");
         return true;
@@ -90,37 +89,6 @@ export class AsyncArtifactService {
     }
     return results;
   }
-  refreshSearchBodies() {
-    if (this.closed || this.paused) return Promise.resolve();
-    if (this.searchBodyFlight) return this.searchBodyFlight;
-    this.searchBodyFlight = (async () => {
-      const requests = await this.store.readPendingArtifactSearchBodies();
-      let retry = false;
-      for (const request of requests) {
-        if (this.closed || this.paused) break;
-        try {
-          const body = request.version ? (await this.readVersionBytes(request.version)).toString("utf8") : "";
-          await this.commitSearchBody(request.artifactId, request.version ?? { version: request.requestedVersion, contentHash: request.contentHash }, body);
-        } catch (error) { this.searchBodyError = error; retry = true; }
-      }
-      return retry || requests.length === 8;
-    })().finally(() => { this.searchBodyFlight = null; });
-    return this.searchBodyFlight;
-  }
-  async commitSearchBody(artifactId, version, body) {
-    const indexId = this.idFactory();
-    for (let offset = 0; offset <= body.length;) {
-      if (this.closed || this.paused) return false;
-      let end = Math.min(offset + 65536, body.length);
-      // Never split a UTF-16 surrogate pair across JSON/SQLite chunks.
-      if (end < body.length && /[\uD800-\uDBFF]/u.test(body[end - 1])) end--;
-      const accepted = await knowledgeCommand(this.store, "appendArtifactSearchBody", [{ artifactId,
-        version: version.version, contentHash: version.contentHash, indexId, offset,
-        text: body.slice(offset, end), complete: end === body.length }]);
-      if (!accepted || end === body.length) return accepted;
-      offset = end;
-    }
-  }
   async rebuildSearchIndex() {
     let after = "", indexedArtifacts = 0;
     for (;;) {
@@ -129,12 +97,7 @@ export class AsyncArtifactService {
         after = artifact.artifactId;
         const version = versions.find(value => value.version === (artifact.approvedVersion ?? artifact.currentVersion));
         if (!version) continue;
-        let body = "";
-        if (version.storageKey && /^(text\/|application\/(markdown|x-markdown))/i.test(version.mimeType)) {
-          try { body = (await this.readVersionBytes(version)).toString("utf8"); }
-          catch (error) { if (error.code !== "ENOENT") throw error; }
-        }
-        if (await this.commitSearchBody(artifact.artifactId, version, body)) indexedArtifacts++;
+        if (await knowledgeCommand(this.store, "indexArtifactMetadata", [{ artifactId: artifact.artifactId, version: version.version }])) indexedArtifacts++;
       }
       await this.store.drainArtifactIndexJobs();
       if (page.length < 32 || this.closed || this.paused) break;
@@ -568,7 +531,7 @@ export class AsyncArtifactService {
   async suspend() {
     this.paused = true; clearTimeout(this.indexTimer); this.indexTimer = null;
     await Promise.allSettled([this.startupMaintenance, this.contentRecovery, this.searchIndexRebuildPromise,
-      this.orphanAudit, this.indexFlight, this.searchBodyFlight, ...this.contentFlights, ...this.hostFlights]);
+      this.orphanAudit, this.indexFlight, ...this.contentFlights, ...this.hostFlights]);
     await this.childCleanup.pause();
     // A partial maintenance pass must read the new database/path state again.
     this.startupMaintenance = null;
@@ -581,7 +544,7 @@ export class AsyncArtifactService {
   async close() {
     this.unsubscribeIndex?.();
     this.closed = true; clearTimeout(this.indexTimer); this.indexTimer = null;
-    await Promise.allSettled([this.startupMaintenance, this.contentRecovery, this.searchIndexRebuildPromise, this.orphanAudit, this.indexFlight, this.searchBodyFlight, ...this.contentFlights, ...this.hostFlights]);
+    await Promise.allSettled([this.startupMaintenance, this.contentRecovery, this.searchIndexRebuildPromise, this.orphanAudit, this.indexFlight, ...this.contentFlights, ...this.hostFlights]);
     await this.childCleanup.close();
   }
 }
@@ -630,8 +593,7 @@ function contentDescriptor(bytes, mime) {
   const text = /^(text\/|application\/(markdown|x-markdown))/i.test(mime) ? bytes.toString("utf8") : "";
   const documentPins = text ? linkedArtifactVersions(text) : [];
   if (documentPins.length > 1024) throw Object.assign(new Error("Artifact contains too many linked resources."), { code: "ARTIFACT_LINK_LIMIT" });
-  let indexText = Buffer.from(text).subarray(0, 262140).toString("utf8");
-  return { contentHash: digest(bytes), byteLength: bytes.byteLength, indexText, documentPins };
+  return { contentHash: digest(bytes), byteLength: bytes.byteLength, documentPins };
 }
 function digest(value) { return createHash("sha256").update(value).digest("hex"); }
 

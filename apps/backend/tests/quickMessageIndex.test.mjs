@@ -133,3 +133,20 @@ test("recommendation reads use indexed statistics, independent of large tool his
     console.log(`Quick-message statistics: 100k tool rows, 30 invalidated reads, P95 ${p95.toFixed(2)}ms`);
   } finally { await f.close(); }
 });
+
+test("upgrading a version 32 database removes callback triggers before the first message write", async () => {
+  const f = await fixture();
+  try {
+    f.store.db.run(`PRAGMA user_version=32;
+      DROP TABLE legacy_mailbox_items;
+      DELETE FROM data_migrations WHERE migration_id IN ('legacy-mailbox-visibility-index-v1','preference-selection-explicit-writes-v2');
+      CREATE TRIGGER quick_message_item_insert_v1 AFTER INSERT ON session_items
+        BEGIN SELECT corptie_quick_message_eligible_v1(new.text); END;`);
+    assert.throws(() => f.write("before"), /no such function/);
+    assert.equal(f.store.migrate(), true);
+    assert.equal(f.store.migrate(), false);
+    f.write("after"); f.write("after-again");
+    assert.equal(readQuickMessages(f.store, "one").items[0].count, 2);
+    assert.ok(f.store.selectOne("SELECT 1 FROM sqlite_schema WHERE name='legacy_mailbox_items'"));
+  } finally { await f.close(); }
+});

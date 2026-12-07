@@ -1,3 +1,4 @@
+import { watchFile, unwatchFile } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { SessionContextReferenceService, SESSION_CONTEXT_REFERENCE_TYPES } from "./sessionContextReferenceService.mjs";
@@ -61,9 +62,36 @@ export class AsyncSessionContextReferenceService extends SessionContextReference
     const result = await knowledgeCommand(this.store, "commitContextReferenceDelete", [{ ownerSessionId, referenceId, revision: snapshot.revision }]);
     await this.notifyChanged(ownerSessionId); return result;
   }
-  async resolve(ownerSessionId) {
+  fileWatches = new Map();
+  sessionTargets = new Map();
+
+  referencedTimelineChanged(targetId, changed) {
+    for (const [owner, targets] of this.sessionTargets) if (targets.has(targetId)) changed(owner);
+  }
+
+  maintainFileWatches(sessionId, references, changed) {
+    const targets = references.filter(ref => ref.targetType === "session").map(ref => ref.targetId);
+    if (targets.length) this.sessionTargets.set(sessionId, new Set(targets));
+    else this.sessionTargets.delete(sessionId);
+    const files = new Set(references.filter(ref => ref.targetType === "localFile").map(ref => ref.locator));
+    const previous = this.fileWatches.get(sessionId) ?? new Map();
+    for (const [path, listener] of previous) {
+      if (!files.has(path)) { unwatchFile(path, listener); previous.delete(path); }
+    }
+    for (const path of files) {
+      if (previous.has(path)) continue;
+      const listener = () => changed(sessionId);
+      watchFile(path, { persistent: false }, listener);
+      previous.set(path, listener);
+    }
+    if (previous.size) this.fileWatches.set(sessionId, previous);
+    else this.fileWatches.delete(sessionId);
+  }
+
+  async resolve(ownerSessionId, { fileChanged } = {}) {
     const references = (await this.store.readContextReferenceList(ownerSessionId)).filter(ref => ref.enabled)
       .sort((left, right) => Number(right.targetType === "localFile") - Number(left.targetType === "localFile"));
+    if (fileChanged) this.maintainFileWatches(ownerSessionId, references, fileChanged);
     const documents = [];
     for (const reference of references) {
       let snapshot;

@@ -270,7 +270,7 @@ test("a newly created child's directory goes straight to startup without another
   }, ensureWorkspace: async () => workspace });
   const allocation = await preparer.prepare({ task, taskId: task.id, repositoryId: "repo", startupOperationId: "op" });
   assert.equal(allocation.canonicalWorktreePath, workspace.path);
-  assert.deepEqual(claims, [["op", workspace.worktreeId, "repo"]]);
+  assert.deepEqual(claims, [["op", workspace.worktreeId, "repo", {includeInventory:false}]]);
 });
 
 test("empty child workspace output produces an actionable error rather than a null dereference", async () => {

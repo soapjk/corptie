@@ -16,7 +16,7 @@ import { resolveTaskCreationDefaults } from "../utils/newSessionDefaults.mjs";
 // Product policy wired into the common Session service. Later-created services
 // enter through narrow deferred operations to preserve startup dependency order.
 export function createSessionApplicationComposition({
-  store, chatResourceService, turnObservability, erasureDirectory, readSettings = () => ({}), agentProviderRegistry, sessionBindingRepository, toolHostService, toolMaterializationPort,
+  publishedContexts, resolvePublishedMentions, store, chatResourceService, turnObservability, erasureDirectory, readSettings = () => ({}), agentProviderRegistry, sessionBindingRepository, toolHostService, toolMaterializationPort,
   requiredToolDomainsForSession,
   recoverSession, requireSessionReference, projectChatContextService, resolveContextReferences,
   artifactService, memoryRecallService, memoryTopicService, mcpAssignmentRevisionForAgent,
@@ -26,7 +26,7 @@ export function createSessionApplicationComposition({
 }) {
   const erasure = createSessionErasure({store, registry:agentProviderRegistry, resources:chatResourceService, observations:turnObservability, directory:erasureDirectory});
   const sessionApplicationService = new SessionApplicationService({
-    registry: agentProviderRegistry,
+    publishedContexts, registry: agentProviderRegistry,
     eraseSession: erasure.erase,
     resolveExecutionPolicy: ({ reference, context }) => store.readSessionExecutionPolicy(reference
       ? { reference: referenceIdentity(reference) } : { context: creationScope(context) }),
@@ -134,7 +134,7 @@ export function createSessionApplicationComposition({
         projectId: session.projectId ?? null,
         taskId: session.taskId ?? null
       } : null;
-      const needsReferences = snapshot.hasEnabledReferences !== false && (session?.sessionKind === "worker"
+      const needsReferences = (snapshot.hasEnabledReferences !== false || messageContext.preparingOrdinary && publishedContexts) && (session?.sessionKind === "worker"
         || session?.sessionKind === "assistantChat" || (session?.sessionKind === "projectChat" && session.projectId));
       const topicProfile = memoryTopicService?.cachedProfile?.(reference.sessionId)
         ?? memoryTopicService?.rememberProfile?.(reference.sessionId, snapshot.topicProfile)
@@ -148,7 +148,8 @@ export function createSessionApplicationComposition({
       };
       const canVerify = toolHostService?.catalog?.canExecute("corptie_verification", toolContext) === true;
       const [referenceContext, discoveryContext, assignedCapabilities, assignmentRevision, verificationContext] = await Promise.all([
-        measure("references", () => needsReferences ? resolveContextReferences(reference.sessionId) : null, true),
+        measure("references", () => needsReferences ? resolveContextReferences(reference.sessionId, messageContext.preparingOrdinary && publishedContexts
+          ? { fileChanged: id => publishedContexts.sourceChanged(id) } : undefined) : null, true),
         measure("toolDiscovery", () => toolHostService?.discoveryContext(toolContext, { compact: true }), true),
         measure("assignedCapabilities", () => session?.agentId ? resolveAssignedCapabilities(session.agentId, reference.logicalSessionId ?? reference.sessionId) : [], true),
         measure("assignmentRevision", () => mcpAssignmentRevisionForAgent(session?.agentId), true),
@@ -174,11 +175,23 @@ export function createSessionApplicationComposition({
         ? await measure("handoff", () => sessionApplicationService.coordinationTurns?.handoffContext(reference)) : null;
       if (messageContext.preparingOrdinary) {
         const recallForMessage = recallScope && await memoryRecallService?.prepareOrdinaryRecall?.(recallScope);
-        return context => assemble(context, recallForMessage?.(context.dispatchAuditRecords));
+        return async context => {
+          const mentions = context.message?.mentions ?? [];
+          const evidence = Boolean(context.source?.messageId && !Object.hasOwn(context, "directUserIntentContext")
+            && !(reference.providerId === "codex-app-server" && toolHostService?.readCurrentEvidence));
+          const legacyDiscussion = session?.external?.lastSettledTurnId?.startsWith("projectchat-readonly:");
+          const inputs = mentions.length && !resolvePublishedMentions || evidence || legacyDiscussion
+            ? await store.readMessageContextInputs({ reference: referenceIdentity(reference), mentions: resolvePublishedMentions ? [] : mentions,
+              source: context.source, evidence, legacyDiscussion }) : {};
+          return assemble(context, recallForMessage?.(context.dispatchAuditRecords ?? []),
+            resolvePublishedMentions ? resolvePublishedMentions(session.id, mentions) : inputs.mentionContext,
+            reference.providerId === "codex-app-server" && toolHostService?.readCurrentEvidence
+              ? null : context.directUserIntentContext ?? inputs.directUserIntentContext, inputs.discussion);
+        };
       }
-      return assemble(messageContext, recallService);
+      return assemble(messageContext, recallService, mentionContext, directUserIntentContext, discussion);
 
-      async function assemble(messageContext, recallService) {
+      async function assemble(messageContext, recallService, mentionContext, directUserIntentContext, discussion) {
         const currentMessage = conversationMessageText(messageContext.message);
         memoryTopicService?.noteMessage?.(session, currentMessage);
         let memoryContext = null, recallDecision = null, globalPreferenceContext = null;

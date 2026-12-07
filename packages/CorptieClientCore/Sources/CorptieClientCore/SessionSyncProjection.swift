@@ -117,7 +117,6 @@ struct SessionSyncProjection {
             next.view.rejectedCommands = view.rejectedCommands
             next.view.status = view.status
             next.view.rejectedMessageIDs = view.rejectedMessageIDs
-            next.view.rejectedSendDates = view.rejectedSendDates
             next.view.stoppingTurnID = view.stoppingTurnID == next.view.activeTurnID ? view.stoppingTurnID : nil
             next.view.revision = revision.raw
             self = next

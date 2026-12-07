@@ -1,4 +1,3 @@
-import { queueArtifactFullSearchBody } from "./artifactSearchBodyDomain.mjs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { artifactSuggestedFilename } from "../application/artifactService.mjs";
@@ -74,7 +73,7 @@ export function createArtifactBackupDomain(store, service, authority) {
         if (reference.revokedAt) store.updateArtifactReference(created.referenceId, { revokedAt: reference.revokedAt,
           revokedByActorId: reference.revokedByActorId ?? context.actorId, revocationReason: reference.revocationReason ?? "Restored revoked reference" });
       }
-      queueArtifactFullSearchBody(store, artifact.artifactId, { force: true });
+      store.enqueueArtifactSearchDocument(store.getArtifact(artifact.artifactId));
       const result = { artifactId: artifact.artifactId, restored: !current, verifiedContentObjects: files.length };
       store.db.run("UPDATE artifact_restore_plans SET status='completed',result_json=? WHERE operation_id=?", [JSON.stringify(result), id]); return result;
     }

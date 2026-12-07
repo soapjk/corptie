@@ -253,3 +253,21 @@ test("speculative preparation cannot replace a missing thread or publish a verif
   assert.equal(calls, 1);
   assert.equal(service.readiness("history", "b"), undefined);
 });
+
+test("refreshing a prepared context preserves an in-flight guard for the same verified binding", async () => {
+  const {coordinator} = fixture();
+  const resolve = coordinator.resolveReference;
+  let epoch = 1;
+  coordinator.ordinaryMessageEpoch = () => epoch;
+  coordinator.resolveReference = async (...args) => ({...await resolve(...args), ordinaryScopeEpoch: epoch});
+  await coordinator.verify("session:one");
+  const reference = coordinator.activeReference("session:one");
+  const guard = coordinator.dispatchGuard(reference);
+  epoch++;
+  const refreshed = await coordinator.prepareForDispatch(reference);
+  assert.notEqual(refreshed, reference);
+  guard();
+  coordinator.invalidateBinding(refreshed);
+  await coordinator.verify("session:one");
+  assert.throws(guard, {code:"SESSION_BINDING_CHANGED"});
+});

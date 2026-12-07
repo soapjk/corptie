@@ -849,7 +849,7 @@ test("Task creation discovery survives wrong hints and mixed Chinese/English wit
       const result = await value.coordinator.search({ logicalSessionId: value.binding.logicalSessionId,
         providerBindingId: value.binding.providerBindingId, intent, domainHint });
       assert.equal(result.domains[0].domainId, "collaboration", intent);
-      assert.equal(result.domains[0].recommendedTool, "corptie_collaboration_tasks_create", intent);
+      assert.equal(result.domains[0].recommendedTool, intent === "创建子任务" ? "corptie_child_create" : "corptie_collaboration_tasks_create", intent);
       assert.equal(result.domains[0].tools[0].canonicalName, result.domains[0].recommendedTool);
       assert.equal(result.domains[0].tools.filter(tool => tool.recommended).length, 1);
     }

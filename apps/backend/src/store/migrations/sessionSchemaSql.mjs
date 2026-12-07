@@ -163,8 +163,7 @@ export const sessionSchemaSql = `
         UNIQUE(session_id, sequence)
       );
 
-      CREATE INDEX IF NOT EXISTS idx_session_events_cursor
-      ON session_events(session_id, sequence);
+      DROP INDEX IF EXISTS idx_session_events_cursor;
 
       CREATE TABLE IF NOT EXISTS session_read_receipts (
         session_id TEXT PRIMARY KEY,

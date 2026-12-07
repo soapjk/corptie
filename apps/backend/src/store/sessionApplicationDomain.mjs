@@ -194,6 +194,28 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       return projectService.reviseTask(task.id, { ...input, createdBySessionId: sessionId });
     },
     readSessionExecutionPolicy: executionPolicy,
+    readContextMentionTargets() {
+      return store.selectAll(`SELECT 'session' AS targetType, COALESCE(l.logical_session_id,s.id) AS targetId,
+        s.id AS legacyId, s.title AS displayName FROM sessions s LEFT JOIN logical_sessions l ON l.legacy_session_id=s.id
+        WHERE s.deleted_at IS NULL
+        UNION ALL SELECT 'project',id,NULL,name FROM projects
+        UNION ALL SELECT 'mcp',server_id,NULL,name FROM mcp_server_registry
+        UNION ALL SELECT 'skill',skill_id,NULL,COALESCE(NULLIF(manifest_name,''),name) FROM skill_registry`);
+    },
+    readContextSessionIds() {
+      return store.selectAll(`SELECT s.id FROM logical_sessions l JOIN sessions s ON s.id=l.legacy_session_id
+        JOIN provider_thread_bindings b ON b.provider_thread_id=l.active_thread_id AND b.state='active'
+        WHERE l.archived=0 AND l.deleted_at IS NULL AND s.archived=0 AND s.deleted_at IS NULL
+        ORDER BY s.updated_at DESC`).map(row => row.id);
+    },
+    readMessageContextInputs({ reference, mentions, source, evidence, legacyDiscussion }) {
+      currentRoute(reference);
+      return {
+        mentionContext: resolveMessageMentionContext(store, reference.sessionId, mentions),
+        directUserIntentContext: evidence ? buildDirectUserMessageEvidence(store, reference, { source }) : null,
+        discussion: legacyDiscussion ? readWorkspaceDiscussionHandoff(store, store.getSession(reference.sessionId), source?.messageId) : null
+      };
+    },
     readSessionDispatchContext,
     readProjectChatContext(projectId, sessionId) {
       const session = sessionId != null ? store.getSession(sessionId) : null;

@@ -1131,7 +1131,7 @@ test("Worker private publish rolls back version and repin together when the Refe
   } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
 });
 
-test("Artifact full-text and taxonomy search finds Project documents by body, aliases, categories, and tags", async () => {
+test("Artifact metadata search matches taxonomy and excludes body-only terms", async () => {
   const f = await fixture();
   try {
     const artifact = await f.service.create(managerContext(f), {
@@ -1146,7 +1146,8 @@ test("Artifact full-text and taxonomy search finds Project documents by body, al
       keywords: ["not ready", "background initialization"]
     });
 
-    for (const query of ["Python Provider bootstrap", "启动解耦文档", "background initialization"]) {
+    assert.equal((await f.service.search(peerContext(f), "bootstrap")).count, 0);
+    for (const query of ["Runtime", "启动解耦文档", "background initialization"]) {
       const result = await f.service.search(peerContext(f), query);
       assert.equal(result.results[0].artifact.artifactId, artifact.artifactId);
       assert.equal(result.results[0].artifact.access.write, true);

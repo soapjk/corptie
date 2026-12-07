@@ -98,6 +98,17 @@ function advanceDatabaseGeneration(path, method, sessionId, tables) {
 // Standalone maintenance Workers do not return a named command receipt to the
 // host. Advertise their commits to other isolates in this process as well.
 let commitChannel;
+const remoteCommitListeners = new Map();
+export function observeRemoteDatabaseCommits(path, listener) {
+  const key = resolve(path);
+  const listeners = remoteCommitListeners.get(key) ?? new Set();
+  listeners.add(listener);
+  remoteCommitListeners.set(key, listeners);
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) remoteCommitListeners.delete(key);
+  };
+}
 function channel() {
   if (!commitChannel) {
     commitChannel = new BroadcastChannel("corptie.database-commits.v1");
@@ -130,7 +141,10 @@ export class AsyncQueryCache {
   constructor(path = null) {
     this.path = path ? resolve(path) : null;
     if (this.path && !channel().onmessage) {
-      channel().onmessage = ({data}) => advanceDatabaseGeneration(data.path, data.method, data.sessionId, data.tables);
+      channel().onmessage = ({data}) => {
+        advanceDatabaseGeneration(data.path, data.method, data.sessionId, data.tables);
+        for (const listener of remoteCommitListeners.get(data.path) ?? []) listener(data);
+      };
       channel().unref();
     }
   }

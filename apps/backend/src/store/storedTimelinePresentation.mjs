@@ -64,6 +64,15 @@ export function normalizeStoredItem(item, provider, readOperation = null) {
     const declaresActive=ACTIVE_USER_MESSAGE_STATUSES.includes(restored.userMessageStatus ?? restored.turnStatus)
       ||ACTIVE_USER_MESSAGE_STATUSES.includes(item.status);
     const operation=(rowTerminal||declaresActive)&&readOperation?readOperation(restored.taskId ?? restored.id):null;
+    // Historical delivery projections can lose the client ID when their
+    // status changes. The original operation still owns both identities.
+    if (!metadata?.clientMessageId && operation?.source?.messageId === item.id
+        && typeof operation.source.syncCommandId === "string" && typeof operation.source.syncClientMessageId === "string") {
+      restored = {...restored, rawMetadataJSON:JSON.stringify({
+        ...(metadata && typeof metadata === "object" && !Array.isArray(metadata) ? metadata : {}),
+        commandId:operation.source.syncCommandId, clientMessageId:operation.source.syncClientMessageId
+      })};
+    }
     const settled=rowTerminal?item.status
       :['failed','cancelled'].includes(operation?.status)?operation.status:null;
     if(settled)restored={...restored,userMessageStatus:settled,turnStatus:settled,status:settled,queuePosition:null,

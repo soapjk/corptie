@@ -95,7 +95,7 @@ struct SessionSyncTests {
         }
     }
 
-    @Test func historicalOutcomesRequireAnAnchorButCurrentFailuresRemainVisible() throws {
+    @Test func turnOutcomesUpdateTheirOriginalRowsWithoutAppendingMessages() throws {
         var update = SessionViewUpdate(sessionID: "session")
         let failure = SessionSyncFailure(code: "FAILED", message: "failed", retryable: true)
         for id in ["old", "visible", "latest"] {
@@ -107,7 +107,10 @@ struct SessionSyncTests {
         update.latestFinishedTurnID = "latest"
         update.messages = [try json(#"{"id":"u","type":"userMessage","text":"hello","turnId":"visible"}"#).decode(ClientMessage.self)]
         let page = try SessionSyncPagePresentation(update)
-        #expect(page.messages.map(\.id) == ["u", "session-sync:outcome:visible", "session-sync:outcome:latest"])
+        #expect(page.messages.map(\.id) == ["u"])
+        #expect(page.messages.first?.processingError == failure.message)
+        update.latestFinishedTurnID = "old-empty"
+        #expect(try SessionSyncPagePresentation(update).messages.map(\.id) == ["u"])
     }
 
     @Test func mandatoryUnknownOpRollsBackWholeFrame() throws {
@@ -225,16 +228,15 @@ struct SessionSyncTests {
         var view = SessionViewUpdate(sessionID: "s")
         view.rejectedCommands["command"] = error
         view.rejectedMessageIDs["command"] = "local"
-        view.rejectedSendDates["command"] = "2026-11-30T10:00:01Z"
         view.turns["older"] = .init(turnID: "older", status: "failed", outcomeSummary: nil,
                                     error: error, finalMessageIDs: [])
         func row(_ jsonText: String) throws -> ClientMessage {
             try JSONDecoder().decode(ClientMessage.self, from: Data(jsonText.utf8))
         }
         view.messages = [try row(#"{"id":"first","type":"userMessage","text":"test","createdAt":"2026-11-30T10:00:00Z"}"#)]
-        #expect(try SessionSyncPagePresentation(view).messages.map(\.id) == ["first", "local"])
+        #expect(try SessionSyncPagePresentation(view).messages.map(\.id) == ["first"])
         view.messages.append(try row(#"{"id":"new","type":"userMessage","text":"test","createdAt":"2026-11-30T10:00:01.500Z"}"#))
-        #expect(try SessionSyncPagePresentation(view).messages.map(\.id) == ["first", "local", "new"])
+        #expect(try SessionSyncPagePresentation(view).messages.map(\.id) == ["first", "new"])
         view.messages.insert(try row(#"{"id":"server","type":"userMessage","text":"test","clientMessageId":"local"}"#), at: 1)
         let page = try SessionSyncPagePresentation(view)
         #expect(page.messages.map(\.id) == ["first", "server", "new"])

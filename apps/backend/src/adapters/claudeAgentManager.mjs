@@ -231,6 +231,9 @@ export class ClaudeAgentManager {
       throw new Error("Input text or an image is required");
     }
 
+    if (options.publishedToolOptions && !hasRuntimeOptionValues(session.runtimeOptions)) {
+      session.runtimeOptions = normalizeClaudeRuntimeOptions(options.publishedToolOptions);
+    }
     if (options.delegatedWorktrees || session.previousWorkspaceDirectories) {
       const runtimeOptions = await this.runtimeOptionsFor(session);
       const original = session.previousWorkspaceDirectories ?? runtimeOptions.additionalDirectories ?? [];

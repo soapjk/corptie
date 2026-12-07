@@ -29,6 +29,27 @@ export function resolveMessageMentionContext(store, ownerSessionId, mentions = [
       targets.push({ targetType: "project", targetId: target.id, displayName: target.name });
     }
   }
+  return formatMentionContext(targets);
+}
+
+export function indexMentionTargets(rows) {
+  const index = new Map();
+  for (const { targetType, targetId, legacyId, displayName } of rows) {
+    const target = { targetType, targetId, displayName };
+    index.set(targetType + ":" + targetId, { target, legacyId });
+    if (legacyId) index.set(targetType + ":" + legacyId, { target, legacyId });
+  }
+  return (owner, mentions) => {
+    const selected = new Set();
+    for (const mention of mentions) {
+      const item = index.get(mention.targetType + ":" + mention.targetId);
+      if (item && item.legacyId !== owner && item.target.targetId !== owner) selected.add(item.target);
+    }
+    return formatMentionContext([...selected]);
+  };
+}
+
+function formatMentionContext(targets) {
   if (targets.length === 0) return null;
   return {
     mentions: targets,

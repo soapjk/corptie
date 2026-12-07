@@ -19,15 +19,24 @@ const binding = { bindingId: "binding:reliable", providerId: "provider:test", pr
 const input = () => ({ schemaVersion: 1, requestId: "reliable_request_1", createdAt: new Date().toISOString(), text: "Hello" });
 const digest = data => createHash("sha256").update(data).digest("hex");
 
-test("plain text reaches admission before a receipt read, and concurrent duplicates join it", async () => {
+for (const withImage of [false, true]) test(`fresh ${withImage ? "image" : "text"} reaches live admission before a receipt read, and concurrent duplicates join it`, async () => {
   const admitted = Promise.withResolvers();
   const releaseReceipt = Promise.withResolvers();
   const body = input();
+  if (withImage) body.images = [{ fileName: "test.png", dataBase64: "aGVsbG8=" }];
   let submissions = 0, reads = 0;
   const api = {
+    intentKeys: new Map([[identity.deviceId, new Set()]]),
+    session: async id => ({ sessionId: id, session: {} }),
+    images: { available: () => true, import: async () => ({ managedPath: "test.png" }) },
     pruneExpiredReceipts() {},
     reliableMessagesInFlight: new Map(), reliableAdmissions: new Map(), captureActiveMessageBinding: () => null,
-    admitReliableMessage: async id => { submissions++; admitted.resolve(id); },
+    admitReliableMessage: async (id, message, source, trace, release, fresh) => {
+      assert.equal(fresh, true);
+      assert.equal(message.images?.length ?? 0, withImage ? 1 : 0);
+      assert.equal(reads, 0);
+      submissions++; admitted.resolve(id);
+    },
     messageStore: {
       readReliableMessageIntent: async () => { reads++; return releaseReceipt.promise; },
       pruneExpiredReliableMessageReceipts: async () => {}
@@ -51,6 +60,7 @@ test("a timed out writer receipt does not queue a second lookup or dispatch a re
   });
   let admissions = 0;
   const api = {
+    intentKeys: new Map([[identity.deviceId, new Set()]]),
     reliableMessagesInFlight: new Map(), reliableAdmissions: new Map(), captureActiveMessageBinding: () => null,
     admitReliableMessage() { admissions++; throw cause; },
     messageStore: { readReliableMessageIntent() { assert.fail("receipt lookup already exhausted"); } }
@@ -116,6 +126,7 @@ test("fresh messages return their committed receipt while a single cleanup is ou
   let reads = 0, prunes = 0;
   const api = makeAPI(f.store);
   await api.schemaReady;
+  api.intentKeys.set(identity.deviceId, new Set());
   const read = api.messageStore.readReliableMessageIntent;
   api.messageStore = { ...api.messageStore,
     readReliableMessageIntent(...args) { reads++; return read(...args); },
@@ -391,16 +402,18 @@ test("same-clock-tick admissions preserve Session instruction order", async () =
 test("image import singleflight, conflict checks and revocation occur before durable admission", async () => {
   const f = await fixture();
   try {
-    let imports = 0, finish;
+    const started = Promise.withResolvers(), release = Promise.withResolvers();
+    let imports = 0;
     f.api.images = { available: () => true, import: async () => {
-      imports++; await new Promise(resolve => { finish = resolve; });
+      imports++; started.resolve(); await release.promise;
       return { managedPath: "chat-resources/image.png" };
     } };
     const body = { ...input(), images: [{ fileName: "image.png", dataBase64: "aGVsbG8=" }] };
     const first = f.api.reliableMessage(identity, "session:reliable", body);
     const second = f.api.reliableMessage(identity, "session:reliable", body);
     await assert.rejects(f.api.reliableMessage(identity, "session:reliable", { ...body, text: "Other" }), { code: "IDEMPOTENCY_CONFLICT" });
-    finish();
+    await started.promise;
+    release.resolve();
     assert.equal((await first).status, "accepted"); assert.equal((await second).status, "accepted"); assert.equal(imports, 1);
     const reordered = { ...body, images: [{ dataBase64: "aGVsbG8=", fileName: "image.png" }] };
     assert.equal((await f.api.reliableMessage(identity, "session:reliable", reordered)).status, "accepted");
@@ -429,6 +442,7 @@ test("a reliable channel decision returns its own receipt without querying a mes
   const body = { ...input(), text: "确认" };
   let decisions = 0;
   const api = {
+    intentKeys: new Map([[identity.deviceId, new Set()]]),
     reliableMessagesInFlight: new Map(), reliableAdmissions: new Map(), captureActiveMessageBinding: () => null,
     admitReliableMessage() {
       decisions++;
@@ -460,4 +474,33 @@ test("an explicit confirmation retry skips chat receipt lookup even after the re
   assert.equal(attempts, 1);
   assert.equal((await acceptReliableMessage(api, identity, "logical:one", body)).confirmation.requestId, "card-B");
   assert.equal(attempts, 2);
+});
+
+test("only a matching manual retry reopens the original binding-rejected delivery", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const {messageDomainHandlers} = await import("../src/store/messageDomainCommands.mjs");
+  const body = input(), sessionId = "session:reliable";
+  const sync = {clientMessageId:"desktop:original", commandId:body.requestId, createdAt:body.createdAt};
+  const first = await f.api.reliableMessage(identity, sessionId, body, undefined, sync);
+  const task = f.store.getAgentTask(first.messageId);
+  const deliveryId = "delivery:" + task.taskId;
+  f.store.updateAgentTask(task.taskId, {status:"failed", source:{...task.source, dispatchBlock:{code:"SESSION_BINDING_CHANGED"}}});
+  f.store.updateMessageDelivery(deliveryId, {status:"failed", attemptCount:1});
+  const receipt = () => messageDomainHandlers.readReliableMessageIntent(f.store, identity.deviceId, body.requestId, true).receipt;
+  assert.equal(receipt().status, "rejected");
+  const retry = {...sync, retryRejectedAt:receipt().updatedAt};
+  f.store.getLogicalSessionByLegacySessionId = () => ({activeBinding:{...binding,state:"active"}});
+  f.api.admitReliableMessage = (id, message, source) => f.store.runInTransaction(() =>
+    messageDomainHandlers.admitUserMessage(f.store, {sessionId:id, binding, source}));
+  const accepted = await f.api.reliableMessage(identity, sessionId, body, undefined, retry);
+  assert.equal(accepted.messageId, first.messageId);
+  assert.equal(f.store.getMessageDelivery(deliveryId).status, "queued");
+  assert.deepEqual(f.store.listQueuedAgentTasksForSession(sessionId).map(row => row.taskId), [task.taskId]);
+  const claimed = messageDomainHandlers.beginMessageDispatch(f.store, {sessionId, deliveryId, reference:binding,
+    startedAt:new Date().toISOString(), auditRecords:[]});
+  assert.equal(claimed.allowed, true);
+  assert.equal(claimed.delivery.messageId, first.messageId);
+  assert.equal(receipt().status, "accepted");
+  await assert.rejects(f.api.reliableMessage(identity, sessionId, body, undefined, retry), {code:"MESSAGE_RETRY_STATE_CHANGED"});
 });

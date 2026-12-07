@@ -416,7 +416,8 @@ test("real TLS route boundary and authenticated local approval", async () => {
     assert.equal((await call("/client/v1/projects/work%3Atwo/avatar", { token: creds.accessToken })).status, 404);
     assert.equal((await call(`${avatarRoute}?x=1`, { token: creds.accessToken })).status, 403);
     assert.equal((await call(avatarRoute, { token: creds.accessToken, method: "POST", value: {} })).status, 404);
-    for (const path of ["/settings", "/state/snapshot", "/internal/client-devices", "/sessions/x/messages"]) {
+    for (const path of ["/settings", "/state/snapshot", "/internal/client-devices", "/sessions/x/messages",
+      "/client/v1/sessions/session%3Atest/user-message-navigation"]) {
       assert.equal((await call(path, { token: creds.accessToken })).status, 404);
     }
     assert.equal((await call("/client/v1/me", { token: creds.accessToken, headers: { "x-corptie-agent-id": "a" } })).status, 403);

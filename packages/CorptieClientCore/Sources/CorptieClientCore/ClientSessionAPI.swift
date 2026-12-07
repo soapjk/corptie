@@ -656,13 +656,13 @@ public struct ClientSessionAPI: Sendable {
         let result: Result = try await read(request)
         guard result.status == "deleted", result.messageId == messageId else { throw ClientConnectionError.invalidResponse }
     }
-    public func userMessageNavigation(sessionId: String, cursor: String? = nil, direction: String = "older") async throws -> ClientUserMessageNavigationPage {
-        let query = [URLQueryItem(name: "direction", value: direction)]
-            + (cursor.map { [URLQueryItem(name: "cursor", value: $0)] } ?? [])
-        let value: ClientUserMessageNavigationPage = try await read(transport.endpoint.request(
-            path: ["client", "v1", "sessions", sessionId, "user-message-navigation"], query: query))
-        return try value.validated()
-    }
+//     public func userMessageNavigation(sessionId: String, cursor: String? = nil, direction: String = "older") async throws -> ClientUserMessageNavigationPage {
+//         let query = [URLQueryItem(name: "direction", value: direction)]
+//             + (cursor.map { [URLQueryItem(name: "cursor", value: $0)] } ?? [])
+//         let value: ClientUserMessageNavigationPage = try await read(transport.endpoint.request(
+//             path: ["client", "v1", "sessions", sessionId, "user-message-navigation"], query: query))
+//         return try value.validated()
+//     }
     public func quickMessages(sessionId: String) async throws -> ClientQuickMessageRecommendations {
         var request = try transport.endpoint.request(path: ["client", "v1", "sessions", sessionId, "quick-messages"])
         request.timeoutInterval = 8
@@ -799,12 +799,13 @@ public struct ClientSessionAPI: Sendable {
 
     public func sendSynchronized(using client: SessionSyncClient, sessionID: String, commandID: String,
                                  messageID: String, createdAt: String, text: String, images: [ClientDraftImage],
-                                 mentions: [ClientDraftMention], onProgress: (@Sendable (String) async -> Void)? = nil,
+                                 mentions: [ClientDraftMention], retryRejectedAt: String? = nil, onProgress: (@Sendable (String) async -> Void)? = nil,
                                  beforeSubmission: @Sendable () async throws -> Void)
         async throws -> ClientCommandReceipt {
         let ids = images.isEmpty ? [] : try await uploadImages(sessionId: sessionID, requestId: commandID,
                                                                images: images, onProgress: onProgress)
         var params: [String: ClientInspectorValue] = ["createdAt": .string(createdAt)]
+        if let retryRejectedAt { params["retryRejectedAt"] = .string(retryRejectedAt) }
         if !mentions.isEmpty {
             params["mentions"] = .array(mentions.map { .object(["targetType": .string($0.targetType),
                 "targetId": .string($0.targetId), "displayName": .string($0.displayName)]) })

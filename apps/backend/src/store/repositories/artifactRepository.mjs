@@ -221,14 +221,12 @@ export class ArtifactRepository {
         input.categoryPath ?? "", (input.tags ?? []).join(" "), (input.aliases ?? []).join(" "),
         (input.keywords ?? []).join(" ")];
       if (located) {
-        // Metadata-only updates keep body in SQLite instead of materializing it
-        // in JavaScript. Row lookup is by FTS rowid, not an UNINDEXED column.
         this.db.run(`UPDATE artifact_search_fts SET project_id=?,title=?,summary=?,kind=?,category_path=?,
-          tags=?,aliases=?,keywords=?${input.body == null ? "" : ",body=?"} WHERE rowid=?`,
-          [...values, ...(input.body == null ? [] : [input.body]), located.fts_rowid]);
+          tags=?,aliases=?,keywords=?,body='' WHERE rowid=?`,
+          [...values, located.fts_rowid]);
       } else {
         this.db.run(`INSERT INTO artifact_search_fts(artifact_id,project_id,title,summary,kind,category_path,
-          tags,aliases,keywords,body) VALUES(?,?,?,?,?,?,?,?,?,?)`, [input.artifactId,...values,input.body ?? ""]);
+          tags,aliases,keywords,body) VALUES(?,?,?,?,?,?,?,?,?,?)`, [input.artifactId,...values,""]);
         this.db.run("INSERT INTO artifact_search_rows(artifact_id,fts_rowid) VALUES(?,last_insert_rowid())", [input.artifactId]);
       }
       this.db.run("RELEASE artifact_search_update");
@@ -264,7 +262,7 @@ export class ArtifactRepository {
       `SELECT artifact_id, 1000 AS score FROM artifact_search_fts
        WHERE (? IS NULL OR project_id = ?) AND LOWER(
          title || ' ' || summary || ' ' || kind || ' ' || category_path || ' '
-         || tags || ' ' || aliases || ' ' || keywords || ' ' || body
+         || tags || ' ' || aliases || ' ' || keywords
        ) LIKE LOWER(?) LIMIT ?`,
       [projectId, projectId, `%${normalized}%`, boundedLimit]
     ).filter((row) => !seen.has(row.artifact_id));

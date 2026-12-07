@@ -40,7 +40,7 @@ export function approvalRequestIsCurrent(item, bindingId, input, source) {
 
 /** v1 text messaging + stop commands. Provider-neutral callbacks, durable at-most-once dispatch. */
 export class ClientSessionAPI {
-  constructor({ warmMessageSession = null, fork = null, preparations = null, providerSettings = null, chatCreation = null, searchPage = null, deleteUserMessage = null, cancelQueuedMessage = null, quickMessages = null, userMessageNavigation = null, messageStore, imageUploads = null, store, readWindow, send, stop, actions, resolveSession = id => id, readSession = null, composer = null, images = null, schedule = null, conversationCommands = null, taskCreation = null, projectDiscussion = null, markRead = null, readiness = null, usage = null, cachedAccountUsage = null, accountScope = null, entityCommands = null, respondToApproval = null, respondToUserInput = null, respondToSessionChannelRequest = null, onReceiptChanged = null, inspector = null, captureActiveMessageBinding = () => null, admitReliableMessage = null }) {
+  constructor({ warmMessageSession = null, fork = null, preparations = null, providerSettings = null, chatCreation = null, searchPage = null, deleteUserMessage = null, cancelQueuedMessage = null, quickMessages = null, /* userMessageNavigation = null, */ messageStore, imageUploads = null, store, readWindow, send, stop, actions, resolveSession = id => id, readSession = null, composer = null, images = null, schedule = null, conversationCommands = null, taskCreation = null, projectDiscussion = null, markRead = null, readiness = null, usage = null, cachedAccountUsage = null, accountScope = null, entityCommands = null, respondToApproval = null, respondToUserInput = null, respondToSessionChannelRequest = null, onReceiptChanged = null, inspector = null, captureActiveMessageBinding = () => null, admitReliableMessage = null }) {
     this.fork = fork;
     this.providerSettings = providerSettings;
     this.preparations = preparations;
@@ -61,7 +61,7 @@ export class ClientSessionAPI {
     this.schemaReady.catch(() => {});
     this.imageUploads = imageUploads ?? new ClientImageUploads(messageStore);
     this.quickMessageReader = quickMessages;
-    this.userMessageNavigationReader = userMessageNavigation;
+//     this.userMessageNavigationReader = userMessageNavigation;
     this.searchPage = searchPage;
     this.inspector = inspector;
     Object.assign(this, { store, readWindow, send, stop, actions, resolveSession, readSession, composer, images, schedule, conversationCommands });
@@ -197,14 +197,14 @@ export class ClientSessionAPI {
     return this.messageWindow(sessionId, { limit, anchor, around: around !== null });
   }
 
-  async userMessageNavigation(identity, sessionId, query) {
-    const resolved = await this.session(sessionId);
-    if (!this.userMessageNavigationReader) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
-    if ([...query.keys()].some(key => !["cursor", "direction"].includes(key))
-      || query.getAll("cursor").length > 1 || query.getAll("direction").length > 1) throw deviceError("INVALID_QUERY", 400);
-    return this.userMessageNavigationReader({ sessionId: resolved.sessionId,
-      cursor: query.get("cursor"), direction: query.get("direction") ?? "older" });
-  }
+//   async userMessageNavigation(identity, sessionId, query) {
+//     const resolved = await this.session(sessionId);
+//     if (!this.userMessageNavigationReader) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
+//     if ([...query.keys()].some(key => !["cursor", "direction"].includes(key))
+//       || query.getAll("cursor").length > 1 || query.getAll("direction").length > 1) throw deviceError("INVALID_QUERY", 400);
+//     return this.userMessageNavigationReader({ sessionId: resolved.sessionId,
+//       cursor: query.get("cursor"), direction: query.get("direction") ?? "older" });
+//   }
 
   async quickMessages(identity, sessionId) {
     const resolved = await this.session(sessionId);

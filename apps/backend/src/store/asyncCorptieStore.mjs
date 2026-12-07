@@ -1,8 +1,9 @@
 import { OrdinarySendPolicy } from "./ordinarySendPolicy.mjs";
 import { requiresFreshRead } from "./queryCachePolicy.mjs";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { Worker } from "node:worker_threads";
 import { resolve } from "node:path";
-import { AsyncQueryCache, invalidateDatabaseQueries } from "./queryCache.mjs";
+import { AsyncQueryCache, invalidateDatabaseQueries, observeRemoteDatabaseCommits } from "./queryCache.mjs";
 import { NamedDatabaseQueue } from "./namedDatabaseWorkerPort.mjs";
 import {
   storeDomainOperations, requireStoreDomainOperation, storeDomainError,
@@ -12,7 +13,10 @@ import {
 // No NativeDatabase/CorptieStore import is allowed here: even opening a database
 // connection, changing pragmas, or closing/checkpointing belongs to the Worker.
 export class AsyncCorptieStore {
+  #unobserve;
   #reads;
+  #contextReads;
+  #backgroundContext = new AsyncLocalStorage();
   #queryCache = new AsyncQueryCache();
   #writes;
   #pendingWrites = new Set();
@@ -50,6 +54,10 @@ export class AsyncCorptieStore {
       defaultProviderId: typeof options.defaultProviderId === "string" ? options.defaultProviderId : null
     }));
     this.#queryCache = new AsyncQueryCache(this.dbPath);
+    this.#unobserve?.();
+    this.#unobserve = observeRemoteDatabaseCommits(this.dbPath, ({ method, tables }) => {
+      if (this.#policy.committed(method, tables)) this.#options.onOrdinaryScopeChanged?.();
+    });
     this.#openQueues();
   }
 
@@ -57,7 +65,7 @@ export class AsyncCorptieStore {
     this.#queueGeneration++;
     const options = this.#options;
     const maintenance = new Set([
-      "readMemoryExtractionCandidates", "readLegacyMemoryClassificationPage", "readPendingArtifactSearchBodies",
+      "readMemoryExtractionCandidates", "readLegacyMemoryClassificationPage",
       "synchronizeMailboxQueuePage", "drainArtifactIndexJobs", "memorySchedulerFinishMemoryExtractionJob"
     ]);
     const interactive = new Set([
@@ -90,7 +98,9 @@ export class AsyncCorptieStore {
     };
     this.#reads = new NamedDatabaseQueue({ ...common, kind: "read", size: bounded(options.readConcurrency, 2, 1, 8),
       capacity: bounded(options.readQueueCapacity, 128, 1, 4096) });
-    this.#writes = new NamedDatabaseQueue({ ...common, kind: "write", size: 1,
+    this.#contextReads = new NamedDatabaseQueue({ ...common, kind: "read", activityPool: "context-read", size: 1,
+      capacity: bounded(options.readQueueCapacity, 128, 1, 4096) });
+    this.#writes = new NamedDatabaseQueue({ ...common, kind: "write", size: bounded(options.writeConcurrency, 2, 1, 8),
       capacity: bounded(options.writeQueueCapacity, 64, 1, 4096) });
   }
 
@@ -140,9 +150,9 @@ export class AsyncCorptieStore {
     this.#paused = true;
     this.#queueGeneration++;
     const reads = this.#reads, writes = this.#writes;
-    this.#suspending = Promise.all([reads?.close(options), writes?.close(options)]);
+    this.#suspending = Promise.all([reads?.close(options), this.#contextReads?.close(options), writes?.close(options)]);
     try { await this.#suspending; }
-    finally { this.#reads = null; this.#writes = null; this.#initializing = null; this.#suspending = null; }
+    finally { this.#contextReads = null; this.#reads = null; this.#writes = null; this.#initializing = null; this.#suspending = null; }
   }
 
   query(method, args = [], options = {}) {
@@ -150,7 +160,7 @@ export class AsyncCorptieStore {
     catch (error) { return Promise.reject(error); }
     if (!this.#reads || this.#paused || this.#closed) return Promise.reject(unavailable(this.#closed));
     try {
-      const reads = this.#reads;
+      const reads = this.#backgroundContext.getStore() ? this.#contextReads : this.#reads;
       const requestOptions = this.#requestOptions(options);
       validateStoreDomainArguments(requestOptions.runtimeConfiguration == null ? args : [args, requestOptions.runtimeConfiguration], this.#options.maximumInputBytes);
       if (options.signal?.aborted) return reads.request(method, args, requestOptions);
@@ -169,8 +179,11 @@ export class AsyncCorptieStore {
   }
 
   #policy = new OrdinarySendPolicy();
+  ordinaryDispatchEpoch(reference) { return this.#policy.dispatchEpoch(reference); }
   ordinaryMessageEpoch(reference) { return this.#policy.epoch(reference); }
   assertOrdinarySendAllowed(reference) { this.#policy.assertAllowed(reference); }
+  backgroundContextRead(load) { return this.#backgroundContext.run(true, load); }
+  observeContextTables(tables) { this.#policy.observe(tables); }
   prepareOrdinaryReference(load) { return this.#policy.prepare(load); }
 
   command(method, args = [], options = {}) {
@@ -239,7 +252,7 @@ export class AsyncCorptieStore {
   }
 
   #committed(notifications) {
-    if (this.#policy.committed(notifications?.method, notifications?.writeTables)) this.#options.onOrdinaryScopeChanged?.();
+    if (this.#policy.committed(notifications?.method, notifications?.writeTables, notifications?.authorityChanges)) this.#options.onOrdinaryScopeChanged?.();
     invalidateDatabaseQueries(this.dbPath, notifications?.method, notifications?.cacheSessionId, notifications?.writeTables);
     if (notifications?.productEvents?.length) this.#notify(this.#options.onQueueProductEvents, notifications.productEvents);
     if (notifications?.recoverProductEvents) this.#notify(this.#options.onQueueProductEvents, null);
@@ -256,6 +269,7 @@ export class AsyncCorptieStore {
 
   async close(options = {}) {
     this.#closed = true;
+    this.#unobserve?.();
     if (options.writeGraceMs == null) await Promise.allSettled(this.#pendingWrites);
     await this.suspend(options);
   }

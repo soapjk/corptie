@@ -69,15 +69,20 @@ export const messageDomainHandlers = Object.freeze({
   },
   readReliableMessageIntent(store, deviceId, requestId, syncTarget = false) {
     const messageId = `client:${createHash("sha256").update(`${deviceId}:${requestId}`).digest("hex")}`;
-    const record = syncTarget ? store.selectOne(`SELECT r.*, json_extract(op.source_json,'$.syncSessionId') AS syncSessionId
+    const record = syncTarget ? store.selectOne(`SELECT r.*, json_extract(op.source_json,'$.syncSessionId') AS syncSessionId,
+        CASE WHEN op.status='failed' AND op.target_turn_id IS NULL
+          AND json_extract(op.source_json,'$.dispatchBlock.code')='SESSION_BINDING_CHANGED'
+          AND d.status='failed' AND d.provider_turn_id IS NULL AND d.provider_acknowledged_at IS NULL
+          THEN d.updated_at END AS rejectedAt
       FROM client_message_receipts r LEFT JOIN agent_operations op ON op.task_id=? AND op.session_id=r.session_id
+      LEFT JOIN message_deliveries d ON d.message_id=op.task_id AND d.session_id=op.session_id
       WHERE r.device_id=? AND r.request_id=?`, [messageId, deviceId, requestId])
       : store.selectOne("SELECT * FROM client_message_receipts WHERE device_id=? AND request_id=?", [deviceId, requestId]);
     const deleted = Boolean(record && store.selectOne("SELECT 1 FROM deleted_user_messages WHERE session_id=? AND message_id=?", [record.session_id, messageId]));
     const commandConflict = Boolean(store.selectOne("SELECT request_id FROM client_command_receipts WHERE device_id=? AND request_id=?", [deviceId, requestId]));
     return { record, deleted, commandConflict, receipt: record ? {
-      schemaVersion: 1, requestId, sessionId: record.syncSessionId ?? record.session_id, kind: "send", status: "accepted",
-      errorCode: null, updatedAt: record.accepted_at, messageId
+      schemaVersion: 1, requestId, sessionId: record.syncSessionId ?? record.session_id, kind: "send", status: record.rejectedAt ? "rejected" : "accepted",
+      errorCode: record.rejectedAt ? "SESSION_BINDING_CHANGED" : null, updatedAt: record.rejectedAt ?? record.accepted_at, messageId
     } : null };
   },
   pruneExpiredReliableMessageReceipts(store, cutoff) {
@@ -89,7 +94,7 @@ export const messageDomainHandlers = Object.freeze({
     if (!input || typeof input !== "object") fail("MESSAGE_INPUT_INVALID", "Message input is required.", 400);
     if (input.source?.clientReceipt) {
       const receipt = input.source.clientReceipt;
-      const previous = messageDomainHandlers.readReliableMessageIntent(store, receipt.deviceId, receipt.requestId);
+      const previous = messageDomainHandlers.readReliableMessageIntent(store, receipt.deviceId, receipt.requestId, Boolean(receipt.retryRejectedAt));
       if (previous.deleted) fail("MESSAGE_DELETED", "Message was deleted.", 410);
       if (previous.commandConflict || previous.record && (previous.record.payload_hash !== receipt.payloadHash
           || previous.record.session_id !== input.sessionId)) fail("IDEMPOTENCY_CONFLICT");
@@ -99,6 +104,22 @@ export const messageDomainHandlers = Object.freeze({
         const delivery = store.getMessageDeliveryForMessage(previous.receipt.messageId);
         const task = store.getAgentTask(previous.receipt.messageId);
         if (!delivery || !task) fail("MESSAGE_RECEIPT_INCONSISTENT", "Committed message receipt has no durable work.", 500);
+        if (receipt.retryRejectedAt) {
+          if (receipt.retryRejectedAt !== previous.record.rejectedAt || task.source?.deleted || task.source?.withdrawnMessage
+              || delivery.bindingId !== input.binding.bindingId) fail("MESSAGE_RETRY_STATE_CHANGED");
+          const route = store.getLogicalSessionByLegacySessionId(input.sessionId);
+          const owner = store.getSession(input.sessionId);
+          if (!owner || owner.archived || owner.deletedAt || route?.archived || route?.transitionState
+              || route?.activeBinding?.state !== "active" || route.activeBinding.bindingId !== delivery.bindingId
+              || route.activeBinding.routingVersion !== input.binding.routingVersion) fail("STALE_WORKSPACE_ROUTE");
+          const {dispatchBlock, liveDispatchReserved, ...source} = task.source;
+          const queued = store.updateAgentTask(task.taskId, {status:"queued", startedAt:null, completedAt:null, lastError:null, source});
+          // This failure occurred before Provider submission. Release the old
+          // dispatch claim so the ordinary dispatcher can claim this same row.
+          const reopened = store.updateMessageDelivery(delivery.deliveryId,
+            {status:"queued", attemptCount:0, lastAttemptAt:null, lastError:null}, {manualBindingRetry:true});
+          return {inserted:true, delivery:reopened, task:queued, outbox:null};
+        }
         return { inserted: false, delivery, task, ...(input.source.syncCommandId ? {} : { message: store.getSessionItem(input.sessionId, previous.receipt.messageId) }), outbox: null };
       }
     }

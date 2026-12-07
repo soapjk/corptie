@@ -71,7 +71,9 @@ async function compactEventStorage({ dbPath, batchSize }) {
       const rows = store.selectAll(
         `SELECT rowid AS maintenance_rowid, type, payload_json
          FROM session_events NOT INDEXED
-         WHERE rowid > ? AND storage_version < 2
+         WHERE rowid > ? AND (storage_version < 2 OR (storage_version = 2
+             AND type IN ('turn.completed','turn.failed','turn.cancelled')
+             AND CASE WHEN json_valid(payload_json) THEN json_type(payload_json,'$.itemReferences') END = 'array'))
            AND json_extract(source_json, '$.type') = 'provider'
            AND type IN (
              'turn.completed', 'turn.failed', 'turn.cancelled',
@@ -114,8 +116,8 @@ async function compactEventStorage({ dbPath, batchSize }) {
     while (true) {
       store.db.run(
         `DELETE FROM ${deleteTarget}
-         WHERE rowid IN (
-           SELECT rowid FROM event_outbox
+         WHERE outbox_id IN (
+           SELECT outbox_id FROM event_outbox
            WHERE status = 'published' AND topic <> 'coordination-effects:v1' ORDER BY rowid ASC LIMIT ?
          )`,
         [outboxBatchSize]

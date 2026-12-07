@@ -204,14 +204,14 @@ export const projectWorkspaceDataHandlers={
   store.db.run('INSERT INTO child_startup_worktree_intents VALUES(?,?,?,?,?)',[startupId,targetPath,branchName,parentPath,repositoryId]);
   return true;
  },
- claimWorktreeForStartup(store,operationId,worktreeId,repositoryId){
+ claimWorktreeForStartup(store,operationId,worktreeId,repositoryId,{includeInventory=true}={}){
   const operation=store.selectOne('SELECT * FROM project_session_startup_operations WHERE startup_operation_id=?',[operationId]);
   const task=operation&&store.getTask(operation.task_id),tree=store.getGitWorktree(worktreeId);
   if(!operation||operation.state!=='allocated'||operation.repository_id!==repositoryId||!task||task.deletion_status||store.getTaskWorkspaceContext(task)?.repository?.id!==repositoryId||tree?.repositoryId!==repositoryId||tree.isMain)fail('START_READY_COMMIT_CONFLICT');
   if(tree.createdByStartupOperationId&&tree.createdByStartupOperationId!==operationId)fail('START_WORKTREE_COLLISION');
   store.db.run('UPDATE git_worktrees SET dedicated=1,created_by_startup_operation_id=? WHERE worktree_id=? AND repository_id=? AND (created_by_startup_operation_id IS NULL OR created_by_startup_operation_id=?)',[operationId,worktreeId,repositoryId,operationId]);
   if(store.db.getRowsModified()!==1)fail('START_WORKTREE_COLLISION');
-  return store.getGitWorktree(worktreeId);
+  return includeInventory ? store.getGitWorktree(worktreeId) : { worktreeId };
  },
 
  transitionWorktreeIntegrationJob(store,expected,patch){

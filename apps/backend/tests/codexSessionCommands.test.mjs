@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { OrdinarySendPolicy } from "../src/store/ordinarySendPolicy.mjs";
 import { createCodexSessionCommands } from "../src/adapters/codexSessionCommands.mjs";
 import { createCodexTurnDispatcher } from "../src/adapters/codexTurnDispatcher.mjs";
 import { validateConversationSendReceipt } from "../src/agent-provider/contracts.mjs";
@@ -61,6 +62,38 @@ test("ordinary Codex send starts while clearing the previous choice prompt is su
   } finally {
     clear.resolve();
     await send;
+  }
+});
+
+test("compatible catalog adoption during Codex resume preserves admission while a route switch revokes it", async () => {
+  const policy = new OrdinarySendPolicy();
+  const ref = {sessionId:"s", logicalSessionId:"logical", bindingId:"binding", providerSessionId:"native",
+    ordinaryTables:["sessions", "session_tool_catalog_materializations", "coordination_shadow_sessions"]};
+  const snapshot = {session:{}, logicalSession:{activeBinding:{bindingId:"binding", providerSessionId:"native"}}};
+  for (const [method, allowed] of [["adoptCompatibleSessionToolCatalogDefinition", true], ["prepareCoordinationShadowCreation", true], ["beginWorkspaceTransition", false]]) {
+    let starts = 0;
+    const epoch = policy.dispatchEpoch(ref);
+    const dispatcher = createCodexTurnDispatcher({
+      store:{readSessionExecutionContext:() => snapshot, clearActiveChoicePrompt:() => policy.committed("clearActiveChoicePrompt", ["sessions"])},
+      resolvePreparedWorkspaceRoute:() => ({}), bumpChoiceGeneration() {},
+      ensureCodexSessionPermissions:session => session, collaborationThreadOptionsForSession:() => ({}),
+      codexRuntime:{
+        ensureThreadResumed() {
+          const settle = policy.begin(method, [{logicalSessionId:"logical", providerBindingId:"binding"}]);
+          if (method === "prepareCoordinationShadowCreation") {
+            policy.committed(method, ["coordination_shadow_sessions"], {tables:["coordination_shadow_sessions"], keys:["logical:sibling"]});
+          } else policy.committed(method, ["session_tool_catalog_materializations"]);
+          settle?.();
+        },
+        startTurn() { starts++; return {turn:{id:"turn"}}; }
+      }
+    });
+    const send = dispatcher.sendCodexProviderMessage(ref, "hello", {assertDispatchCurrent() {
+      if (policy.dispatchEpoch(ref) !== epoch) throw Object.assign(new Error("Stale admission"), {code:"SESSION_BINDING_CHANGED"});
+    }});
+    if (allowed) assert.equal((await send).turnId, "turn");
+    else await assert.rejects(send, {code:"SESSION_BINDING_CHANGED"});
+    assert.equal(starts, allowed ? 1 : 0);
   }
 });
 

@@ -20,8 +20,10 @@ import { ClientDeviceGateway } from "../src/application/clientDeviceGateway.mjs"
 import { sessionSyncRequestId } from "../src/application/sessionSyncSocket.mjs";
 import { ClientSessionAPI } from "../src/application/clientSessionAPI.mjs";
 import { createSessionApplicationComposition } from "../src/application/sessionApplicationComposition.mjs";
+import { AsyncSessionContextReferenceService } from "../src/application/asyncSessionContextReferenceService.mjs";
 import { AsyncMemoryRecallService } from "../src/application/asyncMemoryRecallService.mjs";
 import { HubService } from "../src/application/hubService.mjs";
+import { createPublishedSessionContexts } from "../src/application/publishedSessionContexts.mjs";
 import { createRuntimeAgentWorkQueue } from "../src/runtime/runtimeAgentWorkQueue.mjs";
 import {testWorkerAt} from "./helpers/testWorkerAt.mjs";
 import assert from "node:assert/strict";
@@ -174,6 +176,60 @@ function reliableInput(f, requestId = "request-one", images = []) {
 
 const claim = (f, input, reference = f.reference) => f.store.beginMessageDispatch({ sessionId: input.sessionId,
   deliveryId: input.deliveryId, reference, startedAt: new Date().toISOString() });
+
+test("cold admission commits once, then first background publication releases the durable queue", async t => {
+  const f = await fixture({ bindRole: true });
+  t.after(f.close);
+  const { store } = f;
+  const { session, logical } = await store.getSessionReferenceData("logical");
+  const reference = { ...f.reference, metadata: { session, logicalRoute: logical } };
+  const first = Promise.withResolvers();
+  const inventory = () => store.backgroundContextRead(() => store.readContextSessionIds());
+  assert.deepEqual(await inventory(), [session.id]);
+  assert.ok((await store.readContextMentionTargets()).some(row => row.targetId === logical.logicalSessionId && row.legacyId === session.id));
+  let calls = 0, drain;
+  const catalog = { catalogVersion: "v1" };
+  const cache = createPublishedSessionContexts({ store, catalogService: { snapshot: () => catalog, listeners: new Set() },
+    resolveReference: async () => { await first.promise; return reference; },
+    sessionToolMetadata: () => ({}), toolHostService: { publishedAttachment: () => ({ fixture: true }) },
+    prepareMessage: ref => service.resolveMessageContext(ref, { preparingOrdinary: true, directUserIntentContext: null }),
+    published: id => queue.contextPublished(id), report: assert.fail });
+  t.after(() => cache.close());
+  const registry = { supports: () => true, invoke(_provider, _capability, _ref, _message, context) {
+    assert.match(context.sessionContext.prompt, /corptie_message_presentation/);
+    assert.deepEqual(context.publishedToolOptions, { fixture: true });
+    calls++;
+    return { turnId: "cold-turn", delivery: "accepted" };
+  } };
+  const service = createSessionApplicationComposition({ store, publishedContexts: cache, agentProviderRegistry: registry,
+    resolvePublishedMentions: cache.resolveMentions, mcpAssignmentRevisionForAgent: () => null,
+    resolveContextReferences: (id, options) => new AsyncSessionContextReferenceService({ store }).resolve(id, options),
+    sessionBindingRepository: { resolve: () => reference } });
+  const schedule = id => { drain = queue.drainAgentWork(id); };
+  const queue = createRuntimeAgentWorkQueue({ store, hasDispatchContext: ref => Boolean(cache.current(ref)),
+    scheduleAgentWorkDrain: schedule, providerDispatchDecision: () => ({ allowed: true, supportsNoTools: true }),
+    sendUnifiedSessionMessage: (...args) => operation.sendUnifiedSessionMessage(...args) });
+  const operation = createSessionMessageOperation({ store, requireSessionReference: () => reference,
+    sessionBindingReadinessProbe: { activeReference: () => reference, verify: () => ({ ready: true }) },
+    sessionApplicationService: service, agentProviderRegistry: registry, collaborationCore: { getAgentForSession: () => ({ agentId: session.agentId }) },
+    scheduleAgentWorkDrain: schedule, registerRuntimeQueuedWork: queue.registerRuntimeQueuedWork,
+    publishProviderEventOutbox() {}, decorateSessionForClient: () => ({ readiness: "ready" }),
+    providerTurnResponseWatchdog: { watch() {} }, emitEvent() {}, now: () => new Date().toISOString() });
+  cache.start();
+  const input = reliableInput(f);
+  const receipt = await operation.admitReliableMessage(session.id, input.content, input.source);
+  assert.equal(receipt.accepted, true);
+  await drain;
+  assert.equal((await store.getAgentTask(receipt.task.taskId)).status, "queued");
+  assert.equal(calls, 0);
+  first.resolve();
+  await cache.read(reference);
+  await drain;
+  assert.equal(calls, 1);
+  const replay = await operation.admitReliableMessage(session.id, input.content, input.source);
+  assert.equal(replay.task.taskId, receipt.task.taskId);
+  assert.equal(calls, 1);
+});
 
 test("active admission reserves one sender in its message transaction and leaves subsequent work queued", async t => {
   const f = await fixture({ bindRole: true });
@@ -515,7 +571,57 @@ test("reliable admission survives recovery and replay reconciles identical inten
   } finally { await f.close(); }
 });
 
-test("one writer serializes concurrent dispatch claims for a Session before Provider events arrive", async () => {
+test("diagnostics identify the transaction owner and the writer attempting BEGIN IMMEDIATE", async () => {
+  const { databaseActivity } = await import("../src/store/databaseWorkerActivity.mjs");
+  const gate = new Int32Array(new SharedArrayBuffer(4));
+  const f = await fixture({ writerGate: gate });
+  const owner = f.store.admitUserMessage(f.input("holding"));
+  let waiter;
+  try {
+    const deadline = Date.now() + 3000;
+    while (!Atomics.load(gate, 0) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(Atomics.load(gate, 0), 1);
+    waiter = f.store.setRuntimeState("contending", 1);
+    let workers;
+    do {
+      workers = databaseActivity(f.paths.dbPath);
+      if (workers.some(w => w.writeTransaction === "begin_immediate")) break;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    } while (Date.now() < deadline);
+    assert.ok(workers.some(w => w.method === "admitUserMessage" && w.writeTransaction === "acquired"));
+    assert.ok(workers.some(w => w.method === "setRuntimeState" && w.writeTransaction === "begin_immediate"));
+  } finally {
+    Atomics.store(gate, 0, 2);
+    Atomics.notify(gate, 0);
+    try { await Promise.all([owner, waiter]); } finally { await f.close(); }
+  }
+});
+
+test("independent writes commit while a writer is paused before BEGIN IMMEDIATE", async () => {
+  const gate = new Int32Array(new SharedArrayBuffer(4));
+  const f = await fixture({ writerGate: gate });
+  let first, successor;
+  try {
+    Atomics.store(gate, 0, 4);
+    first = f.store.setRuntimeState("ordered", 1);
+    const deadline = Date.now() + 3000;
+    while (Atomics.load(gate, 0) === 4 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(Atomics.load(gate, 0), 1);
+    successor = f.store.setRuntimeState("ordered", 2);
+    await f.store.setRuntimeState("independent", 3);
+    assert.equal(await f.store.getRuntimeState("independent"), 3);
+    assert.equal(await f.store.getRuntimeState("ordered"), null);
+  } finally {
+    Atomics.store(gate, 0, 2);
+    Atomics.notify(gate, 0);
+    try {
+      await Promise.all([first, successor]);
+      if (successor) assert.equal(await f.store.getRuntimeState("ordered"), 2);
+    } finally { await f.close(); }
+  }
+});
+
+test("SQLite serializes concurrent dispatch claims for a Session before Provider events arrive", async () => {
   const f = await fixture();
   try {
     const one = f.input("one"), two = f.input("two");

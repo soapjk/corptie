@@ -74,14 +74,8 @@ export const clientImageUploadDomainHandlers = Object.freeze({
     const now = Date.now();
     const row = upload(store, request, now);
     const input = request.input;
-    if (!input || Array.isArray(input) || input.schemaVersion !== 1
-      || Object.keys(input).some(key => !["schemaVersion", "offset", "dataBase64", "sha256"].includes(key))
-      || !Number.isSafeInteger(input.offset) || input.offset < 0 || typeof input.dataBase64 !== "string"
-      || !input.dataBase64.length || input.dataBase64.length > Math.ceil(imageUploadPolicy.chunkBytes / 3) * 4
-      || input.dataBase64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(input.dataBase64)) fail("INVALID_IMAGE_CHUNK", 400);
-    const data = Buffer.from(input.dataBase64, "base64");
-    if (!data.length || data.length > imageUploadPolicy.chunkBytes || data.toString("base64") !== input.dataBase64
-      || hash(data) !== input.sha256 || input.offset + data.length > row.byte_length) fail("INVALID_IMAGE_CHUNK", 400);
+    const data = Object.hasOwn(request, preparedChunk) ? request[preparedChunk] : decodeChunk(input);
+    if (!data || input.offset + data.length > row.byte_length) fail("INVALID_IMAGE_CHUNK", 400);
     const previous = store.selectOne("SELECT data FROM client_image_chunks WHERE device_id=? AND upload_id=? AND offset=?",
       [request.deviceId, request.uploadId, input.offset]);
     if (previous) {
@@ -137,6 +131,26 @@ export const clientImageUploadDomainHandlers = Object.freeze({
     return { removed: cleanupExpired(store, Date.now()) };
   }
 });
+
+const preparedChunk = Symbol("prepared upload chunk");
+
+export function prepareClientImageChunk(request) {
+  if (request && typeof request === "object") request[preparedChunk] = decodeChunk(request.input);
+}
+
+// A malformed chunk is rejected after the transaction checks the upload owner
+// and expiry, preserving the existing error precedence.
+function decodeChunk(input) {
+  if (!input || Array.isArray(input) || input.schemaVersion !== 1
+    || Object.keys(input).some(key => !["schemaVersion", "offset", "dataBase64", "sha256"].includes(key))
+    || !Number.isSafeInteger(input.offset) || input.offset < 0 || typeof input.dataBase64 !== "string"
+    || !input.dataBase64.length || input.dataBase64.length > Math.ceil(imageUploadPolicy.chunkBytes / 3) * 4
+    || input.dataBase64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(input.dataBase64)) return null;
+  const data = Buffer.from(input.dataBase64, "base64");
+  if (!data.length || data.length > imageUploadPolicy.chunkBytes || data.toString("base64") !== input.dataBase64
+    || hash(data) !== input.sha256) return null;
+  return data;
+}
 
 function assertWorker() {
   if (isMainThread) fail("STORE_WORKER_REQUIRED", 500);

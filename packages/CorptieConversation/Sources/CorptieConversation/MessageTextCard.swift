@@ -308,8 +308,8 @@ public struct MessageTextCard<Content: View>: View {
                     }
                 }
                 .overlay(alignment: .bottomLeading) {
-                    if role == .user, resend != nil || showFailure != nil {
-                        FailedMessageResendButton(resend: resend, showFailure: showFailure).id(messageID)
+                    if role == .user, resend != nil || showFailure != nil || status?.kind == .processingFailed || status?.kind == .deliveryFailed {
+                        FailedMessageResendButton(resend: resend, showFailure: showFailure, reason: status?.failureReason).id(messageID)
                     } else if role == .user, let status { UserMessageStatusIcon(status: status) }
                 }
                 .accessibilityValue(status?.detail(languageCode: Locale.current.language.languageCode?.identifier ?? "en") ?? "")
@@ -562,21 +562,42 @@ public struct ConversationMessageActions<Items: RandomAccessCollection>: View wh
 private struct FailedMessageResendButton: View {
     let resend: (() -> Void)?
     let showFailure: (() -> Void)?
+    let reason: String?
     private static let failureStatus = UserMessageStatusPresentation(authoritativeStatus: "failed", legacyStatus: nil)!
     @State private var confirming = false
 
     var body: some View {
         Button {
-            if resend != nil { confirming = true } else { showFailure?() }
+            if resend == nil, let showFailure { showFailure() } else { confirming = true }
         } label: {
-            UserMessageStatusIcon(status: Self.failureStatus)
+            UserMessageStatusGlyph(status: Self.failureStatus)
+                .frame(width: UserMessageStatusIcon.symbolSize, height: UserMessageStatusIcon.symbolSize)
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(resend == nil ? Text("请求未完成") : Text("发送失败，重发消息"))
-        .alert("确认重发这条消息？", isPresented: $confirming) {
+        #if os(macOS)
+        .popover(isPresented: $confirming) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(resend == nil ? "请求未完成" : "确认重发这条消息？").font(.headline)
+                if let reason { Text(reason).font(.caption).textSelection(.enabled) }
+                HStack {
+                    Button("取消") { confirming = false }
+                    if let showFailure { Button("查看详情") { confirming = false; showFailure() } }
+                    if let resend { Button("重发") { confirming = false; resend() } }
+                }
+            }
+            .padding(12)
+        }
+        #else
+        .alert(resend == nil ? "请求未完成" : "确认重发这条消息？", isPresented: $confirming) {
             Button("取消", role: .cancel) {}
             if let showFailure { Button("查看详情", action: showFailure) }
             if let resend { Button("重发", action: resend) }
+        } message: {
+            if let reason { Text(reason) }
         }
+        #endif
     }
 }

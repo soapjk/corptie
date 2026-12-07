@@ -197,7 +197,7 @@ final class SessionMessageController {
                     submissionSettled = true
                     storeDetail(timelineLocalOverlay.acknowledge(trimmed, images: images, localImages: localImages,
                         messageID: messageID, deliveryID: deliveryID, to: session, residentDetail: cachedDetail(session.id),
-                        now: Self.iso8601Formatter.string(from: Date()), failed: true, outcomeUnknown: failure.outcomeUnknown,
+                        now: failure.createdAt, failed: true, outcomeUnknown: failure.outcomeUnknown,
                         failureReason: error.localizedDescription), session.id)
                     commands.setSendFailure(error.localizedDescription, sessionID: session.id, messageID: messageID)
                     sendStatusMessage = nil
@@ -251,7 +251,11 @@ final class SessionMessageController {
             _ = try await messageSender.resend(baseURL: baseURL, sessionID: sessionID, messageID: messageID)
             if let detail = timelineLocalOverlay.removeSubmission(messageID: messageID, sessionID: sessionID,
                 from: cachedDetail(sessionID)) { storeDetail(detail, sessionID) }
-        } catch { ClientFailureDiagnostics.log(error, operation: "resend", sessionID: sessionID) }
+        } catch {
+            ClientFailureDiagnostics.log(error, operation: "resend", sessionID: sessionID)
+            commands.setSendFailure(error.localizedDescription, sessionID: sessionID, messageID: messageID)
+            lastError = error.localizedDescription
+        }
     }
 
     private static func isCollaborationConfirmationReply(_ text: String) -> Bool {

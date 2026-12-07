@@ -11,16 +11,27 @@ enum MacCredentialServices {
         directory: CorptieAppEnvironment.credentialDirectory.deletingLastPathComponent()
             .appendingPathComponent("LoopbackMessageOutbox", isDirectory: true),
         credentialStore: store, synchronizedSend: { record, messageID, beforeSubmission in
-            struct Body: Decodable { let text: String; let mentions: [ClientDraftMention]? }
+            struct ManagedImage: Decodable { let managedPath: String }
+            struct Body: Decodable { let text: String; let mentions: [ClientDraftMention]?; let images: [ManagedImage]? }
             var stage = "decodeDraft"
             do {
                 let body = try JSONDecoder().decode(Body.self, from: Data(record.text.utf8))
                 stage = "authenticate"
                 let transport = try await DesktopSessionSync.messageTransport()
+                let api = ClientSessionAPI(transport: transport)
+                stage = "resolveManagedImages"
+                var images: [ClientDraftImage] = []
+                for image in body.images ?? [] {
+                    guard let resource = try await api.image(sessionId: record.sessionID, managedPath: image.managedPath) else {
+                        throw ClientServiceFailure(statusCode: 404, code: "IMAGE_NOT_FOUND")
+                    }
+                    images.append(ClientDraftImage(fileName: URL(fileURLWithPath: image.managedPath).lastPathComponent, data: resource.data))
+                }
+                images.append(contentsOf: record.images)
                 stage = "submit"
-                let receipt = try await ClientSessionAPI(transport: transport).sendSynchronized(using: DesktopSessionSync.client(),
+                let receipt = try await api.sendSynchronized(using: DesktopSessionSync.client(),
                     sessionID: record.sessionID, commandID: record.id, messageID: messageID, createdAt: record.createdAt,
-                    text: body.text, images: record.images, mentions: body.mentions ?? [], beforeSubmission: beforeSubmission)
+                    text: body.text, images: images, mentions: body.mentions ?? [], retryRejectedAt: record.retryRejectedAt, beforeSubmission: beforeSubmission)
                 stage = "validateReceipt"
                 guard let id = receipt.messageId else { throw ClientConnectionError.invalidResponse }
                 return id

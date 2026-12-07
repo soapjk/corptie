@@ -1075,14 +1075,7 @@ final class BackendClient: ObservableObject {
         }
     }
 
-    func detailByMergingPendingMessages(_ detail: SessionTimelineSnapshot) -> SessionTimelineSnapshot {
-        let selectedSessionID = selectedSession?.id
-        let selectedCachedSessionID: String? = selectedSessionID.flatMap { selectedID in
-            cachedDetail(for: selectedID)?.id == detail.id ? selectedID : nil
-        }
-        guard let sessionID = sessions.first(where: {
-            ($0.external?.threadId ?? $0.id) == detail.id
-        })?.id ?? selectedCachedSessionID else { return detail }
+    func detailByMergingPendingMessages(_ detail: SessionTimelineSnapshot, sessionID: String) -> SessionTimelineSnapshot {
         return timelineLocalOverlay.reconcile(detail, for: sessionID)
     }
 

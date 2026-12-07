@@ -671,10 +671,6 @@ public actor SessionSyncClient {
             let slot = slots[.init(scope: "session", id: p.sessionID)]
             slot?.projection.view.rejectedCommands[id] = error
             slot?.projection.view.rejectedMessageIDs[id] = p.frame["params"]["clientMessageId"].text
-            if p.frame["params"]["clientMessageId"].text != nil {
-                slot?.projection.view.rejectedSendDates[id] = p.frame["params"]["createdAt"].text
-                    ?? Date.now.ISO8601Format()
-            }
             slot?.publish()
         }
         p.continuation.resume(returning: .init(commandID: id, sessionID: p.sessionID, status: status,

@@ -39,12 +39,16 @@ import { createProviderTerminalDomain } from "./providerTerminalDomain.mjs";
 import { createCoordinationDatabaseDomain } from "./coordinationDomainCommands.mjs";
 import { createProductEventDomain } from "./productEventDomain.mjs";
 import { createProviderEventDomain } from "./providerEventDomain.mjs";
-import { clientImageUploadDomainHandlers } from "./clientImageUploadDomain.mjs";
+import { prepareKnowledgeWrite } from "./knowledgeDomainReceipts.mjs";
+import { knowledgeDomainBundleOperations } from "./knowledgeDomainBundleContract.mjs";
+import { memoryUserDomainOperations } from "./memoryUserDomainContract.mjs";
+import { clientImageUploadDomainHandlers, prepareClientImageChunk } from "./clientImageUploadDomain.mjs";
 import { messageDomainHandlers } from "./messageDomainCommands.mjs";
 import { createSessionAbilityDomain } from "./sessionAbilityDomain.mjs";
 import { providerSessionLifecycleDomainHandlers } from "./providerSessionLifecycleDomain.mjs";
 import { getSessionReferenceData, getHistoricalSessionReferenceData, getCoordinationRequestForUserOperation } from "./sessionReferenceDomain.mjs";
 import { isMainThread, parentPort, workerData } from "node:worker_threads";
+import { trackOrdinaryAuthorityChanges } from "./ordinaryAuthorityChanges.mjs";
 import { CorptieStore } from "./corptieStore.mjs";
 import { requireStoreDomainOperation, storeDomainOperations, storeDomainError,
   validateStoreDomainArguments } from "./storeDomainContract.mjs";
@@ -56,6 +60,7 @@ if (isMainThread || !parentPort || !["read", "write"].includes(workerData?.kind)
 const store = new CorptieStore({ dbPath: workerData.dbPath, configPath: workerData.configPath,
   dataRoot: workerData.dataRoot, manageProcessEnvironment: false });
 let handlers;
+let collectAuthorityChanges;
 let refreshRuntimeConfiguration;
 let initialized = false;
 let gatewaySessions;
@@ -69,6 +74,7 @@ try {
   store.defaultProviderId = workerData.defaultProviderId ?? null;
   await store.initialize({ resolveDataPath: false, performMigrations: false,
     initializeRuntimeIndexes: false, readOnly: workerData.kind === "read" });
+if (workerData.kind === "write") collectAuthorityChanges = trackOrdinaryAuthorityChanges(store.db.database);
 const abilityHandlers = createSessionAbilityDomain(store);
 const productEvents = createProductEventDomain(store);
 const workProductEvents = {
@@ -358,6 +364,7 @@ function runDeferredWriteMaintenance() {
 if (initialized) parentPort.on("message", message => {
   if (message?.type !== "execute" || typeof message.requestId !== "string") return;
   let committed = false;
+  const timings = {};
   store.db.namedCommandActive = true;
   store.db.trackDependencies();
   notifications = { stateDirty: false, timelines: new Map(), items: new Map(), productEvents: [] };
@@ -368,6 +375,12 @@ if (initialized) parentPort.on("message", message => {
       message.method === "readStoreWriteReceipt" ? null : workerData.kind);
     validateStoreDomainArguments(message.runtimeConfiguration == null ? message.args : [message.args, message.runtimeConfiguration]);
     if (message.runtimeConfiguration != null) refreshRuntimeConfiguration(message.runtimeConfiguration);
+    if (operation.kind === "write") {
+      if (operation.method === "appendClientImageUpload") prepareClientImageChunk(message.args[0]);
+      else if (Object.hasOwn(knowledgeDomainBundleOperations, operation.method) || Object.hasOwn(memoryUserDomainOperations, operation.method)) {
+        prepareKnowledgeWrite(operation.method, message.args[0]);
+      }
+    }
     const execute = () => {
       if (message.method === "createUserMessageDelivery") assertMessageAdmission(message.args[0]);
       const result = handlers[operation.method]
@@ -402,12 +415,13 @@ if (initialized) parentPort.on("message", message => {
     const result = unchangedReceipt ?? (operation.kind === "write"
       ? store.runInTransaction(() => {
           const value = execute();
+          notifications.authorityChanges = collectAuthorityChanges(store.db.dependencies("write"));
           const beforeEncode = performance.now();
           try { encoded = JSON.stringify({ value }); } catch { encoded = null; }
           serializationMs = performance.now() - beforeEncode;
           recordStoreWriteReceipt(store, message.requestId, operation.method, encoded);
           return value;
-        })
+        }, { statement: workerData.databaseStatement, timings })
       : readSnapshot(execute));
     committed = operation.kind === "write" && !unchangedReceipt;
     const databaseMs = Math.round(performance.now() - started - serializationMs);
@@ -426,7 +440,7 @@ if (initialized) parentPort.on("message", message => {
         committed ? { committed: true, retryable: false } : {});
     }
     parentPort.postMessage({ type: "result", requestId: message.requestId, committed,
-      readTables: store.db.dependencies("read"), timings: { databaseMs, serializationMs: Math.round(serializationMs + performance.now() - beforePayload), resultBytes: payload.byteLength },
+      readTables: store.db.dependencies("read"), timings: { ...timings, databaseMs, serializationMs: Math.round(serializationMs + performance.now() - beforePayload), resultBytes: payload.byteLength },
       notifications: committed ? committedNotifications(message.method) : undefined, payload }, [payload.buffer]);
   } catch (error) {
     if (error?.databaseConnectionInvalid) {
@@ -438,7 +452,7 @@ if (initialized) parentPort.on("message", message => {
       parentPort.close();
       return;
     }
-    parentPort.postMessage({ type: "result", requestId: message.requestId, committed,
+    parentPort.postMessage({ type: "result", requestId: message.requestId, committed, timings,
       notifications: committed ? committedNotifications(message.method) : undefined,
       error: serializeError(error) });
   } finally { notifications = null; store.db.namedCommandActive = false; }
@@ -497,6 +511,6 @@ function committedNotifications(method) {
   if (feishuAssignmentsChanged) refreshGatewaySessions();
   const writeTables = store.db.dependencies("write");
   const stateProjectionChanged = writeTables ? writeTables.includes("state_sync_clock") || writeTables.includes("state_change_log") : true;
-  return { writeTables, stateProjectionChanged, feishuAssignmentsChanged,
-    stateDirty: !["advanceSessionErasure","drainSessionErasurePage","markSessionMessagesRead","drainArtifactIndexJobs","appendArtifactSearchBody"].includes(method) || notifications.stateDirty, timelines: [...notifications.timelines.values()].map(change => notifications.items.has(change.sessionId) ? {...change, items: [...notifications.items.get(change.sessionId).values()]} : change), productEvents: notifications.productEvents };
+  return { writeTables, authorityChanges: notifications.authorityChanges, stateProjectionChanged, feishuAssignmentsChanged,
+    stateDirty: !["advanceSessionErasure","drainSessionErasurePage","markSessionMessagesRead","drainArtifactIndexJobs"].includes(method) || notifications.stateDirty, timelines: [...notifications.timelines.values()].map(change => notifications.items.has(change.sessionId) ? {...change, items: [...notifications.items.get(change.sessionId).values()]} : change), productEvents: notifications.productEvents };
 }

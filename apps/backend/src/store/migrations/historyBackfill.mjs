@@ -10,7 +10,7 @@ import { TimelineMutationRepository } from "../repositories/timelineMutationRepo
 
 const events = "session-event-message-projections-v1";
 const mailbox = "mailbox-inputs-outside-conversation-v2";
-const navigation = "navigation-messages-v1";
+// const navigation = "navigation-messages-v1";
 const decision = "session-item-decision-type-v1";
 const bindings = "inbox-owner-bindings-v1";
 const tools = "late-tool-turn-owners-v1";
@@ -100,15 +100,16 @@ function* backfillPages(db, onResidentReady, onMessageTimesReady) {
   if (fixOwners) db.run(`CREATE TABLE IF NOT EXISTS history_tool_candidates(
     binding_id TEXT,session_id TEXT,item_id TEXT,old_turn TEXT,started_at TEXT,owner TEXT,ambiguous INTEGER DEFAULT 0,
     UNIQUE(binding_id,session_id,item_id))`);
-  const cleanMailbox = !done(mailbox), cleanNoise = !done(noise), fixDecisions = !done(decision), buildNavigation = !done(navigation);
-  if (cleanMailbox || cleanNoise || fixDecisions || buildNavigation || fixOwners) {
+  const cleanMailbox = !done(mailbox), cleanNoise = !done(noise), fixDecisions = !done(decision);
+  // const buildNavigation = !done(navigation);
+  if (cleanMailbox || cleanNoise || fixDecisions /* || buildNavigation */ || fixOwners) {
     const timeline = new TimelineMutationRepository({ getDatabase: () => db, selectOne, selectAll,
       scheduleSave() {}, notifyTimelineDirty() {} });
     yield* migrationPages(db,"history-items-merged-v1","session_items",(start,end) => {
       const rows = db.all(`SELECT i.rowid,i.id,i.session_id,i.turn_id,i.binding_id,i.created_at,i.type,(${LEGACY_PROVIDER_NOISE_WHERE}) AS noise,
-        CASE WHEN type='userMessage' THEN raw_metadata_json END AS metadata,
-        CASE WHEN type IN ('agentMessage','userMessage') AND COALESCE(presentation_role,'') NOT IN ('commentary','reasoning')
-             THEN substr(COALESCE(presentation_text,text,''),1,180) ELSE '' END AS preview
+        CASE WHEN type='userMessage' THEN raw_metadata_json END AS metadata
+        /* , CASE WHEN type IN ('agentMessage','userMessage') AND COALESCE(presentation_role,'') NOT IN ('commentary','reasoning')
+             THEN substr(COALESCE(presentation_text,text,''),1,180) ELSE '' END AS preview */
         , CASE WHEN type IN ('commandExecution','fileChange','mcpToolCall','webSearch') THEN
           (SELECT t.started_at FROM session_turns t WHERE t.session_id=i.session_id
             AND t.turn_id=i.turn_id AND t.binding_id=i.binding_id AND t.started_at>i.created_at) END AS misplaced_start
@@ -123,9 +124,9 @@ function* backfillPages(db, onResidentReady, onMessageTimesReady) {
           timeline.removeItem(row.session_id,row.id);
         } else if (fixDecisions && row.type === "approval") {
           db.run("UPDATE session_items SET type='choice' WHERE rowid=?",[row.rowid]);
-        } else if (buildNavigation && ["userMessage","agentMessage"].includes(row.type)) {
-          db.run("INSERT OR REPLACE INTO navigation_messages VALUES(?,?,?,?,?,?)",
-            [row.session_id,row.id,row.turn_id,row.created_at,row.type,row.preview]);
+//         } else if (buildNavigation && ["userMessage","agentMessage"].includes(row.type)) {
+//           db.run("INSERT OR REPLACE INTO navigation_messages VALUES(?,?,?,?,?,?)",
+//             [row.session_id,row.id,row.turn_id,row.created_at,row.type,row.preview]);
         } else if (fixOwners && row.misplaced_start) {
           db.run(`INSERT OR IGNORE INTO history_tool_candidates(binding_id,session_id,item_id,old_turn,started_at)
             VALUES(?,?,?,?,?)`,[row.binding_id,row.session_id,row.id,row.turn_id,row.misplaced_start]);
@@ -133,7 +134,7 @@ function* backfillPages(db, onResidentReady, onMessageTimesReady) {
       }
     },256);
     if (cleanMailbox) db.run("DELETE FROM legacy_mailbox_items");
-    for (const id of [mailbox,noise,decision,navigation]) {
+    for (const id of [mailbox,noise,decision /*, navigation */]) {
       db.run("DELETE FROM migration_row_progress WHERE id=?", [id]);
       finish(id);
     }

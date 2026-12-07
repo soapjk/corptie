@@ -6,7 +6,7 @@ export function rejectDevelopmentPreviewWrite({ request, response, url, developm
       "/state/snapshot", "/state/changes", "/state/events", "/session-timelines/revisions", "/provider-model-usage",
       "/projects", "/tasks", "/agents", "/workspaces", "/repositories", "/artifacts", "/resources", "/memories",
       "/automations", "/scheduled-tasks", "/scheduled-session-tasks"].includes(url.pathname)
-      || /^\/sessions\/[^/]+\/(stored-snapshot|history|timeline\/window|timeline\/changes|events|usage|quick-messages|user-message-navigation|context-references|images|resources|fork|worktree-detail)$/.test(url.pathname)
+      || /^\/sessions\/[^/]+\/(stored-snapshot|history|timeline\/window|timeline\/changes|events|usage|quick-messages|context-references|images|resources|fork|worktree-detail)$/.test(url.pathname)
       || /^\/sessions\/[^/]+\/mailbox(?:\/messages\/[^/]+)?$/.test(url.pathname)
       || /^\/sessions\/[^/]+\/detail(?:\/(events|capabilities))?$/.test(url.pathname)
       || /^\/sessions\/[^/]+\/detail\/receipts\/[A-Za-z0-9_-]{8,128}$/.test(url.pathname)
@@ -39,7 +39,7 @@ export function rejectUnavailableStoreRequest({
   if (!backendStoreReady && !(
     request.method === "GET"
     && (["/health", "/events", "/settings"].includes(url.pathname)
-      || (historyReadable && /^\/sessions\/[^/]+\/(stored-snapshot|history|timeline\/(window|changes)|user-message-navigation)$/.test(url.pathname))
+      || (historyReadable && /^\/sessions\/[^/]+\/(stored-snapshot|history|timeline\/(window|changes))$/.test(url.pathname))
       || (stateReadable && ["/first-run", "/sessions", "/state/snapshot", "/state/events", "/state/changes",
         "/session-timelines/revisions"].includes(url.pathname)))
   )) {

@@ -54,7 +54,6 @@ public struct SessionViewUpdate: Sendable {
     public internal(set) var rejectedCommands: [String: SessionSyncFailure] = [:]
     /// Original optimistic bubble for a rejection that predates turn assignment.
     public internal(set) var rejectedMessageIDs: [String: String] = [:]
-    var rejectedSendDates: [String: String] = [:]
     public internal(set) var textChangeBase: String?
     public internal(set) var textChangeIndex: Int?
     /// Only a contiguous update can patch an already presented row. An observer

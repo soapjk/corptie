@@ -672,19 +672,23 @@ struct SessionConversationSurface: View {
                 // quick-message/editor dock exposes the window backdrop.
                 if !compactComposer { WorkbenchStyle.canvas }
             }
-            .overlay(alignment: .leading) {
-                if !compactComposer, !showsWelcome, displayedTimelineSnapshot != nil {
-                    UserMessageNavigationRail(baseURL: backendClient.baseURL, sessionID: sessionId,
-                        active: acceptsPresentationUpdates, residentItems: displayedTimelineSnapshot?.items ?? [], navigate: navigateToUserMessage)
-                        .id(sessionId + ":" + (displayedTimelineSnapshot?.id ?? ""))
-                        .padding(.leading, 2)
-                        .padding(.top, topChromeClearance)
-                        .alert("无法定位消息", isPresented: Binding(get: { navigationError != nil },
-                            set: { if !$0 { navigationError = nil } })) {
-                            Button("好", role: .cancel) { navigationError = nil }
-                        } message: { Text(navigationError ?? "") }
-                }
-            }
+//             .overlay(alignment: .leading) {
+//                 if !compactComposer, !showsWelcome, displayedTimelineSnapshot != nil {
+//                     UserMessageNavigationRail(baseURL: backendClient.baseURL, sessionID: sessionId,
+//                         active: acceptsPresentationUpdates, residentItems: displayedTimelineSnapshot?.items ?? [], navigate: navigateToUserMessage)
+//                         .id(sessionId + ":" + (displayedTimelineSnapshot?.id ?? ""))
+//                         .padding(.leading, 2)
+//                         .padding(.top, topChromeClearance)
+//                         .alert("无法定位消息", isPresented: Binding(get: { navigationError != nil },
+//                             set: { if !$0 { navigationError = nil } })) {
+//                             Button("好", role: .cancel) { navigationError = nil }
+//                         } message: { Text(navigationError ?? "") }
+//                 }
+//             }
+            .alert("无法定位消息", isPresented: Binding(get: { navigationError != nil },
+                set: { if !$0 { navigationError = nil } })) {
+                Button("好", role: .cancel) { navigationError = nil }
+            } message: { Text(navigationError ?? "") }
 
     }
 

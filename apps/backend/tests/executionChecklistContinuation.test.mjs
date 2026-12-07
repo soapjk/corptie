@@ -47,6 +47,31 @@ async function fixture(t,provider='codex-app-server'){
   return {store,namedStore,agent,project,task,sessionId,logicalId,route,get events(){return committedProductEvents(store);},mailbox,checklists,repository,continuation,create,change,flush};
 }
 
+test('an unrelated terminal event completes while another connection holds the writer', async t => {
+  const f = await fixture(t);
+  // Start the central port before taking the lock.
+  await f.continuation.prepareEvent('TaskChanged', {taskId: f.task.id});
+  f.store.db.run('BEGIN IMMEDIATE');
+  try {
+    await f.continuation.onRuntimeEvent('AgentWorkCompleted', {sessionId: f.sessionId, turnId: 'unrelated'});
+  } finally { f.store.db.run('ROLLBACK'); }
+});
+
+test('a stale event cannot mutate runtime or publish wakeups after an intervening edit', async t => {
+  const f = await fixture(t);
+  const plan = await f.create();
+  const entry = {session: {id: f.sessionId}, event: {type:'turn.cancelled', turnId:'initial', payload:{reason:'user'}}};
+  const prepared = await f.continuation.prepareEvent('turn.settled', entry);
+  assert.equal(prepared.updates.length, 1);
+  const runtime = await f.repository.runtime(plan.planId);
+  await f.repository.saveRuntime(plan.planId, {...runtime, generation: runtime.generation + 1});
+  const effects = () => f.store.selectOne("SELECT count(*) AS count FROM coordination_effect_queue").count;
+  const before = effects();
+  assert.equal(await f.continuation.applyEvent(prepared), false);
+  assert.equal(effects(), before);
+  assert.equal((await f.repository.runtime(plan.planId)).state, runtime.state);
+});
+
 for(const provider of ['codex-app-server','claude-sdk','openclacky'])test(`${provider}: hidden unfinished plans enqueue once and never replay after recovery`,async t=>{
   const f=await fixture(t,provider),plan=(await f.create());(await f.change(plan,{action:'close'}));
   await Promise.all([f.continuation.reconcile(plan.planId),f.continuation.reconcile(plan.planId)]);

@@ -58,6 +58,17 @@ export class ToolHostService {
     };
   }
 
+  async publishedAttachment(providerId, context, record) {
+    if (!context.actorId || !this.registry.supports(providerId, AGENT_PROVIDER_CAPABILITIES.TOOL_HOST_ATTACH)) return {};
+    const plan = record?.exposurePlan;
+    const tools = plan?.providerDefinitions ?? TOOL_HOST_BOOTSTRAP_ABI_DEFINITIONS;
+    return this.registry.invoke(providerId, AGENT_PROVIDER_CAPABILITIES.TOOL_HOST_ATTACH, {
+      actorId: context.actorId, tools, mcpServers: {}, metadata: { ...context,
+        catalogVersion: record?.desiredCatalogVersion ?? this.catalog.snapshot().catalogVersion,
+        exposurePlanHash: plan?.exposurePlanHash ?? null, toolDeliverySurface: plan?.surface ?? null }
+    }, context);
+  }
+
   async prepareSession(providerId, context = {}, options = {}) {
     const supportsAttachment = this.registry.supports(providerId, AGENT_PROVIDER_CAPABILITIES.TOOL_HOST_ATTACH);
     const actorId = normalizedText(context.actorId);

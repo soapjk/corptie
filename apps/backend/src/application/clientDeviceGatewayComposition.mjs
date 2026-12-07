@@ -53,7 +53,7 @@ export function startClientDeviceGateway({
       searchPage: query => getTimelineReadPool().readUnifiedSearch({ query: query.toString() }), readWindow: readSessionTimelineWindow,
       cancelQueuedMessage: cancelQueuedUserMessage,
       deleteUserMessage,
-      userMessageNavigation: input => getTimelineReadPool().readUserMessageNavigation(input),
+//       userMessageNavigation: input => getTimelineReadPool().readUserMessageNavigation(input),
       quickMessages: sessionId => getTimelineReadPool().readQuickMessages({ sessionId }),
       inspector: new ClientInspectorAPI({ store, databaseStore: messageStore, recoverCoordinationShadow: (...args) => projectService.recoverCoordinationShadow?.(...args), controlCoordinationRequest: (...args) => projectService.controlCoordinationRequest?.(...args), resolveSession: requireAsyncSessionReference,
         abilities: sessionAbilityPreferences,
@@ -161,7 +161,7 @@ export function startClientDeviceGateway({
       }, pairedDeviceActor(identity)),
       images: {
         available: session => withResolvedSessionActions(session, agentProviderRegistry).capabilities?.canSendImages === true,
-        import: async (id, image) => chatResourceService.importImageData(await requireAsyncSessionReference(id),
+        import: async (id, image, reference) => chatResourceService.importImageData(reference ?? await requireAsyncSessionReference(id),
           Buffer.from(image.dataBase64, "base64"), image.fileName),
         read: async (id, managedPath) => chatResourceService.readImage(await requireAsyncSessionReference(id), managedPath),
         readResource: async (id, itemId, path) => chatResourceService.readMessageResource(await requireAsyncSessionReference(id), itemId, path)

@@ -152,7 +152,7 @@ extension BackendClient {
                 state.discardRetainedContext(for: Array(deleted))
                 detail = SessionTimelineSnapshotHistoryMerge.preservingLoadedHistory(snapshot: detail, resident: state.detail)
                 if !deleted.isEmpty { detail.items.removeAll { deleted.contains($0.id) } }
-                storeCachedDetail(detailByMergingPendingMessages(detail), for: session.id,
+                storeCachedDetail(detailByMergingPendingMessages(detail, sessionID: session.id), for: session.id,
                     timelineRevision: state.timelineRevision)
                 if selectedSession?.id == session.id, update.status == .live { selectedTimelineLoadError = nil }
                 if !firstPageDeadline.isCancelled {

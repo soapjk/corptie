@@ -205,7 +205,7 @@ test("published Outbox rows are removed after their in-process delivery succeeds
   }
 });
 
-test("Provider Session events replace projected item bodies with bounded references", () => {
+test("completed turns retain terminal metadata without duplicating projected items", () => {
   const oversized = "x".repeat(20_000);
   const payload = durableSessionEventPayload({
     type: "turn.completed",
@@ -215,10 +215,7 @@ test("Provider Session events replace projected item bodies with bounded referen
     }
   });
   assert.equal(payload.items, undefined);
-  assert.equal(payload.itemReferences.length, 1);
-  assert.equal(payload.itemReferences[0].id, "item:large");
-  assert.match(payload.itemReferences[0].contentHash, /^[a-f0-9]{64}$/);
-  assert.ok(payload.itemReferences[0].summary.length < oversized.length);
+  assert.deepEqual(payload, { status: "completed" });
 });
 
 test("production observe boundary receives the committed Session event and returns its durable receipt", async () => {

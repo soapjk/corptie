@@ -91,7 +91,7 @@ test("Assistant Sessions persist and resolve Provider-neutral context references
     for (const input of inputs) await value.service.create("assistant-session", input);
 
     assert.deepEqual(value.service.list("assistant-session").map((reference) => reference.targetType).sort(), [
-      "agent", "localFile", "session", "task", "webURL", "project"
+      "agent", "localFile", "project", "session", "task", "webURL"
     ]);
     const resolved = await value.service.resolve("assistant-session");
     assert.ok(resolved.prompt.includes(JSON.stringify(value.localPath)));

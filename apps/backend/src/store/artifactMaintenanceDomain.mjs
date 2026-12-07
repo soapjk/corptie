@@ -19,12 +19,11 @@ export function createArtifactMaintenanceDomain(store) {
     })
   };
   const writes = {
-    commitArtifactSearchBody: ({ artifactId, version, contentHash, body }) => {
+    indexArtifactMetadata: ({ artifactId, version }) => {
       const artifact = store.getArtifact(artifactId), selected = artifact ? store.getArtifactVersion(artifactId, artifact.approvedVersion ?? artifact.currentVersion) : null;
       if (!artifact || selected?.version !== version) return false;
-      if (typeof body !== "string" || Buffer.byteLength(body) > 262144) fail("ARTIFACT_INDEX_INPUT_TOO_LARGE");
       store.enqueueArtifactSearchDocument({ artifactId, projectId: artifact.projectId, title: artifact.title, summary: artifact.summary,
-        kind: artifact.kind, categoryPath: artifact.categoryPath, tags: artifact.tags, aliases: artifact.aliases, keywords: artifact.keywords, body }); return true;
+        kind: artifact.kind, categoryPath: artifact.categoryPath, tags: artifact.tags, aliases: artifact.aliases, keywords: artifact.keywords }); return true;
     },
     markArtifactMaintenanceComplete: kind => {
       const key = { search: "artifact-search-index:v1", orphanAudit: "artifact-orphan-audit:v1" }[kind];

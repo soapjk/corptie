@@ -30,7 +30,7 @@ register("updateRoleWithRegistrySkills updateRole deleteRole deleteAgent setAgen
 register("projectTaskUpdateProject projectTaskDeleteProject updateProject", id("project"));
 register("updateSessionAbilities activateSessionAbilityMentions resetStartupSessionBinding removeSessionApplicationBinding", reference);
 register("retireLogicalSessionWorkspace restoreLogicalSessionWorkspace beginSessionToolCatalogRefresh cancelSessionToolCatalogMaterialization", id("logical"));
-register("beginWorkspaceTransition freezeSessionRecoveryAttempt rebindActiveWorkspacePath commitManagedProviderWorkspaceProjection writeSessionToolCatalogDesired applySessionToolCatalogReceipt failSessionToolCatalogRefresh invalidateSessionToolCatalogAppliedProof markSessionToolCatalogRecoveryRequired adoptCompatibleSessionToolCatalogDefinition recordSessionToolCatalogPendingReceipt", reference);
+register("beginWorkspaceTransition freezeSessionRecoveryAttempt rebindActiveWorkspacePath commitManagedProviderWorkspaceProjection writeSessionToolCatalogDesired applySessionToolCatalogReceipt failSessionToolCatalogRefresh invalidateSessionToolCatalogAppliedProof markSessionToolCatalogRecoveryRequired recordSessionToolCatalogPendingReceipt", reference);
 register("retireRepositoryWorktreeSessions", ([workspace, bindings]) =>
   [resource("workspace", workspace), ...(bindings ?? []).flatMap(identity)], () => unavailable);
 register("upsertSession upsertManagedProviderSession", ([value]) => [resource("session", value?.id)]);
@@ -62,9 +62,9 @@ touchSessionProjectionDependency setRuntimeState acknowledgeProviderOutbox recor
 markProductEventPublished claimCoordinationEffect settleCoordinationEffect projectDispatchAudit
 stageStandaloneMemoryAudit settleStandaloneMemoryAudit commitMemoryInjection claimClientCommandReceipt
 settleClientCommandReceipt memorySchedulerEnqueueMemoryExtraction memorySchedulerBackfillMemorySourcePage
-recordArtifactSearchUsage appendArtifactSearchBody commitArtifactSearchBody
+recordArtifactSearchUsage indexArtifactMetadata
 pruneExpiredReliableMessageReceipts initializeReliableMessageSchema upsertTimelineItemProjection
-drainArtifactIndexJobs
+drainArtifactIndexJobs adoptCompatibleSessionToolCatalogDefinition setActiveChoicePrompt clearActiveChoicePrompt applyProviderChoicePrompt
 `, false);
 register("mcpUpdateAssignment coordinationCoreRegisterAgent", ([input]) => [resource("agent", input?.agentId)]);
 register("coordinationCoreRegisterRole", ([input]) => [resource("agent", input?.roleId)]);
@@ -98,8 +98,8 @@ reconcileInterruptedSkillInstallations importLegacyHistoryRepair importMissingPr
 failSessionRecoveryAttempt createAgent invalidateProviderSessionProjections sshWorkspaceRegisterConnection
 sshWorkspaceRegisterWorkspace sshWorkspaceRecordObservation sshWorkspaceRecordConnectionState
 taskSummaryComplete putProjectCodeReceipt changeClientInspectorMemory ensureAssistantAgent
-ensureFirstRunAssistantGreeting createSession closeSession renameSession setActiveChoicePrompt
-clearActiveChoicePrompt createTask createProject createWorkspace createUserMessageDelivery
+ensureFirstRunAssistantGreeting createSession closeSession renameSession
+createTask createProject createWorkspace createUserMessageDelivery
 updateMessageDelivery createSessionContextReference updateSessionContextReference
 deleteSessionContextReference transitionClientInteraction beginMessageDispatch settleDispatchTimeout
 recordMessageDispatchFailure completeParentStopMessage cancelQueuedUserMessage withdrawUnreceivedUserMessage
@@ -145,11 +145,11 @@ coordinationDecisionReconcilePlan coordinationDecisionRepairExisting coordinatio
 coordinationDecisionAnswer coordinationDecisionRecoverLegacyPage executionChecklistContinuationChanged
 executionChecklistContinuationSchedule executionChecklistContinuationReconcile
 executionChecklistContinuationDrive executionChecklistContinuationUpdate executionChecklistContinuationNotice
-executionChecklistContinuationPublish executionChecklistContinuationOnTurnSettled
+executionChecklistContinuationPublish executionChecklistContinuationApplyEvent
 executionChecklistContinuationOnDependencyChanged executionChecklistContinuationBindInstructionResume
 executionChecklistContinuationRetargetOperation executionChecklistContinuationBindDecisionAnswer
 executionChecklistContinuationRecordDeliveredChild executionChecklistContinuationPauseTurn
-executionChecklistContinuationRecover executionChecklistContinuationOnRuntimeEvent
+executionChecklistContinuationRecover
 sessionCollaborationCreateTask sessionCollaborationRelateTasks sessionCollaborationShareArtifact
 sessionCollaborationPrepareChildTasksBatch sessionCollaborationPrepareTaskCreation
 sessionCollaborationCompleteTaskCreation sessionCollaborationCompleteTaskStart
@@ -221,7 +221,7 @@ prepareArtifactRetiredRelocation prepareArtifactPublish prepareArtifactPublishAn
 prepareArtifactPage commitArtifactPage cancelArtifactPage commitArtifactEvidence stageChildArtifactCleanup
 collectChildArtifactCleanup claimChildArtifactCleanupFile finishChildArtifactCleanupFile
 recordChildArtifactCleanupFailure drainSessionErasurePage advanceSessionErasure replaySessionErasure
-applyProviderChoicePrompt reviseBoundTaskForActor persistCreatedProviderSession
+reviseBoundTaskForActor persistCreatedProviderSession
 commitCreatedSessionReservation releaseLiveQueuedMessage decideRuntimeQueueOperation recordRuntimeQueueBlock
 rerouteRuntimeQueueOperation endMessageReceiptWait recoverRuntimeQueueOperation claimRuntimeQueueOperation
 claimIdleUserDispatch prepareRuntimeQueueDispatch claimPreparedProjectSessionLaunch
@@ -233,9 +233,18 @@ for (const name of storeDomainOperationInventory.writes) {
 }
 if (rules.size !== storeDomainOperationInventory.writes.length) throw new Error("Obsolete ordinary send policy");
 
+// Compound commands may also change authorization without a resource ID at admission.
+const authorityTables = new Set([
+  "memories", "session_context_references",
+  "provider_thread_bindings", "logical_sessions", "session_capability_grants", "session_ability_preferences",
+  "session_ability_activations", "mcp_server_registry", "mcp_server_package_versions", "agent_skill_links",
+  "skill_registry", "session_tool_catalog_materializations", "coordination_requests", "coordination_shadow_sessions"
+]);
+
 export class OrdinarySendPolicy {
   scopes = new Map();
   tables = new Map();
+  globalAuthority = new Map();
   capture = new AsyncLocalStorage();
   revision = 0;
   uncertainRevision = 0;
@@ -249,6 +258,7 @@ export class OrdinarySendPolicy {
     const start = this.revision;
     const dependencies = { tables: new Set() };
     const ref = await this.capture.run(dependencies, load);
+    this.observe(dependencies.tables);
     ref.ordinaryTables = [...dependencies.tables];
     const epoch = this.epoch(ref);
     if (epoch > start || epoch === null) {
@@ -262,13 +272,22 @@ export class OrdinarySendPolicy {
     return ref;
   }
 
-  epoch(ref) {
+  dispatchEpoch(ref) {
     let version = this.uncertainRevision;
     for (const key of referenceKeys(ref)) {
       const scope = this.scopes.get(key);
       if (scope?.pending.size) return null;
       version = Math.max(version, scope?.version ?? 0);
     }
+    for (const table of ref.ordinaryTables ?? []) {
+      if (authorityTables.has(table)) version = Math.max(version, this.globalAuthority.get(table) ?? 0);
+    }
+    return version;
+  }
+
+  epoch(ref) {
+    let version = this.dispatchEpoch(ref);
+    if (version === null) return null;
     for (const table of ref.ordinaryTables ?? []) version = Math.max(version, this.tables.get(table) ?? 0);
     return version;
   }
@@ -305,7 +324,7 @@ export class OrdinarySendPolicy {
     };
   }
 
-  committed(method, tables) {
+  committed(method, tables, authorityChanges) {
     if (rules.get(method)?.scope === false) return false;
     if (!tables) {
       this.uncertainRevision = ++this.revision;
@@ -314,7 +333,15 @@ export class OrdinarySendPolicy {
     if (!tables.length || method === "archiveSession") return false;
     // Compound commands can also update resources outside their primary scope.
     const version = ++this.revision;
-    for (const table of tables) this.tables.set(table, version);
+    for (const table of tables) {
+      this.tables.set(table, version);
+      if (authorityTables.has(table) && !authorityChanges?.tables?.includes(table)) this.globalAuthority.set(table, version);
+    }
+    for (const key of authorityChanges?.keys ?? []) {
+      const scope = this.scopes.get(key) ?? {pending:new Map(), version:0};
+      scope.version = version;
+      this.scopes.set(key, scope);
+    }
     return true;
   }
 }

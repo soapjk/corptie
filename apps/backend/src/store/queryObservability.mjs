@@ -1,4 +1,4 @@
-import { threadId, isMainThread } from "node:worker_threads";
+import { threadId, isMainThread, workerData } from "node:worker_threads";
 import { createHash } from "node:crypto";
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
 
@@ -18,6 +18,10 @@ export class SqliteQueryObservability {
     const startedAt = performance.now();
     let rowCount = 0;
     let estimatedResultBytes = 0;
+    const normalizedSql = normalizeSql(sql);
+    const fingerprint = createHash("sha256").update(normalizedSql).digest("hex").slice(0, 16);
+    const statement = workerData?.databaseStatement;
+    const previous = statement && Atomics.exchange(statement, 0, BigInt("0x" + fingerprint));
     try {
       return execute({
         addRow: (row) => {
@@ -30,8 +34,9 @@ export class SqliteQueryObservability {
         }
       });
     } finally {
+      if (statement) Atomics.store(statement, 0, previous);
       this.record({
-        sql,
+        sql, normalizedSql, fingerprint,
         source,
         operation,
         durationMilliseconds: performance.now() - startedAt,
@@ -41,9 +46,8 @@ export class SqliteQueryObservability {
     }
   }
 
-  record({ sql, source, operation, durationMilliseconds, rowCount, estimatedResultBytes }) {
-    const normalizedSql = normalizeSql(sql);
-    const fingerprint = createHash("sha256").update(normalizedSql).digest("hex").slice(0, 16);
+  record({ sql, source, operation, durationMilliseconds, rowCount, estimatedResultBytes,
+    normalizedSql = normalizeSql(sql), fingerprint = createHash("sha256").update(normalizedSql).digest("hex").slice(0, 16) }) {
     const key = `${operation}\0${fingerprint}\0${source}`;
     let metric = this.metrics.get(key);
     if (!metric) {
@@ -130,6 +134,8 @@ export function queryCallerSource(stack = new Error().stack) {
   const lines = String(stack ?? "").split("\n").slice(1);
   const caller = lines.find((line) =>
     !line.includes("queryObservability.mjs")
+    && !line.includes("Object.selectAll (")
+    && !line.includes("Object.selectOne (")
     && !line.includes("CorptieStore.selectAll")
     && !line.includes("CorptieStore.selectOne")
     && !line.includes("CorptieStore.iterate")

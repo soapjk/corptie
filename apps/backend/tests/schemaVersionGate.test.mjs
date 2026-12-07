@@ -34,6 +34,23 @@ test("a current schema version skips the migration pass on the next open", async
     await store.initialize();
     // migrate() is the whole pass; on a current database it must be a no-op.
     assert.equal(store.migrate(), false, "migrate must skip when the stored version is current");
+    const navigationObjects = () => store.selectAll(
+      "SELECT name FROM sqlite_master WHERE name IN ('navigation_messages','navigation_insert','navigation_update','navigation_delete')"
+    );
+    assert.deepEqual(navigationObjects(), []);
+    store.db.run(`CREATE TABLE navigation_messages(preview TEXT);
+      CREATE TRIGGER navigation_insert AFTER INSERT ON session_items BEGIN SELECT 1; END;
+      CREATE TRIGGER navigation_update AFTER UPDATE ON session_items BEGIN SELECT 1; END;
+      CREATE TRIGGER navigation_delete AFTER DELETE ON session_items BEGIN SELECT 1; END;
+      INSERT INTO data_migrations VALUES ('navigation-messages-v1', CURRENT_TIMESTAMP);
+      PRAGMA user_version = 33;`);
+    assert.equal(store.migrate(), true);
+    assert.deepEqual(navigationObjects(), []);
+    assert.equal(store.selectOne("SELECT 1 FROM data_migrations WHERE migration_id='navigation-messages-v1'"), null);
+    store.db.run("CREATE INDEX idx_session_events_cursor ON session_events(session_id, sequence)");
+    store.db.run("PRAGMA user_version = " + (EXPECTED_SCHEMA_VERSION - 1));
+    assert.equal(store.migrate(), true);
+    assert.equal(store.selectOne("SELECT 1 FROM sqlite_master WHERE name='idx_session_events_cursor'"), null);
     store.db.run("DROP INDEX idx_artifact_audit_page");
     store.db.run("PRAGMA user_version = 31");
     assert.equal(store.migrate(), true);

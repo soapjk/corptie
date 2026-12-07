@@ -80,6 +80,7 @@ import { createSessionForkOperations } from "./application/sessionForkOperations
 import { createForkWorktree } from "./runtime/forkWorktree.mjs";
 import { createSessionReadinessProjection } from "./application/sessionReadinessProjection.mjs";
 import { createAutomaticSessionRecovery } from "./application/automaticSessionRecovery.mjs";
+import { createPublishedSessionContexts } from "./application/publishedSessionContexts.mjs";
 import { SessionBindingReadinessProbe } from "./application/sessionBindingReadinessProbe.mjs";
 import { createSessionMessageOperation } from "./application/sessionMessageOperation.mjs";
 import { SessionStateDiagnostics } from "./application/sessionStateDiagnostics.mjs";
@@ -378,6 +379,7 @@ const stateSyncPublisher = createStateSyncPublisher({
 });
 const { stateSyncClients, writeStateSyncFrame, publishStateChangesIfNeeded, scheduleStateSyncPublish } = stateSyncPublisher;
 let stateSyncService = null;
+let publishedContexts;
 let sessionBindingReadinessProbe = null;
 let backendStoreReady = false;
 let historyReadable = false;
@@ -450,7 +452,10 @@ const storeSettings = new StoreSettings({
   environmentName
 });
 const domainStore = new AsyncCorptieStore({ maintainQuickMessageIndex: true,
-  onOrdinaryScopeChanged: () => sessionBindingReadinessProbe?.scheduleOpenScopeRefresh(),
+  onOrdinaryScopeChanged: () => {
+    publishedContexts?.changed();
+    sessionBindingReadinessProbe?.scheduleOpenScopeRefresh();
+  },
   onQueueProductEvents: ids => {
     if (developmentPreview) return;
     if (ids) return getProductEventPublisher().publishPendingIds(ids);
@@ -1534,7 +1539,17 @@ const legacySessionHistoryRepairService = new LegacySessionHistoryRepairService(
     .map(({ id }) => [id, reference => agentProviderRegistry.invoke(id,
       AGENT_PROVIDER_CAPABILITIES.TURN_HISTORY_RECONCILE, reference)]))
 });
+publishedContexts = createPublishedSessionContexts({
+  store: domainStore, catalogService: hostToolCatalog, sessionToolMetadata, toolHostService,
+  resolveReference: id => requireAsyncSessionReference(id, { includeLogicalRoute: true, prepareMessage: true }),
+  prepareMessage: ref => sessionApplicationService.resolveMessageContext(ref, { preparingOrdinary: true, directUserIntentContext: null }),
+  prepareHistory: (ref, range) => sessionApplicationService.prepareProviderHistory(ref, range),
+  published: id => contextPublished(id),
+  retired: id => sessionContextReferenceService.maintainFileWatches(id, []),
+  report: (error, sessionId) => logError("session.context-publication", error, { stage: "prepare", sessionId })
+});
 const sessionApplicationService = createSessionApplicationComposition({
+  publishedContexts, resolvePublishedMentions: publishedContexts.resolveMentions,
   chatResourceService, turnObservability, erasureDirectory: () => join(dataLocation.layout.stateDirectory, "session-erasures"),
   readVerificationContext:id=>verificationBudgetService.contextForSession(id),
   store: domainStore, readSettings: () => storeSettings.settings(), agentProviderRegistry,
@@ -1639,15 +1654,10 @@ sessionBindingReadinessProbe = new SessionBindingReadinessProbe({
       const epoch = domainStore.ordinaryMessageEpoch(reference);
       if (prepareMessage && epoch !== null && reference.preparedMessagePolicy && !reference.metadata.providerMetadata?.historyHandoff) {
         reference.ordinaryScopeEpoch = epoch;
-        try {
-          const scope = await domainStore.readOrdinaryMessageScope(reference.sessionId, false);
-          if (scope) {
-            const sessionContext = await sessionApplicationService.prepareOrdinaryMessage(reference);
-            reference.ordinaryDispatch = { sessionContext, epoch, busy: scope.busy };
-          }
-        } catch (error) {
-          logError("session.prepare-ordinary-message", error, { sessionId: reference.sessionId, stage: "open" });
-        }
+        const snapshot = publishedContexts.current(reference);
+        reference.waitingForContext = !snapshot;
+        const scope = snapshot && await domainStore.readOrdinaryMessageScope(sessionId, false);
+        if (scope) reference.ordinaryDispatch = { epoch, busy: scope.busy };
       }
       return { ...reference, readinessRuntimeEpoch: readSessionRuntimeEpoch(reference) };
     };
@@ -2153,9 +2163,10 @@ const feishuGateway = new FeishuGatewayManager({
 });
 
 const {
-  registerRuntimeQueuedWork, forgetRuntimeQueuedWork, moveRuntimeQueuedWork,
+  registerRuntimeQueuedWork, forgetRuntimeQueuedWork, moveRuntimeQueuedWork, contextPublished,
   admitActiveUserMessage, receiveLiveProviderEvent, withLiveQueueRemoval, releaseLiveReceiptWait, closeLiveWrites, runtimeQueuePosition, drainAgentWork, tickAgentWorkQueue
 } = createRuntimeAgentWorkQueue({
+  hasDispatchContext: ref => Boolean(publishedContexts.current(ref)),
   store: domainStore, collaborationCore, sessionChannelService, channelMailbox, sessionMailbox,
   publishLiveTerminal: stateSyncPublisher.publishLiveTerminal,
   providerDispatchDecision: (item, session) => {
@@ -3049,6 +3060,7 @@ domainStore.setStateDirtyListener(impact => {
   if (impact.coordinationEffects && !developmentPreview && backendStoreReady) void drainCoordinationEffects().catch(error => logError("coordination.effects", error));
 });
 domainStore.setTimelineDirtyListener(({ items, ...change }) => {
+  sessionContextReferenceService.referencedTimelineChanged(change.sessionId, id => publishedContexts.sourceChanged(id));
   if (items?.length && !developmentPreview) feishuGateway.forwardUpdate(change.sessionId, items);
   return scheduleTimelineChangePublish(change);
 });
@@ -3201,6 +3213,7 @@ function startBackendRuntime() {
     console.log("[development-preview] read-only browsing; recovery, providers, schedules and integrations disabled");
     return;
   }
+  publishedContexts.start();
   codexQuotaMonitor.start();
   firstScreenMaintenance.run(() => trackStartupMaintenance(replayPendingProductEvents()));
   firstScreenMaintenance.run(() => trackStartupMaintenance(restoreTurnExecutionProbes()));
@@ -3346,7 +3359,7 @@ const shutdownBackend = createBackendShutdown({
     await handleCommittedProviderTerminalLifecycle.close();
     await providerEventPublisher.close();
   },
-  closeDomainEffects: async () => { await closeLiveWrites(); await closeCoordinationEffects(); await closeKnowledgeEffects(); },
+  closeDomainEffects: async () => { publishedContexts.close(); await closeLiveWrites(); await closeCoordinationEffects(); await closeKnowledgeEffects(); },
   closeTimelineReadPool: closeInteractiveReadPools, domainStore, dataRootMigrationCoordinator,
   backendDataRootOwnership
 });

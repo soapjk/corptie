@@ -78,7 +78,6 @@ export class HostToolCatalog {
   constructor(namespaces = [], options = {}) {
     this.hostToolContractRevision = normalizedText(options.hostToolContractRevision)
       ?? TOOL_HOST_CONTRACT_REVISION;
-    this.cachedSnapshot = null;
     this.toolsByName = new Map();
     this.names = new Map();
     this.#register({
@@ -93,11 +92,17 @@ export class HostToolCatalog {
       }
     }, true);
     assertBootstrapAbi();
-    for (const namespace of namespaces) this.register(namespace);
+    for (const namespace of namespaces) this.#register(namespace, false);
+    this.cachedSnapshot = this.#buildSnapshot();
   }
 
+  listeners = new Set();
+
   register(namespace) {
-    return this.#register(namespace, false);
+    this.#register(namespace, false);
+    this.cachedSnapshot = this.#buildSnapshot();
+    for (const notify of this.listeners) notify();
+    return this;
   }
 
   #register(namespace, allowBootstrap) {
@@ -117,13 +122,14 @@ export class HostToolCatalog {
         "Only the Tool Host may define bootstrap tools; capability namespaces must remain deferred."
       );
     }
-    this.cachedSnapshot = null;
+    const claimed = new Map();
+    const entries = [];
     for (const rawDefinition of namespace.tools) {
       const definition = freezeDefinition(structuredClone(normalizedDefinition(rawDefinition)));
       const canonicalName = definition.name;
       const aliases = normalizedAliases(rawDefinition?.aliases);
-      this.#claimName(canonicalName, canonicalName);
-      for (const alias of aliases) this.#claimName(alias.name, canonicalName);
+      this.#claimName(claimed, canonicalName, canonicalName);
+      for (const alias of aliases) this.#claimName(claimed, alias.name, canonicalName);
       const registered = Object.freeze({
         id,
         canonicalName,
@@ -146,8 +152,12 @@ export class HostToolCatalog {
           ? namespace.authorizeExecute
           : (typeof namespace.authorize === "function" ? namespace.authorize : null)
       });
-      this.toolsByName.set(canonicalName, registered);
-      for (const alias of aliases) this.toolsByName.set(alias.name, registered);
+      entries.push(registered);
+    }
+    for (const [name, owner] of claimed) this.names.set(name, owner);
+    for (const entry of entries) {
+      this.toolsByName.set(entry.canonicalName, entry);
+      for (const alias of entry.aliases) this.toolsByName.set(alias.name, entry);
     }
     return this;
   }
@@ -230,7 +240,10 @@ export class HostToolCatalog {
   }
 
   snapshot() {
-    if (this.cachedSnapshot?.hostToolContractRevision === this.hostToolContractRevision) return this.cachedSnapshot;
+    return this.cachedSnapshot;
+  }
+
+  #buildSnapshot() {
     const canonical = this.#canonicalEntries().map((entry) => ({
       canonicalName: entry.canonicalName,
       domainId: entry.domainId,
@@ -275,7 +288,7 @@ export class HostToolCatalog {
         sourceIds: Object.freeze([...new Set(entries.map((entry) => entry.source.sourceId))].sort())
       }));
     }
-    this.cachedSnapshot = Object.freeze({
+    return Object.freeze({
       catalogVersion,
       catalogContractVersion,
       hostToolContractRevision: this.hostToolContractRevision,
@@ -289,7 +302,6 @@ export class HostToolCatalog {
       bootstrap: Object.freeze([TOOL_CATALOG_SEARCH, TOOL_DOMAIN_LOAD]),
       domains: Object.freeze(domains)
     });
-    return this.cachedSnapshot;
   }
 
   async execute(input = {}) {
@@ -313,17 +325,17 @@ export class HostToolCatalog {
     return [...new Map([...this.toolsByName.values()].map((entry) => [entry.canonicalName, entry])).values()];
   }
 
-  #claimName(nameValue, canonicalName) {
+  #claimName(claimed, nameValue, canonicalName) {
     const name = requiredText(nameValue, "tool.name");
     const key = name.toLocaleLowerCase();
-    const existing = this.names.get(key);
+    const existing = claimed.get(key) ?? this.names.get(key);
     if (existing) {
       const error = catalogError("TOOL_CATALOG_NAME_CONFLICT", `Host Tool catalog name conflicts: ${name}`);
       error.nameOwner = existing;
       error.conflictingOwner = canonicalName;
       throw error;
     }
-    this.names.set(key, canonicalName);
+    claimed.set(key, canonicalName);
   }
 
   #isAuthorized(registered, context, phase) {

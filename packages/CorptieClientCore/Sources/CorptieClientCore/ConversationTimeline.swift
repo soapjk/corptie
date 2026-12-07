@@ -388,7 +388,12 @@ public static func entriesForTurn<Item: ConversationTimelineItem>(
             && ["failed", "error"].contains(item.timelineTurnStatus.lowercased())
     }.map(\.id))
     func isProcessItem(_ item: Item) -> Bool {
-        isDetailProcessItem(item) || (diagnosticIDs.count > 1 && diagnosticIDs.contains(item.id))
+        if ["system", "warning", "error"].contains(item.type), !item.timelineTurnID.isEmpty {
+            if item.id.hasPrefix("turn-failure:") || item.id.hasPrefix("provider-response-timeout:") { return true }
+            if userMessages.contains(where: { $0.timelineTurnID == item.timelineTurnID
+                && !$0.timelineTurnID.isEmpty && $0.timelineFailureDetail == item.text && !item.text.isEmpty }) { return true }
+        }
+        return isDetailProcessItem(item) || (diagnosticIDs.count > 1 && diagnosticIDs.contains(item.id))
     }
     // A reliable message keeps its ID when its delivery turn is rebound to
     // a Provider turn. Preserve that identity without changing execution IDs.

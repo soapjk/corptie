@@ -32,7 +32,7 @@ export class WorktreeStartupPreparer {
       if (!workspace?.worktreeId || !workspace.path || !workspace.branchName) {
         throw coded("START_WORKTREE_INVENTORY_MISMATCH", "子任务工作区未准备完成，尚未开始执行；可重试原派发。", true);
       }
-      await this.store.claimWorktreeForStartup(input.startupOperationId,workspace.worktreeId,input.repositoryId);
+      await this.store.claimWorktreeForStartup(input.startupOperationId,workspace.worktreeId,input.repositoryId,{includeInventory:false});
       return { repositoryId: input.repositoryId, worktreeId: workspace.worktreeId,
         canonicalWorktreePath: workspace.path, headIdentity: { kind: "branch", branch: workspace.branchName },
         sourceCommitOid: workspace.headOid, sourceTreeOid: workspace.sourceTreeOid,
@@ -63,7 +63,7 @@ export class WorktreeStartupPreparer {
         throw coded("START_WORKTREE_COLLISION", "Existing Worktree is not owned by this startup operation.", false);
       }
     } else {
-      await this.store.claimWorktreeForStartup(input.startupOperationId,workspace.worktreeId,input.repositoryId);
+      await this.store.claimWorktreeForStartup(input.startupOperationId,workspace.worktreeId,input.repositoryId,{includeInventory:false});
     }
     return measureStartup(timing, "worktree.verify-prepared", span => this.#verify({
       operationId: input.startupOperationId,

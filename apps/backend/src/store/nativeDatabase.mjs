@@ -14,7 +14,8 @@ export class NativeDatabase {
     this.pendingTables = new Set();
     // SQLite reports table access when compiling each statement, including trigger bodies and nested views.
     // Observe dependencies only. Authorization stays in the Session contract.
-    this.database.setAuthorizer?.((action, table) => {
+    this.database.setAuthorizer?.((action, table, _column, database) => {
+      if (database === "temp") return constants.SQLITE_OK;
       if (action === constants.SQLITE_READ) this.readTables?.add(table);
       if (action === constants.SQLITE_INSERT || action === constants.SQLITE_DELETE || action === constants.SQLITE_UPDATE) {
         this.writeTables?.add(table);

@@ -66,7 +66,7 @@ function captureActiveMessageBinding(sessionId, identity) {
   const reference = sessionBindingReadinessProbe.activeReference(sessionId);
   const assertBinding = reference && sessionBindingReadinessProbe.dispatchGuard(reference);
   const grant = captureDeviceGrant({ type: "remote-client", deviceId: identity.deviceId });
-  return { sessionId: reference?.sessionId ?? sessionId, assertCurrent() {
+  return { sessionId: reference?.sessionId ?? sessionId, reference, assertCurrent() {
     assertDeviceGrantCurrent(grant);
     assertBinding?.();
   } };
@@ -307,7 +307,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     const resolved = await resolvedConversationMessage(reference, message, latencyTrace);
     assertDispatchCurrent();
     const context = { before, latencyTrace, superAgentEnabled: hostExecution, ordinaryDispatch:activeAdmission?.ordinaryDispatch,
-      ...(activeAdmission?.directUserIntentContext && {directUserIntentContext:activeAdmission.directUserIntentContext}),
+      ...(activeAdmission && { directUserIntentContext: activeAdmission.directUserIntentContext }),
       options: sendOptions, source, submit: options.submit, idempotencyKey: deliveryId,
       assertDispatchCurrent, waitForProviderAcknowledgement: waitForDispatchReceipt };
     const sendReceipt = deferClaim
@@ -436,7 +436,7 @@ async function admitReliableMessage(sessionId, input, source, latencyTrace = nul
   source = captureDeviceGrant(source);
   const reference = sessionBindingReadinessProbe.activeReference?.(sessionId) ?? await requireSessionReference(sessionId, { includeLogicalRoute: true });
   const message = normalizeConversationMessage(input);
-  const confirmation = await resolveConfirmation(reference, message, source);
+  const confirmation = !source.clientReceipt?.retryRejectedAt && await resolveConfirmation(reference, message, source);
   if (confirmation) return confirmation;
   return admitResolvedMessage(reference, message, source, latencyTrace, onScheduled, freshIntent);
 }
@@ -447,7 +447,8 @@ async function admitResolvedMessage(reference, message, source, latencyTrace, on
   });
   store.assertOrdinarySendAllowed?.(reference);
   const stalePolicy = reference.ordinaryScopeEpoch != null && reference.ordinaryScopeEpoch !== store.ordinaryMessageEpoch?.(reference);
-  if ((freshIntent || stalePolicy) && sessionBindingReadinessProbe.prepareForDispatch)
+  if ((!sessionApplicationService.publishedContexts || sessionApplicationService.publishedContexts.current(reference))
+      && (freshIntent || stalePolicy) && sessionBindingReadinessProbe.prepareForDispatch)
     reference = await sessionBindingReadinessProbe.prepareForDispatch(reference);
   const logical = reference.metadata.logicalRoute ?? await store.getLogicalSessionByLegacySessionId(reference.sessionId);
   if (reference.metadata.session.archived || reference.metadata.session.deletedAt || logical?.archived || logical?.deletedAt || !logical?.activeBinding || logical.activeBinding.state !== "active") {
@@ -522,7 +523,8 @@ async function resolvedConversationMessage(reference, input, latencyTrace) {
 async function enqueueUserAgentWork(session, input, source, latencyTrace = null, reference = null, knownRoute = null, onScheduled, freshIntent = false) {
   const message = normalizeConversationMessage(input);
   const activeRun = sessionHasActiveRun(session);
-  const active = admitActiveUserMessage && (source.clientReceipt || ["desktop", "feishu"].includes(source.type)) && (!activeRun || freshIntent && reference?.ordinaryDispatch) && !parseParentChildStop(message)
+  const active = (!sessionApplicationService.publishedContexts || sessionApplicationService.publishedContexts.current(reference))
+    && admitActiveUserMessage && (source.clientReceipt || ["desktop", "feishu"].includes(source.type)) && (!activeRun || freshIntent && reference?.ordinaryDispatch) && !parseParentChildStop(message)
     && reference && reference === sessionBindingReadinessProbe.activeReference?.(session.id);
   const agent = active && session.agentId ? { agentId: session.agentId }
     : await collaborationCore.getAgentForSession(session.id) ?? await ensureCollaborationAgentForSession(session);
@@ -573,6 +575,8 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
   const prepared = active && freshIntent && mode !== true && reference.ordinaryDispatch;
   const current = () => prepared && store.ordinaryMessageEpoch(reference) === prepared.epoch;
   const ordinary = prepared && current() ? prepared : null;
+  const dispatchEpoch = () => store.ordinaryDispatchEpoch ? store.ordinaryDispatchEpoch(reference) : store.ordinaryMessageEpoch(reference);
+  const admittedEpoch = ordinary ? dispatchEpoch() : null;
   if (publishSessionItem || store.dataRoot) {
     const receipt = source.clientReceipt;
     const previous = !ordinary && receipt && await store.readReliableMessageIntent(receipt.deviceId, receipt.requestId);
@@ -590,7 +594,7 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
       created = await admitActiveUserMessage(admission, reference, () => {
         store.assertOrdinarySendAllowed?.(reference);
         guard();
-        if (ordinary && !current()) throw Object.assign(new Error("会话状态在发送前发生变化。"), {code:"SESSION_BINDING_CHANGED",dispatchState:"not_sent"});
+        if (ordinary && dispatchEpoch() !== admittedEpoch) throw Object.assign(new Error("会话状态在发送前发生变化。"), {code:"SESSION_BINDING_CHANGED",dispatchState:"not_sent"});
       }, mode, onScheduled, ordinary);
     } else {
       const write = store.admitUserMessage(admission);

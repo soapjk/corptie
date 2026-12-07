@@ -65,7 +65,7 @@ export function buildProjectSessionContext({
         ? `Startup binding receipt: operation=${text(startupReceipt.startupOperationId)} strategy=managedSandbox executionSpace=${text(startupReceipt.executionSpaceId)} receiptHash=${text(startupReceipt.receiptHash)}`
         : `Startup binding receipt: operation=${text(startupReceipt.startupOperationId)} generation=${startupReceipt.bindingGeneration} repository=${text(startupReceipt.repositoryId)} worktree=${text(startupReceipt.worktreeId)} receiptHash=${text(startupReceipt.receiptHash)}`
       : "This is a retained pre-startup-receipt Session; do not infer a new Workspace binding from shell state.",
-    "Use corptie_artifact_create with scope=project or scope=task and a stable idempotency key. Discover accessible fixed versions through full-text search.",
+    "Use corptie_artifact_create with scope=project or scope=task and a stable idempotency key. Discover accessible fixed versions by title, summary, tags, and other metadata.",
     navigationPrompt,
     "",
     "Authoritative bound Task definition (complete JSON; no fields in this object are truncated):",
