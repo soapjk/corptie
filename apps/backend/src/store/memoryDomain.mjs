@@ -13,6 +13,8 @@ export function createMemoryDomain(store) {
   const extractor = new MemoryExtractor({ store });
   const hub = new HubService({ store });
   const recall = new MemoryRecallService({ store, hubService: hub });
+  const startupRecorded = sessionId => store.hasMemoryStartupRecall(sessionId) || Boolean(store.selectOne(
+      "SELECT 1 FROM memory_dispatch_audits WHERE session_id=? AND phase='startup' AND status IN ('not_selected','provider_accepted') LIMIT 1", [sessionId]));
   const collaboration = new CollaborationCore(store, { initialize: false });
   const operations = new MemoryOperationService({ store, hubService: hub,
     resolveAgentForSession: id => collaboration.getAgentForSession(id) });
@@ -37,6 +39,16 @@ export function createMemoryDomain(store) {
     readMemoryExtractionCandidates: input => { extractor.resolveExecutionScope(input.sessionId, input); return store.readExtractionCandidates(input); },
     readMemoryExtractionProgress: (sessionId, backfill) => { extractor.resolveExecutionScope(sessionId); return extractor.extractionProgress(sessionId, backfill); },
     readLegacyMemoryClassificationPage: () => extractor.readLegacyClassificationPage(),
+    readOrdinaryRecallInputs(scope) {
+      const snapshot = recallSnapshot(store, scope, true);
+      const owners = [["global","user:local"],["project",scope.projectId],["task",scope.taskId],["agent",scope.agentId]].filter(([,id]) => id);
+      const preferences = store.selectAll(`SELECT m.id,m.owner_type,m.content,m.kind,m.created_at,m.applies_to_json,
+        m.snapshot_revision,m.promotion_status,m.trust_level,m.source_type,m.expires_at,r.rule_json
+        FROM json_each(?) o CROSS JOIN memories m JOIN memory_preference_rules r ON r.id=m.id
+        WHERE m.owner_type=json_extract(o.value,'$[0]') AND m.owner_id=json_extract(o.value,'$[1]')
+          AND m.kind='preference' AND m.revoked_at IS NULL AND m.promotion_status='active'`, [JSON.stringify(owners)]);
+      return { ...snapshot, preferences, startupRecorded: startupRecorded(scope.sessionId) };
+    },
     readDispatchPreferences: (scope, profile, intent) => {
       assertScope(store, scope);
       const { selected, diagnostics } = recall.selectPreferences(scope, profile, intent);
@@ -56,8 +68,7 @@ export function createMemoryDomain(store) {
     hasDispatchAuditWork: () => hasDispatchAuditWork(store),
     projectDispatchAudit: () => { projectDispatchAudit(store); return true; },
     readMemoryRecallSnapshot: (scope, omitPreferences) => recallSnapshot(store, scope, omitPreferences),
-    readMemoryStartupRecall: sessionId => store.hasMemoryStartupRecall(sessionId) || Boolean(store.selectOne(
-      "SELECT 1 FROM memory_dispatch_audits WHERE session_id=? AND phase='startup' AND status IN ('not_selected','provider_accepted') LIMIT 1", [sessionId])),
+    readMemoryStartupRecall: startupRecorded,
     readMemoryEmbeddingSnapshot: stamp => matchingMemory(store, stamp) ? store.getMemoryEmbedding(stamp.id) : null,
     readMemoryToolContext: input => operations.readToolContext(input),
     readMemoryToolOperation: input => {

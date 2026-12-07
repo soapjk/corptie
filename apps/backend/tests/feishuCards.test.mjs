@@ -165,7 +165,7 @@ test("session list is a Card 2.0 card with direct session callbacks", () => {
   assert.equal(sessionButtons[0].disabled, true);
   assert.equal(sessionButtons[1].disabled, false);
   assert.equal(sessionButtons[1].behaviors[0].value.session_id, "session-free");
-  assert.equal(sessionButtons[2].disabled, true);
+  assert.equal(sessionButtons[2].disabled, false);
   assert.ok(buttons.some((button) => button.behaviors?.[0]?.value?.corptie_action === "refresh_sessions"));
   assert.ok(buttons.some((button) => button.behaviors?.[0]?.value?.corptie_action === "detach_session"));
   const content = JSON.stringify(card);

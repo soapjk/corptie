@@ -59,6 +59,7 @@ const store = new CorptieStore({ dbPath: workerData.dbPath, configPath: workerDa
 let handlers;
 let refreshRuntimeConfiguration;
 let initialized = false;
+let gatewaySessions;
 let notifications = null;
 
 try {
@@ -200,7 +201,10 @@ handlers = {
     return store.listFeishuBots().map(bot => ({...bot, assignment:assignments.get(bot.id) ?? null, bindings:store.listFeishuBindings(bot.id)}));
   },
   readFeishuEnabledAssignmentBots: () => store.selectAll("SELECT a.bot_id FROM feishu_session_assignments a JOIN feishu_bots b ON b.id=a.bot_id WHERE b.enabled=1").map(row => row.bot_id),
-  readEnabledFeishuAssignments: () => store.selectAll("SELECT a.bot_id AS botId,a.session_id AS sessionId FROM feishu_session_assignments a JOIN feishu_bots b ON b.id=a.bot_id WHERE b.enabled=1"),
+  readEnabledFeishuAssignments: () => store.selectAll(`SELECT a.id, a.bot_id AS botId, a.session_id AS sessionId, b.profile, f.chat_id AS chatId, s.title, s.status
+    FROM feishu_session_assignments a JOIN feishu_bots b ON b.id=a.bot_id AND b.enabled=1
+    JOIN feishu_bindings f ON f.id=a.binding_id AND f.bot_id=b.id AND f.revoked_at IS NULL
+    LEFT JOIN sessions s ON s.id=a.session_id WHERE f.chat_id IS NOT NULL`),
   advanceFeishuDeliveryCursor(sessionId, sequence) {
     const assignment = store.getFeishuAssignmentForSession(sessionId);
     if (!assignment || !store.getFeishuBot(assignment.botId)?.enabled) return null;
@@ -310,11 +314,18 @@ handlers = {
     }
   }
   store.setStateDirtyListener(() => { if (notifications) notifications.stateDirty = true; });
+  store.timelineMutationRepository.onProjectionChanged = (sessionId, item) => {
+    if (!notifications || !gatewaySessions?.has(sessionId)) return;
+    let items = notifications.items.get(sessionId);
+    if (!items) notifications.items.set(sessionId, items = new Map());
+    items.set(item.id, item);
+  };
   store.setTimelineDirtyListener(change => {
     if (notifications) notifications.timelines.set(change.sessionId, change);
     else if (workerData.maintainQuickMessageIndex && change.quickMessagesGlobalChanged) parentPort.postMessage({type: "indexTimelineChanged", change});
   });
   if (workerData.kind === "write") store.scheduleArtifactIndex = () => parentPort.postMessage({ type: "artifactIndexChanged" });
+  if (workerData.kind === "write") refreshGatewaySessions();
   initialized = true;
   parentPort.postMessage({ type: "ready" });
 
@@ -348,7 +359,7 @@ function runDeferredWriteMaintenance() {
 if (initialized) parentPort.on("message", message => {
   if (message?.type !== "execute" || typeof message.requestId !== "string") return;
   let committed = false;
-  notifications = { stateDirty: false, timelines: new Map(), productEvents: [] };
+  notifications = { stateDirty: false, timelines: new Map(), items: new Map(), productEvents: [] };
   try {
     const operation = requireStoreDomainOperation(message.method,
       // Receipt lookup must be serviceable by the writer that just lost its
@@ -358,11 +369,6 @@ if (initialized) parentPort.on("message", message => {
     if (message.runtimeConfiguration != null) refreshRuntimeConfiguration(message.runtimeConfiguration);
     const execute = () => {
       if (message.method === "createUserMessageDelivery") assertMessageAdmission(message.args[0]);
-      if (message.method === "admitUserMessage" && message.args[1]?.claimIdle) {
-        return handlers.admitUserMessage(...message.args, reservation => {
-          parentPort.postMessage({ type: "activeMessageReserved", requestId: message.requestId, reservation });
-        });
-      }
       const result = handlers[operation.method]
         ? handlers[operation.method](...message.args)
         : store[operation.method](...message.args);
@@ -481,7 +487,13 @@ function activeProviderThreads(providerId, existsOnly) {
   return existsOnly ? Boolean(store.selectOne(sql,[providerId])) : store.selectAll(sql,[providerId,providerId]).map(row => row.threadId);
 }
 
+function refreshGatewaySessions() {
+  gatewaySessions = new Set(store.selectAll(`SELECT a.session_id FROM feishu_session_assignments a
+    JOIN feishu_bots b ON b.id=a.bot_id AND b.enabled=1`).map(row => row.session_id));
+}
 function committedNotifications(method) {
-  return { feishuAssignmentsChanged: ["assignFeishuSession", "releaseFeishuAssignment", "deleteFeishuBot", "revokeFeishuBinding", "updateFeishuBot"].includes(method),
-    stateDirty: !["advanceSessionErasure","drainSessionErasurePage","markSessionMessagesRead","drainArtifactIndexJobs","appendArtifactSearchBody"].includes(method) || notifications.stateDirty, timelines: [...notifications.timelines.values()], productEvents: notifications.productEvents };
+  const feishuAssignmentsChanged = ["assignFeishuSession", "releaseFeishuAssignment", "deleteFeishuBot", "revokeFeishuBinding", "updateFeishuBindingChat", "updateFeishuBot"].includes(method);
+  if (feishuAssignmentsChanged) refreshGatewaySessions();
+  return { feishuAssignmentsChanged,
+    stateDirty: !["advanceSessionErasure","drainSessionErasurePage","markSessionMessagesRead","drainArtifactIndexJobs","appendArtifactSearchBody"].includes(method) || notifications.stateDirty, timelines: [...notifications.timelines.values()].map(change => notifications.items.has(change.sessionId) ? {...change, items: [...notifications.items.get(change.sessionId).values()]} : change), productEvents: notifications.productEvents };
 }

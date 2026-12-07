@@ -105,7 +105,7 @@ export class NamedDatabaseQueue {
     // not be dropped just because user traffic filled the queue.
     const schedulingClass = this.options.schedulingClass?.(method) ?? "normal";
     const queueLimit = schedulingClass === "maintenance" ? Math.max(1, this.options.capacity - 1) : this.options.capacity;
-    if (!options.internal && this.queue.length >= queueLimit) return Promise.reject(notSubmitted("STORE_QUEUE_FULL", "The database queue is full."));
+    if (!options.waitForWriter && !options.internal && this.queue.length >= queueLimit) return Promise.reject(notSubmitted("STORE_QUEUE_FULL", "The database queue is full."));
     const operationKind = options.kind ?? this.options.operationKind?.(method) ?? this.kind;
     if (!["read", "write"].includes(operationKind)) {
       return Promise.reject(notSubmitted("STORE_OPERATION_UNSUPPORTED", "The operation has no declared execution kind."));
@@ -136,14 +136,14 @@ export class NamedDatabaseQueue {
       options.signal?.addEventListener("abort", request.onAbort, { once: true });
       const queueTimeoutMs = bounded(options.queueTimeoutMs ?? this.options.queueTimeoutMs, 10000, 1, 120000);
       request.queuedAt = Date.now();
-      request.queueTimer = setTimeout(() => {
+      if (!options.waitForWriter) request.queueTimer = setTimeout(() => {
         const index = this.queue.indexOf(request);
         if (index < 0) return;
         this.queue.splice(index, 1);
         this.reportSlow(request, { outcome: "queue_timeout", queueWaitMs: Date.now() - request.queuedAt, queueTimeoutMs });
         request.finish(notSubmitted("STORE_QUEUE_TIMEOUT", "The operation expired before submission to SQLite."));
       }, queueTimeoutMs);
-      request.queueTimer.unref?.();
+      request.queueTimer?.unref?.();
       this.queue.push(request);
       this.drain();
     });
@@ -327,11 +327,6 @@ export class NamedDatabaseQueue {
     }
     if (this.kind === "write" && message?.type === "artifactIndexChanged") { this.options.onArtifactIndexChanged?.(); return; }
     if (message?.type === "fatal") { this.retire(slot, fromWire(message.error)); return; }
-    if (message?.type === "activeMessageReserved" && slot.current?.method === "admitUserMessage"
-        && message.requestId === slot.current.requestId) {
-      slot.current.options.onReserved?.(message.reservation);
-      return;
-    }
     if (message?.type !== "result" || message.requestId !== slot.current?.requestId) return;
     const request = slot.current;
     slot.current = null;

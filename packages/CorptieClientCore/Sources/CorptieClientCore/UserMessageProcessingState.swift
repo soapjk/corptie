@@ -104,7 +104,7 @@ public struct UserMessageStatusPresentation: Equatable, Sendable {
             case "送达状态未确认": kind = .deliveryUnknown
             default: kind = .deliveryUnknown
             }
-            failureReason = nil
+            failureReason = [.deliveryUnknown, .deliveryFailed].contains(kind) ? Self.nonempty(processingError) : nil
         }
         self.queuePosition = nil
     }

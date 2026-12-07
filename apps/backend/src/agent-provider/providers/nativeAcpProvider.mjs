@@ -9,7 +9,7 @@ import { acpMcpServers, openAcpConversation } from "../../adapters/acpConversati
 import { CallbackAgentProvider } from "../callbackAgentProvider.mjs";
 import { AGENT_PROVIDER_CAPABILITIES } from "../contracts.mjs";
 
-export function createNativeAcpProvider({ id, displayName, executable, args, env = process.env, listModels, attachTools, readProviderWorkspaceProof, ingest }) {
+export function createNativeAcpProvider({ id, displayName, executable, args, env = process.env, listModels, attachTools, readProviderWorkspaceProof, ingest, observeTerminal }) {
   const sessions = new Map();
   const toolSchemaCapabilities = { generatedMcpRefresh: true, restrictedGateway: true,
     bindingReplacement: false, definitionMetadataRefresh: "runtime", capabilityRevision: id + ":generated-mcp:1" };
@@ -93,13 +93,21 @@ export function createNativeAcpProvider({ id, displayName, executable, args, env
             terminal = "turn.failed";
             error = "ACP: " + result.stopReason;
           }
-          if (turn.text) {
-            const item = { id: turn.id + ":answer", turnId: turn.id, type: "agentMessage", text: turn.text, status: "completed" };
-            await ingest(reference, { turnId: turn.id, type: "assistant.message.completed", itemId: item.id, payload: { item } });
-          }
         } catch (cause) { terminal = "turn.failed"; error = cause.message; }
-        try { await ingest(reference, { turnId: turn.id, type: terminal, payload: { error } }); }
-        finally { state.turn = null; }
+        const event = { turnId: turn.id, type: terminal, payload: { error } };
+        state.turn = null;
+        observeTerminal?.(reference, event);
+        // Keep transcript writes ordered even when the next prompt starts immediately.
+        const persist = async () => {
+          try {
+            if (turn.text) {
+              const item = { id: turn.id + ":answer", turnId: turn.id, type: "agentMessage", text: turn.text, status: "completed" };
+              await ingest(reference, { turnId: turn.id, type: "assistant.message.completed", itemId: item.id, payload: { item } });
+            }
+          } finally { await ingest(reference, event); }
+        };
+        state.persistence = (state.persistence ?? Promise.resolve()).catch(() => {}).then(persist);
+        await state.persistence;
       };
       void finish().catch(error => logError("provider.acp.turn", error, { providerId: id }));
       return { queued: true, delivery: "accepted", turnId: turn.id, turn: { id: turn.id } };

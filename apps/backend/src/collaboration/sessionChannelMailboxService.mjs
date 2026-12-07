@@ -90,7 +90,7 @@ export class SessionChannelMailboxService {
     }
   }
 
-  listWakeDeliveries(limit, maxAttempts) {
+  listWakeDeliveries(limit, maxAttempts, after = 0) {
     // Select one wake head per mailbox, so a large backlog in one Channel
     // cannot consume the entire scan budget and hide other Channels.
     return this.store.selectAll(`WITH heads AS (
@@ -108,9 +108,9 @@ export class SessionChannelMailboxService {
       AND d.status IN ('pending','queued','failed') AND d.attempt_count < ?
       AND (d.next_attempt_at IS NULL OR d.next_attempt_at <= ?)
       AND (b.batch_id IS NULL OR b.status='prepared')
-    ) SELECT delivery_id FROM heads WHERE position=1 ORDER BY sequence LIMIT ?`,
-      [maxAttempts, new Date(this.clock()).toISOString(), limit])
-      .map(row => this.service.getDelivery(row.delivery_id));
+    ) SELECT delivery_id, sequence FROM heads WHERE position=1 AND sequence>? ORDER BY sequence LIMIT ?`,
+      [maxAttempts, new Date(this.clock()).toISOString(), after, limit])
+      .map(row => ({ ...this.service.getDelivery(row.delivery_id), wakeSequence: row.sequence }));
   }
 
   queueCreatedAt(envelope) {

@@ -40,7 +40,8 @@ public actor SessionSyncClient {
                 if let id = op["itemId"].text {
                     if projection.deleted.contains(id) { return true }
                     if let row = projection.view.messages.first(where: { $0.id == id }),
-                       row.text == op["item"]["text"].text && row.status == op["item"]["status"].text { return true }
+                       (op["item"]["type"].text == "userMessage" ||
+                        (row.text == op["item"]["text"].text && row.status == op["item"]["status"].text)) { return true }
                 } else if let id = op["turnId"].text, let turn = projection.view.turns[id],
                           ["succeeded", "stopped", "failed"].contains(turn.status)
                             || (turn.status == "running" && op["op"].text == "turn.start") { return true }

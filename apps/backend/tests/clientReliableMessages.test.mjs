@@ -45,6 +45,21 @@ test("plain text reaches admission before a receipt read, and concurrent duplica
   }
 });
 
+test("a timed out writer receipt does not queue a second lookup or dispatch a retry", async () => {
+  const cause = Object.assign(new Error("receipt lookup expired"), {
+    operation: "admitUserMessage", code: "STORE_UNAVAILABLE", causeCode: "STORE_QUEUE_TIMEOUT"
+  });
+  let admissions = 0;
+  const api = {
+    reliableMessagesInFlight: new Map(), reliableAdmissions: new Map(), captureActiveMessageBinding: () => null,
+    admitReliableMessage() { admissions++; throw cause; },
+    messageStore: { readReliableMessageIntent() { assert.fail("receipt lookup already exhausted"); } }
+  };
+  await assert.rejects(acceptReliableMessage(api, identity, "logical:one", input()),
+    { code: "COMMAND_OUTCOME_UNCERTAIN", stage: "admission_receipt", cause });
+  assert.equal(admissions, 1);
+});
+
 test("an earlier attachment holds its Session admission order across devices but receipt publication does not", async t => {
   const f = await fixture();
   t.after(() => f.close());

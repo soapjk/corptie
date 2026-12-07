@@ -91,7 +91,7 @@ struct ConversationNativeRowBuilder {
             let presentationKind = ConversationPresentationKind.resolve(type: item.type, presentationRole: item.presentationRole)
             let isCollaborationMessage = presentationKind == .collaborationMessage || presentationKind == .collaborationConfirmation
             if item.sourceType == "local_delivery_failed" {
-                messageStatus = UserMessageStatusPresentation(authoritativeStatus: nil, legacyStatus: nil, localDeliveryState: item.status == "unknown" ? "送达状态未确认" : "发送失败")
+                messageStatus = UserMessageStatusPresentation(authoritativeStatus: nil, legacyStatus: nil, localDeliveryState: item.status == "unknown" ? "送达状态未确认" : "发送失败", processingError: item.processingError)
             } else {
                 messageStatus = presentationKind == .userMessage && !item.timelineIsWithdrawn ? UserMessageStatusPresentation(
                     authoritativeStatus: item.userMessageStatus,

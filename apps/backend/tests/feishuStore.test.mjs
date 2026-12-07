@@ -62,7 +62,7 @@ test("pairing codes are single-use and persist the trusted chat", async () => {
   });
 });
 
-test("a session can only be assigned to one bot", async () => {
+test("multiple bots may subscribe to one session", async () => {
   await withStore(async (store) => {
     const firstBot = createBot(store, "first-bot");
     const secondBot = createBot(store, "second-bot");
@@ -77,13 +77,14 @@ test("a session can only be assigned to one bot", async () => {
       assignedAt: new Date().toISOString()
     });
 
-    assert.throws(() => store.assignFeishuSession({
+    store.assignFeishuSession({
       id: randomUUID(),
       botId: secondBot.id,
       bindingId: secondBinding.id,
       sessionId: "pty:shared",
       assignedAt: new Date().toISOString()
-    }), (error) => error.code === "FEISHU_SESSION_OCCUPIED");
+    });
+    assert.equal(store.listFeishuAssignments().length, 2);
   });
 });
 
@@ -187,4 +188,23 @@ test("deprecated independent log directory is rejected instead of silently ignor
     );
     assert.equal(store.logDirectory(), join(store.layout.environmentRoot, "logs"));
   });
+});
+
+test("removing the legacy session constraint preserves assignment ids and delivery receipts", async () => {
+  const { feishuSchemaSql, migrateSharedFeishuAssignments } = await import("../src/store/migrations/feishuSchemaSql.mjs");
+  const { NativeDatabase } = await import("../src/store/nativeDatabase.mjs");
+  const db = new NativeDatabase(":memory:");
+  try {
+    db.run(feishuSchemaSql.replace("session_id TEXT NOT NULL,", "session_id TEXT NOT NULL UNIQUE,"));
+    db.run("PRAGMA foreign_keys=OFF");
+    db.run("INSERT INTO feishu_session_assignments VALUES ('assignment','bot','binding','session','now',7,1)");
+    db.run("INSERT INTO feishu_delivered_items VALUES ('assignment','message','now')");
+    db.run("PRAGMA foreign_keys=ON");
+    migrateSharedFeishuAssignments(db);
+    assert.equal(db.get("SELECT assignment_id FROM feishu_delivered_items").assignment_id,"assignment");
+    assert.equal(db.get("SELECT last_event_sequence FROM feishu_session_assignments").last_event_sequence,7);
+    assert.equal(db.get("PRAGMA foreign_keys").foreign_keys,1);
+    db.run("DELETE FROM feishu_session_assignments");
+    assert.equal(db.get("SELECT count(*) AS n FROM feishu_delivered_items").n,0);
+  } finally { db.close(); }
 });

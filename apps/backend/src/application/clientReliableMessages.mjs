@@ -64,6 +64,8 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
   logSessionMessageLatency(trace, "server_request_received", {}, { atMs: receivedAt });
   const key = `${identity.deviceId}:${input.requestId}`;
   console.info(`[client-message] request=${input.requestId} phase=received`);
+  const recent = api.reliableMessagesInFlight.get(key);
+  if (recent?.expiresAt <= Date.now()) api.reliableMessagesInFlight.delete(key);
   const running = api.reliableMessagesInFlight.get(key);
   if (running) {
     if (running.fingerprint !== fingerprint) throw deviceError("IDEMPOTENCY_CONFLICT", 409);
@@ -84,7 +86,8 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
   const operation = (async () => {
     if (previous) await previous;
     const hasImages = Boolean(images.length || uploadIds.length);
-    if (hasImages || Date.parse(expiresAt) <= Date.now()) {
+    const known = api.intentKeys?.get(identity.deviceId);
+    if (known?.has(input.requestId) || hasImages || Date.parse(expiresAt) <= Date.now()) {
       const intent = await api.messageStore.readReliableMessageIntent(identity.deviceId, input.requestId);
       const { record: existing, commandConflict } = intent;
       if (existing) {
@@ -120,12 +123,14 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
       const receipt = { deviceId: identity.deviceId, requestId: input.requestId, payloadHash: fingerprint,
         expiresAt, acceptedAt: new Date().toISOString() };
       binding?.assertCurrent();
-      // Await the atomic receipt/message/work commit before acknowledging admission.
+      const live = !!known && !!syncIntent && !hasImages && !mentions.length && !known.has(input.requestId);
+      known?.add(input.requestId);
+      // A live admission acknowledges Provider submission while its projection is queued.
       const admitted = await api.admitReliableMessage(sessionId, { text: input.text,
         ...(attachments.length ? { images: attachments } : {}), ...(mentions.length ? { mentions } : {}) },
       { type: "remote-client", deviceId: identity.deviceId,
         messageId: `client:${createHash("sha256").update(key).digest("hex")}`, clientReceipt: receipt,
-        ...(syncIntent && {syncCommandId: syncIntent.commandId, syncClientMessageId: syncIntent.clientMessageId, syncSessionId: targetId}) });
+        ...(syncIntent && {syncCommandId: syncIntent.commandId, syncClientMessageId: syncIntent.clientMessageId, syncSessionId: targetId}) }, trace || null, releaseAdmission, live);
       logSessionMessageLatency(trace, "reliable_admission_completed");
       releaseAdmission();
       const result = admitted?.inserted && admitted.task
@@ -142,10 +147,31 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
           .catch(() => console.warn(`[client-image] upload=${id} phase=cleanup-deferred`));
       }
       // Expired requests can never be admitted again, even after their deduplication key is removed.
-      api.pruneExpiredReceipts();
+      if (admitted?.memoryAccepted) setImmediate(() => api.pruneExpiredReceipts());
+      else api.pruneExpiredReceipts();
+      if (admitted?.memoryAccepted) {
+        const entry = api.reliableMessagesInFlight.get(key);
+        if (entry) {
+          entry.expiresAt = Date.parse(expiresAt);
+          admitted.projection?.then(() => {
+            clearTimeout(entry.timer);
+            if (api.reliableMessagesInFlight.get(key) === entry) api.reliableMessagesInFlight.delete(key);
+          }, () => {});
+        }
+      }
       return result;
     } catch (error) {
       releaseAdmission();
+      if (error.memoryDispatch) throw error;
+      if (error.operation === "admitUserMessage") {
+        if (error.outcome === "not_submitted" || error.code === "STORE_WRITE_NOT_COMMITTED") throw error;
+        // The writer already stopped and its receipt lookup failed. Enqueuing a
+        // second lookup against the same saturated readers stalls the reply again.
+        if (error.code === "STORE_UNAVAILABLE" && error.causeCode) {
+          throw Object.assign(new Error("Local database could not confirm the admission receipt.", { cause: error }),
+            { code: "COMMAND_OUTCOME_UNCERTAIN", stage: "admission_receipt", outcome: "unknown", statusCode: 503 });
+        }
+      }
       // An admission or projection acknowledgement may be lost after commit.
       // Reconcile by receipt; never replay Provider work or the write command.
       let committed;
@@ -161,10 +187,14 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
   })();
   // Joiners share the reconciliation as well as the admission operation. A
   // post-commit publication failure cannot produce contradictory HTTP receipts.
-  api.reliableMessagesInFlight.set(key, { fingerprint, operation });
+  api.reliableMessagesInFlight.set(key, { fingerprint, operation, syncSessionId: syncIntent ? targetId : null });
   try {
     const result = await operation;
-    api.reliableMessagesInFlight.delete(key);
+    const entry = api.reliableMessagesInFlight.get(key);
+    if (entry?.expiresAt) {
+      entry.timer = setTimeout(() => { if (api.reliableMessagesInFlight.get(key) === entry) api.reliableMessagesInFlight.delete(key); },
+        Math.max(1, entry.expiresAt - Date.now())).unref();
+    } else api.reliableMessagesInFlight.delete(key);
     return result;
   }
   catch (error) {

@@ -40,7 +40,7 @@ export function approvalRequestIsCurrent(item, bindingId, input, source) {
 
 /** v1 text messaging + stop commands. Provider-neutral callbacks, durable at-most-once dispatch. */
 export class ClientSessionAPI {
-  constructor({ fork = null, preparations = null, providerSettings = null, chatCreation = null, searchPage = null, deleteUserMessage = null, cancelQueuedMessage = null, quickMessages = null, userMessageNavigation = null, messageStore, imageUploads = null, store, readWindow, send, stop, actions, resolveSession = id => id, readSession = null, composer = null, images = null, schedule = null, conversationCommands = null, taskCreation = null, projectDiscussion = null, markRead = null, readiness = null, usage = null, cachedAccountUsage = null, accountScope = null, entityCommands = null, respondToApproval = null, respondToUserInput = null, respondToSessionChannelRequest = null, onReceiptChanged = null, inspector = null, captureActiveMessageBinding = () => null, admitReliableMessage = null }) {
+  constructor({ warmMessageSession = null, fork = null, preparations = null, providerSettings = null, chatCreation = null, searchPage = null, deleteUserMessage = null, cancelQueuedMessage = null, quickMessages = null, userMessageNavigation = null, messageStore, imageUploads = null, store, readWindow, send, stop, actions, resolveSession = id => id, readSession = null, composer = null, images = null, schedule = null, conversationCommands = null, taskCreation = null, projectDiscussion = null, markRead = null, readiness = null, usage = null, cachedAccountUsage = null, accountScope = null, entityCommands = null, respondToApproval = null, respondToUserInput = null, respondToSessionChannelRequest = null, onReceiptChanged = null, inspector = null, captureActiveMessageBinding = () => null, admitReliableMessage = null }) {
     this.fork = fork;
     this.providerSettings = providerSettings;
     this.preparations = preparations;
@@ -51,6 +51,9 @@ export class ClientSessionAPI {
     this.reliableMessagesInFlight = new Map();
     this.reliableAdmissions = new Map();
     this.nextReceiptCleanupAt = 0;
+    this.intentKeys = new Map();
+    this.loadingIntentKeys = new Map();
+    this.warmMessageSession = warmMessageSession;
     this.captureActiveMessageBinding = captureActiveMessageBinding;
     if (!messageStore) throw new TypeError("ClientSessionAPI requires an asynchronous message Store.");
     this.messageStore = messageStore ?? store;
@@ -92,6 +95,18 @@ export class ClientSessionAPI {
       pending.catch(() => { if (this._schemaReady === pending) this._schemaReady = null; });
     }
     return this._schemaReady;
+  }
+
+  async prepareMessageIntents(deviceId) {
+    if (!this.messageStore?.readClientIntentKeys || this.intentKeys.has(deviceId)) return;
+    let load = this.loadingIntentKeys.get(deviceId);
+    if (!load) {
+      load = this.schemaReady.then(() => this.messageStore.readClientIntentKeys(deviceId))
+        .then(keys => this.intentKeys.set(deviceId, new Set(keys)))
+        .finally(() => this.loadingIntentKeys.delete(deviceId));
+      this.loadingIntentKeys.set(deviceId, load);
+    }
+    await load;
   }
 
   async session(id) {
@@ -632,6 +647,11 @@ export class ClientSessionAPI {
   }
 
   async receipt(identity, requestId, syncTarget = false) {
+    const live = identity.kind !== "local_user" && this.reliableMessagesInFlight.get(`${identity.deviceId}:${requestId}`);
+    if (live && (!live.expiresAt || live.expiresAt > Date.now())) {
+      const result = await live.operation;
+      return syncTarget && live.syncSessionId ? { ...result, sessionId: live.syncSessionId } : result;
+    }
     await this.schemaReady;
     const principalKey = clientCommandPrincipalKey(identity);
     const reliable = identity.kind === "local_user" ? null : await reliableReceipt(this.messageStore, identity, requestId, syncTarget);
@@ -693,6 +713,7 @@ export class ClientSessionAPI {
       identity = current;
     }
     const key = `${identity.deviceId}:${input.requestId}`;
+    this.intentKeys.get(identity.deviceId)?.add(input.requestId);
     const claim = await this.messageStore.claimClientCommandReceipt({ principal: identity.deviceId, requestId: input.requestId,
       sessionId, kind: "conversation_command", fingerprint });
     if (!claim.inserted) return this.receipt(identity, input.requestId);
@@ -783,6 +804,7 @@ export class ClientSessionAPI {
     const action = kind === "send" ? actions.send : actions.interrupt;
     if (action?.available !== true) throw deviceError(action?.reason ?? "CAPABILITY_UNSUPPORTED", 409);
     const key = `${identity.deviceId}:${input.requestId}`;
+    this.intentKeys.get(identity.deviceId)?.add(input.requestId);
     const claim = await this.messageStore.claimClientCommandReceipt({ principal: identity.deviceId, requestId: input.requestId,
       sessionId, kind, fingerprint });
     if (!claim.inserted) return this.receipt(identity, input.requestId);

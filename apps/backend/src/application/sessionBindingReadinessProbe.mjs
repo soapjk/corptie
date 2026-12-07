@@ -21,6 +21,9 @@ export class SessionBindingReadinessProbe {
     this.routeWrites = new Map();
     this.inFlight = new Map();
     this.messagePreparations = new Map();
+    this.openSessions = new Set();
+    this.ordinaryMessageEpoch = options.ordinaryMessageEpoch;
+    this.observed = options.observed ?? (() => true);
     this.canWarm = options.canWarm ?? (() => true);
     if (typeof this.resolveReference !== "function" || typeof this.probe !== "function") {
       throw new TypeError("Session binding readiness requires resolveReference() and probe().");
@@ -89,12 +92,46 @@ export class SessionBindingReadinessProbe {
     };
   }
 
+  scheduleOpenScopeRefresh() {
+    if (!this.openSessions.size) return;
+    if (this.refreshTimer) { this.refreshRequested = true; return; }
+    this.refreshTimer = setTimeout(async () => {
+      try {
+        for (const id of this.openSessions) {
+          const previous = this.activeReference(id);
+          if (!previous || !this.observed(id, previous.logicalSessionId)) { this.openSessions.delete(id); continue; }
+          if (previous.ordinaryScopeEpoch != null && previous.ordinaryScopeEpoch === this.ordinaryMessageEpoch?.(previous)) continue;
+          try {
+            const reference = await this.resolveReference(id, { prepareMessage: true });
+            if (this.activeReference(id) === previous && sessionReadinessStamp(previous) === sessionReadinessStamp(reference))
+              this.#set(reference, reference.bindingId, null, false);
+          } catch (error) {
+            console.warn("[session-context-refresh]", id, error.code ?? error.name);
+          }
+        }
+      } finally {
+        this.refreshTimer = null;
+        if (this.refreshRequested) {
+          this.refreshRequested = false;
+          this.scheduleOpenScopeRefresh();
+        }
+      }
+    }, 100);
+    this.refreshTimer.unref();
+  }
+
   async warmForOpen(sessionId) {
-    if (this.activeReference(sessionId)) return { ready: true, cached: true };
+    const cached = this.activeReference(sessionId);
+    if (cached) {
+      this.openSessions.add(cached.sessionId);
+      if (this.ordinaryMessageEpoch && cached.ordinaryScopeEpoch !== this.ordinaryMessageEpoch(cached)) this.scheduleOpenScopeRefresh();
+      return { ready: true, cached: true };
+    }
     const started = Date.now();
     const result = await this.#prepareMessage(sessionId, { warming: true });
     console.info("[session-open-warmup]", JSON.stringify({ sessionId, startedAtMs: started,
       durationMs: Date.now() - started, ready: result.ready, skipped: result.skipped === true }));
+    if (result.ready) this.openSessions.add(this.activeReference(sessionId)?.sessionId ?? sessionId);
     return result;
   }
 
@@ -256,6 +293,8 @@ export class SessionBindingReadinessProbe {
     const current = this.states.get(logicalSessionId);
     const stamp = sessionReadinessStamp(reference);
     if (current?.bindingId === bindingId && current.readiness === readiness && current.stamp === stamp
+        && current.reference?.ordinaryScopeEpoch === reference.ordinaryScopeEpoch
+        && current.reference?.ordinaryDispatch?.epoch === reference.ordinaryDispatch?.epoch
         && current.reference?.preparedMessagePolicy?.executionPolicy === reference.preparedMessagePolicy?.executionPolicy) return;
     if (current?.sessionId !== reference.sessionId) this.#forget(logicalSessionId);
     this.logicalIds.set(reference.sessionId, logicalSessionId);

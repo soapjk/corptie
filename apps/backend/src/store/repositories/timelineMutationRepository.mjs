@@ -114,6 +114,7 @@ export class TimelineMutationRepository {
     const changed = this.db.getRowsModified() > 0;
     if (changed) {
       this.scheduleSave();
+      this.onProjectionChanged?.(sessionId, item);
       const nextUserItem = item.type === "userMessage"
         ? this.selectOne("SELECT type, text, status, presentation_role, raw_metadata_json FROM session_items WHERE session_id=? AND id=?", [sessionId, item.id]) : null;
       this.notifyTimelineDirty(sessionId, { quickMessagesChanged:

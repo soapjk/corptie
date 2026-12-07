@@ -1,10 +1,21 @@
+import { DatabaseSync } from "node:sqlite";
+import { createClaudeNotificationReceiver } from "../src/adapters/claudeNotificationReceiver.mjs";
+import { AsyncProviderEventIngestionService } from "../src/application/asyncProviderEventIngestionService.mjs";
+import { AsyncSessionChannelService } from "../src/application/asyncCoordinationServices.mjs";
+import { FeishuGatewayManager } from "../src/feishu/feishuGatewayManager.mjs";
+import { McpInteractionBroker } from "../src/application/mcpInteractionBroker.mjs";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { WebSocket } from "ws";
 import { ClientDeviceGateway } from "../src/application/clientDeviceGateway.mjs";
 import { sessionSyncRequestId } from "../src/application/sessionSyncSocket.mjs";
 import { ClientSessionAPI } from "../src/application/clientSessionAPI.mjs";
-import { SessionApplicationService } from "../src/agent-provider/sessionApplicationService.mjs";
+import { createSessionApplicationComposition } from "../src/application/sessionApplicationComposition.mjs";
+import { AsyncMemoryRecallService } from "../src/application/asyncMemoryRecallService.mjs";
+import { HubService } from "../src/application/hubService.mjs";
 import { createRuntimeAgentWorkQueue } from "../src/runtime/runtimeAgentWorkQueue.mjs";
 import {testWorkerAt} from "./helpers/testWorkerAt.mjs";
 import assert from "node:assert/strict";
@@ -50,6 +61,13 @@ async function fixture(options = {}) {
       device_id TEXT NOT NULL, request_id TEXT NOT NULL, session_id TEXT NOT NULL,
       kind TEXT NOT NULL, payload_hash TEXT NOT NULL, status TEXT NOT NULL,
       error_code TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(device_id, request_id))`);
+    for (let i = 0; i < (options.pairCount ?? 0); i++) {
+      const sessionId = "session-" + i, native = "native-" + i;
+      seed.upsertSession({id:sessionId, title:"Pair", agentId:"agent", agent:"Agent", provider:"claude-sdk", status:"complete"});
+      seed.createLogicalSessionRoute({logicalSessionId:"logical-" + i, legacySessionId:sessionId, bindingId:"binding-" + i,
+        providerThreadId:native, providerId:"claude-sdk", providerSessionId:native, boundCwd:directory});
+      new CollaborationCore(seed).bindSession({agentId:"agent", sessionId});
+    }
     await seed.close();
     store = new AsyncCorptieStore({ ...paths, readConcurrency: 1, startupTimeoutMs: 10000,
       ...(options.writerGate ? { createWorker: workerData => testWorkerAt(
@@ -169,11 +187,11 @@ test("active admission reserves one sender in its message transaction and leaves
   assert.equal((await claim(f, input)).allowed, false);
 });
 
-for (const rollback of [false, true]) test(`Session Sync sends once before its suspended SQLite transaction ${rollback ? "rolls back" : "commits"}`, { timeout: 15000 }, async t => {
+for (const rollback of [false, true]) test(`Provider and subscribers receive live input while SQLite ${rollback ? "rolls back" : "commits"}`, { timeout: 115000 }, async t => {
   const writerGate = new Int32Array(new SharedArrayBuffer(4));
   const f = await fixture({ bindRole: true, writerGate });
   t.after(f.close);
-  const audit = Promise.withResolvers(), started = Promise.withResolvers(), settled = Promise.withResolvers();
+  const started = Promise.withResolvers(), settled = Promise.withResolvers();
   const { session, logical, preparedMessagePolicy } = await f.store.getSessionReferenceData("logical", { prepareMessage: true });
   const reference = { ...f.reference, requestedSessionId: "logical", preparedMessagePolicy, metadata: { session, logicalRoute: logical } };
   let sends = 0, audits = 0, routeReads = 0, authorizationReads = 0;
@@ -182,7 +200,7 @@ for (const rollback of [false, true]) test(`Session Sync sends once before its s
     const value = f.store[key];
     return typeof value === "function" ? value.bind(f.store) : value;
   } });
-  store.stageActiveMessageAudits = async () => { audits++; await audit.promise; };
+  store.stageActiveMessageAudits = async (...args) => { audits++; return f.store.stageActiveMessageAudits(...args); };
   store.beginMessageDispatch = () => assert.fail("the admission transaction already owns this dispatch");
   store.readRuntimeQueueSnapshot = () => assert.fail("active admission must not rediscover the queue");
   store.settleRuntimeQueueDispatch = async (...args) => {
@@ -190,40 +208,56 @@ for (const rollback of [false, true]) test(`Session Sync sends once before its s
     settled.resolve(result);
     return result;
   };
+  const routes = new Map([["session", ["first","second"].map(botId => ({id:botId,botId,chatId:botId,title:"Messages",status:"running"}))]]);
+  const bots = new FeishuGatewayManager({store:{enabledFeishuAssignments:async () => routes}});
+  let sendAt, providerMs, clientsMs, botsMs;
+  const botFrames = [];
+  bots.sendText = async (id) => { botFrames.push([id,"message"]); return []; };
+  bots.sendCard = async (id) => { botFrames.push([id,"card"]); botsMs = performance.now() - sendAt; return {}; };
+  const publishSessionItem = (id,item) => { gateway.sessionSync.publishItem(id,item); bots.forwardUpdate(id,[item]); };
   const registry = {
     supports: () => true,
     invoke(_provider, _capability, target, message, context) {
       context.assertDispatchCurrent();
       sends++;
+      providerMs = performance.now() - sendAt;
       started.resolve({ target, message, evidence: context.directUserIntentContext });
       return { turnId: "native-turn", delivery: "accepted" };
     }
   };
-  const service = new SessionApplicationService({ registry, resolveSessionReference: () => { routeReads++; return reference; },
-    resolveExecutionPolicy: () => assert.fail("prepared policy is already bound to this Session"),
-    assertMessageDispatchAllowed: (ref, context, policy) => {
-      authorizationReads++;
-      assert.deepEqual(policy, preparedMessagePolicy);
-      return store.assertSessionMessageDispatchAllowed(f.reference, { kind: "user", source: context.source }, policy);
-    },
-    resolveMessageContext: (_reference, context) => {
-      context.dispatchAuditRecords.push({ scope: { sessionId: session.id, agentId: session.agentId } });
-      return null;
-    }
+  store.assertSessionMessageDispatchAllowed = (...args) => {
+    authorizationReads++;
+    return f.store.assertSessionMessageDispatchAllowed(...args);
+  };
+  const service = createSessionApplicationComposition({
+    store, agentProviderRegistry: registry, sessionBindingRepository: { resolve() { routeReads++; return reference; } },
+    memoryRecallService: new AsyncMemoryRecallService({ store, hubService: new HubService({ store }) }),
+    resolveContextReferences: async () => null, mcpAssignmentRevisionForAgent: () => null
   });
   const readiness = { activeReference: () => reference, dispatchGuard: () => () => {}, verify: () => ({ ready: true }) };
   const queue = createRuntimeAgentWorkQueue({ store, sendUnifiedSessionMessage: (...args) => operation.sendUnifiedSessionMessage(...args) });
-  const operation = createSessionMessageOperation({ store, requireSessionReference: () => reference,
+  const operation = createSessionMessageOperation({ store, publishSessionItem, requireSessionReference: () => reference,
     sessionBindingReadinessProbe: readiness, agentProviderRegistry: registry, sessionApplicationService: service,
     collaborationCore: { getAgentForSession: () => assert.fail("role is verified in the reservation") },
     admitActiveUserMessage: queue.admitActiveUserMessage, readDeviceMessageGrant: () => 1,
     providerTurnResponseWatchdog: { watch() {} }, emitEvent() {}, now: () => new Date().toISOString()
   });
   const sessionAPI = new ClientSessionAPI({ store, messageStore: store, admitReliableMessage: operation.admitReliableMessage,
+    readSession: id => store.getSessionReferenceData(id),
     captureActiveMessageBinding: operation.captureActiveMessageBinding });
   const token = "a".repeat(43);
   const gateway = new ClientDeviceGateway({ state: { serverId: "test" }, checkAdmin: value => value === token }, { sessionAPI });
-  const server = createServer();
+  const native = !rollback && process.env.CORPTIE_NATIVE_SEND_PROBE === "1";
+  const clickGate = Promise.withResolvers(), nativeResult = Promise.withResolvers();
+  const server = createServer(async (req, res) => {
+    if (native && req.url === "/probe-click") return clickGate.resolve(res);
+    if (native && req.url === "/probe-finish") {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      nativeResult.resolve(JSON.parse(Buffer.concat(chunks)));
+    }
+    res.end();
+  });
   server.on("upgrade", (request, socket, head) => gateway.sessionSync.upgrade(request, socket, head));
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -237,40 +271,128 @@ for (const rollback of [false, true]) test(`Session Sync sends once before its s
       return JSON.parse((await response)[0]);
     }
     assert.equal((await exchange({ type: "hello", version: 1 })).type, "ready");
-    const command = { type: "command", operation: "send", commandId: "direct-test", sessionId: "logical",
-      params: { clientMessageId: "local", createdAt: new Date().toISOString(), text: "hello" } };
-    const pendingReceipt = exchange(command);
-    const { target, message, evidence } = await started.promise;
+    const frames = [];
+    for (const label of ["desktop","mobile"]) {
+      const sub = new WebSocket(ws.url, "corptie.session.v1",
+        {headers:{authorization:"Bearer "+token,"x-corptie-local-client":"desktop"}});
+      t.after(() => sub.terminate());
+      const caught = Promise.withResolvers();
+      sub.on("message", raw => {
+        const frame = JSON.parse(raw);
+        if (frame.type === "ready") sub.send(JSON.stringify({type:"subscribe",scope:"session",subscriptionId:label,sessionId:"session",live:true}));
+        if (frame.type === "caughtUp") caught.resolve();
+        if (frame.type === "error") caught.reject(new Error(JSON.stringify(frame.error)));
+        if (frame.type === "live") { frames.push([label,frame.operation.item.type]); clientsMs = performance.now() - sendAt; }
+      });
+      await once(sub,"open");
+      sub.send(JSON.stringify({type:"hello",version:1}));
+      await caught.promise;
+      ws.once("close", () => sub.terminate());
+    }
+    assert.deepEqual(await f.store.readOrdinaryMessageScope(session.id, false), {busy:false});
+    reference.ordinaryDispatch = {sessionContext:await service.prepareOrdinaryMessage(reference),epoch:f.store.ordinaryMessageEpoch(reference)};
+    const nativeRun = native && promisify(execFile)("swift", ["test", "--skip-build", "--package-path",
+      fileURLToPath(new URL("../../../packages/CorptieClientCore", import.meta.url)), "--filter", "testNativeSenderAgainstBlockedWorker"], {
+      env: {...process.env, CORPTIE_TEST_BLOCKED_WORKER_PORT: String(server.address().port)}, timeout: 105000
+    });
+    if (native) nativeRun.catch(error => { clickGate.reject(error); nativeResult.reject(error); });
+    nativeResult.promise.catch(() => {});
+    const click = native && await clickGate.promise;
+    const io = {reads:[], writes:[]};
+    for (const [name,list] of [["query",io.reads],["command",io.writes]]) {
+      const original = f.store[name].bind(f.store);
+      f.store[name] = (method,...args) => { list.push(method); return original(method,...args); };
+    }
+    if (!rollback && process.env.CORPTIE_IDLE_IO_PROBE === "1") {
+      const at = performance.now();
+      const tick = setInterval(() => queue.tickAgentWorkQueue({forceDiscovery:false}),2000);
+      try { await new Promise(resolve => setTimeout(resolve,60000)); } finally { clearInterval(tick); }
+      console.info("[session-idle]",JSON.stringify({ms:Math.round(performance.now()-at),...io}));
+      assert.deepEqual(io,{reads:[],writes:[]});
+    }
+    let blocking;
+    if (!rollback) {
+      Atomics.store(writerGate,0,4);
+      blocking = f.store.drainSessionErasurePage("unrelated-deleted-session");
+      while (Atomics.load(writerGate,0) === 4) await new Promise(resolve => setTimeout(resolve,5));
+    }
+    const commandId = native ? "00000000-0000-4000-8000-000000000001" : "direct-test";
+    const command = { type: "command", operation: "send", commandId, sessionId: "logical",
+      params: { clientMessageId: native ? "message:" + commandId : "local", createdAt: new Date().toISOString(), text: "hello" } };
+    io.reads.length = 0; io.writes.length = 0;
+    sendAt = performance.now();
+    if (native) click.end(command.params.createdAt);
+    const pendingReceipt = native ? nativeResult.promise.then(result => ({
+      status:"accepted", messageId:result.messageId, receivedMs:result.finish-result.click,
+      clickOffset:result.click-(performance.timeOrigin+sendAt)
+    })) : exchange(command).then(frame => ({...frame, receivedMs:performance.now()-sendAt}));
+    const deadline = Date.now() + 5000;
+    while (!Atomics.load(writerGate, 0) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
     assert.equal(Atomics.load(writerGate, 0), 1);
-    assert.equal(routeReads, 1, "only the final scope check needs a fresh route");
-    assert.equal(authorizationReads, 1);
-    assert.equal(await f.store.getRunningAgentTaskForSession("session"), null);
+    const receipt = await pendingReceipt;
+    assert.equal(receipt.status,"accepted",JSON.stringify(receipt));
+    await started.promise;
+    while (frames.length < 2 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve,1));
+    assert.equal(frames.length, 2);
+    const liveReceipt = await sessionAPI.receipt({deviceId:"desktop-session-sync"}, sessionSyncRequestId(command.commandId), true);
+    assert.equal(liveReceipt.sessionId, command.sessionId);
+    assert.equal(liveReceipt.messageId, receipt.messageId);
+    assert.deepEqual(io.reads,[]);
+    console.info("[ordinary-send]", JSON.stringify({native, clickMs:0, providerMs:providerMs-(receipt.clickOffset ?? 0),
+      subscribersMs:clientsMs-(receipt.clickOffset ?? 0), senderMs:receipt.receivedMs,...io}));
+    const broker = new McpInteractionBroker({publishSessionItem,store:{
+      readMcpInteractionRoute: async () => ({logical,session,binding:reference,turnId:"native-turn"}),
+      createMcpInteractionItem: (_metadata,item) => f.store.upsertTimelineItemProjection("session",item),
+      settleMcpInteractionItem: async () => {}
+    }});
+    const cancel = new AbortController();
+    const prompt = broker.request({metadata:{},request:{message:"Choose",requestedSchema:{type:"object",properties:{}}},signal:cancel.signal});
+    prompt.catch(() => {});
+    const channels = new AsyncSessionChannelService({store:f.store,publishSessionItem});
+    const channel = channels.requestChannel({requestingSessionId:"logical",idempotencyKey:"channel-live",
+      body:"Discuss the proposal", title:"Review", targetProjectId:"project", sessionAgentId:"agent"});
+    channel.catch(() => {});
+    while ((frames.length < 6 || botFrames.length < 6) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve,10));
+    assert.deepEqual(frames.sort(),[["desktop","collaborationConfirmation"],["mobile","collaborationConfirmation"],["desktop","userInput"],["desktop","userMessage"],["mobile","userInput"],["mobile","userMessage"]].sort());
+    assert.deepEqual(botFrames.sort(),[["first","card"],["second","card"],["first","card"],["second","card"],["first","message"],["second","message"]].sort());
+    assert.equal(Atomics.load(writerGate,0),1);
+    assert.equal(sends,1);
+    if (!rollback) {
+      await new Promise(resolve => setTimeout(resolve, 5100));
+      assert.equal(Atomics.load(writerGate,0),1);
+      console.info("[blocked-writer-fanout]", JSON.stringify({providerMs:Math.round(providerMs),
+        bothClientsMs:Math.round(clientsMs),bothBotsMs:Math.round(botsMs),beforeReleaseMs:Math.round(performance.now()-sendAt)}));
+    }
+    cancel.abort();
     Atomics.store(writerGate, 0, rollback ? 3 : 2);
     Atomics.notify(writerGate, 0);
-    const receipt = await pendingReceipt;
-    assert.equal(target.providerSessionId, reference.providerSessionId);
-    assert.equal(message.text, "hello");
-    assert.match(evidence.prompt, /logical_session_id="logical"/);
-    assert.equal(audits, 1);
+    await blocking;
+    await prompt;
+    assert.equal((await channel).status,"pending");
     if (rollback) {
-      assert.equal(receipt.error?.code, "COMMAND_OUTCOME_UNCERTAIN");
-      assert.equal((await exchange(command)).error?.code, "COMMAND_OUTCOME_UNCERTAIN");
+      assert.equal((await exchange(command)).status,"accepted");
       assert.equal(sends, 1);
       assert.equal(await f.store.getRunningAgentTaskForSession("session"), null);
       return;
     }
     assert.equal(receipt.status, "accepted", JSON.stringify(receipt));
+    const { target, message, evidence } = await started.promise;
+    assert.equal(routeReads, 0);
+    assert.equal(authorizationReads, 1);
+    assert.equal(target.providerSessionId, reference.providerSessionId);
+    assert.equal(message.text, "hello");
+    assert.equal(evidence, undefined);
+    assert.equal(audits, 1);
     assert.equal((await exchange(command)).messageId, receipt.messageId);
     const recovered = await sessionAPI.receipt({ deviceId: "desktop-session-sync" }, sessionSyncRequestId(command.commandId), true);
     assert.equal(recovered.sessionId, command.sessionId);
     assert.equal(recovered.messageId, receipt.messageId);
     assert.equal(sends, 1);
-    audit.resolve();
     assert.equal((await settled.promise).targetTurnId, "native-turn");
+    if (native) await nativeRun;
   } finally {
     Atomics.store(writerGate, 0, 2);
     Atomics.notify(writerGate, 0);
-    audit.resolve();
     ws.terminate();
     await new Promise(resolve => server.close(resolve));
   }
@@ -465,3 +587,215 @@ for (const method of ["beginMessageDispatch", "recordMessageDispatchReceipt"]) {
     } finally { await f.close(); }
   });
 }
+
+test("bound sessions publish changed items across the Store worker without fetching a page", async () => {
+  const f = await fixture();
+  try {
+    const {store} = f;
+    const changes = [];
+    store.setTimelineDirtyListener(change => changes.push(change));
+    const at = new Date().toISOString();
+    await store.createFeishuBot({id:"bot", name:"bot", profile:"local", enabled:true});
+    await store.replaceFeishuPairingCode({id:"pair", botId:"bot", codeHash:"hash", createdAt:at,
+      expiresAt:new Date(Date.now()+60000).toISOString()});
+    await store.consumeFeishuPairingCode("hash",{id:"binding-f",botId:"bot",openId:"owner",chatId:"chat"});
+    assert.equal((await store.enabledFeishuAssignments()).size, 0);
+    await store.assignFeishuSession({id:"assignment",botId:"bot",bindingId:"binding-f",sessionId:"session",assignedAt:at});
+    const [route] = (await store.enabledFeishuAssignments()).get("session");
+    assert.equal(route.chatId,"chat");
+    const item = {id:"reply",type:"agentMessage",text:"answer",turnStatus:"completed",presentationRole:"final_answer"};
+    await store.upsertTimelineItemProjection("session", item);
+    assert.equal(changes.at(-1).items[0].id,"reply");
+    await store.releaseFeishuAssignment("bot");
+    await store.upsertTimelineItemProjection("session", {...item, id:"later"});
+    assert.equal(changes.at(-1).items, undefined);
+  } finally {await f.close();}
+});
+
+test("live turn completion sends the queued successor once while the shared writer is blocked", {timeout:120000}, async t => {
+  const count = Number(process.env.CORPTIE_PAIR_COUNT ?? 1);
+  const blocked = process.env.CORPTIE_PAIR_WRITER !== "normal";
+  const gate = new Int32Array(new SharedArrayBuffer(12));
+  Atomics.store(gate, 0, 2);
+  const f = await fixture({pairCount:count, writerGate:gate});
+  t.after(f.close);
+  const {store} = f;
+  const refs = new Map(), calls = new Map(), receipts = new Map(), sent = new Map(), ends = new Map();
+  const errors = [], subscribed = [new Map(), new Map()], terminalJobs = [];
+  const ref = id => refs.get(id);
+  const now = () => new Date().toISOString();
+  const registry = {supports:()=>true, invoke(_provider, _capability, _target, message, context) {
+    context.assertDispatchCurrent();
+    const history = calls.get(message.text) ?? [];
+    history.push(performance.now());
+    calls.set(message.text, history);
+    return {turnId:message.text, delivery:"accepted"};
+  }};
+  const service = createSessionApplicationComposition({store, agentProviderRegistry:registry,
+    sessionBindingRepository:{resolve:ref}, memoryRecallService:new AsyncMemoryRecallService({store, hubService:new HubService({store})}),
+    resolveContextReferences:async()=>null, mcpAssignmentRevisionForAgent:()=>null});
+  const queue = createRuntimeAgentWorkQueue({store, sendUnifiedSessionMessage:(...args)=>operation.sendUnifiedSessionMessage(...args)});
+  const operation = createSessionMessageOperation({store, agentProviderRegistry:registry, sessionApplicationService:service,
+    requireSessionReference:ref, sessionBindingReadinessProbe:{activeReference:ref,dispatchGuard:()=>()=>{},verify:()=>({ready:true})},
+    collaborationCore:{getAgentForSession:()=>assert.fail("cold lookup")}, admitActiveUserMessage:queue.admitActiveUserMessage,
+    publishSessionItem:(id,item)=>gateway.sessionSync.publishItem(id,item), readDeviceMessageGrant:()=>1,
+    providerTurnResponseWatchdog:{watch(){}}, emitEvent(){}, now});
+  const sessionAPI = new ClientSessionAPI({store, messageStore:store, readSession:id=>store.getSessionReferenceData(id),
+    admitReliableMessage:operation.admitReliableMessage,captureActiveMessageBinding:operation.captureActiveMessageBinding});
+  const token = "a".repeat(43);
+  const gateway = new ClientDeviceGateway({state:{serverId:"local"},checkAdmin:value=>value===token},{sessionAPI});
+  const server = createServer();
+  const sockets = [];
+  server.on("upgrade",(req,socket,head)=>gateway.sessionSync.upgrade(req,socket,head));
+  server.listen(0,"127.0.0.1");
+  await once(server,"listening");
+  const receiver = createClaudeNotificationReceiver({store,now,publishLiveProviderEvent:queue.receiveLiveProviderEvent,
+    sessionStateDiagnostics:{record(){}},providerEventIngestion:new AsyncProviderEventIngestionService({store}),
+    handleCommittedProviderTerminalLifecycle:async()=>{}});
+  const wait = async predicate => {
+    const limit = performance.now()+30000;
+    while (!predicate()) {
+      assert.deepEqual(errors,[]);
+      assert(performance.now()<limit,"timed out waiting for pair test");
+      await new Promise(resolve=>setTimeout(resolve,2));
+    }
+  };
+  const frame = (ws,body)=>ws.send(JSON.stringify(body));
+  async function connect() {
+    const ws = new WebSocket("ws://127.0.0.1:"+server.address().port+"/api/session-sync","corptie.session.v1",
+      {headers:{authorization:"Bearer "+token,"x-corptie-local-client":"desktop"}});
+    sockets.push(ws);
+    await once(ws,"open");
+    const ready = once(ws,"message");
+    frame(ws,{type:"hello",version:1});
+    assert.equal(JSON.parse((await ready)[0]).type,"ready");
+    return ws;
+  }
+  const release = ()=>{Atomics.store(gate,0,2);Atomics.notify(gate,0)};
+  try {
+    const sender = await connect();
+    sender.on("message",raw=>{
+      const event=JSON.parse(raw);
+      if (event.status==="accepted") {
+        if (!receipts.has(event.commandId)) receipts.set(event.commandId,performance.now());
+      }
+      else if (event.type!=="heartbeat") errors.push(event.error ?? event.type);
+    });
+    for (const deliveries of subscribed) {
+      const socket=await connect();
+      let caught=0;
+      socket.on("message",raw=>{
+        const event=JSON.parse(raw);
+        if(event.type==="caughtUp") caught++;
+        if(event.type==="error") errors.push(event.error);
+        if(event.type==="live" && event.operation.item.type==="userMessage") {
+          const id=event.operation.item.text;
+          deliveries.set(id,(deliveries.get(id) ?? 0)+1);
+        }
+      });
+      for(let i=0;i<count;i++){
+        frame(socket,{type:"subscribe",scope:"session",subscriptionId:"sub-"+i,sessionId:"session-"+i,live:true});
+        await wait(()=>caught===i+1);
+      }
+    }
+    for(let i=0;i<count;i++){
+      const requestedSessionId="logical-"+i;
+      const {session,logical,preparedMessagePolicy}=await store.getSessionReferenceData(requestedSessionId,{prepareMessage:true});
+      const reference={...logical.activeBinding,sessionId:session.id,logicalSessionId:requestedSessionId,requestedSessionId,
+        metadata:{session,logicalRoute:logical},preparedMessagePolicy};
+      const scope=await store.readOrdinaryMessageScope(session.id,false);
+      reference.ordinaryDispatch={...scope,epoch:store.ordinaryMessageEpoch(reference),sessionContext:await service.prepareOrdinaryMessage(reference)};
+      refs.set(requestedSessionId,reference);
+      refs.set(session.id,reference);
+    }
+    let lock;
+    if(blocked){
+      Atomics.store(gate,0,4);
+      lock=store.drainSessionErasurePage("unrelated-deleted-session");
+      await wait(()=>Atomics.load(gate,0)===1);
+    }
+    Atomics.store(gate,1,0);
+    Atomics.store(gate,2,0);
+    const admissionCalls=new Map(), command=store.command.bind(store);
+    store.command=(method,args,...rest)=>{
+      if(method==="admitUserMessage"){
+        const id=args[0].messageId;
+        admissionCalls.set(id,(admissionCalls.get(id) ?? 0)+1);
+      }
+      return command(method,args,...rest);
+    };
+    const start=performance.now();
+    const request=(i,letter)=>{
+      const id=letter+i;
+      const body={type:"command",operation:"send",commandId:id,sessionId:"logical-"+i,
+        params:{clientMessageId:id,createdAt:now(),text:id}};
+      sent.set(id,performance.now());
+      frame(sender,body);
+      return body;
+    };
+    for(let i=0;i<count;i++) request(i,"A");
+    await wait(()=>receipts.size===count && calls.size===count);
+    let replay;
+    for(let i=0;i<count;i++) replay=request(i,"B");
+    await wait(()=>receipts.size===2*count && subscribed.every(sub=>sub.size===2*count));
+    frame(sender,replay);
+    assert.equal(calls.size,count);
+    const end=i=>receiver.handleClaudeTurnSettledSafely({providerSessionId:"native-"+i,turnId:"A"+i,
+      status:"completed",providerEventId:"ended-"+i});
+    for(let i=0;i<count;i++){
+      ends.set(i,performance.now());
+      terminalJobs.push(end(i));
+    }
+    await wait(()=>calls.size===2*count);
+    terminalJobs.push(end(0));
+    await queue.tickAgentWorkQueue({forceDiscovery:false});
+    if(blocked){
+      await new Promise(resolve=>setTimeout(resolve,Math.max(0,5500-(performance.now()-start))));
+      assert.equal(Atomics.load(gate,0),1);
+    }
+    const released=performance.now();
+    release();
+    await lock;
+    await Promise.all(terminalJobs);
+    await receiver.close();
+    await queue.flushLiveWrites();
+    await queue.tickAgentWorkQueue({forceDiscovery:false});
+    const db=new DatabaseSync(f.paths.dbPath,{readOnly:true});
+    try{
+      const groups=table=>Object.fromEntries(db.prepare("SELECT status, COUNT(*) AS n FROM "+table+" GROUP BY status").all().map(r=>[r.status,r.n]));
+      const percentile=values=>{
+        values.sort((a,b)=>a-b);
+        return Object.fromEntries([50,95,99,100].map(p=>["p"+p,Number(values[Math.ceil(p*values.length/100)-1].toFixed(2))]));
+      };
+      const result={sessions:count,blocked,writerHeldMs:blocked?Math.round(released-start):0,
+        endToProviderMs:percentile(Array.from(ends,([i,time])=>calls.get("B"+i)[0]-time)),
+        providerCalls:[...calls.values()].reduce((sum,list)=>sum+list.length,0),
+        admissionRetries:[...admissionCalls.values()].reduce((sum,n)=>sum+n-1,0),
+        subscribers:subscribed.map(sub=>[...sub.values()].reduce((sum,n)=>sum+n,0)),
+        senderAckMs:percentile(Array.from(sent,([id,time])=>receipts.get(id)-time)),
+        tasks:groups("agent_operations"),deliveries:groups("message_deliveries"),
+        linkedMessages:db.prepare(`SELECT COUNT(*) n FROM message_deliveries d
+          JOIN agent_operations t ON t.task_id=d.message_id AND t.target_turn_id=d.provider_turn_id AND t.session_id=d.session_id
+          JOIN session_events e ON e.event_id='user-message:'||d.message_id AND e.session_id=d.session_id`).get().n,
+        clientReceipts:db.prepare("SELECT COUNT(*) n FROM client_message_receipts").get().n,
+        acknowledged:db.prepare("SELECT COUNT(*) n FROM message_deliveries WHERE provider_acknowledged_at IS NOT NULL").get().n,
+        transactions:Atomics.load(gate,2),maxTransactionMs:Atomics.load(gate,1)/1000,totalMs:Math.round(performance.now()-start)};
+      console.info("[session-pairs]",JSON.stringify(result));
+      assert.deepEqual(errors,[]);
+      assert.equal(result.providerCalls,2*count);
+      assert.equal(admissionCalls.size,2*count);
+      assert.equal(result.admissionRetries,0);
+      assert.deepEqual(result.subscribers,[2*count,2*count]);
+      assert.equal(result.linkedMessages,2*count);
+      assert.equal(result.clientReceipts,2*count);
+      assert.equal(result.acknowledged,2*count);
+      assert.deepEqual(result.tasks,{completed:count,running:count});
+      assert.deepEqual(result.deliveries,{completed:count,processing:count});
+      assert(result.transactions>0 && result.maxTransactionMs<5000);
+    }finally{db.close()}
+  }finally{
+    release();
+    sockets.forEach(socket=>socket.terminate());
+    await new Promise(resolve=>server.close(resolve));
+  }
+});

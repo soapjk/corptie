@@ -450,6 +450,7 @@ const storeSettings = new StoreSettings({
   environmentName
 });
 const domainStore = new AsyncCorptieStore({ maintainQuickMessageIndex: true,
+  onOrdinaryScopeChanged: () => sessionBindingReadinessProbe?.scheduleOpenScopeRefresh(),
   onQueueProductEvents: ids => {
     if (developmentPreview) return;
     if (ids) return getProductEventPublisher().publishPendingIds(ids);
@@ -607,7 +608,7 @@ const dataRootMigrationCoordinator = new DataRootMigrationCoordinator({
 const projectChatContextService = new ProjectChatContextService({ store: domainStore, artifactService });
 let projectChatOperationService = null;
 let sessionCollaborationService = null;
-const sessionChannelService = new AsyncSessionChannelService({ store: domainStore });
+const sessionChannelService = new AsyncSessionChannelService({ store: domainStore, publishSessionItem });
 const channelMailbox = new AsyncSessionChannelMailboxService({ store: domainStore });
 const sessionMailbox = new AsyncSessionMailboxService({ store: domainStore });
 let checklistContinuationService = null, coordinationDecisionService = null;
@@ -751,7 +752,7 @@ async function mcpAssignmentRevisionForAgent(agentId) {
 }
 const sessionAbilityPreferences = new AsyncSessionAbilityPreferences({ store: domainStore });
 skillRegistryService.sessionAbilityPreferences = sessionAbilityPreferences;
-const mcpInteractions = new McpInteractionBroker({ store: domainStore, emitEvent });
+const mcpInteractions = new McpInteractionBroker({ store: domainStore, emitEvent, publishSessionItem });
 const computerUsePreset = async () => {
   const selected = await computerUseEnginePreset({ dataDir: dataLocation.dataDir });
   return { ...selected, config: selected.config ? builtinComputerUseConfig(dataLocation.dataDir) : null };
@@ -1079,10 +1080,16 @@ const claudeProviderRuntime = createClaudeProviderRuntime({
   executable: () => firstRunSetup.command("claude-sdk", resolveClaudeCommand),
   resolveRuntimeOptions: (providerSessionId) => claudeRuntimeOptionsForSession(providerSessionId)
 });
+function publishSessionItem(sessionId, item) {
+  clientDeviceGateway?.sessionSync.publishItem(sessionId, item);
+  if (!developmentPreview) feishuGateway.forwardUpdate(sessionId, [item]);
+}
 function publishLiveProviderEvent(providerId, physicalId, envelopeFor) {
   try {
-    clientDeviceGateway?.sessionSync.publishLive(providerId, physicalId, envelopeFor,
-      sessionId => sessionBindingReadinessProbe?.activeReference(sessionId));
+    receiveLiveProviderEvent(providerId, physicalId, envelopeFor);
+    const activeReference = sessionId => sessionBindingReadinessProbe?.activeReference(sessionId);
+    clientDeviceGateway?.sessionSync.publishLive(providerId, physicalId, envelopeFor, activeReference);
+    if (!developmentPreview) feishuGateway.forwardLive(providerId, physicalId, envelopeFor, activeReference);
   } catch (error) { logError("session-sync.live", error); }
 }
 const openClackyManager = createOpenClackyRuntimeManager({
@@ -1202,6 +1209,10 @@ const gitHubPushes = new GitHubPushManager({
 });
 const agentProviderRegistry = createProviderRuntimeRegistryComposition({
   antigravityCommand, antigravityEnvironment, loadAntigravityModels,
+  observeNativeAcpTerminal(reference, event) {
+    receiveLiveProviderEvent(reference.providerId, reference.providerSessionId, binding =>
+      (!reference.bindingId || reference.bindingId === binding.bindingId) && providerEnvelope(binding, event));
+  },
   async ingestNativeAcpEvent(reference, event) {
     const context = await domainStore.readProviderIngressContext(reference.providerId, reference.providerSessionId);
     const binding = context.binding;
@@ -1606,6 +1617,8 @@ sessionBindingReadinessProbe = new SessionBindingReadinessProbe({
   // Composition precedes Store.initialize(); restore only during startup
   // maintenance (or the first admitted request) after the Store is open.
   readRuntimeEpoch: readSessionRuntimeEpoch,
+  ordinaryMessageEpoch: reference => domainStore.ordinaryMessageEpoch(reference),
+  observed: (id, logicalId) => clientDeviceGateway?.sessionSync?.hasLiveSubscription(id, logicalId),
   canWarm: reference => {
     const { session, logicalRoute } = reference.metadata;
     return !developmentPreview && !session.archived && !session.deletedAt
@@ -1620,6 +1633,19 @@ sessionBindingReadinessProbe = new SessionBindingReadinessProbe({
   },
   resolveReference: async (sessionId, { prepareMessage = false } = {}) => {
     const reference = await requireAsyncSessionReference(sessionId, { includeLogicalRoute: true, includeReadinessContract: true, prepareMessage });
+    const epoch = domainStore.ordinaryMessageEpoch(reference);
+    if (prepareMessage && epoch !== null && reference.preparedMessagePolicy && !reference.metadata.providerMetadata?.historyHandoff) {
+      reference.ordinaryScopeEpoch = epoch;
+      try {
+        const scope = await domainStore.readOrdinaryMessageScope(reference.sessionId, false);
+        if (scope) {
+          const sessionContext = await sessionApplicationService.prepareOrdinaryMessage(reference);
+          reference.ordinaryDispatch = { sessionContext, epoch, busy: scope.busy };
+        }
+      } catch (error) {
+        logError("session.prepare-ordinary-message", error, { sessionId: reference.sessionId, stage: "open" });
+      }
+    }
     return { ...reference, readinessRuntimeEpoch: readSessionRuntimeEpoch(reference) };
   },
   probe: (sessionId, context, reference) => sessionApplicationService.probeBindingReadiness(sessionId, context, reference),
@@ -2074,7 +2100,13 @@ async function closeCoordinationEffects() {
   await pool?.close();
 }
 projectService.taskCompletionService = taskCompletionService;
-const syncSessionChannelDeliveriesIntoAgentWorkQueue = () => domainStore.command("synchronizeChannelDeliveryQueue", [{ limit: 100, maxAttempts: 3 }]);
+async function syncSessionChannelDeliveriesIntoAgentWorkQueue() {
+  let after = 0;
+  do {
+    const page = await domainStore.command("synchronizeChannelDeliveryQueue", [{ after, limit: 100, maxAttempts: 3 }]);
+    after = page.nextCursor;
+  } while (after);
+}
 const { resolveSessionChannelRequest } = createCollaborationConfirmationCommands({
   collaborationCore, sessionChannelService, sessionCollaborationService, emitEvent,
   syncSessionChannelDeliveriesIntoAgentWorkQueue
@@ -2117,7 +2149,7 @@ const feishuGateway = new FeishuGatewayManager({
 
 const {
   registerRuntimeQueuedWork, forgetRuntimeQueuedWork, moveRuntimeQueuedWork,
-  admitActiveUserMessage, runtimeQueuePosition, drainAgentWork, tickAgentWorkQueue
+  admitActiveUserMessage, receiveLiveProviderEvent, withLiveQueueRemoval, releaseLiveReceiptWait, closeLiveWrites, runtimeQueuePosition, drainAgentWork, tickAgentWorkQueue
 } = createRuntimeAgentWorkQueue({
   store: domainStore, collaborationCore, sessionChannelService, channelMailbox, sessionMailbox,
   providerDispatchDecision: (item, session) => {
@@ -2130,6 +2162,12 @@ const {
   syncSessionChannelDeliveriesIntoAgentWorkQueue
 });
 async function cancelQueuedUserMessage(sessionId, taskId, endReceiptWait = false) {
+  if (endReceiptWait) return cancelStoredUserMessage(sessionId, taskId, true);
+  const routed = sessionBindingReadinessProbe.activeReference(sessionId)?.sessionId ?? sessionId;
+  return withLiveQueueRemoval(routed, taskId, () => cancelStoredUserMessage(sessionId, taskId, false));
+}
+
+async function cancelStoredUserMessage(sessionId, taskId, endReceiptWait) {
   const reference = await requireAsyncSessionReference(sessionId);
   const request = !endReceiptWait && await domainStore.getCoordinationRequestForUserOperation(taskId);
   if (request) return coordinationRequestService.cancel(reference.logicalSessionId, request.request_id);
@@ -2141,6 +2179,7 @@ async function cancelQueuedUserMessage(sessionId, taskId, endReceiptWait = false
     error.code = "SESSION_BUSY";
     throw error;
   }
+  if (endReceiptWait) releaseLiveReceiptWait(routedSessionId, taskId);
   forgetRuntimeQueuedWork(routedSessionId, taskId);
   if (!endReceiptWait) emitEvent("AgentWorkCompleted", { sessionId: routedSessionId, task }, {
     sessionId: routedSessionId, source: task.source
@@ -2150,6 +2189,11 @@ async function cancelQueuedUserMessage(sessionId, taskId, endReceiptWait = false
 }
 
 async function withdrawUserMessage(sessionId, messageId) {
+  const routed = sessionBindingReadinessProbe.activeReference(sessionId)?.sessionId ?? sessionId;
+  return withLiveQueueRemoval(routed, messageId, () => withdrawStoredUserMessage(sessionId, messageId));
+}
+
+async function withdrawStoredUserMessage(sessionId, messageId) {
   const routedSessionId = (await requireAsyncSessionReference(sessionId)).sessionId;
   const result = await withdrawUnreceivedUserMessage(domainStore, routedSessionId, messageId);
   forgetRuntimeQueuedWork(routedSessionId, messageId);
@@ -2478,7 +2522,7 @@ async function projectSessionChannelMessageForSender(result) {
 const sessionMessageOperation = createSessionMessageOperation({
   store: domainStore, requireSessionReference: id => requireAsyncSessionReference(id, {includeLogicalRoute: true}), agentProviderRegistry, sessionChannelService,
   resolveSessionChannelRequest, collaborationCore,
-  sessionBindingReadinessProbe, sessionApplicationService, emitEvent, now,
+  sessionBindingReadinessProbe, sessionApplicationService, emitEvent, publishSessionItem, now,
   decorateSessionForClient, chatResourceService, providerTurnResponseWatchdog,
   readDeviceMessageGrant: deviceId => {
     if (!clientDeviceGateway) throw Object.assign(new Error("Device authority unavailable."), {
@@ -2541,7 +2585,6 @@ function unifiedErrorStatus(error) {
   if (["SESSION_NOT_FOUND", "REPOSITORY_NOT_FOUND", "WORKSPACE_NOT_FOUND", "AGENT_PROVIDER_NOT_FOUND"].includes(error.code)) return 404;
   if (["INVALID_REPOSITORY_ACTION", "INVALID_READ_SEQUENCE", "UNSUPPORTED_REASONING_LEVEL"].includes(error.code)) return 400;
   if (["INVALID_MESSAGE", "NO_ACTIVE_RUN", "SESSION_BUSY", "SESSION_NOT_READY", "UNSUPPORTED_COMMAND", "CAPABILITY_UNSUPPORTED"].includes(error.code)) return 409;
-  if (error.code === "FEISHU_SESSION_OCCUPIED") return 409;
   return 502;
 }
 
@@ -2996,7 +3039,10 @@ domainStore.setStateDirtyListener(() => {
   if (!developmentPreview && backendStoreReady) void drainKnowledgeEffects().catch(error => logError("knowledge.effects", error));
   if (!developmentPreview && backendStoreReady) void drainCoordinationEffects().catch(error => logError("coordination.effects", error));
 });
-domainStore.setTimelineDirtyListener(scheduleTimelineChangePublish);
+domainStore.setTimelineDirtyListener(({ items, ...change }) => {
+  if (items?.length && !developmentPreview) feishuGateway.forwardUpdate(change.sessionId, items);
+  return scheduleTimelineChangePublish(change);
+});
 if (!developmentPreview) {
   // Yield the single writer between batches. The durable cursor survives restarts.
   const drainAudit = async () => {
@@ -3162,6 +3208,7 @@ function startBackendRuntime() {
     projectInitializationService,
     detailActionService, detailWritesAllowed: detailMigration.detailWritesAllowed,
     sessionPreparations: sessionBindingReadinessProbe.preparations,
+    warmMessageSession: developmentPreview ? null : id => sessionBindingReadinessProbe.warmForOpen(id),
     store: domainStore, storeSettings, messageStore: domainStore, environmentName, developmentPreview, worktreeIntegrationJobService, repositoryApplicationService,
     emitEvent, readSessionTimelineWindow, getTimelineReadPool, requireAsyncSessionReference,
     sessionContextReferenceService, artifactService, scheduledSessionTaskService,
@@ -3290,7 +3337,7 @@ const shutdownBackend = createBackendShutdown({
     await handleCommittedProviderTerminalLifecycle.close();
     await providerEventPublisher.close();
   },
-  closeDomainEffects: async () => { await closeCoordinationEffects(); await closeKnowledgeEffects(); },
+  closeDomainEffects: async () => { await closeLiveWrites(); await closeCoordinationEffects(); await closeKnowledgeEffects(); },
   closeTimelineReadPool: closeInteractiveReadPools, domainStore, dataRootMigrationCoordinator,
   backendDataRootOwnership
 });

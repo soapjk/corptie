@@ -18,7 +18,7 @@ final class SessionTimelineLocalOverlay {
         to session: TaskSession,
         residentDetail: SessionTimelineSnapshot?,
         now: String,
-        submitting: Bool = false, failed: Bool = false, outcomeUnknown: Bool = false
+        submitting: Bool = false, failed: Bool = false, outcomeUnknown: Bool = false, failureReason: String? = nil
     ) -> SessionTimelineSnapshot {
         let threadId = session.external?.threadId ?? session.id
         let item = CodexThreadItem(
@@ -33,6 +33,7 @@ final class SessionTimelineLocalOverlay {
             createdAt: now,
             images: images,
             localDraftImages: localImages,
+            processingError: failureReason,
             sourceType: failed ? "local_delivery_failed" : submitting ? "local_submission" : "local_acknowledgement"
         )
         pendingUserMessagesBySessionID[session.id]?.removeAll { $0.id == messageID }

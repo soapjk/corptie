@@ -1,11 +1,33 @@
 import { randomUUID } from "node:crypto";
 import { captureDispatchDecision } from "../store/dispatchMemoryAudit.mjs";
-import { MemoryRecallService } from "./memoryRecallService.mjs";
+import { preferenceQuery, selectPreferences } from "./preferenceSelection.mjs";
+import { MemoryRecallService, isTrustedMemory } from "./memoryRecallService.mjs";
 import { knowledgeCommand, requireKnowledgeStore } from "./knowledgeCommandPort.mjs";
 
 export const memoryVersionStamp = memory => ({ id: memory.id, version: memory.version, updatedAt: memory.updated_at });
 export class AsyncMemoryRecallService extends MemoryRecallService {
   constructor(options) { super({ ...options, store: requireKnowledgeStore(options.store) }); }
+  async prepareOrdinaryRecall(scope) {
+    const inputs = await this.store.readOrdinaryRecallInputs(scope);
+    let startupRecorded = inputs.startupRecorded;
+    return records => {
+      const recall = this.forDispatch(records);
+      const current = memory => !memory.expires_at || Date.parse(memory.expires_at) > Date.now();
+      recall.visibleSnapshot = () => ({ memories: inputs.memories.filter(current) });
+      recall.hasStartupRecall = () => startupRecorded;
+      recall.applicablePreferences = (scope, profile, intent) => {
+        const { selected, diagnostics } = selectPreferences(inputs.preferences, preferenceQuery(intent, profile),
+          memory => current(memory) && isTrustedMemory(memory));
+        return selected.length ? recall.preferenceDecision(scope, selected, diagnostics) : null;
+      };
+      const record = recall.recordDecision.bind(recall);
+      recall.recordDecision = input => {
+        if (input.phase === "startup") startupRecorded = true;
+        return record(input);
+      };
+      return recall;
+    };
+  }
   forDispatch(records) {
     return new DispatchRecallService({ store: this.store, hubService: this.hubService }, records);
   }

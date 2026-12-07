@@ -6,7 +6,7 @@ export async function activateStartupSessions({
   enableMockSessions
 }) {
   // Install consumers before replaying durable notifications.
-  providerEventPublisher.addSessionEventListener((event) => feishuGateway.handleSessionEvent(event));
+  if (!developmentPreview) providerEventPublisher.addSessionEventListener(event => feishuGateway.handleSessionEvent(event));
   providerEventPublisher.addSessionEventListener((event) => taskSummaryService.onSessionEvent(event));
   if (!developmentPreview) {
     await providerEventPublisher.start();

@@ -84,7 +84,7 @@ export const messageDomainHandlers = Object.freeze({
       (SELECT rowid FROM client_message_receipts WHERE expires_at < ? LIMIT 100)`, [cutoff]);
     return { removed: store.db.getRowsModified() };
   },
-  admitUserMessage(store, input, { dispatchStartedAt = null } = {}, admitIdle = null, onReserved = null) {
+  admitUserMessage(store, input, { dispatchStartedAt = null } = {}, admitIdle = null) {
     if (!input || typeof input !== "object") fail("MESSAGE_INPUT_INVALID", "Message input is required.", 400);
     if (input.source?.clientReceipt) {
       const receipt = input.source.clientReceipt;
@@ -98,7 +98,7 @@ export const messageDomainHandlers = Object.freeze({
         const delivery = store.getMessageDeliveryForMessage(previous.receipt.messageId);
         const task = store.getAgentTask(previous.receipt.messageId);
         if (!delivery || !task) fail("MESSAGE_RECEIPT_INCONSISTENT", "Committed message receipt has no durable work.", 500);
-        return { inserted: false, delivery, task, message: store.getSessionItem(input.sessionId, previous.receipt.messageId), outbox: null };
+        return { inserted: false, delivery, task, ...(input.source.syncCommandId ? {} : { message: store.getSessionItem(input.sessionId, previous.receipt.messageId) }), outbox: null };
       }
     }
     const session = store.getSession(input.sessionId);
@@ -108,7 +108,7 @@ export const messageDomainHandlers = Object.freeze({
     if (route?.archived || route?.activeBinding?.state !== "active"
         || ["bindingId", "routingVersion", "providerId", "providerSessionId"].some(key => route?.activeBinding?.[key] !== input.binding?.[key])
         || (route?.transitionState && !recoveryAdmission)) fail("STALE_WORKSPACE_ROUTE");
-    const created = store.createUserMessageDelivery(input, { dispatchStartedAt: dispatchStartedAt ?? (admitIdle?.(session, route) ? input.createdAt : null), onReserved });
+    const created = store.createUserMessageDelivery(input, { includeMessage: !input.source?.syncCommandId, dispatchStartedAt: dispatchStartedAt ?? (admitIdle?.(session, route) ? input.createdAt : null) });
     if (!input.source?.clientReceipt || !created.inserted || created.task.status === "running" || input.source.syncCommandId) return created;
     // The reliable sender receives its position at admission. Only active rows
     // for this Session can precede a direct user operation; parent reports run last.
@@ -124,7 +124,7 @@ export const messageDomainHandlers = Object.freeze({
     const session = store.getSession(sessionId);
     const delivery = store.getMessageDelivery(deliveryId);
     if (!session || session.archived || session.deletedAt || delivery?.sessionId !== sessionId
-        || delivery.status !== "dispatching" || delivery.lastAttemptAt !== startedAt) fail("MESSAGE_DELIVERY_CLOSED");
+        || !delivery.attemptCount || delivery.lastAttemptAt !== startedAt) fail("MESSAGE_DELIVERY_CLOSED");
     stageDispatchAudits(store, auditRecords, session, delivery, startedAt);
     return true;
   },

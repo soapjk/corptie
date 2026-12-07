@@ -1,3 +1,6 @@
+import { isDecisionItemType } from "../domain/timelineItemContract.mjs";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { normalizeStoredItem } from "../store/storedTimelinePresentation.mjs";
 import { createHash, randomInt, randomUUID } from "node:crypto";
 import {
   buildSessionListCard,
@@ -65,10 +68,9 @@ export class FeishuGatewayManager {
     });
     this.inbox = new FeishuInboundInbox(this.store);
     this.botRuntime = new Map();
+    this.forwardingRoute = new AsyncLocalStorage();
     this.syncScheduler = new FeishuSyncScheduler({
-      store: this.store,
-      syncBotOnce: (botId) => this.syncBotOnce(botId),
-      requestSync: (botId) => this.syncBot(botId)
+      syncBotOnce: (botId) => this.syncBotOnce(botId)
     });
   }
 
@@ -76,13 +78,15 @@ export class FeishuGatewayManager {
     this.cliPath = this.cliPath || await resolveLarkCli();
     this.identityCliPath = await resolveIdentityLarkCli(this.cliPath);
     await this.reconcile();
-    this.syncScheduler.start();
+    await this.store.enabledFeishuAssignments?.();
+    this.listening = true;
   }
 
   async close() {
+    this.listening = false;
+    this.syncScheduler.close();
     const botIds = new Set([...this.consumers.processes.keys(), ...this.consumers.cardProcesses.keys()]);
     await Promise.all(Array.from(botIds).map((botId) => this.stopBot(botId, { stopDaemon: true })));
-    this.syncScheduler.close();
   }
 
   status() {
@@ -277,7 +281,7 @@ export class FeishuGatewayManager {
       bindingId,
       sessionId,
       assignedAt: new Date().toISOString(),
-      lastEventSequence: await this.store.lastSessionEventSequence(sessionId)
+      lastEventSequence: 0
     });
     const snapshot = await this.getSnapshot(sessionId);
     const latestFormalAgentReply = options.replayLatestFormalAgentReply === false
@@ -291,7 +295,7 @@ export class FeishuGatewayManager {
       lastStatus: snapshot.status,
       seenItems: new Set(await this.store.feishuDeliveredItemIds?.(assignment.id, seedIds) ?? seedIds)
     });
-    await this.syncBot(botId).catch((error) => {
+    await this.syncBotOnce(botId, snapshot, assignment.id).catch((error) => {
       console.error(`[feishu] bot=${botId} initial session sync failed: ${error.message}`);
     });
     return assignment;
@@ -419,9 +423,7 @@ export class FeishuGatewayManager {
         const session = (await this.listSessions()).find((item) => item.id === sessionId);
         notice = { type: "success", text: `已连接「${session?.title ?? "所选会话"}」` };
       } catch (error) {
-        notice = error.code === "FEISHU_SESSION_OCCUPIED"
-          ? { type: "error", text: "这个会话刚刚被另一个机器人占用，请重新选择。" }
-          : { type: "error", text: `连接失败：${error.message}` };
+        notice = { type: "error", text: `连接失败：${error.message}` };
       }
     } else if (action === "detach_session") {
       await this.releaseSession(botId);
@@ -492,26 +494,13 @@ export class FeishuGatewayManager {
       } else {
         const approved = optionalText(event.actionValue?.decision) === "confirm";
         try {
-          const before = await this.getSnapshot(sessionId);
-          const requestItem = before.items?.find(candidate =>
-            candidate.collaborationAuthorizationKind === "session_channel"
-            && candidate.collaborationConfirmationId === confirmationId);
-          if (!requestItem) throw new Error("当前会话中没有这条通道授权请求。");
-          await this.respondToCollaborationConfirmation(
-            confirmationId,
-            approved,
-            feishuSource(botId, event)
-          );
-          const snapshot = await this.getSnapshot(sessionId);
-          const item = (snapshot.items ?? []).find((candidate) =>
-            candidate.collaborationConfirmationId === confirmationId
-          );
-          card = item
-            ? buildCollaborationConfirmationCard({ sessionId, sessionTitle: snapshot.title, item })
-            : buildCollaborationConfirmationResultCard(
-                approved ? "通道消息已确认发送。" : "通道消息已取消。",
-                approved
-              );
+          const result = await this.respondToCollaborationConfirmation(confirmationId, approved, feishuSource(botId, event), sessionId);
+          card = buildCollaborationConfirmationCard({ sessionId, item: {
+            collaborationAuthorizationKind: "session_channel", collaborationConfirmationId: confirmationId,
+            collaborationConfirmationStatus: result.status, collaborationInitiatorSessionId: result.requestingSessionId,
+            collaborationRecipientSessionId: result.requestedRecipientSessionId, collaborationRequestTitle: result.request?.title,
+            presentationText: result.request?.summary ?? result.request?.body
+          } });
         } catch (error) {
           card = buildCollaborationConfirmationResultCard(`协作确认失败：${error.message}`, false);
         }
@@ -587,16 +576,8 @@ export class FeishuGatewayManager {
         await this.sendText(botId, event.chatId, "没有找到这个会话。请发送 /sessions 刷新列表。");
         return;
       }
-      try {
-        await this.assignSession(botId, binding.id, session.id);
-        await this.sendText(botId, event.chatId, `已连接：${session.title}\n状态：${displayStatus(session.status)}`);
-      } catch (error) {
-        if (error.code === "FEISHU_SESSION_OCCUPIED") {
-          await this.sendText(botId, event.chatId, "这个会话已被另一个飞书机器人连接，请选择其他会话。");
-          return;
-        }
-        throw error;
-      }
+      await this.assignSession(botId, binding.id, session.id);
+      await this.sendText(botId, event.chatId, `已连接：${session.title}\n状态：${displayStatus(session.status)}`);
       return;
     }
 
@@ -648,30 +629,25 @@ export class FeishuGatewayManager {
   async sessionListText(botId) {
     const sessions = await this.presentedSessions();
     const current = await this.store.getFeishuAssignmentForBot(botId);
-    const assignments = new Map((await this.store.listFeishuAssignments()).map((item) => [item.sessionId, item]));
     if (sessions.length === 0) {
       return "这台电脑上暂时没有可用会话。";
     }
     const lines = sessions.map((session, index) => {
-      const owner = assignments.get(session.id);
-      const marker = current?.sessionId === session.id ? "●" : owner ? "×" : "○";
-      const occupied = owner && owner.botId !== botId ? " · 已被其他机器人占用" : "";
+      const marker = current?.sessionId === session.id ? "●" : "○";
       const agent = ` · Agent：${session.agentName || "未绑定"}`;
       const task = session.taskTitle ? ` · Task：${session.taskTitle}` : "";
-      return `${index + 1}. ${marker} ${session.title} · ${displayStatus(session.status)}${agent}${task}${occupied}`;
+      return `${index + 1}. ${marker} ${session.title} · ${displayStatus(session.status)}${agent}${task}`;
     });
     return `会话列表：\n${lines.join("\n")}\n\n发送 /use 序号 切换，例如 /use 2`;
   }
 
   async buildSessionListCard(botId, page = 0, notice = null) {
     const sessions = await this.presentedSessions();
-    const assignments = await this.store.listFeishuAssignments();
     const maxPage = Math.max(0, Math.ceil(sessions.length / sessionCardPageSize) - 1);
     const safePage = Math.min(nonNegativeInteger(page), maxPage);
     return buildSessionListCard({
       botId,
       sessions,
-      assignments,
       current: await this.store.getFeishuAssignmentForBot(botId),
       page: safePage,
       pageSize: sessionCardPageSize,
@@ -731,26 +707,71 @@ export class FeishuGatewayManager {
     if (!assignment) {
       return "当前没有连接会话。发送 /sessions 查看列表。";
     }
-    const snapshot = await this.getSnapshot(assignment.sessionId);
+    const snapshot = this.store.getSession ? await this.store.getSession(assignment.sessionId) : await this.getSnapshot(assignment.sessionId);
+    if (!snapshot) return "当前连接的会话已不存在。";
     return `当前会话：${snapshot.title}\n状态：${displayStatus(snapshot.status)}${snapshot.activityStatus ? `\n进度：${snapshot.activityStatus}` : ""}`;
   }
 
   handleSessionEvent(event) {
-    return this.syncScheduler.handleSessionEvent(event);
+    const item = event.item ?? event.payload?.item;
+    if (item?.id && event.source?.type !== "provider") this.forwardUpdate(event.sessionId, [item]);
+    const status = { "turn.completed": "completed", "turn.cancelled": "cancelled", "turn.failed": "failed",
+      "turn.started": "running", AgentTurnCompleted: "completed", AgentTurnStarted: "running",
+      AgentTurnFailed: "failed", AgentTurnCancelled: "cancelled" }[event.type];
+    if (status) this.forwardUpdate(event.sessionId, [], status);
+  }
+
+  forwardLive(providerId, physicalId, envelopeFor, activeReference) {
+    if (!this.listening) return;
+    void this.store.enabledFeishuAssignments().then(routes => {
+      for (const sessionId of routes.keys()) {
+        const binding = activeReference(sessionId);
+        if (binding?.providerId !== providerId || binding.providerSessionId !== physicalId) continue;
+        const event = envelopeFor(binding);
+        const item = event?.payload?.item;
+        if (item?.id && (isDecisionItemType(item.type) || item.type === "userInput" || event.type.startsWith("interaction."))) {
+          this.forwardUpdate(sessionId, [{ ...item, turnId: event.turnId }]);
+        }
+        if (event?.type === "assistant.message.completed" && item?.id && item.presentationRole === "final_answer") {
+          this.forwardUpdate(sessionId, [{ ...item, turnId: event.turnId, turnStatus: "completed", status: "completed" }]);
+        }
+      }
+    }).catch(error => console.error("[feishu] live route failed", error.code ?? error.name));
+  }
+
+  forwardUpdate(sessionId, items, status) {
+    const visible = items.map(item => normalizeStoredItem(item)).filter(item =>
+      !["hidden", "deferred"].includes(feishuProjectionForSessionItem(item)));
+    if (!visible.length && !status) return;
+    void this.store.enabledFeishuAssignments().then(routes => {
+      for (const route of routes.get(sessionId) ?? []) {
+        this.syncScheduler.enqueue(route.botId, async () => {
+          const current = (await this.store.enabledFeishuAssignments()).get(sessionId);
+          if (!current?.some(row => row.id === route.id && row.chatId === route.chatId)) return;
+          const runtime = this.botRuntime.get(route.botId) ?? { seenItems: new Set() };
+          this.botRuntime.set(route.botId, runtime);
+          await this.forwardingRoute.run(route, () => this.deliverItems(route.botId, route, route.chatId, {
+            title: route.title || sessionId, status: status || runtime.lastStatus || route.status || "idle", items: visible
+          }, runtime, Boolean(status)));
+        });
+      }
+    }).catch(error => console.error("[feishu] route lookup failed", error.code ?? error.name));
   }
 
   syncBot(botId) {
     return this.syncScheduler.syncBot(botId);
   }
 
-  async syncBotOnce(botId) {
+  async syncBotOnce(botId, initialSnapshot, expectedAssignmentId) {
     const assignment = await this.store.getFeishuAssignmentForBot(botId);
+    if (expectedAssignmentId && assignment?.id !== expectedAssignmentId) return;
     const bindings = await this.store.listFeishuBindings(botId);
-    const binding = bindings.find((item) => item.id === assignment?.bindingId) ?? bindings[0];
+    const binding = assignment?.bindingId ? bindings.find(item => item.id === assignment.bindingId)
+      : bindings.length === 1 ? bindings[0] : null;
     if (!assignment || !binding) {
       return;
     }
-    const snapshot = await this.getSnapshot(assignment.sessionId);
+    const snapshot = initialSnapshot ?? await this.getSnapshot(assignment.sessionId);
     const existingRuntime = this.botRuntime.get(botId);
     const runtime = existingRuntime ?? { lastStatus: null, seenItems: new Set() };
     const chatId = binding.chatId || runtime.chatId;
@@ -774,6 +795,10 @@ export class FeishuGatewayManager {
         sessionStatus: snapshot.status
       });
     }
+    await this.deliverItems(botId, assignment, chatId, snapshot, runtime, true);
+  }
+
+  async deliverItems(botId, assignment, chatId, snapshot, runtime, settleRequests) {
     if (snapshot.status !== runtime.lastStatus) {
       runtime.lastStatus = snapshot.status;
     }
@@ -790,6 +815,10 @@ export class FeishuGatewayManager {
       sent.status = status;
     }
 
+    for (const request of runtime.pendingFeishuRequests ?? []) {
+      const user = snapshot.items?.find(item => item.type === "userMessage" && item.id === request.messageId);
+      if (user?.turnId) request.turnId = user.turnId;
+    }
     const unseenItems = (snapshot.items ?? []).filter((item) => item.id && !runtime.seenItems.has(item.id));
     for (const item of unseenItems) {
       const projection = feishuProjectionForSessionItem(item);
@@ -899,15 +928,20 @@ export class FeishuGatewayManager {
       }
       // Persist after a successful send, a successful downgrade, or an
       // explicitly abandoned item. Only transient failures leave it unseen.
-      if (projection !== "hidden") await this.store.markFeishuItemDelivered?.(assignment.id, item.id);
       runtime.seenItems.add(item.id);
+      const receipt = this.store.markFeishuItemDelivered?.(assignment.id, item.id);
+      if (this.forwardingRoute.getStore()) {
+        Promise.resolve(receipt).catch(error => console.error("[feishu] delivery receipt failed", error.code ?? error.name));
+      } else {
+        await receipt;
+      }
     }
     for (const request of [...(runtime.pendingFeishuRequests ?? [])].filter((item) => item.finalDelivered)) {
       await this.clearPendingRequest(botId, request.messageId).catch((error) => {
         console.log(`[feishu] bot=${botId} final typing reaction cleanup retry failed: ${error.message}`);
       });
     }
-    if (isTerminalSessionStatus(snapshot.status)) {
+    if (settleRequests && isTerminalSessionStatus(snapshot.status)) {
       for (const request of [...(runtime.pendingFeishuRequests ?? [])].filter((item) => !item.finalDelivered)) {
         await this.clearPendingRequest(botId, request.messageId).catch((error) => {
           console.log(`[feishu] bot=${botId} unfinished reaction cleanup failed: ${error.message}`);
@@ -940,7 +974,6 @@ export class FeishuGatewayManager {
       }
       runtime.lastAssistantCards = retained;
     }
-    this.botRuntime.set(botId, runtime);
   }
 
   async sendText(botId, chatId, text, options = {}) {
@@ -981,6 +1014,13 @@ export class FeishuGatewayManager {
   }
 
   async resolveSessionContext(botId) {
+    if (this.store.enabledFeishuAssignments) {
+      for (const routes of (await this.store.enabledFeishuAssignments()).values()) {
+        const route = routes.find(row => row.botId === botId);
+        if (route) return {title: route.title, status: this.botRuntime.get(botId)?.lastStatus || route.status};
+      }
+      return {title: "", status: ""};
+    }
     const assignment = await this.store.getFeishuAssignmentForBot(botId);
     if (!assignment) return { title: "", status: "" };
     try {
@@ -995,7 +1035,8 @@ export class FeishuGatewayManager {
   }
 
   async sendRawMessage(botId, chatId, msgType, content) {
-    const bot = await this.store.getFeishuBot(botId);
+    const route = this.forwardingRoute.getStore();
+    const bot = route?.botId === botId ? route : await this.store.getFeishuBot(botId);
     if (!bot || !this.cliPath) throw new Error("Feishu bot transport is unavailable.");
     let stdout;
     try {
@@ -1080,7 +1121,8 @@ export class FeishuGatewayManager {
   }
 
   async callApi(botId, method, path, data = null) {
-    const bot = await this.store.getFeishuBot(botId);
+    const route = this.forwardingRoute.getStore();
+    const bot = route?.botId === botId ? route : await this.store.getFeishuBot(botId);
     if (!bot || !this.cliPath) throw new Error("Feishu bot transport is unavailable.");
     const args = ["--profile", bot.profile, "api", method, path, "--as", "bot"];
     if (data) args.push("--data", JSON.stringify(data));

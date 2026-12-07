@@ -37,17 +37,9 @@ public actor LoopbackMessageSender {
     }
     #endif
 
-    private actor DraftOwnership {
-        var notify: (@Sendable () async -> Void)?
-        init(_ notify: @escaping @Sendable () async -> Void) { self.notify = notify }
-        func transferred() async {
-            let callback = notify
-            notify = nil
-            await callback?()
-        }
-    }
-
     private var active: Set<String> = []
+    private var liveFailures: [String: (record: ReliableOutgoingMessage, saved: Bool)] = [:]
+    private var failureWrites: [String: Task<Void, Never>] = [:]
 
     public func send(_ request: URLRequest, baseURL: URL, sessionID: String, messageID: String,
                      images: [ClientDraftImage] = [],
@@ -118,7 +110,7 @@ public actor LoopbackMessageSender {
             },
             "mentions": mentions.map { ["targetType": $0.targetType, "targetId": $0.targetId, "displayName": $0.displayName] }
         ])
-        if freshlyAllocated, let synchronizedSend, request.value(forHTTPHeaderField: "X-Corptie-Session-Sync") == "1",
+        if freshlyAllocated, images.isEmpty, mentions.isEmpty, let synchronizedSend, request.value(forHTTPHeaderField: "X-Corptie-Session-Sync") == "1",
            let id = messageID.split(separator: ":").last.map(String.init), UUID(uuidString: id) != nil,
            let body = request.httpBody, let payload = String(data: body, encoding: .utf8) {
             // Only the composer that just allocated this UUID can take this path.
@@ -130,32 +122,26 @@ public actor LoopbackMessageSender {
             let record = outgoing
             guard active.insert(id).inserted else { throw ReliableOutboxError.invalidIdentity }
             defer { active.remove(id) }
-            let ownership = DraftOwnership(onPersisted)
-            let journal = Task {
-                let outbox = try await resolveOutbox()
-                try await outbox.save(record)
-                await ownership.transferred()
-                return outbox
-            }
             do {
                 let accepted = try await synchronizedSend(record, messageID, {})
-                await ownership.transferred()
-                Task {
-                    do { try await journal.value.remove(id) }
-                    catch { ClientFailureDiagnostics.log(error, operation: "outbox.cleanupAccepted", sessionID: sessionID) }
-                }
+                await onPersisted()
                 return (try JSONEncoder().encode(["messageId": accepted]),
                     HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
             } catch {
-                let submissionError = error
-                do {
-                    let outbox = try await journal.value
-                    var rejected = record
-                    rejected.errorCode = (submissionError as? ClientServiceFailure)?.code
-                    rejected.state = .rejected
-                    try await outbox.save(rejected)
-                } catch { ClientFailureDiagnostics.log(error, operation: "outbox.retainFailed", sessionID: sessionID) }
-                throw submissionError
+                var rejected = record
+                rejected.state = .rejected
+                rejected.errorCode = (error as? ClientServiceFailure)?.code
+                let failure = rejected
+                liveFailures[id] = (failure, false)
+                failureWrites[id] = Task {
+                    defer { failureWrites[id] = nil }
+                    do {
+                        try await resolveOutbox().save(failure)
+                        liveFailures[id]?.saved = true
+                    }
+                    catch { ClientFailureDiagnostics.log(error, operation: "outbox.retainFailed", sessionID: sessionID) }
+                }
+                throw error
             }
         }
         if initial || ordinaryText || !images.isEmpty {
@@ -170,22 +156,45 @@ public actor LoopbackMessageSender {
         public let messageID: String
         public let text: String
         public let createdAt: String
+        public let errorCode: String?
         public let outcomeUnknown: Bool
+    }
+
+    private func failure(_ record: ReliableOutgoingMessage) throws -> FailedSubmission {
+        struct Payload: Decodable { let messageId: String; let text: String }
+        let payload = try JSONDecoder().decode(Payload.self, from: Data(record.text.utf8))
+        return FailedSubmission(messageID: payload.messageId, text: payload.text, createdAt: record.createdAt,
+            errorCode: record.errorCode, outcomeUnknown: record.errorCode == "COMMAND_OUTCOME_UNCERTAIN")
+    }
+
+    public func failedSubmission(baseURL: URL, sessionID: String, messageID: String) async throws -> FailedSubmission? {
+        if let id = messageID.split(separator: ":").last, let record = liveFailures[String(id)]?.record,
+           record.serverID == baseURL.absoluteString, record.sessionID == sessionID {
+            return try failure(record)
+        }
+        return try await failedSubmissions(baseURL: baseURL, sessionID: sessionID).first { $0.messageID == messageID }
     }
 
     public func failedSubmissions(baseURL: URL, sessionID: String) async throws -> [FailedSubmission] {
         let outbox = try await resolveOutbox()
-        return try await outbox.pendingRecords(serverID: baseURL.absoluteString, deviceID: identity).compactMap { record in
-            guard record.sessionID == sessionID, record.state == .rejected else { return nil }
-            struct Payload: Decodable { let messageId: String; let text: String }
-            let payload = try JSONDecoder().decode(Payload.self, from: Data(record.text.utf8))
-            return FailedSubmission(messageID: payload.messageId, text: payload.text, createdAt: record.createdAt, outcomeUnknown: record.errorCode == "COMMAND_OUTCOME_UNCERTAIN")
+        let records = try await outbox.pendingRecords(serverID: baseURL.absoluteString, deviceID: identity)
+        var byID = Dictionary(uniqueKeysWithValues: records.filter { $0.state == .rejected }.map { ($0.id, $0) })
+        for (id, entry) in liveFailures where entry.record.serverID == baseURL.absoluteString { byID[id] = entry.record }
+        return try byID.values.filter { $0.sessionID == sessionID }.sorted { $0.createdAt < $1.createdAt }.map(failure)
+    }
+
+    private func ensureFailureSaved(id: String, server: URL, sessionID: String) async throws {
+        await failureWrites[id]?.value
+        if let entry = liveFailures[id], entry.record.serverID == server.absoluteString, entry.record.sessionID == sessionID {
+            if !entry.saved { try await resolveOutbox().save(entry.record) }
+            liveFailures[id] = nil
         }
     }
 
     /// Receipt recovery never dispatches a message, including when the backend has no record.
     public func confirmedAfterRestart(baseURL: URL, sessionID: String, messageID: String) async throws -> Bool {
         guard let synchronizedReceipt, let id = messageID.split(separator: ":").last.map(String.init) else { return false }
+        try await ensureFailureSaved(id: id, server: baseURL, sessionID: sessionID)
         let outbox = try await resolveOutbox()
         guard let record = try await outbox.record(id: id), record.serverID == baseURL.absoluteString,
               record.deviceID == identity, record.sessionID == sessionID, record.errorCode == "COMMAND_OUTCOME_UNCERTAIN" else { return false }
@@ -201,6 +210,7 @@ public actor LoopbackMessageSender {
             throw ReliableOutboxError.invalidIdentity
         }
         let outbox = try await resolveOutbox()
+        try await ensureFailureSaved(id: id, server: baseURL, sessionID: sessionID)
         guard let record = try await outbox.record(id: id), record.serverID == baseURL.absoluteString,
               record.sessionID == sessionID, record.deviceID == identity,
               var resumed = try await outbox.resumeFailedMessage(serverID: record.serverID, deviceID: record.deviceID,

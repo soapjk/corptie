@@ -1,6 +1,7 @@
 import XCTest
 import Foundation
 import CryptoKit
+import CorptieClientCore
 @testable import CorptieClientSecurity
 
 private actor LostAcknowledgementServer {
@@ -33,6 +34,76 @@ private actor LostAcknowledgementServer {
     }
 }
 final class LoopbackMessageSenderTests: XCTestCase {
+    // The Node worker integration test owns the ephemeral server and SQLite gate.
+    func testNativeSenderAgainstBlockedWorker() async throws {
+        guard let port = ProcessInfo.processInfo.environment["CORPTIE_TEST_BLOCKED_WORKER_PORT"].flatMap(Int.init),
+              (1...65535).contains(port) else { throw XCTSkip("Requires the local worker fixture") }
+        let base = URL(string: "http://127.0.0.1:\(port)")!
+        let config = URLSessionConfiguration.ephemeral
+        config.httpAdditionalHeaders = ["X-Corptie-Local-Client": "desktop"]
+        config.timeoutIntervalForRequest = 90
+        let transport = try BackendTransport(endpoint: BackendEndpoint(base), bearerToken: String(repeating: "a", count: 43), configuration: config)
+        let sync = SessionSyncClient(transport: { transport })
+        let handle = await sync.openSession("logical")
+        for await state in handle.updates where state.status == .live { break }
+        let clock = URLSession(configuration: config)
+        let (configuration, _) = try await clock.data(from: base.appendingPathComponent("probe-click"))
+        let createdAt = try XCTUnwrap(String(data: configuration, encoding: .utf8))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let sender = LoopbackMessageSender(outbox: ReliableMessageOutbox(directory: directory, key: SymmetricKey(size: .bits256)),
+            synchronizedSend: { record, messageID, submit in
+                let receipt = try await ClientSessionAPI(transport: transport).sendSynchronized(using: sync, sessionID: "logical",
+                    commandID: record.id, messageID: messageID, createdAt: createdAt, text: "hello", images: [], mentions: [], beforeSubmission: submit)
+                return try XCTUnwrap(receipt.messageId)
+            })
+        let click = Date().timeIntervalSince1970 * 1000
+        let (data, _) = try await sender.submitMessage(baseURL: base, sessionID: "logical",
+            messageID: "message:00000000-0000-4000-8000-000000000001", deliveryID: "delivery", text: "hello",
+            managedImages: [], images: [], freshlyAllocated: true)
+        let finish = Date().timeIntervalSince1970 * 1000
+        var report = URLRequest(url: base.appendingPathComponent("probe-finish"))
+        report.httpMethod = "POST"
+        let decoded = try JSONDecoder().decode([String:String].self, from: data)
+        report.httpBody = try JSONSerialization.data(withJSONObject: ["click": click, "finish": finish, "messageId": try XCTUnwrap(decoded["messageId"])])
+        _ = try await clock.data(for: report)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+        await sync.shutdown()
+    }
+
+    func testFreshSynchronizedTextNeverOpensOutbox() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        // A regular file makes it impossible to open an outbox below this path.
+        try Data().write(to: directory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outbox = ReliableMessageOutbox(directory: directory.appendingPathComponent("outbox"), key: SymmetricKey(size: .bits256))
+        let messageID = "message:" + UUID().uuidString
+        let sender = LoopbackMessageSender(outbox: outbox, synchronizedSend: { _, id, submitted in
+            try await submitted()
+            return id
+        })
+        let (_, response) = try await sender.submitMessage(baseURL: URL(string: "http://localhost")!, sessionID: "s",
+            messageID: messageID, deliveryID: "delivery", text: "ordinary", managedImages: [], images: [], freshlyAllocated: true)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 202)
+    }
+
+    func testNativeFailureIsAvailableWhenOutboxCannotBeOpened() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data().write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let outbox = ReliableMessageOutbox(directory: file.appendingPathComponent("outbox"), key: SymmetricKey(size: .bits256))
+        let sender = LoopbackMessageSender(outbox: outbox, synchronizedSend: { _, _, _ in
+            throw ClientServiceFailure(statusCode: 409, code: "SESSION_BUSY")
+        })
+        let base = URL(string: "http://localhost")!, id = "message:" + UUID().uuidString
+        do {
+            _ = try await sender.submitMessage(baseURL: base, sessionID: "s", messageID: id, deliveryID: "delivery",
+                text: "hello", managedImages: [], images: [], freshlyAllocated: true)
+            XCTFail("expected rejection")
+        } catch let failure as ClientServiceFailure { XCTAssertEqual(failure.code, "SESSION_BUSY") }
+        let failed = try await sender.failedSubmission(baseURL: base, sessionID: "s", messageID: id)
+        XCTAssertEqual(failed?.errorCode, "SESSION_BUSY")
+    }
+
     func testSlashCommandUsesOriginalPayloadAndOneShotTransport() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

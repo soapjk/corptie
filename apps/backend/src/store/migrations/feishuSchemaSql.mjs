@@ -1,3 +1,14 @@
+const assignmentsTable = `CREATE TABLE IF NOT EXISTS feishu_session_assignments (
+        id TEXT PRIMARY KEY,
+        bot_id TEXT NOT NULL UNIQUE,
+        binding_id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        assigned_at TEXT NOT NULL,
+        last_event_sequence INTEGER NOT NULL DEFAULT 0,
+        delivery_initialized INTEGER NOT NULL DEFAULT 0,
+        FOREIGN KEY (bot_id) REFERENCES feishu_bots(id) ON DELETE CASCADE,
+        FOREIGN KEY (binding_id) REFERENCES feishu_bindings(id) ON DELETE CASCADE
+      );`;
 // Schema text is ordered by migrations/index.mjs; execution remains owned by CorptieStore.
 export const feishuSchemaSql = `      CREATE TABLE IF NOT EXISTS feishu_bots (
         id TEXT PRIMARY KEY,
@@ -40,17 +51,7 @@ export const feishuSchemaSql = `      CREATE TABLE IF NOT EXISTS feishu_bots (
         FOREIGN KEY (bot_id) REFERENCES feishu_bots(id) ON DELETE CASCADE
       );
 
-      CREATE TABLE IF NOT EXISTS feishu_session_assignments (
-        id TEXT PRIMARY KEY,
-        bot_id TEXT NOT NULL UNIQUE,
-        binding_id TEXT NOT NULL,
-        session_id TEXT NOT NULL UNIQUE,
-        assigned_at TEXT NOT NULL,
-        last_event_sequence INTEGER NOT NULL DEFAULT 0,
-        delivery_initialized INTEGER NOT NULL DEFAULT 0,
-        FOREIGN KEY (bot_id) REFERENCES feishu_bots(id) ON DELETE CASCADE,
-        FOREIGN KEY (binding_id) REFERENCES feishu_bindings(id) ON DELETE CASCADE
-      );
+      ${assignmentsTable}
 
       CREATE TABLE IF NOT EXISTS feishu_delivered_items (
         assignment_id TEXT NOT NULL,
@@ -70,3 +71,25 @@ export const feishuSchemaSql = `      CREATE TABLE IF NOT EXISTS feishu_bots (
       );
 
 `;
+
+export function migrateSharedFeishuAssignments(db) {
+  const uniqueSession = db.get(`SELECT 1 FROM pragma_index_list('feishu_session_assignments') i
+    JOIN pragma_index_info(i.name) c WHERE i."unique"=1 AND c.name='session_id'`);
+  if (!uniqueSession) return;
+  // Keep delivery receipts in place. Only the small assignment table is rebuilt.
+  db.run("PRAGMA foreign_keys=OFF");
+  try {
+    db.run("BEGIN IMMEDIATE");
+    db.run(assignmentsTable.replace("IF NOT EXISTS feishu_session_assignments", "feishu_assignments_new"));
+    db.run(`INSERT INTO feishu_assignments_new (id, bot_id, binding_id, session_id, assigned_at, last_event_sequence, delivery_initialized)
+      SELECT id, bot_id, binding_id, session_id, assigned_at, last_event_sequence, delivery_initialized FROM feishu_session_assignments`);
+    db.run("DROP TABLE feishu_session_assignments");
+    db.run("ALTER TABLE feishu_assignments_new RENAME TO feishu_session_assignments");
+    db.run("COMMIT");
+  } catch (error) {
+    db.run("ROLLBACK");
+    throw error;
+  } finally {
+    db.run("PRAGMA foreign_keys=ON");
+  }
+}

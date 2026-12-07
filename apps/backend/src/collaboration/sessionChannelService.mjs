@@ -1,3 +1,4 @@
+import { createCollaborationTimelinePresentation } from "./collaborationTimelinePresentation.mjs";
 import { requireAccess, taskLineage } from "../domain/sessionAuthorization.mjs";
 import { generatedEntityTitle } from "../domain/entityTitlePolicy.mjs";
 import { randomUUID } from "node:crypto";
@@ -17,6 +18,14 @@ export class SessionChannelService {
   }
 
   requestChannel(input = {}) {
+    return this.#requestChannel(input, false);
+  }
+
+  previewChannelRequest(input) {
+    return this.#requestChannel(input, true);
+  }
+
+  #requestChannel(input, preview) {
     const source = this.#requireActiveLogicalSession(input.requestingSessionId, "requestingSessionId");
     const recipient = input.recipientSessionId
       ? this.#requireLogicalSession(input.recipientSessionId, "recipientSessionId")
@@ -39,6 +48,7 @@ export class SessionChannelService {
           409
         );
       }
+      if (preview) return null;
       const resolved = this.tryConfirmPendingPolicyRequest(presented, input);
       if (resolved) return resolved;
       const authorization = presented.status === "confirmed" && this.store.selectOne(
@@ -52,6 +62,7 @@ export class SessionChannelService {
     if (recipient) {
       const active = this.findActiveChannel(source.logicalSessionId, recipient.logicalSessionId);
       if (active) {
+        if (preview) return null;
         const sent = this.sendMessage({
           channelId: active.channelId,
           senderSessionId: source.logicalSessionId,
@@ -87,6 +98,14 @@ export class SessionChannelService {
       sourceContext: this.#resourceContext(source.logicalSessionId)
     };
     const authorization = recipient ? this.resolveAutomaticAuthorization(source.logicalSessionId, recipient.logicalSessionId) : null;
+    if (preview) {
+      if (authorization || this.getRequest(requestId)) return null;
+      const sessionId = source.legacySessionId;
+      const item = createCollaborationTimelinePresentation({store:this.store, sessionChannelService:this})
+        .sessionChannelAuthorizationTimelineItem({requestId, request, requestingSessionId:source.logicalSessionId,
+          requestedRecipientSessionId:recipient?.logicalSessionId, createdAt:timestamp, status:"pending"}, sessionId);
+      return {sessionId,item};
+    }
     let confirmed;
     this.store.runInTransaction(() => {
     this.store.db.run(
@@ -181,11 +200,12 @@ export class SessionChannelService {
     return {status:"sent",routeAuthorization:policy,requestId:request.requestId,...sent};
   }
 
-  getRequest(requestId) {
+  getRequest(requestId, ownerSessionId = null) {
     const row = this.store.selectOne(
       "SELECT * FROM session_collaboration_channel_requests WHERE request_id=?",
       [requiredText(requestId, "requestId")]
     );
+    if (row && ownerSessionId && row.requesting_session_id !== this.#requireLogicalSession(ownerSessionId, "sessionId").logicalSessionId) return null;
     return row ? this.#presentRequest(row) : null;
   }
 

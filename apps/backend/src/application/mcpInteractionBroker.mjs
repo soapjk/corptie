@@ -3,8 +3,8 @@ import { elicitationInput, elicitationResponse } from "./structuredInteraction.m
 
 // Downstream MCP requests belong to one live Session invocation, never to a Role.
 export class McpInteractionBroker {
-  constructor({ store, emitEvent = () => {}, timeoutMs = 300_000 }) {
-    Object.assign(this, { store, emitEvent, timeoutMs });
+  constructor({ store, emitEvent = () => {}, publishSessionItem = () => {}, timeoutMs = 300_000 }) {
+    Object.assign(this, { store, emitEvent, publishSessionItem, timeoutMs });
     this.pending = new Map();
     this.sessionGrants = new Map();
   }
@@ -23,18 +23,21 @@ export class McpInteractionBroker {
       title: "MCP 请求授权", userInput, rawMetadataJSON: JSON.stringify({ userInput }), createdAt: new Date().toISOString() };
     const {promise, resolve} = Promise.withResolvers();
     const entry = { metadata, request, sessionId: session.id, bindingId: binding.bindingId,
-      logicalSessionId: logical.logicalSessionId, resolve, signal, turnId, grantKey };
-    entry.creation = this.store.createMcpInteractionItem(metadata, item);
+      logicalSessionId: logical.logicalSessionId, resolve, signal, turnId, grantKey, item };
+
     this.pending.set(id, entry);
+    entry.creation = this.store.createMcpInteractionItem(metadata, item);
     entry.cancel = () => { void this.finish(id, { action: "cancel" }, "cancelled"); };
     entry.timer = setTimeout(entry.cancel, this.timeoutMs);
     entry.timer.unref?.();
     signal?.addEventListener("abort", entry.cancel, {once: true});
     if (signal?.aborted) entry.cancel();
     try {
+      if (this.pending.has(id)) this.publishSessionItem(session.id, item);
       await entry.creation;
       if (this.pending.has(id)) this.emitEvent("SessionUserInputRequested", { sessionId: session.id, item }, { sessionId: session.id });
     } catch (error) {
+      this.publishSessionItem(session.id, {...item, status:"expired"});
       this.pending.delete(id);
       clearTimeout(entry.timer);
       signal?.removeEventListener("abort", entry.cancel);
@@ -70,6 +73,7 @@ export class McpInteractionBroker {
     entry.signal?.removeEventListener("abort", entry.cancel);
     const command = {sessionId: entry.sessionId, bindingId: entry.bindingId, turnId: entry.turnId, itemId: id, status, metadata: entry.metadata};
     try {
+      this.publishSessionItem(entry.sessionId, {...entry.item,status});
       await entry.creation;
       await this.store.settleMcpInteractionItem(command);
       this.emitEvent("SessionUserInputResponded", { sessionId: entry.sessionId, itemId: id, status }, { sessionId: entry.sessionId });

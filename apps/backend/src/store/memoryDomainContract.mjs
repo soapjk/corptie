@@ -5,7 +5,7 @@ export const memorySchedulerMethods = Object.freeze({
   skipDeletedSessionExtractionJobs: "write",
   finishMemoryExtractionJob: "write", backfillMemorySourcePage: "write"
 });
-const reads = ["readDispatchPreferences", "hasDispatchAuditWork", "readMemoryRecallAuditPage", "readSessionMemoryHitSnapshot", "readSessionMemoryHitPage", "readMemoryExecutionScope", "readMemoryExtractionWindow", "readMemoryExtractionCandidates",
+const reads = ["readOrdinaryRecallInputs", "readDispatchPreferences", "hasDispatchAuditWork", "readMemoryRecallAuditPage", "readSessionMemoryHitSnapshot", "readSessionMemoryHitPage", "readMemoryExecutionScope", "readMemoryExtractionWindow", "readMemoryExtractionCandidates",
   "readMemoryExtractionProgress", "readLegacyMemoryClassificationPage", "readMemoryRecallSnapshot",
   "readMemoryStartupRecall", "readMemoryEmbeddingSnapshot", "readMemoryToolContext", "readMemoryToolOperation",
   "readHubDiscovery", "readActiveMemoryTools", "readMemoryTopicSnapshot"];

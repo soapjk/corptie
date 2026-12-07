@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+import { createHash } from "node:crypto";
 import { coordinationDomainOperations } from "../store/coordinationDomainContract.mjs";
 
 export class AsyncCoordinationPort {
@@ -22,6 +24,45 @@ export class AsyncCoordinationPort {
 
 export class AsyncCollaborationCore extends AsyncCoordinationPort {}
 export class AsyncSessionChannelService extends AsyncCoordinationPort {
+  constructor(options) {
+    super(options);
+    this.publishSessionItem = options.publishSessionItem;
+    this.pendingChannelRequests = new Map();
+  }
+
+  async requestChannel(input) {
+    if (!this.publishSessionItem) return this.invoke(coordinationDomainOperations.sessionChannelRequestChannel, [input]);
+    const key = JSON.stringify([input.requestingSessionId,input.idempotencyKey]);
+    const pending = this.pendingChannelRequests.get(key);
+    if (pending) {
+      if (!isDeepStrictEqual(input,pending.input)) throw Object.assign(new Error("Channel request parameters changed."),
+        {code:"CHANNEL_IDEMPOTENCY_CONFLICT",statusCode:409});
+      return pending.operation;
+    }
+    const operation = this.forwardChannelRequest(input,key).finally(() => this.pendingChannelRequests.delete(key));
+    this.pendingChannelRequests.set(key,{input,operation});
+    return operation;
+  }
+
+  async forwardChannelRequest(input,key) {
+    const requestId = input.requestId || "channel_request:" + createHash("sha256").update(key).digest("hex");
+    const args = {...input,requestId};
+    const preview = await this.previewChannelRequest(args);
+    const committed = this.invoke(coordinationDomainOperations.sessionChannelRequestChannel, [args]);
+    if (!preview?.sessionId) return committed;
+    const {sessionId,item} = preview;
+    this.publishSessionItem(sessionId,item);
+    try {
+      const result = await committed;
+      if (result.status !== "pending") this.publishSessionItem(sessionId,{...item,status:result.status,
+        collaborationConfirmationStatus:result.status});
+      return result;
+    } catch (error) {
+      this.publishSessionItem(sessionId,{...item,status:"failed",collaborationConfirmationStatus:"failed"});
+      throw error;
+    }
+  }
+
   failRequest(requestId, error) {
     const failure = { code: error?.code ?? "CHANNEL_TARGET_PREPARATION_FAILED", message: error?.message ?? String(error) };
     return this.invoke(coordinationDomainOperations.sessionChannelFailRequest, [requestId, failure]);
@@ -41,10 +82,13 @@ export class AsyncSessionMailboxService extends AsyncCoordinationPort {
   wake(sessionId,operationId=null){return this.store.command("scheduleSessionMailboxWake",[sessionId,operationId]);}
   notify(logical){return this.store.command("notifySessionMailbox",[typeof logical==="string"?logical:logical.logicalSessionId]);}
   async syncQueuedOperations(register) {
-    const page = await this.store.command("synchronizeMailboxQueuePage", [{ after: this.queueSyncCursor ?? 0, limit: 100 }]);
-    this.queueSyncCursor = page.nextCursor;
-    for (const { sessionId, operationId } of page.queued) await register(sessionId, operationId);
-    return page;
+    let after = 0, pendingAfter = 0;
+    do {
+      const page = await this.store.command("synchronizeMailboxQueuePage", [{ after, pendingAfter, limit: 100 }]);
+      for (const { sessionId, operationId } of page.queued) await register(sessionId, operationId);
+      after = page.nextCursor;
+      pendingAfter = page.pendingAfter ?? 0;
+    } while (after || pendingAfter);
   }
 }
 

@@ -107,7 +107,7 @@ export function pendingRequestForFinalItem(runtime, items = [], finalItem) {
   const userItem = turnId
     ? preceding.findLast((item) => item.type === "userMessage" && optionalText(item.turnId) === turnId)
     : preceding.findLast((item) => item.type === "userMessage");
-  if (!userItem?.id) return null;
+  if (!userItem?.id) return turnId ? requests.find(request => request.turnId === turnId && !request.finalDelivered) ?? null : null;
   return requests.find((request) => request.messageId === userItem.id && request.sessionId) ?? null;
 }
 

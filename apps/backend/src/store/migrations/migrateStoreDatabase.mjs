@@ -1,3 +1,4 @@
+import { migrateSharedFeishuAssignments } from "./feishuSchemaSql.mjs";
 import { installNavigationMessages } from "./navigationMessages.mjs";
 import { migrateRowBatches } from "./rowBatches.mjs";
 import { installPreferenceIndex } from "../preferenceIndex.mjs";
@@ -290,6 +291,7 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     ensureColumn("feishu_bots", "remote_open_id", "TEXT");
     ensureColumn("feishu_bots", "remote_activate_status", "INTEGER");
     ensureColumn("feishu_session_assignments", "delivery_initialized", "INTEGER NOT NULL DEFAULT 0");
+    migrateSharedFeishuAssignments(db);
     migrateSessionEventStorage({
       ensureColumn: (...args) => ensureColumn(...args),
       migrateSessionEventAgentMessageFlag: (...args) => steps.migrateSessionEventAgentMessageFlag(...args),

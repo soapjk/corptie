@@ -68,7 +68,7 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
   }
   function policy(task, supportsNoTools = false, session = store.getSession(task.sessionId),
       logical = store.getLogicalSessionByLegacySessionId(task.sessionId), boundRole) {
-    if (awaitingDispatchReceipt(task) || task.status === 'queued' && attempted(task)) return dispatchBlocked('PROVIDER_RECEIPT_PENDING', 'blocked');
+    if (awaitingDispatchReceipt(task) || task.source?.liveDispatchReserved || task.status === 'queued' && attempted(task)) return dispatchBlocked('PROVIDER_RECEIPT_PENDING', 'blocked');
     if (!session || session.archived || session.deletedAt || session.status === 'deleted') return dispatchBlocked('RECIPIENT_SESSION_NOT_FOUND', 'blocked');
     if (session.taskId && childReclamationActive(store, session.taskId))
       return dispatchBlocked('CHILD_RECLAMATION_IN_PROGRESS','rejected','宿主已接管该子任务并正在回收。');
@@ -114,6 +114,25 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
     }
     return block(task, dispatchBlocked('PROVIDER_RECEIPT_PENDING', 'blocked', task.lastError));
   }
+  function hasPendingWork(session) {
+    return sessionHasActiveRun(session)
+      || !!store.selectOne("SELECT 1 FROM agent_operations WHERE session_id=? AND status IN ('queued','running') LIMIT 1", [session.id])
+      || store.hasUnsettledSessionTurn(session.id)
+      || !!store.selectOne("SELECT 1 FROM message_deliveries WHERE session_id=? AND status IN ('dispatching','accepted','processing') LIMIT 1", [session.id]);
+  }
+  function idleAdmission(input, session, logical, claimIdle, supportsNoTools) {
+    const bound = core.getAgentForSession(session.id);
+    if (!bound || bound.agentId !== input.agentId) {
+      throw Object.assign(new Error("The Session role binding changed before admission."),
+        { code: "AGENT_WORK_BINDING_CHANGED", statusCode: 409 });
+    }
+    if (!claimIdle) return false;
+    const task = { taskId: input.messageId, sessionId: session.id, agentId: input.agentId, kind: "user",
+      text: input.text, source: input.source, createdAt: input.createdAt };
+    if (!(isInteractiveClientMessage(task) || input.source.type === "feishu") || logical.transitionState || hasPendingWork(session)) return false;
+    if (session.taskId && requests.accepts({ sessionId: session.id, logicalSessionId: logical.logicalSessionId }, input.source)) return false;
+    return policy(task, supportsNoTools, session, logical, bound).allowed;
+  }
   return {
     endMessageReceiptWait({ sessionId, taskId }) {
       const task = store.getAgentTask(taskId);
@@ -129,23 +148,52 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
       emit("AgentWorkFailed", ended);
       return ended;
     },
-    admitUserMessage(input, options = {}, onReserved) {
+    readClientIntentKeys(deviceId) {
+      return store.selectAll(`SELECT request_id FROM client_message_receipts WHERE device_id=?
+        UNION SELECT request_id FROM client_command_receipts WHERE device_id=?`, [deviceId,deviceId]).map(row => row.request_id);
+    },
+    readOrdinaryMessageScope(sessionId, supportsNoTools) {
+      const session = store.getSession(sessionId), logical = store.getLogicalSessionByLegacySessionId(sessionId);
+      if (!session?.agentId || !logical || session.archived || session.deletedAt || logical.archived || logical.deletedAt) return false;
+      const task = { sessionId, agentId: session.agentId, kind: "user", source: {type: "remote-client"} };
+      if (session.taskId && requests.accepts({sessionId, logicalSessionId: logical.logicalSessionId}, task.source)) return false;
+      if (!policy(task, supportsNoTools, session, logical).allowed) return false;
+      return { busy: hasPendingWork(session) };
+    },
+    admitUserMessage(input, options = {}) {
       return messageDomainHandlers.admitUserMessage(store, input, options, options.claimIdle || options.requireBoundRole ? (session, logical) => {
-        const bound = core.getAgentForSession(session.id);
-        if (!bound || bound.agentId !== input.agentId) {
-          throw Object.assign(new Error("The Session role binding changed before admission."),
-            { code: "AGENT_WORK_BINDING_CHANGED", statusCode: 409 });
-        }
-        if (!options.claimIdle) return false;
-        const task = { taskId: input.messageId, sessionId: session.id, agentId: input.agentId, kind: "user",
-          text: input.text, source: input.source, createdAt: input.createdAt };
-        if (!isInteractiveClientMessage(task) || logical.transitionState || sessionHasActiveRun(session)
-            || store.selectOne("SELECT 1 FROM agent_operations WHERE session_id=? AND status IN ('queued','running') LIMIT 1", [session.id])
-            || store.hasUnsettledSessionTurn(session.id)
-            || store.selectOne("SELECT 1 FROM message_deliveries WHERE session_id=? AND status IN ('dispatching','accepted','processing') LIMIT 1", [session.id])) return false;
-        if (session.taskId && requests.accepts({ sessionId: session.id, logicalSessionId: logical.logicalSessionId }, input.source)) return false;
-        return policy(task, options.supportsNoTools, session, logical, bound).allowed;
-      } : null, onReserved);
+        return idleAdmission(input, session, logical, options.claimIdle, options.supportsNoTools);
+      } : null);
+    },
+    releaseLiveQueuedMessage(sessionId, taskId) {
+      const task = store.getAgentTask(taskId);
+      if (task?.sessionId !== sessionId || task.status !== "queued" || !task.source.liveDispatchReserved) return false;
+      const {liveDispatchReserved, ...source} = task.source;
+      store.updateAgentTask(taskId, {source});
+      return true;
+    },
+    projectLiveMessageStart(sessionId, taskId, startedAt) {
+      const pending = store.getAgentTask(taskId);
+      if (pending?.sessionId !== sessionId || pending.status !== "queued" || !pending.source?.liveDispatchReserved || attempted(pending))
+        throw new Error("Live message projection no longer owns the pending task.");
+      const delivery = store.getMessageDeliveryForMessage(taskId);
+      if (delivery?.status !== "queued" || !store.claimAgentTask(taskId))
+        throw new Error("Live message projection could not start its task.");
+      const {liveDispatchReserved, ...source} = pending.source;
+      const task = store.updateAgentTask(taskId, { startedAt, source: { ...source, runtimeDispatchAttempted: true } });
+      store.updateMessageDelivery(delivery.deliveryId, { status: "dispatching", attemptCount: 1, lastAttemptAt: startedAt });
+      return { task };
+    },
+    projectLiveMessageEnd(sessionId, taskId, bindingId, turnId, status) {
+      const task = store.getAgentTask(taskId);
+      const delivery = store.getMessageDeliveryForMessage(taskId);
+      if (task?.sessionId !== sessionId || delivery?.bindingId !== bindingId || delivery.providerTurnId !== turnId
+          || task.targetTurnId !== turnId || !terminalStatuses.has(status)) throw new Error("Live terminal identity mismatch.");
+      if (task.status === "running") {
+        const updated = store.updateAgentTask(taskId, { status });
+        emit("AgentWorkCompleted", updated);
+      }
+      if (!terminalStatuses.has(delivery.status)) store.updateMessageDelivery(delivery.deliveryId, { status });
     },
     readRuntimeQueueSnapshot(sessionId, taskIds = []) {
       if (!Array.isArray(taskIds) || taskIds.length > 1000) throw new Error('Runtime queue pages are bounded to 1000 operations.');

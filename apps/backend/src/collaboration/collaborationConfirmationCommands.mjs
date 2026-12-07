@@ -17,8 +17,8 @@ export function createCollaborationConfirmationCommands({
     });
   }
 
-  async function resolveSessionChannelRequest(requestId, approved, source = { type: "desktop" }) {
-    const before = await sessionChannelService.getRequest(requestId);
+  async function resolveSessionChannelRequest(requestId, approved, source = { type: "desktop" }, ownerSessionId = null) {
+    const before = await sessionChannelService.getRequest(requestId, ownerSessionId);
     if (!before) {
       const error = new Error(`Channel request ${requestId} was not found.`);
       error.code = "CHANNEL_REQUEST_NOT_FOUND";

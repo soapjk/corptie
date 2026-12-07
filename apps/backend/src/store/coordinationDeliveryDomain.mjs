@@ -17,9 +17,9 @@ export function createCoordinationDeliveryDomain(store,{core,channels,channelMai
   }
   function wake(sessionId,operationId){effect('queue.wake',{sessionId,operationId});}
   function queuedEvent(task){emitEvent('AgentWorkQueued',{sessionId:task.sessionId,task,queuePosition:null,source:task.source},{sessionId:task.sessionId,source:task.source});}
-  function syncChannels({limit=100,maxAttempts=3}={}) {
-    channelMailbox.reconcileUncertainBatches();
-    const deliveries=channelMailbox.listWakeDeliveries(Math.max(1,Math.min(100,limit)),maxAttempts),queued=[];
+  function syncChannels({limit=100,maxAttempts=3,after=0}={}) {
+    if (!after) channelMailbox.reconcileUncertainBatches();
+    const deliveries=channelMailbox.listWakeDeliveries(Math.max(1,Math.min(100,limit)),maxAttempts,after),queued=[];
     for(const delivery of deliveries){
       const id=delivery.deliveryId,envelope=channels.getDeliveryEnvelope(id);if(!envelope)continue;
       let route;
@@ -48,7 +48,8 @@ export function createCoordinationDeliveryDomain(store,{core,channels,channelMai
       channels.updateDelivery(id,{status:'queued',nextAttemptAt:null,lastError:null});queuedEvent(task);wake(task.sessionId,task.taskId);
       queued.push({sessionId:task.sessionId,operationId:task.taskId});
     }
-    return {queued,hasMore:deliveries.length===Math.max(1,Math.min(100,limit))};
+    const hasMore = deliveries.length === Math.max(1,Math.min(100,limit));
+    return {queued, hasMore, nextCursor: hasMore ? deliveries.at(-1).wakeSequence : 0};
   }
   function claimExternal(kind,deliveryId,input) {
     let row=enqueueCoordinationEffect(store,kind,{deliveryId,...input},{deliveryId});

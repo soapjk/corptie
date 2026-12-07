@@ -798,21 +798,11 @@ test("collaboration confirmation callbacks resolve the request and replace the c
       },
       updateFeishuBindingChat() {}
     },
-    async getSnapshot() {
-      return {
-        title: "Session A",
-        items: [{
-          id: "collaboration-confirmation:confirmation-a",
-          type: "collaborationConfirmation", collaborationAuthorizationKind: "session_channel",
-          collaborationConfirmationId: "confirmation-a",
-          collaborationConfirmationStatus: "confirmed",
-          collaborationRecipientName: "Target Agent",
-          presentationText: "Please fix it."
-        }]
-      };
-    },
-    async respondToCollaborationConfirmation(confirmationId, approved, source) {
+    getSnapshot() { assert.fail("authorization must use the request ID"); },
+    async respondToCollaborationConfirmation(confirmationId, approved, source, ownerSessionId) {
+      assert.equal(ownerSessionId, "codex:thread-a");
       responses.push({ confirmationId, approved, sourceType: source.type });
+      return { status: "confirmed", requestingSessionId: ownerSessionId, request: {body: "Please fix it."} };
     }
   });
   manager.sendCard = async (_botId, _chatId, card) => cards.push(card);
@@ -1366,4 +1356,54 @@ test("a permanently rejected card update is retired instead of replayed every sy
   } finally {
     console.error = originalError;
   }
+});
+
+test("a committed final update fans out without reading history and repeats are suppressed per bot", async () => {
+  const routes = ["a","b"].map(botId => ({id: botId, botId, sessionId:"s", chatId:botId, title:"Session", status:"running"}));
+  const manager = new FeishuGatewayManager({store: {
+    enabledFeishuAssignments: async () => new Map([["s", routes]])
+  }, getSnapshot: () => assert.fail("forwarding must not load history")});
+  const deliveries = [];
+  manager.sendText = async (botId, chatId, text) => { deliveries.push([botId, chatId, text]); return []; };
+  const item = {id:"reply", type:"agentMessage", presentationRole:"final_answer", turnStatus:"completed", text:"answer"};
+  manager.forwardUpdate("s", [item]);
+  manager.forwardUpdate("s", [item]);
+  await new Promise(setImmediate);
+  assert.deepEqual(deliveries, [["a","a","answer"],["b","b","answer"]]);
+});
+
+test("live final reaches subscribed bots before any Store projection and late projection does not resend", async () => {
+  const routes = new Map([["session", [{id:"a",botId:"bot",chatId:"chat",title:"Test",status:"running"}]]]);
+  const manager = new FeishuGatewayManager({store:{enabledFeishuAssignments:async () => routes}});
+  manager.listening = true;
+  const sent = [];
+  manager.sendText = async (...args) => { sent.push(args[2]); return []; };
+  const item = {id:"result",type:"agentMessage",presentationRole:"final_answer",turnStatus:"running",text:"answer"};
+  manager.forwardLive("provider","thread",() => ({type:"assistant.message.completed",turnId:"turn",payload:{item}}),
+    () => ({providerId:"provider",providerSessionId:"thread"}));
+  await new Promise(setImmediate);
+  assert.deepEqual(sent, ["answer"]);
+  manager.forwardUpdate("session", [{...item,turnStatus:"completed"}]);
+  await new Promise(setImmediate);
+  assert.deepEqual(sent, ["answer"]);
+});
+
+test("revoking a binding discards its pending retry and leaves other subscribers running", async () => {
+  const routes = new Map([["s", ["slow","fast"].map(botId => ({id:botId, botId, chatId:botId, title:"s",status:"running"}))]]);
+  const manager = new FeishuGatewayManager({store:{enabledFeishuAssignments:async () => routes}});
+  let retry;
+  manager.syncScheduler.scheduleTimeout = callback => { retry = callback; return {}; };
+  const calls = [];
+  manager.sendText = async bot => {
+    calls.push(bot);
+    if (bot === "slow") throw Object.assign(new Error("offline"), {code:"ECONNRESET"});
+    return [];
+  };
+  manager.forwardUpdate("s", [{id:"user",type:"userMessage",text:"hello"}]);
+  await new Promise(setImmediate);
+  assert.deepEqual(calls, ["slow","fast"]);
+  routes.set("s", routes.get("s").filter(route => route.botId === "fast"));
+  await retry();
+  assert.deepEqual(calls, ["slow","fast"]);
+  assert.equal(manager.syncScheduler.queues.size,0);
 });

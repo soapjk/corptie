@@ -16,12 +16,14 @@ export function createUserMessageDelivery(store, {
   source = {},
   priority = 100,
   createdAt = createdAtFromOrNow()
-}, { dispatchStartedAt = null, onReserved } = {}) {
+}, { dispatchStartedAt = null, includeMessage = true } = {}) {
   return store.runInTransaction(() => {
     if (store.selectOne("SELECT 1 FROM deleted_user_messages WHERE session_id=? AND message_id=?", [sessionId, messageId])) {
       throw Object.assign(new Error("Message was deleted."), { code: "MESSAGE_DELETED", status: 410 });
     }
-    if (store.getSessionItem(sessionId, messageId)?.withdrawnMessage) {
+    if (store.selectOne(`SELECT 1 FROM session_items WHERE session_id=? AND id=?
+      AND CASE WHEN json_valid(raw_metadata_json) THEN json_type(raw_metadata_json, '$.withdrawnMessage') END = 'object'`,
+      [sessionId, messageId])) {
       throw Object.assign(new Error("Message was withdrawn."), { code: "MESSAGE_WITHDRAWN", status: 410 });
     }
     const previous = store.getMessageDelivery(deliveryId) ?? store.getMessageDeliveryForMessage(messageId);
@@ -34,7 +36,7 @@ export function createUserMessageDelivery(store, {
         throw Object.assign(new Error("Message identity conflicts with an existing submission."),
           {code:"MESSAGE_DELIVERY_CONFLICT",statusCode:409});
       }
-      return {inserted:false,delivery:previous,message:store.getSessionItem(sessionId,messageId),task,outbox:null};
+      return {inserted:false,delivery:previous,...(includeMessage && { message: store.getSessionItem(sessionId, messageId) }),task,outbox:null};
     }
     if (source.clientReceipt) {
       const receipt = source.clientReceipt;
@@ -65,7 +67,7 @@ export function createUserMessageDelivery(store, {
       createdAt
     }, dispatchStartedAt).task;
     if (!work) throw Object.assign(new Error("Session already owns a running operation."), { code: "SESSION_BUSY" });
-    let outbox = null;
+    let outbox = null, directUserIntentContext;
     if (inserted) {
       const images = Array.isArray(content?.images) ? content.images : [];
       const event = store.appendSessionEvent({
@@ -84,10 +86,9 @@ export function createUserMessageDelivery(store, {
         },
         createdAt
       });
-      if (dispatchStartedAt && onReserved) {
-        const evidence = directUserMessageEvidenceForEvent({ sessionId, logicalSessionId: binding.logicalSessionId },
+      if (dispatchStartedAt) {
+        directUserIntentContext = directUserMessageEvidenceForEvent({ sessionId, logicalSessionId: binding.logicalSessionId },
           work.source, event, existing);
-        onReserved({ task: work, delivery: existing, directUserIntentContext: evidence });
       }
       store.upsertTimelineItemProjection(sessionId, {
         id: messageId,
@@ -120,8 +121,9 @@ export function createUserMessageDelivery(store, {
     return {
       inserted,
       delivery: existing,
-      message: store.getSessionItem(sessionId, messageId),
+      ...(includeMessage && { message: store.getSessionItem(sessionId, messageId) }),
       task: work,
+      ...(dispatchStartedAt && { directUserIntentContext }),
       outbox: outbox ?? null
     };
   });

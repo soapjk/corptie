@@ -7,13 +7,11 @@ export const workspaceCardPageSize = 5;
 export function buildSessionListCard({
   botId,
   sessions = [],
-  assignments = [],
   current = null,
   page = 0,
   pageSize = sessionCardPageSize,
   notice = null
 }) {
-  const ownerBySession = new Map(assignments.map((item) => [item.sessionId, item]));
   const pageCount = Math.max(1, Math.ceil(sessions.length / pageSize));
   const safePage = Math.min(nonNegativeInteger(page), pageCount - 1);
   const visibleSessions = sessions.slice(safePage * pageSize, (safePage + 1) * pageSize);
@@ -35,11 +33,9 @@ export function buildSessionListCard({
   }
 
   for (const session of visibleSessions) {
-    const owner = ownerBySession.get(session.id);
     const isCurrent = current?.sessionId === session.id;
-    const isOccupied = Boolean(owner && owner.botId !== botId);
-    const state = isCurrent ? "已连接" : isOccupied ? "其他机器人已占用" : displayStatus(session.status);
-    const buttonText = isCurrent ? "已连接" : isOccupied ? "不可用" : "连接";
+    const state = isCurrent ? "已连接" : displayStatus(session.status);
+    const buttonText = isCurrent ? "已连接" : "连接";
     elements.push({
       tag: "column_set",
       flex_mode: "none",
@@ -79,11 +75,11 @@ export function buildSessionListCard({
             tag: "button",
             text: { tag: "plain_text", content: buttonText },
             type: isCurrent ? "primary" : "primary_filled",
-            disabled: isCurrent || isOccupied,
-            ...((isCurrent || isOccupied) ? {
+            disabled: isCurrent,
+            ...((isCurrent) ? {
               disabled_tips: {
                 tag: "plain_text",
-                content: isOccupied ? "同一个会话只能连接一个飞书机器人" : "当前机器人已连接此会话"
+                content: "当前机器人已连接此会话"
               }
             } : {}),
             behaviors: [{

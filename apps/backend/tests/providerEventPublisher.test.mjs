@@ -34,7 +34,7 @@ test("each outbox topic publishes its effects before acknowledging its row", asy
     f.row("provider-commands", { sessionId: "session" }, "MessageDeliveryQueued")
   ]);
   assert.deepEqual(f.calls.map(([name]) => name), [
-    "timeline", "published", "state", "published", "delivery", "drain", "published"
+    "timeline", "published", "state", "published", "drain", "delivery", "published"
   ]);
 });
 

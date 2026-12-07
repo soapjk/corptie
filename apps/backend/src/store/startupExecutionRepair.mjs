@@ -253,7 +253,8 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
         }
       }
       const awaitingReceipt = awaitingDispatchReceipt({executionEvidence: evidence});
-      const externallyAttempted = Boolean(turnId || source.runtimeDispatchAttempted || source.mailboxDispatchAttempted || deliveryAttempted || awaitingReceipt);
+      // A live-owned successor can reach the Provider before its start projection commits.
+      const externallyAttempted = Boolean(turnId || source.liveDispatchReserved || source.runtimeDispatchAttempted || source.mailboxDispatchAttempted || deliveryAttempted || awaitingReceipt);
       const ordinaryMessage = isDirectUserMessageSource(source.type)
         || source.type == null && !source.coordinationContinuation && !source.mailboxMessageId;
       const provenUnsent = operation.kind === "user" && ordinaryMessage && !externallyAttempted

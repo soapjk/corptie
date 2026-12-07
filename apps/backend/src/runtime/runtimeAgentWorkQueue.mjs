@@ -122,50 +122,207 @@ export function createRuntimeAgentWorkQueue({
     }
     return { task, route: resolved };
   }
-  async function admitActiveUserMessage(input, reference, assertBindingCurrent, superAgentEnabled) {
+  async function persistLiveAdmission(input, options) {
+    // Return control to admission before touching the database queue. Successive
+    // messages schedule their projections in the same order as their reservations.
+    await new Promise(resolve => setImmediate(resolve));
+    return store.command("admitUserMessage", [input, options]);
+  }
+
+  // A lane owns Provider execution until a matching terminal event. Its tail only
+  // orders database projections and is never awaited to start the next Provider turn.
+  const liveSessions = new Map();
+  const physicalRoutes = new Map();
+  const routeKey = ref => JSON.stringify([ref.providerId, ref.providerSessionId]);
+  const terminalStatus = new Map([["turn.completed", "completed"], ["turn.failed", "failed"], ["turn.cancelled", "cancelled"]]);
+
+  function receiveLiveProviderEvent(providerId, providerSessionId, envelopeFor) {
+    const lane = physicalRoutes.get(JSON.stringify([providerId, providerSessionId]));
+    const entry = lane?.current;
+    if (!entry) return;
+    const event = envelopeFor(entry.reference);
+    const status = terminalStatus.get(event?.type);
+    if (!status || !event.turnId || event.bindingId !== entry.reference.bindingId
+        || event.routingVersion !== entry.reference.routingVersion) return;
+    if (!entry.turnId) entry.earlyEnds.set(event.turnId, status);
+    else if (entry.turnId === event.turnId) finishLiveTurn(lane, entry, status);
+  }
+
+  function advanceLive(lane, persistence) {
+    lane.current = null;
+    lane.tail = persistence;
+    persistence.catch(error => logError("agent-work.persist-live-turn", error, {sessionId:lane.sessionId}));
+    const next = lane.waiting.shift();
+    if (next) startLive(lane, next);
+    else persistence.finally(() => {
+      if (lane.current || lane.tail !== persistence) return;
+      liveSessions.delete(lane.sessionId);
+      if (physicalRoutes.get(lane.key) === lane) physicalRoutes.delete(lane.key);
+      if (queuedBySession.has(lane.sessionId)) scheduleAgentWorkDrain?.(lane.sessionId);
+    }).catch(() => {});
+  }
+
+  function finishLiveTurn(lane, entry, status) {
+    const persisted = entry.finished.then(() => store.projectLiveMessageEnd(lane.sessionId, entry.task.taskId,
+      entry.reference.bindingId, entry.turnId, status));
+    advanceLive(lane, persisted);
+  }
+
+  function startLive(lane, entry) {
+    lane.current = entry;
+    const {input, reference, assertBindingCurrent, ordinaryDispatch} = entry;
+    const startedAt = new Date().toISOString();
+    const claimed = {...entry.task, status:"running", startedAt,
+      source:{...entry.task.source, runtimeDispatchAttempted:true}};
+    const delivery = {deliveryId:input.deliveryId, sessionId:lane.sessionId, bindingId:reference.bindingId,
+      routingVersion:reference.routingVersion, lastAttemptAt:startedAt, status:"dispatching"};
+    const projection = entry.queued
+      ? Promise.all([entry.projection, lane.tail]).then(() => store.projectLiveMessageStart(lane.sessionId, claimed.taskId, startedAt))
+      : lane.tail.then(() => persistLiveAdmission(input, {dispatchStartedAt:startedAt}));
+    entry.projection = projection;
+    projection.catch(error => logError("agent-work.persist-admission", error, {sessionId:lane.sessionId,taskId:claimed.taskId}));
+    const submitted = Promise.withResolvers();
+    entry.accepted = submitted.promise;
+    entry.finished = dispatchClaimed(claimed, null, {reference, delivery, assertBindingCurrent,
+      superAgentEnabled:entry.superAgentEnabled, projection, submitted, ordinaryDispatch});
+    entry.finished.catch(error => {
+      submitted.reject(error);
+      logError("agent-work.live-dispatch", error, {sessionId:lane.sessionId,taskId:claimed.taskId});
+    });
+    submitted.promise.then(result => {
+      entry.turnId = result.turnId ?? result.turn?.id;
+      const status = entry.earlyEnds.get(entry.turnId);
+      entry.earlyEnds.clear();
+      if (status) finishLiveTurn(lane, entry, status);
+    }, error => {
+      if (error.dispatchState === "not_sent" || error.dispatchState === "not_dispatched")
+        advanceLive(lane, entry.finished.catch(() => {}));
+    });
+  }
+
+  async function withLiveQueueRemoval(sessionId, taskId, remove) {
+    const lane = liveSessions.get(sessionId);
+    if (lane?.current?.task.taskId === taskId)
+      throw Object.assign(new Error("This message has already started dispatch."), {code:"SESSION_BUSY"});
+    const index = lane?.waiting.findIndex(entry => entry.task.taskId === taskId) ?? -1;
+    if (index < 0) return remove();
+    const [entry] = lane.waiting.splice(index, 1);
+    try {
+      await entry.projection;
+      return await remove();
+    } catch (error) {
+      // Restore only an unambiguous rejection. A lost cancellation acknowledgement
+      // must never cause a message which may have been cancelled to be sent.
+      if (error.outcome !== "unknown" && !error.committed) {
+        const owner = liveSessions.get(sessionId) ?? lane;
+        if (!liveSessions.has(sessionId)) {
+          liveSessions.set(sessionId, owner);
+          physicalRoutes.set(owner.key, owner);
+        }
+        if (owner.current) owner.waiting.splice(index, 0, entry);
+        else startLive(owner, entry);
+      }
+      throw error;
+    }
+  }
+
+  function releaseLiveReceiptWait(sessionId, taskId) {
+    const lane = liveSessions.get(sessionId);
+    if (lane?.current?.task.taskId === taskId && !lane.current.turnId)
+      advanceLive(lane, lane.current.finished.catch(() => {}));
+  }
+
+  async function closeLiveWrites() {
+    const unsent = [];
+    for (const lane of liveSessions.values()) {
+      for (const entry of lane.waiting.splice(0)) {
+        unsent.push(entry.projection.then(() => store.releaseLiveQueuedMessage(lane.sessionId, entry.task.taskId)));
+      }
+    }
+    await Promise.all([Promise.all(unsent), flushLiveWrites()]);
+  }
+
+  async function flushLiveWrites() {
+    const writes = [];
+    for (const lane of liveSessions.values()) {
+      writes.push(lane.tail);
+      if (lane.current) writes.push(lane.current.finished);
+      for (const entry of lane.waiting) writes.push(entry.projection);
+    }
+    await Promise.allSettled(writes);
+  }
+
+  async function admitActiveUserMessage(input, reference, assertBindingCurrent, superAgentEnabled, onScheduled, ordinaryDispatch) {
+    const scheduled = write => {
+      onScheduled?.();
+      return write;
+    };
     const session = reference.metadata.session;
     const sessionId = session.id;
-    if (draining.has(sessionId) || queuedBySession.has(sessionId) || watchedSessions.has(sessionId)
-        || pendingSettlements.has(sessionId)) return store.admitUserMessage(input, { requireBoundRole: true });
+    let lane = liveSessions.get(sessionId);
+    if (ordinaryDispatch && lane && lane.key !== routeKey(reference))
+      throw Object.assign(new Error("Previous Session binding still has live work."), {code:"SESSION_BINDING_CHANGED", dispatchState:"not_sent"});
+    if (ordinaryDispatch && (lane || (!ordinaryDispatch.busy && !draining.has(sessionId)
+        && !queuedBySession.has(sessionId) && !watchedSessions.has(sessionId) && !pendingSettlements.has(sessionId)))) {
+      assertBindingCurrent();
+      if (!lane) {
+        lane = {sessionId, key:routeKey(reference), current:null, waiting:[], tail:Promise.resolve()};
+        liveSessions.set(sessionId, lane);
+        physicalRoutes.set(lane.key, lane);
+      }
+      const {clientReceipt, ...source} = input.source;
+      const queued = Boolean(lane.current);
+      const task = {kind:"user", sessionId, taskId:input.messageId, agentId:input.agentId,
+        status:queued ? "queued" : "running", createdAt:input.createdAt, text:input.text, source};
+      const entry = {input, reference, assertBindingCurrent, ordinaryDispatch, superAgentEnabled,
+        task, queued, earlyEnds:new Map()};
+      if (queued) {
+        entry.projection = persistLiveAdmission({...input, source:{...input.source, liveDispatchReserved:true}}, {requireBoundRole:true});
+        entry.projection.catch(error => logError("agent-work.persist-queued-admission", error, {sessionId,taskId:task.taskId}));
+        lane.waiting.push(entry);
+      } else startLive(lane, entry);
+      onScheduled?.();
+      if (!queued) {
+        try { await entry.accepted; } catch (error) { error.memoryDispatch = true; throw error; }
+      }
+      return {inserted:true, memoryAccepted:true, task, projection:entry.projection};
+    }
+    if (lane || ordinaryDispatch?.busy || draining.has(sessionId) || queuedBySession.has(sessionId) ||
+        watchedSessions.has(sessionId) || pendingSettlements.has(sessionId)) {
+      if (!ordinaryDispatch) return scheduled(store.admitUserMessage(input, { requireBoundRole: true }));
+      assertBindingCurrent();
+      const { clientReceipt, ...source } = input.source;
+      const task = { kind: "user", sessionId, taskId: input.messageId, agentId: input.agentId,
+        status: "queued", createdAt: input.createdAt, text: input.text, source };
+      const projection = scheduled(persistLiveAdmission(input, { requireBoundRole: true }));
+      projection.then(result => {
+        if (result.task?.status !== "queued") return;
+        registerRuntimeQueuedWork(sessionId, task.taskId, superAgentEnabled);
+        scheduleAgentWorkDrain(sessionId, source.latencyTrace, task.taskId);
+      }).catch(error => logError("agent-work.persist-queued-admission", error, {sessionId,taskId:task.taskId}));
+      return { inserted: true, memoryAccepted: true, task, projection };
+    }
     draining.add(sessionId);
-    let dispatch, projectionFailed = false;
+    let dispatch;
     try {
       const task = { kind: "user", sessionId, taskId: input.messageId, agentId: input.agentId, source: input.source, text: input.text };
       const host = await hostDecision(task, { session });
-      if (!host.allowed) return await store.admitUserMessage(input, { requireBoundRole: true });
-      let projection;
-      const onReserved = ({ task, delivery, directUserIntentContext }) => {
-        if (dispatch) return;
-        const assertCurrent = () => {
-          if (projectionFailed) throw Object.assign(new Error("The message reservation was lost."),
-            { code: "COMMAND_OUTCOME_UNCERTAIN", dispatchState: "not_sent" });
-          assertBindingCurrent();
-        };
+      if (!host.allowed) return await scheduled(store.admitUserMessage(input, { requireBoundRole: true }));
+      const admitted = await scheduled(store.command("admitUserMessage",
+        [input, { claimIdle: true, supportsNoTools: host.supportsNoTools === true }]));
+      if (admitted.inserted && admitted.task.status === "running") {
+        const { task, delivery, directUserIntentContext } = admitted;
         dispatch = dispatchClaimed(task, null, { reference, delivery, directUserIntentContext, superAgentEnabled,
-          assertBindingCurrent: assertCurrent, projection }).catch(error => {
-          logError("agent-work.active-dispatch", error, { sessionId, taskId: task.taskId });
-        });
-      };
-      // The writer owns the exclusive claim before notifying us. Its remaining
-      // work (timeline, event and receipt commit) can run alongside the Provider.
-      projection = store.command("admitUserMessage",
-        [input, { claimIdle: true, supportsNoTools: host.supportsNoTools === true }], { onReserved });
-      return await projection;
-    } catch (error) {
-      projectionFailed = true;
-      if (dispatch) {
-        const uncertain = Object.assign(new Error("The message may already have reached the Provider."),
-          { code: "COMMAND_OUTCOME_UNCERTAIN", dispatchState: "unknown" });
-        throw uncertain;
+          assertBindingCurrent }).catch(error => logError("agent-work.active-dispatch", error, { sessionId, taskId: task.taskId }));
       }
-      throw error;
+      return admitted;
     } finally {
       if (dispatch) dispatch.finally(() => draining.delete(sessionId));
       else draining.delete(sessionId);
     }
   }
   async function drainAgentWork(sessionId) {
-    if (draining.has(sessionId)) return;
+    if (liveSessions.has(sessionId) || draining.has(sessionId)) return;
     draining.add(sessionId);
     try {
       let result;
@@ -279,11 +436,15 @@ export function createRuntimeAgentWorkQueue({
   async function dispatchClaimed(claimed, deliveryRoute = null, activeAdmission = null) {
     const sessionId = claimed.sessionId;
     const latencyTrace = normalizeSessionMessageLatencyTrace(claimed.source?.latencyTrace ?? {}, { sessionId, traceId: claimed.source?.syncClientMessageId });
-    watchedSessions.add(sessionId);
-    const selectedMode = selectedModes.get(claimed.taskId);
+    if (!activeAdmission) watchedSessions.add(sessionId);
+    const selectedMode = activeAdmission?.superAgentEnabled ?? selectedModes.get(claimed.taskId);
     forgetRuntimeQueuedWork(sessionId, claimed.taskId);
     logSessionMessageLatency(latencyTrace, 'task_claimed');
     try {
+      if (activeAdmission) {
+        const host = await hostDecision(claimed, {session:activeAdmission.reference.metadata.session});
+        if (!host.allowed) throw Object.assign(new Error(host.message ?? host.code), { code:host.code, dispatchState:"not_sent" });
+      }
       let turnId = null;
       if (claimed.kind === 'collaboration') {
         const delivered = await dispatchSessionChannelDelivery(claimed.deliveryId, deliveryRoute);
@@ -301,9 +462,12 @@ export function createRuntimeAgentWorkQueue({
           claimed.source, { fromAgentWorkQueue: true, agentTask: claimed, selectedMode, latencyTrace, ...(activeAdmission && { activeAdmission }) });
         turnId = response.result?.turnId ?? response.result?.turn?.id ?? null;
       }
+      if (activeAdmission?.projection) claimed = (await activeAdmission.projection).task;
       await store.settleRuntimeQueueDispatch(claimed, { state: 'started', turnId });
       retries.delete(claimed.taskId);
     } catch (error) {
+      activeAdmission?.submitted?.reject(error);
+      if (activeAdmission?.projection) claimed = (await activeAdmission.projection).task;
       logError('agent-work.dispatch', error, { sessionId, taskId: claimed.taskId, stage: error.stage ?? 'dispatch', messageId: claimed.source?.messageId ?? claimed.taskId });
       if (error.dispatchState !== 'not_sent' && (error.committed === true || error.outcome === 'unknown')) {
         // The intent is already durable. Never issue a compensating failure or
@@ -330,7 +494,7 @@ export function createRuntimeAgentWorkQueue({
       if (!shouldRetry) throw error;
     }
   }
-  let discoveryFlight = null, lastDiscoveryAt = 0;
+  let discoveryFlight = null;
   async function discover() {
     await sessionMailbox?.syncQueuedOperations(registerRuntimeQueuedWork);
     await syncSessionChannelDeliveriesIntoAgentWorkQueue();
@@ -338,13 +502,13 @@ export function createRuntimeAgentWorkQueue({
   async function tickAgentWorkQueue({ forceDiscovery = true } = {}) {
     const sessions = () => [...new Set([...queuedBySession.keys(), ...watchedSessions])];
     const drains = Promise.all(sessions().map(drainAgentWork));
-    if (!discoveryFlight && (forceDiscovery || Date.now() - lastDiscoveryAt >= 30_000)) {
-      lastDiscoveryAt = Date.now(); const flight = discover(); discoveryFlight = flight;
+    if (!discoveryFlight && forceDiscovery) {
+      const flight = discover(); discoveryFlight = flight;
       flight.finally(() => { if (discoveryFlight === flight) discoveryFlight = null; }).catch(() => {});
     }
     await Promise.all([drains, discoveryFlight]);
     await Promise.all(sessions().map(drainAgentWork));
   }
-  return { admitActiveUserMessage, registerRuntimeQueuedWork, forgetRuntimeQueuedWork, moveRuntimeQueuedWork,
+  return { admitActiveUserMessage, receiveLiveProviderEvent, withLiveQueueRemoval, releaseLiveReceiptWait, closeLiveWrites, flushLiveWrites, registerRuntimeQueuedWork, forgetRuntimeQueuedWork, moveRuntimeQueuedWork,
     runtimeQueuePosition, drainAgentWork, tickAgentWorkQueue };
 }

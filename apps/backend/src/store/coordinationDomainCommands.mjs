@@ -374,8 +374,12 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
     const delegation = shadow.assertDelegate(operation.actor.id, "deliver_children");
     return { mainId: delegation.main_session_id };
   };
-  handlers.synchronizeMailboxQueuePage = ({ after = 0, limit = 100 } = {}) => {
-    mailbox.recoverPendingOperations();
+  handlers.synchronizeMailboxQueuePage = ({ after = 0, pendingAfter = 0, limit = 100 } = {}) => {
+    if (!after) {
+      mailbox.pendingCursor = pendingAfter;
+      mailbox.recoverPendingOperations();
+      if (mailbox.pendingCursor) return {queued: [], nextCursor: 0, pendingAfter: mailbox.pendingCursor};
+    }
     const page = readMailboxDispatchPage(store.db, { after, limit: Math.max(1, Math.min(100, Number(limit) || 100)) });
     const queued = [];
     for (const row of page.rows) {

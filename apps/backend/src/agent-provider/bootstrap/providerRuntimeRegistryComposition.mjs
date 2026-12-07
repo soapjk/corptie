@@ -5,7 +5,7 @@ import { mapCodexThreadToLegacyTimelineItems } from "../../adapters/codexThreadP
 import { createOpenClackyProvider } from "../providers/openClackyProvider.mjs";
 
 export function createProviderRuntimeRegistryComposition({
-  antigravityCommand, antigravityEnvironment, loadAntigravityModels, ingestNativeAcpEvent, readProviderWorkspaceProof,
+  antigravityCommand, antigravityEnvironment, loadAntigravityModels, ingestNativeAcpEvent, observeNativeAcpTerminal, readProviderWorkspaceProof,
   store, claudeProviderRuntime, codexRuntime, openClackyManager,
   openClackyToolHostAttachment, applyOpenClackyToolPlanAtTurnBoundary,
   switchOpenClackyProviderWorkspace, prepareCodexProviderSessionInput,
@@ -123,6 +123,6 @@ export function createProviderRuntimeRegistryComposition({
           await collaborationProviderRuntimeOptionsWithAgentContext(attachment.actorId, attachment.metadata), attachment.metadata);
         return { mcpServers: options.config.mcp_servers, instructions: options.developerInstructions };
       },
-      readProviderWorkspaceProof, ingest: ingestNativeAcpEvent }))]
+      readProviderWorkspaceProof, ingest: ingestNativeAcpEvent, observeTerminal: observeNativeAcpTerminal }))]
   });
 }

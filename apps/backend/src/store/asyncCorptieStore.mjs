@@ -11,6 +11,7 @@ import {
 export class AsyncCorptieStore {
   #reads;
   #writes;
+  #pendingWrites = new Set();
   #closed = false;
   #feishuAssignments;
   #artifactIndexListeners = new Set();
@@ -143,12 +144,44 @@ export class AsyncCorptieStore {
     catch (error) { return Promise.reject(error); }
   }
 
+  #policy = { epoch: 0, pending: 0 };
+  #sessionPolicies = new Map();
+
+  ordinaryMessageEpoch(reference) {
+    const physical = this.#sessionPolicies.get(reference.sessionId);
+    const logical = this.#sessionPolicies.get(reference.logicalSessionId);
+    if (this.#policy.pending || physical?.pending || logical?.pending) return null;
+    return [this.#policy.epoch, physical?.epoch ?? 0, logical?.epoch ?? 0].join("/");
+  }
+
   command(method, args = [], options = {}) {
     try { requireStoreDomainOperation(method, "write"); }
     catch (error) { return Promise.reject(error); }
     if (!this.#writes || this.#paused || this.#closed) return Promise.reject(unavailable(this.#closed));
-    try { return this.#writes.request(method, args, this.#requestOptions(options)); }
-    catch (error) { return Promise.reject(error); }
+    const sessionId = sessionPolicyWrites.has(method) && typeof args[0] === "string" ? args[0] : null;
+    let policy = this.#policy;
+    if (sessionId) {
+      policy = this.#sessionPolicies.get(sessionId) ?? {epoch: 0, pending: 0};
+      this.#sessionPolicies.set(sessionId, policy);
+    }
+    const invalidates = !ordinaryProjectionWrites.has(method);
+    if (invalidates) { policy.epoch++; policy.pending++; }
+    const settled = () => {
+      policy.pending--;
+      policy.epoch++;
+      if (!policy.pending) this.#options.onOrdinaryScopeChanged?.();
+    };
+    try {
+      const write = this.#writes.request(method, args, { ...this.#requestOptions(options), waitForWriter: options.queueTimeoutMs == null });
+      this.#pendingWrites.add(write);
+      return write.finally(() => {
+        this.#pendingWrites.delete(write);
+        if (invalidates) settled();
+      });
+    } catch (error) {
+      if (invalidates) settled();
+      return Promise.reject(error);
+    }
   }
 
   #requestOptions(options) {
@@ -180,7 +213,14 @@ export class AsyncCorptieStore {
   async enabledFeishuAssignments() {
     for (;;) {
       const pending = this.#feishuAssignments ??= this.readEnabledFeishuAssignments()
-        .then(rows => new Map(rows.map(row => [row.sessionId, row.botId])));
+        .then(rows => {
+          const routes = new Map();
+          for (const row of rows) {
+            if (!routes.has(row.sessionId)) routes.set(row.sessionId, []);
+            routes.get(row.sessionId).push(row);
+          }
+          return routes;
+        });
       try {
         const assignments = await pending;
         if (pending === this.#feishuAssignments) return assignments;
@@ -201,6 +241,7 @@ export class AsyncCorptieStore {
 
   async close(options = {}) {
     this.#closed = true;
+    if (options.writeGraceMs == null) await Promise.allSettled(this.#pendingWrites);
     await this.suspend(options);
   }
 
@@ -227,3 +268,19 @@ function unavailable(closed) {
   return storeDomainError(closed ? "STORE_CLOSED" : "STORE_NOT_READY",
     "The database port is not accepting work.", 503, { outcome: "not_submitted" });
 }
+
+// These commands can only change the addressed Session's admission or content.
+const sessionPolicyWrites = new Set(["drainSessionErasurePage", "advanceSessionErasure", "closeSession", "archiveSession",
+  "clearItems", "renameSession", "setActiveChoicePrompt", "clearActiveChoicePrompt", "setSessionKind"]);
+
+const ordinaryProjectionWrites = new Set([
+  "projectLiveMessageStart", "projectLiveMessageEnd", "ingestProviderEvent", "ingestProviderObservation",
+  "admitUserMessage", "recordMessageDispatchReceipt", "stageActiveMessageAudits", "settleRuntimeQueueDispatch",
+  "markSessionMessagesRead", "markFeishuItemDelivered", "touchSessionProjectionDependency", "setRuntimeState",
+  "acknowledgeProviderOutbox", "recordProductEvent", "markProductEventPublished",
+  "claimCoordinationEffect", "settleCoordinationEffect", "projectDispatchAudit", "stageStandaloneMemoryAudit",
+  "settleStandaloneMemoryAudit", "commitMemoryInjection", "claimClientCommandReceipt", "settleClientCommandReceipt",
+  "memorySchedulerEnqueueMemoryExtraction", "memorySchedulerBackfillMemorySourcePage",
+  "recordArtifactSearchUsage", "appendArtifactSearchBody", "commitArtifactSearchBody", "pruneExpiredReliableMessageReceipts",
+  "initializeReliableMessageSchema", "upsertTimelineItemProjection", "drainArtifactIndexJobs"
+]);

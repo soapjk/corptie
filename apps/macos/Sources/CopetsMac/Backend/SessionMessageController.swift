@@ -193,12 +193,13 @@ final class SessionMessageController {
             } catch {
                 ClientFailureDiagnostics.log(error, operation: "SessionMessageController.sendText", sessionID: session.id)
                 if presentsAcknowledgedUserMessage,
-                   let failures = try? await messageSender.failedSubmissions(baseURL: baseURL, sessionID: session.id),
-                   let failure = failures.first(where: { $0.messageID == messageID }) {
+                   let failure = try? await messageSender.failedSubmission(baseURL: baseURL, sessionID: session.id, messageID: messageID) {
                     submissionSettled = true
                     storeDetail(timelineLocalOverlay.acknowledge(trimmed, images: images, localImages: localImages,
                         messageID: messageID, deliveryID: deliveryID, to: session, residentDetail: cachedDetail(session.id),
-                        now: Self.iso8601Formatter.string(from: Date()), failed: true, outcomeUnknown: failure.outcomeUnknown), session.id)
+                        now: Self.iso8601Formatter.string(from: Date()), failed: true, outcomeUnknown: failure.outcomeUnknown,
+                        failureReason: error.localizedDescription), session.id)
+                    commands.setSendFailure(error.localizedDescription, sessionID: session.id, messageID: messageID)
                     sendStatusMessage = nil
                     onFailure()
                     return
@@ -230,7 +231,7 @@ final class SessionMessageController {
             for message in failed {
                 let detail = timelineLocalOverlay.acknowledge(message.text, messageID: message.messageID,
                     deliveryID: message.messageID, to: session, residentDetail: cachedDetail(session.id),
-                    now: message.createdAt, failed: true, outcomeUnknown: message.outcomeUnknown)
+                    now: message.createdAt, failed: true, outcomeUnknown: message.outcomeUnknown, failureReason: message.errorCode)
                 storeDetail(detail, session.id)
             }
             for message in failed where message.outcomeUnknown {

@@ -675,7 +675,7 @@ struct SessionConversationSurface: View {
             .overlay(alignment: .leading) {
                 if !compactComposer, !showsWelcome, displayedTimelineSnapshot != nil {
                     UserMessageNavigationRail(baseURL: backendClient.baseURL, sessionID: sessionId,
-                        active: acceptsPresentationUpdates, navigate: navigateToUserMessage)
+                        active: acceptsPresentationUpdates, residentItems: displayedTimelineSnapshot?.items ?? [], navigate: navigateToUserMessage)
                         .id(sessionId + ":" + (displayedTimelineSnapshot?.id ?? ""))
                         .padding(.leading, 2)
                         .padding(.top, topChromeClearance)

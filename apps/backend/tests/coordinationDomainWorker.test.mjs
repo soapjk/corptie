@@ -157,3 +157,23 @@ test('completed parent replies keep only the exact child dispatches still proces
     assert.equal(handler.state, 'running');
   }
 });
+
+test("startup mailbox discovery consumes recovery and dispatch pages without another timer", async () => {
+  const pages = [
+    { queued: [], nextCursor: 0, pendingAfter: 100 },
+    { queued: [{sessionId:"chat",operationId:"first"}], nextCursor: 101 },
+    { queued: [{sessionId:"chat",operationId:"last"}], nextCursor: 0 }
+  ];
+  const cursors = [], ids = [];
+  const service = new AsyncSessionMailboxService({store: {
+    query: () => assert.fail(),
+    command(method, [options]) {
+      assert.equal(method, "synchronizeMailboxQueuePage");
+      cursors.push([options.after, options.pendingAfter]);
+      return pages.shift();
+    }
+  }});
+  await service.syncQueuedOperations((_session, id) => ids.push(id));
+  assert.deepEqual(cursors, [[0,0],[0,100],[101,0]]);
+  assert.deepEqual(ids, ["first","last"]);
+});

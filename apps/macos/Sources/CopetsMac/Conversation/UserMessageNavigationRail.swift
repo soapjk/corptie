@@ -71,6 +71,27 @@ final class UserMessageNavigationState {
         generation &+= 1; loading = false
         await refresh()
     }
+    func mergeResident(_ rows: [CodexThreadItem]) {
+        guard isActive, cursor == nil, let page else { return }
+        var existing = Dictionary(uniqueKeysWithValues: page.items.map { ($0.id, $0) })
+        var replies: [String: String] = [:]
+        for row in rows where row.type == "agentMessage" && !row.text.isEmpty {
+            replies[row.turnId] = String(row.text.prefix(180))
+        }
+        for row in rows where row.type == "userMessage" && row.presentationRole == nil {
+            guard let date = row.createdAt else { continue }
+            existing[row.id] = .init(id: row.id, createdAt: date, preview: String(row.text.prefix(180)),
+                replyPreview: replies[row.turnId] ?? existing[row.id]?.replyPreview)
+        }
+        let ordered = existing.values.sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }.suffix(128)
+        if ordered.count >= Self.minimumUserMessages { hasEnoughHistory = true }
+        let items = Array(ordered)
+        let size = max(1, (items.count + 31) / 32)
+        groups = stride(from: 0, to: items.count, by: size).map {
+            UserMessageNavigationGroup(items: Array(items[$0..<min($0 + size, items.count)]), ordinal: $0 / size)
+        }
+    }
+
     func refresh() async {
         guard isActive, !loading, let baseURL else { return }
         generation &+= 1
@@ -247,6 +268,7 @@ struct UserMessageNavigationRail: View {
     let baseURL: URL
     let sessionID: String
     let active: Bool
+    var residentItems: [CodexThreadItem] = []
     let navigate: (String) -> Void
     @State private var visibility = MacQuickMessageVisibility()
     @State private var state = UserMessageNavigationState()
@@ -301,10 +323,11 @@ struct UserMessageNavigationRail: View {
         .task(id: "\(baseURL.absoluteString):\(sessionID):\(active):\(visibility.visible):\(visibility.activation)") {
             guard active, visibility.visible else { state.stop(); hover.close(); return }
             state.activate(baseURL: baseURL, sessionID: sessionID)
-            while !Task.isCancelled {
-                await state.refresh()
-                do { try await Task.sleep(for: .seconds(5)) } catch { break }
-            }
+            if state.page == nil { await state.refresh() }
+            state.mergeResident(residentItems)
+        }
+        .onChange(of: residentItems) { _, items in
+            if active && visibility.visible { state.mergeResident(items) }
         }
         .onChange(of: state.showsNavigation) { _, shown in if !shown { hover.close() } }
         .onChange(of: state.groups) { _, groups in

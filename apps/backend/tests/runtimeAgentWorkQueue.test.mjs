@@ -36,11 +36,10 @@ test("active admission dispatches only the newly reserved operation and avoids q
   const reference = { metadata: { session: f.state.session("session") } };
   const input = { messageId: "one", sessionId: "session", agentId: "agent", source: { type: "remote-client" }, text: "instruction" };
   const admitted = f.add("one", { source: input.source, status: "running" }, false);
-  f.deps.store.command = async (method, [, options], { onReserved }) => {
+  f.deps.store.command = async (method, [, options]) => {
     assert.equal(method, "admitUserMessage");
     assert.equal(options.claimIdle, true);
-    onReserved({ task: admitted, delivery: { deliveryId: "delivery:one" } });
-    return { inserted: true, task: admitted };
+    return { inserted: true, task: admitted, delivery: { deliveryId: "delivery:one" } };
   };
   f.deps.store.admitUserMessage = async () => ({ inserted: false, task: admitted });
   const queue = createRuntimeAgentWorkQueue({ ...f.deps, sendUnifiedSessionMessage: async (...args) => {
@@ -639,4 +638,55 @@ test('a claimed user message fails once even when its error is known to precede 
   await f.queue.drainAgentWork(task.sessionId);
   assert.equal(attempts, 1);
   assert.equal((await store.getMessageDelivery(deliveryId)).attemptCount, 1);
+});
+
+test("busy ordinary Session acknowledges the queued message before its background write", async () => {
+  const commit = Promise.withResolvers(), scheduled = Promise.withResolvers();
+  const queue = createRuntimeAgentWorkQueue({
+    store: { command(method, [input, options]) {
+      assert.equal(method, "admitUserMessage");
+      assert.equal(input.messageId, "next");
+      assert.deepEqual(options, { requireBoundRole: true });
+      return commit.promise;
+    } },
+    scheduleAgentWorkDrain: (sessionId, _trace, taskId) => scheduled.resolve([sessionId, taskId]),
+    sendUnifiedSessionMessage: () => assert.fail("a queued message cannot overtake the active turn")
+  });
+  const accepted = await queue.admitActiveUserMessage({messageId: "next", agentId: "role", source: {type: "remote-client"}},
+    {metadata: {session: {id: "chat"}}}, () => {}, false, null, {busy: true});
+  assert.equal(accepted.memoryAccepted, true);
+  assert.equal(accepted.task.status, "queued");
+  commit.resolve({task: accepted.task});
+  assert.deepEqual(await scheduled.promise, ["chat", "next"]);
+});
+
+test("a repeated terminal before the Provider acknowledgement releases only its own turn", async () => {
+  const first = Promise.withResolvers(), second = Promise.withResolvers(), both = [];
+  const reference = {sessionId:"chat", providerId:"local", providerSessionId:"thread", routingVersion:1,
+    bindingId:"binding", metadata:{session:{id:"chat"}}};
+  const queue = createRuntimeAgentWorkQueue({
+    store:{ command:async (_method,[input])=>({task:{taskId:input.messageId}}),
+      settleRuntimeQueueDispatch:async()=>{}, projectLiveMessageStart:async()=>({task:{taskId:"B"}}),
+      projectLiveMessageEnd:async()=>{} },
+    async sendUnifiedSessionMessage(_id,text,_source,{activeAdmission}){
+      both.push(text);
+      if(text === "A") await first.promise;
+      const result={delivery:"accepted",turnId:text};
+      activeAdmission.submitted.resolve(result);
+      if(text === "B") second.resolve();
+      return {result};
+    }
+  });
+  const send=text=>queue.admitActiveUserMessage({messageId:text,deliveryId:text,text,source:{}},reference,()=>{},false,null,{});
+  const end=()=>queue.receiveLiveProviderEvent("local","thread",()=>({type:"turn.completed",turnId:"A",bindingId:"binding",routingVersion:1}));
+  const a=send("A");
+  await send("cancelled");
+  await send("B");
+  await queue.withLiveQueueRemoval("chat","cancelled",async()=>true);
+  end(); end();
+  first.resolve();
+  await a; await second.promise;
+  end();
+  await queue.tickAgentWorkQueue({forceDiscovery:false});
+  assert.deepEqual(both,["A","B"]);
 });

@@ -123,27 +123,22 @@ export function createSessionApplicationComposition({
       }
       const snapshot = await measure("dispatchSnapshot", () => store.readSessionDispatchContext({ reference: referenceIdentity(reference),
         includeTopicProfile: Boolean(memoryTopicService && !memoryTopicService.cachedProfile?.(reference.sessionId)),
-        messageContext: { message: normalizeConversationMessage(messageContext.message), source: messageContext.source ?? null,
+        messageContext: { message: messageContext.preparingOrdinary ? null : normalizeConversationMessage(messageContext.message), source: messageContext.source ?? null,
           hasReservedEvidence: Object.hasOwn(messageContext, "directUserIntentContext") } }));
       const { session, mentionContext, discussion } = snapshot;
       const directUserIntentContext = reference.providerId === "codex-app-server" && toolHostService?.readCurrentEvidence
         ? null : messageContext.directUserIntentContext ?? snapshot.directUserIntentContext;
-      let memoryContext = null;
-      let recallDecision = null;
-      let globalPreferenceContext = null;
       const recallScope = session ? {
         sessionId: session.id,
         agentId: session.agentId ?? null,
         projectId: session.projectId ?? null,
         taskId: session.taskId ?? null
       } : null;
-      const currentMessage = conversationMessageText(messageContext.message);
       const needsReferences = snapshot.hasEnabledReferences !== false && (session?.sessionKind === "worker"
         || session?.sessionKind === "assistantChat" || (session?.sessionKind === "projectChat" && session.projectId));
       const topicProfile = memoryTopicService?.cachedProfile?.(reference.sessionId)
         ?? memoryTopicService?.rememberProfile?.(reference.sessionId, snapshot.topicProfile)
         ?? { topics: [], contexts: [], keywords: [] };
-      memoryTopicService?.noteMessage?.(session, currentMessage);
       const toolContext = {
         actorId: session?.agentId,
         metadata: { purpose: "session", sessionKind: session?.sessionKind ?? "legacy",
@@ -175,97 +170,110 @@ export function createSessionApplicationComposition({
         };
 
       }
-      const globalPreferences = recallScope
-        ? await measure("preferences", () => recallService?.applicablePreferences?.(recallScope,
-          { ...topicProfile, taskTitle: snapshot.taskTitle ?? session.title }, currentMessage)) : null;
-      if (globalPreferences?.memories.length) {
-        const sections = globalPreferences.memories.map(memory => ({
-          id: memorySectionId("preference", memory), reusable: true,
-          prompt: preferencePrompt(memory, memorySectionId("preference", memory))
-        }));
-        globalPreferenceContext = { contextSections: sections, prompt: sections.map(s => s.prompt).join("\n\n"),
-          globalPreferenceRecall: globalPreferences };
+      const handoff = session?.sessionKind === "worker"
+        ? await measure("handoff", () => sessionApplicationService.coordinationTurns?.handoffContext(reference)) : null;
+      if (messageContext.preparingOrdinary) {
+        const recallForMessage = recallScope && await memoryRecallService?.prepareOrdinaryRecall?.(recallScope);
+        return context => assemble(context, recallForMessage?.(context.dispatchAuditRecords));
       }
-      if (session?.agentId) {
-        const excludeIds = new Set(globalPreferences?.memories.map((memory) => memory.id) ?? []);
-        const recall = await measure("recallState", () => recallService.hasStartupRecall?.(session.id)) === false
-          ? await measure("startupRecall", () => recallService.startup(recallScope, { excludeIds, intent: currentMessage,
-            preferencesHandled: true, profile: topicProfile, deepRecall: messageContext.deepRecall === true }))
-          : await measure("turnRecall", () => recallService.turn(currentMessage, recallScope,
-            { deepRecall: messageContext.deepRecall === true, excludeIds, preferencesHandled: true, profile: topicProfile }));
-        recallDecision = recall;
-        if (recall.memories.length > 0) {
-          const sections = recall.memories.map(memory => ({
-            id: memorySectionId("recall", memory), reusable: !messageContext.deepRecall,
-            prompt: `<corptie_memory_recall mode="${recall.mode}" revision="${memory.snapshot_revision ?? 0}">\n- [${memory.kind}] ${memory.content}\n</corptie_memory_recall>`
+      return assemble(messageContext, recallService);
+
+      async function assemble(messageContext, recallService) {
+        const currentMessage = conversationMessageText(messageContext.message);
+        memoryTopicService?.noteMessage?.(session, currentMessage);
+        let memoryContext = null, recallDecision = null, globalPreferenceContext = null;
+        const globalPreferences = recallScope
+          ? await measure("preferences", () => recallService?.applicablePreferences?.(recallScope,
+            { ...topicProfile, taskTitle: snapshot.taskTitle ?? session.title }, currentMessage)) : null;
+        if (globalPreferences?.memories.length) {
+          const sections = globalPreferences.memories.map(memory => ({
+            id: memorySectionId("preference", memory), reusable: true,
+            prompt: preferencePrompt(memory, memorySectionId("preference", memory))
           }));
-          memoryContext = { contextSections: sections, prompt: sections.map(s => s.prompt).join("\n\n"), memoryRecall: recall };
+          globalPreferenceContext = { contextSections: sections, prompt: sections.map(s => s.prompt).join("\n\n"),
+            globalPreferenceRecall: globalPreferences };
         }
-      }
-      // Provider-native thread context remains Provider-owned. Ordinary sends
-      // contain only this turn's Corptie product context and never replay chat
-      // history from either Provider or session_items.
-      const skillRoutingContext = { ...skillMcpTurnContext(assignmentRevision, assignedCapabilities),
-        contextKey: "skill-routing", contextReusable: true };
-      // Refresh presentation capabilities at Turn boundaries, including already
-      // running/resumed Sessions whose Provider thread predates this contract.
-      const presentationContext = { contextKey: "presentation", contextReusable: true,
-        prompt: `<corptie_message_presentation>\n${CHART_PRESENTATION_INSTRUCTIONS}\n</corptie_message_presentation>\n\nRole is reusable user configuration; Provider is the execution engine; Session is the only executor and authorization/collaboration actor. Historical Agent resource labels mean Role. Selecting a Role never grants permissions.` };
-      const workflowContext = { prompt: canVerify
-        ? DEVELOPMENT_WORKFLOW_INSTRUCTIONS + "\n" + VERIFICATION_WORKFLOW_INSTRUCTIONS
-        : DEVELOPMENT_WORKFLOW_INSTRUCTIONS };
-      const contexts = [workflowContext, verificationContext, directUserIntentContext, globalPreferenceContext, baseContext, discoveryContext, skillRoutingContext,
-        presentationContext, mentionContext, memoryContext, discussion]
-        .filter((item) => item?.prompt);
-      const recordInjection = async (globalIncluded, recallIncluded) => {
-        if (globalPreferences && globalIncluded) await recallService.markInjection?.(globalPreferences, "context_included");
-        if (!recallDecision) return;
-        const status = recallDecision.memories.length === 0 ? "not_selected"
-          : recallIncluded ? "context_included" : "not_selected";
-        await recallService.markInjection?.(recallDecision, status);
-      };
-      if (contexts.length === 0) {
-        await measure("recordInjection", () => recordInjection(false, false));
+        if (session?.agentId && recallService) {
+          const excludeIds = new Set(globalPreferences?.memories.map((memory) => memory.id) ?? []);
+          const recall = await measure("recallState", () => recallService.hasStartupRecall?.(session.id)) === false
+            ? await measure("startupRecall", () => recallService.startup(recallScope, { excludeIds, intent: currentMessage,
+              preferencesHandled: true, profile: topicProfile, deepRecall: messageContext.deepRecall === true }))
+            : await measure("turnRecall", () => recallService.turn(currentMessage, recallScope,
+              { deepRecall: messageContext.deepRecall === true, excludeIds, preferencesHandled: true, profile: topicProfile }));
+          recallDecision = recall;
+          if (recall.memories.length > 0) {
+            const sections = recall.memories.map(memory => ({
+              id: memorySectionId("recall", memory), reusable: !messageContext.deepRecall,
+              prompt: `<corptie_memory_recall mode="${recall.mode}" revision="${memory.snapshot_revision ?? 0}">\n- [${memory.kind}] ${memory.content}\n</corptie_memory_recall>`
+            }));
+            memoryContext = { contextSections: sections, prompt: sections.map(s => s.prompt).join("\n\n"), memoryRecall: recall };
+          }
+        }
+        // Provider-native thread context remains Provider-owned. Ordinary sends
+        // contain only this turn's Corptie product context and never replay chat
+        // history from either Provider or session_items.
+        const skillRoutingContext = { ...skillMcpTurnContext(assignmentRevision, assignedCapabilities),
+          contextKey: "skill-routing", contextReusable: true };
+        // Refresh presentation capabilities at Turn boundaries, including already
+        // running/resumed Sessions whose Provider thread predates this contract.
+        const presentationContext = { contextKey: "presentation", contextReusable: true,
+          prompt: `<corptie_message_presentation>\n${CHART_PRESENTATION_INSTRUCTIONS}\n</corptie_message_presentation>\n\nRole is reusable user configuration; Provider is the execution engine; Session is the only executor and authorization/collaboration actor. Historical Agent resource labels mean Role. Selecting a Role never grants permissions.` };
+        const workflowContext = { prompt: canVerify
+          ? DEVELOPMENT_WORKFLOW_INSTRUCTIONS + "\n" + VERIFICATION_WORKFLOW_INSTRUCTIONS
+          : DEVELOPMENT_WORKFLOW_INSTRUCTIONS };
+        const contexts = [workflowContext, verificationContext, directUserIntentContext, globalPreferenceContext, baseContext, discoveryContext, skillRoutingContext,
+          presentationContext, mentionContext, memoryContext, discussion]
+          .filter((item) => item?.prompt);
+        const recordInjection = async (globalIncluded, recallIncluded) => {
+          if (globalPreferences && globalIncluded) await recallService.markInjection?.(globalPreferences, "context_included");
+          if (!recallDecision) return;
+          const status = recallDecision.memories.length === 0 ? "not_selected"
+            : recallIncluded ? "context_included" : "not_selected";
+          await recallService.markInjection?.(recallDecision, status);
+        };
+        if (contexts.length === 0) {
+          await measure("recordInjection", () => recordInjection(false, false));
+          reportTiming();
+          return null;
+        }
+        if (session?.sessionKind === "worker") {
+          const result = mergeWorkerSessionContexts({
+            baseContext,
+            directUserIntentContext,
+            memoryContext,
+            mentionContext,
+            referenceContext,
+            workflowPrompt: workflowContext.prompt,
+            requiredContexts: [verificationContext, globalPreferenceContext, discoveryContext, skillRoutingContext, presentationContext, discussion,
+              handoff].filter(Boolean)
+          });
+          await measure("recordInjection", () => recordInjection(Boolean(result), Boolean(result.memoryRecall)));
+          reportTiming();
+          return { ...result, globalPreferenceRecall: globalPreferences };
+        }
+        await measure("recordInjection", () => recordInjection(true, Boolean(memoryContext)));
         reportTiming();
-        return null;
+        if (contexts.length === 1) return { ...contexts[0], globalPreferenceRecall: globalPreferences };
+        return {
+          ...baseContext,
+          prompt: contexts.map((item) => item.prompt).join("\n\n"),
+          contextSections: [
+            { id: "execution-workflow", prompt: workflowContext.prompt, reusable: true },
+            { id: "verification-state", prompt: verificationContext?.prompt ?? "", reusable: true },
+            { id: "direct-user-evidence", prompt: directUserIntentContext?.prompt ?? "", reusable: false },
+            ...(globalPreferenceContext?.contextSections ?? []),
+            ...(baseContext?.contextSections ?? [{ id: "base-context", prompt: baseContext?.prompt ?? "", reusable: true }]),
+            { id: "tool-discovery", prompt: discoveryContext?.prompt ?? "", reusable: true },
+            { id: "skill-routing", prompt: skillRoutingContext.prompt, reusable: true },
+            { id: "presentation", prompt: presentationContext.prompt, reusable: true },
+            { id: "mentions", prompt: mentionContext?.prompt ?? "", reusable: false },
+            ...(memoryContext?.contextSections ?? []),
+            ...(discussion ? [{ id: discussion.contextKey, prompt: discussion.prompt, reusable: false }] : [])
+          ],
+          memoryRecall: memoryContext?.memoryRecall ?? null,
+          globalPreferenceRecall: globalPreferences
+        };
       }
-      if (session?.sessionKind === "worker") {
-        const result = mergeWorkerSessionContexts({
-          baseContext,
-          directUserIntentContext,
-          memoryContext,
-          mentionContext,
-          referenceContext,
-          workflowPrompt: workflowContext.prompt,
-          requiredContexts: [verificationContext, globalPreferenceContext, discoveryContext, skillRoutingContext, presentationContext, discussion,
-            await measure("handoff", () => sessionApplicationService.coordinationTurns?.handoffContext(reference))].filter(Boolean)
-        });
-        await measure("recordInjection", () => recordInjection(Boolean(result), Boolean(result.memoryRecall)));
-        reportTiming();
-        return { ...result, globalPreferenceRecall: globalPreferences };
-      }
-      await measure("recordInjection", () => recordInjection(true, Boolean(memoryContext)));
-      reportTiming();
-      if (contexts.length === 1) return { ...contexts[0], globalPreferenceRecall: globalPreferences };
-      return {
-        ...baseContext,
-        prompt: contexts.map((item) => item.prompt).join("\n\n"),
-        contextSections: [
-          { id: "execution-workflow", prompt: workflowContext.prompt, reusable: true },
-          { id: "verification-state", prompt: verificationContext?.prompt ?? "", reusable: true },
-          { id: "direct-user-evidence", prompt: directUserIntentContext?.prompt ?? "", reusable: false },
-          ...(globalPreferenceContext?.contextSections ?? []),
-          ...(baseContext?.contextSections ?? [{ id: "base-context", prompt: baseContext?.prompt ?? "", reusable: true }]),
-          { id: "tool-discovery", prompt: discoveryContext?.prompt ?? "", reusable: true },
-          { id: "skill-routing", prompt: skillRoutingContext.prompt, reusable: true },
-          { id: "presentation", prompt: presentationContext.prompt, reusable: true },
-          { id: "mentions", prompt: mentionContext?.prompt ?? "", reusable: false },
-          ...(memoryContext?.contextSections ?? []),
-          ...(discussion ? [{ id: discussion.contextKey, prompt: discussion.prompt, reusable: false }] : [])
-        ],
-        memoryRecall: memoryContext?.memoryRecall ?? null,
-        globalPreferenceRecall: globalPreferences
-      };
     },
     standaloneMemoryAudit: memoryRecallService?.forDispatch ? {
       stage: (sessionId, records) => store.stageStandaloneMemoryAudit(sessionId, records),

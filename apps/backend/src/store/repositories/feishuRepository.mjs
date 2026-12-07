@@ -245,13 +245,6 @@ export class FeishuRepository {
   }
 
   assignFeishuSession(assignment) {
-    const occupied = this.getFeishuAssignmentForSession(assignment.sessionId);
-    if (occupied && occupied.botId !== assignment.botId) {
-      const error = new Error("Session is already assigned to another Feishu bot.");
-      error.code = "FEISHU_SESSION_OCCUPIED";
-      error.assignment = occupied;
-      throw error;
-    }
     this.db.run("SAVEPOINT feishu_change");
     try {
       this.db.run("DELETE FROM feishu_session_assignments WHERE bot_id = ?", [assignment.botId]);
@@ -265,9 +258,6 @@ export class FeishuRepository {
     } catch (error) {
       this.db.run("ROLLBACK TO feishu_change");
       this.db.run("RELEASE feishu_change");
-      if (/UNIQUE constraint failed: feishu_session_assignments\.session_id/.test(error.message)) {
-        error.code = "FEISHU_SESSION_OCCUPIED";
-      }
       throw error;
     }
     this.scheduleSave();

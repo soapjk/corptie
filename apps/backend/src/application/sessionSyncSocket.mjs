@@ -1,3 +1,4 @@
+import { isDecisionItemType } from "../domain/timelineItemContract.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { supportsBatchParts } from "../contracts/sessionSyncWire.mjs";
 import { publicClientMessage } from "./publicClientMessage.mjs";
@@ -18,11 +19,17 @@ const fail = code => { throw Object.assign(new Error(code), { code }); };
 function publicError(error) {
   if (error?.code === "SESSION_NOT_AVAILABLE") return {code: "SESSION_NOT_FOUND", message: "会话已删除或不可访问。", retryable: false};
   const code = /^[A-Z][A-Z_0-9]{0,79}$/.test(error?.code) ? error.code : "SYNC_UNAVAILABLE";
+  if (code === "COMMAND_OUTCOME_UNCERTAIN" && error.stage === "admission_receipt") {
+    const timedOut = ["STORE_QUEUE_TIMEOUT", "STORE_READ_TIMEOUT"].includes(error.cause?.causeCode);
+    return { code, message: timedOut ? "本地数据库查询发送回执超时，送达状态待确认。" : "本地数据库无法读取发送回执，送达状态待确认。", retryable: false };
+  }
   const messages = {
     SESSION_NOT_AVAILABLE: "会话已删除或不可访问。", PROTOCOL_UNSUPPORTED: "请升级客户端。",
     IDEMPOTENCY_CONFLICT: "此命令 ID 已用于另一项操作。", SESSION_INTERRUPT_TARGET_CHANGED: "目标轮次已结束。",
     CAPABILITY_UNSUPPORTED: "当前会话不支持此操作。", INVALID_COMMAND: "命令参数无效。",
-    COMMAND_OUTCOME_UNCERTAIN: "命令结果待确认。", SYNC_UNAVAILABLE: "同步暂时不可用，请重新连接。"
+    STORE_WRITE_NOT_COMMITTED: "本地数据库写入未提交。", STORE_QUEUE_TIMEOUT: "等待本地数据库处理超时。",
+    STORE_UNAVAILABLE: "本地数据库暂时不可用，无法确认操作结果。",
+    COMMAND_OUTCOME_UNCERTAIN: "未收到确认回执，操作结果仍未知。", SYNC_UNAVAILABLE: "同步暂时不可用，请重新连接。"
   };
   return { code, message: messages[code] ?? `操作未完成（${code}）。`, retryable: ["SYNC_UNAVAILABLE","RATE_LIMITED"].includes(code) };
 }
@@ -50,6 +57,7 @@ async function runCommand(gateway, identity, frame, authenticate, stopping) {
   const fingerprint = createHash("sha256").update(JSON.stringify([resolved.sessionId, turnId])).digest("hex");
   const principal = identity.deviceId;
   await api.schemaReady;
+  api.intentKeys?.get(principal)?.add(requestId);
   const claim = await api.messageStore.claimClientCommandReceipt({principal, requestId, sessionId: resolved.sessionId, kind: "stop", fingerprint});
   const key = JSON.stringify([principal, requestId]);
   if (claim.inserted) {
@@ -84,7 +92,9 @@ export class SessionSyncSocketServer {
     this.gateway = gateway;
     this.listeners = new Set();
     this.liveListeners = new Set();
+    this.itemListeners = new Set();
     this.stopping = new Map();
+    this.connections = new Set();
     this.wss = new WebSocketServer({noServer: true, perMessageDeflate: false, maxPayload: frameLimit,
       clientTracking: false, handleProtocols: protocols => protocols.has(protocol) && protocol});
   }
@@ -118,6 +128,21 @@ export class SessionSyncSocketServer {
     }
   }
 
+  hasLiveSubscription(sessionId, logicalId) {
+    for (const subscriptions of this.connections) {
+      for (const sub of subscriptions.values()) {
+        if (sub.live && (sub.canonicalId === sessionId || sub.sessionId === sessionId || sub.sessionId === logicalId)) return true;
+      }
+    }
+    return false;
+  }
+
+  publishItem(sessionId, item) {
+    if (!item?.id) return;
+    const operation = {op:"timeline.upsert", itemId:item.id, item:publicClientMessage(item)};
+    for (const listener of this.itemListeners) listener(sessionId, operation);
+  }
+
   publishLive(providerId, physicalId, envelopeFor, activeReference) {
     for (const listener of this.liveListeners) listener(providerId, physicalId, envelopeFor, activeReference);
   }
@@ -129,8 +154,9 @@ export class SessionSyncSocketServer {
   attach(ws, identity, authenticate) {
     const gateway = this.gateway;
     const subscriptions = new Map();
+    this.connections.add(subscriptions);
     const connectionId = randomUUID();
-    let ready = false, heartbeatBusy = false;
+    let ready = false, initializing = null;
     const authExpired = error => {
       logError("session-sync.revalidate", error, { operationId: connectionId });
       if (ws.readyState !== WebSocket.OPEN) return;
@@ -246,8 +272,8 @@ export class SessionSyncSocketServer {
           operation = turnOperation({turn_id: event.turnId, execution_status: turnStatus,
             failure_json: JSON.stringify(event.payload?.error ?? null)});
           if (turnStatus === "completed") operation.outcomeSummary = "本轮已结束。";
-        } else if (item?.id && ["assistant.message.started","assistant.message.delta","assistant.message.completed",
-          "tool.started","tool.completed"].includes(event.type) && item.type !== "userMessage") {
+        } else if (item?.id && (isDecisionItemType(item.type) || item.type === "userInput" || ["assistant.message.started","assistant.message.delta","assistant.message.completed",
+          "tool.started","tool.completed","interaction.requested","interaction.resolved","interaction.submitted"].includes(event.type)) && item.type !== "userMessage") {
           operation = { op: "timeline.upsert", itemId: item.id,
             item: publicClientMessage({...item, turnId: event.turnId}) };
         }
@@ -255,31 +281,23 @@ export class SessionSyncSocketServer {
           operation, turnId: event.turnId});
       }
     };
+    const pushItem = (sessionId, operation) => {
+      for (const sub of subscriptions.values()) {
+        if (sub.live && sub.caughtUp && [sub.sessionId, sub.canonicalId].includes(sessionId)) {
+          send({type:"live", subscriptionId:sub.subscriptionId, sessionId:sub.sessionId, operation});
+        }
+      }
+    };
+    this.itemListeners.add(pushItem);
     this.liveListeners.add(live);
     this.listeners.add(wake);
     const timer = setInterval(async () => {
       if (!ready) { logError("session-sync.close", "HELLO_REQUIRED", { operationId: connectionId }); ws.close(1008, "HELLO_REQUIRED"); return; }
-      if (heartbeatBusy) return;
-      heartbeatBusy = true;
       try {
         try { authenticate(); } catch (error) { authExpired(error); return; }
-        const idle = [...subscriptions.values()].filter(sub => sub.caughtUp && !sub.running);
-        if (idle.length) {
-          const sessions = [...new Set(idle.filter(sub => sub.scope === "session").map(sub => sub.canonicalId))];
-          const projects = [...new Set(idle.filter(sub => sub.scope === "summaries").map(sub => sub.projectId))];
-          const heads = await gateway.sessionAPI.store.readSessionSyncHeads(sessions, projects);
-          const sessionHeads = new Map(heads.sessions.map(row => [row.id, row.revision]));
-          const projectHeads = new Map(heads.projects.map(row => [row.id, row.revision]));
-          await Promise.all(idle.filter(sub => current(sub) && (sub.scope === "session"
-            ? sessionHeads.get(sub.canonicalId) : projectHeads.get(sub.projectId)) !== sub.revision).map(pump));
-        }
-        for (const sub of subscriptions.values()) {
-          if (!sub.caughtUp && !sub.running) await pump(sub);
-        }
         send({ type: "heartbeat", subscriptions: [...subscriptions.values()].filter(s => s.caughtUp)
           .map(({subscriptionId, revision}) => ({subscriptionId, revision})) });
-      } catch (error) { logError("session-sync.heartbeat", error, {operationId: connectionId, stage: "read-heads"}); }
-      finally { heartbeatBusy = false; }
+      } catch (error) { logError("session-sync.heartbeat", error, {operationId: connectionId, stage: "heartbeat"}); }
     }, heartbeatMs);
     timer.unref();
     ws.on("error", error => {
@@ -288,10 +306,12 @@ export class SessionSyncSocketServer {
     });
     ws.on("close", () => {
       clearInterval(timer);
+      this.itemListeners.delete(pushItem);
       this.liveListeners.delete(live);
       this.listeners.delete(wake);
       for (const sub of subscriptions.values()) clearTimeout(sub.timer);
       subscriptions.clear();
+      this.connections.delete(subscriptions);
     });
     ws.on("message", async (data, binary) => {
       let frame;
@@ -299,8 +319,13 @@ export class SessionSyncSocketServer {
         authenticate();
         if (binary) fail("PROTOCOL_UNSUPPORTED");
         frame = JSON.parse(data.toString());
+        if (initializing) await initializing;
         if (!ready) {
           if (frame.type !== "hello" || (frame.version != null && frame.version !== 1)) fail("PROTOCOL_UNSUPPORTED");
+          if (gateway.sessionAPI.prepareMessageIntents && gateway.resourceWritesAllowed) {
+            initializing = gateway.sessionAPI.prepareMessageIntents(identity.deviceId);
+            try { await initializing; } finally { initializing = null; }
+          }
           ready = true;
           return send({ type: "ready", connectionId, heartbeatMs, maxFrameBytes: frameLimit, version: 1 });
         }
@@ -327,6 +352,10 @@ export class SessionSyncSocketServer {
         clearTimeout(subscriptions.get(id)?.timer);
         const sub = {subscriptionId: id, sessionId: frame.sessionId, projectId: frame.projectId, scope: frame.scope, live: frame.live === true && frame.scope === "session", revision: frame.afterRevision ?? null};
         subscriptions.set(id, sub);
+        if (sub.live && gateway.resourceWritesAllowed && gateway.sessionAPI.warmMessageSession) {
+          void gateway.sessionAPI.warmMessageSession(sub.sessionId).catch(error =>
+            logError("session-sync.prepare-message", error, { sessionId: sub.sessionId, stage: "subscribe" }));
+        }
         await pump(sub);
       } catch (error) {
         logError("session-sync.frame", error, { operationId: connectionId });

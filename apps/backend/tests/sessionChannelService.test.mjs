@@ -86,6 +86,8 @@ test("saved first-contact preference auto-authorizes exactly once, survives relo
   await f.store.updateSettings({ collaboration: { requireFirstMessageConfirmation: false } });
   // Saving the preference alone must not dispatch an earlier pending message.
   assert.equal(f.service.getRequest(pending.requestId).status, "pending");
+  assert.equal(f.service.getRequest(pending.requestId, "provider:a").status, "pending");
+  assert.equal(f.service.getRequest(pending.requestId, "provider:b"), null);
   const sent = f.service.requestChannel(input);
   assert.equal(sent.status, "sent");
   assert.equal(sent.routeAuthorization, "first_message_confirmation_disabled");
@@ -485,14 +487,14 @@ test("one authorization can provision the missing Task and Session before activa
         const agent = value.store.getAgent(command.assigneeAgentId);
         launches.push({ taskId: task.id, agentId: agent.agentId });
         value.store.createSession({
-          id: "provider:created", title: "Created peer", agentId: agent.agentId,
+          id: "provider:created", title: command.title, agentId: agent.agentId,
           sessionKind: "worker", projectId: task.project_id, taskId: task.id,
           cwd: value.directory
         });
         value.store.createLogicalSessionRoute({
           logicalSessionId: "session:created", legacySessionId: "provider:created",
           providerThreadId: "provider:created", providerSessionId: "provider:created",
-          providerId: "test-provider", boundCwd: value.directory, sessionName: "Created peer"
+          providerId: "test-provider", boundCwd: value.directory, sessionName: command.title
         });
         value.service.collaborationCore.bindSession({ agentId: agent.agentId, sessionId: "provider:created" });
         value.store.bindSessionToTask("provider:created", task.id, task.project_id);
@@ -797,7 +799,10 @@ test("a large Channel backlog cannot hide another mailbox or monopolize its reci
     const request = f.service.requestChannel({ requestingSessionId: "session:c", recipientSessionId: "session:b",
       body: "other mailbox", idempotencyKey: "other:mailbox" });
     const confirmed = f.service.confirmRequest(request.requestId, { recipientSessionId: "session:b" }, { type: "direct_user" });
-    assert.equal(f.mailbox.listWakeDeliveries(2, 3).length, 2);
+    const heads = f.mailbox.listWakeDeliveries(2, 3);
+    assert.equal(heads.length, 2);
+    const nextPage = f.mailbox.listWakeDeliveries(1, 3, heads[0].wakeSequence);
+    assert.deepEqual(nextPage.map(row => row.deliveryId), [heads[1].deliveryId]);
     const project = f.enqueue();
     f.advance(6000);
     f.store.claimAgentTask(project.taskId);
@@ -1229,4 +1234,17 @@ test("a third Session reads Channel history and cannot write as a participant", 
   assert.ok(messages.some(message => message.body === f.input.body));
   assert.throws(() => f.service.sendMessage({channelId:channel.channelId,senderSessionId:"session:b",
     body:"outside",idempotencyKey:"outsider"}), {code:"CHANNEL_PARTICIPANT_REQUIRED"});
+});
+
+test("the live authorization card has the committed request identity before its row exists", async t => {
+  const f = await fixture();
+  t.after(async () => { await f.store.close(); await rm(f.directory,{recursive:true,force:true}); });
+  const input = {requestId:"channel_request:live",requestingSessionId:"session:a",recipientSessionId:"session:b",
+    body:"hello",idempotencyKey:"live"};
+  const preview = f.service.previewChannelRequest(input);
+  assert.equal(preview.sessionId,"provider:a");
+  assert.equal(preview.item.collaborationConfirmationId,input.requestId);
+  assert.equal(f.service.getRequest(input.requestId),null);
+  assert.equal(f.service.requestChannel(input).requestId,input.requestId);
+  assert.equal(f.service.previewChannelRequest(input),null);
 });
