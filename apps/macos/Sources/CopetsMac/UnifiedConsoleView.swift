@@ -102,6 +102,7 @@ struct UnifiedConsoleView: View {
     @State var collapsedGroupKeys: Set<String> = []
     @State var entityGroupingRevision: UInt64 = 0
     /// 搜索交互状态。
+    @Environment(\.accessibilityReduceMotion) private var reduceSearchMotion
     @State var isSearching = false
     @State var searchText = ""
     @State var searchSubmitRevision = 0
@@ -366,11 +367,6 @@ struct UnifiedConsoleView: View {
 
     var consoleNavigationContent: some View {
         VStack(spacing: 0) {
-            // Keep one search field mounted as the query gains/loses results.
-            // Replacing the field here would lose focus and marked input.
-            if isSearching {
-                sessionSearchBar.padding(.horizontal, 16).padding(.bottom, 8)
-            }
             if isSearching, !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 UnifiedSearchResultsView(query: searchText, currentProjectID: selectedProjectId,
                                          submitRevision: searchSubmitRevision, open: openSearchHit)
@@ -426,9 +422,21 @@ struct UnifiedConsoleView: View {
             }
             .frame(height: MainWindowPageLayoutMetrics.headerPrimaryRowHeight)
             .padding(.horizontal, 16)
-            outlineCreationMenu
-                .padding(.leading, 13)
-                .padding(.trailing, 16)
+            VStack(spacing: 0) {
+                sessionSearchBar
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, MainWindowPageLayoutMetrics.sidebarHeaderRowSpacing)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .opacity(isSearching ? 1 : 0)
+                    .frame(height: isSearching ? 30 + MainWindowPageLayoutMetrics.sidebarHeaderRowSpacing : 0, alignment: .bottom)
+                    .clipped()
+                    .disabled(!isSearching)
+                    .accessibilityHidden(!isSearching)
+                outlineCreationMenu
+                    .padding(.leading, 13)
+                    .padding(.trailing, 16)
+            }
+            .animation(reduceSearchMotion ? nil : .easeInOut(duration: 0.2), value: isSearching)
         }
         .platformProjectOutlineToolbarDensity(.titlebar)
         // Keep native control hit targets inside the resizable window edge.
@@ -838,9 +846,7 @@ struct UnifiedConsoleView: View {
 
     var searchToggleButton: some View {
         Button {
-            withAnimation(.easeInOut(duration: 0.15)) {
-                isSearching = true
-            }
+            isSearching = true
             isSearchFieldFocused = true
         } label: {
             PlatformProjectOutlineToolbarGlyph(symbol: "magnifyingglass")
@@ -863,9 +869,7 @@ struct UnifiedConsoleView: View {
                 .onKeyPress(.escape) { searchText = ""; isSearching = false; return .handled }
             Button {
                 searchText = ""
-                withAnimation(.easeInOut(duration: 0.15)) {
-                    isSearching = false
-                }
+                isSearching = false
                 isSearchFieldFocused = false
             } label: {
                 Image(systemName: "xmark.circle.fill")

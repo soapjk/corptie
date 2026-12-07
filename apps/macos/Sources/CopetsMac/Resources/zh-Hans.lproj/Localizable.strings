@@ -2818,3 +2818,6 @@
 "%lld subtasks running" = "%lld 个子任务正在处理";
 
 "正在保存配置…" = "正在保存配置…";
+
+"Shadow" = "影子";
+"A request shadow is processing your message" = "请求影子正在处理你的消息";

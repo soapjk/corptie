@@ -2396,6 +2396,26 @@ test("restart consumes the recorded native turn without resending the request", 
   assert.equal(sends,1);
 });
 
+test("request shadow badge publishes owner deltas only when its visibility changes", async t => {
+  const f = await requestFixture(t);
+  f.pauseEffects();
+  const first = await f.admit("first"), second = await f.admit("second");
+  const ownerRevision = () => f.store.selectOne(
+    "SELECT MAX(revision) AS revision FROM state_change_log WHERE entity_type='session' AND entity_id=?",
+    [f.source.sessionId]).revision;
+  const before = ownerRevision();
+  f.seedRequest(first.request_id, {status: "running"});
+  const visible = ownerRevision();
+  assert.ok(visible > before);
+  f.seedRequest(second.request_id, {status: "running"});
+  f.seedRequest(first.request_id, {status: "completed"});
+  assert.equal(ownerRevision(), visible);
+  assert.equal(f.store.getSession(f.source.sessionId).hasRunningRequestShadow, true);
+  f.seedRequest(second.request_id, {status: "failed"});
+  assert.ok(ownerRevision() > visible);
+  assert.equal(f.store.getSession(f.source.sessionId).hasRunningRequestShadow, false);
+});
+
 test("independent request Sessions answer concurrently without locking the main Session", async t => {
   for (const provider of ["codex-app-server","claude-sdk","openclacky"]) await t.test(provider, async t => {
     const f=await requestFixture(t,provider);
@@ -2409,6 +2429,7 @@ test("independent request Sessions answer concurrently without locking the main 
     const first=(await f.admit("first")), second=(await f.admit("second"));
     await f.requests.running.get(second.request_id);
     assert.equal((await f.requests.get(first.request_id)).status,"running");
+    assert.equal(f.store.getSession(f.source.sessionId).hasRunningRequestShadow,true);
     assert.equal((await f.requests.get(second.request_id)).status,"completed");
     assert.equal(f.store.getTask(f.parent.id).current_session_id,f.source.sessionId);
     assert.equal(f.store.listUnsettledSessionTurns(f.source.sessionId).length,0);
@@ -2417,6 +2438,7 @@ test("independent request Sessions answer concurrently without locking the main 
     release(); await f.requests.running.get(first.request_id);
     await f.drainEffects();
     assert.equal((await f.requests.get(first.request_id)).status,"completed");
+    assert.equal(f.store.getSession(f.source.sessionId).hasRunningRequestShadow,false);
     assert.equal(f.events.filter(e=>e.type==="SessionCoordinationCompleted" && e.scope?.sessionId===f.source.sessionId).length,2);
   });
 });

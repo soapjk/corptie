@@ -8,8 +8,11 @@ final class ConsoleNativeOutlineView: NSOutlineView {
     var showsDisclosure: (Any) -> Bool = { _ in true }
     override func frameOfCell(atColumn column: Int, row: Int) -> NSRect {
         var frame = super.frameOfCell(atColumn: column, row: row)
-        guard column == 0, row >= 0, row < numberOfRows, level(forRow: row) > 0 else { return frame }
-        let leading = rect(ofColumn: column).minX
+        guard column == 0, row >= 0, row < numberOfRows else { return frame }
+        if level(forRow: row) == 0, let item = item(atRow: row),
+           delegate?.outlineView?(self, isGroupItem: item) == true { return frame }
+        // Project icons and cards share a gutter at every outline depth.
+        let leading = rect(ofColumn: column).minX + ConsoleSessionItemLayout.compactLeadingInset
         frame.size.width = frame.maxX - leading
         frame.origin.x = leading
         return frame

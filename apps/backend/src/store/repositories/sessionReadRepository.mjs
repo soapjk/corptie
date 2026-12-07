@@ -319,6 +319,7 @@ export class SessionReadRepository {
       boundParentTaskId: row.bound_parent_task_id ?? null,
       superAgentEnabled: sessionKind === "worker" && row.super_agent_enabled === 1,
       modeOwnerSessionId: row.mode_owner_session_id ?? null,
+      hasRunningRequestShadow: Boolean(row.has_running_request_shadow),
       superAgentRole: row.projection_request_owner ? "request" : row.projection_summary_owner ? "summary" : "ordinary",
       shadowOwnerSessionId: row.projection_summary_owner ?? row.projection_request_owner ?? null,
       sessionPurpose: (row.projection_summary_owner || row.projection_request_owner) ? "coordinationShadow" : row.processing_source ? "temporaryProcessing" : "ordinary",
