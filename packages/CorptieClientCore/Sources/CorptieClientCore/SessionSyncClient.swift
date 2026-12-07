@@ -511,7 +511,6 @@ public actor SessionSyncClient {
         for observer in slot.observers.values { observer.finish() }
         slot.observers.removeAll()
         slots.removeValue(forKey: key)
-        for (id, p) in pending where p.sessionID == key.id { fail(id, ClientConnectionError.invalidResponse) }
         stopIfIdle()
     }
 
@@ -622,7 +621,7 @@ public actor SessionSyncClient {
                     do { try cache.removeScope() } catch { Self.logger.error("checkpoint removal failed") }
                 } }
         }
-        for id in Array(pending.keys) { fail(id, ClientConnectionError.invalidCredential) }
+        for id in Array(pending.keys) { fail(id, status == .authenticationRequired ? ClientConnectionError.invalidCredential : ClientConnectionError.invalidResponse) }
         disconnect()
     }
 

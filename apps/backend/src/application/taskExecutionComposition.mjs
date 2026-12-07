@@ -1,3 +1,4 @@
+import { isTaskDeletionUser } from "../domain/taskDeletionUser.mjs";
 import { isSessionDelivery } from "../domain/childDeliveryActor.mjs";
 import { ChildTaskDiscardConfirmationService } from "./childTaskDiscardConfirmationService.mjs";
 import { createTaskDeletionBackgroundWork } from "./taskDeletionBackgroundWork.mjs";
@@ -52,7 +53,8 @@ export function createTaskExecutionComposition({
           revalidateUser:()=>projectService.childTaskDeliveryService.assertAuthority(delivery.operationId)} : {})
       },task.id,disposition);
     },
-    authorize: async ({actor,task})=>(await store.readTaskDeletionAuthorization(actor,task.id)),
+    authorize: ({ actor, task }) => actor?.type === "user"
+      ? isTaskDeletionUser(actor) : store.readTaskDeletionAuthorization(actor, task.id),
     onChanged: (type, payload) => emitEvent(type, payload)
   });
 

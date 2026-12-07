@@ -34,6 +34,11 @@ test("a current schema version skips the migration pass on the next open", async
     await store.initialize();
     // migrate() is the whole pass; on a current database it must be a no-op.
     assert.equal(store.migrate(), false, "migrate must skip when the stored version is current");
+    store.db.run("DROP INDEX idx_artifact_audit_page");
+    store.db.run("PRAGMA user_version = 31");
+    assert.equal(store.migrate(), true);
+    assert.ok(store.selectOne("SELECT 1 FROM sqlite_master WHERE name='idx_artifact_audit_page'"));
+    assert.equal(store.migrate(), false);
     await store.close();
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -124,9 +129,9 @@ test("worker ready handshake is free of receipt pruning and index DDL", async ()
 test("schema migration is gated by the compiled version constant", async () => {
   const source = await readFile(new URL("../src/store/corptieStore.mjs", import.meta.url), "utf8");
   const migrate = source.slice(source.indexOf("  migrate(onProgress) {"), source.indexOf("  ensureProjectCodeReceiptTables()"));
-  assert.match(migrate, /readSchemaVersion\(this\.db\) >= EXPECTED_SCHEMA_VERSION/,
+  assert.match(migrate, /const version = readSchemaVersion\(this\.db\);\s+if \(version >= EXPECTED_SCHEMA_VERSION/,
     "the migration pass must be gated by the stored schema version");
-  const writeIndex = migrate.indexOf("writeSchemaVersion(");
+  const writeIndex = migrate.lastIndexOf("writeSchemaVersion(");
   const migrationCallIndex = migrate.indexOf("migrateStoreDatabase(");
   assert.ok(writeIndex > migrationCallIndex,
     "the version must be written only after the migration pass completes");

@@ -135,7 +135,11 @@ export function createClientProjectionDomain(store) {
       AND execution_status IN ('completed','failed','cancelled') ORDER BY updated_at DESC LIMIT 1`, [sessionId, turnId]);
     return turn ? turnOperation(turn) : null;
   },
-  readSessionSync: (sessionId, after) => readSessionSync(store, sessionId, after),
+  readSessionSync: (sessionId, after, resolveAlias) => {
+    if (!resolveAlias) return readSessionSync(store, sessionId, after);
+    const canonicalId = store.selectOne("SELECT legacy_session_id FROM logical_sessions WHERE logical_session_id=? AND deleted_at IS NULL", [sessionId])?.legacy_session_id ?? sessionId;
+    return { ...readSessionSync(store, canonicalId, after), canonicalId };
+  },
   readClientResourceProjects(params) { return new ClientResourceDatabase(store, false).projects(new URLSearchParams(params)); },
   readClientResourceList(params, writesAllowed) { return new ClientResourceDatabase(store, writesAllowed).list(new URLSearchParams(params)); },
   readClientResourceDetail(id, version, writesAllowed) { return new ClientResourceDatabase(store, writesAllowed).detail(id, version); },

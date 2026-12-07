@@ -252,11 +252,11 @@ test("database Worker errors retain the originating SQLite diagnostics", () => {
   assert.equal(restored.errstr, original.errstr);
 });
 
-test("memory extraction leaves a reader for message dispatch and its receipt", async () => {
+for (const readClass of ["maintenance", "bulkRead"]) test(`${readClass} leaves a reader for interactive requests`, async () => {
   const workers = [], submitted = [];
   const queue = new NamedDatabaseQueue({
     kind: "read", size: 2, capacity: 4, metadata: {},
-    schedulingClass: method => method === "extract" ? "maintenance" : "interactive",
+    schedulingClass: method => method === "extract" ? readClass : "interactive",
     createWorker() {
       const worker = new EventEmitter();
       worker.terminate = async () => {};

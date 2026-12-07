@@ -61,7 +61,7 @@ export class AsyncCorptieStore {
       "readStoreWriteReceipt", "stageActiveMessageAudits"
     ]);
     const common = {
-      schedulingClass: method => interactive.has(method) ? "interactive" : maintenance.has(method) ? "maintenance" : "normal",
+      schedulingClass: method => method === "artifactListForTask" ? "bulkRead" : interactive.has(method) ? "interactive" : maintenance.has(method) ? "maintenance" : "normal",
       ...options, metadata: this.metadata,
       createWorker: options.createWorker ?? (workerData => new Worker(new URL("./storeDomainWorker.mjs", import.meta.url), { workerData })),
       // A lost write response is settled from its durable receipt, and that

@@ -176,6 +176,14 @@ export class NamedDatabaseQueue {
         if (foreground >= 0) next = foreground;
         else if (reserveReader) continue;
       }
+      // Task artifact pages hydrate versions, references and audit history. Keep a
+      // reader available for smaller reads, including during a bulk reader's retirement.
+      if (this.queue[next].schedulingClass === "bulkRead" && this.slots.length > 1 &&
+          this.slots.filter(other => other?.bulkRead).length >= this.slots.length - 1) {
+        next = this.queue.findIndex(item => item.schedulingClass !== "bulkRead" && item.schedulingClass !== "maintenance");
+        if (next < 0) continue;
+      }
+      slot.bulkRead = this.queue[next].schedulingClass === "bulkRead";
       slot.worker.ref?.();
       const [request] = this.queue.splice(next, 1);
       slot.current = request;
@@ -196,6 +204,7 @@ export class NamedDatabaseQueue {
       try { slot.worker.postMessage({ type: "execute", requestId: request.requestId, method: request.method, args: request.args, ...(request.runtimeConfiguration == null ? {} : { runtimeConfiguration: request.runtimeConfiguration }) }); }
       catch {
         slot.current = null;
+        slot.bulkRead = false;
         request.finish(notSubmitted("STORE_ARGUMENTS_INVALID", "The operation could not be submitted to the database Worker."));
         this.drain();
       }
@@ -330,6 +339,7 @@ export class NamedDatabaseQueue {
     if (message?.type !== "result" || message.requestId !== slot.current?.requestId) return;
     const request = slot.current;
     slot.current = null;
+    slot.bulkRead = false;
     // An internal reconciliation read must not reset the restart budget that a
     // crashed user write just consumed.
     if (!request.internal) this.failures[slot.index] = 0;

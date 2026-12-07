@@ -22,6 +22,18 @@ test('real Worker snapshots and incremental reads preserve authoritative cursors
  const archived=await f.store.readClientSessionPage({archived:true,limit:50},{});assert.equal(archived.items[0].id,session.id);assert.equal(archived.items[0].timelineRevision,row.timelineRevision);
 });
 
+test('history resolves an active logical alias and rejects deleted aliases and archived sessions', async t => {
+  const f = await clientProjectionFixture(t);
+  const { id } = f.addSession("session:history", {sessionKind: "assistantChat", taskId: null});
+  const logical = `logical:${id}`;
+  const physical = await f.store.readSessionSync(id, null);
+  assert.deepEqual(await f.store.readSessionSync(logical, null, true), { ...physical, canonicalId: id });
+  f.seed.db.run("UPDATE logical_sessions SET deleted_at=CURRENT_TIMESTAMP WHERE logical_session_id=?", [logical]);
+  await assert.rejects(f.store.readSessionSync(logical, null, true), { code: "SESSION_NOT_AVAILABLE" });
+  f.seed.archiveSession(id, true);
+  await assert.rejects(f.store.readSessionSync(id, null, true), { code: "SESSION_NOT_AVAILABLE" });
+});
+
 test('coalesced change history hydrates the latest entity, and invalid or missing cursors require snapshots',async t=>{
  const f=await clientProjectionFixture(t),session=f.addSession();const before=await f.store.readClientStateRevision();
  f.seed.upsertSession({...session,status:'running'});f.seed.updateTask(f.task.id,{title:'Latest'});f.seed.upsertSession({...session,status:'complete'});

@@ -12,6 +12,7 @@ import { randomUUID } from "node:crypto";
 import { createStoreRepositories } from "./createStoreRepositories.mjs";
 import { installStoreRepositoryDelegates } from "./storeRepositoryDelegates.mjs";
 import { createUserMessageDelivery as commitUserMessageDelivery } from "./storeUserMessageDelivery.mjs";
+import { artifactAuditPageIndexSql } from "./migrations/artifactSchemaSql.mjs";
 import { migrateStoreDatabase } from "./migrations/migrateStoreDatabase.mjs";
 import { EXPECTED_SCHEMA_VERSION, readSchemaVersion, writeSchemaVersion } from "./schemaVersion.mjs";
 import { StoreSettings } from "./storeSettings.mjs";
@@ -403,7 +404,15 @@ export class CorptieStore {
     // the entire migration pass (hundreds of idempotent DDL statements) and goes
     // straight to serving reads. The version is written only after every step
     // succeeds, so a failed upgrade is retried in full on the next start.
-    if (readSchemaVersion(this.db) >= EXPECTED_SCHEMA_VERSION) return false;
+    const version = readSchemaVersion(this.db);
+    if (version >= EXPECTED_SCHEMA_VERSION) return false;
+    if (version === 31 && EXPECTED_SCHEMA_VERSION === 32) {
+      this.runInTransaction(() => {
+        this.db.run(artifactAuditPageIndexSql);
+        writeSchemaVersion(this.db, 32);
+      });
+      return true;
+    }
     migrateStoreDatabase({
       db: this.db,
       onProgress,

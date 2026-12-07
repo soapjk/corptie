@@ -142,6 +142,23 @@ struct SessionSyncTests {
         #expect(try cache.load("s") == nil)
     }
 
+    @Test func subscriptionFailureKeepsCommandReceiptAlive() async throws {
+        let socket = TestSessionSocket()
+        let client = SessionSyncClient(connect: { socket }, history: { _, _ in throw CancellationError() })
+        let handle = await client.openSession("s1")
+        let sub = try await socket.handshake()
+        let sending = Task { try await client.send(.init(text: "hello", clientMessageID: "m"), to: "s1", commandID: "cmd") }
+        var outgoing = socket.outgoing.stream.makeAsyncIterator()
+        #expect(await outgoing.next()?["commandId"].text == "cmd")
+        socket.push(["type": .string("error"), "subscriptionId": .string(sub), "error": .object([
+            "code": .string("STORE_QUEUE_TIMEOUT"), "message": .string("timeout"), "retryable": .bool(false)
+        ])])
+        socket.push(["type": .string("receipt"), "commandId": .string("cmd"), "status": .string("accepted")])
+        #expect(try await sending.value.status == "accepted")
+        await handle.close()
+        await client.shutdown()
+    }
+
     @Test func lostReceiptEndsTheSendWithoutReplayingOnReconnect() async throws {
         let first = TestSessionSocket(), second = TestSessionSocket()
         let pool = SocketPool([first, second])

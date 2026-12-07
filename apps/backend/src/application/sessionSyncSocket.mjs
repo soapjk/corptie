@@ -191,8 +191,9 @@ export class SessionSyncSocketServer {
       if (sub.scope === "summaries") {
         return gateway.sessionAPI.store.readSessionSyncSummaries(sub.projectId, sub.revision);
       }
-      sub.canonicalId ??= (await gateway.sessionAPI.session(sub.sessionId)).sessionId;
-      return gateway.sessionAPI.store.readSessionSync(sub.canonicalId, sub.revision);
+      const { canonicalId, ...result } = await gateway.sessionAPI.store.readSessionSync(sub.canonicalId ?? sub.sessionId, sub.revision, !sub.canonicalId);
+      sub.canonicalId ??= canonicalId ?? sub.sessionId;
+      return result;
     };
     const pump = async sub => {
       sub.dirty = true;
@@ -247,7 +248,9 @@ export class SessionSyncSocketServer {
         if (current(sub)) {
           logError("session-sync.read", error, { operationId: connectionId, sessionId: sub.sessionId });
           subscriptions.delete(sub.subscriptionId);
-          send({ type: "error", ...address, error: publicError(error) });
+          const failure = publicError(error);
+          if (["STORE_QUEUE_TIMEOUT", "STORE_READ_TIMEOUT", "STORE_QUEUE_FULL"].includes(failure.code)) failure.retryable = true;
+          send({ type: "error", ...address, error: failure });
         }
       } finally { sub.running = false; }
     };

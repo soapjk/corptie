@@ -9,6 +9,19 @@ public enum ClientConnectionError: Error, Equatable, Sendable {
     case invalidResponse
 }
 
+extension ClientConnectionError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .invalidEndpoint: return "后端地址无效。"
+        case .insecureRemoteEndpoint: return "远程后端地址需要使用 HTTPS。"
+        case .invalidCredential: return "连接凭据无效，请重新连接。"
+        case .outsideEndpoint: return "请求地址超出了已配置的后端范围。"
+        case let .httpStatus(status): return "后端返回 HTTP \(status)。"
+        case .invalidResponse: return "后端响应无效，无法确认操作结果。"
+        }
+    }
+}
+
 /// An origin, not a filesystem path. No credentials, query, or proxy prefix in URLs.
 public struct BackendEndpoint: Equatable, Sendable {
     public let baseURL: URL

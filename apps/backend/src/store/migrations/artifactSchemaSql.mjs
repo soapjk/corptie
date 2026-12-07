@@ -1,6 +1,9 @@
 // Schema text is ordered by migrations/index.mjs; execution remains owned by CorptieStore.
 import { queueArtifactDependents } from "../artifactRetentionSql.mjs";
 
+export const artifactAuditPageIndexSql = `CREATE INDEX IF NOT EXISTS idx_artifact_audit_page
+  ON artifact_audit_events(artifact_id, created_at DESC, audit_id DESC)`;
+
 export const artifactSchemaSql = `
       CREATE TABLE IF NOT EXISTS artifact_storage_directories (
         entity_kind TEXT NOT NULL CHECK (entity_kind IN ('project', 'task', 'session', 'artifact')),
@@ -219,6 +222,7 @@ export const artifactSchemaSql = `
         FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
       );
 
+      ${artifactAuditPageIndexSql};
       CREATE INDEX IF NOT EXISTS idx_artifact_audit_project
       ON artifact_audit_events(project_id, created_at DESC);
 

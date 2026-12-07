@@ -161,6 +161,31 @@ test("a burst of subscriptions is served on a single connection", async () => {
   } finally { ws.emit("close"); }
 });
 
+test("timed out history reads retire only the subscription and permit resubscription", async () => {
+  const ws = Object.assign(new EventEmitter(), {readyState: WebSocket.OPEN, bufferedAmount: 0});
+  const frames = [];
+  ws.send = value => frames.push(JSON.parse(value));
+  let attempts = 0;
+  const hub = new SessionSyncSocketServer({sessionAPI: {store: {
+    async readSessionSync() {
+      if (++attempts === 1) throw Object.assign(new Error("history read timed out"), {code: "STORE_QUEUE_TIMEOUT"});
+      return {revision: "1", canonicalId: sessionId, page: {items: [], execution: {turns: []}}};
+    }
+  }}});
+  hub.attach(ws, {deviceId: "paired"}, () => ({deviceId: "paired"}));
+  try {
+    ws.emit("message", '{"type":"hello"}', false);
+    for (const subscriptionId of ["first", "second"]) {
+      ws.emit("message", JSON.stringify({type:"subscribe", scope:"session", sessionId, subscriptionId}), false);
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.deepEqual(frames.map(f => f.type), ["ready", "error", "page", "caughtUp"]);
+    assert.equal(frames[1].error.retryable, true);
+    assert.equal(frames[1].subscriptionId, "first");
+    assert.equal("canonicalId" in frames[2], false);
+  } finally { ws.emit("close"); }
+});
+
 test("a committed wake racing the first read follows the snapshot and caughtUp even without further input", async () => {
   const ws = new EventEmitter();
   ws.readyState = WebSocket.OPEN;

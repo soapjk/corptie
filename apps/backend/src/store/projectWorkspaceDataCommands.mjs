@@ -1,3 +1,4 @@
+import { isTaskDeletionUser } from "../domain/taskDeletionUser.mjs";
 import { isDescendant } from "../domain/sessionAuthorization.mjs";
 import { integrationWriteWorktreeIds } from "../domain/worktreeCreationScope.mjs";
 import { conflictStepAnswered } from "./conflictDecisionState.mjs";
@@ -358,7 +359,7 @@ export const projectWorkspaceDataHandlers={
  },
  readTaskDeletionAuthorization(store,actor,taskId){
   const task=store.getTask(taskId);if(!task)return false;
-  if(actor?.type==='user')return actor.id==='user:local-macos'||/^user:paired-device:[A-Za-z0-9_:-]{1,128}$/.test(String(actor.id??''));
+  if(actor?.type==='user')return isTaskDeletionUser(actor);
   if (actor?.type === "startup_cleanup") {
     const latest = store.selectOne("SELECT startup_operation_id,state,initial_turn_state FROM project_session_startup_operations WHERE task_id=? ORDER BY rowid DESC LIMIT 1",[taskId]);
     return Boolean(task.parent_task_id && task.creation_state === "failed" && !task.current_session_id &&
