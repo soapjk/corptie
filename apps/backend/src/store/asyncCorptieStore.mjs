@@ -68,12 +68,13 @@ export class AsyncCorptieStore {
       "readMemoryExtractionCandidates", "readLegacyMemoryClassificationPage",
       "synchronizeMailboxQueuePage", "drainArtifactIndexJobs", "memorySchedulerFinishMemoryExtractionJob"
     ]);
+    const bulkReads = new Set(["artifactListForTask", "readClientControlPlaneSnapshot", "readSessionSync"]);
     const interactive = new Set([
       "admitUserMessage", "settleRuntimeQueueDispatch", "beginMessageDispatch", "getSessionReferenceData",
       "readStoreWriteReceipt", "stageActiveMessageAudits"
     ]);
     const common = {
-      schedulingClass: method => method === "artifactListForTask" ? "bulkRead" : interactive.has(method) ? "interactive" : maintenance.has(method) ? "maintenance" : "normal",
+      schedulingClass: method => bulkReads.has(method) ? "bulkRead" : interactive.has(method) ? "interactive" : maintenance.has(method) ? "maintenance" : "normal",
       ...options, metadata: this.metadata,
       createWorker: options.createWorker ?? (workerData => new Worker(new URL("./storeDomainWorker.mjs", import.meta.url), { workerData })),
       // A lost write response is settled from its durable receipt, and that

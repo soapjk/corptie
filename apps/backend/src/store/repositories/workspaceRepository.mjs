@@ -148,23 +148,29 @@ export class WorkspaceRepository {
   }
 
   listGitRepositories() {
-    return this.selectAll("SELECT * FROM git_repositories ORDER BY discovered_at ASC").map((row) => {
-      const path = row.common_git_dir ?? "";
-      const segments = path.split("/").filter(Boolean);
-      let name = segments[segments.length - 1] ?? "";
-      // common_git_dir 通常指向 <repo>/.git，basename 为 ".git"，展示名取仓库目录名
-      if (name === ".git" || name === "worktrees") {
-        name = segments[segments.length - 2] ?? name;
-      }
-      return {
-        id: row.repository_id,
-        workspaceId: row.workspace_id,
-        path,
-        name: name || row.repository_id,
-        discoveredAt: row.discovered_at,
-        lastValidatedAt: row.last_validated_at
-      };
-    });
+    return this.selectAll("SELECT * FROM git_repositories ORDER BY discovered_at ASC").map(presentRepository);
+  }
+
+  listWorktreeRepositorySummaries(repositoryId = null) {
+    const where = repositoryId == null ? "" : "WHERE r.repository_id = ?";
+    const rows = this.selectAll(`SELECT r.*, main.path AS main_path, main.availability,
+      (SELECT COUNT(*) FROM git_worktrees w
+       WHERE w.repository_id=r.repository_id AND w.availability='available') AS available_count
+      FROM git_repositories r LEFT JOIN git_worktrees main ON main.rowid=(
+        SELECT w.rowid FROM git_worktrees w WHERE w.repository_id=r.repository_id AND w.is_main=1
+        ORDER BY (w.availability='available') DESC, w.path LIMIT 1)
+      ${where} ORDER BY r.discovered_at ASC`, repositoryId == null ? [] : [repositoryId]);
+    return rows.map(row => ({
+      ...presentRepository(row),
+      mainPath: row.main_path ?? (row.common_git_dir?.replace(/\/\.git$/, "") || null),
+      availability: row.availability ?? "missing",
+      worktreeCount: row.available_count
+    }));
+  }
+
+  listWorktreeRegistrations(repositoryId) {
+    return this.selectAll(`SELECT worktree_id AS worktreeId, path, availability
+      FROM git_worktrees WHERE repository_id=?`, [repositoryId]);
   }
 
   createWorkspace(input = {}) {
@@ -367,5 +373,23 @@ function presentGitWorktreeRow(row, current) {
     createdByStartupOperationId: row.created_by_startup_operation_id ?? null,
     resourceVersion: Number(row.resource_version ?? 1),
     observedAt: row.observed_at
+  };
+}
+
+function presentRepository(row) {
+  const path = row.common_git_dir ?? "";
+  const segments = path.split("/").filter(Boolean);
+  let name = segments[segments.length - 1] ?? "";
+  // common_git_dir 通常指向 <repo>/.git，basename 为 ".git"，展示名取仓库目录名
+  if (name === ".git" || name === "worktrees") {
+    name = segments[segments.length - 2] ?? name;
+  }
+  return {
+    id: row.repository_id,
+    workspaceId: row.workspace_id,
+    path,
+    name: name || row.repository_id,
+    discoveredAt: row.discovered_at,
+    lastValidatedAt: row.last_validated_at
   };
 }
