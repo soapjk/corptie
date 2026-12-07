@@ -204,20 +204,12 @@ enum MessageLinkResolver {
               }) else { return .failure(.invalidArtifactLink) }
         let id = "artifact:" + identifier
         guard components.query != nil else { return .success(.init(id: id)) }
-        // A pinned link must reach Resources with both immutable selectors.
-        // Never turn a malformed pin into an unversioned/current-version open.
-        let parameters = components.queryItems ?? []
-        guard parameters.count == 2,
-              parameters.filter({ $0.name == "version" }).count == 1,
-              parameters.filter({ $0.name == "hash" }).count == 1,
-              let rawVersion = parameters.first(where: { $0.name == "version" })?.value,
-              !rawVersion.isEmpty, rawVersion.utf8.allSatisfy({ (48...57).contains($0) }),
-              let version = Int(rawVersion), version > 0,
-              let hash = parameters.first(where: { $0.name == "hash" })?.value,
-              hash.utf8.count == 64,
-              hash.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
-        else { return .failure(.invalidArtifactLink) }
-        return .success(.init(id: id, version: version, hash: hash))
+        let parameters = (components.queryItems ?? []).filter { $0.name != "hash" }
+        guard parameters.count == 1, parameters[0].name == "version",
+              let rawVersion = parameters[0].value,
+              rawVersion.utf8.allSatisfy({ (48...57).contains($0) }),
+              let version = Int(rawVersion), version > 0 else { return .failure(.invalidArtifactLink) }
+        return .success(.init(id: id, version: version))
     }
 
     static func resolve(

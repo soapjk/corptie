@@ -14,7 +14,7 @@ final class NativeMarkdownAttributedTextTests: XCTestCase {
         let url = try XCTUnwrap(rendered.attribute(.link, at: label.location, effectiveRange: nil) as? URL)
         XCTAssertEqual(url.absoluteString, destination)
         let target = try MessageLinkResolver.resolve(url, baseDirectory: nil).get()
-        XCTAssertEqual(target.kind, .artifact(.init(id: "artifact:report", version: 3, hash: hash)))
+        XCTAssertEqual(target.kind, .artifact(.init(id: "artifact:report", version: 3)))
     }
 
     func testBareWebURLsAreClickableButCodeRemainsLiteral() throws {

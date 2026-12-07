@@ -476,7 +476,7 @@ private struct ResourceDetail: View {
             let value = try await api().detail(focus.id, version: preserveVersion && version > 0 ? version : focus.version); try Task.checkCancellation()
             guard value.schemaVersion == 1, value.resource.id == focus.id else { throw ClientConnectionError.invalidResponse }
             let selected = preserveVersion && version > 0 ? version : focus.version ?? value.resource.currentVersion
-            guard let candidate = value.versions.first(where: { $0.version == selected }), selected != focus.version || focus.hash == nil || candidate.contentHash == focus.hash else { throw ClientConnectionError.invalidResponse }
+            guard value.versions.contains(where: { $0.version == selected }) else { throw ClientConnectionError.invalidResponse }
             detail = value; error = nil
             version = selected
         } catch is CancellationError { } catch { fail(error) }
