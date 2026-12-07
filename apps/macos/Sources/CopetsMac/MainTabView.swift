@@ -414,19 +414,19 @@ struct MainWindowContentView: View {
     @EnvironmentObject private var resizeState: MainWindowResizeState
 
     var body: some View {
-        HStack(spacing: 0) {
+        MainTabPageHost(
+            selection: selectionState.selectedTab,
+            router: router,
+            resizeState: resizeState
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.leading, MainNavigationRailLayout.width)
+        .overlay(alignment: .leading) {
             MainWindowNavigationRail(selection: Binding(
                 get: { selectionState.selectedTab },
                 set: { router.selectFromNavigationRail($0) }
             ))
             .frame(width: showsNavigationLabels ? 168 : MainNavigationRailLayout.width)
-
-            MainTabPageHost(
-                selection: selectionState.selectedTab,
-                router: router,
-                resizeState: resizeState
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .ignoresSafeArea(.container, edges: .top)
         .background {

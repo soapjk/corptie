@@ -10,21 +10,42 @@ private struct ConsoleHoverFeedback: ViewModifier {
     var enabled = true
     var isSelected = false
     var leadingInset: CGFloat = 0
-    @Environment(\.consoleCardSelectionVisible) private var cardSelectionVisible
+    @Environment(\.consoleSessionCardHandlesFeedback) private var cardHandlesFeedback
     @Environment(\.isEnabled) private var isEnabled
     @State private var isHovering = false
 
     func body(content: Content) -> some View {
-        content
-            .background {
-                if enabled && !cardSelectionVisible {
+        if enabled && !cardHandlesFeedback {
+            content
+                .background {
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(Color.primary.opacity((isSelected || (isEnabled && isHovering)) ? 0.055 : 0))
                         .padding(.leading, leadingInset)
                         .allowsHitTesting(false)
                 }
+                .onHover { isHovering = $0 }
+                .onDisappear { isHovering = false }
+        } else {
+            content
+        }
+    }
+}
+
+struct ConsoleSessionCardSurface: ViewModifier {
+    let isSelected: Bool
+    @State private var isHovering = false
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        content
+            .environment(\.consoleSessionCardHandlesFeedback, true)
+            .background {
+                shape.fill(isSelected || isHovering ? Color(white: 0.88) : .white)
+                    .shadow(color: .black.opacity(0.16), radius: 2, y: 1)
+                    .allowsHitTesting(false)
             }
-            .onHover { if enabled { isHovering = $0 } }
+            .contentShape(shape)
+            .onHover { isHovering = $0 }
             .onDisappear { isHovering = false }
     }
 }
@@ -42,7 +63,7 @@ extension View {
 /// and the flat session list must paint hover and selection over the same
 /// rectangle, with the same breathing room around the title and status.
 extension EnvironmentValues {
-    @Entry var consoleCardSelectionVisible = false
+    @Entry var consoleSessionCardHandlesFeedback = false
     @Entry var consoleTrailingDisclosure: AnyView? = nil
 }
 

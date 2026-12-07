@@ -307,17 +307,13 @@ struct ConsoleSessionListItem: View {
         } else if task?.parentTaskId != nil || [.waitingForInput, .paused, .failed].contains(sessionActivity) {
             activityIndicator
         }
+        if session?.hasRunningRequestShadow == true {
+            activityCapsule(L10n("Shadow"), color: Color(red: 0.02, green: 0.43, blue: 0.45),
+                            description: L10n("A request shadow is processing your message"))
+        }
         if runningChildren > 0 {
-            let description = L10nFormat("%lld subtasks running", runningChildren)
-            Text(verbatim: String(runningChildren))
-                .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                .padding(.horizontal, 5)
-                .frame(minWidth: 18, minHeight: 14)
-                .foregroundStyle(.white)
-                .background(Color.purple, in: Capsule())
-                .fixedSize()
-                .help(description)
-                .accessibilityLabel(description)
+            activityCapsule(String(runningChildren), color: .purple,
+                            description: L10nFormat("%lld subtasks running", runningChildren))
         }
         if isUnread {
             Circle()
@@ -326,6 +322,18 @@ struct ConsoleSessionListItem: View {
                 .accessibilityLabel(L10n("Unread Session"))
                 .help(L10n("Unread Session"))
         }
+    }
+
+    private func activityCapsule(_ text: String, color: Color, description: String) -> some View {
+        Text(verbatim: text)
+            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+            .padding(.horizontal, 5)
+            .frame(minWidth: 18, minHeight: 14)
+            .foregroundStyle(.white)
+            .background(color, in: Capsule())
+            .fixedSize()
+            .help(description)
+            .accessibilityLabel(description)
     }
 
     private func line<Leading: View, Trailing: View>(

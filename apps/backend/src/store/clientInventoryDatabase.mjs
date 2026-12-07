@@ -37,6 +37,7 @@ const projectors = {
     ...(typeof row.external?.logicalSessionId === "string" && row.external.logicalSessionId.length <= 512
       && row.external.logicalSessionId.length > 0 ? { logicalSessionId: row.external.logicalSessionId } : {}),
     sessionPurpose: row.sessionPurpose, processingSource: row.processingSource ?? null, taskId: row.taskId ?? null, sessionKind: row.sessionKind, executionStatus: row.executionStatus ?? row.status, executionTurn: row.executionTurn ?? null, verificationPause: context.readVerificationPause?.(row.logicalSessionId ?? row.external?.logicalSessionId ?? row.id) ?? context.readVerificationPause?.(row.id) ?? null,
+    hasRunningRequestShadow: row.hasRunningRequestShadow === true,
     activityStatus: typeof row.activityStatus === "string" ? row.activityStatus : null,
     // Same read-receipt inputs the desktop unread policy consumes; the device applies the identical rule.
     lastAgentMessageSequence: context.messageCursors.get(row.id)?.lastAgentMessageSequence ?? 0,

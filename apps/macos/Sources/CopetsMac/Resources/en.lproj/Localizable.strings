@@ -2459,3 +2459,6 @@
 "%lld subtasks running" = "Running subtasks: %lld";
 
 "正在保存配置…" = "Saving configuration…";
+
+"Shadow" = "Shadow";
+"A request shadow is processing your message" = "A request shadow is processing your message";

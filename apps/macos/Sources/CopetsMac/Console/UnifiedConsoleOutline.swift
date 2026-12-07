@@ -51,13 +51,8 @@ extension UnifiedConsoleView {
                 outlineEntryContent(entry)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     .environment(\.colorScheme, .light)
-                    .environment(\.consoleCardSelectionVisible, selected)
-                    .background {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(selected ? Color(white: 0.88) : .white)
-                            .shadow(color: .black.opacity(0.16), radius: 2, y: 1)
-                            .allowsHitTesting(false)
-                    }
+                    .modifier(ConsoleSessionCardSurface(isSelected: selected))
+                    .id(entry.id)
                     .padding(.trailing, 3)
                     .padding(.vertical, ConsoleSessionItemLayout.cardVerticalInset)
             } else {

@@ -144,6 +144,9 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         XCTAssertEqual(outline.numberOfRows, 1_003)
         let parentCell = try XCTUnwrap(outline.view(atColumn: 0, row: 1, makeIfNecessary: true))
         let childCell = try XCTUnwrap(outline.view(atColumn: 0, row: 2, makeIfNecessary: true))
+        let header = try XCTUnwrap(outline.view(atColumn: 0, row: 0, makeIfNecessary: true))
+        XCTAssertEqual(outline.convert(header.bounds, from: header).minX,
+            outline.convert(parentCell.bounds, from: parentCell).minX, accuracy: 0.5)
         let indent = outline.convert(childCell.bounds, from: childCell).minX
             - outline.convert(parentCell.bounds, from: parentCell).minX
         XCTAssertEqual(indent, 0, accuracy: 0.5)
