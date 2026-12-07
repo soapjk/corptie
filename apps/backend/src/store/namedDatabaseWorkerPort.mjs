@@ -177,8 +177,8 @@ export class NamedDatabaseQueue {
         if (foreground >= 0) next = foreground;
         else if (reserveReader) continue;
       }
-      // Task artifact pages hydrate versions, references and audit history. Keep a
-      // reader available for smaller reads, including during a bulk reader's retirement.
+      // Snapshot and history reads can occupy a Worker until termination completes.
+      // Keep a reader available for smaller requests throughout retirement.
       if (this.queue[next].schedulingClass === "bulkRead" && this.slots.length > 1 &&
           this.slots.filter(other => other?.bulkRead).length >= this.slots.length - 1) {
         next = this.queue.findIndex(item => item.schedulingClass !== "bulkRead" && item.schedulingClass !== "maintenance");

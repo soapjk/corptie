@@ -746,6 +746,8 @@ test("management inspection preserves list fields while avoiding deep per-Worktr
       fixture.repositoryId
     );
     const summaryCalls = structuredClone(calls);
+    await manager.managementInspectionForRepository(fixture.repository, fixture.repositoryId);
+    assert.deepEqual(calls, summaryCalls, "the completed management snapshot serves a repeated page read");
     calls.length = 0;
     const deep = await manager.integrationInspectionForRepository(
       fixture.repository,

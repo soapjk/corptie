@@ -129,17 +129,7 @@ export class WorktreeIntegrationJobService {
   }
 
   async repositories() {
-    return (await asyncMap(await this.store.listGitRepositories(),async (repository) => {
-      const worktrees = (await this.store.listGitWorktrees(repository.id));
-      const main = worktrees.find((worktree) => worktree.isMain && worktree.availability === "available")
-        ?? worktrees.find((worktree) => worktree.isMain);
-      return {
-        ...repository,
-        mainPath: main?.path ?? (await this.store.resolveWorkspacePath(repository.id)),
-        availability: main?.availability ?? "missing",
-        worktreeCount: worktrees.filter((worktree) => worktree.availability === "available").length
-      };
-    }));
+    return this.store.listWorktreeRepositorySummaries();
   }
 
   async repository(repositoryId, options = {}) {
@@ -149,7 +139,7 @@ export class WorktreeIntegrationJobService {
     const inventory = this.store.getTaskDeliveryBinding
       ? await this.hierarchy.decorateInspection({ ...associated, repositoryId }) : associated;
     return {
-      repository: (await this.repositories()).find((entry) => entry.id === repository.id),
+      repository: (await this.store.listWorktreeRepositorySummaries(repository.id))[0],
       // GitHub inspection executes many Git commands per Worktree. Keep the
       // management inventory fast and load push state only for the Worktree
       // the user actually selects.
@@ -234,7 +224,7 @@ export class WorktreeIntegrationJobService {
 
   async worktreeGitHubPushStatus(repositoryId, worktreeId) {
     const repository = (await this.#requireRepository(repositoryId));
-    const worktree = (await this.store.listGitWorktrees(repository.id))
+    const worktree = (await this.store.listWorktreeRegistrations(repository.id))
       .find((entry) => entry.worktreeId === worktreeId);
     if (!worktree) {
       throw new WorktreeIntegrationJobError(

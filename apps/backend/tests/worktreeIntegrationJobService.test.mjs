@@ -79,6 +79,8 @@ function memoryFixture({
   const store = {
     selectAll: () => [],
     readTaskDeliveryParticipation: () => ({byTaskId:new Map(),byParentTaskId:new Map()}),
+    listWorktreeRepositorySummaries: () => [{ id: repository.id, path: "/repo/.git", name: "repo", mainPath: "/repo", availability: "available", worktreeCount: worktrees.filter(tree => tree.availability === "available").length }],
+    listWorktreeRegistrations: () => worktrees,
     listGitRepositories: () => [{ id: repository.id, path: "/repo/.git", name: "repo" }],
     getGitRepository: (id) => id === repository.id ? repository : null,
     listGitWorktrees: () => worktrees,

@@ -15,7 +15,7 @@ const foundationalDelegates = Object.freeze({
     "updateAgentWithRegistrySkills", "setAgentRegistrySkills"
   ],
   workspaceRepository: [
-    "upsertGitWorkspaceSnapshot", "listGitRepositories", "createWorkspace",
+    "upsertGitWorkspaceSnapshot", "listGitRepositories", "listWorktreeRepositorySummaries", "listWorktreeRegistrations", "createWorkspace",
     "listWorkspaces", "getWorkspace", "presentWorkspace", "getGitRepositoryForWorkspace",
     "resolveWorkspaceRoot", "getGitRepository", "resolveWorkspacePath",
     "getMainGitWorktree", "listGitWorktrees", "listGitWorktreesByIds", "listAllGitWorktrees", "getGitWorktree"

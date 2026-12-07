@@ -111,6 +111,7 @@ export class GitWorkspaceManager {
     this.ensureCommitGate = options.ensureCommitGate ?? null;
     this.taskWorktreesRoot = options.taskWorktreesRoot ?? null;
     this.inspectionsInFlight = new Map();
+    this.managementSnapshots = new Map();
     this.inspectionMetrics = {
       requests: 0,
       scans: 0,
@@ -355,7 +356,9 @@ export class GitWorkspaceManager {
     }
     // Missing-directory snapshots use a synthetic ID; persisted bindings retain
     // the original ID. Keep association checks on that persisted identity.
-    const storedByPath = new Map((local ? [] : (await this.store.listGitWorktrees(snapshot.repository.id))).map(tree => [tree.path, tree]));
+    const registrations = !local && snapshot.worktrees.some(tree => tree.availability !== "available")
+      ? await this.store.listWorktreeRegistrations(snapshot.repository.id) : [];
+    const storedByPath = new Map(registrations.map(tree => [tree.path, tree]));
     const selectedWorktrees = selectWorktreesForInspection(snapshot.worktrees.map(tree =>
       tree.availability !== "available" && storedByPath.has(tree.path)
         ? { ...tree, worktreeId: storedByPath.get(tree.path).worktreeId } : tree), options);
@@ -463,6 +466,9 @@ export class GitWorkspaceManager {
   invalidateInspectionCache(repositoryId, reason = "git_write") {
     const prefix = `${repositoryId}\0`;
     let removed = 0;
+    for (const key of this.managementSnapshots.keys()) {
+      if (key.startsWith(prefix)) this.managementSnapshots.delete(key);
+    }
     for (const key of this.inspectionsInFlight.keys()) {
       if (key.startsWith(prefix)) {
         this.inspectionsInFlight.delete(key);
@@ -529,6 +535,29 @@ export class GitWorkspaceManager {
   }
 
   async managementInspectionForRepository(workingDirectory, expectedRepositoryId = null, options = {}) {
+    const key = `${expectedRepositoryId ?? ""}\0${absolutePath(workingDirectory)}\0${options.readOnly === true}`;
+    const previous = this.managementSnapshots.get(key);
+    const joinPending = previous?.pending && (!options.forceFresh || previous.forceFresh);
+    const reusable = previous && !previous.pending && !options.forceFresh
+      && Date.now() - previous.completedAt < (options.cacheTtlMs ?? 60_000);
+    if (joinPending || reusable) {
+      return previous.result;
+    }
+    const result = this.#readManagementInspection(workingDirectory, expectedRepositoryId, options);
+    const entry = { result, pending: true, forceFresh: options.forceFresh === true, completedAt: 0 };
+    this.managementSnapshots.set(key, entry);
+    try {
+      const snapshot = await result;
+      entry.pending = false;
+      entry.completedAt = Date.now();
+      return snapshot;
+    } catch (error) {
+      if (this.managementSnapshots.get(key) === entry) this.managementSnapshots.delete(key);
+      throw error;
+    }
+  }
+
+  async #readManagementInspection(workingDirectory, expectedRepositoryId, options) {
     const startedAt = performance.now();
     const status = await this.repositoryStatusForPath(workingDirectory, expectedRepositoryId, {
       includeDiffStat: false,

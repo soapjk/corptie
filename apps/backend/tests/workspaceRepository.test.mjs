@@ -40,6 +40,13 @@ test("workspace snapshot failure rolls back identity, inventory and revision; re
     assert.ok(committedRevision > revision);
     assert.equal(notifications, 1);
     assert.equal(store.resolveWorkspacePath("repository:test"), "/repo");
+    const [summary] = store.listWorktreeRepositorySummaries();
+    assert.deepEqual(summary, { ...store.listGitRepositories()[0],
+      mainPath: "/repo", availability: "available", worktreeCount: 1 });
+    assert.deepEqual(store.listWorktreeRepositorySummaries("unknown"), []);
+    assert.deepEqual(store.listWorktreeRegistrations("repository:test"), [
+      { worktreeId: "worktree:main", path: "/repo", availability: "available" }
+    ]);
     const worktree = store.getGitWorktree("worktree:main");
     assert.deepEqual(store.upsertGitWorkspaceSnapshot({ ...snapshot, observedAt: "2026-07-29T00:00:00.000Z" }), result);
     assert.deepEqual(store.getGitWorktree("worktree:main"), worktree);

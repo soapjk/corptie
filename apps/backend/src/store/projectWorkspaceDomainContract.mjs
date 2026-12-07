@@ -17,7 +17,7 @@ const reads=[
   "resolveWorkspaceRoot",
   "resolveWorkspacePath",
   "assertAssignableAgent",
-  "listGitRepositories",
+  "listGitRepositories", "listWorktreeRepositorySummaries", "listWorktreeRegistrations",
   "listLogicalSessionsByWorkspaceId",
   "readIntegrationBlockerId","listOverlappingQueuedJobIds","listConflictResolutionJobIds","findReplacementIntegrationJobId","listIntegrationRecoveryIds",
     "listWorktreeIntegrationJobsForWorktree",
