@@ -4,13 +4,16 @@ export const COORDINATION_PROGRESS_STATES = Object.freeze([
   'preparing', 'queued', 'running', 'waiting_input', 'blocked', 'idle', 'reviewing', 'delivered', 'accepted', 'cancelled', 'waiting_dependency', 'continuation_queued', 'paused', 'needs_attention'
 ]);
 const rank = Object.freeze({
-  needs_attention:0, waiting_input:1, blocked:2, paused:3, waiting_dependency:4,
+  needs_attention:8, waiting_input:0, blocked:2, paused:3, waiting_dependency:4,
   running:5, preparing:6, queued:7, continuation_queued:7, idle:8, reviewing:5,
   delivered:9, accepted:10, cancelled:11
 });
 export function projectCoordinationAssignment(input) {
   let phase = input.phase ?? null;
   let state, reason = input.reason ?? '';
+  const activeDispatch = ['running','waiting_input'].includes(input.dispatchState);
+  const executing = input.executionState === 'running' || (input.operationStatus === 'running' &&
+    !input.inconsistent && input.executionState !== 'blocked');
   if (input.reclamationRequested && input.reclaimed) state = 'delivered';
   else if (input.mailboxFailed) state = 'blocked';
   else if (input.reclamationError && input.deliveryVerified) state = 'blocked';
@@ -19,20 +22,27 @@ export function projectCoordinationAssignment(input) {
   else if (input.acceptanceVerified === true) state = 'accepted';
   else if (input.deliveryVerified === true) state = 'delivered';
   else if(['paused_user','paused_budget'].includes(input.continuationState))state='paused';
-  else if(input.continuationState==='needs_attention')state='needs_attention';
   else if(input.continuationState==='waiting_dependency')state='waiting_dependency';
   else if(input.continuationState==='queued')state='continuation_queued';
   else if (input.reclamationError === 'CHILD_PAUSED_BY_USER' || (input.deliveryState === 'waiting' && input.deliveryErrorCode === 'CHILD_PAUSED_BY_USER')) state = 'paused';
+  else if (input.deliveryState==='waiting' && input.deliveryErrorCode==='CHILD_DELIVERY_CONFLICT_DECISION') state='waiting_input';
   else if ((input.deliveryState === 'waiting' && input.deliveryErrorCode) ||
     ['REPOSITORY_COMMIT_IN_PROGRESS','REPOSITORY_BUSY','TASK_HIERARCHY_BUSY'].includes(input.reclamationError)) state = 'waiting_dependency';
   else if (input.deliveryState === 'blocked' || input.reclamationError) state = 'blocked';
   else if (['delivery','reclamation'].includes(input.phase)) state = input.deliveryState === 'queued' ? 'queued' : 'running';
   else if (input.dispatchState === 'cancelled') state = 'cancelled';
+  else if (input.waitingInput === true) state = 'waiting_input';
+  else if (input.phase==='execution' && activeDispatch && ['completed','failed','cancelled'].includes(input.operationStatus)) {
+    state = {completed:'idle',failed:'blocked',cancelled:'cancelled'}[input.operationStatus];
+  }
+  else if (input.phase==='execution' && executing && activeDispatch) state='running';
+  else if (input.continuationState==='needs_attention') state='needs_attention';
+  else if (input.executionState==='blocked' && input.dispatchState==='running') state='blocked';
+  else if (input.dispatchState==='waiting_input') state='needs_attention';
   else if (input.inconsistent || input.dispatchState === 'unknown') {
     state = 'needs_attention';
     reason ||= input.inconsistent ? '子会话已经停止，派发记录仍显示运行中。' : '派发记录缺少执行回执，请核对原派发记录和子会话的执行记录。';
   }
-  else if (input.waitingInput === true) state = 'waiting_input';
   else if (input.reviewStatus) state = input.reviewStatus;
   else if (input.dispatchState === 'completed') state = 'idle';
   else if (input.dispatchState === 'blocked' || input.dispatchState === 'failed') state = 'blocked';
@@ -60,6 +70,7 @@ export function projectCoordinationAssignment(input) {
   }
   if (phase === 'execution' && !input.deliveryVerified && !input.waitingInput && !input.reclamationRequested &&
       ['idle','running','queued','needs_attention','blocked'].includes(state)) {
+    if (state==='idle' && input.verificationStatus==='passed') phase='verification';
     if (input.verificationStatus === 'running') { phase='verification'; state='running'; }
     if (input.verificationStatus === 'reserved') {
       phase='verification';

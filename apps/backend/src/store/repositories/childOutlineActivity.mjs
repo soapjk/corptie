@@ -60,6 +60,10 @@ export function readChildOutlineActivity(selectAll, ids) {
       } else if (row.delivery_state === "waiting" && !row.deletion_error) state = "waiting_dependency";
       else if (reason || ["blocked","failed"].includes(row.delivery_state) || row.deletion_status === "delete_failed") state = "blocked";
       else state = row.delivery_state === "queued" ? "queued" : "running";
+    } else if (row.session_status === "running" && !row.reclaim_requested &&
+               (!row.assignment_phase || row.assignment_phase === "execution" || row.assignment_phase === "verification") &&
+               !(row.assignment_phase === "verification" && row.assignment_state === "running")) {
+      phase = "execution"; state = "running";
     } else if (row.assignment_state) {
       // A manual child can have a progress assignment without a dispatch target.
       // The task creation receipt is authoritative once it is ready.

@@ -29,8 +29,9 @@ public struct ChildOutlineActivity: Codable, Sendable, Hashable {
     public var sessionId: String? = nil
     public var messageId: String? = nil
 
-    public var needsAttention: Bool { ["blocked", "failed", "needs_attention", "waiting_input"].contains(state) }
+    public var needsAttention: Bool { ["blocked", "failed", "waiting_input"].contains(state) }
     public var title: String {
+        if state == "needs_attention" { return "待核验" }
         if state == "paused" { return "已暂停" }
         if state == "cancelled" { return "已取消" }
         if state == "accepted" { return "已验收" }
@@ -77,6 +78,7 @@ public struct ChildOutlineActivity: Codable, Sendable, Hashable {
     }
 
     public var symbol: String {
+        if state == "needs_attention" { return "clock" }
         if state == "waiting_input" { return "questionmark.circle" }
         if state == "completed" { return "checkmark.circle" }
         if needsAttention { return "exclamationmark.triangle" }

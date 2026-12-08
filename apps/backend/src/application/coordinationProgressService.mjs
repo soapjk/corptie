@@ -50,6 +50,7 @@ export class CoordinationProgressService {
       reclaimed:row.deletion_status==='deleted' && !row.reclamation_phase,
       dispatchId:row.dispatch_id,dispatchedAt:row.dispatched_at,verificationAt:row.verification_at,verificationStatus:row.verification_status,mailboxFailed:row.mailbox_project_status==='failed',
       mailboxWorkStatus:row.mailbox_project_status,
+      notice:row.notice_id ? {notice_id:row.notice_id,session_id:row.notice_session,state:row.notice_state,reason:row.notice_reason} : null,
       attentionOwner:row.delivery_id??row.dispatch_id??row.assignment_id,preparedState:row.state_json,assignmentId:row.assignment_id,failedCreationTaskId:row.failed_task_id,taskId:row.target_task_id??row.task_id??row.failed_task_id,sessionId:row.current_session_id,
       title:row.title || row.requested_title || JSON.parse(row.state_json || '{}')?.title || '准备子任务',
       ...(row.files_json && row.files_json !== '[]' ? {deliverables: JSON.parse(row.files_json)} : {}),
@@ -60,9 +61,9 @@ export class CoordinationProgressService {
       previousExecutionStatus:row.latest_execution_status??null,
       deliveryState:row.delivery_state,deliveryErrorCode:row.delivery_error_code,reclamationError:row.reclamation_error,
       dispatchState:row.dispatch_state??(row.lifecycle_state==='done'?'completed':row.session_status),
-      executionState:row.session_status,waitingInput:row.session_status==='blocked' && (!row.dispatch_state || row.dispatch_state==='running'),
+      executionState:row.adopted_status??row.session_status,operationStatus:row.adopted_status??row.operation_status,waitingInput:Boolean(row.pending_input),
       continuationState:row.error_code===MANUAL_CHILD_STOP&&manualChildHold(this.store,row.target_task_id??row.task_id)?'paused_user':null,
-      inconsistent:row.dispatch_state==='running' && ['complete','completed','failed','cancelled'].includes(row.session_status),
+      inconsistent:row.dispatch_state==='running' && ['complete','completed','failed','cancelled'].includes(row.adopted_status??row.session_status),
       deliveryVerified:Boolean(row.reclaimed_at)||row.delivery_state==='completed'||(row.deletion_status==='deleted' && row.files_json!=='[]' && !!row.files_json),acceptanceVerified:row.delivery_state==='completed'&&row.lifecycle_state==='done',
       summary:row.summary,reason:(row.mailbox_project_status==='failed' ? row.mailbox_error : null)??row.delivery_error??row.reclamation_error??(row.dispatch_state==='failed' && !row.target_task_id && !row.operation_id
         ? preparationFailureReason(row)
@@ -99,12 +100,11 @@ export class CoordinationProgressService {
     if(this.publishAttention) {
       for(const fact of facts) {
         const item=projectCoordinationAssignment(fact);
-        const previous=JSON.parse(fact.preparedState||'{}');
-        if(previous.state===item.state && previous.reason===item.reason)continue;
         const owner=fact.attentionOwner;
-        const old=this.store.records.coordinationProgress.attention(owner);
-        const needsAttention=['blocked','needs_attention','waiting_input'].includes(item.state);
-        const reason=item.reason || (item.state==='waiting_input'?'子会话等待补充输入。':'请打开子任务查看当前阻塞。');
+        const old=fact.notice;
+        const needsAttention=item.state==='waiting_input' && fact.waitingInput;
+        const reason='子任务有待答复的请求，请打开子会话。';
+        if(needsAttention && old?.reason===reason && old.state===item.state)continue;
         if(old && (!needsAttention || old.reason!==reason || old.state!==item.state)){
           const now=new Date().toISOString();
           this.store.records.coordinationProgress.recordResolvedNotice(old.notice_id, old.session_id, now);
@@ -136,7 +136,8 @@ export class CoordinationProgressService {
     const reply = !planId && this.replyAnchor(session.id,batch.source_session_id,requestId,batch.source_turn_id);
     if (reply) snapshot.replyItemId=reply.id;
     if(batch.snapshot_json===JSON.stringify(snapshot)){
-      if ((planId || !snapshot.total) && this.removeBatchCard(session.id,batch) && planId) this.refreshGroup(planId);
+      if (planId || !snapshot.total) this.removeBatchCard(session.id,batch);
+      if (planId) this.refreshGroup(planId);
       if (preparedChanged) {
         this.store.scheduleSave();
         this.onChanged?.(batch.parent_task_id);
@@ -179,11 +180,15 @@ export class CoordinationProgressService {
       const childOperation=childRuntime?.operation_id&&this.store.getAgentTask(childRuntime.operation_id);
       const wait=waits.find(w=>w.stepId===step.stepId);
       const held=step.status!=='completed'&&manualChildHold(this.store,resolved.taskId);
-      const continuationState=held?'paused_user':step.status==='blocked'?'needs_attention':childRuntime?.state==='running'&&childOperation?.status==='queued'?'queued':childRuntime?.state??(wait&&wait.kind!=='decision'?'waiting_dependency':null);
+      const liveOperation=childRuntime?.state==='running' && ['queued','running'].includes(childOperation?.status);
+      let continuationState=childRuntime?.state ?? (wait && wait.kind!=='decision' ? 'waiting_dependency' : null);
+      if (held) continuationState='paused_user';
+      else if (liveOperation) continuationState=childOperation.status;
+      else if (step.status==='blocked') continuationState='needs_attention';
       const fallback={assignmentId:step.stepId,taskId:resolved.taskId,sessionId:resolved.sessionId,title:resolved.title==='关联任务不可用'?step.text:resolved.title,
         dispatchState:step.status==='blocked'?'blocked':step.status==='completed'?'completed':resolved.status??'queued',summary:step.reason??'',reason:step.reason??'',updatedAt:plan.updatedAt,
         deliveryVerified:false,acceptanceVerified:false};
-      assignments.set(id,{...fallback,...fact,...(childOperation&&['queued','running'].includes(childOperation.status)?{dispatchState:childOperation.status,executionState:childOperation.status}:{}),continuationState,...(held?{reason:MANUAL_CHILD_STOP_MESSAGE}:step.status==='blocked' && step.reason?{reason:step.reason}:{}),assignmentId:assignments.get(id)?.assignmentId??step.stepId});
+      assignments.set(id,{...fallback,...fact,...(liveOperation?{dispatchState:childOperation.status,executionState:childOperation.status,operationStatus:childOperation.status,inconsistent:false,reason:''}:{}),continuationState,...(held?{reason:MANUAL_CHILD_STOP_MESSAGE}:!liveOperation && step.status==='blocked' && step.reason?{reason:step.reason}:{}),assignmentId:assignments.get(id)?.assignmentId??step.stepId});
     }
     if(!assignments.size)return null;
     const runtime=repository.runtime(planId),report=this.store.records.coordinationProgress.summaryReport(plan.logicalSessionId, `summary-plan:${planId}`);
