@@ -199,7 +199,7 @@ final class SessionMessageController {
                         messageID: messageID, deliveryID: deliveryID, to: session, residentDetail: cachedDetail(session.id),
                         now: failure.createdAt, failed: true, outcomeUnknown: failure.outcomeUnknown,
                         failureReason: error.localizedDescription), session.id)
-                    commands.setSendFailure(error.localizedDescription, sessionID: session.id, messageID: messageID)
+                    recordFailure(error.localizedDescription, session: session, messageID: messageID)
                     sendStatusMessage = nil
                     onFailure()
                     return
@@ -213,7 +213,7 @@ final class SessionMessageController {
                 lastError = error.localizedDescription
                 sendStatusMessage = L10nFormat("Send failed: %@", error.localizedDescription)
                 latencyTrace.log(stage: "send_failed")
-                commands.setSendFailure(sendStatusMessage, sessionID: session.id, messageID: messageID)
+                recordFailure(error.localizedDescription, session: session, messageID: messageID)
                 commands.reconcileSendFailure(sessionID: session.id, items: cachedDetail(session.id)?.items ?? [])
                 onFailure()
                 if selectedSession?.id == session.id {
@@ -222,6 +222,12 @@ final class SessionMessageController {
             }
         }
         return true
+    }
+
+    func recordFailure(_ reason: String, session: TaskSession, messageID: String? = nil) {
+        commands.setSendFailure(reason, sessionID: session.id, messageID: messageID)
+        storeDetail(timelineLocalOverlay.recordFailure(reason, for: session, detail: cachedDetail(session.id),
+            messageID: messageID), session.id)
     }
 
     func restoreFailedMessages(for session: TaskSession) async {
@@ -249,11 +255,14 @@ final class SessionMessageController {
     func resend(sessionID: String, messageID: String) async {
         do {
             _ = try await messageSender.resend(baseURL: baseURL, sessionID: sessionID, messageID: messageID)
+            commands.clearSendFailure(sessionID: sessionID, messageID: messageID)
             if let detail = timelineLocalOverlay.removeSubmission(messageID: messageID, sessionID: sessionID,
                 from: cachedDetail(sessionID)) { storeDetail(detail, sessionID) }
         } catch {
             ClientFailureDiagnostics.log(error, operation: "resend", sessionID: sessionID)
-            commands.setSendFailure(error.localizedDescription, sessionID: sessionID, messageID: messageID)
+            if let session = activeSessions().first(where: { $0.id == sessionID }) {
+                recordFailure(error.localizedDescription, session: session, messageID: messageID)
+            }
             lastError = error.localizedDescription
         }
     }

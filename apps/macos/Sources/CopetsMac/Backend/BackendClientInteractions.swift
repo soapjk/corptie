@@ -45,7 +45,7 @@ extension BackendClient {
                 ?? selectedSession?.actions?.send.reason
                 ?? "This Session is not ready to accept messages."
             if let session = selectedSession {
-                sessionCommandController.setSendFailure(sendStatusMessage, sessionID: session.id)
+                messageController.recordFailure(sendStatusMessage ?? "SESSION_NOT_READY", session: session)
             }
             return false
         }
@@ -53,6 +53,7 @@ extension BackendClient {
         guard let selectedSession, selectedSession.external?.threadId != nil else {
             lastError = L10n("This task does not expose a Codex thread id.")
             sendStatusMessage = lastError
+            if let session = selectedSession, let lastError { messageController.recordFailure(lastError, session: session) }
             return false
         }
 
@@ -82,8 +83,9 @@ extension BackendClient {
         }
     }
 
-    func presentChatImageError(_ error: Error) {
-        lastError = error.localizedDescription
+    func reportConversationFailure(_ reason: String, sessionID: String) {
+        guard let session = appState.session(sessionID) ?? archivedSessions.first(where: { $0.id == sessionID }) else { return }
+        messageController.recordFailure(reason, session: session)
     }
 
     func removeUnsentChatImage(_ image: ChatImageReference, from session: TaskSession) async {

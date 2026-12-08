@@ -7,7 +7,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
     public var clientMessageId: String? = nil
     public let type: String
     public var text: String
-    public let status: String?
+    public internal(set) var status: String?
     public let createdAt: String?
     public var executionBlock: ClientExecutionBlock? = nil
     public internal(set) var userMessageStatus: String?

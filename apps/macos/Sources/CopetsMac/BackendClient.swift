@@ -853,7 +853,7 @@ final class BackendClient: ObservableObject {
     ) {
         if timelineRevision < SessionTimelineRepository.shared.timelineRevision(for: sessionId) { return }
         sessionCommandController.reconcileSendFailure(sessionID: sessionId, items: detail.items)
-        let detail = collaborationConfirmationController.reconcile(detail, for: sessionId)
+        let detail = timelineLocalOverlay.applyingFailures(to: collaborationConfirmationController.reconcile(detail, for: sessionId), sessionID: sessionId)
         SessionTimelineRepository.shared.publish(
             detail,
             for: sessionId,

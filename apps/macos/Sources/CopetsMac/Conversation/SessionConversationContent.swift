@@ -710,11 +710,6 @@ struct SessionConversationSurface: View {
     /// a healthy session must not leave a blank strip above the editor.
     @ViewBuilder
     private var composerNotices: some View {
-        if let page = renderInputs {
-            SessionSendFailureSurface(message: page.sendFailure)
-        } else if let session = selectedSession {
-            SessionSendFailureView(sessionID: session.id)
-        }
         sessionReadinessNotice
             .padding(.bottom, showsReadinessNotice ? 6 : 0)
     }
@@ -1108,7 +1103,7 @@ struct SessionConversationSurface: View {
                 defer { withdrawingMessageIDs.remove(messageID) }
                 do {
                     try await backendClient.withdrawMessage(sessionID: sessionId, messageID: messageID)
-                } catch { backendClient.presentChatImageError(error) }
+                } catch { backendClient.reportConversationFailure(error.localizedDescription, sessionID: sessionId) }
             }
         case .editWithdrawnMessage(let messageID):
             guard let target = selectedSession else { return }
@@ -1128,7 +1123,7 @@ struct SessionConversationSurface: View {
                         throw BackendError.message("图片总数超过 8 张，请先处理当前草稿的图片，再编辑已撤回消息。")
                     }
                     composerDraftRepository.requestFocus(for: target.id)
-                } catch { backendClient.presentChatImageError(error) }
+                } catch { backendClient.reportConversationFailure(error.localizedDescription, sessionID: sessionId) }
             }
         case .deleteUnreceivedMessage(let messageID):
             let alert = NSAlert()
@@ -1139,13 +1134,13 @@ struct SessionConversationSurface: View {
             guard alert.runModal() == .alertFirstButtonReturn else { return }
             Task {
                 do { try await backendClient.deleteUnreceivedMessage(sessionID: sessionId, messageID: messageID) }
-                catch { backendClient.presentChatImageError(error) }
+                catch { backendClient.reportConversationFailure(error.localizedDescription, sessionID: sessionId) }
                 await backendClient.reloadSelectedSessionMessages()
             }
         case .endReceiptWait(let taskID):
             Task {
                 do { try await backendClient.endReceiptWait(sessionID: sessionId, taskID: taskID) }
-                catch { backendClient.presentChatImageError(error) }
+                catch { backendClient.reportConversationFailure(error.localizedDescription, sessionID: sessionId) }
                 await backendClient.reloadSelectedSessionMessages()
             }
         case .cancelQueuedMessage(let taskID):
@@ -1153,7 +1148,7 @@ struct SessionConversationSurface: View {
                 do {
                     try await backendClient.cancelQueuedMessage(sessionID: sessionId, taskID: taskID)
                 } catch {
-                    backendClient.presentChatImageError(error)
+                    backendClient.reportConversationFailure(error.localizedDescription, sessionID: sessionId)
                 }
                 await backendClient.reloadSelectedSessionMessages()
             }
