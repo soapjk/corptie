@@ -54,7 +54,6 @@ extension UnifiedConsoleView {
                     .modifier(ConsoleSessionCardSurface(isSelected: selected))
                     .id(entry.id)
                     .padding(.trailing, 3)
-                    .padding(.vertical, ConsoleSessionItemLayout.cardVerticalInset)
             } else {
                 outlineEntryContent(entry)
             }

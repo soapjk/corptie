@@ -343,7 +343,14 @@ public struct ConversationComposerChrome<Header: View, Content: View>: View {
 
 private struct ConversationComposerGlassSurface: ViewModifier {
     func body(content: Content) -> some View {
+        #if os(macOS)
+        content
+            .shortcutCardBackground(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .environment(\.colorScheme, .light)
+            .environment(\.solidConversationChrome, true)
+        #else
         content.modifier(ConversationFunctionalGlassSurface(cornerRadius: 20, adaptsToSkin: true))
+        #endif
     }
 }
 

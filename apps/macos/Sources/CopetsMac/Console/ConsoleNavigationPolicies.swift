@@ -31,19 +31,35 @@ private struct ConsoleHoverFeedback: ViewModifier {
     }
 }
 
+struct ConsoleCardPosition {
+    var depth = 0
+    var endsGroup = true
+}
+
 struct ConsoleSessionCardSurface: ViewModifier {
     let isSelected: Bool
     @State private var isHovering = false
 
+    @Environment(\.consoleCardPosition) private var position
+
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        let top: CGFloat = position.depth == 0 ? 6 : 0
+        let bottom: CGFloat = position.endsGroup ? 6 : 0
+        let shape = UnevenRoundedRectangle(topLeadingRadius: top, bottomLeadingRadius: bottom,
+                                           bottomTrailingRadius: bottom, topTrailingRadius: top)
         content
+            .padding(.leading, CGFloat(min(position.depth, 4)) * 12)
             .environment(\.consoleSessionCardHandlesFeedback, true)
             .background {
                 shape.fill(isSelected || isHovering ? Color(white: 0.88) : .white)
                     .shadow(color: .black.opacity(0.16), radius: 2, y: 1)
                     .allowsHitTesting(false)
             }
+            .padding(.top, top > 0 ? ConsoleSessionItemLayout.cardVerticalInset : 0)
+            .padding(.bottom, bottom > 0 ? ConsoleSessionItemLayout.cardVerticalInset : 0)
+            .padding(.horizontal, 3)
+            .clipped()
+            .padding(.horizontal, -3)
             .contentShape(shape)
             .onHover { isHovering = $0 }
             .onDisappear { isHovering = false }
@@ -63,6 +79,7 @@ extension View {
 /// and the flat session list must paint hover and selection over the same
 /// rectangle, with the same breathing room around the title and status.
 extension EnvironmentValues {
+    @Entry var consoleCardPosition = ConsoleCardPosition()
     @Entry var consoleSessionCardHandlesFeedback = false
     @Entry var consoleTrailingDisclosure: AnyView? = nil
 }

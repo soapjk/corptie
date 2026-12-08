@@ -410,11 +410,9 @@ struct SessionMessageComposerSurface: View {
                     .padding(.trailing, 4)
             }
         }
-        .overlay {
-            RoundedRectangle(cornerRadius: ComposerShellMetrics.cornerRadius, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.22), lineWidth: 1)
-                .allowsHitTesting(false)
-        }
+        .shortcutCardBackground(RoundedRectangle(cornerRadius: ComposerShellMetrics.cornerRadius, style: .continuous))
+        .environment(\.colorScheme, .light)
+        .environment(\.solidConversationChrome, true)
         .onDrop(of: [UTType.fileURL.identifier, UTType.image.identifier], isTargeted: nil) { providers in
             importDroppedImages(providers)
         }
