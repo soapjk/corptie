@@ -481,6 +481,39 @@ test("unsupported coordination fails without falling back to native execution", 
   await assert.rejects(operation.sendUnifiedSessionMessage("session","instruction",{type:"desktop"},{fromAgentWorkQueue:true}),{code:"PROVIDER_CAPABILITY_UNSUPPORTED"});
 });
 
+test("an epoch change after context selection does not reject ordinary message admission", async () => {
+  const prepared = { epoch: 1 };
+  const reference = {
+    sessionId: "session", ordinaryDispatch: prepared,
+    metadata: { session: { id: "session", agentId: "agent" },
+      logicalRoute: { activeBinding: { bindingId: "binding", state: "active" } } }
+  };
+  let epoch = 1;
+  let admissions = 0;
+  let bindingChecks = 0;
+  const operation = createSessionMessageOperation({
+    store: { ordinaryMessageEpoch: () => epoch, ordinaryDispatchEpoch: () => epoch },
+    sessionBindingReadinessProbe: {
+      activeReference: () => reference,
+      dispatchGuard: () => () => { bindingChecks++; }
+    },
+    sessionApplicationService: {},
+    agentProviderRegistry: { supports: () => true },
+    now: () => "2026-09-27T00:00:00Z",
+    admitActiveUserMessage: async (_input, _ref, guard, _mode, _scheduled, context) => {
+      assert.equal(context, prepared);
+      epoch++;
+      guard();
+      admissions++;
+      return { memoryAccepted: true, inserted: true, task: { taskId: "task" } };
+    }
+  });
+  const result = await operation.sendUnifiedSessionMessage("session", "hello");
+  assert.equal(result.accepted, true);
+  assert.equal(admissions, 1);
+  assert.equal(bindingChecks, 1);
+});
+
 test("active client admission reuses its verified route and skips the running-task presentation read", async () => {
   const route = { activeBinding: { bindingId: "binding", state: "active" } };
   const reference = { sessionId: "session", logicalSessionId: "logical", bindingId: "binding", providerId: "provider",

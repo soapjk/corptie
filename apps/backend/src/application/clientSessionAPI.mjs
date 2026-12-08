@@ -16,7 +16,7 @@ import { clientDiscussionOptions, openClientDiscussion } from "./clientProjectDi
 import { clientChatCreationOptions, createClientChat } from "./clientChatCreation.mjs";
 import { clientTaskManagement, clientTaskDeletionPlan, clientProjectManagement, clientTaskCommand, clientProjectCommand, clientProjectCreationOptions, createClientProject } from "./clientEntityCommands.mjs";
 import { clientProjectLocalState } from "./clientEntityCommands.mjs";
-import { validateInteractionAnswers, withSubmittedUserInputAnswers } from "./interactionInput.mjs";
+import { validateInteractionAnswers } from "./interactionInput.mjs";
 
 function approvalMetadata(item) {
   try {
@@ -381,9 +381,9 @@ export class ClientSessionAPI {
       const current = dispatching && await this.store.getSessionItem(sessionId, item.id);
       if (current?.status === "dispatching") {
         await this.messageStore.transitionClientInteraction(sessionId, current, {
-          ...(input.action === "cancel" ? current : withSubmittedUserInputAnswers(current, input.answers)),
+          id: current.id,
           status: input.action === "cancel" ? "cancelled" : "submitted"
-        });
+        }, input.action === "cancel" ? undefined : input.answers);
       }
     } catch (error) {
       const current = dispatching && await this.store.getSessionItem(sessionId, item.id);

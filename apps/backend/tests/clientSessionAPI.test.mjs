@@ -400,7 +400,11 @@ test("device multi-question input submits once and retains the complete answer o
       itemId: item.id, answers: { route: ["other"], token: ["secret-value"] }
     }), { code: "INVALID_USER_INPUT_ANSWER" });
     assert.equal(calls.length, 0);
-    const result = await api.userInput(identity, "session:test", { itemId: item.id, answers });
+    const result = await api.userInput(identity, "session:test", { itemId: item.id, answers }, () => {
+      f.store.upsertTimelineItemProjection("session:test", { ...item, turnStatus: "completed" });
+      return identity;
+    });
+    assert.equal(f.store.getSessionItem("session:test", item.id).turnStatus, "completed");
     assert.equal(result.status, "submitted");
     assert.deepEqual(calls[0][1], { itemId: item.id, answers });
     assert.deepEqual(f.store.getSessionItem("session:test", item.id).userInput.submittedAnswers, answers);

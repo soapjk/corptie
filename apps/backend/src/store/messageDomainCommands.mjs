@@ -1,5 +1,6 @@
 import { refreshMessageContribution } from "./quickMessageIndex.mjs";
 import { stageDispatchAudits } from "./dispatchMemoryAudit.mjs";
+import { withSubmittedUserInputAnswers } from "../application/interactionInput.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import { parseJson } from "./storedJson.mjs";
@@ -13,9 +14,15 @@ const fail = (code, message = code, statusCode = 409) => { throw Object.assign(n
 // production; no Provider, filesystem, callback, event publication or scheduling
 // is allowed here. The central executor owns their transaction and notifications.
 export const messageDomainHandlers = Object.freeze({
-  transitionClientInteraction(store, sessionId, expected, next) {
+  transitionClientInteraction(store, sessionId, expected, next, answers) {
     if (!expected?.id || next?.id !== expected.id) fail("INVALID_INTERACTION");
     const current = store.getSessionItem(sessionId, expected.id);
+    if (expected.type === "userInput") {
+      if (current?.type !== "userInput" || current.status !== expected.status) return false;
+      const item = answers ? withSubmittedUserInputAnswers(current, answers) : current;
+      store.upsertTimelineItemProjection(sessionId, { ...item, status: next.status });
+      return true;
+    }
     if (!isDeepStrictEqual(current, expected)) return false;
     store.upsertTimelineItemProjection(sessionId, next);
     return true;

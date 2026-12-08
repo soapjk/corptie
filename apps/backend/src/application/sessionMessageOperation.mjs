@@ -575,8 +575,6 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
   const prepared = active && freshIntent && mode !== true && reference.ordinaryDispatch;
   const current = () => prepared && store.ordinaryMessageEpoch(reference) === prepared.epoch;
   const ordinary = prepared && current() ? prepared : null;
-  const dispatchEpoch = () => store.ordinaryDispatchEpoch ? store.ordinaryDispatchEpoch(reference) : store.ordinaryMessageEpoch(reference);
-  const admittedEpoch = ordinary ? dispatchEpoch() : null;
   if (publishSessionItem || store.dataRoot) {
     const receipt = source.clientReceipt;
     const previous = !ordinary && receipt && await store.readReliableMessageIntent(receipt.deviceId, receipt.requestId);
@@ -594,7 +592,6 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
       created = await admitActiveUserMessage(admission, reference, () => {
         store.assertOrdinarySendAllowed?.(reference);
         guard();
-        if (ordinary && dispatchEpoch() !== admittedEpoch) throw Object.assign(new Error("会话状态在发送前发生变化。"), {code:"SESSION_BINDING_CHANGED",dispatchState:"not_sent"});
       }, mode, onScheduled, ordinary);
     } else {
       const write = store.admitUserMessage(admission);
