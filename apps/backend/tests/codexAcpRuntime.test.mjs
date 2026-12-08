@@ -87,7 +87,7 @@ test("missing prompt ACK times out only after submission and a late receipt keep
       assert.equal(f.calls.at(-1)[0], "session/prompt");
       return waitForProviderAcknowledgement(receipt, 10);
     }
-  }), { code: "PROVIDER_DISPATCH_TIMEOUT" });
+  }), error => error.code === "PROVIDER_DISPATCH_TIMEOUT" && error.providerTurnId === f.runtime.sessions.get("session").turn.id);
   const turn = f.runtime.sessions.get("session").turn;
   await assert.rejects(f.runtime.startTurn("session", "duplicate"), { code: "SESSION_BUSY" });
   prompt.resolve({ stopReason: "end_turn" });

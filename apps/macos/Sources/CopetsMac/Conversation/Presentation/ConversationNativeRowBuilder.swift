@@ -347,8 +347,8 @@ struct ConversationNativeRowBuilder {
            item.deletionAvailable == true {
             row.deletableMessageID = item.id
         }
-        if case .message(let item) = entry.kind, item.type == "userMessage",
-           ["queued","paused"].contains(item.userMessageStatus ?? "") {
+        let isQueuedOrPaused = messageStatus?.kind == .queued || messageStatus?.kind == .processingPaused
+        if case .message(let item) = entry.kind, item.type == "userMessage", isQueuedOrPaused {
             row.queuedMessageTaskID = item.taskId
         }
         if row.nativeStyle == .process {
@@ -362,7 +362,7 @@ struct ConversationNativeRowBuilder {
                 row.forkItemID = nil
                 row.deletableMessageID = nil
                 row.queuedMessageTaskID = nil
-            } else if item.withdrawalAvailable == true || item.deletionAvailable == true || ["queued","paused"].contains(item.userMessageStatus ?? "") {
+            } else if item.withdrawalAvailable == true || item.deletionAvailable == true || isQueuedOrPaused {
                 row.withdrawableMessageID = item.id
             }
         }

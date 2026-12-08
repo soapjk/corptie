@@ -268,7 +268,7 @@ export class CodexProviderRuntime {
         return this.finish(record, turn, reply.stopReason === "end_turn" ? "completed" : reply.stopReason === "cancelled" ? "interrupted" : "failed",
           ["end_turn", "cancelled"].includes(reply.stopReason) ? undefined : new Error("ACP: " + reply.stopReason));
       }, error => {
-        if (turn.started) return this.finish(record, turn, "failed", error);
+        if (turn.started || turn.receiptTimedOut) return this.finish(record, turn, "failed", error);
         clearTimeout(turn.retryTimer);
         turn.accepted.reject(error);
         if (record.turn === turn) record.turn = null;
@@ -276,8 +276,16 @@ export class CodexProviderRuntime {
     } catch (error) { if (record.turn === turn) record.turn = null; throw error; }
     // The transport still owns the prompt after a missing ACK. A late event
     // must settle this same turn, and a second send must still see it as busy.
-    if (input.waitForProviderAcknowledgement) await input.waitForProviderAcknowledgement(turn.accepted.promise);
-    else await turn.accepted.promise;
+    try {
+      if (input.waitForProviderAcknowledgement) await input.waitForProviderAcknowledgement(turn.accepted.promise);
+      else await turn.accepted.promise;
+    } catch (error) {
+      if (error.code === "PROVIDER_DISPATCH_TIMEOUT") {
+        turn.receiptTimedOut = true;
+        error.providerTurnId = turn.id;
+      }
+      throw error;
+    }
     return { turn: { id: turn.id }, ...(turn.nativeTurnId && { nativeTurnId: turn.nativeTurnId }) };
   }
 
