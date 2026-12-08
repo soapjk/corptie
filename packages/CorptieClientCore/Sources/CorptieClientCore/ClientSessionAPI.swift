@@ -991,6 +991,22 @@ public struct ClientSessionAPI: Sendable {
         guard value.schemaVersion == 1 else { throw ClientConnectionError.invalidResponse }
         return value
     }
+    public func renameChat(sessionID: String, title: String) async throws {
+        try await modifyChat(sessionID, action: "rename", fields: ["title": title])
+    }
+
+    public func deleteChat(sessionID: String) async throws {
+        try await modifyChat(sessionID, action: "delete", fields: ["confirmed": true])
+    }
+
+    private func modifyChat<Body: Encodable>(_ id: String, action: String, fields: Body) async throws {
+        var request = try transport.endpoint.request(path: ["client", "v1", "chats", id, action])
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(fields)
+        let _: Version = try await read(request)
+    }
+
     public func createChat(_ body: ClientChatCreation) async throws -> ClientCommandReceipt {
         try await post(path: ["client", "v1", "chats", "create"], body: body)
     }

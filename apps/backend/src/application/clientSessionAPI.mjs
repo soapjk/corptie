@@ -40,10 +40,11 @@ export function approvalRequestIsCurrent(item, bindingId, input, source) {
 
 /** v1 text messaging + stop commands. Provider-neutral callbacks, durable at-most-once dispatch. */
 export class ClientSessionAPI {
-  constructor({ warmMessageSession = null, fork = null, preparations = null, providerSettings = null, chatCreation = null, searchPage = null, deleteUserMessage = null, cancelQueuedMessage = null, quickMessages = null, /* userMessageNavigation = null, */ messageStore, imageUploads = null, store, readWindow, send, stop, actions, resolveSession = id => id, readSession = null, composer = null, images = null, schedule = null, conversationCommands = null, taskCreation = null, projectDiscussion = null, markRead = null, readiness = null, usage = null, cachedAccountUsage = null, accountScope = null, entityCommands = null, respondToApproval = null, respondToUserInput = null, respondToSessionChannelRequest = null, onReceiptChanged = null, inspector = null, captureActiveMessageBinding = () => null, admitReliableMessage = null }) {
+  constructor({ warmMessageSession = null, fork = null, preparations = null, providerSettings = null, chatManagement = null, chatCreation = null, searchPage = null, deleteUserMessage = null, cancelQueuedMessage = null, quickMessages = null, /* userMessageNavigation = null, */ messageStore, imageUploads = null, store, readWindow, send, stop, actions, resolveSession = id => id, readSession = null, composer = null, images = null, schedule = null, conversationCommands = null, taskCreation = null, projectDiscussion = null, markRead = null, readiness = null, usage = null, cachedAccountUsage = null, accountScope = null, entityCommands = null, respondToApproval = null, respondToUserInput = null, respondToSessionChannelRequest = null, onReceiptChanged = null, inspector = null, captureActiveMessageBinding = () => null, admitReliableMessage = null }) {
     this.fork = fork;
     this.providerSettings = providerSettings;
     this.preparations = preparations;
+    this.chatManagement = chatManagement;
     this.chatCreation = chatCreation;
     this.deleteUserMessage = deleteUserMessage;
     this.cancelQueuedMessageHandler = cancelQueuedMessage;
@@ -161,6 +162,20 @@ export class ClientSessionAPI {
   taskDeletionPlan(identity, taskId) { return clientTaskDeletionPlan(this, identity, taskId); }
   projectManagement(identity, projectId) { return clientProjectManagement(this, identity, projectId); }
   projectLocalState(identity, projectId) { return clientProjectLocalState(this, identity, projectId); }
+  async manageChat(id, action, input, authenticate) {
+    if (!this.chatManagement) throw deviceError("CAPABILITY_UNSUPPORTED", 403);
+    const { session, sessionId } = await this.readSession(id) ?? {};
+    if (!session || session.sessionKind !== "assistantChat" || session.projectId || session.taskId
+        || session.sessionPurpose !== "ordinary") throw deviceError("CHAT_NOT_FOUND", 404);
+    authenticate();
+    if (action === "rename" && Object.keys(input).length === 1 && typeof input.title === "string"
+        && input.title.trim() && input.title.length <= 512) {
+      await this.chatManagement.rename(sessionId, input.title);
+    } else if (action === "delete" && Object.keys(input).length === 1 && input.confirmed === true) {
+      await this.chatManagement.delete(sessionId);
+    } else throw deviceError("INVALID_CHAT_COMMAND", 400);
+    return { schemaVersion: 1 };
+  }
   chatCreationOptions() { return clientChatCreationOptions(this); }
   async createChat(identity, input, revalidateIdentity = null) {
     await this.schemaReady;

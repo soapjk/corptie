@@ -13,7 +13,7 @@ import { pairedDeviceActor } from "./clientDeviceAuthority.mjs";
 import { TaskCreationSettingsService } from "./taskCreationSettingsService.mjs";
 
 export function startClientDeviceGateway({
-  modelCatalogScope,
+  modelCatalogScope, reserveSessionTitle,
   store, storeSettings = store, messageStore, verificationBudgetService, executionChecklistService, sessionForkService, environmentName, developmentPreview, worktreeIntegrationJobService, repositoryApplicationService, emitEvent,
   readSessionTimelineWindow, getTimelineReadPool, requireAsyncSessionReference, sessionContextReferenceService,
   artifactService, scheduledSessionTaskService, turnObservability, agentProviderRegistry,
@@ -77,6 +77,16 @@ export function startClientDeviceGateway({
         setImmediate(publishStateChangesIfNeeded);
         getClientDeviceGateway()?.events.invalidate({ inventory: true });
         return receipt;
+      },
+      chatManagement: developmentPreview ? null : {
+        async rename(id, title) {
+          const release = await reserveSessionTitle(title, id);
+          try {
+            const session = await sessionApplicationService.renameSession(id, title, { source: "device" });
+            emitEvent("SessionRenamed", { session });
+          } finally { release(); }
+        },
+        delete: id => sessionApplicationService.deleteSession(id, { source: "device" })
       },
       chatCreation: {
         options: () => ({ defaultProviderId: storeSettings.settings().newSessionDefaults?.taskCreation?.providerId ?? agentProviderRegistry.defaultProviderId,

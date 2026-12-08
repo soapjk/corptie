@@ -99,3 +99,28 @@ test('local desktop creation reuses receipt journal and forwards model with an a
     await assert.rejects(f.api.createChat(local, { ...body, requestId: 'invalid-model-001', model: 'bad\nmodel' }), { code: 'INVALID_CHAT_CREATION' });
   } finally { await f.close(); }
 });
+
+test("Chat management resolves the selected Chat and rejects other session roles and unconfirmed deletion", async () => {
+  const calls = [];
+  let session = { sessionKind: "assistantChat", sessionPurpose: "ordinary" };
+  const api = new ClientSessionAPI({
+    store: {},
+    readSession: async () => ({ session, sessionId: "selected" }),
+    chatManagement: {
+      rename: (...args) => calls.push(args),
+      delete: (...args) => calls.push(args)
+    }
+  });
+  const run = (action, fields) => api.manageChat("logical:selected", action, fields, () => identity);
+  await run("rename", { title: "Renamed" });
+  await run("delete", { confirmed: true });
+  await assert.rejects(run("delete", { confirmed: false }), { code: "INVALID_CHAT_COMMAND" });
+  await assert.rejects(api.manageChat("logical:selected", "delete", { confirmed: true }, () => {
+    throw Object.assign(new Error(), { code: "INVALID_CREDENTIAL" });
+  }), { code: "INVALID_CREDENTIAL" });
+  for (const other of [{ taskId: "task:a" }, { projectId: "project:a" }, { sessionPurpose: "coordinationShadow" }]) {
+    session = { sessionKind: "assistantChat", sessionPurpose: "ordinary", ...other };
+    await assert.rejects(run("delete", { confirmed: true }), { code: "CHAT_NOT_FOUND" });
+  }
+  assert.deepEqual(calls, [["selected", "Renamed"], ["selected"]]);
+});
