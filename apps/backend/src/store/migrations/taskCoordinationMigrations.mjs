@@ -114,10 +114,9 @@ export function migrateChildOutlineActivity(db) {
     WHERE state_json IS NOT NULL`);
   db.run("CREATE INDEX IF NOT EXISTS progress_task_latest ON coordination_progress_assignments(task_id,created_at DESC) WHERE state_json IS NOT NULL");
   // Request transitions alter the owner's Session summary without changing its sort timestamp.
-  db.run(`CREATE TRIGGER IF NOT EXISTS state_sync_request_shadow_status AFTER UPDATE OF status ON coordination_requests
+  db.run("DROP TRIGGER IF EXISTS state_sync_request_shadow_status");
+  db.run(`CREATE TRIGGER IF NOT EXISTS state_sync_request_shadow_count AFTER UPDATE OF status ON coordination_requests
     WHEN (OLD.status='running') <> (NEW.status='running')
-      AND NOT EXISTS (SELECT 1 FROM coordination_requests r WHERE r.main_session_id=NEW.main_session_id
-        AND r.status='running' AND r.request_id<>NEW.request_id)
     BEGIN
       UPDATE state_sync_clock SET revision=revision+1 WHERE singleton=1;
       INSERT INTO state_change_log(revision,entity_type,entity_id,operation,changed_at)

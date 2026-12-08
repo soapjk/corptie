@@ -35,7 +35,19 @@ extension UnifiedConsoleView {
     }
 
     var projectOutlineList: some View {
-        ConsoleNativeOutline(groups: { navigationOutlineGroups }, presentation: ConsoleOutlinePresentationStamp(
+        var selectedAncestors = Set<String>()
+        if !isShowingWorkerArchive, let selected = selectionController.presentationSessionID {
+            selectedAncestors.insert("session:" + selected)
+            var taskID = sessionIndexStore.row(id: selected)?.session.taskId
+            let searching = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            while let id = taskID, let parentID = entityClient.task(id)?.parentTaskId,
+                  searching || expandedParentTaskIDs.contains(parentID),
+                  let parentSession = entityClient.task(parentID)?.currentSessionId,
+                  selectedAncestors.insert("session:" + parentSession).inserted {
+                taskID = parentID
+            }
+        }
+        return ConsoleNativeOutline(groups: { navigationOutlineGroups }, presentation: ConsoleOutlinePresentationStamp(
             entityRevision: entityGroupingRevision,
             sessionRevision: sessionIndexStore.contentRevision &+ (searchText.isEmpty ? 0 : sessionIndexStore.filterRevision),
             archiveRevision: archivedSessionIndexStore.contentRevision &+ (searchText.isEmpty ? 0 : archivedSessionIndexStore.filterRevision),
@@ -51,7 +63,7 @@ extension UnifiedConsoleView {
                 outlineEntryContent(entry)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     .environment(\.colorScheme, .light)
-                    .modifier(ConsoleSessionCardSurface(isSelected: selected, open: { openSessionCard(entry) }))
+                    .modifier(ConsoleSessionCardSurface(isSelected: selected, selectedAncestors: selectedAncestors, open: { openSessionCard(entry) }))
                     .id(entry.id)
                     .padding(.trailing, 3)
             } else {

@@ -31,20 +31,46 @@ private struct ConsoleHoverFeedback: ViewModifier {
     }
 }
 
+@Observable final class ConsoleCardHoverState {
+    var rowID: String?
+
+    func setHovered(_ hovered: Bool, row: String) {
+        if hovered { rowID = row }
+        else if rowID == row { rowID = nil }
+    }
+}
+
 struct ConsoleCardPosition {
+    var rootID: String?
+    var rowID: String?
+    var hover: ConsoleCardHoverState?
     var depth = 0
     var endsGroup = true
 }
 
 struct ConsoleSessionCardSurface: ViewModifier {
     let isSelected: Bool
+    var selectedAncestors: Set<String> = []
     let open: () -> Void
     @State private var isHovering = false
 
     private var shadowColor: Color {
-        if isSelected { return Color(red: 0.04, green: 0.42, blue: 0.20).opacity(0.95) }
-        if isHovering { return Color(red: 0.32, green: 0.77, blue: 0.43).opacity(0.85) }
+        Self.shadowColor(selected: isSelected || position.rootID.map(selectedAncestors.contains) == true,
+                         hovered: position.hover.map { $0.rowID != nil } ?? isHovering)
+    }
+
+    static func shadowColor(selected: Bool, hovered: Bool) -> Color {
+        if selected { return Color(red: 0.04, green: 0.42, blue: 0.20).opacity(0.95) }
+        if hovered { return Color(red: 0.32, green: 0.77, blue: 0.43).opacity(0.85) }
         return .black.opacity(0.16)
+    }
+
+    private func setHover(_ hovered: Bool) {
+        if let hover = position.hover, let row = position.rowID {
+            hover.setHovered(hovered, row: row)
+        } else {
+            isHovering = hovered
+        }
     }
 
     @Environment(\.consoleCardPosition) private var position
@@ -65,13 +91,13 @@ struct ConsoleSessionCardSurface: ViewModifier {
                     .accessibilityHidden(true)
             }
             .contentShape(shape)
-            .onHover { isHovering = $0 }
+            .onHover(perform: setHover)
             .padding(.top, top > 0 ? ConsoleSessionItemLayout.cardVerticalInset : 0)
             .padding(.bottom, bottom > 0 ? ConsoleSessionItemLayout.cardVerticalInset : 0)
             .padding(.horizontal, 3)
             .clipped()
             .padding(.horizontal, -3)
-            .onDisappear { isHovering = false }
+            .onDisappear { setHover(false) }
     }
 }
 
