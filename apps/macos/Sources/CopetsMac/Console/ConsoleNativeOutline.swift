@@ -117,6 +117,7 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
         var row: Row?
         var children: [Node] = []
         weak var owner: Node?
+        weak var parentRow: Node?
         var loadedRevision: Int?
         init(id: String) { self.id = id }
     }
@@ -196,8 +197,9 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
                 guard let group, !group.isSection else { return }
                 let expanded = node.row.map(group.rowIsExpanded) ?? group.isExpanded
                 if outline.isItemExpanded(node) != expanded {
-                    // Animating a nested disclosure slides every subsequent project in the shared outline.
-                    let animateGroup = node.group != nil && !initial && !rootIDsChanged && !parent.reduceMotion
+                    // Limit disclosure animation to small branches to keep large lists responsive.
+                    if expanded { synchronizeChildren(node) }
+                    let animateGroup = (node.group != nil || node.children.count <= 20) && !initial && !rootIDsChanged && !parent.reduceMotion
                     let target = animateGroup ? outline.animator() : outline
                     if expanded { target.expandItem(node) } else { target.collapseItem(node) }
                 }
@@ -231,7 +233,16 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
                 } else {
                     disclosure = nil
                 }
+                var ancestor = node
+                var depth = 0
+                var endsGroup = !(node.owner?.group?.rowIsExpanded(row) == true && !node.children.isEmpty)
+                while let parentRow = ancestor.parentRow {
+                    depth += 1
+                    endsGroup = endsGroup && parentRow.children.last === ancestor
+                    ancestor = parentRow
+                }
                 return AnyView(parent.rowContent(row)
+                    .environment(\.consoleCardPosition, ConsoleCardPosition(depth: depth, endsGroup: endsGroup))
                     .environment(\.consoleTrailingDisclosure, disclosure)
                     .id(node.id).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading))
             }
@@ -247,6 +258,7 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
                 let child = previous[row.id] ?? Node(id: row.id)
                 child.row = row
                 child.owner = owner
+                child.parentRow = node
                 return child
             }
         }
@@ -383,7 +395,7 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
         outline.headerView = nil
         outline.style = .sourceList
         outline.rowHeight = 30
-        outline.intercellSpacing = .init(width: 0, height: 2)
+        outline.intercellSpacing = .zero
         outline.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         outline.selectionHighlightStyle = .none
         outline.floatsGroupRows = false

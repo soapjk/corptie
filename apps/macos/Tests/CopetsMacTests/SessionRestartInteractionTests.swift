@@ -128,13 +128,14 @@ struct SessionRestartInteractionTests {
     @Test
     func conversationHeaderCallSitesGiveBackTheBottomPadding() throws {
         let host = try contents(of: "Console/SessionPageHostSwitcher.swift")
-        #expect(host.contains("showsHeader: true, renderInputs: inputs"))
+        #expect(host.contains("showsHeader: false, renderInputs: inputs"))
+        #expect(host.contains("} header: {\n            SessionConversationHeaderSurface(inputs: inputs"))
         let surface = try contents(of: "Conversation/SessionConversationContent.swift")
         #expect(surface.contains("if showsHeader { conversationHeader }"))
         let start = try #require(surface.range(of: "private var conversationHeader: some View"))
         let end = try #require(surface.range(of: "private var currentSessionDisplayEntries", range: start.upperBound..<surface.endIndex))
         let header = surface[start.upperBound..<end.lowerBound]
-        #expect(header.contains("SessionConversationHeaderSurface(session:"))
+        #expect(header.contains("SessionConversationHeaderSurface(inputs:"))
         #expect(!header.contains(".padding(.bottom, 8)"))
     }
 

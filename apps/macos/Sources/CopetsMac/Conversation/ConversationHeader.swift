@@ -85,6 +85,14 @@ struct SessionConversationHeaderSurface: View {
     private let renderInputs: SessionPageRenderInputs?
     private let creation: UnifiedCreationSubmission?
 
+    init(inputs: SessionPageRenderInputs, backendClient: BackendClient) {
+        self.init(session: inputs.session, historicalWorkspacePath: inputs.timelineSnapshot?.cwd,
+            backendClient: backendClient, repositoryStatus: inputs.repositoryStatus,
+            showsHistoricalThread: inputs.historicalThreadID != nil,
+            hasPendingScheduledWake: inputs.session.showsScheduledWake(in: inputs.tasks),
+            providers: inputs.providers, renderInputs: inputs)
+    }
+
     init(session: TaskSession?, historicalWorkspacePath: String? = nil,
          activity: ConversationDetailPresentationActivity? = nil, backendClient: BackendClient,
          repositoryStatus: RepositoryWorktreeStatusResponse?, showsHistoricalThread: Bool,

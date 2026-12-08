@@ -73,7 +73,7 @@ struct ResidentSessionPageRoot: View {
                 composerDraftRepository: drafts, backendClient: backend,
                 initialTimelinePosition: viewport.position(for: inputs.scope.sessionID),
                 onTimelinePositionChange: { viewport.store($0, for: inputs.scope.sessionID) },
-                showsHeader: true, renderInputs: inputs)
+                showsHeader: false, renderInputs: inputs)
                 .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
             .modifier(ConversationColumnSurface(.transcript))
         } detail: {
@@ -90,6 +90,8 @@ struct ResidentSessionPageRoot: View {
             }
             .frame(width: ConversationDetailWidgetMetrics.railWidth)
             .frame(maxHeight: .infinity)
+        } header: {
+            SessionConversationHeaderSurface(inputs: inputs, backendClient: backend)
         }
         .padding(.horizontal, MainWindowPageLayoutMetrics.outerPadding)
         .padding(.bottom, MainWindowPageLayoutMetrics.outerPadding)

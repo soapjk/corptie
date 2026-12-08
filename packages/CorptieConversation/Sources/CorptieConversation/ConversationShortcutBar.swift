@@ -120,7 +120,7 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
 }
 
 extension View {
-    func shortcutCardBackground<S: Shape>(_ shape: S) -> some View {
+    public func shortcutCardBackground<S: Shape>(_ shape: S) -> some View {
         background {
             shape.fill(.white)
                 .shadow(color: .black.opacity(0.15), radius: 3, y: 1)
