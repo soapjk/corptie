@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import XCTest
+import class TGUIKit.TableRowView
 import CorptieClientCore
 import CorptieConversation
 @testable import CorptieMac
@@ -282,6 +283,37 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         window.layoutIfNeeded()
         await settleMainQueue()
         XCTAssertEqual(list.rect(ofRow: history.count - 20).midY, clip.bounds.midY, accuracy: 1)
+    }
+
+    func testTelegramStreamingReplySkipsVerticalUpdateAnimation() async throws {
+        func timeline(_ reply: AppKitChatTimelineRow) -> some View {
+            AppKitChatTimelineView(sessionID: "stream", rows: [reply], scrollToBottomRevision: 0,
+                followsLatest: .constant(true), onToggleExpansion: { _ in })
+                .frame(width: 520, height: 360)
+        }
+        func table(in view: NSView) -> NSTableView? {
+            if let list = view as? NSTableView { return list }
+            return view.subviews.lazy.compactMap { table(in: $0) }.first
+        }
+        var reply = row(id: "reply", text: "第一行")
+        reply.isStreamingReply = true
+        let host = NSHostingView(rootView: timeline(reply))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 360),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        window.layoutIfNeeded()
+        await settleMainQueue()
+        let list = try XCTUnwrap(table(in: host))
+        let firstHeight = list.rect(ofRow: 1).height
+        reply.nativeText += String(repeating: " 流式追加正文", count: 100)
+        reply.contentRevision += 1
+        host.rootView = timeline(reply)
+        window.layoutIfNeeded()
+        await settleMainQueue()
+        let mounted = try XCTUnwrap(list.rowView(atRow: 1, makeIfNecessary: true) as? TableRowView)
+        let item = try XCTUnwrap(mounted.item)
+        XCTAssertFalse(mounted.canAnimateUpdate(item))
+        XCTAssertGreaterThan(list.rect(ofRow: 1).height, firstHeight)
     }
 
     func testTelegramPrototypeRebindsMovedRowsAndRepeatedIDsAcrossSessions() async throws {

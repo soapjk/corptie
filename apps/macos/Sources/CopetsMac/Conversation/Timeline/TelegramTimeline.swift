@@ -665,6 +665,17 @@ private final class TelegramTimelineRow: TableRowView {
     private var content: (NSTableCellView & AppKitChatRowRendering)?
     func refreshProcessElapsed() { content?.refreshProcessElapsed(now: Date()) }
 
+    override func canAnimateUpdate(_ item: TableRowItem) -> Bool {
+        if let next = item as? TelegramTimelineItem, let previous = self.item as? TelegramTimelineItem,
+           previous.row.id == next.row.id, previous.row.sessionID == next.row.sessionID,
+           previous.row.isStreamingReply || next.row.isStreamingReply {
+            // TextKit reveals the appended characters. Wrapping must settle at the
+            // new height without starting another vertical glide for every chunk.
+            return false
+        }
+        return super.canAnimateUpdate(item)
+    }
+
     override func set(item: TableRowItem, animated: Bool) {
         let sameItem = self.item === item
         super.set(item: item, animated: animated)

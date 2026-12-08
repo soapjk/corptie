@@ -492,21 +492,23 @@ struct SessionMessageComposerSurface: View {
         }
         let submittedImages = attachedImages
         let submittedMentions = selectedMentions.filter { submission.text.contains("@\($0.displayName)") }
+        func clearSubmittedDraft() {
+            guard editorController.draft.images == submittedImages,
+                  editorController.clear(ifUnchangedSince: submission) else { return }
+            editorController.draft.images = []
+            editorController.draft.mentions = []
+            if acceptsPresentationUpdates {
+                hasSendableText = false
+                attachedImages = []
+                selectedMentions = []
+            }
+        }
         let didStartSending = backendClient.sendMessage(submission.text, to: session,
             draftImages: submittedImages,
             mentions: submittedMentions,
             onPersisted: {
-                // Only release the visible draft after the encrypted outbox
-                // has durable ownership of all attachment bytes.
-                guard editorController.draft.images == submittedImages,
-                      editorController.clear(ifUnchangedSince: submission) else { return }
-                editorController.draft.images = []
-                editorController.draft.mentions = []
-                if acceptsPresentationUpdates {
-                    hasSendableText = false
-                    attachedImages = []
-                    selectedMentions = []
-                }
+                // Keep attachment files owned by the draft until the outbox has them.
+                if !submittedImages.isEmpty { clearSubmittedDraft() }
             },
             onSuccess: {
                 // The local timeline overlay retains previews until the
@@ -528,8 +530,8 @@ struct SessionMessageComposerSurface: View {
         guard didStartSending else {
             return
         }
+        if submittedImages.isEmpty { clearSubmittedDraft() }
         onSubmissionStarted()
-
     }
 
     private var isSendDisabled: Bool {
