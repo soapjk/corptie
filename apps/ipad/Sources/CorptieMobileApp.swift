@@ -671,6 +671,7 @@ struct ConversationView: View {
     var body: some View {
         SessionConversationPage(jumpAlignment: .bottomTrailing) {
             conversationHeader
+                .zIndex(1)
         } timeline: {
             conversationContent
         } jump: {
@@ -1100,7 +1101,7 @@ struct ConversationView: View {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 16, weight: .semibold))
                         .frame(width: 44, height: 44)
-                        .padGlassSurface(in: Circle(), interactive: true)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("返回项目")
@@ -1197,14 +1198,13 @@ struct ConversationView: View {
             }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
-                .padGlassSurface(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .frame(maxWidth: onBack == nil ? 360 : .infinity)
             if let onOpenDetail {
                 Button(action: onOpenDetail) {
                     Image(systemName: "sidebar.right")
                         .font(.system(size: 16, weight: .medium))
                         .frame(width: 44, height: 44)
-                        .padGlassSurface(in: Circle(), interactive: true)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("打开 Detail")
@@ -1214,7 +1214,9 @@ struct ConversationView: View {
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 16)
         .padding(.top, UIDevice.current.userInterfaceIdiom == .phone ? 0 : 4)
-        .padding(.bottom, 8)
+        .padding(.bottom, 4)
+        .background(Color(uiColor: .systemBackground), ignoresSafeAreaEdges: .top)
+        .overlay(alignment: .bottom) { Divider() }
     }
 
     @ViewBuilder private func providerIcon(for providerID: String) -> some View {
