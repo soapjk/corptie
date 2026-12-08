@@ -431,6 +431,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         onToggleExpansion: @escaping (String) -> Void,
         onAction: @escaping (AppKitChatTimelineRow.Action) -> Void = { _ in }
     ) {
+        if !row.isStreamingReply { label.finishAppend() }
         if representedRowID == row.id, renderedRow?.sessionID == row.sessionID,
            representedContentRevision == row.contentRevision, representedImageGeometries == row.imageGeometries,
            (representedReplyIdentity != row.replyIdentity || renderedRow?.memoryMarkers != row.memoryMarkers),
@@ -460,7 +461,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
             processButtonTopConstraint, processButtonBottomConstraint
         ])
         imageStack.arrangedSubviews.forEach { imageStack.removeArrangedSubview($0); $0.removeFromSuperview() }
-        let animateAppend = row.nativeStyle == .agent && !row.isCollaboration
+        let animateAppend = row.isStreamingReply
             && renderedRow?.sessionID == row.sessionID && representedRowID == row.id
             && label.selectedRange().length == 0
         label.endTextSelection()
@@ -479,7 +480,6 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         label.textContainer?.maximumNumberOfLines = isCollaborationPreview ? 2 : 0
         label.textContainer?.lineBreakMode = isCollaborationPreview ? .byTruncatingTail : .byWordWrapping
         label.replaceMessageText(layout.attributedText, animateAppend: animateAppend)
-        if !animateAppend { label.revealLiveInsertion(at: row.liveInsertionTime) }
         if !row.rawStatusText.isEmpty && rawStatusScrollView.superview == nil {
             cardView.addSubview(rawStatusScrollView)
             NSLayoutConstraint.activate([
@@ -732,7 +732,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         guard representedRowID == row.id, renderedRow?.sessionID == row.sessionID,
               representedContentRevision == row.contentRevision,
               representedReplyIdentity == row.replyIdentity,
-              renderedRow?.memoryMarkers == row.memoryMarkers,
+              renderedRow?.isStreamingReply == row.isStreamingReply, renderedRow?.memoryMarkers == row.memoryMarkers,
               representedImageGeometries == row.imageGeometries else { return .needsContent }
         let typography = row.readingTypography(skin.typography(for: row.nativeStyle == .user ? .user : .assistant))
         let sameStyle = measuredTypography == typography && measuredSkin == skin

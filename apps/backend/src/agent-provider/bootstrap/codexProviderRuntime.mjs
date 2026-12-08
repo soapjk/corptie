@@ -18,6 +18,8 @@ import { acpPermissionItem } from "../../adapters/codexApprovalProtocol.mjs";
 import { codexNoToolsConfig } from "../../adapters/codexNoToolsPolicy.mjs";
 import { normalizeCodexSandbox } from "../../utils/codexPermissions.mjs";
 
+import { logError } from "../../utils/errorDiagnostics.mjs";
+
 const runFile = promisify(execFile);
 const require = createRequire(import.meta.url);
 const resolveOption = value => typeof value === "function" ? value() : value;
@@ -752,7 +754,13 @@ export class CodexProviderRuntime {
         }
       } finally {
         conversation?.close();
-        if (privateRoot) await rm(privateRoot, { recursive: true, force: true });
+        if (privateRoot) {
+          try {
+            await rm(privateRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+          } catch (error) {
+            logError("codex.background.cleanup", error, { stage: "remove_private_root" });
+          }
+        }
       }
     }
   }

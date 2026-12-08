@@ -230,7 +230,7 @@ export class TimelineReadRepository {
         createdAt: row.created_at
       }))
       .filter((item) => !item.text || !isAgentNoise(item.text))
-      .map((item) => this.normalizeItem(item, provider, sessionId));
+      .map((item) => this.normalizeItem(item, provider, sessionId)).filter(Boolean);
     return items;
   }
 
@@ -300,7 +300,7 @@ export class TimelineReadRepository {
       presentationText: row.presentation_text ?? null,
       status: row.status,
       createdAt: row.created_at
-    }, provider, sessionId));
+    }, provider, sessionId)).filter(Boolean);
   }
 
   getFileChangeItemsForTurn(sessionId, turnId, provider = "", limit = 500) {
@@ -333,7 +333,7 @@ export class TimelineReadRepository {
       presentationText: row.presentation_text ?? null,
       status: row.status,
       createdAt: row.created_at
-    }, provider, sessionId));
+    }, provider, sessionId)).filter(Boolean);
   }
 
   latestTimelineRowsWithConversationBoundaries(sessionId, pageLimit) {
@@ -506,7 +506,7 @@ export class TimelineReadRepository {
         presentationText: row.presentation_text ?? null,
         status: row.status,
         createdAt: row.created_at
-      }, provider, sessionId, operations)),
+      }, provider, sessionId, operations)).filter(Boolean),
       hasEarlier,
       hasLater
     };
@@ -558,7 +558,7 @@ export class TimelineReadRepository {
         presentationText: row.presentation_text ?? null,
         status: row.status,
         createdAt: row.created_at
-      }, provider, sessionId, operations)),
+      }, provider, sessionId, operations)).filter(Boolean),
       hasMoreHistory,
       // Exact remaining counts require a linear history scan and are not used
       // by the client. hasMoreHistory is the authoritative continuation signal.
@@ -605,7 +605,7 @@ export class TimelineReadRepository {
         presentationText: row.presentation_text ?? null,
         status: row.status,
         createdAt: row.created_at
-      }, provider, sessionId, operations)),
+      }, provider, sessionId, operations)).filter(Boolean),
       authoritativeItemIds,
       supplementalItemIds,
       hasEarlier,
@@ -681,7 +681,7 @@ export class TimelineReadRepository {
       presentationText: row.presentation_text ?? null,
       status: row.status,
       createdAt: row.created_at
-    }, provider, sessionId, operations, turns));
+    }, provider, sessionId, operations, turns)).filter(Boolean);
   }
 
   getItemsForBinding(sessionId, bindingId, limit = 20_000) {
@@ -709,6 +709,6 @@ export class TimelineReadRepository {
       presentationText: row.presentation_text ?? null,
       status: row.status,
       createdAt: row.created_at
-    }, provider, sessionId));
+    }, provider, sessionId)).filter(Boolean);
   }
 }

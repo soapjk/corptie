@@ -43,42 +43,35 @@ final class NativeTimelineTextView: NSTextView, NSTextViewDelegate {
     private weak var scrollingTable: TableView?
     private var revealLink: CADisplayLink?
 
-    private var pendingInsertion: CFTimeInterval?
-
-    func revealLiveInsertion(at time: CFTimeInterval?) {
-        pendingInsertion = nil
-        guard let time, CACurrentMediaTime() - time < AppendLayoutManager.fadeDuration else { return }
-        if window == nil { pendingInsertion = time } else { presentAppend(from: 0) }
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if window != nil, let pendingInsertion { revealLiveInsertion(at: pendingInsertion) }
-    }
-
     func replaceMessageText(_ text: NSAttributedString, animateAppend: Bool) {
         let previousLength = textStorage?.length ?? 0
-        let appended = animateAppend && text.length > previousLength
-            && (previousLength == 0 || (text.string as NSString).compare(string, options: .literal,
-                range: NSRange(location: 0, length: previousLength)) == .orderedSame)
+        let appended = animateAppend && previousLength > 0 && text.length > previousLength
+            && (text.string as NSString).compare(string, options: .literal,
+                range: NSRange(location: 0, length: previousLength)) == .orderedSame
         if !appended && (!animateAppend || text.string != string) { finishAppend() }
         textStorage?.setAttributedString(text)
         if appended { presentAppend(from: previousLength) }
     }
 
-    func presentAppend(from start: Int) {
+    private var canAnimateAppend: Bool {
+        guard let window else { return false }
+        return window.occlusionState.contains(.visible) && !window.inLiveResize
+            && scrollingTable?.liveScrolling != true && !isHiddenOrHasHiddenAncestor
+            && !visibleRect.isEmpty && selectedRange().length == 0
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    private func presentAppend(from start: Int) {
+        scrollingTable = enclosingScrollView as? TableView
         guard let storage = textStorage, start < storage.length,
               let manager = layoutManager as? AppendLayoutManager,
-              let window, window.occlusionState.contains(.visible),
-              !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty, selectedRange().length == 0,
-              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+              canAnimateAppend else {
             finishAppend()
             return
         }
         manager.schedule(storage.string as NSString, from: start, now: CACurrentMediaTime())
         guard manager.first < manager.fades.count else { return }
         if revealLink == nil {
-            scrollingTable = enclosingScrollView as? TableView
             revealLink = displayLink(target: self, selector: #selector(advanceAppend(_:)))
             revealLink?.add(to: .main, forMode: .common)
         }
@@ -86,13 +79,10 @@ final class NativeTimelineTextView: NSTextView, NSTextViewDelegate {
 
     @objc private func advanceAppend(_ link: CADisplayLink) {
         guard let manager = layoutManager as? AppendLayoutManager,
-              let window, window.occlusionState.contains(.visible),
-              !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty, selectedRange().length == 0,
-              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+              canAnimateAppend else {
             finishAppend()
             return
         }
-        guard !window.inLiveResize, scrollingTable?.liveScrolling != true else { return }
         manager.advance(to: link.targetTimestamp)
         if manager.first == manager.fades.count { finishAppend() }
     }
@@ -110,7 +100,6 @@ final class NativeTimelineTextView: NSTextView, NSTextViewDelegate {
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if window !== newWindow { finishAppend() }
-        if newWindow == nil { pendingInsertion = nil }
         super.viewWillMove(toWindow: newWindow)
     }
 

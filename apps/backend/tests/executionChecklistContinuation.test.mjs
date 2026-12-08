@@ -218,6 +218,26 @@ test('old progress-only snapshots stay inactive and uncertain restart results ne
   assert.equal(JSON.parse(f.store.getSessionItem(f.sessionId,notice.id).rawMetadataJSON).replyToMessageId,'original-question');
 });
 
+test('a completed coordination request keeps its failed continuation in the checklist only', async t => {
+  const f = await fixture(t);
+  const plan = await f.create();
+  await f.continuation.reconcile(plan.planId);
+  const runtime = await f.repository.runtime(plan.planId);
+  f.store.updateAgentTask(runtime.operationId, {status:'failed'});
+  f.store.db.run("INSERT INTO coordination_requests(request_id,main_session_id,parent_task_id,message_id,status,created_at,updated_at) VALUES(?,?,?,?, 'completed',?,?)",
+    ['request:original', f.logicalId, f.task.id, 'original', plan.updatedAt, plan.updatedAt]);
+  f.store.db.run("UPDATE execution_checklist_plans SET body_json=json_set(body_json,'$.originRequestId',?) WHERE plan_id=?",
+    ['request:original', plan.planId]);
+  const id = `checklist-notice:${plan.planId}:failure:0`;
+  f.store.upsertTimelineItemProjection(f.sessionId, {id, turnId:id, type:'agentMessage', text:'old failure',
+    rawMetadataJSON:JSON.stringify({coordinationEvent:{kind:'failure',batchId:plan.planId}})});
+  await f.continuation.recover();
+  await f.flush();
+  assert.equal((await f.repository.runtime(plan.planId)).state, 'needs_attention');
+  assert.equal(f.store.getSessionItem(f.sessionId, id), null);
+  assert.equal(f.events.some(([type, payload]) => type === 'SessionCoordinationMilestone' && payload.item?.id === id), false);
+});
+
 test('finished turns without progress stop with one actionable failure rather than a repeating loop',async t=>{
   const f=await fixture(t),plan=(await f.create());await f.continuation.reconcile(plan.planId);
   const op=f.store.getAgentTask((await f.repository.runtime(plan.planId)).operationId);

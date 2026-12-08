@@ -378,13 +378,7 @@ struct TelegramTimeline: NSViewRepresentable {
                 }
                 for change in changes.insertions {
                     if case let .insert(index, _, _) = change {
-                        var incoming = next[index]
-                        if index == next.count - 1, !old.isEmpty, input.canAdvanceProcessClock,
-                           atBottom, incoming.nativeStyle == .agent {
-                            incoming.liveInsertionTime = CACurrentMediaTime()
-                        }
-                        inserted.append((index, TelegramTimelineItem(row: incoming, width: max(1, table.bounds.width),
-                            input: input, skin: skin, measurement: measurement)))
+                        inserted.append((index, item(index)))
                     }
                 }
                 var removed = deleted.makeIterator()
@@ -405,6 +399,7 @@ struct TelegramTimeline: NSViewRepresentable {
                         || old[previous].isExpanded != next[index].isExpanded
                         || old[previous].phaseButtonTitle != next[index].phaseButtonTitle
                         || old[previous].replyIdentity != next[index].replyIdentity
+                        || old[previous].isStreamingReply != next[index].isStreamingReply
                         || old[previous].showsReplyActions != next[index].showsReplyActions {
                         updated.append((index, item(index)))
                     }

@@ -20,10 +20,9 @@ export function associateChecklistFailure(item, sessionId, selectOne) {
   if (!item.id?.startsWith("checklist-notice:")) return item;
   const metadata = coordinationMessageMetadata(item.rawMetadataJSON);
   const event = metadata?.coordinationEvent;
-  if (event?.kind !== "failure" || !event.batchId || metadata.replyToMessageId) return item;
-  const owner = selectOne(`SELECT COALESCE(
-      (SELECT r.message_id FROM coordination_requests r WHERE r.request_id=json_extract(p.body_json,'$.originRequestId')
-         AND r.main_session_id=p.owner_session_id),
+  if (event?.kind !== "failure" || !event.batchId) return item;
+  const owner = selectOne(`SELECT r.status AS requestStatus, COALESCE(
+      r.message_id,
       (SELECT s.id FROM agent_operations op JOIN session_items s ON s.session_id=op.session_id
          AND s.id=COALESCE(json_extract(op.source_json,'$.messageId'),op.task_id) AND s.type='userMessage'
          WHERE op.session_id=? AND op.task_id=json_extract(runtime.body_json,'$.sourceOperationId')),
@@ -31,8 +30,11 @@ export function associateChecklistFailure(item, sessionId, selectOne) {
          AND s.turn_id=json_extract(p.body_json,'$.anchorTurnId')
          AND s.binding_id=json_extract(p.body_json,'$.anchorBindingId') ORDER BY s.created_at LIMIT 1)
     ) AS messageId FROM execution_checklist_plans p LEFT JOIN execution_checklist_runtime runtime USING(plan_id)
+    LEFT JOIN coordination_requests r ON r.request_id=json_extract(p.body_json,'$.originRequestId') AND r.main_session_id=p.owner_session_id
     WHERE p.plan_id=? AND p.owner_session_id=(SELECT logical_session_id FROM logical_sessions WHERE legacy_session_id=?)`,
     [sessionId, sessionId, event.batchId, sessionId]);
+  if (owner?.requestStatus === "completed") return null;
+  if (metadata.replyToMessageId) return item;
   return owner?.messageId ? { ...item, rawMetadataJSON: JSON.stringify({ ...metadata, replyToMessageId: owner.messageId }) } : item;
 }
 
