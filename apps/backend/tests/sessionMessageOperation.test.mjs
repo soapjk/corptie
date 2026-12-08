@@ -514,6 +514,40 @@ test("an epoch change after context selection does not reject ordinary message a
   assert.equal(bindingChecks, 1);
 });
 
+test("a published context admits a fresh send without rebuilding after an unrelated write", async () => {
+  const prepared = { epoch: 1 };
+  const reference = {
+    sessionId: "session", ordinaryScopeEpoch: 1, ordinaryDispatch: prepared,
+    metadata: { session: { id: "session", agentId: "agent" },
+      logicalRoute: { activeBinding: { bindingId: "binding", state: "active" } } }
+  };
+  let epoch = 2;
+  let admissions = 0;
+  let bindingChecks = 0;
+  const operation = createSessionMessageOperation({
+    store: { ordinaryMessageEpoch: () => epoch, ordinaryDispatchEpoch: () => epoch },
+    sessionBindingReadinessProbe: {
+      activeReference: () => reference,
+      prepareForDispatch: () => assert.fail("the sender must not rebuild published context"),
+      dispatchGuard: () => () => { bindingChecks++; }
+    },
+    sessionApplicationService: { publishedContexts: { current: () => reference } },
+    agentProviderRegistry: { supports: () => true },
+    now: () => "2026-09-27T00:00:00Z",
+    admitActiveUserMessage: async (_input, _ref, guard, _mode, _scheduled, context) => {
+      assert.equal(context, null, "a stale busy hint cannot authorize the fast admission path");
+      epoch++;
+      guard();
+      admissions++;
+      return { memoryAccepted: true, inserted: true, task: { taskId: "task" } };
+    }
+  });
+  const result = await operation.sendUnifiedSessionMessage("session", "hello");
+  assert.equal(result.accepted, true);
+  assert.equal(admissions, 1);
+  assert.equal(bindingChecks, 1);
+});
+
 test("active client admission reuses its verified route and skips the running-task presentation read", async () => {
   const route = { activeBinding: { bindingId: "binding", state: "active" } };
   const reference = { sessionId: "session", logicalSessionId: "logical", bindingId: "binding", providerId: "provider",
