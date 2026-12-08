@@ -51,12 +51,30 @@ extension UnifiedConsoleView {
                 outlineEntryContent(entry)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     .environment(\.colorScheme, .light)
-                    .modifier(ConsoleSessionCardSurface(isSelected: selected))
+                    .modifier(ConsoleSessionCardSurface(isSelected: selected, open: { openSessionCard(entry) }))
                     .id(entry.id)
                     .padding(.trailing, 3)
             } else {
                 outlineEntryContent(entry)
             }
+        }
+    }
+
+    private func openSessionCard(_ entry: ConsoleNativeOutlineEntry) {
+        switch entry {
+        case .session(let row):
+            if let id = row.session.taskId, entityClient.task(id)?.deletionStatus == "deleting" { return }
+            openSessionFromUserSelection(row.session)
+        case .task(let task):
+            guard task.deletionStatus != "deleting", !pendingTaskDeletionIds.contains(task.id) else { return }
+            openTask(task, session: workerSession(for: task)
+                ?? archivedSessionIndexStore.taskSessionLookup.firstSession(for: task.id))
+        case .projectChat(let project):
+            if let session = projectChatSession(for: project.id), sessionIndexStore.row(id: session.id) != nil {
+                openProjectChat(for: project, session: session)
+            }
+        default:
+            break
         }
     }
 

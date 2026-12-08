@@ -285,22 +285,27 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         session.sessionKind = .projectChat; session.taskId = nil; session.projectId = "project:motion"
         let row = SessionRowModel(session: session)
         var opens = 0
-        let host = NSHostingView(rootView: ConsoleProjectChatRowContent(row: row, isSelected: false) { opens += 1 })
-        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 280, height: 30),
+        let host = NSHostingView(rootView: ConsoleProjectChatRowContent(row: row, isSelected: false) { opens += 1 }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .modifier(ConsoleSessionCardSurface(isSelected: false, open: { opens += 1 })))
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 280, height: 60),
             styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host; window.orderBack(nil)
         defer { window.orderOut(nil); window.contentView = nil }
         settle(0.05)
-        let point = CGPoint(x: 90, y: 15)
-        for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            let event = try XCTUnwrap(NSEvent.mouseEvent(with: kind, location: point, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 1, clickCount: 1, pressure: kind == .leftMouseDown ? 1 : 0))
-            window.sendEvent(event)
+        let inset = ConsoleSessionItemLayout.cardVerticalInset
+        for (y, expectedOpens) in [(CGFloat(30), 1), (inset + 0.5, 2), (inset - 0.5, 2)] {
+            let point = CGPoint(x: 90, y: y)
+            for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try XCTUnwrap(NSEvent.mouseEvent(with: kind, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: kind == .leftMouseDown ? 1 : 0))
+                window.sendEvent(event)
+            }
+            settle(0.05)
+            XCTAssertEqual(opens, expectedOpens, "Click at y=\(y)")
         }
-        settle(0.05)
-        XCTAssertEqual(opens, 1)
         XCTAssertEqual(SessionConversationHeaderSurface.displayTitle(session: session), session.title)
         session.sessionKind = .worker
         XCTAssertEqual(SessionConversationHeaderSurface.displayTitle(session: session), session.title)
