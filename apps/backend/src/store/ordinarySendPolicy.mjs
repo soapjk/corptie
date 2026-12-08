@@ -248,6 +248,8 @@ export class OrdinarySendPolicy {
   capture = new AsyncLocalStorage();
   revision = 0;
   uncertainRevision = 0;
+  uncertainWriter = null;
+  tableWriters = new Map();
 
   observe(tables) {
     const dependency = this.capture.getStore();
@@ -263,7 +265,17 @@ export class OrdinarySendPolicy {
     const epoch = this.epoch(ref);
     if (epoch > start || epoch === null) {
       this.assertAllowed(ref);
-      throw Object.assign(new Error("Session policy changed during preparation."),
+      const changes = {
+        sessionId: ref.sessionId, start, epoch,
+        scopes: referenceKeys(ref).filter(key => this.scopes.get(key)?.version > start)
+          .map(key => ({ key, method: this.scopes.get(key).writer })),
+        tables: ref.ordinaryTables.filter(table => this.tables.get(table) > start)
+          .map(table => ({ table, method: this.tableWriters.get(table) })),
+        unclassifiedWrite: this.uncertainRevision > start ? this.uncertainWriter : undefined
+      };
+      const error = new Error("Session policy changed during preparation.");
+      error.stack += "\nPreparation conflict: " + JSON.stringify(changes);
+      throw Object.assign(error,
         { code:"SESSION_BINDING_CHANGED", statusCode:409, dispatchState:"not_sent" });
     } else if (ref.ordinaryScopeEpoch != null) {
       ref.ordinaryScopeEpoch = epoch;
@@ -312,6 +324,7 @@ export class OrdinarySendPolicy {
     for (const key of keys) {
       const scope = this.scopes.get(key) ?? {pending:new Map(), version:0};
       this.scopes.set(key, scope);
+      scope.writer = method;
       scope.version = ++this.revision;
       scope.pending.set(token, rule.error?.(args) ?? "SESSION_BUSY");
       scopes.push(scope);
@@ -319,6 +332,7 @@ export class OrdinarySendPolicy {
     return () => {
       for (const scope of scopes) {
         scope.pending.delete(token);
+        scope.writer = method;
         scope.version = ++this.revision;
       }
     };
@@ -327,6 +341,7 @@ export class OrdinarySendPolicy {
   committed(method, tables, authorityChanges) {
     if (rules.get(method)?.scope === false) return false;
     if (!tables) {
+      this.uncertainWriter = method;
       this.uncertainRevision = ++this.revision;
       return true;
     }
@@ -335,11 +350,13 @@ export class OrdinarySendPolicy {
     const version = ++this.revision;
     for (const table of tables) {
       this.tables.set(table, version);
+      this.tableWriters.set(table, method);
       if (authorityTables.has(table) && !authorityChanges?.tables?.includes(table)) this.globalAuthority.set(table, version);
     }
     for (const key of authorityChanges?.keys ?? []) {
       const scope = this.scopes.get(key) ?? {pending:new Map(), version:0};
       scope.version = version;
+      scope.writer = method;
       this.scopes.set(key, scope);
     }
     return true;
