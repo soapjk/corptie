@@ -117,7 +117,6 @@ export class ClientDeviceSetup extends ClientDeviceGateway {
       return reply(response, 403, { code: "ADMIN_AUTH_REQUIRED" });
     }
     try {
-      this.limit(request);
       if (request.method === "GET" && request.url === "/internal/client-devices") return reply(response, 200, this.status());
       const action = /^\/internal\/client-devices\/(enable|disable|reset)$/.exec(request.url)?.[1];
       if (request.method === "POST" && action) {
