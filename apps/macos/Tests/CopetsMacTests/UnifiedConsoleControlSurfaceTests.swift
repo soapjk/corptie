@@ -479,7 +479,7 @@ struct UnifiedConsoleControlSurfaceTests {
         let taskRow = try source(named: "Console/ConsoleSessionRows.swift")
 
         #expect(host.contains("ConsoleTaskRowContent("))
-        #expect(taskRow.contains("if task?.hasPendingScheduledWake == true"))
+        #expect(taskRow.contains("if session?.hasPendingScheduledWake == true || task?.hasPendingScheduledWake == true"))
         #expect(taskRow.contains("ConsoleScheduledWakeIcon()"))
         let icon = try source(named: "Console/ConsoleNavigationPolicies.swift")
         // The Mac wrapper keeps localization + tooltip; the animated body is shared with iPad.

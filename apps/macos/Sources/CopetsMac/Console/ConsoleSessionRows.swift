@@ -286,7 +286,7 @@ struct ConsoleSessionListItem: View {
     }
 
     @ViewBuilder private var statusContents: some View {
-        if task?.hasPendingScheduledWake == true {
+        if session?.hasPendingScheduledWake == true || task?.hasPendingScheduledWake == true {
             ConsoleScheduledWakeIcon()
         }
         if (session?.mailboxPendingCount ?? 0) > 0 {
