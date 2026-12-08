@@ -38,6 +38,7 @@ struct ConsoleCardPosition {
 
 struct ConsoleSessionCardSurface: ViewModifier {
     let isSelected: Bool
+    let open: () -> Void
     @State private var isHovering = false
 
     @Environment(\.consoleCardPosition) private var position
@@ -53,15 +54,17 @@ struct ConsoleSessionCardSurface: ViewModifier {
             .background {
                 shape.fill(isSelected || isHovering ? Color(white: 0.88) : .white)
                     .shadow(color: .black.opacity(0.16), radius: 2, y: 1)
-                    .allowsHitTesting(false)
+                    .contentShape(shape)
+                    .onTapGesture(perform: open)
+                    .accessibilityHidden(true)
             }
+            .contentShape(shape)
+            .onHover { isHovering = $0 }
             .padding(.top, top > 0 ? ConsoleSessionItemLayout.cardVerticalInset : 0)
             .padding(.bottom, bottom > 0 ? ConsoleSessionItemLayout.cardVerticalInset : 0)
             .padding(.horizontal, 3)
             .clipped()
             .padding(.horizontal, -3)
-            .contentShape(shape)
-            .onHover { isHovering = $0 }
             .onDisappear { isHovering = false }
     }
 }
