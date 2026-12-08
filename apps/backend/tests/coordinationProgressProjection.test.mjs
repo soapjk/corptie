@@ -78,3 +78,13 @@ test('completed child turn with a reserved verification shows missing launch rec
  assert.equal(projected.state,'blocked');
  assert.match(projected.reason,/启动回执/);
 });
+
+test('live execution and explicit decisions supersede dispatch bookkeeping', () => {
+  const base = {phase:'execution', continuationState:'needs_attention'};
+  assert.equal(projectCoordinationAssignment(row('a','running',{...base,executionState:'running'})).state,'running');
+  const verified=projectCoordinationAssignment(row('a','running',{...base,inconsistent:true,operationStatus:'completed',verificationStatus:'passed'}));
+  assert.deepEqual([verified.phase,verified.state],['verification','idle']);
+  assert.equal(projectCoordinationAssignment(row('a','running',{...base,waitingInput:true})).state,'waiting_input');
+  assert.equal(projectCoordinationAssignment(row('a','running',{phase:'execution',executionState:'blocked'})).state,'blocked');
+  assert.equal(projectCoordinationAssignment(row('a','completed',{phase:'delivery',deliveryState:'waiting',deliveryErrorCode:'CHILD_DELIVERY_CONFLICT_DECISION'})).state,'waiting_input');
+});

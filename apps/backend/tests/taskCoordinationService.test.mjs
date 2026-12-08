@@ -697,8 +697,18 @@ test("adopted child instructions recover from the mailbox turn, not the cancelle
   assert.equal(f.store.getAgentTask(row.operation_id).status, "cancelled");
   f.store.upsertSessionTurn({ ...turn, executionStatus: "blocked" });
   (await f.coordinator.recover()); assert.equal((await f.coordinator.get(id)).status, "waiting_input");
+  const progress = () => f.coordinator.progress.refresh(accepted.batchId);
+  f.store.upsertTimelineItemProjection(turn.sessionId, { id:"child:question", turnId:turn.turnId, bindingId:turn.bindingId,
+    type:"userInput",status:"pending",text:"Choose an option",createdAt:new Date().toISOString() });
+  assert.equal((await progress()).items[0].state,"waiting_input");
+  const notice = f.store.selectOne("SELECT notice_id FROM child_progress_attention WHERE owner_id=?", [id]);
+  assert.ok(notice?.notice_id);
+  f.store.db.run("UPDATE session_items SET status='submitted' WHERE session_id=? AND id='child:question'", [turn.sessionId]);
   f.store.upsertSessionTurn({ ...turn, executionStatus: "running" });
   (await f.coordinator.recover());
+  assert.equal((await progress()).items[0].state,"running");
+  assert.equal(f.store.selectOne("SELECT notice_id FROM child_progress_attention WHERE owner_id=?", [id])?.notice_id,undefined);
+
 
   const diagnostic = await new CoordinationReadService({store:projectWorkspaceTestStore(f.store),mailbox:f.mailbox}).execute({...f.source,logicalSessionId:"logical:parent",bindingId:f.source.providerBindingId},f.parent.id,{tool:"read_execution",taskId:child.id});
   assert.equal(diagnostic.status,"running");
@@ -3951,10 +3961,12 @@ test("seven formal reclamation requests create host operations without a summary
   assert.deepEqual(f.store.hierarchySummaries([f.parent.id]).get(f.parent.id).reclamationBatch,{completed:1,total:7});
   f.store.db.run("UPDATE child_reclamation_receipts SET completed_at=NULL WHERE operation_id=?",[pausedId]);
   const active=()=>f.store.selectAll("SELECT * FROM child_progress_attention WHERE owner_id=?",[batch.dispatches[0].reclamation.operationId]);
-  assert.equal(active().length,1);
-  const notice=active()[0].notice_id;
+  assert.deepEqual(active(),[]);
+  const notice="child-attention:old-host-blocker";
+  f.store.db.run("INSERT INTO child_progress_attention(owner_id,session_id,reason,state,notice_id,title,occurred_at) VALUES(?,?,?,'blocked',?,?,?)",
+    [batch.dispatches[0].reclamation.operationId,f.source.sessionId,"Git 操作未结束",notice,"test",new Date().toISOString()]);
   await f.coordinator.progress.refresh(batch.batchId);
-  assert.equal(active()[0].notice_id,notice);
+  assert.deepEqual(active(),[]);
   f.store.db.run("UPDATE child_task_delivery_operations SET state='queued',error_code=NULL,error_message=NULL WHERE operation_id=?",[batch.dispatches[0].reclamation.operationId]);
   await f.coordinator.progress.refresh(batch.batchId);
   assert.deepEqual(active(),[]);

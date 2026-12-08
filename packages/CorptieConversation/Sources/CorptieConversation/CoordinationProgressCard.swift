@@ -16,7 +16,10 @@ public struct CoordinationProgressCard: View {
     }
     public var body: some View {
         if progress.replyItemId != nil, let item = progress.items.first {
-            Button { showingAll = true } label: {
+            Button {
+                if item.requiresAttention, item.phase == "execution", let session = item.sessionId { openSession(session) }
+                else { showingAll = true }
+            } label: {
                 HStack {
                     Image(systemName: item.statusSymbol)
                     Text(item.title).lineLimit(1)
@@ -37,6 +40,15 @@ public struct CoordinationProgressCard: View {
             fullCard
         }
     }
+    private var planStatusTitle: String? {
+        if progress.pendingDecisionIds?.isEmpty == false { return "计划等待你决定" }
+        switch progress.overallState {
+        case "needs_attention", "waiting_decision": return "计划待核验"
+        case "paused_user", "paused_budget": return "计划已暂停"
+        default: return nil
+        }
+    }
+
     private var fullCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
@@ -51,17 +63,17 @@ public struct CoordinationProgressCard: View {
                     .accessibilityLabel(Text("已交付或验收 \(progress.counts["delivered", default: 0] + progress.counts["accepted", default: 0]) 项，共 \(progress.total) 项", bundle: .module))
                 }
             }
-            if progress.stoppedCount > 0 {
+            if progress.waitingForInputCount > 0 {
                 Label {
-                    Text("有 \(progress.stoppedCount) 项已停止推进", bundle: .module)
+                    Text("有 \(progress.waitingForInputCount) 项等待你答复", bundle: .module)
                 } icon: { Image(systemName: "exclamationmark.triangle") }
                 .font(.subheadline).foregroundStyle(.orange)
             }
-            if ["needs_attention", "paused_user", "paused_budget", "waiting_decision"].contains(progress.overallState ?? "") {
+            if let label = planStatusTitle {
                 Label {
-                    Text("任务计划等待处理", bundle: .module)
-                } icon: { Image(systemName: "pause.circle") }
-                .font(.caption).foregroundStyle(.orange)
+                    Text(LocalizedStringKey(label), bundle: .module)
+                } icon: { Image(systemName: "clock") }
+                .font(.caption).foregroundStyle(progress.pendingDecisionIds?.isEmpty == false ? Color.orange : Color.secondary)
                 if let action = progress.nextAction, !action.isEmpty { Text(action).font(.caption) }
             }
             if let summary = progress.summary, !summary.isEmpty {
@@ -207,7 +219,7 @@ private struct CoordinationProgressItemDetail: View {
                 if !item.reason.isEmpty, item.reason != item.previewSummary {
                     Text(item.reason).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                 }
-                if item.requiresAttention || item.state == "waiting_dependency" {
+                if item.hasBlockerDetails {
                     CoordinationBlockerActions(item: item, progress: progress, api: api) { session in
                         dismiss()
                         openSession(session)
