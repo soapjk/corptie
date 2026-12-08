@@ -87,7 +87,7 @@ test("missing prompt ACK times out only after submission and a late receipt keep
       assert.equal(f.calls.at(-1)[0], "session/prompt");
       return waitForProviderAcknowledgement(receipt, 10);
     }
-  }), { code: "PROVIDER_DISPATCH_TIMEOUT" });
+  }), error => error.code === "PROVIDER_DISPATCH_TIMEOUT" && error.providerTurnId === f.runtime.sessions.get("session").turn.id);
   const turn = f.runtime.sessions.get("session").turn;
   await assert.rejects(f.runtime.startTurn("session", "duplicate"), { code: "SESSION_BUSY" });
   prompt.resolve({ stopReason: "end_turn" });
@@ -264,6 +264,32 @@ test("background no-tools opens an isolated workspace and never publishes produc
   assert.equal(result.text, "answer");
   assert.deepEqual(f.events, []);
   assert.equal(f.connections[0].closed, true);
+});
+
+test("temporary directory cleanup errors preserve the background prompt outcome", async t => {
+  const fs = (await import("node:fs/promises")).default;
+  const { syncBuiltinESMExports } = await import("node:module");
+  const remove = fs.rm;
+  const roots = [];
+  const mock = t.mock.method(fs, "rm", async (path, options) => {
+    if (!String(path).includes("corptie-codex-background-")) return remove(path, options);
+    roots.push(path);
+    assert.equal(options.maxRetries, 3);
+    throw Object.assign(new Error("directory not empty"), {code:"ENOTEMPTY"});
+  });
+  syncBuiltinESMExports();
+  t.after(async () => {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+    await Promise.all(roots.map(path => remove(path, {recursive:true, force:true})));
+  });
+  for (const stopReason of ["end_turn", "cancelled"]) {
+    const f = fixture(method => method === "session/prompt" ? {stopReason} : undefined);
+    const result = f.runtime.runEphemeralPrompt({executionPolicy:"no-tools", prompt:"hello"});
+    if (stopReason === "end_turn") assert.equal((await result).threadId, "session");
+    else await assert.rejects(result, /prompt stopped: cancelled/);
+  }
+  assert.equal(roots.length, 2);
 });
 
 test("fresh scoped MCP attachment resumes on the same ACP process before its first prompt", async () => {

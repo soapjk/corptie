@@ -202,8 +202,9 @@ export class ExecutionChecklistContinuationDatabaseService {
     const createdAt=this.store.getSessionItem(route.legacySessionId,id)?.createdAt??new Date().toISOString();
     const item={id,turnId:id,type:'agentMessage',presentationRole:'final_answer',text,status:'completed',turnStatus:'completed',createdAt,
       rawMetadataJSON:JSON.stringify({coordinationEvent:{kind,batchId:plan.planId,instructionId:plan.instructionId}})};
-    this.store.upsertTimelineItemProjection(route.legacySessionId,item);
-    return associateChecklistFailure(item, route.legacySessionId, (...args) => this.store.selectOne(...args));
+    const visible = associateChecklistFailure(item, route.legacySessionId, (...args) => this.store.selectOne(...args));
+    if (visible) this.store.upsertTimelineItemProjection(route.legacySessionId,item);
+    return visible;
   }
   publish(plan) {
     this.checklists.save(plan);this.checklists.publish(plan);this.coordinator?.progress?.refreshGroup(plan.planId);return this.checklists.display(plan);

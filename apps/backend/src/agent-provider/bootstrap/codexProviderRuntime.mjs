@@ -18,6 +18,8 @@ import { acpPermissionItem } from "../../adapters/codexApprovalProtocol.mjs";
 import { codexNoToolsConfig } from "../../adapters/codexNoToolsPolicy.mjs";
 import { normalizeCodexSandbox } from "../../utils/codexPermissions.mjs";
 
+import { logError } from "../../utils/errorDiagnostics.mjs";
+
 const runFile = promisify(execFile);
 const require = createRequire(import.meta.url);
 const resolveOption = value => typeof value === "function" ? value() : value;
@@ -266,7 +268,7 @@ export class CodexProviderRuntime {
         return this.finish(record, turn, reply.stopReason === "end_turn" ? "completed" : reply.stopReason === "cancelled" ? "interrupted" : "failed",
           ["end_turn", "cancelled"].includes(reply.stopReason) ? undefined : new Error("ACP: " + reply.stopReason));
       }, error => {
-        if (turn.started) return this.finish(record, turn, "failed", error);
+        if (turn.started || turn.receiptTimedOut) return this.finish(record, turn, "failed", error);
         clearTimeout(turn.retryTimer);
         turn.accepted.reject(error);
         if (record.turn === turn) record.turn = null;
@@ -274,8 +276,16 @@ export class CodexProviderRuntime {
     } catch (error) { if (record.turn === turn) record.turn = null; throw error; }
     // The transport still owns the prompt after a missing ACK. A late event
     // must settle this same turn, and a second send must still see it as busy.
-    if (input.waitForProviderAcknowledgement) await input.waitForProviderAcknowledgement(turn.accepted.promise);
-    else await turn.accepted.promise;
+    try {
+      if (input.waitForProviderAcknowledgement) await input.waitForProviderAcknowledgement(turn.accepted.promise);
+      else await turn.accepted.promise;
+    } catch (error) {
+      if (error.code === "PROVIDER_DISPATCH_TIMEOUT") {
+        turn.receiptTimedOut = true;
+        error.providerTurnId = turn.id;
+      }
+      throw error;
+    }
     return { turn: { id: turn.id }, ...(turn.nativeTurnId && { nativeTurnId: turn.nativeTurnId }) };
   }
 
@@ -752,7 +762,13 @@ export class CodexProviderRuntime {
         }
       } finally {
         conversation?.close();
-        if (privateRoot) await rm(privateRoot, { recursive: true, force: true });
+        if (privateRoot) {
+          try {
+            await rm(privateRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+          } catch (error) {
+            logError("codex.background.cleanup", error, { stage: "remove_private_root" });
+          }
+        }
       }
     }
   }

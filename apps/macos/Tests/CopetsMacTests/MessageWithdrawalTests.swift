@@ -31,6 +31,18 @@ final class MessageWithdrawalTests: XCTestCase {
         return builder.nativeAppKitRow(.init(kind: .message(message)), expandedTurnIds: [])
     }
 
+    func testStoredQueuedStatusOffersWithdrawalUntilProcessingStarts() throws {
+        var message = try JSONDecoder().decode(CodexThreadItem.self, from: Data(#"{"id":"message:stored","turnId":"delivery:one","turnStatus":"inProgress","type":"userMessage","title":"User","text":"Review","status":"queued"}"#.utf8))
+        let builder = ConversationNativeRowBuilder(sessionTitle: "Session", workingDirectory: nil,
+            allowsFork: false, forkUnavailableReason: nil, imageURL: { _ in nil })
+        func row() -> AppKitChatTimelineRow {
+            builder.nativeAppKitRow(.init(kind: .message(message)), expandedTurnIds: [])
+        }
+        XCTAssertEqual(row().withdrawableMessageID, message.id)
+        message.userMessageStatus = "processing"
+        XCTAssertNil(row().withdrawableMessageID)
+    }
+
     func testQueuedAndFailedMenusExposeOneWithdrawalInsteadOfCancelOrDelete() throws {
         _ = NSApplication.shared
         for status in ["queued", "failed"] {

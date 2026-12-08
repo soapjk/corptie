@@ -347,8 +347,8 @@ struct ConversationNativeRowBuilder {
            item.deletionAvailable == true {
             row.deletableMessageID = item.id
         }
-        if case .message(let item) = entry.kind, item.type == "userMessage",
-           ["queued","paused"].contains(item.userMessageStatus ?? "") {
+        let isQueuedOrPaused = messageStatus?.kind == .queued || messageStatus?.kind == .processingPaused
+        if case .message(let item) = entry.kind, item.type == "userMessage", isQueuedOrPaused {
             row.queuedMessageTaskID = item.taskId
         }
         if row.nativeStyle == .process {
@@ -362,7 +362,7 @@ struct ConversationNativeRowBuilder {
                 row.forkItemID = nil
                 row.deletableMessageID = nil
                 row.queuedMessageTaskID = nil
-            } else if item.withdrawalAvailable == true || item.deletionAvailable == true || ["queued","paused"].contains(item.userMessageStatus ?? "") {
+            } else if item.withdrawalAvailable == true || item.deletionAvailable == true || isQueuedOrPaused {
                 row.withdrawableMessageID = item.id
             }
         }
@@ -372,6 +372,11 @@ struct ConversationNativeRowBuilder {
                !item.timelineIsWithdrawn, !item.id.isEmpty, !isCollaboration, scheduledTrigger == nil,
                item.type == "userMessage" || item.type == "agentMessage" {
                 row.memorySourceItemIDs = [item.id]
+            }
+            if item.type == "agentMessage", !isCollaboration {
+                let active = ["running", "inprogress", "in_progress", "streaming"]
+                row.isStreamingReply = active.contains(item.turnStatus.lowercased())
+                    && (item.status.map { active.contains($0.lowercased()) } ?? true)
             }
             row.showsReplyActions = item.coordinationEvent == nil && item.type == "agentMessage" && item.presentationRole == "final_answer"
                 && item.messageOrigin != "scheduled_task"

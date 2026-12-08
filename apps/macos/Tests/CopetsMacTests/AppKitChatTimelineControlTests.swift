@@ -541,6 +541,31 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         }
     }
 
+    func testFirstReplyDrawsImmediatelyAndCompletionClearsPendingFade() throws {
+        let view = NativeTimelineTextView()
+        let frame = NSRect(x: 0, y: 0, width: 500, height: 400)
+        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = view
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        let manager = try XCTUnwrap(view.layoutManager as? ConversationAppendLayoutManager)
+        let first = String(repeating: "回复正文。", count: 154)
+        view.replaceMessageText(NSAttributedString(string: first), animateAppend: true)
+        XCTAssertTrue(manager.fades.isEmpty)
+        let container = try XCTUnwrap(view.textContainer)
+        manager.ensureLayout(for: container)
+        XCTAssertGreaterThan(manager.glyphRange(for: container).length, 0)
+        let complete = NSAttributedString(string: first + "追加")
+        view.replaceMessageText(complete, animateAppend: true)
+        if window.occlusionState.contains(.visible), !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            XCTAssertFalse(manager.fades.isEmpty)
+            XCTAssertEqual(manager.fades.first?.characters.location, (first as NSString).length)
+        }
+        view.replaceMessageText(complete, animateAppend: false)
+        XCTAssertTrue(manager.fades.isEmpty)
+        XCTAssertEqual(view.string, complete.string)
+    }
+
     func testStreamingSchedulePreservesClustersAndChunkTiming() {
         let manager = NativeTimelineTextView.AppendLayoutManager()
         let prefix = String(repeating: "字", count: 70) + "👩"

@@ -660,17 +660,20 @@ test("busy ordinary Session acknowledges the queued message before its backgroun
   assert.deepEqual(await scheduled.promise, ["chat", "next"]);
 });
 
-test("a repeated terminal before the Provider acknowledgement releases only its own turn", async () => {
+for (const timedOut of [false, true]) test(`a repeated terminal releases only its own turn (receipt timed out: ${timedOut})`, async () => {
   const first = Promise.withResolvers(), second = Promise.withResolvers(), both = [];
   const reference = {sessionId:"chat", providerId:"local", providerSessionId:"thread", routingVersion:1,
     bindingId:"binding", metadata:{session:{id:"chat"}}};
   const queue = createRuntimeAgentWorkQueue({
-    store:{ command:async (_method,[input])=>({task:{taskId:input.messageId}}),
+    logError:()=>{}, store:{ command:async (_method,[input])=>({task:{taskId:input.messageId}}),
       settleRuntimeQueueDispatch:async()=>{}, projectLiveMessageStart:async()=>({task:{taskId:"B"}}),
       projectLiveMessageEnd:async()=>{} },
     async sendUnifiedSessionMessage(_id,text,_source,{activeAdmission}){
       both.push(text);
-      if(text === "A") await first.promise;
+      if(text === "A") {
+        await first.promise;
+        if (timedOut) throw Object.assign(new Error("receipt timeout"), {code:"PROVIDER_DISPATCH_TIMEOUT", providerTurnId:"A"});
+      }
       const result={delivery:"accepted",turnId:text};
       activeAdmission.submitted.resolve(result);
       if(text === "B") second.resolve();
@@ -683,9 +686,15 @@ test("a repeated terminal before the Provider acknowledgement releases only its 
   await send("cancelled");
   await send("B");
   await queue.withLiveQueueRemoval("chat","cancelled",async()=>true);
-  end(); end();
+  if (!timedOut) { end(); end(); }
   first.resolve();
-  await a; await second.promise;
+  if (timedOut) {
+    await assert.rejects(a, {code:"PROVIDER_DISPATCH_TIMEOUT"});
+    queue.receiveLiveProviderEvent("local","thread",()=>({type:"turn.completed",turnId:"unrelated",bindingId:"binding",routingVersion:1}));
+    assert.deepEqual(both, ["A"]);
+    end();
+  } else await a;
+  await second.promise;
   end();
   await queue.tickAgentWorkQueue({forceDiscovery:false});
   assert.deepEqual(both,["A","B"]);

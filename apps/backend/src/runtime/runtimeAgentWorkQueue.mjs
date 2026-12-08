@@ -174,7 +174,8 @@ export function createRuntimeAgentWorkQueue({
   function finishLiveTurn(lane, entry, event) {
     publishLiveTerminal(entry.reference, event);
     const status = terminalStatus.get(event.type);
-    const persisted = entry.finished.then(() => store.projectLiveMessageEnd(lane.sessionId, entry.task.taskId,
+    // After a missing receipt the Provider event ingestion owns terminal persistence.
+    const persisted = entry.receiptTimedOut ? entry.finished.catch(() => {}) : entry.finished.then(() => store.projectLiveMessageEnd(lane.sessionId, entry.task.taskId,
       entry.reference.bindingId, entry.turnId, status));
     advanceLive(lane, persisted);
   }
@@ -200,12 +201,20 @@ export function createRuntimeAgentWorkQueue({
       submitted.reject(error);
       logError("agent-work.live-dispatch", error, {sessionId:lane.sessionId,taskId:claimed.taskId});
     });
-    submitted.promise.then(result => {
-      entry.turnId = result.turnId ?? result.turn?.id;
+    function bindTurn(turnId) {
+      if (lane.current !== entry) return;
+      entry.turnId = turnId;
       const terminal = entry.earlyEnds.get(entry.turnId);
       entry.earlyEnds.clear();
       if (terminal) finishLiveTurn(lane, entry, terminal);
-    }, error => {
+    }
+    submitted.promise.then(result => bindTurn(result.turnId ?? result.turn?.id), error => {
+      if (lane.current !== entry) return;
+      if (error.code === "PROVIDER_DISPATCH_TIMEOUT" && error.providerTurnId) {
+        entry.receiptTimedOut = true;
+        bindTurn(error.providerTurnId);
+        return;
+      }
       if (error.dispatchState === "not_sent" || error.dispatchState === "not_dispatched")
         advanceLive(lane, entry.finished.catch(() => {}));
     });
@@ -239,7 +248,7 @@ export function createRuntimeAgentWorkQueue({
 
   function releaseLiveReceiptWait(sessionId, taskId) {
     const lane = liveSessions.get(sessionId);
-    if (lane?.current?.task.taskId === taskId && !lane.current.turnId)
+    if (lane?.current?.task.taskId === taskId && (!lane.current.turnId || lane.current.receiptTimedOut))
       advanceLive(lane, lane.current.finished.catch(() => {}));
   }
 
