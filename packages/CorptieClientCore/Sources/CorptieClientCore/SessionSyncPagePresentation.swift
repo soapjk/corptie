@@ -36,7 +36,11 @@ public struct SessionSyncPagePresentation: Sendable {
             rows[index].turnStatus = Self.status(turn)
             if rows[index].type == "userMessage", rows[index].withdrawn != true {
                 switch turn.status {
-                case "running": rows[index].userMessageStatus = "processing"
+                case "running", "waiting":
+                    rows[index].userMessageStatus = "processing"
+                    rows[index].status = "processing"
+                    rows[index].processingError = nil
+                    rows[index].executionBlock = nil
                 case "queued": rows[index].userMessageStatus = "queued"
                 case "succeeded": rows[index].userMessageStatus = "consumed"
                 case "stopped": rows[index].userMessageStatus = "cancelled"
@@ -51,6 +55,8 @@ public struct SessionSyncPagePresentation: Sendable {
         for (commandID, error) in update.rejectedCommands {
             guard let messageID = update.rejectedMessageIDs[commandID] else { continue }
             if let index = rows.firstIndex(where: { $0.type == "userMessage" && ($0.id == messageID || $0.clientMessageId == messageID) }) {
+                if let turnID = rows[index].turnId, let turn = update.turns[turnID],
+                   ["running", "waiting", "succeeded", "stopped"].contains(turn.status) { continue }
                 rows[index].userMessageStatus = "failed"
                 rows[index].processingError = error.message
             }

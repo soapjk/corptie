@@ -91,15 +91,20 @@ final class SessionCommandController: ObservableObject {
         if sendFailures[sessionID] == message { return }
         sendFailures[sessionID] = message
     }
-    func reconcileSendFailure(sessionID: String, items: [CodexThreadItem]) {
-        guard let id = failedMessageIDs[sessionID],
-              let item = items.first(where: { $0.id == id }),
-              item.sourceType != "local_submission", item.sourceType != "local_acknowledgement",
-              let status = item.userMessageStatus,
-              ["queued", "preparing", "processing", "consumed"].contains(status) else { return }
+    func clearSendFailure(sessionID: String, messageID: String) {
+        guard failedMessageIDs[sessionID] == messageID else { return }
         let previous = sendFailures[sessionID]
         setSendFailure(nil, sessionID: sessionID)
         if sendStatusMessage == previous { sendStatusMessage = nil }
+    }
+
+    func reconcileSendFailure(sessionID: String, items: [CodexThreadItem]) {
+        guard let id = failedMessageIDs[sessionID],
+              let item = items.first(where: { $0.type == "userMessage" && ($0.id == id || $0.clientMessageId == id) }),
+              item.sourceType != "local_submission", item.sourceType != "local_acknowledgement",
+              let status = item.userMessageStatus,
+              ["queued", "preparing", "processing", "consumed"].contains(status) else { return }
+        clearSendFailure(sessionID: sessionID, messageID: id)
     }
 
     @Published var scheduledTaskMutationIds = Set<String>()

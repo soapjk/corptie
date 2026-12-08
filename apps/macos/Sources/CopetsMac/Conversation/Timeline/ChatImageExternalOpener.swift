@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
     static let shared = ChatImageExternalOpener()
     private var pending = Set<URL>()
 
-    func show(_ images: [ChatTimelineImage], selected: Int) {
+    func show(_ images: [ChatTimelineImage], selected: Int, sessionID: String?) {
         guard images.indices.contains(selected), let url = images[selected].displayURL,
               pending.insert(url).inserted else { return }
         Task {
@@ -21,7 +21,11 @@ import UniformTypeIdentifiers
                 }.value
                 guard NSWorkspace.shared.open(file) else { throw CocoaError(.fileReadUnknown) }
             } catch {
-                BackendClient.shared.presentChatImageError(error)
+                if let sessionID {
+                    BackendClient.shared.reportConversationFailure(error.localizedDescription, sessionID: sessionID)
+                } else {
+                    BackendClient.shared.lastError = error.localizedDescription
+                }
             }
         }
     }

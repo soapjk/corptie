@@ -81,31 +81,6 @@ struct QuickReplyField: View {
     }
 }
 
-/// Command feedback is intentionally observed outside `DetailView`. A send
-/// transition can repaint this small label without invalidating the Timeline
-/// projection or reconstructing the AppKit scroll surface.
-struct SessionSendFailureView: View {
-    @ObservedObject private var commandState = BackendClient.shared.sessionCommandController
-    let sessionID: String
-
-    var body: some View { SessionSendFailureSurface(message: commandState.sendFailures[sessionID]) }
-}
-
-struct SessionSendFailureSurface: View {
-    let message: String?
-    var body: some View {
-        if let message, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            Text(message)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.red)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-                .padding(.bottom, 6)
-                .accessibilityIdentifier("session.send-failure")
-        }
-    }
-}
-
 struct SessionNotReadyComposerNotice: View {
     @EnvironmentObject private var backendClient: BackendClient
 

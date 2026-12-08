@@ -354,12 +354,13 @@ import XCTest
         let hasUsage: Bool
         var body: some View {
             VStack(spacing: 0) {
+                if let message { Text(message) }
                 Spacer(minLength: 0)
                 ConversationComposerDock {
                     DockMarker(name: "quick").frame(height: 30)
                 } composer: {
                     VStack(spacing: 0) {
-                        SessionSendFailureSurface(message: message)
+
                         VStack {
                             DockMarker(name: "editor").frame(height: 44)
                             HStack {
@@ -376,7 +377,7 @@ import XCTest
         }
     }
 
-    func testOnlyNonemptyNoticesSeparateQuickMessagesFromEditorAcrossContentAndWindowSizes() throws {
+    func testTimelineNoticesKeepQuickMessagesJoinedToEditorAcrossContentAndWindowSizes() throws {
         func marker(_ name: String, in view: NSView) -> NSView? {
             if view.identifier?.rawValue == name { return view }
             return view.subviews.lazy.compactMap { marker(name, in: $0) }.first
@@ -398,13 +399,7 @@ import XCTest
                         let ef = editor.convert(editor.bounds, to: host)
                         let qf = quick.convert(quick.bounds, to: host)
                         let gap = host.isFlipped ? ef.minY - qf.maxY : qf.minY - ef.maxY
-                        if message == "发送失败" {
-                            XCTAssertGreaterThan(gap, 6,
-                                "A visible notice contributes its text height plus its existing 6pt bottom padding")
-                        } else {
-                            XCTAssertEqual(gap, 0, accuracy: 0.5,
-                                "Absent and whitespace-only notices must not reserve an empty strip")
-                        }
+                        XCTAssertEqual(gap, 0, accuracy: 0.5)
                         let send = try XCTUnwrap(marker("send", in: host))
                         XCTAssertEqual(send.convert(send.bounds, to: host).maxX, width, accuracy: 0.5)
                     }

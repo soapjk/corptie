@@ -225,19 +225,11 @@ struct SessionMessageComposerSurface: View {
                     Text(L10n("正在添加图片…")).font(.caption).foregroundStyle(.secondary)
                 }
             }
-            if let error = imageImportState.errorMessage {
-                HStack(alignment: .top, spacing: 8) {
-                    Text(error).font(.callout).foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
-                    Button { imageImportState.dismissError() } label: {
-                        Image(systemName: "xmark")
-                    }
-                    .buttonStyle(.plain)
-                    .help(L10n("关闭图片导入提示"))
-                    .accessibilityLabel(L10n("关闭图片导入提示"))
-                }
-                .accessibilityIdentifier("composer-image-import-error")
+        }
+        .onChange(of: imageImportState.errorMessage) { _, reason in
+            if let reason {
+                backendClient.reportConversationFailure(reason, sessionID: sessionId)
+                imageImportState.dismissError()
             }
         }
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)

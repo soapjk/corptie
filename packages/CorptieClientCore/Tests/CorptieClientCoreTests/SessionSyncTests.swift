@@ -113,6 +113,19 @@ struct SessionSyncTests {
         #expect(try SessionSyncPagePresentation(update).messages.map(\.id) == ["u"])
     }
 
+    @Test func retriedMessageUsesItsOwnRunningTurnOverStaleRejection() throws {
+        var update = SessionViewUpdate(sessionID: "session")
+        let message = try json(#"{"id":"u","clientMessageId":"local","type":"userMessage","text":"","turnId":"t","status":"failed","processingError":"old"}"#).decode(ClientMessage.self)
+        update.messages = [message]
+        update.rejectedCommands["command"] = .init(code: "FAILED", message: "old", retryable: true)
+        update.rejectedMessageIDs["command"] = "local"
+        #expect(try SessionSyncPagePresentation(update).messages.first?.userMessageStatus == "failed")
+        update.turns["t"] = .init(turnID: "t", status: "running", outcomeSummary: nil, error: nil, finalMessageIDs: [])
+        let row = try #require(SessionSyncPagePresentation(update).messages.first)
+        #expect(UserMessageProcessingState(authoritativeValue: row.userMessageStatus, legacyStatus: row.status) == .processing)
+        #expect(row.processingError == nil)
+    }
+
     @Test func mandatoryUnknownOpRollsBackWholeFrame() throws {
         var projection = SessionSyncProjection(id: "a")
         projection.view.revision = "999999999999999999999"

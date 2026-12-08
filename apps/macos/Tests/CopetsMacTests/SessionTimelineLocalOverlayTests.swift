@@ -93,6 +93,18 @@ final class SessionTimelineLocalOverlayTests: XCTestCase {
         XCTAssertEqual(retained, reconciled)
     }
 
+    func testSessionFailureWithoutMessageProducesAnExecutionCard() {
+        let fixture = ChatPerformanceFixture.make(configuration: .init(turnCount: 1, rawItemCount: 3, longMessageCharacters: 32))
+        let overlay = SessionTimelineLocalOverlay()
+        let detail = overlay.recordFailure("offline", for: fixture.session, detail: nil)
+        let entries = ConversationTimeline.entriesForTurn(detail.items)
+        XCTAssertEqual(entries.count, 1)
+        XCTAssertTrue(entries.first?.isProcessGroup == true)
+        XCTAssertEqual(detail.items.first?.text, "offline")
+        XCTAssertEqual(overlay.applyingFailures(to: detail, sessionID: fixture.session.id).items, detail.items)
+        XCTAssertEqual(overlay.applyingFailures(to: fixture.detail, sessionID: "other"), fixture.detail)
+    }
+
     func testSendPublishesProcessingSynchronouslyAndRejectionRemovesOnlyTheLocalRow() async throws {
         try await assertSubmissionOutcome(rejected: true)
     }
@@ -126,7 +138,8 @@ final class SessionTimelineLocalOverlayTests: XCTestCase {
             XCTAssertEqual(current.items.last?.sourceType, "local_submission")
             for _ in 0..<500 where callbacks.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
             XCTAssertEqual(callbacks, ["rejected"])
-            XCTAssertEqual(current.items.last?.sourceType, "local_delivery_failed")
+            XCTAssertTrue(current.items.contains { $0.sourceType == "local_delivery_failed" })
+            if !rejected { XCTAssertTrue(current.items.contains { $0.sourceType == "local_session_error" }) }
             XCTAssertNotNil(commands.sendFailures[fixture.session.id])
             for _ in 0..<100 {
                 if !(try await outbox.all()).isEmpty { break }

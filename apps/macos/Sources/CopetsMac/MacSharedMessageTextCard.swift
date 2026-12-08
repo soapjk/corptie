@@ -354,7 +354,7 @@ struct MacSharedMessageTextCard: View {
                         baseDirectory: baseDirectory, toggle: row.expandableTurnId == nil ? nil : toggle, hasVirtualChildren: row.hasVirtualProcessChildren)
                 }
                 else {
-                    MacOrdinaryMessageCardRegion(messageID: row.id, style: row.nativeStyle,
+                    MacOrdinaryMessageCardRegion(messageID: row.id, sessionID: row.sessionID, style: row.nativeStyle,
                         isCommentary: row.isCommentary, surfaceRole: row.contentSurfaceRole,
                         contentTopInset: row.contentTopInset,
                         cardWidth: layout.cardWidth, text: layout.attributedText, blocks: layout.richBlocks,
@@ -400,6 +400,7 @@ struct MacSharedMessageTextCard: View {
 
 private struct MacOrdinaryMessageCardRegion: View {
     let messageID: String
+    let sessionID: String?
     let style: AppKitChatTimelineRow.NativeStyle
     let isCommentary: Bool
     let surfaceRole: ConversationSurfaceRole
@@ -448,7 +449,7 @@ private struct MacOrdinaryMessageCardRegion: View {
             if let reply { ConversationMessageReplySummary(label: reply.label) { performAction(reply) } }
         } images: {
             if !images.isEmpty {
-                MacMessageAttachmentStrip(images: images, layout: imageLayout, geometryChanged: onImageGeometryChanged)
+                MacMessageAttachmentStrip(sessionID: sessionID, images: images, layout: imageLayout, geometryChanged: onImageGeometryChanged)
             }
         } prose: { _ in
                 MacMessageProseRegion(text: text, blocks: blocks, animatesAppend: style == .agent,
@@ -525,6 +526,7 @@ private struct MacOrdinaryMessageCardRegion: View {
 }
 
 private struct MacMessageAttachmentStrip: View {
+    let sessionID: String?
     let images: [ChatTimelineImage]
     let layout: MessageImageGalleryLayout.Layout
     let geometryChanged: () -> Void
@@ -536,7 +538,7 @@ private struct MacMessageAttachmentStrip: View {
                     initialGeometry: images[index].geometry, index: index,
                     size: frame.size, fits: true,
                     extraCount: index == 3 ? max(0, images.count - 4) : 0,
-                    open: { ChatImageExternalOpener.shared.show(images, selected: index) },
+                    open: { ChatImageExternalOpener.shared.show(images, selected: index, sessionID: sessionID) },
                     geometryChanged: geometryChanged)
                     .offset(x: frame.minX, y: frame.minY)
             }
