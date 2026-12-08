@@ -50,6 +50,18 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
     private struct RefreshProbeRow: Identifiable { let id: String }
     private final class RefreshProbe { var configurations = 0 }
 
+    func testExpandedCardKeepsSharedHoverWhenPointerEntersChildBeforeLeavingParent() {
+        let hover = ConsoleCardHoverState()
+        hover.setHovered(true, row: "parent")
+        hover.setHovered(true, row: "last-child")
+        hover.setHovered(false, row: "parent")
+        XCTAssertEqual(hover.rowID, "last-child")
+        XCTAssertEqual(ConsoleSessionCardSurface.shadowColor(selected: true, hovered: true),
+                       ConsoleSessionCardSurface.shadowColor(selected: true, hovered: false))
+        hover.setHovered(false, row: "last-child")
+        XCTAssertNil(hover.rowID)
+    }
+
     func testPeerChatAndProjectHeadingsHaveTheSameNativeLeadingEdge() throws {
         _ = NSApplication.shared
         let groups: [ConsoleNativeOutlineGroup<RefreshProbeRow>] = [

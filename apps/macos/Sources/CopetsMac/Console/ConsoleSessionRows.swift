@@ -287,7 +287,7 @@ struct ConsoleSessionListItem: View {
     }
 
     @ViewBuilder private var statusContents: some View {
-        if task?.hasPendingScheduledWake == true {
+        if session?.hasPendingScheduledWake == true || task?.hasPendingScheduledWake == true {
             ConsoleScheduledWakeIcon()
         }
         if (session?.mailboxPendingCount ?? 0) > 0 {
@@ -311,9 +311,9 @@ struct ConsoleSessionListItem: View {
         } else if task?.parentTaskId != nil || [.waitingForInput, .paused, .failed].contains(sessionActivity) {
             activityIndicator
         }
-        if session?.hasRunningRequestShadow == true {
-            activityCapsule(L10n("Shadow"), color: Color(red: 0.02, green: 0.43, blue: 0.45),
-                            description: L10n("A request shadow is processing your message"))
+        if let count = session?.runningRequestShadowCount, count > 0 {
+            activityCapsule(String(count), color: Color(red: 0.02, green: 0.43, blue: 0.45),
+                            description: L10nFormat("%lld request shadows running", count))
         }
         if runningChildren > 0 {
             activityCapsule(String(runningChildren), color: .purple,

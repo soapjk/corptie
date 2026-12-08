@@ -2251,6 +2251,7 @@
 "Choose another scope or clear the current filters." = "可选择其他范围或清除当前筛选。";
 "500 memories loaded. Narrow the search to continue browsing." = "已加载 500 条记忆，请缩小搜索范围以继续浏览。";
 "Back to list" = "返回列表";
+"Resources and audit" = "资源与审计";
 "More actions" = "更多操作";
 "Select a memory" = "选择一条记忆";
 "Read its content, scope and source evidence." = "查看记忆的正文、适用范围与来源依据。";
@@ -2815,6 +2816,7 @@
 
 "No line diff available" = "此项没有可展示的逐行差异。";
 
+"%lld request shadows running" = "%lld 个请求影子正在运行";
 "%lld subtasks running" = "%lld 个子任务正在处理";
 
 "正在保存配置…" = "正在保存配置…";

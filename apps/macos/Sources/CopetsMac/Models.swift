@@ -98,6 +98,7 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
     var boundParentTaskId: String? = nil
     var shadowOwnerSessionId: String? = nil
     var hasRunningRequestShadow = false
+    var runningRequestShadowCount = 0
     var verificationPause: ClientVerificationPause? = nil
     let id: String
     let title: String
@@ -227,7 +228,7 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
         case sessionPurpose
         case boundParentTaskId
         case shadowOwnerSessionId
-        case hasRunningRequestShadow
+        case hasRunningRequestShadow, runningRequestShadowCount
         case verificationPause
         case id
         case title
@@ -276,6 +277,7 @@ extension TaskSession {
         sessionPurpose = try values.decodeIfPresent(SessionPurpose.self, forKey: .sessionPurpose)
         shadowOwnerSessionId = try values.decodeIfPresent(String.self, forKey: .shadowOwnerSessionId)
         hasRunningRequestShadow = try values.decodeIfPresent(Bool.self, forKey: .hasRunningRequestShadow) ?? false
+        runningRequestShadowCount = try values.decodeIfPresent(Int.self, forKey: .runningRequestShadowCount) ?? (hasRunningRequestShadow ? 1 : 0)
         verificationPause = try values.decodeIfPresent(ClientVerificationPause.self, forKey: .verificationPause)
         id = try values.decode(String.self, forKey: .id)
         title = try values.decode(String.self, forKey: .title)

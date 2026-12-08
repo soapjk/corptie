@@ -107,6 +107,7 @@ public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
     public var syncRevision: String? = nil
     public var executionTurn: ConversationExecutionTurn? = nil
     public var hasRunningRequestShadow = false
+    public var runningRequestShadowCount = 0
     public var verificationPause: ClientVerificationPause? = nil
     public let summary: String?
     public let id: String
@@ -129,7 +130,7 @@ public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
     enum CodingKeys: String, CodingKey {
         case sessionPurpose, syncRevision
         case id, logicalSessionId, title, projectId, taskId, sessionKind, executionStatus, activityStatus, summary
-        case hasRunningRequestShadow
+        case hasRunningRequestShadow, runningRequestShadowCount
         case lastAgentMessageSequence, lastReadMessageSequence, lastMessageAt, updatedAt, verificationPause, executionTurn
     }
     public init(from decoder: Decoder) throws {
@@ -138,6 +139,7 @@ public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
         executionTurn = try container.decodeIfPresent(ConversationExecutionTurn.self, forKey: .executionTurn)
         sessionPurpose = try container.decodeIfPresent(SessionPurpose.self, forKey: .sessionPurpose)
         hasRunningRequestShadow = try container.decodeIfPresent(Bool.self, forKey: .hasRunningRequestShadow) ?? false
+        runningRequestShadowCount = try container.decodeIfPresent(Int.self, forKey: .runningRequestShadowCount) ?? (hasRunningRequestShadow ? 1 : 0)
         verificationPause = try container.decodeIfPresent(ClientVerificationPause.self, forKey: .verificationPause)
         id = try container.decode(String.self, forKey: .id)
         logicalSessionId = try container.decodeIfPresent(String.self, forKey: .logicalSessionId)

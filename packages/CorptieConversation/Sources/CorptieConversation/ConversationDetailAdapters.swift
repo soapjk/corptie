@@ -72,6 +72,7 @@ public enum ConversationReferenceOperation: String, Identifiable {
     let resident: Resident
     let turnSnapshot: ClientTurnSummary?
     let referenceManagement: ConversationReferenceManagement?
+    let manageMemory: (@MainActor () -> Void)?
     let openArtifact: ((ClientResourceFocus) -> Void)?
     let openSession: ((String) -> Void)?
     public init(configuration: ClientDetailConfiguration? = nil, providerIcon: Image? = nil,
@@ -83,6 +84,7 @@ public enum ConversationReferenceOperation: String, Identifiable {
                 onWorktreeJob: @escaping @MainActor (ClientWorktreeJob) -> Void,
                 resident: Resident, turnSnapshot: ClientTurnSummary? = nil,
                 referenceManagement: ConversationReferenceManagement? = nil,
+                manageMemory: (@MainActor () -> Void)? = nil,
                 openArtifact: ((ClientResourceFocus) -> Void)? = nil,
                 openSession: ((String) -> Void)? = nil) {
         self.providerIcon = providerIcon
@@ -91,6 +93,7 @@ public enum ConversationReferenceOperation: String, Identifiable {
         self.worktreeAPI = worktreeAPI; self.onWorktreeJob = onWorktreeJob; self.resident = resident
         self.turnSnapshot = turnSnapshot
         self.referenceManagement = referenceManagement
+        self.manageMemory = manageMemory
         self.openArtifact = openArtifact
         self.openSession = openSession
     }

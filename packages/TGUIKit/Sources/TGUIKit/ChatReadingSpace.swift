@@ -554,6 +554,33 @@ public final class ChatReadingSpace {
         return max(0, floor(viewport - ChatReadingSpace.gap - base() - below - slack))
     }
 
+    /// Settle a streaming text revision at its final geometry in one transaction.
+    /// Nested table changes share the same pre-update viewport reference.
+    public func performStreamingUpdate(_ change: () -> Void) {
+        guard performing == 0, let table else {
+            change()
+            return
+        }
+        performing += 1
+        defer { performing -= 1 }
+        let reference = capture(at: CACurrentMediaTime())
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        cancelGlides()
+        change()
+        update()
+        if !table.clipView.isAnimateScrolling {
+            if reference.atBottom {
+                scrollToBottom()
+            } else if let row = reference.rows.first(where: { $0.visible && modelTop($0.id) != nil }),
+                      let top = modelTop(row.id) {
+                pin(by: row.top - top)
+            }
+        }
+        _ = table.takeRowContentChanges()
+        CATransaction.commit()
+    }
+
     public func perform(at time: CFTimeInterval? = nil, _ change: () -> Void) {
         if performing > 0 {
             change()

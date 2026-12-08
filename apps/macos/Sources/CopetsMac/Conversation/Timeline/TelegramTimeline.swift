@@ -413,8 +413,18 @@ struct TelegramTimeline: NSViewRepresentable {
             let additions = inserted.reversed().map { (next.count - $0.0, $0.1) }
             let replacements = updated.reversed().map { (next.count - $0.0, $0.1) }
             if !removals.isEmpty || !additions.isEmpty || !replacements.isEmpty {
-                table.merge(with: TableUpdateTransition(deleted: removals, inserted: additions, updated: replacements,
-                    state: atBottom && disclosureRevision == state.disclosureRevision ? .down(false) : .saveVisible(.upper, false)))
+                let streamingOnly = !newSession && !presentationChanged && disclosureRevision == state.disclosureRevision
+                    && removals.isEmpty && additions.isEmpty && updated.allSatisfy { index, _ in
+                        next[index].isStreamingReply || old[index].isStreamingReply
+                    }
+                if streamingOnly, let reading = state.readingSpace {
+                    reading.performStreamingUpdate {
+                        table.merge(with: TableUpdateTransition(deleted: [], inserted: [], updated: replacements, state: .none(nil)))
+                    }
+                } else {
+                    table.merge(with: TableUpdateTransition(deleted: removals, inserted: additions, updated: replacements,
+                        state: atBottom && disclosureRevision == state.disclosureRevision ? .down(false) : .saveVisible(.upper, false)))
+                }
             }
             if input.awaitsFirstSubmission,
                let user = inserted.first(where: { next[$0.0].nativeStyle == .user }) {

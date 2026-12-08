@@ -66,7 +66,7 @@ struct ConversationNativeBusinessDetail: View {
             ForEach(snapshot, id: \.id) { state in
                 Group {
                     if state.card.loadState == "error" {
-                        NativeBusinessCard(state: state, api: api, store: store, commandStore: operationStore, activity: activity, actions: actions, references: adapters.referenceManagement, openArtifact: adapters.openArtifact, projectID: context.projectID,
+                        NativeBusinessCard(state: state, api: api, store: store, commandStore: operationStore, activity: activity, actions: actions, references: adapters.referenceManagement, manageMemory: adapters.manageMemory, openArtifact: adapters.openArtifact, projectID: context.projectID,
                             isSubmitting: { isSubmitting(state.id, $0) }, canCommand: { canCommand(state.id, $0) }, perform: { perform(state.id, $0, $1) }, retry: { Task { await refresh() } })
                             .environment(\.detailSectionPrefix, state.id)
                     } else {
@@ -123,7 +123,7 @@ struct ConversationNativeBusinessDetail: View {
                 presentationState: renderState?.worktree, activity: activity, openParent: adapters.openSession)
                 .disabled(!store.isCurrent)
         default:
-            NativeBusinessCard(state: state, api: api, store: store, commandStore: operationStore, activity: activity, actions: actions, references: adapters.referenceManagement, openArtifact: adapters.openArtifact, projectID: context.projectID,
+            NativeBusinessCard(state: state, api: api, store: store, commandStore: operationStore, activity: activity, actions: actions, references: adapters.referenceManagement, manageMemory: adapters.manageMemory, openArtifact: adapters.openArtifact, projectID: context.projectID,
                 isSubmitting: { isSubmitting(state.id, $0) }, canCommand: { canCommand(state.id, $0) }, perform: { perform(state.id, $0, $1) }, retry: { Task { await refresh() } })
         }
     }
@@ -160,6 +160,7 @@ private struct NativeBusinessCard: View {
     let activity: ConversationDetailPresentationActivity?
     let actions: ConversationDetailActions?
     let references: ConversationReferenceManagement?
+    let manageMemory: (@MainActor () -> Void)?
     let openArtifact: ((ClientResourceFocus) -> Void)?
     let projectID: String?
     let isSubmitting: (String) -> Bool
@@ -207,6 +208,11 @@ private struct NativeBusinessCard: View {
         ConversationDetailModuleCard(title: title, systemImage: symbol, headerActions: {
             ForEach(card.actions.filter { card.kind != "taskInfo" && card.loadState != "error" && $0.kind == "navigation" && $0.operation == "editor.open" && $0.target?.resourceType == "task" }) { action in
                 NativeBusinessNavigation(action: action, symbol: "square.and.pencil", actions: actions)
+            }
+            if card.kind == "memoryHits", let manageMemory {
+                Button("管理", action: manageMemory)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("记忆管理")
             }
             if card.kind == "contextReferences", let references {
                 Menu {

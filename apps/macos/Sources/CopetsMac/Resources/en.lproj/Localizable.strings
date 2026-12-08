@@ -2456,6 +2456,7 @@
 "关闭交付记录提醒" = "Dismiss delivery notice";
 "Could not start Corptie." = "Could not start Corptie.";
 
+"%lld request shadows running" = "Running request shadows: %lld";
 "%lld subtasks running" = "Running subtasks: %lld";
 
 "正在保存配置…" = "Saving configuration…";

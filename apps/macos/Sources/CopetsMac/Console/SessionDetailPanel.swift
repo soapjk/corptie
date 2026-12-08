@@ -191,11 +191,7 @@ struct SessionDetailPanel: View {
                     SessionAbilityPanel(sessionID: session.id, logicalSessionID: session.external?.logicalSessionId)
                 }
             } management: {
-                if richDetailReady == true {
-                    ConversationDetailResourceMenu(canAddReference: canManageReferences, canOpenResources: isPresentationActive,
-                        addReference: { beginAddingReference(.webURL) }, manageMemory: memoryManagementAction,
-                        openResources: { AppTabRouter.shared.selectTab(.resources) })
-                } else if richDetailReady == false { nativeDetailContent }
+                if richDetailReady == false { nativeDetailContent }
             } checklist: {
                 if let taskID = session.taskId {
                     TaskExecutionChecklistDetailCard(taskID: taskID, width: railWidth - 28,
@@ -251,6 +247,7 @@ struct SessionDetailPanel: View {
             }, resident: .init(taskTitle: task?.title ?? "", projectName: project?.name ?? "", projectDescription: project?.description ?? ""),
             referenceManagement: .init(addKinds: ConversationReferenceAddKind.allCases, canAdd: canManageReferences,
                 add: beginAddingReference, operations: referenceOperations, perform: performReferenceOperation),
+            manageMemory: isPresentationActive ? memoryManagementAction : nil,
             openArtifact: { guard isPresentationActive else { return }; AppTabRouter.shared.openResource($0) },
             openSession: { id in
                 guard isPresentationActive,let target=residentDetailSessionID(id) else { return }
