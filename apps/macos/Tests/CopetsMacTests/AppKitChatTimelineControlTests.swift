@@ -285,6 +285,92 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         XCTAssertEqual(list.rect(ofRow: history.count - 20).midY, clip.bounds.midY, accuracy: 1)
     }
 
+    func testTelegramContinuousStreamingGeometryAtBottomAndWhileReading() async throws {
+        var rows = (0..<24).map { row(id: "stream-history-\($0)", text: "历史正文 \($0) " + String(repeating: "阅读内容 ", count: 12), showsHeader: false) }
+        var reply = row(id: "stream-tail", text: "开始", showsHeader: false)
+        reply.isStreamingReply = true
+        rows.append(reply)
+        var follows = true
+        let binding = Binding(get: { follows }, set: { follows = $0 })
+        func page(_ snapshot: [AppKitChatTimelineRow]) -> some View {
+            AppKitChatTimelineView(sessionID: "continuous-geometry", rows: snapshot, scrollToBottomRevision: 0,
+                followsLatest: binding, onToggleExpansion: { _ in }).frame(width: 420, height: 320)
+        }
+        func findTable(_ view: NSView) -> NSTableView? {
+            if let table = view as? NSTableView { return table }
+            return view.subviews.lazy.compactMap { findTable($0) }.first
+        }
+        let host = NSHostingView(rootView: page(rows))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 320),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        window.layoutIfNeeded()
+        await settleMainQueue()
+        let table = try XCTUnwrap(findTable(host))
+        let clip = try XCTUnwrap(table.enclosingScrollView?.contentView)
+        func tailIndex() throws -> Int {
+            try XCTUnwrap((0..<table.numberOfRows).first { index in
+                let view = table.rowView(atRow: index, makeIfNecessary: true) as? TableRowView
+                return view?.item?.stableId == AnyHashable("stream-tail")
+            })
+        }
+        let initialHeight = table.rect(ofRow: try tailIndex()).height
+        for reading in [false, true] {
+            if reading {
+                clip.scroll(to: CGPoint(x: 0, y: max(0, (table.bounds.height - clip.bounds.height) / 2)))
+                table.enclosingScrollView?.reflectScrolledClipView(clip)
+                await settleMainQueue()
+            }
+            let visible = table.rows(in: table.visibleRect)
+            let anchor = visible.location + min(1, max(0, visible.length - 1))
+            let offset = table.rect(ofRow: anchor).minY - clip.bounds.minY
+            for chunk in 1...16 {
+                let text = rows.last!.nativeText + " 连续追加 \(chunk) " + String(repeating: "固定宽度自然换行正文 ", count: 8)
+                var next = row(id: "stream-tail", revision: rows.last!.contentRevision + 1, text: text, showsHeader: false)
+                next.isStreamingReply = true
+                rows[rows.count - 1] = next
+                host.rootView = page(rows)
+                window.layoutIfNeeded()
+                await settleMainQueue()
+                if reading {
+                    XCTAssertEqual(table.rect(ofRow: anchor).minY - clip.bounds.minY, offset, accuracy: 1)
+                } else {
+                    let bottom = clip.isFlipped ? max(0, table.bounds.height - clip.bounds.height) : 0
+                    XCTAssertEqual(clip.bounds.minY, bottom, accuracy: 1)
+                }
+                let settledY = clip.bounds.minY
+                XCTAssertNil(table.layer?.animation(forKey: "readingSpaceGlide"))
+                let visibleRange = table.rows(in: table.visibleRect)
+                for index in visibleRange.location..<NSMaxRange(visibleRange) {
+                    XCTAssertNil(table.rowView(atRow: index, makeIfNecessary: false)?.layer?.animation(forKey: "readingSpaceRowGlide"))
+                }
+                for _ in 0..<4 {
+                    try await Task.sleep(nanoseconds: 16_000_000)
+                    window.layoutIfNeeded()
+                    XCTAssertEqual(clip.bounds.minY, settledY, accuracy: 1, "Delayed viewport rebound")
+                }
+            }
+            if !reading {
+                XCTAssertGreaterThan(table.rect(ofRow: try tailIndex()).height, initialHeight + 100)
+                let tailView = table.rowView(atRow: try tailIndex(), makeIfNecessary: true) as? TableRowView
+                if let item = tailView?.item {
+                    for child in Mirror(reflecting: item).children where child.label == "row" {
+                        if let model = child.value as? AppKitChatTimelineRow {
+                            let layout = NativeTimelineLayoutCache.shared.intrinsicContent(for: model, columnWidth: 420, skin: .codexFlat)
+                            print("STREAM_MODEL chars=\(model.nativeText.count) revision=\(model.contentRevision) attributed=\(layout.attributedText.length) cardWidth=\(layout.cardWidth) textSize=\(NativeTextKitLayout.size(of: layout.attributedText, width: layout.cardWidth - 20))")
+                        }
+                    }
+                }
+                print("STREAM_TABLE rows=\(table.numberOfRows) bounds=\(table.bounds) clip=\(clip.bounds) flipped=\(clip.isFlipped)")
+                print("STREAM_GROWTH: initial=\(initialHeight) final=\(table.rect(ofRow: try tailIndex()).height)")
+            }
+        }
+        print("STREAM_GEOMETRY: sampled 420x320, 16 bottom + 16 history chunks")
+    }
+
     func testTelegramStreamingReplySkipsVerticalUpdateAnimation() async throws {
         func timeline(_ reply: AppKitChatTimelineRow) -> some View {
             AppKitChatTimelineView(sessionID: "stream", rows: [reply], scrollToBottomRevision: 0,
@@ -312,6 +398,8 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         await settleMainQueue()
         let mounted = try XCTUnwrap(list.rowView(atRow: 1, makeIfNecessary: true) as? TableRowView)
         let item = try XCTUnwrap(mounted.item)
+        XCTAssertNil(list.layer?.animation(forKey: "readingSpaceGlide"))
+        XCTAssertNil(mounted.layer?.animation(forKey: "readingSpaceRowGlide"))
         XCTAssertFalse(mounted.canAnimateUpdate(item))
         XCTAssertGreaterThan(list.rect(ofRow: 1).height, firstHeight)
     }

@@ -220,6 +220,9 @@ struct SessionConversationHeaderSurface: View {
 
                     Menu {
                         headerActionMenu
+                        Button(L10n("Resources and audit"), systemImage: "doc.text.magnifyingglass") {
+                            AppTabRouter.shared.selectTab(.resources)
+                        }
                     } label: {
                         Image(systemName: "ellipsis")
                             .font(.system(size: 13, weight: .semibold))
@@ -229,8 +232,8 @@ struct SessionConversationHeaderSurface: View {
                     .menuIndicator(.hidden)
                     .frame(width: 28, height: 28)
 
-                    .help(L10n("Open workspace"))
-                    .accessibilityLabel(L10n("Open workspace"))
+                    .help(L10n("More actions"))
+                    .accessibilityLabel(L10n("More actions"))
                     .accessibilityIdentifier("session.detail.actions")
                 }
             }

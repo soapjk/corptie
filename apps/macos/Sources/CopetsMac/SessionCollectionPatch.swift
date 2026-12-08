@@ -145,7 +145,7 @@ enum SessionCollectionDiffer {
             || previous.sessionKind != next.sessionKind
             || previous.projectId != next.projectId
             || previous.boundParentTaskId != next.boundParentTaskId
-            || previous.hasRunningRequestShadow != next.hasRunningRequestShadow
+            || previous.runningRequestShadowCount != next.runningRequestShadowCount
             || previous.shadowOwnerSessionId != next.shadowOwnerSessionId
             || previous.sessionPurpose != next.sessionPurpose
             || previous.taskId != next.taskId

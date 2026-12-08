@@ -118,6 +118,7 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
         var children: [Node] = []
         weak var owner: Node?
         weak var parentRow: Node?
+        lazy var cardHover = ConsoleCardHoverState()
         var loadedRevision: Int?
         init(id: String) { self.id = id }
     }
@@ -242,7 +243,8 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
                     ancestor = parentRow
                 }
                 return AnyView(parent.rowContent(row)
-                    .environment(\.consoleCardPosition, ConsoleCardPosition(depth: depth, endsGroup: endsGroup))
+                    .environment(\.consoleCardPosition, ConsoleCardPosition(rootID: ancestor.id, rowID: node.id,
+                        hover: ancestor.cardHover, depth: depth, endsGroup: endsGroup))
                     .environment(\.consoleTrailingDisclosure, disclosure)
                     .id(node.id).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading))
             }

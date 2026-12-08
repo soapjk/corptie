@@ -9,8 +9,8 @@ export function sessionProjectionSelectSQL() {
     projection_task.current_session_id AS mode_owner_session_id,
     (SELECT sh.main_session_id FROM coordination_shadow_sessions sh WHERE sh.shadow_session_id=projection_logical.logical_session_id) AS projection_summary_owner,
     (SELECT rq.main_session_id FROM coordination_requests rq WHERE rq.shadow_session_id=projection_logical.logical_session_id) AS projection_request_owner,
-    EXISTS (SELECT 1 FROM coordination_requests rq
-      WHERE rq.main_session_id=projection_logical.logical_session_id AND rq.status='running') AS has_running_request_shadow,
+    (SELECT COUNT(*) FROM coordination_requests rq
+      WHERE rq.main_session_id=projection_logical.logical_session_id AND rq.status='running') AS running_request_shadow_count,
     projection_logical.logical_session_id AS projection_logical_session_id,
     projection_logical.transition_state AS projection_transition_state,
     projection_logical.routing_version AS projection_routing_version,
