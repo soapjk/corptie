@@ -570,10 +570,8 @@ private struct FailedMessageResendButton: View {
         Button {
             if resend == nil, let showFailure { showFailure() } else { confirming = true }
         } label: {
-            UserMessageStatusGlyph(status: Self.failureStatus)
-                .frame(width: UserMessageStatusIcon.symbolSize, height: UserMessageStatusIcon.symbolSize)
-                .frame(width: 22, height: 22)
-                .contentShape(Rectangle())
+            UserMessageStatusIcon(status: Self.failureStatus)
+                .contentShape(Rectangle().inset(by: -3))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(resend == nil ? Text("请求未完成") : Text("发送失败，重发消息"))
