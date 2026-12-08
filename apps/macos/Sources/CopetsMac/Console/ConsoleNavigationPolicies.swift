@@ -41,6 +41,12 @@ struct ConsoleSessionCardSurface: ViewModifier {
     let open: () -> Void
     @State private var isHovering = false
 
+    private var shadowColor: Color {
+        if isSelected { return Color(red: 0.04, green: 0.42, blue: 0.20).opacity(0.95) }
+        if isHovering { return Color(red: 0.32, green: 0.77, blue: 0.43).opacity(0.85) }
+        return .black.opacity(0.16)
+    }
+
     @Environment(\.consoleCardPosition) private var position
 
     func body(content: Content) -> some View {
@@ -52,8 +58,8 @@ struct ConsoleSessionCardSurface: ViewModifier {
             .padding(.leading, CGFloat(min(position.depth, 4)) * 12)
             .environment(\.consoleSessionCardHandlesFeedback, true)
             .background {
-                shape.fill(isSelected || isHovering ? Color(white: 0.88) : .white)
-                    .shadow(color: .black.opacity(0.16), radius: 2, y: 1)
+                shape.fill(.white)
+                    .shadow(color: shadowColor, radius: 2, y: 1)
                     .contentShape(shape)
                     .onTapGesture(perform: open)
                     .accessibilityHidden(true)
