@@ -234,7 +234,6 @@ private struct ReplyActions: NSViewRepresentable {
 private struct MessageTextSelectionIdentity: Equatable {
     let sessionID: String?
     let rowID: String
-    let insertionTime: CFTimeInterval?
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.sessionID == rhs.sessionID && lhs.rowID == rhs.rowID }
 }
@@ -355,7 +354,7 @@ struct MacSharedMessageTextCard: View {
                 }
                 else {
                     MacOrdinaryMessageCardRegion(messageID: row.id, sessionID: row.sessionID, style: row.nativeStyle,
-                        isCommentary: row.isCommentary, surfaceRole: row.contentSurfaceRole,
+                        isCommentary: row.isCommentary, isStreamingReply: row.isStreamingReply, surfaceRole: row.contentSurfaceRole,
                         contentTopInset: row.contentTopInset,
                         cardWidth: layout.cardWidth, text: layout.attributedText, blocks: layout.richBlocks,
                         imageLayout: layout.imageLayout, images: row.images, actions: row.actions,
@@ -392,7 +391,7 @@ struct MacSharedMessageTextCard: View {
         }
         .environment(\.conversationSkin, skin)
         .environment(\.messageTextSelectionIdentity, MessageTextSelectionIdentity(
-            sessionID: row.sessionID, rowID: row.id, insertionTime: row.liveInsertionTime))
+            sessionID: row.sessionID, rowID: row.id))
         .environment(\.messageTextContextMenu, contextMenu)
     }
 
@@ -403,6 +402,7 @@ private struct MacOrdinaryMessageCardRegion: View {
     let sessionID: String?
     let style: AppKitChatTimelineRow.NativeStyle
     let isCommentary: Bool
+    let isStreamingReply: Bool
     let surfaceRole: ConversationSurfaceRole
     let contentTopInset: CGFloat
     let cardWidth: CGFloat
@@ -452,7 +452,7 @@ private struct MacOrdinaryMessageCardRegion: View {
                 MacMessageAttachmentStrip(sessionID: sessionID, images: images, layout: imageLayout, geometryChanged: onImageGeometryChanged)
             }
         } prose: { _ in
-                MacMessageProseRegion(text: text, blocks: blocks, animatesAppend: style == .agent,
+                MacMessageProseRegion(text: text, blocks: blocks, animatesAppend: isStreamingReply,
                     width: cardWidth - 20,
                     baseDirectory: baseDirectory, contextMenu: contextMenu)
                     .fixedSize(horizontal: false, vertical: true)
@@ -948,7 +948,7 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
     func reflow(_ row: AppKitChatTimelineRow, availableWidth: CGFloat) -> TimelineCellReflow {
         guard self.row?.id == row.id, self.row?.sessionID == row.sessionID,
               self.row?.contentRevision == row.contentRevision, self.row?.replyIdentity == row.replyIdentity,
-              self.row?.memoryMarkers == row.memoryMarkers,
+              self.row?.isStreamingReply == row.isStreamingReply, self.row?.memoryMarkers == row.memoryMarkers,
               representedImageGeometries == row.imageGeometries else { return .needsContent }
         let typography = row.readingTypography(skin.typography(for: row.nativeStyle == .user ? .user : .assistant))
         let sameStyle = measuredLayout?.typography == typography
@@ -1192,6 +1192,8 @@ struct MeasuredMessageText: NSViewRepresentable {
         if view.textContainer?.maximumNumberOfLines != maximumLines { view.textContainer?.maximumNumberOfLines = maximumLines }
         let mode: NSLineBreakMode = maximumLines > 0 ? .byTruncatingTail : .byWordWrapping
         if view.textContainer?.lineBreakMode != mode { view.textContainer?.lineBreakMode = mode }
+        let canAnimate = animatesAppend && selectionIdentity != nil && context.coordinator.selectionIdentity == selectionIdentity
+        if !canAnimate { view.finishAppend() }
         if context.coordinator.text !== text {
             let selection = view.selectedRanges
             let previous = view.string as NSString
@@ -1208,11 +1210,7 @@ struct MeasuredMessageText: NSViewRepresentable {
                         && NSMaxRange(range) <= next.length
                         && previous.substring(with: range) == next.substring(with: range)
                 }
-            view.replaceMessageText(text, animateAppend: animatesAppend && selectionIdentity != nil
-                && context.coordinator.selectionIdentity == selectionIdentity)
-            if animatesAppend, context.coordinator.selectionIdentity != selectionIdentity {
-                view.revealLiveInsertion(at: selectionIdentity?.insertionTime)
-            }
+            view.replaceMessageText(text, animateAppend: canAnimate)
             view.invalidateIntrinsicContentSize()
             if sameText || unchangedSelection { view.selectedRanges = selection }
             context.coordinator.text = text

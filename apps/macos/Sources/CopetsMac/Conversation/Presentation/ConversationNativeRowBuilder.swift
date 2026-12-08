@@ -373,6 +373,11 @@ struct ConversationNativeRowBuilder {
                item.type == "userMessage" || item.type == "agentMessage" {
                 row.memorySourceItemIDs = [item.id]
             }
+            if item.type == "agentMessage", !isCollaboration {
+                let active = ["running", "inprogress", "in_progress", "streaming"]
+                row.isStreamingReply = active.contains(item.turnStatus.lowercased())
+                    && (item.status.map { active.contains($0.lowercased()) } ?? true)
+            }
             row.showsReplyActions = item.coordinationEvent == nil && item.type == "agentMessage" && item.presentationRole == "final_answer"
                 && item.messageOrigin != "scheduled_task"
                 && ["complete", "completed", "interrupted", "cancelled", "canceled", "failed"].contains(item.turnStatus)
