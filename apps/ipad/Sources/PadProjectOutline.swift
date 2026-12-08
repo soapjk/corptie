@@ -29,6 +29,11 @@ struct PadProjectOutline: View {
     @State private var workerSessions: [ClientSession] = []
     @State private var workersByProject: [String: [ClientSession]] = [:]
     @State private var taskMetadata: [String: ClientTask] = [:]
+    @State private var actionChat: ClientSession?
+    @State private var chatTitle = ""
+    @State private var renamingChat = false
+    @State private var deletingChat = false
+    @State private var modifyingChat = false
     @State private var visibleChats: [ClientSession] = []
     @State private var isSearching = false
     @State private var searchText = ""
@@ -132,6 +137,18 @@ struct PadProjectOutline: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) { outlineToolbar }
         .background(WorkbenchCanvasSurface.color)
+        .alert("重命名聊天", isPresented: $renamingChat, presenting: actionChat) { chat in
+            TextField("会话名称", text: $chatTitle)
+            Button("保存") { modifyChat(chat, title: chatTitle.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                .disabled(chatTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button("取消", role: .cancel) {}
+        }
+        .alert("删除聊天？", isPresented: $deletingChat, presenting: actionChat) { chat in
+            Button("删除", role: .destructive) { modifyChat(chat, title: nil) }
+            Button("取消", role: .cancel) {}
+        } message: { chat in
+            Text("将删除「\(chat.title)」及其会话记录。")
+        }
         .sheet(item: $processingTarget) { target in
             PadConflictProcessingPanel(target: target, connection: connection)
         }
@@ -368,11 +385,44 @@ struct PadProjectOutline: View {
                 } else {
                     ForEach(visibleChats) { session in
                         sessionRow(session)
+                            .contextMenu {
+                                Button {
+                                    actionChat = session
+                                    chatTitle = session.title
+                                    renamingChat = true
+                                } label: { Label("重命名", systemImage: "pencil") }
+                                .disabled(!connection.connected || modifyingChat)
+                                Button(role: .destructive) {
+                                    actionChat = session
+                                    deletingChat = true
+                                } label: { Label("删除", systemImage: "trash") }
+                                .disabled(!connection.connected || modifyingChat)
+                            }
                             .padding(.leading, ConsoleProjectOutlineMetrics.childIndent)
                             .background(ProjectOutlineSelectionBackground(
                                 isSelected: showsPersistentSelection && workspace.selection == session.id))
                     }
                 }
+            }
+        }
+    }
+
+    private func modifyChat(_ chat: ClientSession, title: String?) {
+        guard !modifyingChat else { return }
+        modifyingChat = true
+        let name = title == nil ? "删除聊天" : "重命名聊天"
+        Task { @MainActor in
+            defer { modifyingChat = false }
+            do {
+                let api = ClientSessionAPI(transport: try await connection.transport())
+                if let title { try await api.renameChat(sessionID: chat.id, title: title) }
+                else { try await api.deleteChat(sessionID: chat.id) }
+                PadOperationNotifications.shared.complete(.init(category: .environment, outcome: .succeeded,
+                    name: name, summary: title ?? chat.title))
+                await workspace.inventory(connection)
+            } catch {
+                PadOperationNotifications.shared.complete(.init(category: .environment,
+                    outcome: OperationNotificationOutcome.errorOutcome(error), name: name, summary: PadConnection.explain(error)))
             }
         }
     }

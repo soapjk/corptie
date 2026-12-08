@@ -373,6 +373,13 @@ export class ClientDeviceGateway {
         }
         throw deviceError("ROUTE_NOT_AVAILABLE", 404);
       }
+      const chatAction = /^\/client\/v1\/chats\/([^/]+)\/(rename|delete)$/.exec(path);
+      if (chatAction && request.method === "POST" && this.sessionAPI) {
+        if (!this.resourceWritesAllowed) throw deviceError("CAPABILITY_UNAVAILABLE", 403);
+        const input = await body(request);
+        return reply(response, 200, await this.sessionAPI.manageChat(decode(chatAction[1], "INVALID_SESSION_ID"),
+          chatAction[2], input, () => this.authenticateRequest(request)));
+      }
       if (path === "/client/v1/chats/create" && this.sessionAPI) {
         if (request.method === "GET") {
           const result = await this.sessionAPI.chatCreationOptions();
