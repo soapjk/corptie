@@ -40,7 +40,7 @@ struct CorptieStatusIconTests {
             #expect(transparent > visible) // No opaque square tile.
             #expect(try #require(bitmap.colorAt(x: 0, y: 0)).alphaComponent == 0)
             #expect(try #require(bitmap.colorAt(x: bitmap.pixelsWide / 2,
-                                              y: bitmap.pixelsHigh / 2)).alphaComponent == 0)
+                                              y: bitmap.pixelsHigh / 2)).alphaComponent > 0.5)
         }
     }
 }

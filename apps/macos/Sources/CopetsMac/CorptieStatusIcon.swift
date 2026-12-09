@@ -1,6 +1,4 @@
 import AppKit
-import CorptieConversation
-import QuartzCore
 
 /// A static alpha mask of the application mark, without the Dock icon's tile.
 /// Cached raster representations avoid keeping live layers in the menu bar.
@@ -12,13 +10,6 @@ enum CorptieStatusIcon {
     private static func makeImage(development: Bool) -> NSImage {
         let size = NSSize(width: 18, height: 18)
         let image = NSImage(size: size)
-        let root = CALayer()
-        root.bounds = CGRect(x: 0, y: 0, width: 640, height: 640)
-        let artwork = CorptieLogoArtworkLayer()
-        artwork.position = CGPoint(x: 320, y: 320)
-        artwork.setNeutralColor(NSColor.black.cgColor)
-        root.addSublayer(artwork)
-
         for scale in [1, 2, 3] {
             let pixels = 18 * scale
             guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil,
@@ -28,14 +19,29 @@ enum CorptieStatusIcon {
                   let graphics = NSGraphicsContext(bitmapImageRep: bitmap) else { continue }
             let context = graphics.cgContext
             context.saveGState()
-            // The shared artwork uses top-down design coordinates.
             context.translateBy(x: 0, y: CGFloat(pixels))
-            context.scaleBy(x: CGFloat(pixels) / 640, y: -CGFloat(pixels) / 640)
-            root.render(in: context)
-            // Retain each shape's alpha, including the three colored nodes.
-            context.setBlendMode(.sourceIn)
+            context.scaleBy(x: CGFloat(scale), y: -CGFloat(scale))
+            context.translateBy(x: development ? 8 : 9, y: 9)
+            context.rotate(by: 8 * .pi / 180)
             context.setFillColor(NSColor.black.cgColor)
-            context.fill(root.bounds)
+            // Separate the knot from the blade so both read at 18 points.
+            context.addLines(between: [CGPoint(x: -2.8, y: -8.4), CGPoint(x: 2.8, y: -8.4),
+                                       CGPoint(x: 1.3, y: -5), CGPoint(x: -1.3, y: -5)])
+            context.closePath()
+            context.fillPath()
+            context.addLines(between: [CGPoint(x: -1.25, y: -4.2), CGPoint(x: 1.25, y: -4.2),
+                                       CGPoint(x: 3.1, y: 5.5), CGPoint(x: 0, y: 8.5),
+                                       CGPoint(x: -3.1, y: 5.5)])
+            context.closePath()
+            context.fillPath()
+            // The two coloured stripes become transparent cuts in a template image.
+            context.setBlendMode(.clear)
+            context.setLineWidth(0.8)
+            for y in [CGFloat(1.5), 3.5] {
+                context.move(to: CGPoint(x: -3.5, y: y + 1.5))
+                context.addLine(to: CGPoint(x: 3.5, y: y - 1.5))
+            }
+            context.strokePath()
             context.restoreGState()
             if development {
                 NSGraphicsContext.saveGraphicsState()
