@@ -1,34 +1,38 @@
 <p align="center">
-  <img src="apps/macos/Sources/CopetsMac/Resources/AppIcon.png" alt="Corptie app icon" width="144">
+  <img src="apps/macos/Sources/CopetsMac/Resources/AppIcon.png" alt="Corptie app icon" width="80">
 </p>
 
 <h1 align="center">Corptie</h1>
 
 <p align="center">
-  <strong>A workbench that evolves across coding agents.</strong>
+  A self-improving, efficient way to work with agents.
 </p>
 
 <p align="center">
-  <a href="https://github.com/soapjk/corptie/releases">Downloads and releases</a>
+  <a href="https://github.com/soapjk/corptie/releases"><strong>Download</strong></a> · <a href="#get-started">Install</a>
   ·
   <a href="README.md">简体中文</a>
 </p>
 
-Corptie brings projects, tasks, AI sessions, and Git into one workspace. Discuss requirements, run tasks in parallel, and review results in one place. Keep working from your iPhone or iPad when you step away from your desk.
+Corptie lets coding agents build on what your project has learned. Split work into tasks on your Mac, then check progress or reply from your iPhone or iPad.
 
-## Features
+## What you get
 
-| Feature | What you can do |
-| --- | --- |
-| **Projects and tasks** | Break Projects into Tasks, keeping discussions, progress, and results together. |
-| **Multiple AI runtimes** | Use Codex, Claude Code, or OpenClacky for your tasks. Available capabilities depend on the selected runtime. |
-| **Session collaboration** | Let sessions across tasks and projects communicate directly. Ask another project to adapt to an API you just changed, without copying context between windows. |
-| **Parallel development and Git** | Work on tasks in separate Worktrees. Review changes, commit, sync, merge, and push; ask a session to help resolve conflicts. |
-| **Agents and Skills** | Save and reuse roles, working instructions, and skills. |
-| **Artifacts and memory** | Save, search, and revisit document versions. Keep user preferences, project context, and task knowledge available to sessions. |
-| **Automations** | Schedule work once or repeatedly, or resume when a process exits or a condition is met, without watching long jobs. |
-| **Status and notifications** | Follow execution and get notified when tasks finish, become blocked, or fail. |
-| **Feishu integration** | Participate through a Feishu bot and manage sessions with `/sessions`. |
+- **Project memory.** Save a convention once so future task sessions can use it.
+- **Super Agent mode.** Split a request into subtasks, develop each in its own Git worktree, and review the changes together.
+- **Direct collaboration.** One session can ask another about an API without you relaying messages.
+- **Long-running tasks.** Resume a session when a build or test process exits.
+
+## Get started
+
+The desktop app requires an **Apple Silicon Mac running macOS 14 or later** and at least one authenticated Codex, Claude Code, or OpenClacky runtime.
+
+1. Install Corptie from [GitHub Releases](https://github.com/soapjk/corptie/releases) and check that your chosen AI runtime is available.
+2. Create a Project, link your local project folder, and choose a role and skills.
+3. Discuss the work, create a Task with a clear goal and acceptance criteria, and start a session.
+4. Review results and code changes, then merge. Continue following up on mobile as needed.
+
+Project execution and artifacts stay on your Mac by default. Model requests and enabled external tools use the network according to their configuration.
 
 ## iPhone and iPad
 
@@ -45,17 +49,6 @@ Choose how to connect:
 - **Cloud remote access:** Sign in to the same Corptie Cloud account on both devices and enable remote access on your Mac to connect over the internet. Communication is end-to-end encrypted.
 
 Your Mac must stay running and reachable. Some settings and management actions still require the Mac. Instant notifications are not guaranteed while the mobile app is suspended. See release notes for mobile installation availability, or [install from source](#run-from-source).
-
-## Get started
-
-The desktop app requires an **Apple Silicon Mac running macOS 14 or later** and at least one authenticated Codex, Claude Code, or OpenClacky runtime.
-
-1. Install Corptie from [GitHub Releases](https://github.com/soapjk/corptie/releases) and check that your chosen AI runtime is available.
-2. Create a Project, link your local project folder, and choose a role and skills.
-3. Discuss the work, create a Task with a clear goal and acceptance criteria, and start a session.
-4. Review results and code changes, then merge. Continue following up on mobile as needed.
-
-Project execution and artifacts stay on your Mac by default. Model requests and enabled external tools use the network according to their configuration.
 
 ## Run from source
 
