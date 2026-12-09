@@ -320,6 +320,7 @@ private struct NativeBusinessCard: View {
         case .task(let value):
             NativeBusinessProperty(title: "当前重点", value: value.summary.focus.isEmpty ? "暂无" : value.summary.focus)
             NativeBusinessProperty(title: "进展", value: value.summary.progress.isEmpty ? "暂无" : value.summary.progress)
+            #if !os(macOS)
             let action = command("task.coordination.update", target: value.taskId)
             let updating = action.map { isSubmitting($0.id) } ?? false
             TaskCoordinationToggle(enabled: value.coordinationEnabled ?? false, updating: updating,
@@ -336,6 +337,7 @@ private struct NativeBusinessCard: View {
             } else if let action, !canCommand(action) {
                 Text("模式切换暂不可用").font(.caption)
             }
+            #endif
             if let shadow = value.coordinationExecution?.shadow {
                 let recovery = command("task.shadow.recover", target: value.taskId)
                 ShadowCoordinationStatus(shadow: shadow, canRecover: recovery.map { canCommand($0) } ?? false) {

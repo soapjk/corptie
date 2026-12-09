@@ -2475,3 +2475,7 @@
 "计划等待你决定" = "Plan awaiting your decision";
 
 "计划已暂停" = "Plan paused";
+
+"关闭 Super Agent 模式" = "Turn off Super Agent Mode";
+"开启 Super Agent 模式" = "Turn on Super Agent Mode";
+"模式切换失败" = "Could not switch modes";

@@ -34,9 +34,11 @@ public struct ConversationTaskCoordinationControl: View {
     }
     public var body: some View {
         VStack(alignment: .leading, spacing: 4) {
+            #if !os(macOS)
             TaskCoordinationToggle(enabled: enabled, updating: updating,
                 supported: execution?.status != "unsupported", onChange: onChange)
                 .disabled(!canChangeMode)
+            #endif
             if enabled {
                 Text(execution?.statusLabel ?? "执行限制尚未验证")
                     .font(.caption).foregroundStyle(.secondary)
