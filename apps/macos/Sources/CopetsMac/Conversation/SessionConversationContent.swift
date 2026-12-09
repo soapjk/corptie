@@ -163,6 +163,7 @@ struct SessionConversationSurface: View {
     let composerDraftRepository: ComposerDraftRepository
     let initialTimelinePosition: AppKitChatTimelinePosition?
     let onTimelinePositionChange: (AppKitChatTimelinePosition) -> Void
+    let editorBottomInset: CGFloat
     let showsHeader: Bool
     let allowsModelSwitch: Bool
     let topChromeClearance: CGFloat
@@ -177,6 +178,7 @@ struct SessionConversationSurface: View {
         initialTimelinePosition: AppKitChatTimelinePosition? = nil,
         onTimelinePositionChange: @escaping (AppKitChatTimelinePosition) -> Void = { _ in },
         showsHeader: Bool = true,
+        editorBottomInset: CGFloat = 0,
         allowsModelSwitch: Bool = true,
         topChromeClearance: CGFloat = 0,
         compactComposer: Bool = false,
@@ -198,6 +200,7 @@ struct SessionConversationSurface: View {
         self.legacyCanRenderMessages = legacyCanRenderMessages
         self.initialTimelinePosition = initialTimelinePosition
         self.onTimelinePositionChange = onTimelinePositionChange
+        self.editorBottomInset = editorBottomInset
         self.showsHeader = showsHeader
         self.allowsModelSwitch = allowsModelSwitch
         self.topChromeClearance = topChromeClearance
@@ -604,7 +607,7 @@ struct SessionConversationSurface: View {
         } actions: {
             floatingDock
         } editor: {
-            inputDock
+            inputDock.padding(.bottom, editorBottomInset)
         }
     }
 
