@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd -P)"
 source "${ROOT_DIR}/scripts/development-launch-mode.sh"
+corptie_clear_inherited_run_environment
 export CORPTIE_DEVELOPMENT_LAUNCH_MODE="$(corptie_development_launch_mode foreground "$@")"
 EXTERNAL_RUNTIME_ROOT="${CORPTIE_DEVELOPMENT_RUNTIME_ROOT:-/Volumes/T9/CorptieData/development-launcher}"
 if [[ "${EXTERNAL_RUNTIME_ROOT}" != /Volumes/* ]]; then
@@ -11,6 +12,9 @@ if [[ "${EXTERNAL_RUNTIME_ROOT}" != /Volumes/* ]]; then
 fi
 WORKTREE_HASH="$(printf '%s' "${ROOT_DIR}" | shasum -a 256 | awk '{print substr($1,1,24)}')"
 WORKTREE_RUNTIME_ROOT="${EXTERNAL_RUNTIME_ROOT}/worktrees/${WORKTREE_HASH}"
+export CORPTIE_USER_DEFAULTS_SUITE="com.corptie.development.${WORKTREE_HASH}"
+export CORPTIE_PRESENTATION_DATA_DIR="${WORKTREE_RUNTIME_ROOT}/presentation"
+mkdir -p "${CORPTIE_PRESENTATION_DATA_DIR}"
 SHARED_PREVIEW_ROOT="${EXTERNAL_RUNTIME_ROOT}/shared-preview-data"
 if [[ -z "${CORPTIE_DEVELOPMENT_DATA_ROOT:-}" && ! -e "${WORKTREE_RUNTIME_ROOT}/preview-data" \
       && -f "${SHARED_PREVIEW_ROOT}/.preview-only" \

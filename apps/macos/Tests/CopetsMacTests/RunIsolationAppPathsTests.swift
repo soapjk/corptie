@@ -2,19 +2,6 @@ import XCTest
 @testable import CorptieMac
 
 final class RunIsolationAppPathsTests: XCTestCase {
-    func testCredentialAndRecoveryPathsAreEnvironmentScoped() {
-        let support = URL(fileURLWithPath: "/tmp/synthetic-support")
-        let production = RunIsolationAppPaths.credentialDirectory(environment: [:], isDevelopment: false, applicationSupportURL: support)
-        let development = RunIsolationAppPaths.credentialDirectory(environment: [:], isDevelopment: true, applicationSupportURL: support)
-        XCTAssertNotEqual(production, development)
-        let standalone = RunIsolationAppPaths.credentialDirectory(environment: [:], isDevelopment: false,
-            applicationSupportURL: support, isProductionBundle: false)
-        XCTAssertNotEqual(production, standalone)
-        XCTAssertEqual(production.lastPathComponent, "security")
-        let isolated = RunIsolationAppPaths.credentialDirectory(environment: ["CORPTIE_RUN_ID": "run:one", "CORPTIE_DATA_DIR": "/Volumes/T9/run/one"], isDevelopment: true, applicationSupportURL: support)
-        XCTAssertEqual(isolated.path, "/Volumes/T9/run/one/security")
-    }
-
     func testDevelopmentBackendConfigurationRequiresExternalCanonicalPaths() {
         let environment = [
             "CORPTIE_DEVELOPMENT_BACKEND_LAUNCHER": "/Volumes/T9/project/scripts/start-backend-development.sh",
@@ -50,63 +37,53 @@ final class RunIsolationAppPathsTests: XCTestCase {
         ))
     }
 
-    func testRunUsesExplicitPrivateUserDefaultsSuite() {
-        let suite = RunIsolationAppPaths.userDefaultsSuite(
-            environment: [
-                "CORPTIE_RUN_ID": "run:one",
-                "CORPTIE_USER_DEFAULTS_SUITE": "com.corptie.run.abc123"
-            ],
-            isDevelopment: true
-        )
-        XCTAssertEqual(suite, "com.corptie.run.abc123")
-        XCTAssertNotEqual(suite, "com.corptie.mac.development")
+    func testProductionStandaloneAndDevelopmentStorage() throws {
+        let support = URL(fileURLWithPath: "/tmp/synthetic-support")
+        let production = try RunIsolationAppPaths(environment: [:], productionBundle: true)
+        let standalone = try RunIsolationAppPaths(environment: [:], productionBundle: false)
+        let development = try RunIsolationAppPaths(environment: [
+            "CORPTIE_ENV": "development",
+            "CORPTIE_USER_DEFAULTS_SUITE": "com.corptie.development.first",
+            "CORPTIE_PRESENTATION_DATA_DIR": "/Volumes/T9/dev/first"
+        ], productionBundle: true)
+        XCTAssertFalse(production.isDevelopment)
+        XCTAssertEqual(production.suite, "com.corptie.mac.production")
+        XCTAssertEqual(production.cloudCredentialService, "com.corptie.mac.cloud-credentials")
+        XCTAssertTrue(standalone.isDevelopment)
+        XCTAssertEqual(standalone.suite, "com.corptie.mac.development")
+        XCTAssertNotEqual(production.credentialDirectory(applicationSupportURL: support),
+                          standalone.credentialDirectory(applicationSupportURL: support))
+        XCTAssertEqual(development.credentialDirectory(applicationSupportURL: support).path, "/Volumes/T9/dev/first/security")
+        XCTAssertEqual(development.cloudCredentialService, "com.corptie.mac.cloud-credentials.com.corptie.development.first")
     }
 
-    func testRunPresentationDatabaseUsesExplicitDataDirectory() {
-        let directory = RunIsolationAppPaths.dataDirectory(environment: [
-            "CORPTIE_RUN_ID": "run:one",
-            "CORPTIE_DATA_DIR": "/Volumes/T9/runs/one/data"
-        ])
-        XCTAssertEqual(directory?.appendingPathComponent("presentation.sqlite3").path,
-                       "/Volumes/T9/runs/one/data/presentation.sqlite3")
+    func testIsolatedRunUsesOnlyItsOwnSuiteAndDirectoryEvenInProductionBundle() throws {
+        let config = try RunIsolationAppPaths(environment: [
+            "CORPTIE_RUN_ID": "run:one", "CORPTIE_USER_DEFAULTS_SUITE": "com.corptie.run.one",
+            "CORPTIE_DATA_DIR": "/Volumes/T9/runs/one", "CORPTIE_PRESENTATION_DATA_DIR": "/tmp/unused"
+        ], productionBundle: true)
+        XCTAssertTrue(config.isDevelopment)
+        XCTAssertEqual(config.suite, "com.corptie.run.one")
+        XCTAssertEqual(config.cloudCredentialService, "com.corptie.mac.cloud-credentials.com.corptie.run.one")
+        XCTAssertEqual(config.dataDirectory?.path, "/Volumes/T9/runs/one")
     }
 
-    func testOrdinaryProductionAndDevelopmentSuitesRemainSeparate() {
-        XCTAssertEqual(RunIsolationAppPaths.userDefaultsSuite(environment: [:], isDevelopment: true),
-                       "com.corptie.mac.development")
-        XCTAssertEqual(RunIsolationAppPaths.userDefaultsSuite(environment: [:], isDevelopment: false),
-                       "com.corptie.mac.production")
-    }
-
-    func testOnlyInstalledProductionBundleUsesProductionCloudKeychainItem() {
-        let legacy = "com.corptie.mac.cloud-credentials"
-        XCTAssertEqual(RunIsolationAppPaths.cloudCredentialService(
-            environment: [:], isDevelopment: false, isProductionBundle: true
-        ), legacy)
-        let first = RunIsolationAppPaths.cloudCredentialService(
-            environment: ["CORPTIE_USER_DEFAULTS_SUITE": "com.corptie.development.first"],
-            isDevelopment: true, isProductionBundle: false
-        )
-        let second = RunIsolationAppPaths.cloudCredentialService(
-            environment: ["CORPTIE_USER_DEFAULTS_SUITE": "com.corptie.development.second"],
-            isDevelopment: true, isProductionBundle: false
-        )
-        XCTAssertNotEqual(first, legacy)
-        XCTAssertNotEqual(first, second)
-        XCTAssertEqual(RunIsolationAppPaths.cloudCredentialService(
-            environment: ["CORPTIE_RUN_ID": "run:one", "CORPTIE_USER_DEFAULTS_SUITE": "com.corptie.run.one"],
-            isDevelopment: false, isProductionBundle: false
-        ), "\(legacy).com.corptie.run.one")
-    }
-
-    func testWorktreeDevelopmentLauncherMayUseAnExplicitBoundedSuiteAndPresentationDirectory() {
-        let environment = [
-            "CORPTIE_USER_DEFAULTS_SUITE": "com.corptie.development.abc123",
-            "CORPTIE_PRESENTATION_DATA_DIR": "/Volumes/T9/dev/worktree/data"
+    func testInvalidStartupIdentifiesTheField() {
+        let suite = "CORPTIE_USER_DEFAULTS_SUITE"
+        let data = "CORPTIE_DATA_DIR"
+        let presentation = "CORPTIE_PRESENTATION_DATA_DIR"
+        let cases: [([String: String], String)] = [
+            ([suite: "com.corptie.run.other"], suite),
+            (["CORPTIE_RUN_ID": "one"], suite),
+            (["CORPTIE_RUN_ID": "one", suite: "com.corptie.run.one"], data),
+            (["CORPTIE_RUN_ID": "one", suite: "com.corptie.run.one", data: "/tmp/invalid"], data),
+            ([presentation: "/tmp/invalid"], presentation),
+            ([presentation: "/Volumes/../private/tmp"], presentation)
         ]
-        XCTAssertEqual(RunIsolationAppPaths.userDefaultsSuite(environment: environment, isDevelopment: true),
-                       "com.corptie.development.abc123")
-        XCTAssertEqual(RunIsolationAppPaths.dataDirectory(environment: environment)?.path,
-                       "/Volumes/T9/dev/worktree/data")
+        for (environment, field) in cases {
+            XCTAssertThrowsError(try RunIsolationAppPaths(environment: environment, productionBundle: false)) {
+                XCTAssertTrue($0.localizedDescription.contains(field))
+            }
+        }
     }
 }
