@@ -12,26 +12,14 @@ struct AgentAvatarView: View {
     let size: CGFloat
     var showsChrome = true
 
-    // 会话统一继承其绑定 Agent 的头像：优先使用 Agent 自定义头像，否则用 Agent 级派生渐变+首字母。
     private var boundAgent: Role? {
         guard let roleId = session.roleId, !roleId.isEmpty else { return nil }
         return client.roles.first { $0.roleId == roleId }
     }
 
     var body: some View {
-        Group {
-            if let avatarPath = boundAgent?.resolvedAvatarPath, !avatarPath.isEmpty {
-                AnimatedAvatarImage(path: avatarPath)
-                    .background(Color.white.opacity(0.16))
-            } else {
-                DefaultInitialAvatarView(
-                    familySeed: familySeed,
-                    variationSeed: variationSeed,
-                    initials: initials,
-                    size: size
-                )
-            }
-        }
+        RoleAvatarPicture(roleID: session.roleId ?? session.agent, path: boundAgent?.resolvedAvatarPath)
+            .background(Color.white.opacity(0.16))
         .frame(width: size, height: size)
         .clipShape(Circle())
         .overlay {
@@ -42,25 +30,17 @@ struct AgentAvatarView: View {
         .shadow(color: Color.black.opacity(showsChrome ? 0.08 : 0), radius: showsChrome ? 6 : 0, y: showsChrome ? 3 : 0)
     }
 
-    // 同一 Agent 下所有会话共用同一种子（familySeed = agent 名，variationSeed = agentId），保证头像一致。
-    private var familySeed: String {
-        boundAgent?.name ?? session.agent
-    }
+}
 
-    private var variationSeed: String {
-        boundAgent?.roleId ?? session.roleId ?? session.agent
-    }
+struct RoleAvatarPicture: View {
+    let roleID: String
+    let path: String?
+    var animates = true
 
-    private var initials: String {
-        if let agent = boundAgent {
-            return DefaultAvatarInitials.make(from: agent.name)
-        }
-        let words = session.agent
-            .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
-            .prefix(2)
-            .compactMap { $0.first }
-        let value = String(words).uppercased()
-        return value.isEmpty ? "A" : value
+    var body: some View {
+        let fallback = BuiltinRoleAvatarCatalog.defaultReference(roleID: roleID)
+        AnimatedAvatarImage(path: path.flatMap { $0.isEmpty ? nil : $0 } ?? fallback,
+                            animates: animates, fallbackPath: fallback)
     }
 }
 
@@ -102,7 +82,8 @@ struct SessionAvatarView: View {
 struct AnimatedAvatarImage: NSViewRepresentable {
     let path: String
     var animates = true
-    final class Coordinator { var path: String? }
+    var fallbackPath: String?
+    final class Coordinator { var path: String?; var fallbackPath: String? }
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> AspectFillAnimatedImageView {
@@ -111,8 +92,10 @@ struct AnimatedAvatarImage: NSViewRepresentable {
 
     func updateNSView(_ imageView: AspectFillAnimatedImageView, context: Context) {
         imageView.animates = animates
-        if context.coordinator.path != path {
+        if context.coordinator.path != path || context.coordinator.fallbackPath != fallbackPath {
             imageView.image = AvatarImageSupport.displayImage(at: path)
+                ?? fallbackPath.flatMap { BuiltinRoleAvatarImage.image(for: $0) }
+            context.coordinator.fallbackPath = fallbackPath
             context.coordinator.path = path
         }
     }

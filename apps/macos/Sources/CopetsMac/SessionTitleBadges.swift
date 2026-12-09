@@ -117,14 +117,7 @@ struct SessionRoleAvatar: View {
     let roleID: String
     let size: CGFloat
     var body: some View {
-        Group {
-            if let path = identity.avatarPath {
-                AnimatedAvatarImage(path: path, animates: false)
-            } else {
-                DefaultInitialAvatarView(familySeed: identity.roleName ?? roleID, variationSeed: roleID,
-                    initials: DefaultAvatarInitials.make(from: identity.roleName ?? L10n("Role")), size: size)
-            }
-        }
+        RoleAvatarPicture(roleID: roleID, path: identity.avatarPath, animates: false)
         .frame(width: size, height: size)
         .clipShape(Circle())
         .help(identity.roleHelp)
