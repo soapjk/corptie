@@ -1,0 +1,66 @@
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+#resource-preview {color-scheme:light dark;--paper:light-dark(#fff,#212123);--side:light-dark(#fafafa,#29292c);--edge:light-dark(#dedee0,#454548);--ink:light-dark(#262628,#eee);--quiet:light-dark(#65656a,#b6b6bb);font:13px/1.5 system-ui,sans-serif;color:var(--ink);display:grid;grid-template-columns:60px 300px minmax(0,1fr);background:var(--paper);min-height:480px;container-type:inline-size}
+#resource-preview * {box-sizing:border-box}
+#resource-preview nav {background:light-dark(#f4f4f5,#242426);text-align:center;color:var(--quiet)}
+#resource-preview nav span {display:block;margin:16px auto;font-size:19px}
+#resource-preview .lights {font-size:10px;letter-spacing:2px;color:#ff625a;margin:10px 0 22px}
+#resource-preview .lights b {color:#ffbd2e} #resource-preview .lights i {color:#28c940}
+#resource-preview aside {padding:6px 16px;background:var(--side)}
+#resource-preview .bar,#resource-preview header,#resource-preview .ops {display:flex;align-items:center;gap:8px}
+#resource-preview .bar {min-height:28px}
+#resource-preview .bar strong,#resource-preview header strong {font-size:14px;font-weight:500}
+#resource-preview .push {margin-left:auto}
+#resource-preview input,#resource-preview select,#resource-preview summary,#resource-preview .action {font:inherit;color:inherit;border:1px solid var(--edge);border-radius:5px;padding:2px 7px;background:var(--side)}
+#resource-preview input {width:100%;background:var(--paper);margin:10px 0}
+#resource-preview .filters {display:flex;gap:8px;margin:9px 0 18px}
+#resource-preview .item {padding:9px 10px;border-radius:8px;margin-bottom:4px}
+#resource-preview small {display:block;color:var(--quiet)}
+#resource-preview .selected {background:light-dark(#e5effd,#304260)}
+#resource-preview main {min-width:0;container-type:inline-size}
+#resource-preview header {border-bottom:1px solid var(--edge);padding:6px 16px 4px;min-height:38px;padding-right:260px}
+#resource-preview header strong {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#resource-preview .ops {margin-left:auto;white-space:nowrap}
+#resource-preview .meta {white-space:nowrap;color:var(--quiet)}
+#resource-preview details {position:relative}
+#resource-preview summary {cursor:pointer;list-style:none}
+#resource-preview .menu {position:absolute;right:0;top:100%;padding:7px 12px;background:var(--paper);border:1px solid var(--edge);border-radius:8px;box-shadow:0 5px 16px #0002;z-index:1}
+#resource-preview .menu div {padding:3px}
+#resource-preview article {padding:16px 20px;overflow-wrap:anywhere}
+#resource-preview h2,#resource-preview h3 {margin:0 0 10px} #resource-preview p {margin:0 0 12px}
+#resource-preview table {width:100%;border-collapse:collapse;text-align:left}
+#resource-preview th,#resource-preview td {border-bottom:1px solid var(--edge);padding:8px}
+@container (max-width: 810px) {#resource-preview header {flex-wrap:wrap;padding-right:16px} #resource-preview header strong {flex:0 0 100%}}
+@media(max-width:760px) {#resource-preview {grid-template-columns:1fr} #resource-preview aside,#resource-preview nav {display:none}}
+</style>
+<div id="resource-preview" lang="zh-CN">
+<nav aria-label="工作台"><div class="lights">●<b>●</b><i>●</i></div><span>⌂</span><span>ϟ</span><span>⑂</span><span>▱</span><span>⚙</span></nav>
+<aside>
+<div class="bar"><strong>▱　资源管理</strong><span class="push">＋</span><span>⟳</span></div>
+<input type="search" aria-label="搜索资源" placeholder="搜索标题、摘要、标签">
+<label>项目　<select><option>Corptie</option></select></label>
+<div class="filters"><span class="action">全部状态 ⌄</span><span class="action">最近更新 ⌄</span></div>
+<div class="item">Corptie 领带 · 斜折<small>Corptie</small></div>
+<div class="item">Corptie 领带 · 直垂<small>Corptie</small></div>
+<div class="item">Corptie 领带 · 对照图<small>Corptie</small></div>
+<div class="item selected">Corptie 跨端会话 SDK 架构设计.md<small>Corptie</small></div>
+<div class="item">Corptie · 素面马蹄铁 svg<small>Corptie</small></div>
+</aside>
+<main>
+<header><strong>Corptie 跨端会话 SDK 架构设计.md</strong><span class="meta">Corptie　 v1 ⌄</span>
+<div class="ops"><span class="action">↗ 打开</span><span class="action">✎ 编辑…</span><details><summary>••• 更多</summary><div class="menu"><div>复制正文</div><div>导出此版本…</div><hr><div>保留并复制链接</div><div>保留此版本</div><div>打开所在文件夹</div><div>编辑信息</div><hr><div>删除资源…</div></div></details></div></header>
+<article><h2>Corptie 跨端会话 SDK 架构设计</h2><h3>实施边界</h3><p>Mac、iPad、iPhone 的主会话页和会话悬浮窗只持有同一套会话操作接口和可观察的显示状态。发送、重发、停止、排队操作、分支、审批、Detail 操作、历史分页与增量订阅均走 SDK。</p>
+<h3>已查实的重复</h3><ul><li>MacCredentialServices.loopbackMessageSender 和 PadMessageDelivery.runMessageDelivery 最终都调用 ClientSessionAPI.sendSynchronized。</li><li>移动端和 Mac 的 Detail 操作、创建分支已经有共享 API，应直接复用。</li></ul>
+<h3>模块与函数变更</h3><table><thead><tr><th>文件 / 函数</th><th>实施方式与调用关系</th></tr></thead><tbody><tr><td>ConversationClient.swift</td><td>每个已认证连接域拥有一个 client，按会话 ID 复用同一个句柄。</td></tr><tr><td>observeSession(id:)</td><td>复用当前订阅与游标分页。</td></tr></tbody></table></article>
+</main></div>
+<script>
+{
+ const root = document.getElementById('resource-preview');
+ const search = root.querySelector('input');
+ search.addEventListener('input', () => {
+   const query = search.value.trim().toLocaleLowerCase();
+   for (const item of root.querySelectorAll('.item')) item.hidden = !item.textContent.toLocaleLowerCase().includes(query);
+ });
+}
+</script>

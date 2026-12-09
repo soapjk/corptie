@@ -211,7 +211,9 @@ struct AutomationsView: View {
             title: category?.title ?? L10n("Automations"),
             systemImage: AutomationCategory.all.symbol
         ) {
-            Button(L10n("创建自动化")) { showsCreationHelp = true }
+            Button { showsCreationHelp = true } label: {
+                Label(L10n("创建自动化"), systemImage: "plus")
+            }
                 .popover(isPresented: $showsCreationHelp) {
                     creationHelpPopover
                 }
@@ -220,7 +222,11 @@ struct AutomationsView: View {
                 Task { await scheduling.loadAutomations() }
             } label: {
                 Label(L10n("Refresh"), systemImage: "arrow.clockwise")
+                    .labelStyle(.iconOnly)
+                    .frame(width: 28, height: 28)
             }
+            .buttonStyle(.plain)
+            .help(L10n("Refresh"))
         }
     }
 

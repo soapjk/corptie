@@ -1867,7 +1867,7 @@ struct WorktreeManagementView: View {
     private func columnHeader(_ title: String, systemImage: String, showsSelection: Bool = false, refresh: @escaping () -> Void) -> some View {
         HStack {
             if !showsSelection || !isBatchSelecting {
-                Label(title, systemImage: systemImage).font(.headline)
+                Label(title, systemImage: systemImage).font(WorkbenchTypography.font(for: .navigationHeading))
             }
             if showsSelection, let inventory = client.detail?.inventory {
                 batchSelectionHeader(inventory)
@@ -1882,7 +1882,9 @@ struct WorktreeManagementView: View {
             Button(action: refresh) { Image(systemName: "arrow.clockwise") }
                 .buttonStyle(.plain).help(L10n("Refresh")).accessibilityLabel(L10n("Refresh"))
         }
-        .padding(.horizontal, 12).frame(height: 42)
+        .padding(.horizontal, 16)
+        .frame(minHeight: MainWindowPageLayoutMetrics.headerPrimaryRowHeight)
+        .padding(.vertical, MainWindowPageLayoutMetrics.sidebarHeaderRowSpacing)
     }
 
     private func detailSection<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {

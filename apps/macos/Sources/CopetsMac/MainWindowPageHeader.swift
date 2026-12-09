@@ -1,28 +1,19 @@
 import SwiftUI
 import CorptieConversation
 
-/// Page-level header drawn into the transparent 32pt titlebar strip.
-///
-/// The console keeps its own two-row sidebar toolbar (`consoleSidebarHeader`);
-/// every other top-level tab uses this single surface so the strip is never
-/// blank. It is intentionally a thin composition: an icon, a page title and an
-/// optional trailing action slot, sized with the same `.titlebar` density as
-/// the console controls so the row centers on the traffic lights.
+/// Management pages align their first row with the console sidebar controls.
 struct MainWindowPageHeader<Actions: View>: View {
     let title: String
     let systemImage: String?
-    let titleFont: Font
     let titleIdentifier: String?
     @ViewBuilder let actions: Actions
 
     init(
         title: String,
         systemImage: String? = nil,
-        titleFont: Font = WorkbenchTypography.font(for: .conversationTitle),
         titleIdentifier: String? = nil,
         @ViewBuilder actions: () -> Actions = { EmptyView() }
     ) {
-        self.titleFont = titleFont
         self.title = title
         self.systemImage = systemImage
         self.titleIdentifier = titleIdentifier
@@ -38,7 +29,7 @@ struct MainWindowPageHeader<Actions: View>: View {
                     .frame(width: 20)
             }
             Text(title)
-                .font(titleFont)
+                .font(WorkbenchTypography.font(for: .conversationTitle))
                 .lineLimit(1)
                 .accessibilityIdentifier(titleIdentifier ?? "main-window.page-header.title")
                 .accessibilityAddTraits(.isHeader)
@@ -52,7 +43,8 @@ struct MainWindowPageHeader<Actions: View>: View {
         // keep the action slot clear of it.
         .padding(.leading, 16)
         .padding(.trailing, MainWindowLayoutMetrics.taskSurfaceWidth + 24)
-        .frame(height: MainWindowLayoutMetrics.titlebarHeight)
+        .frame(height: MainWindowPageLayoutMetrics.headerPrimaryRowHeight)
+        .padding(.top, MainWindowPageLayoutMetrics.outerPadding)
         .platformProjectOutlineToolbarDensity(.titlebar)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("main-window.page-header")

@@ -65,7 +65,13 @@ public struct ResourceBrowserColumnLayout {
     let readingBackground: Color
     let contentTopInset: CGFloat
 
-    public init(sidebarBackground: Color, readingBackground: Color, contentTopInset: CGFloat = 0) {
+    let titlebarHeight: CGFloat
+    let titlebarTrailingInset: CGFloat
+
+    public init(sidebarBackground: Color, readingBackground: Color, contentTopInset: CGFloat = 0,
+                titlebarHeight: CGFloat = 0, titlebarTrailingInset: CGFloat = 0) {
+        self.titlebarHeight = titlebarHeight
+        self.titlebarTrailingInset = titlebarTrailingInset
         self.sidebarBackground = sidebarBackground
         self.readingBackground = readingBackground
         self.contentTopInset = contentTopInset
@@ -136,15 +142,16 @@ public struct ResourceBrowser: View {
                                 : ResourceBrowserColumnLayout.sidebarWidth(preferred: proposed, available: geometry.size.width)
                         }.onEnded { _ in dragStart = nil }) }
                         .zIndex(1)
-                    readingColumn
+                    readingColumn(desktopHeader: columnLayout)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
                 NavigationStack {
                     catalogColumn.navigationDestination(isPresented: Binding(get: { !(focus?.id.isEmpty ?? true) }, set: { if !$0 { focus = nil } })) {
-                        readingColumn.navigationTitle("资源详情").navigationBarTitleDisplayModeCompat()
+                        readingColumn(desktopHeader: nil).navigationTitle("资源详情").navigationBarTitleDisplayModeCompat()
                     }
                 }
+                .padding(.top, columnLayout?.titlebarHeight ?? 0)
             }
         }
         .task(id: requestKey) {
@@ -169,8 +176,8 @@ public struct ResourceBrowser: View {
             .background { if let columnLayout { columnLayout.sidebarBackground.ignoresSafeArea(.container, edges: .vertical) } }
             .accessibilityIdentifier("resources.catalog")
     }
-    private var readingColumn: some View {
-        selected
+    private func readingColumn(desktopHeader: ResourceBrowserColumnLayout?) -> some View {
+        selected(desktopHeader: desktopHeader)
             .padding(.top, columnLayout?.contentTopInset ?? 0)
             .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background { if let columnLayout { columnLayout.readingBackground.ignoresSafeArea(.container, edges: .vertical) } }
@@ -179,16 +186,22 @@ public struct ResourceBrowser: View {
     private var catalog: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("资源管理").font(.headline); Spacer()
+                Label("资源管理", systemImage: "folder")
+                    .font(columnLayout == nil ? .headline : WorkbenchTypography.font(for: .conversationTitle))
+                Spacer()
                 if store.canCreate { Button { showCreate = true } label: { Image(systemName: "plus") }.help("创建 Artifact").accessibilityLabel("创建 Artifact") }
                 Button { refreshID &+= 1 } label: { Image(systemName: "arrow.clockwise") }.help("刷新资源").accessibilityLabel("刷新资源")
             }
+            .frame(minHeight: columnLayout?.titlebarHeight)
+            .buttonStyle(.borderless)
+            .controlSize(.small)
             TextField("搜索标题、摘要、标签", text: $query).textFieldStyle(.roundedBorder)
-            Picker("Project", selection: $project) {
+            Picker("项目", selection: $project) {
                 Text("全部项目").tag("")
                 if let currentProjectId { Text("当前项目").tag(currentProjectId) }
                 ForEach(availableProjects.filter { $0.id != currentProjectId }, id: \.id) { value in Text(value.name).tag(value.id) }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             if projectsCursor != nil {
                 if catalogProjects.count >= 1000 { Text("项目较多，可从工作台选中当前项目后筛选").font(.caption).foregroundStyle(.secondary) }
                 else { Button("加载更多项目") { Task { await loadProjects(more: true) } }.font(.caption).disabled(projectsLoading) }
@@ -202,7 +215,7 @@ public struct ResourceBrowser: View {
                     }
                 }
                 Picker("排序", selection: $sort) { Text("最近更新").tag("updated"); Text("最近创建").tag("created") }
-            }.font(.caption)
+            }.labelsHidden().controlSize(.small)
             if !connected { Text("请连接主机以查看资源").foregroundStyle(.secondary) }
             if let error = store.error { Text(error).font(.caption).foregroundStyle(.red); Button("重试") { refreshID &+= 1 } }
             if store.invalidItems > 0 { Text("\(store.invalidItems) 条资源数据异常，其他资源仍可查看").font(.caption).foregroundStyle(.orange) }
@@ -233,11 +246,11 @@ public struct ResourceBrowser: View {
                     }
                 }
             }
-        }.padding(12)
+        }.padding(.horizontal, columnLayout == nil ? 12 : 16).padding(.top, columnLayout == nil ? 7 : 0).padding(.bottom, 12)
     }
-    @ViewBuilder private var selected: some View {
+    @ViewBuilder private func selected(desktopHeader: ResourceBrowserColumnLayout?) -> some View {
         if let focus, !focus.id.isEmpty, connected {
-            ResourceDetail(focus: focus, active: active, api: api, openSession: openSession,
+            ResourceDetail(focus: focus, active: active, desktopHeader: desktopHeader, api: api, openSession: openSession,
                            revealFile: revealFile, openFile: openFile,
                            changed: { refreshID &+= 1 }, removed: { self.focus = nil; refreshID &+= 1 }).id(focus)
         } else {
@@ -282,6 +295,7 @@ private struct ResourceDetail: View {
     private enum Editor: String, Identifiable { case metadata, publish; var id: String { rawValue } }
     let focus: ClientResourceFocus
     let active: Bool
+    let desktopHeader: ResourceBrowserColumnLayout?
     let api: @MainActor () async throws -> ClientResourceAPI
     let openSession: (String) -> Void
     let revealFile: (@MainActor (ClientResourceFocus) async throws -> Void)?
@@ -315,81 +329,91 @@ private struct ResourceDetail: View {
     @State private var editingResource: ClientResourceSummary?
     @State private var approvePublication = false
     private var selectedVersion: ClientResourceDetail.Version? { detail?.versions.first { $0.version == version } }
+    private func documentActions(_ detail: ClientResourceDetail) -> some View {
+        HStack(spacing: 8) {
+            if openFile != nil {
+                Button("打开", systemImage: "arrow.up.forward.app") { Task { await openSelectedFile() } }
+                    .help("使用系统 App 打开")
+                    .disabled(selectedVersion == nil || !detail.resource.capabilities.contains("read"))
+            }
+            if detail.resource.capabilities.contains("publish") {
+                Button("编辑…", systemImage: "square.and.pencil") {
+                    editingResource = detail.resource; approvePublication = false
+                    editedContent = chunks.map(\.text).joined(); editor = .publish
+                }.disabled(offset != nil || binary || chunks.isEmpty || version != detail.resource.currentVersion)
+            }
+            Menu {
+                Button(offset == nil ? "复制正文" : "复制已载入正文", systemImage: "doc.on.doc") {
+                    copyResourceText(chunks.map(\.text).joined())
+                }.disabled(binary || chunks.isEmpty)
+                if detail.resource.capabilities.contains("export") {
+                    Button("导出此版本…", systemImage: "square.and.arrow.up") { Task { await exportVersion() } }
+                        .disabled((selectedVersion?.byteLength ?? 0) > 16 * 1024 * 1024)
+                        .help("导出当前所选版本，直接导出上限 16 MiB")
+                }
+                Divider()
+                if detail.resource.capabilities.contains("keep"), let pin = selectedVersion {
+                    Button {
+                        Task {
+                            await command("keep", fields: ["version": .number(Double(pin.version))]) {
+                                copyResourceText("\(detail.resource.id)?version=\(pin.version)")
+                            }
+                        }
+                    } label: { Label { Text("保留并复制链接", bundle: .module) } icon: { Image(systemName: "link") } }
+                    Button {
+                        Task { await command(pin.isKept == true ? "unkeep" : "keep", fields: ["version": .number(Double(pin.version))]) }
+                    } label: {
+                        if pin.isKept == true { Label { Text("取消保留此版本", bundle: .module) } icon: { Image(systemName: "bookmark.slash") } }
+                        else { Label { Text("保留此版本", bundle: .module) } icon: { Image(systemName: "bookmark") } }
+                    }
+                }
+                if revealFile != nil {
+                    Button("打开所在文件夹", systemImage: "folder") { Task { await revealSelectedFile() } }
+                        .disabled(selectedVersion == nil || !detail.resource.capabilities.contains("read"))
+                }
+                if detail.resource.capabilities.contains("metadata") {
+                    Button("编辑信息") {
+                        editingResource = detail.resource; editedTitle = detail.resource.title
+                        editedSummary = detail.resource.summary; editor = .metadata
+                    }
+                }
+                if detail.resource.capabilities.contains("revoke") {
+                    Divider()
+                    Button("删除资源…", role: .destructive) { deleteConfirm = true }
+                }
+            } label: { Label("更多", systemImage: "ellipsis") }
+            .menuIndicator(.hidden)
+        }
+        .fixedSize()
+        .disabled(busy)
+        .accessibilityIdentifier("resource.document.actions")
+    }
+
+    private func versionInfo(_ detail: ClientResourceDetail) -> some View {
+        HStack(spacing: 8) {
+            Text(detail.resource.projectName.isEmpty ? "会话资源" : detail.resource.projectName)
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            Picker("版本", selection: $version) {
+                ForEach(detail.versions) { value in
+                    Text("v\(value.version)\(value.approvalStatus == "draft" ? " · 草稿" : "")").tag(value.version)
+                }
+            }.labelsHidden().fixedSize()
+        }
+    }
+
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
                 if let detail {
-                    Text(detail.resource.title).font(.title2).textSelection(.enabled)
-                    Text(detail.resource.projectName.isEmpty ? "会话资源" : detail.resource.projectName).font(.caption).foregroundStyle(.secondary)
-                    ResourceToolbarLayout {
-                        Picker("版本", selection: $version) {
-                            ForEach(detail.versions) { value in
-                                Text("v\(value.version)\(value.approvalStatus == "draft" ? " · 草稿" : "")").tag(value.version)
-                            }
-                        }.frame(maxWidth: 180)
-                        if openFile != nil {
-                            Button("使用系统 App 打开", systemImage: "arrow.up.forward.app") { Task { await openSelectedFile() } }
-                                .disabled(selectedVersion == nil || !detail.resource.capabilities.contains("read"))
-                        }
-                        Button(offset == nil ? "复制正文" : "复制已载入正文", systemImage: "doc.on.doc") {
-                            copyResourceText(chunks.map(\.text).joined())
-                        }.disabled(binary || chunks.isEmpty)
-                        if detail.resource.capabilities.contains("export") {
-                            Button("导出此版本…", systemImage: "square.and.arrow.up") { Task { await exportVersion() } }
-                                .disabled((selectedVersion?.byteLength ?? 0) > 16 * 1024 * 1024)
-                                .help("导出当前所选版本，直接导出上限 16 MiB")
-                        }
-                        if detail.resource.capabilities.contains("publish") {
-                            Button("编辑并发布新版本", systemImage: "square.and.pencil") {
-                                editingResource = detail.resource; approvePublication = false
-                                editedContent = chunks.map(\.text).joined(); editor = .publish
-                            }.disabled(offset != nil || binary || chunks.isEmpty || version != detail.resource.currentVersion)
-                        }
-                        Menu {
-                            if detail.resource.capabilities.contains("keep"), let pin = selectedVersion {
-                                Button {
-                                    Task {
-                                        await command("keep", fields: ["version": .number(Double(pin.version))]) {
-                                            copyResourceText("\(detail.resource.id)?version=\(pin.version)")
-                                        }
-                                    }
-                                } label: { Label { Text("保留并复制链接", bundle: .module) } icon: { Image(systemName: "link") } }
-                                Button {
-                                    Task { await command(pin.isKept == true ? "unkeep" : "keep", fields: ["version": .number(Double(pin.version))]) }
-                                } label: {
-                                    if pin.isKept == true { Label { Text("取消保留此版本", bundle: .module) } icon: { Image(systemName: "bookmark.slash") } }
-                                    else { Label { Text("保留此版本", bundle: .module) } icon: { Image(systemName: "bookmark") } }
-                                }
-                            }
-                            if revealFile != nil {
-                                Button("打开所在文件夹", systemImage: "folder") { Task { await revealSelectedFile() } }
-                                    .disabled(selectedVersion == nil || !detail.resource.capabilities.contains("read"))
-                            }
-                            if detail.resource.capabilities.contains("metadata") {
-                                Button("编辑信息") {
-                                    editingResource = detail.resource; editedTitle = detail.resource.title
-                                    editedSummary = detail.resource.summary; editor = .metadata
-                                }
-                            }
-                            if detail.resource.capabilities.contains("revoke") {
-                                Divider()
-                                Button("删除资源…", role: .destructive) { deleteConfirm = true }
-                            }
-                        } label: { Label("更多", systemImage: "ellipsis") }
-                        .menuIndicator(.hidden)
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(busy)
-                    .accessibilityIdentifier("resource.document.actions")
                     if focus.version == version { Text("正在查看会话引用的固定版本，不会自动跟随更新").font(.caption).foregroundStyle(.secondary) }
                     else if focus.version != nil { Text("正在预览其他版本，原会话引用未改变").font(.caption).foregroundStyle(.secondary) }
                     if version > 0 && detail.resource.currentVersion > version { Text("有更新版本，可从版本菜单选择；当前阅读内容保持不变").font(.caption).foregroundStyle(.secondary) }
-                    if binary { Text("此版本无法直接预览，请点击“导出此版本”获取原文件。").foregroundStyle(.secondary) }
+                    if binary { Text("此版本无法直接预览，请在“更多”中选择“导出此版本”获取原文件。").foregroundStyle(.secondary) }
                     if selectedVersion?.mimeType == "application/vnd.corptie.repository-reference" { Text("此资源引用仓库中的文件，不存储独立正文。").foregroundStyle(.secondary) }
                     ForEach(chunks) { chunk in ResourceDocumentView(chunk: chunk) }
                     if let error { Text(error).font(.caption).foregroundStyle(.red); Button("重试") { beginRead() } }
                     if offset != nil && !binary && error == nil {
-                        if loadedPages >= 32 { Text("已达到预览上限，请点击“导出此版本”导出全文").font(.caption) }
+                        if loadedPages >= 32 { Text("已达到预览上限，请在“更多”中选择“导出此版本”导出全文").font(.caption) }
                         else { Button(loading ? "读取中…" : "继续读取") { beginRead() }.disabled(loading) }
                     }
                     DisclosureGroup("来源与关联") {
@@ -422,6 +446,47 @@ private struct ResourceDetail: View {
                 } else if let error { Text(error).foregroundStyle(.red); Button("重试") { Task { await loadDetail() } } }
                 else { ProgressView() }
             }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let detail {
+                let title = Text(detail.resource.title)
+                    .font(desktopHeader == nil ? .headline : WorkbenchTypography.font(for: .conversationTitle))
+                    .lineLimit(1).truncationMode(.middle)
+                    .textSelection(.enabled).help(detail.resource.title)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        title.layoutPriority(1)
+                        versionInfo(detail)
+                        Spacer(minLength: 8)
+                        documentActions(detail)
+                    }
+                    .padding(.trailing, desktopHeader?.titlebarTrailingInset ?? 0)
+                    .frame(minHeight: desktopHeader?.titlebarHeight ?? 0)
+                    VStack(alignment: .leading, spacing: 4) {
+                        title
+                            .padding(.trailing, desktopHeader?.titlebarTrailingInset ?? 0)
+                            .frame(minHeight: desktopHeader?.titlebarHeight ?? 0)
+                        ViewThatFits(in: .horizontal) {
+                            HStack {
+                                versionInfo(detail)
+                                Spacer(minLength: 12)
+                                documentActions(detail)
+                            }
+                            VStack(alignment: .leading, spacing: 6) {
+                                versionInfo(detail)
+                                documentActions(detail)
+                            }
+                        }
+                    }
+                }
+                .controlSize(.small)
+                .padding(.horizontal, 16)
+                .padding(.top, desktopHeader == nil ? 8 : 0)
+                .padding(.bottom, desktopHeader == nil ? 8 : 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.background)
+                .overlay(alignment: .bottom) { Divider() }
+            }
         }
         .task(id: "\(active):\(metadataRefresh)") {
             guard active else { return }
