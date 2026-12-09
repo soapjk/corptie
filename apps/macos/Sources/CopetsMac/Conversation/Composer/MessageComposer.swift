@@ -357,6 +357,14 @@ struct SessionMessageComposerSurface: View {
                 }
         } controls: {
             if let session {
+                if session.resolvedSessionKind == .worker, !session.isCoordinationShadow,
+                   let id = session.taskId,
+                   let task = renderInputs?.composerTask ?? backendClient.appState.task(id),
+                   task.id == id, task.currentSessionId == session.id, let mode = task.coordinationEnabled {
+                    ComposerSuperModeControl(taskID: id, enabled: mode, compact: toolbarCompact,
+                        available: online && allowsActions && !viewsHistoricalThread && task.archived != true)
+                        .id(id)
+                }
                 SessionComposerPermissionControl(session: session, backend: backendClient,
                     enabled: allowsActions && !sendingMessage, compact: toolbarCompact)
             }
