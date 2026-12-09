@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd -P)"
 source "${ROOT_DIR}/scripts/development-launch-mode.sh"
+corptie_clear_inherited_run_environment
 DEVELOPMENT_LAUNCH_MODE="$(corptie_development_launch_mode foreground "$@")"
 MACOS_PACKAGE_DIR="${ROOT_DIR}/apps/macos"
 MACOS_BUILD_TRIPLE="$(uname -m)-apple-macosx"
