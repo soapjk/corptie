@@ -1459,6 +1459,7 @@ toolHostService = new ToolHostService({
   coordinator: toolHostMaterializationCoordinator,
   materializationPort: publicToolMaterializationPort,
   skillMcpGateway,
+  readSessionItem: (sessionId, itemId) => domainStore.getSessionItem(sessionId, itemId),
   recordRuntimeEvent: event => domainStore.recordSkillRuntimeEvent(event),
   requestRetiredChildDiscard: input => sessionCollaborationService.requestChildDiscard({ sessionId: input.scope.logicalSessionId,
     providerBindingId: input.scope.providerBindingId }, input.actorId, {

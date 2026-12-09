@@ -7,12 +7,13 @@ enum AppResourceBundle {
 
     static let bundle: Bundle = {
         let bundleName = "CorptieMac_CorptieMac.bundle"
+        let codeBundle = Bundle(for: ModuleAnchor.self)
         let candidates = [
             Bundle.main.resourceURL,
             Bundle.main.bundleURL,
             Bundle.main.executableURL?.deletingLastPathComponent(),
-            Bundle(for: ModuleAnchor.self).resourceURL,
-            Bundle(for: ModuleAnchor.self).bundleURL.deletingLastPathComponent()
+            codeBundle.resourceURL,
+            codeBundle.bundleURL.deletingLastPathComponent()
         ].compactMap { $0 }
 
         return resolve(named: bundleName, below: candidates)

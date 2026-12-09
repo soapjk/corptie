@@ -11,6 +11,7 @@ enum BuiltinRoleAvatarImage {
 
     static func image(for reference: String) -> NSImage? {
         guard let id = BuiltinRoleAvatarCatalog.id(from: reference) else { return nil }
+        if id == BuiltinRoleAvatarCatalog.corptieAssistantID { return CorptieBrandAssets.appIcon }
         if let cached = images[id] { return cached }
         guard let url = AppResourceBundle.bundle.url(forResource: id, withExtension: "png",
                                           subdirectory: "BuiltinRoleAvatars"),
