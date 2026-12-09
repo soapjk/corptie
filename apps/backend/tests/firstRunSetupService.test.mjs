@@ -367,6 +367,37 @@ test("completion never prepares an engine or creates an assistant, even offline"
   assert.equal(f.launches(), 0);
 });
 
+test("fresh setup can prepare and greet one default Assistant without blocking completion", async t => {
+  const f = await fixture(t);
+  await f.service.setEnabled({ providerId: "claude-sdk", path: f.binary, enabled: true });
+  let release;
+  const waiting = new Promise(resolve => { release = resolve; });
+  f.options.providers[1].prepare = () => waiting;
+  const greetings = [];
+  f.service.ensureAssistantGreeting = (...args) => greetings.push(args);
+
+  const completion = await f.service.complete({ prepareAssistant: true, language: "en" });
+  assert.equal(completion.completed, true);
+  assert.equal(f.launches(), 0);
+  const replay = f.service.complete({ prepareAssistant: true });
+  release();
+  await replay;
+  assert.equal(f.launches(), 1);
+  assert.deepEqual(greetings, [["session:assistant", "en"]]);
+});
+
+test("finishing setup does not add onboarding to an existing chat", async t => {
+  const f = await fixture(t);
+  await f.service.setEnabled({ providerId: "claude-sdk", path: f.binary, enabled: true });
+  f.service.findAssistantSession = async () => ({ id: "session:ordinary-chat" });
+  const greetings = [];
+  f.service.ensureAssistantGreeting = (...args) => greetings.push(args);
+  await f.service.complete({ prepareAssistant: true });
+  await f.service.pending;
+  assert.equal(f.launches(), 0);
+  assert.deepEqual(greetings, []);
+});
+
 test("failed completion persistence stays incomplete and permits retry", async t => {
   const f = await fixture(t);
   await f.service.setEnabled({ providerId: "claude-sdk", path: f.binary, enabled: true });

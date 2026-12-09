@@ -328,7 +328,8 @@ struct FirstRunSetupRoot<Content: View>: View {
             perform {
                 let started = ContinuousClock.now
                 try await providerDraft.save()
-                self.status = try await FirstRunSetupAPI.request(.complete)
+                let language = AppLanguageController.shared.languageCode.lowercased().hasPrefix("zh") ? "zh-Hans" : "en"
+                self.status = try await FirstRunSetupAPI.request(.completeWithAssistant(language: language))
                 firstRunLogger.info("Setup saved; presenting main interface duration=\(String(describing: started.duration(to: .now)), privacy: .public)")
             }
         } label: {

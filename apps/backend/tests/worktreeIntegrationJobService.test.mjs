@@ -80,7 +80,7 @@ function memoryFixture({
     selectAll: () => [],
     readTaskDeliveryParticipation: () => ({byTaskId:new Map(),byParentTaskId:new Map()}),
     listWorktreeRepositorySummaries: () => [{ id: repository.id, path: "/repo/.git", name: "repo", mainPath: "/repo", availability: "available", worktreeCount: worktrees.filter(tree => tree.availability === "available").length }],
-    listWorktreeRegistrations: () => worktrees,
+    getGitWorktree: (id, repo) => repo === repository.id ? worktrees.find(tree => tree.worktreeId === id) : null,
     listGitRepositories: () => [{ id: repository.id, path: "/repo/.git", name: "repo" }],
     getGitRepository: (id) => id === repository.id ? repository : null,
     listGitWorktrees: () => worktrees,

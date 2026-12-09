@@ -8,8 +8,7 @@ export const providerSessionLifecycleDomainHandlers = Object.freeze({
     const logicalSession = (input.logicalSessionId ? store.getLogicalSession(input.logicalSessionId) : null)
       ?? store.getLogicalSessionByLegacySessionId(input.sessionId);
     assertSessionRoute(session, logicalSession);
-    return { session, logicalSession,
-      worktree: logicalSession?.activeWorkspaceId ? store.getGitWorktree(logicalSession.activeWorkspaceId) : null };
+    return { session, logicalSession };
   },
 
   readSessionTransitionContext(store, input = {}) {
@@ -43,11 +42,7 @@ export const providerSessionLifecycleDomainHandlers = Object.freeze({
       ? store.getProviderThreadBinding(providerThreadId) : logicalSession?.activeBinding ?? null);
     if (binding && binding.logicalSessionId !== logicalSession?.logicalSessionId) throw routeError();
     if (binding?.providerId && binding.providerId !== input.providerId) throw routeError();
-    const worktree = logicalSession?.activeWorkspaceId ? store.getGitWorktree(logicalSession.activeWorkspaceId) : null;
-    const routeWorktree = binding?.worktreeId
-      ? binding.worktreeId === logicalSession?.activeWorkspaceId ? worktree : store.getGitWorktree(binding.worktreeId)
-      : null;
-    return { session, logicalSession, worktree, binding, routeWorktree,
+    return { session, logicalSession, binding,
       items: store.getFileChangeItemsForTurn(input.sessionId, input.turnId, input.providerId) };
   }
 });

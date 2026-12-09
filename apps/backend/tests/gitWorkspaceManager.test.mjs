@@ -42,7 +42,7 @@ test("accepted automatic delivery removes the exact child Worktree and branch, w
       await git(["add","feature.js"],childPath);await git(["commit","-m","child code"],childPath);
       await git(["merge","--ff-only","delivery-child"],parentPath);
       f.store.upsertGitWorkspaceSnapshot(await createGitWorkspaceSnapshot(f.repository));
-      const trees=f.store.listGitWorktrees(f.repositoryId);
+      const trees=await manager.store.listGitWorktrees(f.repositoryId);
       for(const [task,branch] of [[parent,"delivery-parent"],[child,"delivery-child"]]) {
         const tree=trees.find(tree=>tree.branchName===branch);
         f.store.db.run(`INSERT INTO task_delivery_worktrees (task_id,repository_id,worktree_id,startup_operation_id,created_at,updated_at)
@@ -145,7 +145,7 @@ test("child deletion uses parent delivery and safely retries partial Git cleanup
       if (mode === "delivered") await git(["merge", "--ff-only", "child-deletion"], parentPath);
       if (mode === "force") await writeFile(join(childPath, "untracked.txt"), "discard explicitly\n");
       f.store.upsertGitWorkspaceSnapshot(await createGitWorkspaceSnapshot(f.repository));
-      const trees = f.store.listGitWorktrees(f.repositoryId);
+      const trees = await manager.store.listGitWorktrees(f.repositoryId);
       const parentTree = trees.find(t => t.branchName === "parent-development"), childTree = trees.find(t => t.branchName === "child-deletion");
       for (const [task, tree, baseTree] of [[parent, parentTree, null], [child, childTree, parentTree]]) {
         f.store.db.run(`INSERT INTO task_delivery_worktrees
@@ -344,7 +344,7 @@ test("a failed post-create transition preserves the worktree and retry does not 
     );
     const identity = await inspectGitWorkspace(target);
     assert.equal(
-      fixture.store.getGitWorktree(identity.worktreeId)?.branchName,
+      (await manager.store.getGitWorktree(identity.worktreeId, identity.repositoryId))?.branchName,
       "feature/preserved"
     );
 
@@ -2703,8 +2703,9 @@ test("stale registration cleanup targets one missing Worktree and preserves bran
     const manager = new GitWorkspaceManager({ store: projectWorkspaceTestStore(f.store), transitions: {} });
     const paths = [join(await realpath(f.directory), "missing-one"), join(await realpath(f.directory), "missing-two")];
     for (const [index, path] of paths.entries()) await git(["worktree", "add", "-b", `retained-${index}`, path], f.repository);
-    await manager.managementInspectionForRepository(f.repository, f.repositoryId, { forceFresh: true });
-    const originalID = f.store.listGitWorktrees(f.repositoryId).find(tree => tree.path === paths[0]).worktreeId;
+    const first = await manager.managementInspectionForRepository(f.repository, f.repositoryId, { forceFresh: true });
+    const originalID = first.worktrees.find(tree => tree.path === paths[0]).worktreeId;
+    assert.equal(f.store.getGitWorktree(originalID), null, "inventory scans do not register external worktrees in SQLite");
     for (const path of paths) await rm(path, { recursive: true });
     const inspection = await manager.managementInspectionForRepository(f.repository, f.repositoryId, { forceFresh: true });
     const target = inspection.worktrees.find(tree => tree.path === paths[0]);

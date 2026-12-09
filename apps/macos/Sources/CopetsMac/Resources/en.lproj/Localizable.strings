@@ -1573,6 +1573,8 @@
 
 "Ask me about Corptie, or tell me what you'd like to work on." = "Ask me about Corptie, or tell me what you'd like to work on.";
 
+"If you’re unsure how to use this app, ask me right here.\nYou’re also welcome to discuss anything else." = "If you’re unsure how to use this app, ask me right here.\nYou’re also welcome to discuss anything else.";
+
 "Describe a goal, ask a question, or share something to explore." = "Describe a goal, ask a question, or share something to explore.";
 
 "A participating workspace" = "A participating workspace";
@@ -2475,3 +2477,7 @@
 "计划等待你决定" = "Plan awaiting your decision";
 
 "计划已暂停" = "Plan paused";
+
+"关闭 Super Agent 模式" = "Turn off Super Agent Mode";
+"开启 Super Agent 模式" = "Turn on Super Agent Mode";
+"模式切换失败" = "Could not switch modes";

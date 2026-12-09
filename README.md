@@ -1,22 +1,44 @@
 <p align="center">
-  <img src="apps/macos/Sources/CopetsMac/Resources/AppIcon.png" alt="Corptie 应用图标" width="144">
+  <img src="apps/macos/Sources/CopetsMac/Resources/AppIcon.png" alt="Corptie 应用图标" width="80">
 </p>
 
 <h1 align="center">Corptie</h1>
 
 <p align="center">
-  <strong>跨Agent自进化工作台</strong>
+  一种自进化、高效率的Agent的工作方式
 </p>
 
 <p align="center">
-  <a href="https://github.com/soapjk/corptie/releases">下载最新版本</a>
+  <a href="https://github.com/soapjk/corptie/releases"><strong>下载</strong></a> · <a href="#开始使用">安装</a>
   ·
   <a href="README.en.md">English</a>
 </p>
 
-Corptie 将项目、任务拆解、多 AI 会话与 Git 工具链深度整合。不仅能在桌面端通过独立的 Git Worktree 安全地并行推进多个任务，还支持在长时间任务中自动休眠与唤醒、跨会话直接协作；离座时，更能通过 iPhone 或 iPad 随时接续推进。
+Corptie 让不同 Agent 沿用同一个项目的经验。你可以在 Mac 上拆分任务，在 iPhone 或 iPad 上查看进度、回复任务会话。
 
----
+## 主要功能
+
+- **项目记忆**。把项目约定保存一次，后续任务会话可以继续使用。
+- **Super Agent 模式**。将需求拆成子任务，各自在独立的 Git worktree 中开发，再集中审查改动。
+- **跨会话协作**。任务会话可以直接向另一个会话询问接口细节。
+- **长任务**。编译或测试结束后唤醒会话，继续下一步。
+
+## 开始使用
+
+### 运行环境要求
+* **macOS 14 或更高版本**（推荐 Apple Silicon Mac）。
+* 已安装并完成认证的 AI 运行环境（Codex、Claude Code 或 OpenClacky 至少一个）。
+
+### 快速开始
+1. 从 [GitHub Releases](https://github.com/soapjk/corptie/releases) 下载并安装 Corptie。
+2. 打开应用，确认本地服务与已安装的 AI 运行环境状态正常。
+3. 创建一个 **Project**，绑定你的本地代码仓库。
+4. 创建 **Task** 明确开发目标，分配 Agent 并开启会话，开始并行研发。
+
+## 使用指南
+
+<details>
+<summary>查看项目、任务会话、Git 与移动端的详细说明</summary>
 
 ## 核心工作流全景
 
@@ -26,7 +48,6 @@ Corptie 围绕 **Project（项目）** 与 **Task（任务）** 建立清晰的�
   <img src="resources/workflow.svg" alt="Corptie 核心工作流" width="100%">
 </p>
 
----
 
 ## 核心心智模型：学会区分四个概念
 
@@ -50,7 +71,6 @@ Corptie 围绕 **Project（项目）** 与 **Task（任务）** 建立清晰的�
 > **Role 决定“怎么做”，Session 决定“谁在执行以及拥有什么权限”。**
 > Project 提供项目底座，Task 提供物理隔离；Session 负责在 Task 中推进，而 Role 随时为 Session 提供专业技能与思考方式。
 
----
 
 ## 双轨会话体系：项目开发与聊天对话
 
@@ -69,7 +89,6 @@ Corptie 将会话严格区分为 **项目开发会话** 与 **聊天对话会话
   * **知识共享中枢**：直接访问当前项目的记忆背景与全局 Artifacts 方案。
   * **无缝派发任务**：在对话中理清思路后，可直接将讨论成果一键提炼并派发为具体的项目开发任务。
 
----
 
 ## Project 与 Git Worktree 物理隔离管理
 
@@ -84,7 +103,6 @@ Corptie 将会话严格区分为 **项目开发会话** 与 **聊天对话会话
 * **✅ 一键合并回主线 (Safe Merge)**：测试与验收通过后，一键安全合入主分支，并自动清理临时 Worktree 目录。
 * **⚠️ 冲突拦截与 Agent 协助处理 (Conflict Assistance)**：遇到合并冲突时系统自动安全阻断，绝不强制覆盖；任务会话内的 Agent 会主动分析双方修改意图，提出结构化解冲突建议与修复补丁，经人工确认后完成合并。
 
----
 
 ## 子任务层级交付与跨会话原生协作
 
@@ -103,7 +121,6 @@ Corptie 将会话严格区分为 **项目开发会话** 与 **聊天对话会话
 * **受控直连通信**：前端任务会话与后端任务会话可直接建立 Channel 通信，自主对齐数据结构。
 * **告别人肉传话**：前端向后端提需求：“请把刚改的 `/auth/token` 接口字段格式同步给我”，后端会话改完即刻回传契约定义，双方无缝完成联调。
 
----
 
 ## Role 角色、模型无缝切换与分层记忆体系
 
@@ -122,7 +139,6 @@ Corptie 将会话严格区分为 **项目开发会话** 与 **聊天对话会话
 * **L2 项目级长期记忆 (Project Context)**：当前项目内所有 Task 共享，沉淀核心模块边界与业务设计原则，新任务无需从头解释背景。
 * **L3 任务级工作记忆 (Task Memory)**：单个任务执行期的临时上下文与即时决策，任务完成后归档，永不污染其他任务。
 
----
 
 ## Artifacts 资料管理与安全物化
 
@@ -140,7 +156,6 @@ Corptie 将会话严格区分为 **项目开发会话** 与 **聊天对话会话
   * 仅当本地编译器或测试脚本明确需要读取时，才安全物化至受忽略的 `.corptie/artifacts/` 目录；
   * 绝不进入 Git 历史，任务结束后自动安全回收，保持源码仓库绝对纯粹。
 
----
 
 ## 自动化唤醒与苹果生态随身接续
 
@@ -156,21 +171,7 @@ Corptie 将会话严格区分为 **项目开发会话** 与 **聊天对话会话
   * **Cloud 远程连接**：登录同一账号后，在外网也可通过端到端加密（E2EE）安全接入家中的 Mac。
 * **状态即时触达**：任务完成、遭遇阻碍或需要审批时，移动端即时推送通知，点击直达会话。
 
----
-
-## 开始使用
-
-### 运行环境要求
-* **macOS 14 或更高版本**（推荐 Apple Silicon Mac）。
-* 已安装并完成认证的 AI 运行环境（Codex、Claude Code 或 OpenClacky 至少一个）。
-
-### 快速开始
-1. 从 [GitHub Releases](https://github.com/soapjk/corptie/releases) 下载并安装 Corptie。
-2. 打开应用，确认本地服务与已安装的 AI 运行环境状态正常。
-3. 创建一个 **Project**，绑定你的本地代码仓库。
-4. 创建 **Task** 明确开发目标，分配 Agent 并开启会话，开始并行研发。
-
----
+</details>
 
 ## 源码运行与开发
 
@@ -205,7 +206,6 @@ make mobile
 
 更多开发脚本与高级配置说明，可查阅 [Makefile](Makefile) 与 [scripts](scripts) 目录。
 
----
 
 ## 开源协议
 

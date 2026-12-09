@@ -93,3 +93,56 @@ enum ComposerServiceTier {
     }
     static func isFast(_ tier: String?) -> Bool { tier == "fast" || tier == "priority" }
 }
+
+struct ComposerSuperModeControl: View {
+    let taskID: String
+    let enabled: Bool
+    let compact: Bool
+    let available: Bool
+    @State private var pending: Bool?
+    @State private var failure: String?
+
+    var body: some View {
+        let active = pending ?? enabled
+        Toggle(isOn: Binding(get: { active }, set: change)) {
+            HStack(spacing: 4) {
+                Text(verbatim: "S")
+                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                    .foregroundStyle(LinearGradient(
+                        colors: [.red, .orange, .yellow, .green, .blue, .purple],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ))
+                    .saturation(active ? 1 : 0)
+                    .frame(width: 16)
+                    .overlay(alignment: .bottom) {
+                        if active { Capsule().frame(width: 8, height: 1.5) }
+                    }
+                if !compact { Text(verbatim: "Super Mode").font(.system(size: 12)) }
+            }
+            .foregroundStyle(active ? Color.accentColor : Color.secondary)
+            .fixedSize().frame(minWidth: 22, minHeight: 22)
+            .contentShape(Rectangle())
+        }
+        .toggleStyle(.button).buttonStyle(.plain)
+        .disabled(!available || pending != nil)
+        .accessibilityIdentifier("composer.superMode")
+        .accessibilityLabel("Super Agent Mode")
+        .help(active ? L10n("关闭 Super Agent 模式") : L10n("开启 Super Agent 模式"))
+        .popover(isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+            Text(failure ?? "").padding(8)
+        }
+    }
+
+    private func change(_ value: Bool) {
+        guard available, pending == nil else { return }
+        pending = value
+        Task { @MainActor in
+            let client = EntityAPIClient.shared
+            if await client.updateCorptieTask(taskId: taskID, coordinationEnabled: value) == nil {
+                failure = client.errorMessage ?? L10n("模式切换失败")
+            }
+            pending = nil
+        }
+    }
+}

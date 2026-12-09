@@ -44,7 +44,7 @@ class TaskWorktreeDatabase {
     }
   }
 
-  resolveTaskDelivery(taskId,{allowAdoption=true}={}) {
+  resolveTaskDelivery(taskId,{allowAdoption=true,inspectCandidate=false,expected=null}={}) {
     const task = this.store.getTask(taskId);
     if (!task) throw error("TASK_PARENT_UNAVAILABLE");
     let binding = this.store.getTaskDeliveryBinding(taskId);
@@ -62,7 +62,10 @@ class TaskWorktreeDatabase {
       const proof = proofs[0];
       const candidate = { repository_id: proof.repository_id, worktree_id: proof.worktree_id,
         startup_operation_id: proof.startup_operation_id };
-      this.validateDeliveryProof(task, candidate);
+      const registration = this.validateDeliveryProof(task, candidate);
+      if (inspectCandidate) return { task, binding: candidate, inventory: registration };
+      if (expected?.worktreeId !== candidate.worktree_id || expected?.repositoryId !== candidate.repository_id
+        || expected.startupOperationId !== candidate.startup_operation_id) throw this.deliveryFailure(task, candidate, "DELIVERY_PROOF_MISMATCH");
       binding = this.store.runInTransaction(() => this.store.getTaskDeliveryBinding(taskId)
         ?? this.store.bindTaskDeliveryWorktree({taskId,
           repositoryId:proof.repository_id,worktreeId:proof.worktree_id,startupOperationId:proof.startup_operation_id}));
@@ -77,7 +80,7 @@ class TaskWorktreeDatabase {
     const proof = this.store.selectOne(`SELECT o.task_id,o.repository_id,o.worktree_id FROM project_session_startup_operations o
       JOIN project_session_startup_receipts r ON r.startup_operation_id=o.startup_operation_id
       WHERE o.startup_operation_id=? AND o.state='ready'`, [binding.startup_operation_id]);
-    if (!inventory || inventory.availability !== "available" || inventory.isMain || inventory.isDetached
+    if (!inventory || inventory.availability !== "available" || inventory.isMain
       || inventory.repositoryId !== binding.repository_id || !proof || proof.task_id !== taskId
       || proof.worktree_id !== inventory.worktreeId || proof.repository_id !== binding.repository_id
       || this.store.getTaskWorkspaceContext(task)?.repository?.id !== binding.repository_id) {
@@ -101,8 +104,8 @@ class TaskWorktreeDatabase {
 }
 export const taskWorktreeDomainHandlers=Object.freeze({
  readTaskDeliveryChildren:(store,id)=>new TaskWorktreeDatabase(store).deliveryChildren(id),
- readTaskDeliveryProof:(store,id)=>new TaskWorktreeDatabase(store).resolveTaskDelivery(id,{allowAdoption:false}),
- resolveTaskDeliveryProof:(store,id)=>new TaskWorktreeDatabase(store).resolveTaskDelivery(id,{allowAdoption:true}),
+ readTaskDeliveryProof:(store,id,inspectCandidate=false)=>new TaskWorktreeDatabase(store).resolveTaskDelivery(id,{allowAdoption:inspectCandidate,inspectCandidate}),
+ resolveTaskDeliveryProof:(store,id,expected)=>new TaskWorktreeDatabase(store).resolveTaskDelivery(id,{allowAdoption:true,expected}),
  assertTaskWorktreesIdle:(store,ids,queued)=>new TaskWorktreeDatabase(store).assertIdle(ids,queued),
  assertTaskStartupBaseBinding:(store,task,base)=>new TaskWorktreeDatabase(store).assertBaseBinding(store.getTask(task.id),base),
  readTaskHierarchyDecoration(store,repositoryId){

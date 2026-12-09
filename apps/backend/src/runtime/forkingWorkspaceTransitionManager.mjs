@@ -97,6 +97,13 @@ export class ForkingWorkspaceTransitionManager {
       throw new Error(`Logical session ${input.logicalSessionId} has no active route.`);
     }
     const target = (await this.requireAvailableTarget(input.targetWorktreeId));
+    if (target.commonGitDirCanonicalPath) {
+      // The transition owns a durable reference to this checkout. Register
+      // only that target, including checkouts created outside Corptie.
+      await this.store.upsertGitWorkspaceSnapshot({ partial: true,
+        repository: { id: target.repositoryId, commonGitDirCanonicalPath: target.commonGitDirCanonicalPath },
+        worktrees: [target], inventoryVersion: target.inventoryVersion, observedAt: target.observedAt });
+    }
     let strategy = logical.repositoryId && target.repositoryId !== logical.repositoryId
       ? "handoff"
       : "fork";

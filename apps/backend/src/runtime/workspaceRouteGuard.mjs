@@ -20,7 +20,7 @@ export async function assertWorkspaceRouteUsable(input) {
 
   const binding = logical.activeBinding;
   const worktree = Object.hasOwn(input, "worktree") ? input.worktree
-    : logical.activeWorkspaceId ? await input.store.getGitWorktree(logical.activeWorkspaceId) : null;
+    : logical.activeWorkspaceId ? await input.store.getGitWorktree(logical.activeWorkspaceId, logical.repositoryId) : null;
   assertResolved(worktree);
   if (logical.activeWorkspaceId && (!worktree || worktree.availability !== "available")) {
     throw routeError(
@@ -99,7 +99,7 @@ async function assertHistoricalWorkspaceUsable(input, logical) {
     throw routeError("STALE_WORKSPACE_ROUTE", `Thread ${input.providerThreadId} is not a historical route for this session.`);
   }
   const worktree = Object.hasOwn(input, "worktree") ? input.worktree
-    : binding.worktreeId ? await input.store.getGitWorktree(binding.worktreeId) : null;
+    : binding.worktreeId ? await input.store.getGitWorktree(binding.worktreeId, logical.repositoryId) : null;
   assertResolved(worktree);
   if (binding.worktreeId && (!worktree || worktree.availability !== "available")) {
     throw routeError("WORKSPACE_UNAVAILABLE", "The historical Git worktree is unavailable.");

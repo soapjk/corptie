@@ -218,7 +218,21 @@ export class TaskWorktreeHierarchyService {
     return {...inspection,deliveryNotices,taskHierarchyCapabilities:{version:1,maxDepth:null,createChild:true,worktreeOperations:true,integrationAcceptance:true},worktrees:result};
   }
 
-  async resolveTaskDelivery(taskId,{allowAdoption=true}={}) { return allowAdoption?(await this.store.resolveTaskDeliveryProof(taskId)):(await this.store.readTaskDeliveryProof(taskId)); }
+  async resolveTaskDelivery(taskId, { allowAdoption = true } = {}) {
+    const candidate = await this.store.readTaskDeliveryProof(taskId, allowAdoption);
+    const { task, binding } = candidate;
+    const inventory = await this.store.getGitWorktree(binding.worktree_id, binding.repository_id, { fresh: true });
+    if (!inventory || inventory.availability !== "available") throw this.deliveryFailure(task, binding, "WORKTREE_UNAVAILABLE");
+    if (inventory.isMain || inventory.isDetached) throw this.deliveryFailure(task, binding, "DELIVERY_PROOF_MISMATCH");
+    if (allowAdoption && !binding.task_id) {
+      const adopted = await this.store.resolveTaskDeliveryProof(taskId, { worktreeId: inventory.worktreeId,
+        repositoryId: inventory.repositoryId, startupOperationId: binding.startup_operation_id });
+      if (adopted.binding.worktree_id !== inventory.worktreeId || adopted.binding.repository_id !== inventory.repositoryId)
+        throw this.deliveryFailure(task, adopted.binding, "DELIVERY_PROOF_MISMATCH");
+      return { ...adopted, inventory };
+    }
+    return { ...candidate, inventory };
+  }
 
   async validateCreate(taskInput) {
     if (!taskInput?.parentTaskId) return;

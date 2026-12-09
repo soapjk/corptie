@@ -68,11 +68,14 @@ public struct ConversationWelcomeContent: View {
     let title: String
     let subtitle: String?
     let symbol: String
+    let emphasizesSubtitle: Bool
 
-    public init(title: String, subtitle: String? = nil, symbol: String = "text.bubble") {
+    public init(title: String, subtitle: String? = nil, symbol: String = "text.bubble",
+                emphasizesSubtitle: Bool = false) {
         self.title = title
         self.subtitle = subtitle
         self.symbol = symbol
+        self.emphasizesSubtitle = emphasizesSubtitle
     }
 
     public var body: some View {
@@ -83,7 +86,10 @@ public struct ConversationWelcomeContent: View {
                 .accessibilityHidden(true)
             Text(title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
             if let subtitle {
-                Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
+                Text(subtitle)
+                    .font(emphasizesSubtitle ? .title3 : .subheadline)
+                    .foregroundStyle(emphasizesSubtitle ? Color.primary : Color.secondary)
+                    .lineSpacing(emphasizesSubtitle ? 4 : 0)
             }
         }
         .multilineTextAlignment(.center)

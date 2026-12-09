@@ -18,7 +18,7 @@ export function createSessionWorkspaceInspection({
     } catch (error) {
       if (["WORKSPACE_UNAVAILABLE", "WORKSPACE_IDENTITY_CHANGED"].includes(error?.code)) {
         const worktree = logical.activeWorkspaceId
-          ? await store.getGitWorktree(logical.activeWorkspaceId)
+          ? await store.getGitWorktree(logical.activeWorkspaceId, logical.repositoryId)
           : null;
         return {
           requiresWorktreeMerge: false,
@@ -67,7 +67,7 @@ export function createSessionWorkspaceInspection({
         worktrees: []
       };
     }
-    const original = logical.activeWorkspaceId ? await store.getGitWorktree(logical.activeWorkspaceId) : null;
+    const original = logical.activeWorkspaceId ? await store.getGitWorktree(logical.activeWorkspaceId, logical.repositoryId) : null;
     const inventory = await store.listGitWorktrees(logical.repositoryId);
     const knownMain = inventory.find((worktree) => {
       return worktree.isMain && worktree.availability === "available";
@@ -78,7 +78,6 @@ export function createSessionWorkspaceInspection({
     if (knownMain?.path) {
       try {
         const snapshot = await createGitWorkspaceSnapshot(knownMain.path);
-        await store.upsertGitWorkspaceSnapshot(snapshot);
         available = snapshot.worktrees.filter((worktree) => {
           return worktree.availability === "available" && worktree.worktreeId !== logical.activeWorkspaceId;
         });

@@ -935,6 +935,20 @@ async function createFixture(label) {
     configPath: join(directory, "config.json")
   });
   await store.initialize();
+  // Provider transition fixtures use synthetic repository/checkout IDs.
+  // Supply their Git snapshots independently of the durable route rows.
+  const inventory = projectWorkspaceTestStore(store).worktreeInventory;
+  const snapshots = new Map();
+  inventory.snapshot = async root => snapshots.get(root);
+  const register = store.upsertGitWorkspaceSnapshot.bind(store);
+  Object.defineProperty(store, "upsertGitWorkspaceSnapshot", { value(snapshot) {
+    const root = snapshot.worktrees.find(tree => tree.isMain).path;
+    snapshots.set(root, { ...snapshot, worktrees: snapshot.worktrees.map(row => ({
+      ...row, repositoryId: snapshot.repository.id, commonGitDirCanonicalPath: snapshot.repository.commonGitDirCanonicalPath
+    })) });
+    inventory.register(snapshot.repository.id, root);
+    return register(snapshot);
+  } });
   store.upsertSession({
     id: "session:one",
     title: "Fixture session",

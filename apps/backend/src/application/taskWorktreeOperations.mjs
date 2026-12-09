@@ -61,7 +61,9 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, repositoryA
       }
       try {
         const repository = await repositoryApplicationService.requireRepository(repositoryId);
-        const knownWorktree = await store.readTaskStartupWorktree(task.id, repository.id);
+        const recorded = await store.readTaskStartupWorktree(task.id, repository.id);
+        const knownWorktree = recorded ?? (await store.listGitWorktrees(repository.id)).find(row =>
+          !row.isMain && row.branchName === `task/${String(task.id).split(":").at(-1)}`);
         if (!knownWorktree) return { status: "none", sessionId: null, repositoryId: repository.id, worktree: null, canReclaim: false, blocker: null };
         const status = await gitWorkspaces.taskDeletionStatusForWorktree(repository.id, knownWorktree.worktreeId);
         const worktree = status.worktrees[0] ?? null;

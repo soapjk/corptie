@@ -8,14 +8,7 @@ struct MacReplyIdentityHeader: View {
     var skin: ConversationSkin = .codexFlat
     var body: some View {
         HStack(spacing: 8) {
-            Group {
-                if let path = identity.avatarPath, !path.isEmpty {
-                    AnimatedAvatarImage(path: path, animates: false)
-                } else {
-                    DefaultInitialAvatarView(familySeed: identity.name, variationSeed: identity.roleID,
-                        initials: DefaultAvatarInitials.make(from: identity.name), size: ReplyIdentityLayout.avatarSize)
-                }
-            }
+            RoleAvatarPicture(roleID: identity.roleID, path: identity.avatarPath, animates: false)
             .frame(width: ReplyIdentityLayout.avatarSize, height: ReplyIdentityLayout.avatarSize)
             .clipShape(Circle())
             .accessibilityHidden(true)

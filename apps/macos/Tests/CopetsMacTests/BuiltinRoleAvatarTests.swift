@@ -8,7 +8,7 @@ import CorptieConversation
 struct BuiltinRoleAvatarTests {
     @Test func stableReferencesMatchTheBackendAndKeepUploads() {
         #expect(BuiltinRoleAvatarCatalog.ids.count == 6)
-        #expect(BuiltinRoleAvatarCatalog.defaultReference(roleID: "assistant") == BuiltinRoleAvatarCatalog.prefix + "cartoon-dog")
+        #expect(BuiltinRoleAvatarCatalog.defaultReference(roleID: "assistant") == BuiltinRoleAvatarCatalog.prefix + "corptie")
         #expect(BuiltinRoleAvatarCatalog.defaultReference(roleID: "a") == BuiltinRoleAvatarCatalog.prefix + "ink-boy")
         var role = Role(roleId: "role:stable", name: "First", description: "", status: "available", systemPrompt: "",
                         capabilities: [], createdAt: "", updatedAt: "")
@@ -23,6 +23,9 @@ struct BuiltinRoleAvatarTests {
 
     @Test func allIllustrationsRenderAndShareTheStaticCache() throws {
         _ = NSApplication.shared
+        let assistant = BuiltinRoleAvatarCatalog.defaultReference(roleID: "assistant")
+        let appIcon = try #require(CorptieBrandAssets.appIcon)
+        #expect(AvatarImageSupport.displayImage(at: assistant) === appIcon)
         var pixels = Set<Data>()
         for id in BuiltinRoleAvatarCatalog.ids {
             let reference = BuiltinRoleAvatarCatalog.reference(for: id)

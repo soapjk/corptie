@@ -619,7 +619,10 @@ struct SessionConversationSurface: View {
                         Group {
                             if showsWelcome {
                                 ConversationWelcomeView(
-                                    isAssistant: selectedSession?.resolvedSessionKind == .assistantChat
+                                    isAssistant: selectedSession?.resolvedSessionKind == .assistantChat,
+                                    isFirstRunAssistant: ConversationWelcomePolicy.isFirstRunIntroduction(
+                                        detail.items.first, sessionID: sessionId
+                                    )
                                 )
                                 .modifier(WorkbenchReadingLane(compact: false))
                                 .padding(.vertical, WorkbenchStyle.readingInset)

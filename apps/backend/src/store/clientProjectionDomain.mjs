@@ -215,19 +215,7 @@ export function createClientProjectionDomain(store) {
   readClientSessionWorkspaceInventory(logicalId) {
     const logical = store.getLogicalSession(logicalId);
     if (!logical) return null;
-    const workspaces = logical.repositoryId ? store.listGitWorktrees(logical.repositoryId) : [];
-    const trees = new Map(workspaces.map(tree => [tree.worktreeId,tree]));
-    const bindings = store.listProviderThreadBindings(logicalId);
-    const missing = new Set(bindings.map(binding => binding.worktreeId).filter(id => id && !trees.has(id)));
-    for (const tree of store.listGitWorktreesByIds([...missing])) trees.set(tree.worktreeId,tree);
-    const history = bindings.map(binding => {
-      const tree = trees.get(binding.worktreeId);
-      return { bindingId: binding.bindingId, providerId: binding.providerId, providerThreadId: binding.providerThreadId,
-        state: binding.state, readOnly: binding.state !== "active", boundCwd: binding.boundCwd, worktreeId: binding.worktreeId,
-        repositoryId: tree?.repositoryId ?? null, branchName: tree?.branchName ?? null, headOid: tree?.headOid ?? null,
-        availability: tree?.availability ?? null, createdAt: binding.createdAt, updatedAt: binding.updatedAt };
-    });
-    return { logicalSession: logical, workspaces, history };
+    return { logicalSession: logical, bindings: store.listProviderThreadBindings(logicalId) };
   },
   readClientBindingSnapshot(sessionId,logicalId,bindingId){const binding=store.getAgentSessionBinding(bindingId);if(!binding||binding.logicalSessionId!==logicalId)throw Object.assign(new Error('Session Binding not found.'),{code:'SESSION_BINDING_NOT_FOUND',statusCode:404});return {summary:store.getSession(sessionId),storedDetail:{items:store.getItemsForBinding(sessionId,bindingId)}};},
   readClientArtifactRevision:()=>store.selectOne("SELECT revision FROM state_change_log WHERE entity_type='artifact' ORDER BY revision DESC LIMIT 1")?.revision??null,

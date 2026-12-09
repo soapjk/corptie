@@ -18,7 +18,7 @@ const foundationalDelegates = Object.freeze({
     "upsertGitWorkspaceSnapshot", "listGitRepositories", "listWorktreeRepositorySummaries", "listWorktreeRegistrations", "createWorkspace",
     "listWorkspaces", "getWorkspace", "presentWorkspace", "getGitRepositoryForWorkspace",
     "resolveWorkspaceRoot", "getGitRepository", "resolveWorkspacePath",
-    "getMainGitWorktree", "listGitWorktrees", "listGitWorktreesByIds", "listAllGitWorktrees", "getGitWorktree"
+    "getMainGitWorktree", "listGitWorktrees", "listGitWorktreesByIds", "listAllGitWorktrees", "getGitWorktree", "readStartupWorktreeRegistration"
   ],
   sessionRouteRepository: [
     "createLogicalSessionRoute", "getLogicalSession", "getLogicalSessionByLegacySessionId",

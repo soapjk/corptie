@@ -17,7 +17,8 @@ export function createManagedProviderSessionProjection({
     return managed;
   }
   async function commitManagedCodexWorkspaceRoute(event) {
-    const session = await store.commitManagedProviderWorkspaceProjection(event);
+    const projection = await store.commitManagedProviderWorkspaceProjection(event);
+    const session = store.worktreeInventory ? await store.worktreeInventory.presentSession(projection) : projection;
     if (!session) return;
     workspaceRoutePreparationCache.invalidate(event.logicalSessionId);
     emitEvent("SessionWorkspaceSwitched", { session, ...event }, { sessionId: session.id });

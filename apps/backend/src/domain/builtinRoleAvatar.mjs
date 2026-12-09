@@ -1,8 +1,10 @@
 import { randomInt } from "node:crypto";
+import { PLATFORM_ASSISTANT_ID } from "../utils/platformAssistantIdentity.mjs";
 
 // Provider-neutral, versioned display references stored in agents.avatar_path.
 // They identify bundled original illustrations, never filesystem paths.
 export const BUILTIN_ROLE_AVATAR_PREFIX = "corptie-role-avatar://v1/";
+export const CORPTIE_ASSISTANT_AVATAR_ID = "corptie";
 export const BUILTIN_ROLE_AVATAR_IDS = Object.freeze([
   "anime-girl", "ceramic-robot", "elderly-man", "cartoon-dog", "ink-boy", "pixel-robot"
 ]);
@@ -14,7 +16,7 @@ const legacyIds = new Map(Array.from({ length: 16 }, (_, i) => [
 export function builtinRoleAvatarId(reference) {
   if (typeof reference !== "string" || !reference.startsWith(BUILTIN_ROLE_AVATAR_PREFIX)) return null;
   const id = reference.slice(BUILTIN_ROLE_AVATAR_PREFIX.length);
-  return BUILTIN_ROLE_AVATAR_IDS.includes(id) ? id : legacyIds.get(id) ?? null;
+  return id === CORPTIE_ASSISTANT_AVATAR_ID || BUILTIN_ROLE_AVATAR_IDS.includes(id) ? id : legacyIds.get(id) ?? null;
 }
 export function validateRoleAvatarReference(value) {
   const reference = typeof value === "string" ? value.trim() : "";
@@ -30,6 +32,7 @@ export function randomRoleAvatarReference() {
   return BUILTIN_ROLE_AVATAR_PREFIX + BUILTIN_ROLE_AVATAR_IDS[randomInt(BUILTIN_ROLE_AVATAR_IDS.length)];
 }
 export function defaultRoleAvatarReference(roleId) {
+  if (roleId === PLATFORM_ASSISTANT_ID) return BUILTIN_ROLE_AVATAR_PREFIX + CORPTIE_ASSISTANT_AVATAR_ID;
   // FNV-1a over UTF-8 is shared with native clients; no random reads or DB writes.
   let hash = 2166136261;
   for (const byte of Buffer.from(String(roleId), "utf8")) hash = Math.imul(hash ^ byte, 16777619) >>> 0;

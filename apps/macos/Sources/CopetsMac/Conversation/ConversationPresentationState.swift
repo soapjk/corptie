@@ -24,10 +24,12 @@ enum ConversationWelcomePolicy {
               detail.hasMoreHistory != true,
               (detail.historyItemsCount ?? 0) == 0 else { return false }
         if detail.items.isEmpty { return detail.turnCount == 0 }
-        guard isAssistant, detail.items.count == 1, detail.turnCount <= 1,
-              let item = detail.items.first else { return false }
-        return item.type == "agentMessage"
-            && item.id == "first-run:introduction:v1:\(sessionID)"
+        guard isAssistant, detail.items.count == 1, detail.turnCount <= 1 else { return false }
+        return isFirstRunIntroduction(detail.items.first, sessionID: sessionID)
+    }
+
+    static func isFirstRunIntroduction(_ item: CodexThreadItem?, sessionID: String) -> Bool {
+        item?.type == "agentMessage" && item?.id == "first-run:introduction:v1:\(sessionID)"
     }
 }
 
@@ -105,7 +107,7 @@ enum AssistantIntroductionPresentation {
     static func localizedText(for item: CodexThreadItem) -> String? {
         guard item.type == "agentMessage", item.id.hasPrefix("first-run:introduction:v1:") else { return nil }
         return AppLanguageController.shared.languageCode.lowercased().hasPrefix("zh")
-            ? "你好，我是你的 Corptie 助理。Agent 已配置完成，我们可以开始了。\n\n我可以帮你了解 Corptie、创建项目，并协助你开展具体任务。\n\n你现在想做什么？也可以先告诉我一个目标，我们一起开始。"
-            : "Hi, I’m your Corptie assistant. Your Agent is ready, and we can get started.\n\nI can help you explore Corptie, create a Project, and carry out tasks.\n\nWhat would you like to do? Tell me a goal, and we’ll start together."
+            ? "你好，把仓库地址或 Corptie 所在电脑的文件夹路径发给我，我可以帮你创建项目。想从零开始，直接告诉我你想做什么。"
+            : "Hi, I can set up a project if you send me a repository URL or a folder path on the computer running Corptie. If you’re starting from scratch, tell me what you want to build."
     }
 }

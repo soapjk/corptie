@@ -1,3 +1,4 @@
+import { RepositoryWorktreeInventory } from "./repositoryWorktreeInventory.mjs";
 import { gitWorktreeOperationState } from "../utils/gitWorktreeOperationState.mjs";
 import { readSessionCleanupReason } from "../domain/sessionActivityPolicy.mjs";
 import { availableShortWorktreePath, createGitWorktree, shortWorktreeName } from "../utils/createGitWorktree.mjs";
@@ -5,7 +6,7 @@ import { integrationOccupiesWorktree } from "../domain/worktreeIntegrationOccupa
 import { matchesRecoveredMergeIndex } from "./integrationMergeRecovery.mjs";
 import { inspectCollision, applyCollision, gitWithLiteralPaths } from "./untrackedMergeDecision.mjs";
 import {isWorkspaceOutcomeUnknown,usesCurrentGitBranch} from "../application/projectWorkspaceOutcome.mjs";
-import {asyncMap,asyncFilter} from "../utils/asyncCollections.mjs";
+import {asyncFilter} from "../utils/asyncCollections.mjs";
 import { worktreeProcesses } from "../utils/worktreeProcesses.mjs";
 import { deletionDirectoryIdentity, inspectTaskDeletionRecovery, resumeTaskDeletionCleanup } from "./taskDeletionRecovery.mjs";
 import { execFile } from "node:child_process";
@@ -16,7 +17,7 @@ import { inspectArtifactDocumentEntry } from "./artifactMarkdownCommitGate.mjs";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { promisify } from "node:util";
-import { createGitWorkspaceSnapshot, createScopedGitWorkspaceSnapshot, inspectGitWorkspace, inspectListedGitWorktreeFromMarker } from "../utils/gitWorktreeInventory.mjs";
+import { createGitWorkspaceSnapshot, createScopedGitWorkspaceSnapshot, inspectGitWorkspace, inspectListedGitWorktreeFromMarker, linkedWorktreeRegistrations } from "../utils/gitWorktreeInventory.mjs";
 import {
   DEFAULT_SHARED_AGENT_CONFIGURATION_PATHS
 } from "./sharedAgentConfiguration.mjs";
@@ -112,6 +113,7 @@ export class GitWorkspaceManager {
     this.taskWorktreesRoot = options.taskWorktreesRoot ?? null;
     this.inspectionsInFlight = new Map();
     this.managementSnapshots = new Map();
+    this.inventory = options.store.worktreeInventory ?? new RepositoryWorktreeInventory(() => this.store.listGitRepositories());
     this.inspectionMetrics = {
       requests: 0,
       scans: 0,
@@ -123,13 +125,27 @@ export class GitWorkspaceManager {
   }
 
   async operationSnapshot(workingDirectory, input = {}) {
-    const participants = (await asyncMap([input.sourceWorktreeId, input.targetWorktreeId, input.workspace?.worktreeId, ...(input.worktreeIds ?? [])]
-      .filter(Boolean),async id => (await this.store.getGitWorktree(id)))).filter(Boolean);
+    const root = absolutePath(workingDirectory);
+    const anchor = await inspectGitWorkspace(root, { execFile: this.execFile });
+    const ids = [...new Set([input.sourceWorktreeId, input.targetWorktreeId, input.workspace?.worktreeId,
+      ...(input.worktreeIds ?? [])].filter(id => id && id !== anchor.worktreeId))];
+    const participants = [];
+    if (ids.length) {
+      const registrations = await linkedWorktreeRegistrations(anchor, new Set(ids));
+      participants.push(...registrations);
+    }
     for (const path of [input.targetPath, input.mainPath, input.workspace?.path]) {
       if (path && await pathExists(path)) participants.push(path);
     }
     return createScopedGitWorkspaceSnapshot(absolutePath(workingDirectory), {
-      worktrees: participants, includeMain: input.includeMain !== false, execFile: this.execFile
+      anchor, worktrees: participants, includeMain: input.includeMain !== false, execFile: this.execFile
+    });
+  }
+
+  repositoryInventory(root, repositoryId, { refresh = false, force = false } = {}) {
+    return this.inventory.read(root, repositoryId, {
+      refresh, force, createSnapshot: this.createSnapshot,
+      options: { inspectionConcurrency: this.inspectionConcurrency, execFile: this.execFile }
     });
   }
 
@@ -144,7 +160,6 @@ export class GitWorkspaceManager {
     if (snapshotBefore.repository.id !== logical.repositoryId) {
       throw new Error("The active workspace no longer belongs to the registered repository.");
     }
-    (await this.store.upsertGitWorkspaceSnapshot(snapshotBefore));
     if (snapshotBefore.worktrees.some((worktree) => resolve(worktree.path) === targetPath)) {
       throw new Error(`A Git worktree already exists at ${targetPath}.`);
     }
@@ -182,7 +197,7 @@ export class GitWorkspaceManager {
     }
     return {
       repositoryId: snapshotAfter.repository.id,
-      worktree: (await this.store.getGitWorktree(created.worktreeId)),
+      worktree: (await this.store.getGitWorktree(created.worktreeId, created.repositoryId)),
       inventoryVersion: snapshotAfter.inventoryVersion,
       sharedAgentConfiguration,
       transition
@@ -239,7 +254,7 @@ export class GitWorkspaceManager {
     const task = (await this.store.getTask(taskId));
     const binding = (await this.store.getTaskDeliveryBinding(taskId));
     const parent = task?.parent_task_id && (await this.store.getTaskDeliveryBinding(task.parent_task_id));
-    const parentTree = parent && (await this.store.getGitWorktree(parent.worktree_id));
+    const parentTree = parent && (await this.store.getGitWorktree(parent.worktree_id, parent.repository_id));
     if (!binding || binding.worktree_id !== worktree.worktreeId || !parentTree || parent.repository_id !== binding.repository_id) {
       throw deletionSafetyError("TASK_DELIVERY_BINDING_CHANGED", "无法确认子分支与父分支的交付关系，请先修复绑定。");
     }
@@ -251,7 +266,7 @@ export class GitWorkspaceManager {
 
   async taskDeletionStatusForWorktree(repositoryId, worktreeId) {
     const startedAt = performance.now();
-    const target = (await this.store.getGitWorktree(worktreeId));
+    const target = (await this.store.getGitWorktree(worktreeId, repositoryId));
     const main = (await this.store.listGitWorktrees(repositoryId)).find((worktree) => worktree.isMain);
     if (!target || target.repositoryId !== repositoryId || target.isMain || !main) {
       throw new Error("The Task Worktree or repository main Worktree is unavailable.");
@@ -342,26 +357,17 @@ export class GitWorkspaceManager {
     const local = String(options.inspectionLevel).startsWith("session:") || Array.isArray(options.worktreeIds);
     const snapshot = local
       ? await this.operationSnapshot(workingDirectory, { sourceWorktreeId: options.activeWorkspaceId, worktreeIds: options.worktreeIds })
-      : await this.createSnapshot(absolutePath(workingDirectory), {
-        inspectionConcurrency: this.inspectionConcurrency, execFile: this.execFile
-      });
+      : (await this.repositoryInventory(absolutePath(workingDirectory), expectedRepositoryId,
+        { refresh: true, force: options.forceFresh === true })).snapshot;
     const snapshotMs = performance.now() - snapshotStartedAt;
     if (expectedRepositoryId && snapshot.repository.id !== expectedRepositoryId) {
       throw new Error("The active workspace no longer belongs to the registered repository.");
     }
-    if (!options.readOnly) await this.store.upsertGitWorkspaceSnapshot(snapshot);
     const main = snapshot.worktrees.find((worktree) => worktree.isMain);
     if (!main || main.availability !== "available") {
       throw new Error("The repository's main worktree is unavailable.");
     }
-    // Missing-directory snapshots use a synthetic ID; persisted bindings retain
-    // the original ID. Keep association checks on that persisted identity.
-    const registrations = !local && snapshot.worktrees.some(tree => tree.availability !== "available")
-      ? await this.store.listWorktreeRegistrations(snapshot.repository.id) : [];
-    const storedByPath = new Map(registrations.map(tree => [tree.path, tree]));
-    const selectedWorktrees = selectWorktreesForInspection(snapshot.worktrees.map(tree =>
-      tree.availability !== "available" && storedByPath.has(tree.path)
-        ? { ...tree, worktreeId: storedByPath.get(tree.path).worktreeId } : tree), options);
+    const selectedWorktrees = selectWorktreesForInspection(snapshot.worktrees, options);
     const worktrees = await mapConcurrentOrdered(
       selectedWorktrees,
       this.inspectionConcurrency,
@@ -464,6 +470,7 @@ export class GitWorkspaceManager {
   }
 
   invalidateInspectionCache(repositoryId, reason = "git_write") {
+    this.inventory.entries.delete(repositoryId);
     const prefix = `${repositoryId}\0`;
     let removed = 0;
     for (const key of this.managementSnapshots.keys()) {
@@ -1763,8 +1770,7 @@ export class GitWorkspaceManager {
     }
     await this.runGit(input.workingDirectory, ["worktree", "remove", workspace.path]);
     await this.runGit(input.workingDirectory, ["branch", "-d", workspace.branchName]);
-    const updated = await this.operationSnapshot(input.workingDirectory, input);
-    (await this.store.upsertGitWorkspaceSnapshot(updated));
+    this.invalidateInspectionCache(input.repositoryId);
     return { removed: true };
   }
 
@@ -1825,7 +1831,7 @@ export class GitWorkspaceManager {
     // original identity from existing job records, including pre-fix jobs.
     if (workspaceId) {
       const workspace = snapshot.worktrees.find(tree => tree.worktreeId === workspaceId);
-      const stored = (await this.store.getGitWorktree(workspaceId));
+      const stored = (await this.store.getGitWorktree(workspaceId, input.repositoryId));
       if (!workspace || workspace.availability !== "available" || workspace.isMain
         || workspace.worktreeId === main.worktreeId || workspace.path !== stored?.path
         || workspace.branchName !== stored?.branchName
@@ -1862,7 +1868,7 @@ export class GitWorkspaceManager {
           await this.runGit(workspace.path, ["reset", "--hard", main.headOid]);
         }
         const refreshed = await createGitWorkspaceSnapshot(workspace.path);
-        (await this.store.upsertGitWorkspaceSnapshot(refreshed));
+        this.invalidateInspectionCache(input.repositoryId);
         return (await this.#presentIntegrationWorkspace(refreshed, main,
           refreshed.worktrees.find(tree => tree.worktreeId === workspaceId), 0, true));
       });
@@ -1877,7 +1883,6 @@ export class GitWorkspaceManager {
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       if (attempt > 0) {
         snapshot = await this.operationSnapshot(main.path, input);
-        (await this.store.upsertGitWorkspaceSnapshot(snapshot));
         main = await this.#resolveIntegrationTarget(input, snapshot);
         if (!main) throw integrationGitError("MAIN_UNAVAILABLE", "The repository's main worktree became unavailable.");
       }
@@ -1904,7 +1909,6 @@ export class GitWorkspaceManager {
           }
           await this.runGit(byPath.path, ["merge", "--no-autostash", "--ff-only", main.headOid]);
           snapshot = await this.operationSnapshot(byPath.path, input);
-          (await this.store.upsertGitWorkspaceSnapshot(snapshot));
           main = await this.#resolveIntegrationTarget(input, snapshot);
           const advanced = snapshot.worktrees.find((worktree) => resolve(worktree.path) === targetPath);
           if (!main || !advanced) {
@@ -2015,7 +2019,7 @@ export class GitWorkspaceManager {
     const hierarchy = new TaskWorktreeHierarchyService({ store: this.store });
     const binding = (await this.store.getTaskDeliveryBinding(task.parent_task_id))
       ?? (await hierarchy.resolveTaskDelivery(task.parent_task_id)).binding;
-    const parent = (await this.store.getGitWorktree(binding.worktree_id));
+    const parent = (await this.store.getGitWorktree(binding.worktree_id, binding.repository_id));
     const parentPath = parent?.canonicalPath || parent?.path;
     const repository = (await this.store.getGitRepository(binding.repository_id));
     if (!parentPath || !repository?.commonGitDirCanonicalPath) {
@@ -2375,7 +2379,6 @@ export class GitWorkspaceManager {
     if (snapshot.repository.id !== input.repositoryId) {
       throw new Error("The active workspace no longer belongs to the registered repository.");
     }
-    (await this.store.upsertGitWorkspaceSnapshot(snapshot));
     const source = snapshot.worktrees.find((worktree) => worktree.worktreeId === sourceWorktreeId);
     const main = snapshot.worktrees.find((worktree) => worktree.isMain);
     if (!source || source.availability !== "available" || source.isMain) {
@@ -2417,8 +2420,7 @@ export class GitWorkspaceManager {
         throw new Error(safeGitError(error, "Merged into main, but could not synchronize the retained worktree"));
       }
     }
-    const updated = await this.operationSnapshot(main.path, input);
-    (await this.store.upsertGitWorkspaceSnapshot(updated));
+    this.invalidateInspectionCache(input.repositoryId);
     return {
       merged: !alreadyMerged,
       alreadyMerged,
@@ -2446,7 +2448,7 @@ export class GitWorkspaceManager {
 
   async synchronizeWorktreeWithMainForRepository(input) {
     const sourceWorktreeId = input.sourceWorktreeId;
-    const registered = sourceWorktreeId && await this.store.getGitWorktree(sourceWorktreeId);
+    const registered = sourceWorktreeId && await this.store.getGitWorktree(sourceWorktreeId, input.repositoryId);
     if (!registered?.path || !input.repositoryId || !input.workingDirectory) {
       throw integrationGitError("WORKTREE_UNAVAILABLE", "Choose an available branch Worktree.");
     }
@@ -2484,8 +2486,7 @@ export class GitWorkspaceManager {
           safeGitError(error, "Could not synchronize the worktree with main"), { conflictFiles: conflicts });
       }
     }
-    const updated = await this.operationSnapshot(main.path, input);
-    (await this.store.upsertGitWorkspaceSnapshot(updated));
+    this.invalidateInspectionCache(input.repositoryId);
     return {
       synchronized: !alreadySynchronized,
       alreadySynchronized,
@@ -2509,7 +2510,7 @@ export class GitWorkspaceManager {
     if (!input.repositoryId || !input.workingDirectory || !input.sourceWorktreeId) {
       throw new Error("The Session is not attached to a committable Git repository.");
     }
-    const snapshot = await this.operationSnapshot((await this.store.getGitWorktree(input.sourceWorktreeId))?.path ?? input.workingDirectory, { ...input, includeMain: false });
+    const snapshot = await this.operationSnapshot((await this.store.getGitWorktree(input.sourceWorktreeId, input.repositoryId))?.path ?? input.workingDirectory, { ...input, includeMain: false });
     if (snapshot.repository.id !== input.repositoryId) {
       throw new Error("The active workspace no longer belongs to the registered repository.");
     }
@@ -2533,8 +2534,7 @@ export class GitWorkspaceManager {
       throw new Error(safeGitError(error, "Could not commit the worktree changes"));
     }
     const headOid = (await this.gitOutput(source.path, ["rev-parse", "--verify", "HEAD"])).trim();
-    const updated = await this.operationSnapshot(source.path, { ...input, includeMain: false });
-    (await this.store.upsertGitWorkspaceSnapshot(updated));
+    this.invalidateInspectionCache(input.repositoryId);
     return {
       committed: true,
       commitMessage,
@@ -2583,13 +2583,10 @@ export class GitWorkspaceManager {
       (await this.store.assertStandaloneWorktreeMutation?.({ worktreeIds: [input.sourceWorktreeId] }));
       const snapshot = await this.operationSnapshot(input.workingDirectory, input);
       if (snapshot.repository.id !== input.repositoryId) throw deletionSafetyError("WORKTREE_SCOPE_CHANGED", "The repository identity changed. Refresh and retry.");
-      const stored = (await this.store.getGitWorktree(input.sourceWorktreeId));
-      const tree = snapshot.worktrees.find(entry => entry.path === stored?.path);
+      const inventory = await this.repositoryInventory(input.workingDirectory, input.repositoryId, { force: true });
+      const tree = inventory.byId.get(input.sourceWorktreeId);
       if (!tree || !(await staleRegistrationAction(tree))) {
         throw deletionSafetyError("WORKTREE_SCOPE_CHANGED", "The Worktree is no longer a removable stale registration. Refresh and retry.");
-      }
-      if (!stored || stored.repositoryId !== input.repositoryId || stored.path !== tree.path) {
-        throw deletionSafetyError("WORKTREE_SCOPE_CHANGED", "The Worktree identity changed. Refresh and retry.");
       }
       // Preserve every binding, including settled Sessions, for this operation.
       if ((await this.store.listLogicalSessionsByWorkspaceId(input.sourceWorktreeId)).length
@@ -2607,8 +2604,7 @@ export class GitWorkspaceManager {
         throw deletionSafetyError("UNREFERENCED_WORKTREE_HEAD", "Preserve the Worktree commit in a branch before cleaning its registration.");
       }
       await this.runGit(input.workingDirectory, ["worktree", "remove", tree.path]);
-      (await this.store.upsertGitWorkspaceSnapshot({ ...snapshot, worktrees: snapshot.worktrees.map(entry =>
-        entry.path === tree.path ? { ...entry, availability: "missing", isPrunable: false, pruneReason: null } : entry) }));
+      this.invalidateInspectionCache(input.repositoryId);
       return { removed: true, registrationOnly: true, branchDeleted: false };
     });
   }
@@ -2652,7 +2648,7 @@ export class GitWorkspaceManager {
       if (recovery) return resumeTaskDeletionCleanup(this, operation, recovery);
     }
     const sourceWorktreeId = input.sourceWorktreeId;
-    const source = (await this.store.getGitWorktree(sourceWorktreeId));
+    const source = (await this.store.getGitWorktree(sourceWorktreeId, input.repositoryId));
     if (!source || source.repositoryId !== input.repositoryId || source.isMain) {
       throw new Error("The selected worktree does not belong to this project.");
     }
@@ -2768,8 +2764,7 @@ export class GitWorkspaceManager {
       branchDeleted = true;
     }
 
-    const updated = await this.operationSnapshot(main.path, input);
-    (await this.store.upsertGitWorkspaceSnapshot(updated));
+    this.invalidateInspectionCache(input.repositoryId);
     return {
       removed: true,
       branchDeleted,
@@ -2796,7 +2791,7 @@ export class GitWorkspaceManager {
   async restoreMissingWorktree(input) {
     const logical = (await this.requireLogicalRoute(input.logicalSessionId));
     const source = logical.activeWorkspaceId
-      ? (await this.store.getGitWorktree(logical.activeWorkspaceId))
+      ? (await this.store.getGitWorktree(logical.activeWorkspaceId, logical.repositoryId))
       : null;
     if (!source || source.isMain || !source.path || !source.branchName) {
       throw new Error("The missing workspace does not have a restorable Git branch.");
@@ -2846,7 +2841,6 @@ export class GitWorkspaceManager {
     if (snapshot.repository.id !== logical.repositoryId) {
       throw new Error("The active workspace no longer belongs to the registered repository.");
     }
-    (await this.store.upsertGitWorkspaceSnapshot(snapshot));
     const source = snapshot.worktrees.find((worktree) => {
       return worktree.worktreeId === logical.activeBinding.worktreeId;
     });
@@ -3053,8 +3047,7 @@ export class GitWorkspaceManager {
   }
 
   async #repositoryIdForPath(cwd) {
-    const target = resolve(cwd);
-    return (await this.store.readGitRepositoryForPath(target,target))?.repository_id ?? null;
+    return (await inspectGitWorkspace(cwd, { execFile: this.execFile })).repositoryId;
   }
 
   async gitOutput(cwd, arguments_) {

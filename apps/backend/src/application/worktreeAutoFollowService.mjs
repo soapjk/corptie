@@ -147,8 +147,8 @@ export class WorktreeAutoFollowService {
     if (task?.deletion_status || task?.archived || task?.lifecycle_state === "done") {
       await this.save(id, { status: "paused", reason: "SESSION_UNAVAILABLE" }, entry.revision); return;
     }
-    const main = await this.store.getGitWorktree(entry.mainWorktreeId);
-    const source = await this.store.getGitWorktree(id);
+    const main = await this.store.getGitWorktree(entry.mainWorktreeId, entry.repositoryId);
+    const source = await this.store.getGitWorktree(id, entry.repositoryId);
     if (!main || !source || main.branchName !== entry.targetBranch || source.branchName !== entry.sourceBranch) {
       await this.save(id, { status: "paused", reason: "WORKTREE_BINDING_CHANGED" }, entry.revision); return;
     }

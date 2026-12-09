@@ -190,7 +190,7 @@ export function createProjectSessionStartupComposition({
     providerProjectSessionPort,
     requestFailedChildCleanup: taskDeletionService && (op => taskDeletionService.requestFailedStartupCleanup(op)),
     compensateWorktree: async ({ operation, allocation }) => {
-      const inventory = (await store.getGitWorktree(allocation.worktreeId));
+      const inventory = (await store.getGitWorktree(allocation.worktreeId, allocation.repositoryId));
       if (!inventory || inventory.repositoryId !== allocation.repositoryId
         || resolve(inventory.canonicalPath || inventory.path) !== resolve(allocation.canonicalWorktreePath)) {
         return { manualRequired: true, removed: false };
