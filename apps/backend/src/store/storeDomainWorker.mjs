@@ -222,6 +222,8 @@ handlers = {
     return previous;
   },
   feishuDeliveredItemIds: (id, seeds) => [...store.initializeFeishuDelivery(id, seeds)],
+  listWorktreeRepositoryRoots: () => store.selectAll(`SELECT r.repository_id AS id, w.canonical_root_path AS root
+    FROM git_repositories r JOIN workspaces w ON w.workspace_id=r.workspace_id`),
   readFailedStartupAllocation: (...args) => readFailedStartupAllocation(store, ...args),
   readTaskStartupWorktree: (...args) => readTaskStartupWorktree(store, ...args),
   readTaskWorktreeOccupancy: (...args) => readTaskWorktreeOccupancy(store, ...args),

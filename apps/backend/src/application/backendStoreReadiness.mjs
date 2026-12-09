@@ -16,6 +16,7 @@ export async function initializeBackendStoreReadiness({
 }) {
   await databaseStore.initializeBenchmarkSchema();
   onStage("benchmarkSchema");
+  await databaseStore.worktreeInventory?.initialize();
   if (runIsolationCoordinator) {
     await mkdir(runIsolationDataRoot, { recursive: true, mode: 0o700 });
     await runIsolationCoordinator.initialize();

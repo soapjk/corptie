@@ -1,8 +1,9 @@
+import { RepositoryWorktreeInventory } from "../runtime/repositoryWorktreeInventory.mjs";
 import { OrdinarySendPolicy } from "./ordinarySendPolicy.mjs";
 import { requiresFreshRead } from "./queryCachePolicy.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Worker } from "node:worker_threads";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { AsyncQueryCache, invalidateDatabaseQueries, observeRemoteDatabaseCommits } from "./queryCache.mjs";
 import { NamedDatabaseQueue } from "./namedDatabaseWorkerPort.mjs";
 import {
@@ -29,6 +30,7 @@ export class AsyncCorptieStore {
   #options;
   #metadata;
   #initializing = null;
+  worktreeInventory = new RepositoryWorktreeInventory(() => this.listWorktreeRepositoryRoots());
   #suspending = null;
   #paused = false;
   #queueGeneration = 0;
@@ -56,6 +58,7 @@ export class AsyncCorptieStore {
     this.#queryCache = new AsyncQueryCache(this.dbPath);
     this.#unobserve?.();
     this.#unobserve = observeRemoteDatabaseCommits(this.dbPath, ({ method, tables }) => {
+      this.#refreshRepositoryRoots(method, tables);
       if (this.#policy.committed(method, tables)) this.#options.onOrdinaryScopeChanged?.();
     });
     this.#openQueues();
@@ -161,6 +164,22 @@ export class AsyncCorptieStore {
     catch (error) { return Promise.reject(error); }
     if (!this.#reads || this.#paused || this.#closed) return Promise.reject(unavailable(this.#closed));
     try {
+      if (["getGitWorktree", "listGitWorktrees", "listAllGitWorktrees", "listWorktreeRepositorySummaries"].includes(method)) {
+        validateStoreDomainArguments(args, this.#options.maximumInputBytes);
+        options.signal?.throwIfAborted();
+      }
+      if (method === "listWorktreeRepositorySummaries") {
+        return this.listGitRepositories().then(repositories => Promise.all(repositories
+          .filter(repo => !args[0] || repo.id === args[0]).map(async repo => {
+            const rows = await this.worktreeInventory.availableList(repo.id);
+            const main = rows.find(row => row.isMain);
+            return { ...repo, mainPath: main?.path ?? this.worktreeInventory.roots.get(repo.id) ?? dirname(repo.path),
+              availability: main?.availability ?? "missing", worktreeCount: rows.filter(row => row.availability === "available").length };
+          })));
+      }
+      if (method === "listAllGitWorktrees") return this.worktreeInventory.all();
+      if (method === "getGitWorktree") return this.worktreeInventory.get(args[0], args[1], { fresh: options.fresh === true || args[2]?.fresh === true });
+      if (method === "listGitWorktrees") return this.worktreeInventory.list(args[0]);
       const reads = this.#backgroundContext.getStore() ? this.#contextReads : this.#reads;
       const requestOptions = this.#requestOptions(options);
       validateStoreDomainArguments(requestOptions.runtimeConfiguration == null ? args : [args, requestOptions.runtimeConfiguration], this.#options.maximumInputBytes);
@@ -169,12 +188,28 @@ export class AsyncCorptieStore {
         const projection = this.#pendingUsage.get(JSON.stringify([args[0], args[1] ?? ""]));
         if (projection) return Promise.resolve(structuredClone(projection));
       }
-      return this.#queryCache.read(method, [args, requestOptions.runtimeConfiguration],
+      const result = this.#queryCache.read(method, [args, requestOptions.runtimeConfiguration],
         onReadTables => reads.request(method, args, { ...requestOptions, onReadTables }), {
           scopeArgs: args, onTables: tables => this.#policy.observe(tables),
           fresh: options.fresh === true || requiresFreshRead(method),
           isolated: Boolean(options.signal) || options.queueTimeoutMs != null || options.executionTimeoutMs != null || options.timeoutMs != null
         });
+      if (method === "readSessionWorkspacePresentation") return result.then(session => this.worktreeInventory.presentSession(session));
+      if (method === "readClientSessionWorkspaceInventory") {
+        return result.then(context => this.worktreeInventory.sessionHistory(context));
+      }
+      if (["readSessionExecutionContext", "readSessionTransitionContext", "readSessionTurnChangesContext"].includes(method)) {
+        return result.then(async context => {
+          const logical = context.logicalSession;
+          const worktree = logical?.activeWorkspaceId ? await this.getGitWorktree(logical.activeWorkspaceId, logical.repositoryId) : null;
+          if (method !== "readSessionTurnChangesContext") return { ...context, worktree };
+          const binding = context.binding;
+          const routeWorktree = binding?.worktreeId && binding.worktreeId !== logical?.activeWorkspaceId
+            ? await this.getGitWorktree(binding.worktreeId, binding.repositoryId) : binding?.worktreeId ? worktree : null;
+          return { ...context, worktree, routeWorktree };
+        });
+      }
+      return result;
     }
     catch (error) { return Promise.reject(error); }
   }
@@ -206,7 +241,12 @@ export class AsyncCorptieStore {
       const write = this.#writes.request(method, args, { ...this.#requestOptions(options), waitForWriter: options.queueTimeoutMs == null });
       if (usage) this.#pendingUsage.set(usageKey, usage);
       this.#pendingWrites.add(write);
-      return write.finally(() => {
+      return write.then(result => {
+        const snapshot = method === "upsertGitWorkspaceSnapshot" && args[0];
+        if (snapshot?.repository) this.worktreeInventory.register(snapshot.repository.id,
+          snapshot.worktrees.find(row => row.isMain)?.path ?? this.worktreeInventory.roots.get(snapshot.repository.id) ?? dirname(snapshot.repository.commonGitDirCanonicalPath));
+        return result;
+      }).finally(() => {
         this.#pendingWrites.delete(write);
         if (usage && this.#pendingUsage.get(usageKey) === usage) this.#pendingUsage.delete(usageKey);
         if (settlePolicy) { settlePolicy(); this.#options.onOrdinaryScopeChanged?.(); }
@@ -252,9 +292,18 @@ export class AsyncCorptieStore {
     return routes;
   }
 
+  #refreshRepositoryRoots(method, tables) {
+    if (method === "upsertGitWorkspaceSnapshot" || !tables?.includes("git_repositories")) return;
+    this.worktreeInventory.reset();
+    void this.worktreeInventory.initialize().catch(error => console.warn("[worktree-inventory]", {
+      operation: "refresh_repository_roots", stage: "catalogue", reason: error.code ?? "STORE_READ_FAILED"
+    }));
+  }
+
   #committed(notifications) {
     if (this.#policy.committed(notifications?.method, notifications?.writeTables, notifications?.authorityChanges)) this.#options.onOrdinaryScopeChanged?.();
     invalidateDatabaseQueries(this.dbPath, notifications?.method, notifications?.cacheSessionId, notifications?.writeTables);
+    this.#refreshRepositoryRoots(notifications?.method, notifications?.writeTables);
     if (notifications?.productEvents?.length) this.#notify(this.#options.onQueueProductEvents, notifications.productEvents);
     if (notifications?.recoverProductEvents) this.#notify(this.#options.onQueueProductEvents, null);
     if (notifications?.stateDirty) {

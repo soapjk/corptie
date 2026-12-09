@@ -5,7 +5,7 @@ import {withWorktreeOperationLock} from "../runtime/worktreeOperationLock.mjs";
 import {isWorkspaceOutcomeUnknown} from "./projectWorkspaceOutcome.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { readWorktreeFileDiff } from "../runtime/worktreeFileDiff.mjs";
-import { createGitWorkspaceSnapshot, inspectGitWorkspace } from "../utils/gitWorktreeInventory.mjs";
+import { inspectGitWorkspace } from "../utils/gitWorktreeInventory.mjs";
 import { ensureRepositoryLocalState, inspectRepositoryLocalState, rollbackRepositoryLocalState, verifyRepositoryLocalState } from "../runtime/repositoryLocalStateDirectory.mjs";
 import { deliveryMergeTarget, deliveryOwnsWorktree, TaskWorktreeHierarchyService } from "./taskWorktreeHierarchyService.mjs";
 import { WorktreeIntegrationGraph } from "./worktreeIntegrationGraph.mjs";
@@ -167,10 +167,7 @@ export class WorktreeIntegrationJobService {
   }
 
   async worktreeDiff(repositoryId, worktreeId, path) {
-    const root = await this.store.resolveWorkspacePath(repositoryId);
-    const snapshot = root && await createGitWorkspaceSnapshot(root);
-    const tree = snapshot?.repository.id === repositoryId
-      ? snapshot.worktrees.find(entry => entry.worktreeId === worktreeId) : null;
+    const tree = await this.store.getGitWorktree(worktreeId, repositoryId);
     if (tree?.availability !== "available") {
       throw new WorktreeIntegrationJobError("WORKTREE_UNAVAILABLE", "Worktree unavailable.", 409);
     }
@@ -224,8 +221,7 @@ export class WorktreeIntegrationJobService {
 
   async worktreeGitHubPushStatus(repositoryId, worktreeId) {
     const repository = (await this.#requireRepository(repositoryId));
-    const worktree = (await this.store.listWorktreeRegistrations(repository.id))
-      .find((entry) => entry.worktreeId === worktreeId);
+    const worktree = await this.store.getGitWorktree(worktreeId, repository.id);
     if (!worktree) {
       throw new WorktreeIntegrationJobError(
         "WORKTREE_NOT_FOUND",

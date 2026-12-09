@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFile, realpath, stat } from "node:fs/promises";
+import { readFile, readdir, realpath, stat } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { promisify } from "node:util";
 
@@ -80,7 +80,8 @@ export async function listGitWorktrees(workingDirectory, options = {}) {
     ["-C", workingDirectory, "worktree", "list", "--porcelain", "-z"],
     {
       encoding: null,
-      maxBuffer: options.maxBuffer ?? 4 * 1024 * 1024
+      maxBuffer: options.maxBuffer ?? 4 * 1024 * 1024,
+      timeout: options.timeoutMs ?? 10000
     }
   );
   return parseGitWorktreePorcelain(result.stdout);
@@ -130,11 +131,36 @@ export async function inspectGitWorkspace(workingDirectory, options = {}) {
   };
 }
 
+// Linked worktree IDs derive from the administrative directory. Its gitdir
+// backlink survives a missing checkout and follows a git worktree move.
+export async function linkedWorktreeRegistrations(anchor, requestedIds = null) {
+  const directory = resolve(anchor.commonGitDirCanonicalPath, "worktrees");
+  const entries = await readdir(directory, { withFileTypes: true }).catch(error => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  const registrations = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const gitDirCanonicalPath = resolve(directory, entry.name);
+    const worktreeId = stableId("worktree", `${anchor.repositoryId}\0${gitDirCanonicalPath}`);
+    if (requestedIds && !requestedIds.has(worktreeId)) continue;
+    const backlink = await readFile(resolve(gitDirCanonicalPath, "gitdir"), "utf8").catch(error => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (!backlink) continue;
+    const path = dirname(resolve(gitDirCanonicalPath, backlink.replace(/\n$/, "")));
+    registrations.push({ repositoryId: anchor.repositoryId, worktreeId, path, gitDirCanonicalPath });
+  }
+  return registrations;
+}
+
 // Reads only explicit operation participants. It never enumerates sibling worktrees
 // or computes an inventory fingerprint. Existing registration accepts partial rows.
 export async function createScopedGitWorkspaceSnapshot(workingDirectory, options = {}) {
   const run = options.execFile ?? execFileAsync;
-  const anchor = await inspectGitWorkspace(workingDirectory, options);
+  const anchor = options.anchor ?? await inspectGitWorkspace(workingDirectory, options);
   const observedAt = options.inspectedAt ?? new Date().toISOString();
   const records = [anchor, ...(options.worktrees ?? [])];
   if (options.includeMain) records.push(dirname(anchor.commonGitDirCanonicalPath));
@@ -209,6 +235,13 @@ export async function createGitWorkspaceSnapshot(workingDirectory, options = {})
     }
   );
 
+  if (worktrees.some(row => row.availability !== "available")) {
+    const registrations = await linkedWorktreeRegistrations(anchor);
+    const byPath = new Map(registrations.map(row => [row.path, row]));
+    for (const row of worktrees) {
+      if (row.availability !== "available") Object.assign(row, byPath.get(row.path));
+    }
+  }
   const inventoryVersion = createHash("sha256")
     .update(JSON.stringify(worktrees.map(worktreeSnapshotFingerprint)))
     .digest("hex");

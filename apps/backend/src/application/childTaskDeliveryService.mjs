@@ -48,7 +48,7 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     if (preserveStartup) return this.captureVersion(taskId,policyVersion,preserveStartup);
     const binding=(await this.store.getTaskDeliveryBinding(taskId));
     if(binding) {
-      const tree=(await this.store.getGitWorktree(binding.worktree_id)),path=tree?.canonicalPath || tree?.path;
+      const tree=(await this.store.getGitWorktree(binding.worktree_id, binding.repository_id)),path=tree?.canonicalPath || tree?.path;
       if(path && (await this.gitWorkspaces.gitOutput(path,["status","--porcelain=v1"])).trim()) {
         if (policyVersion !== 3) await this.assertChildIdle(taskId);
         if(!this.prepareProtection) throw failure("CHILD_DELIVERY_NEEDS_COMMIT","请先在 Worktree 卡片提交修改，再验收交付。");
@@ -210,7 +210,7 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
   async ensureCodeDelivered(operation) {
     if(!operation.snapshot.git) return true;
     const git=operation.snapshot.git;
-    const parent=(await this.store.getGitWorktree(git.parentWorktreeId)), path=parent?.canonicalPath || parent?.path;
+    const parent=(await this.store.getGitWorktree(git.parentWorktreeId, git.repositoryId)), path=parent?.canonicalPath || parent?.path;
     if(!path) throw failure("TASK_DELIVERY_BINDING_CHANGED","父工作区不可用。");
     const receipt = { headOid: git.headOid, targetBranch: parent.branchName ?? null };
     if (await this.sourceDelivered(git, path)) return receipt;
@@ -384,7 +384,7 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
           return null;
         }
       }
-      const parent = await this.store.getGitWorktree(git.parentWorktreeId);
+      const parent = await this.store.getGitWorktree(git.parentWorktreeId, git.repositoryId);
       const path = parent?.canonicalPath || parent?.path;
       if (!path) throw failure("TASK_DELIVERY_BINDING_CHANGED","清理前无法定位交付目标工作树。");
       if (!await this.sourceDelivered(git, path)) {

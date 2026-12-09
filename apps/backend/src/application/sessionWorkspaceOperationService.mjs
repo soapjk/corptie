@@ -86,7 +86,7 @@ export class SessionWorkspaceOperationService {
   async switchWorkspace(metadata, actorId, input = {}) {
     const scope = (await this.#scope(metadata, actorId, { mutation: true }));
     const targetWorktreeId = required(input.target_worktree_id, "target_worktree_id", "WORKSPACE_TARGET_REQUIRED");
-    const target = (await this.store.getGitWorktree(targetWorktreeId));
+    const target = (await this.store.getGitWorktree(targetWorktreeId, scope.logical.repositoryId));
     if (!target || target.repositoryId !== scope.logical.repositoryId) {
       throw coded(
         "WORKSPACE_OUTSIDE_PROJECT",

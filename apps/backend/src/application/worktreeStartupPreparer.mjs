@@ -42,7 +42,7 @@ export class WorktreeStartupPreparer {
     }
     const baseContext = null;
     const owned = (await this.store.readWorktreeOwnedByStartup(input.repositoryId,input.startupOperationId));
-    const prepared = owned ? (await this.store.getGitWorktree(owned.worktree_id)) : null;
+    const prepared = owned ? (await this.store.readStartupWorktreeRegistration(owned.worktree_id)) : null;
     const workspace = prepared ? {
       worktreeId: prepared.worktreeId,
       path: prepared.canonicalPath || prepared.path,
@@ -56,10 +56,10 @@ export class WorktreeStartupPreparer {
     if (workspace.workspaceMode === "unborn-main") {
       throw coded("START_SOURCE_IDENTITY_UNAVAILABLE", "Unborn Repository has no commit/tree for a dedicated Project Session.", false);
     }
-    let inventory = (await this.store.getGitWorktree(workspace.worktreeId));
+    let inventory = (await this.store.readStartupWorktreeRegistration(workspace.worktreeId));
     if (!inventory) throw coded("START_WORKTREE_INVENTORY_MISMATCH", "Prepared Worktree was not registered.", true);
     if (workspace.reused === true) {
-      if (inventory.createdByStartupOperationId !== input.startupOperationId || inventory.dedicated !== true) {
+      if (inventory.createdByStartupOperationId !== input.startupOperationId || !inventory.dedicated) {
         throw coded("START_WORKTREE_COLLISION", "Existing Worktree is not owned by this startup operation.", false);
       }
     } else {
@@ -75,7 +75,7 @@ export class WorktreeStartupPreparer {
   }
 
   async inspect({ operation, allocation, startupTiming = null }) {
-    const row = (await this.store.getGitWorktree(allocation.worktreeId));
+    const row = (await this.store.readStartupWorktreeRegistration(allocation.worktreeId));
     if (!row) throw coded("START_WORKTREE_INVENTORY_MISMATCH", "Worktree is absent from the authoritative inventory.", true);
     return this.#verify({
       operationId: operation.startup_operation_id,
@@ -95,10 +95,10 @@ export class WorktreeStartupPreparer {
 
   async #verify({ operationId, repositoryId, workspace, reused, baseContext = null, startupTiming = null }) {
     const repository = (await this.store.getGitRepository(repositoryId));
-    const inventory = (await this.store.getGitWorktree(workspace.worktreeId));
+    const inventory = (await this.store.readStartupWorktreeRegistration(workspace.worktreeId));
     if (!repository || !inventory || inventory.repositoryId !== repositoryId
-      || inventory.availability !== "available" || inventory.isMain === true
-      || inventory.dedicated !== true || inventory.createdByStartupOperationId !== operationId) {
+      || inventory.availability !== "available" || inventory.isMain
+      || !inventory.dedicated || inventory.createdByStartupOperationId !== operationId) {
       throw coded("START_WORKTREE_INVENTORY_MISMATCH", "Dedicated Worktree inventory is unavailable or belongs to another Repository.", true);
     }
     const canonicalWorktreePath = await measureStartup(startupTiming, "worktree.verify.canonical-path", () => canonical(workspace.path));
@@ -117,11 +117,12 @@ export class WorktreeStartupPreparer {
     if (!fullOid(sourceCommitOid) || !fullOid(sourceTreeOid)) {
       throw coded("START_SOURCE_IDENTITY_UNAVAILABLE", "Repository has no verifiable source commit/tree.", false);
     }
-    const detached = inventory.isDetached === true || workspace.isDetached === true;
+    const ref = gitScalarOutput(await this.execGit(canonicalWorktreePath, ["rev-parse", "--abbrev-ref", "HEAD"]));
+    const detached = ref === "HEAD";
     if (baseContext && (sourceCommitOid !== baseContext.baseCommitOid || sourceTreeOid !== baseContext.baseTreeOid)) {
       throw coded("START_BASE_DIVERGED", "Prepared child Worktree differs from its frozen parent base.", false);
     }
-    const branch = inventory.branchName ?? workspace.branchName ?? null;
+    const branch = detached ? null : ref;
     if (!detached && !branch) throw coded("START_WORKTREE_INVENTORY_MISMATCH", "Branch Worktree has no branch identity.", true);
     if (!workspace.localState) await measureStartup(startupTiming, "worktree.verify.local-state", () => ensureRepositoryLocalState(canonicalWorktreePath, { scope: "worktreeLocal" }));
     return {

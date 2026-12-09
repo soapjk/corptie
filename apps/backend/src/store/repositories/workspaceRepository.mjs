@@ -1,5 +1,3 @@
-import { execFileSync } from "node:child_process";
-import { parseGitWorktreePorcelain } from "../../utils/gitWorktreeInventory.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
@@ -25,10 +23,14 @@ export class WorkspaceRepository {
     }
     const observedAt = snapshot.observedAt || new Date().toISOString();
     const existingRepo = this.selectOne(
-      "SELECT workspace_id, common_git_dir FROM git_repositories WHERE repository_id = ?",
+      `SELECT r.workspace_id, r.common_git_dir, w.canonical_root_path FROM git_repositories r
+       JOIN workspaces w ON w.workspace_id=r.workspace_id WHERE r.repository_id=?`,
       [repository.id]
     );
-    const existingWorktrees = snapshot.partial ? [] : this.selectAll(
+    const existingWorktrees = snapshot.partial ? this.selectAll(
+      "SELECT * FROM git_worktrees WHERE repository_id=? AND worktree_id IN (SELECT value FROM json_each(?))",
+      [repository.id, JSON.stringify(snapshot.worktrees.map(row => row.worktreeId))]
+    ) : this.selectAll(
       `SELECT repository_id, worktree_id, path, canonical_path, git_dir, is_main, availability,
               head_oid, branch_ref, branch_name, detached, locked, lock_reason,
               prunable, prune_reason, inventory_version, observed_at
@@ -36,13 +38,14 @@ export class WorkspaceRepository {
        FROM git_worktrees WHERE repository_id = ?`,
       [repository.id]
     );
-    if (!snapshot.partial && existingRepo?.common_git_dir === repository.commonGitDirCanonicalPath
+    if (existingRepo?.common_git_dir === repository.commonGitDirCanonicalPath
       && gitWorkspaceSnapshotPersistenceMatches(snapshot, existingWorktrees)) {
       return snapshot.worktrees;
     }
     this.runInTransaction(() => {
       const rootPath = snapshot.worktrees?.find((entry) => entry.isMain)?.canonicalPath
         ?? snapshot.worktrees?.find((entry) => entry.isMain)?.path
+        ?? existingRepo?.canonical_root_path
         ?? repository.commonGitDirCanonicalPath.replace(/\/\.git$/, "");
       const existingWorkspace = this.selectOne(
         "SELECT workspace_id FROM workspaces WHERE canonical_root_path = ?",
@@ -251,16 +254,10 @@ export class WorkspaceRepository {
     } : null;
   }
 
-  // 解析仓库的真实工作目录（cwd）：优先主 worktree 的 path，退回 common_git_dir 去掉 /.git 后缀。
   resolveWorkspacePath(repositoryId) {
-    const worktree = this.selectOne(
-      "SELECT path FROM git_worktrees WHERE repository_id = ? AND is_main = 1 LIMIT 1",
-      [repositoryId]
-    );
-    if (worktree?.path) return worktree.path;
-    const repo = this.getGitRepository(repositoryId);
-    if (!repo?.commonGitDirCanonicalPath) return null;
-    return repo.commonGitDirCanonicalPath.replace(/\/\.git$/, "") || null;
+    const repo = this.selectOne(`SELECT w.canonical_root_path, r.common_git_dir FROM git_repositories r
+      JOIN workspaces w ON w.workspace_id=r.workspace_id WHERE r.repository_id=?`, [repositoryId]);
+    return repo?.canonical_root_path || repo?.common_git_dir?.replace(/\/\.git$/, "") || null;
   }
 
   getMainGitWorktree(repositoryId) {
@@ -286,33 +283,17 @@ export class WorkspaceRepository {
     return this.presentWorktreeRegistrations(this.selectAll("SELECT * FROM git_worktrees ORDER BY availability, path"));
   }
 
+  readStartupWorktreeRegistration(worktreeId) {
+    return this.getGitWorktree(worktreeId);
+  }
+
   getGitWorktree(worktreeId) {
     const row = this.selectOne("SELECT * FROM git_worktrees WHERE worktree_id = ?", [worktreeId]);
     return row ? this.presentWorktreeRegistrations([row])[0] : null;
   }
 
   presentWorktreeRegistrations(rows) {
-    // One porcelain read per repository per response, only when a consumer
-    // requests Git fields. Identity-only lookups need no filesystem access.
-    const lists = new Map();
-    const current = row => {
-      if (!lists.has(row.repository_id)) {
-        const repo = this.selectOne("SELECT common_git_dir FROM git_repositories WHERE repository_id=?", [row.repository_id]);
-        let records = [];
-        if (repo) {
-          try {
-            const output = execFileSync("git", ["--git-dir", repo.common_git_dir, "worktree", "list", "--porcelain", "-z"], {
-              stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024, timeout: 5000
-            });
-            records = parseGitWorktreePorcelain(output);
-          } catch { /* The registered repository can be offline. */ }
-        }
-        lists.set(row.repository_id, new Map(records.map(record => [record.path, record])));
-      }
-      const list = lists.get(row.repository_id);
-      return list.get(row.canonical_path) ?? list.get(row.path);
-    };
-    return rows.map(row => presentGitWorktreeRow(row, () => current(row)));
+    return rows.map(presentGitWorktreeRow);
   }
 }
 
@@ -351,7 +332,7 @@ function gitWorkspaceSnapshotPersistenceMatches(snapshot, rows) {
   });
 }
 
-function presentGitWorktreeRow(row, current) {
+function presentGitWorktreeRow(row) {
   return {
     worktreeId: row.worktree_id,
     repositoryId: row.repository_id,
@@ -360,14 +341,6 @@ function presentGitWorktreeRow(row, current) {
     gitDirCanonicalPath: row.git_dir,
     isMain: Boolean(row.is_main),
     availability: row.availability,
-    get headOid() { return current()?.headOid ?? null; },
-    get branchRef() { return current()?.branchRef ?? null; },
-    get branchName() { return current()?.branchName ?? null; },
-    get isDetached() { return current()?.isDetached ?? false; },
-    get isLocked() { return current()?.isLocked ?? false; },
-    get lockReason() { return current()?.lockReason ?? null; },
-    get isPrunable() { return current()?.isPrunable ?? false; },
-    get pruneReason() { return current()?.pruneReason ?? null; },
     inventoryVersion: row.inventory_version,
     dedicated: Boolean(row.dedicated),
     createdByStartupOperationId: row.created_by_startup_operation_id ?? null,

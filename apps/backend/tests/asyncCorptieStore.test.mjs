@@ -16,6 +16,29 @@ function fakeStore(options = {}) {
     createWorker: testWorkerAt(faultWorker), startupTimeoutMs: 5000, queueTimeoutMs: 5000, ...options });
 }
 
+test("Worktree lookup and listing submit zero database operations", async () => {
+  const create = testWorkerAt(faultWorker);
+  const operations = [];
+  const store = fakeStore({ createWorker(data) {
+    const worker = create(data);
+    const post = worker.postMessage.bind(worker);
+    worker.postMessage = message => {
+      if (message.type === "execute") operations.push(message.method);
+      return post(message);
+    };
+    return worker;
+  } });
+  try {
+    await store.initialize();
+    store.worktreeInventory.register("repo", "/repo");
+    store.worktreeInventory.snapshot = async () => ({ repository: { id: "repo" },
+      inventoryVersion: "v1", worktrees: [{ worktreeId: "tree", repositoryId: "repo" }] });
+    const [tree, rows] = await Promise.all([store.getGitWorktree("tree", "repo"), store.listGitWorktrees("repo")]);
+    assert.deepEqual(tree, rows[0]);
+    assert.deepEqual(operations, []);
+  } finally { await store.close(); }
+});
+
 test("Worker errors preserve uncertain outcomes and validation context without permitting retry", async () => {
   const store = fakeStore();
   await store.initialize();

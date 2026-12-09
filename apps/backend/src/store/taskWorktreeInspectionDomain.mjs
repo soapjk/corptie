@@ -28,13 +28,7 @@ export function readTaskStartupWorktree(store, taskId, repositoryId) {
            ORDER BY allocated_at DESC LIMIT 1`,
           [taskId]
         );
-        const expectedBranch = `task/${String(taskId).includes(":") ? String(taskId).split(":").at(-1) : taskId}`;
-        const knownWorktree = (startup?.worktree_id ? store.getGitWorktree(startup.worktree_id) : null)
-          ?? store.listGitWorktrees(repositoryId).find((candidate) =>
-            candidate.isMain !== true && candidate.branchName === expectedBranch
-          )
-          ?? null;
-  return knownWorktree;
+  return startup?.worktree_id ? store.getGitWorktree(startup.worktree_id) : null;
 }
 
 export function readFailedStartupAllocation(store, task, session) {
