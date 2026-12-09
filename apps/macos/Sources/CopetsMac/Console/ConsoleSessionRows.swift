@@ -234,6 +234,7 @@ struct ConsoleSessionListItem: View {
     private var outlineActivity: ChildOutlineActivity? {
         guard let task, task.parentTaskId != nil, let activity = task.hierarchy?.activity else { return nil }
         if ["conflict_resolution", "preparation", "delivery", "code_delivery", "artifact_delivery", "reclamation", "reclamation_request"].contains(activity.phase) { return activity }
+        if sessionActivity == .processing, activity.phase == "execution" { return nil }
         if [.processing, .failed, .waitingForInput, .paused].contains(sessionActivity),
            !activity.needsAttention { return nil }
         return activity

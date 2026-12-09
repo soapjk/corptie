@@ -446,10 +446,13 @@ async function admitResolvedMessage(reference, message, source, latencyTrace, on
     code: "INVALID_MESSAGE", statusCode: 400
   });
   store.assertOrdinarySendAllowed?.(reference);
-  const stalePolicy = reference.ordinaryScopeEpoch != null && reference.ordinaryScopeEpoch !== store.ordinaryMessageEpoch?.(reference);
-  if ((!sessionApplicationService.publishedContexts || sessionApplicationService.publishedContexts.current(reference))
-      && (freshIntent || stalePolicy) && sessionBindingReadinessProbe.prepareForDispatch)
+  // The context publisher owns refresh. Its reader waits for the first
+  // eligible publication and otherwise uses the last published context.
+  if (!sessionApplicationService.publishedContexts && sessionBindingReadinessProbe.prepareForDispatch
+      && (freshIntent || (reference.ordinaryScopeEpoch != null
+        && reference.ordinaryScopeEpoch !== store.ordinaryMessageEpoch?.(reference)))) {
     reference = await sessionBindingReadinessProbe.prepareForDispatch(reference);
+  }
   const logical = reference.metadata.logicalRoute ?? await store.getLogicalSessionByLegacySessionId(reference.sessionId);
   if (reference.metadata.session.archived || reference.metadata.session.deletedAt || logical?.archived || logical?.deletedAt || !logical?.activeBinding || logical.activeBinding.state !== "active") {
     throw Object.assign(new Error("Session is not available"), { code: "SESSION_NOT_AVAILABLE", statusCode: 409 });

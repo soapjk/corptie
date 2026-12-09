@@ -77,13 +77,14 @@ public struct ClientCoordinationProgressReport: Decodable, Sendable {
 }
 
 extension ClientCoordinationProgress {
-    public var stoppedCount: Int {
-        ["blocked", "needs_attention", "waiting_input", "paused"].reduce(0) { $0 + counts[$1, default: 0] }
+    public var waitingForInputCount: Int {
+        counts["waiting_input", default: 0]
     }
 }
 
 extension ClientCoordinationProgressItem {
-    public var requiresAttention: Bool { ["blocked", "needs_attention", "waiting_input", "paused"].contains(state) }
+    public var requiresAttention: Bool { state == "waiting_input" }
+    public var hasBlockerDetails: Bool { ["blocked", "needs_attention", "waiting_input", "paused", "waiting_dependency"].contains(state) }
 
     public var statusTitle: String {
         if reclamationRequested == true {
@@ -98,6 +99,7 @@ extension ClientCoordinationProgressItem {
         }
         if phase == "verification" {
             switch state {
+            case "idle": return "最近验证通过"
             case "blocked": return "验证受阻"
             case "running": return "验证中"
             case "queued": return "验证待启动"
@@ -125,7 +127,7 @@ extension ClientCoordinationProgressItem {
         case "waiting_dependency": "等待关联事项"
         case "continuation_queued": "续作已排队"
         case "paused": "已暂停"
-        case "needs_attention": "需要处理"
+        case "needs_attention": "待核验"
         case "blocked": "受阻"
         case "reviewing": "审核中"
         case "idle", "needs_review": "空闲"
@@ -139,7 +141,9 @@ extension ClientCoordinationProgressItem {
         switch state {
         case "running": "play.circle"
         case "paused": "pause.circle"
-        case "blocked", "waiting_input", "needs_attention": "exclamationmark.circle"
+        case "needs_attention": "clock"
+        case "waiting_input": "questionmark.circle"
+        case "blocked": "exclamationmark.circle"
         case "idle", "needs_review": "circle"
         case "delivered", "accepted": "checkmark.circle"
         case "cancelled": "xmark.circle"
@@ -158,7 +162,7 @@ extension ClientCoordinationProgressItem {
     public var previewSummary: String {
         let summary = summary.trimmingCharacters(in: .whitespacesAndNewlines)
         let reason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (requiresAttention || state == "waiting_dependency") && !reason.isEmpty ? reason : summary
+        return hasBlockerDetails && !reason.isEmpty ? reason : summary
     }
 }
 

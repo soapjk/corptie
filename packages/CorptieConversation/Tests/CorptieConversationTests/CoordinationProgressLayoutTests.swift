@@ -11,7 +11,7 @@ struct CoordinationProgressLayoutTests {
         let items = (0..<count).map { ["assignmentId":"item:\($0)", "title":title, "state":state, "summary":summary, "reason":reason, "updatedAt":""] }
         return try JSONDecoder().decode(ClientCoordinationProgress.self, from: JSONSerialization.data(withJSONObject: [
             "version":1,"batchId":"batch:test","parentSessionId":"session:test","revision":1,"updatedAt":"",
-            "counts":[:],"total":count,"items":items,"hasMore":false,"focus":"","decision":""
+            "counts":[state:count],"total":count,"items":items,"hasMore":false,"focus":"","decision":""
         ]))
     }
     private func height(_ value: ClientCoordinationProgress, width: CGFloat = 600) -> CGFloat {
@@ -24,6 +24,16 @@ struct CoordinationProgressLayoutTests {
         #expect(three > 70 && three < 180)
         #expect(abs(height(try progress(count: 100)) - height(try progress(count: 4))) < 1)
         #expect(abs(height(try progress(summary: " \n ")) - three) < 1)
+    }
+    @Test func onlyAnInputRequestCountsAsUserAction() throws {
+        for state in ["needs_attention", "blocked", "paused", "waiting_dependency", "waiting_input"] {
+            let value = try progress(count: 1, state: state)
+            let item = try #require(value.items.first)
+            #expect(item.requiresAttention == (state == "waiting_input"))
+            #expect(value.waitingForInputCount == (state == "waiting_input" ? 1 : 0))
+            #expect(item.hasBlockerDetails)
+            if state == "needs_attention" { #expect(item.statusTitle == "待核验") }
+        }
     }
     @Test func narrowCardGrowsForActualText() throws {
         let short = height(try progress(count: 1), width: 280)

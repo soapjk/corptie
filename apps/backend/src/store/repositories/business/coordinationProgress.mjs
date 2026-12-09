@@ -41,6 +41,12 @@ export function createCoordinationProgressRecords(store) {
       json_extract(report.authorization_json,'$.purpose') AS report_purpose,report.disposition AS report_disposition,
       review_turn.execution_status AS review_status,op.updated_at AS mailbox_updated_at,op.last_error AS mailbox_error,failed_task.id AS failed_task_id,cleanup.state AS cleanup_state,cleanup.error_message AS cleanup_error,d.status AS dispatch_state,d.created_at AS dispatched_at,d.target_task_id,d.error_message,d.error_code,d.operation_id,d.updated_at,d.runtime_json,
       t.title,t.current_session_id,t.lifecycle_state,t.deletion_status,s.status AS session_status,
+      adopted.execution_status AS adopted_status,execution.status AS operation_status,
+      CASE WHEN d.status IN ('running','waiting_input') AND (adopted.execution_status='blocked' OR s.status='blocked') THEN EXISTS (
+        SELECT 1 FROM session_items i WHERE i.session_id=s.id AND i.turn_id=COALESCE(adopted.turn_id,execution.target_turn_id)
+        AND (adopted.binding_id IS NULL OR i.binding_id=adopted.binding_id)
+        AND i.status='pending' AND i.type IN ('userInput','approval','choice')) ELSE 0 END AS pending_input,
+      attention.notice_id,attention.reason AS notice_reason,attention.state AS notice_state,attention.session_id AS notice_session,
       CASE WHEN t.deletion_status='deleted' OR delivery.state='completed' THEN (
         SELECT json_group_array(json_object('artifactId',p.artifact_id,'title',file.title,'version',p.version))
         FROM artifact_consumer_pins p JOIN artifacts file ON file.artifact_id=p.artifact_id AND file.status!='revoked'
@@ -73,9 +79,11 @@ export function createCoordinationProgressRecords(store) {
                          json_extract(continuation.source_json,'$.verificationContinuation.sourceOperationId'))=+d.operation_id
         ) AND (c.executor_task_id IS NULL OR c.executor_task_id=d.target_task_id)
         ORDER BY c.created_at DESC,c.rowid DESC LIMIT 1)
-      LEFT JOIN task_presentation t ON t.id=COALESCE(d.target_task_id,a.task_id) LEFT JOIN sessions s ON s.id=t.current_session_id LEFT JOIN coordination_shadow_reclamation r ON r.task_id=t.id
+      LEFT JOIN task_presentation t ON t.id=COALESCE(d.target_task_id,a.task_id) LEFT JOIN sessions s ON s.id=t.current_session_id LEFT JOIN agent_operations execution ON execution.task_id=d.operation_id AND execution.session_id=s.id LEFT JOIN coordination_shadow_reclamation r ON r.task_id=t.id
       LEFT JOIN child_reclamation_receipts cr ON cr.task_id=t.id
       LEFT JOIN session_mailbox_messages mm ON mm.message_id=d.mailbox_message_id AND cr.task_id IS NULL
+      LEFT JOIN session_turns adopted ON mm.disposition='adopted' AND adopted.session_id=mm.adopted_provider_session_id
+        AND adopted.binding_id=mm.adopted_binding_id AND adopted.turn_id=mm.adopted_turn_id
       LEFT JOIN session_mailbox_messages report ON report.message_id=d.report_message_id
       LEFT JOIN session_turns review_turn ON review_turn.session_id=report.adopted_provider_session_id
         AND review_turn.binding_id=report.adopted_binding_id AND review_turn.turn_id=report.adopted_turn_id
@@ -84,6 +92,7 @@ export function createCoordinationProgressRecords(store) {
         WHERE recent.child_task_id=COALESCE(d.target_task_id,a.task_id) AND (recent.created_at>=COALESCE(d.created_at,a.created_at) OR json_extract(d.request_json,'$.action')='request_reclamation'
           OR recent.operation_id=cr.operation_id)
         ORDER BY recent.created_at DESC,recent.rowid DESC LIMIT 1)
+      LEFT JOIN child_progress_attention attention ON attention.owner_id=COALESCE(delivery.operation_id,a.dispatch_id,a.assignment_id)
       WHERE a.batch_id=? AND (cr.completed_at IS NOT NULL OR json_extract(d.request_json,'$.action')='request_reclamation' OR json_extract(a.state_json,'$.reclamationRequested')=1 OR COALESCE(d.target_task_id,a.task_id) IS NULL OR (t.id IS NOT NULL AND t.lifecycle_state<>'done' AND COALESCE(t.archived,0)=0) OR ((t.deletion_status='deleted' OR delivery.state='completed') AND EXISTS (SELECT 1 FROM artifact_consumer_pins p WHERE p.kind='delivery' AND p.source_part=t.id AND p.source_id=t.parent_task_id))) ORDER BY a.assignment_id LIMIT ? OFFSET ?`, [batchId, parentTaskId, sourceSessionId]);
     },
 
@@ -109,10 +118,6 @@ export function createCoordinationProgressRecords(store) {
       return store.selectOne(`SELECT id,turn_id,created_at,binding_id FROM session_items
       WHERE session_id=? AND turn_id=? AND (? IS NULL OR binding_id=?) AND type='agentMessage' AND presentation_role='final_answer'
       ORDER BY created_at DESC LIMIT 1`, [sessionId, turnId, bindingId, bindingIdAt4]);
-    },
-
-    attention(owner) {
-      return store.selectOne('SELECT notice_id,session_id,reason,state FROM child_progress_attention WHERE owner_id=?', [owner]);
     },
 
     recordResolvedNotice(notice_id, session_id, now) {
