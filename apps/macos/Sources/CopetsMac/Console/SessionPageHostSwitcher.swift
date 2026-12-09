@@ -75,7 +75,8 @@ struct ResidentSessionPageRoot: View {
                 onTimelinePositionChange: { viewport.store($0, for: inputs.scope.sessionID) },
                 showsHeader: false, renderInputs: inputs)
                 .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
-            .modifier(ConversationColumnSurface(.transcript))
+                .padding(.bottom, MainWindowPageLayoutMetrics.outerPadding)
+                .modifier(ConversationColumnSurface(.transcript))
         } detail: {
             Group {
                 if showsMailbox && inputs.activity.isActive {
@@ -88,13 +89,13 @@ struct ResidentSessionPageRoot: View {
                         activity: inputs.activity, detailPresentation: detailPresentation)
                 }
             }
+            .padding(.bottom, MainWindowPageLayoutMetrics.outerPadding)
             .frame(width: ConversationDetailWidgetMetrics.railWidth)
             .frame(maxHeight: .infinity)
         } header: {
             SessionConversationHeaderSurface(inputs: inputs, backendClient: backend)
         }
         .padding(.horizontal, MainWindowPageLayoutMetrics.outerPadding)
-        .padding(.bottom, MainWindowPageLayoutMetrics.outerPadding)
         .padding(.top, 2)
         // Both columns share the full-height viewport. Compensating only the
         // transcript leaves Detail's clip edge below the floating controls.
