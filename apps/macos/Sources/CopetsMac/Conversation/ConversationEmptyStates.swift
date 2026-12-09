@@ -8,12 +8,21 @@ import UniformTypeIdentifiers
 struct ConversationWelcomeView: View {
     @ObservedObject private var appLanguage = AppLanguageController.shared
     let isAssistant: Bool
+    let isFirstRunAssistant: Bool
+
+    private var subtitle: String {
+        if isAssistant && isFirstRunAssistant {
+            return L10n("If you’re unsure how to use this app, ask me right here.\nYou’re also welcome to discuss anything else.")
+        }
+        return L10n(isAssistant ? "Ask me about Corptie, or tell me what you'd like to work on."
+            : "Describe a goal, ask a question, or share something to explore.")
+    }
 
     var body: some View {
         ConversationWelcomeContent(title: L10n(isAssistant ? "Hello, I'm your Corptie assistant" : "Start with an idea"),
-            subtitle: L10n(isAssistant ? "Ask me about Corptie, or tell me what you'd like to work on."
-                : "Describe a goal, ask a question, or share something to explore."),
-            symbol: isAssistant ? "bubble.left.and.bubble.right" : "text.bubble")
+            subtitle: subtitle,
+            symbol: isAssistant ? "bubble.left.and.bubble.right" : "text.bubble",
+            emphasizesSubtitle: isAssistant && isFirstRunAssistant)
             .environment(\.locale, appLanguage.locale)
     }
 }

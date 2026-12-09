@@ -10,11 +10,35 @@ import { verificationBudgetDynamicTools } from "../src/application/verificationB
 import { collaborationDynamicTools } from "../src/collaboration/collaborationDynamicTools.mjs";
 import { buildProjectSessionContext } from "../src/application/projectSessionContext.mjs";
 import { EXECUTION_CHECKLIST_INSTRUCTIONS } from "../src/application/executionChecklistInstructions.mjs";
+import { FIRST_RUN_GUIDE_TOOL } from "../src/application/firstRunProductGuide.mjs";
 
 function verificationToolHost() {
   return new ToolHostService({ registry: {}, resolveInvocation: input => input, catalog: new HostToolCatalog([
     { id: "verification", tools: verificationBudgetDynamicTools, authorize: ({ metadata }) => Boolean(metadata?.taskId), execute: () => null }
   ]) });
+}
+
+for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) {
+  test(`${providerId}: only the marked first-run chat receives guide context`, async () => {
+    const registry = new AgentProviderRegistry([new CallbackAgentProvider({
+      id: providerId, displayName: providerId, transport: "test", capabilities: [C.TOOL_HOST_ATTACH]
+    }, { attachTools: async () => ({}) })]);
+    const service = createProductionComposition({
+      store: { readSessionDispatchContext: async ({ reference }) => ({
+        session: { id: reference.sessionId, sessionKind: "assistantChat", agentId: "assistant" },
+        firstRunAssistant: reference.sessionId === "session:first-run"
+      }) },
+      agentProviderRegistry: registry, sessionBindingRepository: { resolve: () => null },
+      resolveContextReferences: async () => null, mcpAssignmentRevisionForAgent: () => null
+    });
+    for (const sessionId of ["session:first-run", "session:ordinary"]) {
+      const assemble = await service.resolveMessageContext({ providerId, sessionId }, { preparingOrdinary: true });
+      const context = await assemble({ message: "How do I get started?" });
+      const getsGuide = sessionId === "session:first-run";
+      assert.equal(context.prompt.includes(FIRST_RUN_GUIDE_TOOL), getsGuide);
+      assert.equal(context.contextSections.some(section => section.id === "first-run-product-guide"), getsGuide);
+    }
+  });
 }
 
 for (const providerId of ["codex-app-server", "claude-code", "openclacky"]) {

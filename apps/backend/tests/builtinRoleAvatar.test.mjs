@@ -4,11 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
-import { BUILTIN_ROLE_AVATAR_IDS, BUILTIN_ROLE_AVATAR_PREFIX, builtinRoleAvatarId, defaultRoleAvatarReference, validateRoleAvatarReference } from "../src/domain/builtinRoleAvatar.mjs";
+import { BUILTIN_ROLE_AVATAR_IDS, BUILTIN_ROLE_AVATAR_PREFIX, CORPTIE_ASSISTANT_AVATAR_ID, builtinRoleAvatarId, defaultRoleAvatarReference, validateRoleAvatarReference } from "../src/domain/builtinRoleAvatar.mjs";
 
 test("built-in avatar references are versioned, validated, and stable across clients", () => {
   assert.equal(new Set(BUILTIN_ROLE_AVATAR_IDS).size, 6);
-  assert.equal(defaultRoleAvatarReference("assistant"), BUILTIN_ROLE_AVATAR_PREFIX + "cartoon-dog");
+  assert.equal(defaultRoleAvatarReference("assistant"), BUILTIN_ROLE_AVATAR_PREFIX + "corptie");
+  assert.equal(builtinRoleAvatarId(defaultRoleAvatarReference("assistant")), CORPTIE_ASSISTANT_AVATAR_ID);
   assert.equal(defaultRoleAvatarReference("a"), BUILTIN_ROLE_AVATAR_PREFIX + "ink-boy");
   for (let index = 1; index <= 16; index++) {
     const reference = BUILTIN_ROLE_AVATAR_PREFIX + `robot-${String(index).padStart(2, "0")}`;
@@ -34,12 +35,18 @@ test("random and selected avatar references persist across store restart and ide
     assert.ok(builtinRoleAvatarId(created.role.avatarPath));
     const selected = store.createRole({ name: "Selected", avatarPath: BUILTIN_ROLE_AVATAR_PREFIX + "cartoon-dog" });
     const uploaded = store.createRole({ name: "Uploaded", avatarPath: "/tmp/existing-custom.png" });
+    const oldAssistantAvatar = BUILTIN_ROLE_AVATAR_PREFIX + "cartoon-dog";
+    store.db.run("UPDATE agents SET avatar_path=? WHERE agent_id='assistant'", [oldAssistantAvatar]);
     await store.close();
     store = new CorptieStore(options);
     await store.initialize({ resolveDataPath: false });
     assert.equal(store.getRole(created.role.roleId).avatarPath, created.role.avatarPath);
     assert.equal(store.getRole(selected.roleId).avatarPath, selected.avatarPath);
     assert.equal(store.getRole(uploaded.roleId).avatarPath, uploaded.avatarPath);
+    assert.equal(store.getRole("assistant").avatarPath, defaultRoleAvatarReference("assistant"));
+    assert.equal(store.selectOne("SELECT avatar_path FROM agents WHERE agent_id='assistant'").avatar_path, oldAssistantAvatar);
+    assert.equal(store.updateRole("assistant", { avatarPath: "/tmp/custom-assistant.png" }).avatarPath, "/tmp/custom-assistant.png");
+    assert.equal(store.updateRole("assistant", { avatarPath: null }).avatarPath, defaultRoleAvatarReference("assistant"));
     const replay = store.createRoleWithRegistrySkillsIdempotently({ name: "Avatar" }, [], request);
     assert.equal(replay.replayed, true);
     assert.equal(replay.role.avatarPath, created.role.avatarPath);

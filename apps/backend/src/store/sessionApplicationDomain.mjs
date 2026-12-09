@@ -17,6 +17,7 @@ import { isProductSessionKind } from "../utils/sessionKinds.mjs";
 import { mergeStoredSessionPresentation, sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 import { createSessionWorkspacePresentation } from "../application/sessionWorkspacePresentation.mjs";
 import { readWorkspaceDiscussionHandoff } from "./legacyDiscussionHistory.mjs";
+import { firstRunGreetingId, isFirstRunAssistantCandidate, isFirstRunGreeting } from "../application/firstRunProductGuide.mjs";
 
 const fail = code => { throw Object.assign(new Error(code), { code, statusCode: 409 }); };
 export function createSessionApplicationDomain(store, { core, productEvents }) {
@@ -133,7 +134,10 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     }
     const hasEnabledReferences = Boolean(store.selectOne(
       "SELECT 1 FROM session_context_references WHERE owner_session_id=? AND enabled=1 LIMIT 1", [session.id]));
+    const firstRunAssistant = isFirstRunAssistantCandidate(session)
+      && isFirstRunGreeting(session.id, store.getSessionItem(session.id, firstRunGreetingId(session.id)));
     return { session, baseContext, mentionContext, hasEnabledReferences, taskTitle,
+      ...(firstRunAssistant && { firstRunAssistant }),
       ...(includeTopicProfile ? { topicProfile: store.getSessionMemoryTopics(session.id)?.profile ?? null } : {}),
       discussion: readWorkspaceDiscussionHandoff(store, session, messageContext.source?.messageId),
       directUserIntentContext: messageContext.hasReservedEvidence ? null : buildDirectUserMessageEvidence(store, reference, messageContext) };

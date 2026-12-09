@@ -12,6 +12,9 @@ import {
 import { buildToolExposurePlan } from "./toolExposurePlan.mjs";
 import { matchesToolMaterializationGeneration } from "./toolHostMaterializationCoordinator.mjs";
 import { buildCapabilityMap, normalizeDiscoveryText, rankDiscoveryCandidates, domainDiscoveryProfile } from "./toolDiscoveryContracts.mjs";
+import { allowsPlatformCatalog } from "./platformCatalogPermission.mjs";
+import { FIRST_RUN_GUIDE_TOOL, firstRunGreetingId, isFirstRunAssistantCandidate,
+  isFirstRunGreeting, lookupFirstRunProductGuide } from "./firstRunProductGuide.mjs";
 
 export class ToolHostService {
   constructor(options = {}) {
@@ -25,6 +28,7 @@ export class ToolHostService {
     this.materializationPort = options.materializationPort ?? null;
     this.skillMcpGateway = options.skillMcpGateway ?? null;
     this.recordRuntimeEvent = options.recordRuntimeEvent ?? null;
+    this.readSessionItem = options.readSessionItem;
     this.requestRetiredChildDiscard = options.requestRetiredChildDiscard ?? null;
     if (!this.registry) throw new TypeError("ToolHostService requires an Agent Provider Registry.");
     if (!this.catalog) throw new TypeError("ToolHostService requires a Host Tool Catalog.");
@@ -214,10 +218,23 @@ export class ToolHostService {
     const canonical = input.tool === TOOL_RESTRICTED_GATEWAY ? input.arguments?.tool : input.tool;
     const entry = canonical ? this.catalog.entry(canonical) : null;
     const discovery = input.tool === TOOL_CATALOG_SEARCH || input.tool === TOOL_DOMAIN_LOAD;
-    await this.assertExecutionAllowed?.({ ...input, executionEffect: discovery ? "read" : entry?.executionEffect ?? "write" });
+    const firstRunGuide = input.tool === TOOL_RESTRICTED_GATEWAY && canonical === FIRST_RUN_GUIDE_TOOL;
+    await this.assertExecutionAllowed?.({ ...input, executionEffect: discovery || firstRunGuide ? "read" : entry?.executionEffect ?? "write" });
     const current = await input.context?.revalidate();
     if (current) input = { ...input, metadata: current.metadata, context: current };
     input.signal?.throwIfAborted();
+    if (firstRunGuide) {
+      const { sessionId, sessionKind, projectId, taskId } = input.metadata ?? {};
+      // This operation is advertised only in the marked Session's Turn context.
+      // Keeping it out of the shared catalog avoids a global refresh or new materialization records.
+      if (!current || !allowsPlatformCatalog(input.metadata) || !isFirstRunAssistantCandidate({
+        id: sessionId, sessionKind, projectId, taskId, agentId: current.actorId
+      }) || !isFirstRunGreeting(sessionId, await this.readSessionItem?.(sessionId, firstRunGreetingId(sessionId)))) {
+        throw toolError("SESSION_TOOL_FORBIDDEN", "The product guide requires the first-run Assistant Session.", 403);
+      }
+      input.signal?.throwIfAborted();
+      return lookupFirstRunProductGuide(input.arguments.arguments);
+    }
     if (canonical === "corptie_collaboration_tasks_delete_child" && this.requestRetiredChildDiscard) {
       const scope = exactScope(input);
       return this.requestRetiredChildDiscard({ ...input, scope,
@@ -368,6 +385,20 @@ export class ToolHostService {
     const canonicalTool = gatewayTool
       ? normalizedText(input.arguments?.tool) ?? input.tool
       : input.tool;
+    if (canonicalTool === FIRST_RUN_GUIDE_TOOL) {
+      if (status === "success") return;
+      const safeCode = code => typeof code === "string" && /^[A-Z][A-Z0-9_]{1,79}$/.test(code) ? code : null;
+      const errorCode = safeCode(error?.code) ?? "PRODUCT_GUIDE_FAILED";
+      await this.#record({
+        stage: "tool-call", status, sessionId: input.metadata?.sessionId ?? null,
+        errorCode, reason: "First-run product guide operation failed.", toolCount: 1,
+        details: { tool: FIRST_RUN_GUIDE_TOOL,
+          operationStage: errorCode === "SESSION_TOOL_FORBIDDEN" ? "session_authorization"
+            : errorCode === "TOOL_ARGUMENT_SCHEMA_INVALID" ? "validate_arguments" : "gateway_execution",
+          causeCode: safeCode(error?.cause?.code) ?? safeCode(error?.code) }
+      });
+      return;
+    }
     if (canonicalTool === "corptie_skill_search" || canonicalTool === "corptie_skill_load") return;
     const entry = this.catalog.entry(canonicalTool);
     const search = canonicalTool === "corptie_project_code_search"
