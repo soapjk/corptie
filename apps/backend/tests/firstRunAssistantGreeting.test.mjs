@@ -7,6 +7,7 @@ import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { TimelineReadPool } from "../src/store/timelineReadPool.mjs";
 import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
 import { ensureFirstRunAssistantGreeting } from "../src/application/firstRunAssistantGreeting.mjs";
+import { firstRunGreetingId, isFirstRunGreeting } from "../src/application/firstRunProductGuide.mjs";
 
 test("introduction persists once and reaches the shared desktop/mobile timeline for every Provider", async () => {
   const root = await mkdtemp(join(tmpdir(), "corptie-first-run-greeting-"));
@@ -23,7 +24,10 @@ test("introduction persists once and reaches the shared desktop/mobile timeline 
       ensureFirstRunAssistantGreeting(store, provider);
       assert.equal(store.getItems(provider).length, 1);
       assert.equal(first[0].type, "agentMessage");
-      assert.match(first[0].text, provider === "claude-sdk" ? /Hi, I/ : /你好/);
+      assert.match(first[0].text, provider === "claude-sdk" ? /repository URL/ : /仓库地址/);
+      const greeting = store.getSessionItem(provider, firstRunGreetingId(provider));
+      assert.equal(isFirstRunGreeting(provider, greeting), true);
+      assert.equal(isFirstRunGreeting("another-session", greeting), false);
       const api = new ClientSessionAPI({ store, readWindow: async (sessionId, windowOptions) => {
         const result = await pool.readTimelineWindow({ sessionId, ...windowOptions, provider });
         return { ...result.window, revision: result.timelineRevision };

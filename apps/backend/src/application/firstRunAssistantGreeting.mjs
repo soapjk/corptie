@@ -1,16 +1,18 @@
+import { firstRunGreetingId, FIRST_RUN_GREETING_SOURCE } from "./firstRunProductGuide.mjs";
+
 // Product-owned introduction, persisted through the shared timeline used by
 // desktop and mobile. No Provider request or synthetic user turn is needed.
 export function ensureFirstRunAssistantGreeting(store, sessionId, language = "zh-Hans") {
-  const id = `first-run:introduction:v1:${sessionId}`;
+  const id = firstRunGreetingId(sessionId);
   return store.runInTransaction(() => {
     if (store.getSessionItem(sessionId, id)) return;
     const item = {
       id, type: "agentMessage", title: "Corptie", status: "completed",
       turnId: id, turnStatus: "completed", presentationRole: "assistant",
-      text: language.toLowerCase().startsWith("zh") ? "你好，我是你的 Corptie 助理。Agent 已配置完成，我们可以开始了。\n\n我可以帮你了解 Corptie、创建项目，并协助你开展具体任务。\n\n你现在想做什么？也可以先告诉我一个目标，我们一起开始。"
-        : "Hi, I’m your Corptie assistant. Your Agent is ready, and we can get started.\n\nI can help you explore Corptie, create a Project, and carry out tasks.\n\nWhat would you like to do? Tell me a goal, and we’ll start together.",
+      text: language.toLowerCase().startsWith("zh") ? "你好，把仓库地址或 Corptie 所在电脑的文件夹路径发给我，我可以帮你创建项目。想从零开始，直接告诉我你想做什么。"
+        : "Hi, I can set up a project if you send me a repository URL or a folder path on the computer running Corptie. If you’re starting from scratch, tell me what you want to build.",
       createdAt: new Date().toISOString(),
-      source: "first-run-introduction"
+      source: FIRST_RUN_GREETING_SOURCE
     };
     store.upsertTimelineItemProjection(sessionId, { ...item, rawMetadataJSON: JSON.stringify(item) });
   });

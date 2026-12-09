@@ -16,6 +16,9 @@ public struct ClientHostSetupRequest: Sendable {
     }
     public static let health = Self(["health"])
     public static let complete = Self(["first-run", "complete"], body: Data("{}".utf8))
+    public static func completeWithAssistant(language: String) throws -> Self {
+        try command(["complete"], ["prepareAssistant": true, "language": language])
+    }
 
     private static func command(_ path: [String], _ fields: [String: Any]) throws -> Self {
         try Self(["first-run"] + path, body: JSONSerialization.data(withJSONObject: fields))

@@ -12,6 +12,8 @@ import { conversationMessageText, normalizeConversationMessage } from "./convers
 import { skillMcpTurnContext } from "./skillMcpTurnContext.mjs";
 import { desiredToolDomainIds, appliedToolDomainIds } from "./sessionToolBindingProjection.mjs";
 import { resolveTaskCreationDefaults } from "../utils/newSessionDefaults.mjs";
+import { AGENT_PROVIDER_CAPABILITIES } from "../agent-provider/contracts.mjs";
+import { firstRunGuideInstructions } from "./firstRunProductGuide.mjs";
 
 // Product policy wired into the common Session service. Later-created services
 // enter through narrow deferred operations to preserve startup dependency order.
@@ -126,6 +128,10 @@ export function createSessionApplicationComposition({
         messageContext: { message: messageContext.preparingOrdinary ? null : normalizeConversationMessage(messageContext.message), source: messageContext.source ?? null,
           hasReservedEvidence: Object.hasOwn(messageContext, "directUserIntentContext") } }));
       const { session, mentionContext, discussion } = snapshot;
+      const firstRunGuide = snapshot.firstRunAssistant === true
+        ? { prompt: firstRunGuideInstructions(agentProviderRegistry.supports(
+          reference.providerId, AGENT_PROVIDER_CAPABILITIES.TOOL_HOST_ATTACH)) }
+        : null;
       const directUserIntentContext = reference.providerId === "codex-app-server" && toolHostService?.readCurrentEvidence
         ? null : messageContext.directUserIntentContext ?? snapshot.directUserIntentContext;
       const recallScope = session ? {
@@ -234,7 +240,7 @@ export function createSessionApplicationComposition({
         const workflowContext = { prompt: canVerify
           ? DEVELOPMENT_WORKFLOW_INSTRUCTIONS + "\n" + VERIFICATION_WORKFLOW_INSTRUCTIONS
           : DEVELOPMENT_WORKFLOW_INSTRUCTIONS };
-        const contexts = [workflowContext, verificationContext, directUserIntentContext, globalPreferenceContext, baseContext, discoveryContext, skillRoutingContext,
+        const contexts = [workflowContext, verificationContext, directUserIntentContext, globalPreferenceContext, baseContext, firstRunGuide, discoveryContext, skillRoutingContext,
           presentationContext, mentionContext, memoryContext, discussion]
           .filter((item) => item?.prompt);
         const recordInjection = async (globalIncluded, recallIncluded) => {
@@ -276,6 +282,7 @@ export function createSessionApplicationComposition({
             { id: "direct-user-evidence", prompt: directUserIntentContext?.prompt ?? "", reusable: false },
             ...(globalPreferenceContext?.contextSections ?? []),
             ...(baseContext?.contextSections ?? [{ id: "base-context", prompt: baseContext?.prompt ?? "", reusable: true }]),
+            ...(firstRunGuide ? [{ id: "first-run-product-guide", prompt: firstRunGuide.prompt, reusable: true }] : []),
             { id: "tool-discovery", prompt: discoveryContext?.prompt ?? "", reusable: true },
             { id: "skill-routing", prompt: skillRoutingContext.prompt, reusable: true },
             { id: "presentation", prompt: presentationContext.prompt, reusable: true },

@@ -376,7 +376,9 @@ export class FirstRunSetupService {
 
   // Caller owns the serialization lock. Completion and the legacy preparation
   // route share this operation without nesting queue promises.
-  async prepareAssistantWithinOperation(language) {
+  async prepareAssistantWithinOperation(language, { afterSetup = false } = {}) {
+    let session = await this.findAssistantSession();
+    if (afterSetup && session) return { sessionId: session.id };
     const status = await this.status();
     const selected = status.providers.find((p) => p.id === status.defaultProviderId && p.enabled && p.executable)
       ?? status.providers.find((p) => p.enabled && p.executable);
@@ -385,16 +387,15 @@ export class FirstRunSetupService {
       await this.save({ ...this.state, defaultProviderId: selected.id });
       this.onDefaultChanged(selected.id);
     }
-    let session = await this.findAssistantSession();
     if (!session) {
       await this.provider(selected.id).prepare?.();
       session = await this.createAssistantSession(selected.id);
     }
-    if (!this.state.completed) await this.ensureAssistantGreeting(session.id, language);
+    if (afterSetup || !this.state.completed) await this.ensureAssistantGreeting(session.id, language);
     return { sessionId: session.id };
   }
 
-  complete() {
+  complete({ prepareAssistant = false, language } = {}) {
     return this.serialize(async () => {
       const started = Date.now();
       if (!this.state.completed) {
@@ -404,6 +405,13 @@ export class FirstRunSetupService {
         });
         if (!configured) throw new Error("请先启用至少一个已配置的 Provider。");
         await this.save({ ...this.state, completed: true });
+        // Enter the workbench immediately. Only the fresh setup path can
+        // request this one background preparation, and it sends no prompt.
+        if (prepareAssistant === true) {
+          const greetingLanguage = language === "en" ? "en" : "zh-Hans";
+          void this.serialize(() => this.prepareAssistantWithinOperation(greetingLanguage, { afterSetup: true }))
+            .catch(error => logError("firstRun.assistant", error, { stage: "prepare_default_assistant" }));
+        }
       }
       console.info("[first-run.complete]", JSON.stringify({ durationMs: Date.now() - started }));
       return { completed: true, providers: [], hasProjects: false };

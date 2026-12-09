@@ -1,4 +1,4 @@
-import { defaultRoleAvatarReference, randomRoleAvatarReference, validateRoleAvatarReference } from "../../domain/builtinRoleAvatar.mjs";
+import { builtinRoleAvatarId, defaultRoleAvatarReference, randomRoleAvatarReference, validateRoleAvatarReference } from "../../domain/builtinRoleAvatar.mjs";
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { resolveAgentWorkDir } from "../../runtime/agentWorkDir.mjs";
@@ -396,6 +396,9 @@ export class RoleRepository {
 }
 
 function roleFromRow(row) {
+  // Older clears may have stored the former default explicitly for this role.
+  const avatarPath = row.agent_id === PLATFORM_ASSISTANT_ID && builtinRoleAvatarId(row.avatar_path) === "cartoon-dog"
+    ? null : row.avatar_path;
   return {
     roleId: row.agent_id,
     roleKind: row.agent_kind ?? AGENT_KIND.USER,
@@ -407,7 +410,7 @@ function roleFromRow(row) {
     systemPrompt: row.system_prompt ?? "",
     capabilities: parseJson(row.capabilities_json, []),
     workDir: row.work_dir ?? null,
-    avatarPath: row.avatar_path || defaultRoleAvatarReference(row.agent_id),
+    avatarPath: avatarPath || defaultRoleAvatarReference(row.agent_id),
     currentSessionId: row.current_session_id ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at
