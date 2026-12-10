@@ -34,7 +34,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
             let list = try XCTUnwrap(table(in: host))
             if creating {
                 let clip = try XCTUnwrap(list.enclosingScrollView?.contentView)
-                XCTAssertEqual(clip.bounds.maxY - list.rect(ofRow: rows.count).maxY, 10, accuracy: 1)
+                XCTAssertEqual(clip.bounds.maxY - list.rect(ofRow: rows.count).maxY, 10, accuracy: 1, "session=\(session) viewport=\(clip.bounds) spacer=\(list.rect(ofRow: 0)) message=\(list.rect(ofRow: rows.count))")
             } else {
                 XCTAssertLessThanOrEqual(list.rect(ofRow: 0).height, 1)
             }
@@ -197,13 +197,21 @@ final class AppKitChatTimelineControlTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(16))
         }
         XCTAssertEqual(table.numberOfRows, rows.count + 1)
+        XCTAssertTrue(table.usesAutomaticRowHeights)
+        XCTAssertFalse(table.delegate?.responds(to: #selector(NSTableViewDelegate.tableView(_:heightOfRow:))) ?? true)
+
+        func resize(_ size: NSSize) {
+            window.setContentSize(size)
+            window.layoutIfNeeded()
+            host.layoutSubtreeIfNeeded()
+        }
+        // Use the same 48 proposals as the original window benchmark so its
+        // synchronous main-thread layout measurements remain comparable.
         var samples: [Double] = []
         for step in 0..<48 {
             let width = CGFloat(660 + abs(24 - step) * 8)
             let start = CACurrentMediaTime()
-            window.setContentSize(NSSize(width: width, height: 520 + CGFloat(step % 12)))
-            window.layoutIfNeeded()
-            host.layoutSubtreeIfNeeded()
+            resize(NSSize(width: width, height: 520 + CGFloat(step % 12)))
             samples.append((CACurrentMediaTime() - start) * 1000)
             XCTAssertEqual(host.bounds.width, width, accuracy: 1)
             XCTAssertGreaterThan(table.rows(in: table.visibleRect).length, 0)
@@ -211,6 +219,28 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         }
         samples.sort()
         print("Telegram resize main-thread layout (ms), median=\(samples[24]), p95=\(samples[45])")
+        resize(NSSize(width: 800, height: 600))
+        await settleMainQueue()
+
+        // Row zero reserves reading space. Message geometry is independent of viewport height.
+        let message = 1
+        table.scrollRowToVisible(message)
+        table.layoutSubtreeIfNeeded()
+        await settleMainQueue()
+        let original = table.rect(ofRow: message)
+        XCTAssertGreaterThan(original.height, 1)
+        resize(NSSize(width: 800, height: 520))
+        await settleMainQueue()
+        XCTAssertEqual(table.rect(ofRow: message).height, original.height, accuracy: 1)
+
+        resize(NSSize(width: 380, height: 520))
+        await settleMainQueue()
+        XCTAssertGreaterThan(table.rect(ofRow: message).height, original.height)
+        resize(NSSize(width: 800, height: 520))
+        await settleMainQueue()
+        XCTAssertEqual(table.rect(ofRow: message).height, original.height, accuracy: 1)
+        XCTAssertEqual(table.numberOfRows, rows.count + 1)
+
     }
 
     func testTelegramPrototypeMarkdownTableMatchesComposerLaneAfterResize() async throws {
@@ -1026,7 +1056,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         XCTAssertEqual(table.fullReloadCount, baseline)
     }
 
-    func testProductionCoordinatorDefaultsToSDKRowHeightOwner() {
+    func testLegacyCoordinatorDefaultsToSDKRowHeightOwner() {
         let table = AppKitChatTimelineView.makeTableView()
         let scroll = AppKitChatTimelineView.makeScrollView(tableView: table)
         let coordinator = AppKitChatTimelineCoordinator(followsLatest: .constant(true), onToggleExpansion: { _ in })

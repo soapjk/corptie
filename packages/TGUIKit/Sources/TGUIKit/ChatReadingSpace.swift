@@ -465,6 +465,11 @@ public final class ChatReadingSpace {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         cancelGlides()
+        if let submission, table.tableView.usesAutomaticRowHeights,
+           let item = table.item(stableId: submission), let row = table.index(of: item) {
+            table.tableView.scrollRowToVisible(row)
+            table.tableView.layoutSubtreeIfNeeded()
+        }
         if let submission { begin(anchor: submission) } else { end() }
         table.layoutSubtreeIfNeeded()
         let clip = table.clipView
@@ -475,6 +480,18 @@ public final class ChatReadingSpace {
         }
         clip.updateBounds(to: CGPoint(x: clip.bounds.minX, y: origin), cancel: true)
         table.reflectScrolledClipView(clip)
+        if let submission, table.tableView.usesAutomaticRowHeights {
+            DispatchQueue.main.async { [weak self, weak table] in
+                guard let self, let table, self.anchor == submission, !table.liveScrolling,
+                      let item = table.item(stableId: submission) else { return }
+                self.update()
+                table.tableView.layoutSubtreeIfNeeded()
+                var bounds = table.clipView.bounds
+                bounds.origin.y = table.rectOf(item: item).maxY - bounds.height + table.contentInsets.top + Self.gap
+                table.clipView.updateBounds(to: table.clipView.constrainBoundsRect(bounds).origin)
+                table.reflectScrolledClipView(table.clipView)
+            }
+        }
     }
 
     public func transfer(to id: AnyHashable) {
@@ -564,17 +581,43 @@ public final class ChatReadingSpace {
         performing += 1
         defer { performing -= 1 }
         let reference = capture(at: CACurrentMediaTime())
+        let list = table.tableView
+        let range = list.rows(in: list.visibleRect)
+        var readingAnchor: (TableRowItem, CGFloat)?
+        if list.usesAutomaticRowHeights, !reference.atBottom, range.length > 0,
+           let item = table.optionalItem(at: min(range.location + 1, NSMaxRange(range) - 1)) {
+            readingAnchor = (item, table.rectOf(item: item).minY - table.clipView.bounds.minY)
+        }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         cancelGlides()
         change()
+        if table.tableView.usesAutomaticRowHeights { table.tableView.layoutSubtreeIfNeeded() }
         update()
         if !table.clipView.isAnimateScrolling {
             if reference.atBottom {
                 scrollToBottom()
+            } else if let (anchor, offset) = readingAnchor, let item = table.item(stableId: anchor.stableId) {
+                var bounds = table.clipView.bounds
+                bounds.origin.y = table.rectOf(item: item).minY - offset
+                table.clipView.updateBounds(to: table.clipView.constrainBoundsRect(bounds).origin)
+                table.reflectScrolledClipView(table.clipView)
             } else if let row = reference.rows.first(where: { $0.visible && modelTop($0.id) != nil }),
                       let top = modelTop(row.id) {
                 pin(by: row.top - top)
+            }
+        }
+        if let (anchor, offset) = readingAnchor {
+            let origin = table.clipView.bounds.origin
+            DispatchQueue.main.async { [weak table, weak anchor] in
+                guard let table, let anchor, table.clipView.bounds.origin == origin,
+                      !table.liveScrolling, !table.clipView.isAnimateScrolling,
+                      table.item(stableId: anchor.stableId) === anchor else { return }
+                table.tableView.layoutSubtreeIfNeeded()
+                var bounds = table.clipView.bounds
+                bounds.origin.y = table.rectOf(item: anchor).minY - offset
+                table.clipView.updateBounds(to: table.clipView.constrainBoundsRect(bounds).origin)
+                table.reflectScrolledClipView(table.clipView)
             }
         }
         _ = table.takeRowContentChanges()
