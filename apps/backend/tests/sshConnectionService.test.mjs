@@ -113,3 +113,29 @@ test("transport options preserve private known_hosts paths containing spaces in 
   assert.match(result.stdout, /forwardagent no/u);
   assert.match(result.stdout, /stricthostkeychecking true|stricthostkeychecking yes/u);
 });
+
+test("command options survive registration and reach the actual SSH argument vector", async (t) => {
+  const f = await fixture(t);
+  await writeFile(f.knownHostsPath, `[fixture.example.invalid]:2222 ${f.publicKey}\n`);
+  const identity = join(f.root, "fixture-key");
+  const command = `ssh -p 2222 -i "${identity}" -C -o IdentitiesOnly=yes fixture@fixture.example.invalid`;
+  const inspection = await f.service.inspectCommand(command);
+  assert.deepEqual(inspection.target, { hostname: "fixture.example.invalid", port: "2222", user: "fixture" });
+  const connection = await f.service.register({ command, label: "Command", fingerprint: inspection.keys[0].fingerprint });
+  const transport = new SshWorkspaceTransport({
+    resolveConnection: (id) => f.service.resolve(id),
+    spawnProcess: (binary, args, options) => spawn(binary, ["-G", ...args], options)
+  });
+  const result = await transport.execute({ connectionRef: connection.connectionId, expectedHostIdentity: connection.hostIdentity, cwd: "/remote", argv: ["true"] });
+  assert.equal(result.exitCode, 0);
+  assert.match(result.stdout, /port 2222/);
+  assert.ok(result.stdout.includes(`identityfile ${identity}`));
+  assert.match(result.stdout, /identitiesonly yes/);
+});
+
+test("invalid commands and unsupported options fail explicitly", async (t) => {
+  const f = await fixture(t);
+  for (const command of ["ssh -p 70000 host", "ssh -J jump host", "ssh host echo hi", "ssh -o ProxyCommand=evil host", 'ssh -i "unfinished host', "sh -c evil"]) {
+    await assert.rejects(f.service.inspectCommand(command), { code: "SSH_COMMAND_INVALID" });
+  }
+});
