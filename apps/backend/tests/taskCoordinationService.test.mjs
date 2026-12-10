@@ -146,6 +146,26 @@ test("legacy queued Channel work moves to the ordinary-mode summary before dispa
   assert.equal(channels.getDeliveryEnvelope(deliveryId).message.recipientSessionId, "logical:parent");
 });
 
+test("desktop child lists include request and summary shadows under the same logical owner", async t => {
+  const f = await fixture(t);
+  const owner = "logical:parent";
+  const summary = f.open("summary", f.parent.id, { deferTaskProjection: true });
+  const request = f.open("request", f.parent.id, { deferTaskProjection: true });
+  f.store.db.run(`INSERT INTO coordination_shadow_sessions
+    (main_session_id,parent_task_id,shadow_session_id,state,scope_json,created_at,updated_at)
+    VALUES (?,?,'logical:summary','ready','{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`, [owner, f.parent.id]);
+  f.store.db.run(`INSERT INTO coordination_requests
+    (request_id,main_session_id,parent_task_id,message_id,shadow_session_id,created_at,updated_at)
+    VALUES ('req',?,?,'msg','logical:request',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`, [owner, f.parent.id]);
+  const options = { includeCoordinationShadows: true };
+  const rows = f.store.listSessions(options).filter(session => session.shadowOwnerSessionId === owner);
+  assert.deepEqual(rows.map(session => session.id).sort(), [request.sessionId, summary.sessionId]);
+  for (const row of rows) {
+    assert.equal(f.store.listSessionPage({ ...options, sessionId: row.id }).items[0]?.sessionPurpose, "coordinationShadow");
+    assert.equal(f.store.listSessionPage({ sessionId: row.id }).items.length, 0);
+  }
+});
+
 test("shadow creation is singleflight, preserves the interactive binding and publishes without waking it", async t => {
   for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) await t.test(providerId, async t => {
     const f = await fixture(t, providerId);
@@ -163,11 +183,6 @@ test("shadow creation is singleflight, preserves the interactive binding and pub
     assert.equal(f.store.getTask(f.parent.id).current_session_id, f.source.sessionId);
     assert.equal(f.store.assertLogicalProjectSessionBinding(first.shadow_session_id).taskId, f.parent.id);
     assert.ok(!f.store.listSessions().some(session => session.id === "provider:shadow"));
-    const shadowSession = f.store.getLogicalSession(first.shadow_session_id).legacySessionId;
-    const page = f.store.listSessionPage({ includeCoordinationShadows: true, sessionId: shadowSession });
-    assert.equal(page.items[0]?.shadowOwnerSessionId, "logical:parent");
-    assert.equal(f.store.listSessions({ includeCoordinationShadows: true })
-      .find(session => session.id === shadowSession)?.sessionPurpose, "coordinationShadow");
     const before = f.store.getSession(f.source.sessionId).status;
     const report = (await shadows.publish({ shadowId: first.shadow_session_id, turnId: "review-one", revision: 0, body: "已完成技术核对，准备交付。" }));
     assert.equal((await shadows.publish({ shadowId: first.shadow_session_id, turnId: "review-one", revision: 0, body: "已完成技术核对，准备交付。" })).report_id, report.report_id);
