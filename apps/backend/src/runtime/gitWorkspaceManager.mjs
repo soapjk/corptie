@@ -1090,6 +1090,10 @@ export class GitWorkspaceManager {
         if (error.code === "ENOTDIR") { different.push(name); continue; }
         throw error;
       }
+      // Git can replace an ignored leaf link with the incoming tracked file
+      // without following the link or modifying its destination.
+      if (file.isSymbolicLink() && (mode === "100644" || mode === "100755")
+          && await this.gitSucceeds(path, ["check-ignore", "-q", "--", name])) continue;
       if (file.isSymbolicLink() && mode === "120000") {
         const link = await readlink(absolute, {encoding:"buffer"});
         const hash = createHash(oid.length === 64 ? "sha256" : "sha1").update(`blob ${link.length}\0`).update(link).digest("hex");
