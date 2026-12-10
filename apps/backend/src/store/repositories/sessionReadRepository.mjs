@@ -4,6 +4,14 @@ import { resolveSessionArchiveState } from "../../domain/sessionArchivePolicy.mj
 import { parseJson } from "../storedJson.mjs";
 import { sessionProjectionSelectSQL, sessionPresentationTitle, effectiveSessionArchivedSQL, normalizedExecutionStatus, normalizedProviderConnectionStatus, parseActiveChoicePrompt, normalizedStoredProviderCapabilities, modelFromArgs, reasoningFromArgs } from "../storedSessionProjection.mjs";
 
+// The desktop outline groups active shadows by their logical owner. Other
+// consumers (including archive and task pickers) retain ordinary sessions only.
+function visibleSessionScope(options) {
+  if (options.includeCoordinationShadows && !options.archived && !options.includeArchived) return "";
+  return `AND NOT EXISTS (SELECT 1 FROM coordination_shadow_sessions sh JOIN logical_sessions sl ON sl.logical_session_id=sh.shadow_session_id WHERE sl.legacy_session_id=sessions.id)
+      AND NOT EXISTS (SELECT 1 FROM coordination_requests rq JOIN logical_sessions rl ON rl.logical_session_id=rq.shadow_session_id WHERE rl.legacy_session_id=sessions.id)`;
+}
+
 // Read projections only; database and transaction lifecycles remain owned by Store.
 export class SessionReadRepository {
   constructor({ selectOne, selectAll, getItems }) {
@@ -104,8 +112,7 @@ export class SessionReadRepository {
     const rows = this.selectAll(
       `${sessionProjectionSelectSQL()}
        WHERE sessions.deleted_at IS NULL
-         AND NOT EXISTS (SELECT 1 FROM coordination_shadow_sessions sh JOIN logical_sessions sl ON sl.logical_session_id=sh.shadow_session_id WHERE sl.legacy_session_id=sessions.id)
-      AND NOT EXISTS (SELECT 1 FROM coordination_requests rq JOIN logical_sessions rl ON rl.logical_session_id=rq.shadow_session_id WHERE rl.legacy_session_id=sessions.id)
+         ${visibleSessionScope(options)}
          AND ${effectiveSessionArchivedSQL()} = ?
        ORDER BY sessions.pinned DESC, sessions.sort_order ASC, sessions.updated_at DESC`,
       [archived]
@@ -139,8 +146,7 @@ export class SessionReadRepository {
     const rows = this.selectAll(
       `${sessionProjectionSelectSQL()}
        WHERE sessions.deleted_at IS NULL
-         AND NOT EXISTS (SELECT 1 FROM coordination_shadow_sessions sh JOIN logical_sessions sl ON sl.logical_session_id=sh.shadow_session_id WHERE sl.legacy_session_id=sessions.id)
-      AND NOT EXISTS (SELECT 1 FROM coordination_requests rq JOIN logical_sessions rl ON rl.logical_session_id=rq.shadow_session_id WHERE rl.legacy_session_id=sessions.id)
+         ${visibleSessionScope(options)}
          ${includeArchived ? "" : `AND ${effectiveSessionArchivedSQL()} = ?`}
          ${sessionId ? "AND sessions.id = ?" : ""}
          ${projectId ? "AND sessions.project_id = ?" : ""}

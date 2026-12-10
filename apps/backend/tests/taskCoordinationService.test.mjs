@@ -163,6 +163,11 @@ test("shadow creation is singleflight, preserves the interactive binding and pub
     assert.equal(f.store.getTask(f.parent.id).current_session_id, f.source.sessionId);
     assert.equal(f.store.assertLogicalProjectSessionBinding(first.shadow_session_id).taskId, f.parent.id);
     assert.ok(!f.store.listSessions().some(session => session.id === "provider:shadow"));
+    const shadowSession = f.store.getLogicalSession(first.shadow_session_id).legacySessionId;
+    const page = f.store.listSessionPage({ includeCoordinationShadows: true, sessionId: shadowSession });
+    assert.equal(page.items[0]?.shadowOwnerSessionId, "logical:parent");
+    assert.equal(f.store.listSessions({ includeCoordinationShadows: true })
+      .find(session => session.id === shadowSession)?.sessionPurpose, "coordinationShadow");
     const before = f.store.getSession(f.source.sessionId).status;
     const report = (await shadows.publish({ shadowId: first.shadow_session_id, turnId: "review-one", revision: 0, body: "已完成技术核对，准备交付。" }));
     assert.equal((await shadows.publish({ shadowId: first.shadow_session_id, turnId: "review-one", revision: 0, body: "已完成技术核对，准备交付。" })).report_id, report.report_id);

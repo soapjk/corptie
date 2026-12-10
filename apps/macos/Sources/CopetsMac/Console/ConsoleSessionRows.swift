@@ -287,6 +287,11 @@ struct ConsoleSessionListItem: View {
     }
 
     @ViewBuilder private var statusContents: some View {
+        if session?.isCoordinationShadow == true {
+            Text(L10n("Shadow Session"))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
         if session?.hasPendingScheduledWake == true || task?.hasPendingScheduledWake == true {
             ConsoleScheduledWakeIcon()
         }

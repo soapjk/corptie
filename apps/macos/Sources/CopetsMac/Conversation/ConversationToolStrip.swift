@@ -11,12 +11,16 @@ struct ConversationToolStrip<QuickMessages: View>: View {
     let delivery: AnyView?
     @ViewBuilder let quickMessages: (ConversationQuickPanel) -> QuickMessages
     @ObservedObject private var entities = EntityAPIClient.shared
+    @ObservedObject private var sessions = BackendClient.shared.sessionIndexStore
     @State private var columns = 1
     private var parent: CorptieTask? { taskID.flatMap(entities.task) }
     private let inbox = OperationNotificationManager.shared
 
     var body: some View {
-        let count = parent?.hierarchy?.childCount ?? 0
+        let owner = sessions.row(id: sessionID)?.session
+        let ownerID = owner?.logicalSessionId ?? owner?.external?.logicalSessionId ?? sessionID
+        let shadows = sessions.shadowsByOwner[ownerID] ?? []
+        let count = (parent?.hierarchy?.childCount ?? 0) + shadows.count
         let notices = (inbox.noticesBySession[sessionID] ?? [])
         ConversationShortcutBar(checklistBadge: plan.flatMap { $0.closed == true ? nil : "\($0.completedCount ?? 0)/\($0.steps.count)" } ?? (hasDeliveries ? "" : nil),
             childCount: count, runningChildren: (parent?.hierarchy?.runningChildCount ?? 0) > 0,
@@ -30,7 +34,7 @@ struct ConversationToolStrip<QuickMessages: View>: View {
                         maximumScrollHeight: 260, isExpanded: true, deliveryControl: delivery)
                 } else { delivery }
             case .children:
-                if let parent { ConversationChildList(parent: parent, close: close) }
+                if let parent { ConversationChildList(parent: parent, shadows: shadows, close: close) }
             case .notices:
                 ScrollView {
                     LazyVStack(alignment: .leading) {
@@ -59,6 +63,7 @@ struct ConversationToolStrip<QuickMessages: View>: View {
 
 private struct ConversationChildList: View {
     let parent: CorptieTask
+    let shadows: [SessionRowModel]
     let close: () -> Void
     @ObservedObject var entities = EntityAPIClient.shared
     @State private var children: [CorptieTask] = []
@@ -70,19 +75,19 @@ private struct ConversationChildList: View {
                 if !loaded { ProgressView().controlSize(.small) }
                 if let error = entities.tasksLoadError { Text(error).foregroundStyle(.secondary) }
                 ForEach(children) { child in
-                    Button {
+                    childRow(title: child.title, status: child.hierarchy?.activity?.title ?? child.executionStatus ?? child.lifecycleState) {
                         if let id = child.logicalSessionId {
                             close()
                             AppTabRouter.shared.openTaskSession(taskId: child.id, sessionId: id, source: .userSelection)
                         }
-                    } label: {
-                        HStack {
-                            Text(child.title).lineLimit(1)
-                            Spacer()
-                            Text(child.hierarchy?.activity?.title ?? child.executionStatus ?? child.lifecycleState)
-                                .foregroundStyle(.secondary)
-                        }
-                    }.buttonStyle(.plain).disabled(child.logicalSessionId == nil)
+                    }.disabled(child.logicalSessionId == nil)
+                    Divider()
+                }
+                ForEach(shadows) { row in
+                    childRow(title: row.session.title, status: L10n("Shadow Session")) {
+                        close()
+                        AppTabRouter.shared.openSession(row.id, source: .userSelection)
+                    }
                     Divider()
                 }
                 if entities.taskChildrenCursors[parent.id] != nil {
@@ -92,6 +97,16 @@ private struct ConversationChildList: View {
         }.frame(maxHeight: 260).fixedSize(horizontal: false, vertical: true)
         .task(id: parent.id) { await entities.loadTaskChildren(parent); refresh(); loaded = true }
         .onChange(of: entities.tasksRevision) { refresh() }
+    }
+
+    private func childRow(title: String, status: String, open: @escaping () -> Void) -> some View {
+        Button(action: open) {
+            HStack {
+                Text(title).lineLimit(1)
+                Spacer()
+                Text(status).foregroundStyle(.secondary)
+            }
+        }.buttonStyle(.plain)
     }
 
     private func refresh() { children = entities.tasks.filter { $0.parentTaskId == parent.id } }

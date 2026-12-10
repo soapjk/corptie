@@ -319,6 +319,15 @@ final class SessionIndexStore: ObservableObject {
         }
     }
 
+    var shadowsByOwner: [String: [SessionRowModel]] {
+        var result: [String: [SessionRowModel]] = [:]
+        for id in orderedIDs {
+            guard let row = rowsByID[id], let owner = row.session.shadowOwnerSessionId else { continue }
+            result[owner, default: []].append(row)
+        }
+        return result
+    }
+
     func row(id: String) -> SessionRowModel? {
         rowsByID[id]
     }

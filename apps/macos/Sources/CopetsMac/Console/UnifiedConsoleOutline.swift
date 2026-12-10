@@ -105,9 +105,9 @@ extension UnifiedConsoleView {
     private func outlineEntryContent(_ entry: ConsoleNativeOutlineEntry) -> some View {
         switch entry {
         case .session(let row):
-            let task = row.session.taskId.flatMap { entityClient.task($0) }
+            let task = row.session.isCoordinationShadow ? nil : row.session.taskId.flatMap { entityClient.task($0) }
             ConsoleSidebarSessionRow(row: row, runningChildren: sessionIndexStore.runningChildCount(
-                parentID: row.session.taskId, hierarchyCount: task?.hierarchy?.runningChildCount), task: task,
+                parentID: task?.id, hierarchyCount: task?.hierarchy?.runningChildCount), task: task,
                 projectName: navigationMode == .sessionList ? row.session.projectId.flatMap { id in entityClient.projects.first { $0.id == id }?.name } : nil,
                 isActive: sidebarState.isSelected,
                 isSelected: selectionController.presentationSessionID == row.id,
@@ -189,18 +189,27 @@ extension UnifiedConsoleView {
             roots[workspace.workspaceId] = workspace.location == nil ? workspace.rootPath : nil
         }
         let workersByProject = outlineWorkerRowsByProjectID
+        let shadowsByOwner = isShowingWorkerArchive ? [:] : sessionIndexStore.shadowsByOwner
         for project in orderedOutlineProjects {
             let workers = outlineSort.ordered(workersByProject[project.id] ?? [], id: { $0.id },
                 title: { $0.session.title }, updatedAt: { $0.session.updatedAt }, activityAt: { $0.session.lastMessageAt })
-            let visibleIDs = Set(workers.map(\.id))
+            let rowIDs = Dictionary(workers.map { row in
+                (row.session.logicalSessionId ?? row.session.external?.logicalSessionId ?? row.id, row.id)
+            }, uniquingKeysWith: { first, _ in first })
             func parentSessionID(_ row: SessionRowModel) -> String? {
                 guard !isShowingWorkerArchive, let id = row.session.taskId,
                       let parentID = entityClient.task(id)?.parentTaskId,
                       let parent = entityClient.task(parentID)?.logicalSessionId,
-                      parent != row.id, visibleIDs.contains(parent) else { return nil }
-                return parent
+                      let parentRowID = rowIDs[parent], parentRowID != row.id else { return nil }
+                return parentRowID
             }
-            let children = Dictionary(grouping: workers, by: parentSessionID)
+            var children = Dictionary(grouping: workers, by: parentSessionID)
+            for owner in workers {
+                let logicalID = owner.session.logicalSessionId ?? owner.session.external?.logicalSessionId ?? owner.id
+                if let shadows = shadowsByOwner[logicalID] {
+                    children[owner.id, default: []].append(contentsOf: shadows)
+                }
+            }
             func hasChildren(_ entry: ConsoleNativeOutlineEntry) -> Bool {
                 guard case .session(let row) = entry else { return false }
                 return children[row.id] != nil
@@ -231,10 +240,11 @@ extension UnifiedConsoleView {
                     guard case .session(let row) = entry else { return [] }
                     return (children[row.id] ?? []).map { .session($0) }
                 }, rowIsExpanded: { entry in
-                    guard case .session(let row) = entry, let id = row.session.taskId else { return false }
-                    return queryIsActive || expandedParentTaskIDs.contains(id)
+                    guard case .session(let row) = entry, !row.session.isCoordinationShadow else { return false }
+                    return queryIsActive || expandedParentTaskIDs.contains(row.session.taskId ?? row.id)
                 }, rowExpansionChanged: { entry, expanded in
-                    guard case .session(let row) = entry, let id = row.session.taskId else { return }
+                    guard case .session(let row) = entry, !row.session.isCoordinationShadow else { return }
+                    let id = row.session.taskId ?? row.id
                     if expanded {
                         expandedParentTaskIDs.insert(id)
                         if let task = entityClient.task(id) { Task { await entityClient.loadTaskChildren(task) } }

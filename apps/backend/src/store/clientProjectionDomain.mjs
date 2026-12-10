@@ -24,7 +24,7 @@ export function createClientProjectionDomain(store) {
  // public revision alone cannot prove every projected field is unchanged.
  let inventoryCache = null;
  function context(input={},sessions=null){
-  const all=sessions??visibleStoredSessionProjections(store,store.listSessions({archived:false}));
+  const all=sessions??visibleStoredSessionProjections(store,store.listSessions({archived:false,includeCoordinationShadows:true}));
   const bySession=new Map(all.map(session=>[session.id,session])),byLegacy=new Map(),byLogical=new Map(),mailbox=new Map(),tools=new Map();
   const legacyIds=idsOf(all.map(session=>session.id));
   for(const ids of chunks(legacyIds)){
@@ -204,9 +204,9 @@ export function createClientProjectionDomain(store) {
    const sessions=idsOf(ids).map(id=>store.getSession(id)).filter(Boolean),read=context(input,sessions);
    return sessions.map(session=>({sessionId:session.id,...read.facts(session)}));
   },
-  readClientSessionList(options={},input={}){const sessions=visibleStoredSessionProjections(store,store.listSessions({archived:options.archived===true})),read=context(input,sessions);return sessions.map(session=>({...session,__clientReadiness:read.facts(session)}));},
+  readClientSessionList(options={},input={}){const sessions=visibleStoredSessionProjections(store,store.listSessions({archived:options.archived===true,includeCoordinationShadows:true})),read=context(input,sessions);return sessions.map(session=>({...session,__clientReadiness:read.facts(session)}));},
   readClientSessionPage(options={},input={}){
-   const page=store.listSessionPage(options),read=context(input,page.items),ids=page.items.map(session=>session.id);
+   const page=store.listSessionPage({...options,includeCoordinationShadows:true}),read=context(input,page.items),ids=page.items.map(session=>session.id);
    const times=store.listLatestSessionMessageTimes(ids),cursors=store.listSessionMessageCursors(ids),revisions=store.listSessionTimelineRevisions(ids);
    return {...page,items:page.items.map(session=>read.projection.presentControlPlaneSession(session,{latestMessageTime:times.get(session.id),messageCursor:cursors.get(session.id),timelineRevision:revisions.get(session.id)}))};
   },

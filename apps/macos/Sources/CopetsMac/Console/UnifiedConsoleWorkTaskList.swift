@@ -215,7 +215,9 @@ extension UnifiedConsoleView {
     /// One resource menu for Worker entries in both flat and grouped navigation.
     @ViewBuilder
     func sessionContextMenuContent(for session: TaskSession, isRenaming: Binding<Bool>) -> some View {
-        if session.resolvedSessionKind == .worker,
+        if session.isCoordinationShadow {
+            SessionContextMenuContent(session: session, isRenaming: isRenaming, usesExplicitTargetLabels: true)
+        } else if session.resolvedSessionKind == .worker,
            let taskID = session.taskId, let task = entityClient.task(taskID) {
             taskContextMenuContent(for: task, session: session)
         } else {
