@@ -72,7 +72,7 @@ extension UnifiedConsoleView {
             return
         }
         if hit.kind == "task" {
-            let transport = BackendTransport(endpoint: try BackendEndpoint(backendClient.baseURL))
+            let transport = try BackendTransport(endpoint: BackendEndpoint(backendClient.baseURL))
             let request = try transport.endpoint.request(path: ClientSessionOwnershipContract.historicalTaskPath(hit.resourceId, paired: false))
             let (data, _) = try await transport.data(for: request)
             let target = try JSONDecoder().decode(ClientHistoricalTaskSession.self, from: data)
