@@ -890,7 +890,7 @@ private struct PadDeviceSettingsView: View {
                         LabeledContent("服务器", value: connection.serverID)
                     }
                     ProjectDirectorySettingsSection {
-                        try ClientSessionAPI(transport: connection.transport())
+                        try ClientSessionAPI(transport: await connection.transport())
                     }.id(connection.automationNotificationScope)
                 }
             }
@@ -973,7 +973,7 @@ private struct PadPairedHostDetails: View {
                 LabeledContent("服务器", value: serverID)
                 if connection.connected {
                     ProjectDirectorySettingsSection {
-                        try ClientSessionAPI(transport: connection.transport())
+                        try ClientSessionAPI(transport: await connection.transport())
                     }
                 } else if connection.lanConnecting {
                     ProgressView("正在验证主机…")
