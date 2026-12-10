@@ -21,6 +21,9 @@ const referenceKeys = ref => [...identity(ref), resource("request", ref?.prepare
 const session = id("session"), task = id("task"), agent = id("agent");
 const reference = ([ref]) => identity(ref);
 const unavailable = "SESSION_NOT_AVAILABLE";
+register("createOwnedSession", ([input]) => [resource("logical", input?.logicalSessionId)]);
+register("updateSessionOwnership patchOwnedSessionMetadata", id("logical"));
+register("tombstoneOwnedSession", id("logical"), () => unavailable);
 register("archiveSession", session, ([, archived = true]) => archived ? unavailable : "SESSION_BUSY");
 register("deleteSession", session, () => unavailable);
 register("bindSessionToTask bindSessionToProject projectTaskBindSession setSessionKind coordinationCoreDetachSession bindExistingManagedSessionAgent grantSessionCapability", session);
