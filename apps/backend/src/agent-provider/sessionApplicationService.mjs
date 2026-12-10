@@ -921,8 +921,6 @@ export class SessionApplicationService {
         }
       }
       context.assertDispatchCurrent?.();
-      if (published && this.publishedContexts.current(dispatchReference)?.authorityVersion !== published.authorityVersion)
-        throw Object.assign(new Error("Session authorization changed."), { code: "SESSION_BINDING_CHANGED", dispatchState: "not_sent" });
       if (published) context = { ...context, publishedToolOptions: published.toolOptions };
       result = await this.registry.invoke(
         dispatchReference.providerId,
