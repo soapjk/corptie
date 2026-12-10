@@ -40,6 +40,7 @@ function main([command, app, output]) {
     for (const [name, value] of [['SUFeedURL', feed], ['SUPublicEDKey', key]]) {
       run('/usr/bin/plutil', ['-replace', name, '-string', value, plist]);
     }
+    run('/usr/bin/plutil', ['-replace', 'SUEnableAutomaticChecks', '-bool', 'YES', plist]);
     run('/usr/bin/plutil', ['-replace', 'SUVerifyUpdateBeforeExtraction', '-bool', 'YES', plist]);
     return;
   }

@@ -220,7 +220,9 @@ struct PairingView: View {
                                         connection.serverID = id
                                         Task { await connection.reconnect() }
                                     }
-                                    ConnectedDeviceRow(address, status: "已配对", connect: connect) {
+                                    let offline = connection.serverID == id && connection.lanRouteUnreachable
+                                    ConnectedDeviceRow(address, status: offline ? "已离线" : "已配对", route: .lan,
+                                                       state: offline ? .offline : .unknown, connect: connect) {
                                         Button("连接", action: connect)
                                     }
                                 }

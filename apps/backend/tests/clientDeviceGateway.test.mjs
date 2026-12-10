@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { generateKeyPairSync, sign } from "node:crypto";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,6 +17,33 @@ async function fixture() {
   await authority.initialize();
   return { dir, authority, advance: ms => { now += ms; }, close: () => rm(dir, { recursive: true, force: true }) };
 }
+
+test("verified mobile identity groups Cloud with LAN while repeated pairing preserves its own principal", async t => {
+  const f = await fixture();
+  t.after(f.close);
+  const a = f.authority;
+  const keys = generateKeyPairSync("ed25519");
+  function proof(purpose, challenge) {
+    return { key: keys.publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("base64"),
+      signature: sign(null, Buffer.from(["corptie-device-v1", purpose, a.state.serverId, challenge].join("\n")), keys.privateKey).toString("base64") };
+  }
+  async function pair() {
+    const invite = a.invite();
+    const claim = a.claim({ ...invite, name: "iPhone", deviceProof: proof("pair", invite.pairingId) });
+    a.approve(invite.pairingId, true);
+    return a.exchange(claim);
+  }
+  const first = await pair();
+  assert.equal((await pair()).deviceId, first.deviceId);
+  const peer = await a.registerCloudRelayPeer({ cloudDeviceId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", name: "iPhone" });
+  await a.bindDeviceKey(peer.deviceId, proof("bind", peer.deviceId));
+  assert.notEqual(peer.deviceId, first.deviceId);
+  assert.equal(new Set(a.list().devices.map(d => d.deviceKey)).size, 1);
+  const invite = a.invite();
+  assert.throws(() => a.claim({ ...invite, name: "iPhone", deviceProof: proof("pair", "another-invite") }), { code: "INVALID_DEVICE_PROOF" });
+  await a.revoke(first.deviceId);
+  assert.notEqual((await pair()).deviceId, first.deviceId);
+});
 
 test("only revoked device records can be deleted; persisted deletion never restores credentials", async () => {
   const f = await fixture();

@@ -95,6 +95,7 @@ export class SessionSyncSocketServer {
     this.itemListeners = new Set();
     this.stopping = new Map();
     this.connections = new Set();
+    this.deviceRoutes = new Map();
     this.wss = new WebSocketServer({noServer: true, perMessageDeflate: false, maxPayload: frameLimit,
       clientTracking: false, handleProtocols: protocols => protocols.has(protocol) && protocol});
   }
@@ -116,6 +117,8 @@ export class SessionSyncSocketServer {
       const identity = authenticate();
       if (!gateway.sessionAPI) return reject("503 Service Unavailable", "SESSION_API_UNAVAILABLE");
       this.wss.handleUpgrade(request, socket, head, ws => {
+        this.deviceRoutes.set(ws, { deviceId: identity.deviceId, route: request.headers["x-corptie-relay-cloud-device-id"] ? "cloud" : "lan" });
+        ws.once("close", () => this.deviceRoutes.delete(ws));
         gateway.sockets.set(socket, identity.deviceId);
         socket.once("close", () => gateway.sockets.delete(socket));
         this.attach(ws, identity, () => {

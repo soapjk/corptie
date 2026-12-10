@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 import Network
 import OSLog
 import CorptieClientCore
@@ -498,6 +499,19 @@ final class PadConnection {
         return try BackendEndpoint(url)
     }
 
+    // Older gateways can still connect while identity metadata is unavailable.
+    private func bindDeviceKey(_ transport: BackendTransport, server: String, device: String) async {
+        do {
+            let proof = try await vault.deviceProof(serverId: server, purpose: "bind", challenge: device)
+            var request = try transport.endpoint.request(path: ["client", "v1", "device-identity"])
+            request.httpMethod = "POST"
+            request.timeoutInterval = 5
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONEncoder().encode(proof)
+            _ = try await transport.data(for: request)
+        } catch { Self.recoveryLog.debug("Device identity registration deferred") }
+    }
+
     func requestPairing() async {
         if additionalHost, PadPairedHosts.shared.addresses[serverID] != nil {
             notice = "这台主机已配对。"
@@ -505,7 +519,14 @@ final class PadConnection {
         }
         await perform {
             let endpoint = try configuredEndpoint()
-            claim = try await DevicePairingClient(endpoint: endpoint, certificate: pairingCertificate).claim(pairingId: pairingID, pairingSecret: secret, name: "Corptie Mobile")
+            if let saved = try await loadLANCredentials(endpoint, serverID: serverID),
+               let pin = saved.certificate, pin == pairingCertificate {
+                if let transport = try? makeLANTransport(saved, endpoint: endpoint) {
+                    await bindDeviceKey(transport, server: saved.serverId, device: saved.deviceId)
+                }
+            }
+            let proof = try await vault.deviceProof(serverId: serverID, purpose: "pair", challenge: pairingID)
+            claim = try await DevicePairingClient(endpoint: endpoint, certificate: pairingCertificate).claim(pairingId: pairingID, pairingSecret: secret, name: String(UIDevice.current.name.prefix(80)), deviceProof: proof)
             self.endpoint = endpoint
             secret = ""
             notice = "请在 目标主机上批准，然后点击完成配对。"
@@ -804,6 +825,15 @@ final class PadConnection {
             try Task.checkCancellation()
             guard authGeneration == cloudAuthGeneration, expectedConnectionGeneration == connectionGeneration,
                   !removedCloudDeviceIDs.contains(mac.id) else { throw CancellationError() }
+            let lan = try BackendEndpoint(URL(string: grant.address)!)
+            if let saved = try? await loadLANCredentials(lan, serverID: grant.serverId),
+               saved.deviceId != grant.deviceId, saved.certificate == grant.certificate,
+               let previous = try? makeLANTransport(saved, endpoint: lan) {
+                await bindDeviceKey(previous, server: saved.serverId, device: saved.deviceId)
+            }
+            await bindDeviceKey(transport, server: grant.serverId, device: grant.deviceId)
+            try Task.checkCancellation()
+            guard authGeneration == cloudAuthGeneration, expectedConnectionGeneration == connectionGeneration else { throw CancellationError() }
             try await saveOfflineGrant(grant)
             try Task.checkCancellation()
             guard authGeneration == cloudAuthGeneration, expectedConnectionGeneration == connectionGeneration,
@@ -1092,6 +1122,7 @@ final class PadConnection {
                 phase = "verify"; lanConnectionNotice = "正在验证 Mac…"
                 try await verifyLANIdentity(candidate, credentials: saved, attempt: attempt)
             }
+            await bindDeviceKey(candidate, server: saved.serverId, device: saved.deviceId)
             try Task.checkCancellation()
             guard connectionGeneration == generation, serverID == expectedServer, address == expectedAddress else {
                 throw CancellationError()

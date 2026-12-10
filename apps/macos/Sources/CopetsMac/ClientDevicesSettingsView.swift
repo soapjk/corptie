@@ -11,7 +11,30 @@ struct ClientDeviceInventory: Decodable {
         let name: String
         let revoked: Bool
         let activeRoute: String?
+        let deviceKey: String?
+        let createdAt: Double?
         let authSource: String
+        var connectionRoutes: [DeviceConnectionRoute] {
+            var routes: [DeviceConnectionRoute] = []
+            if authSource == "local_pairing" { routes.append(.lan) }
+            if authSource == "cloud_account" { routes.append(.cloud) }
+            if let activeRoute, let active = DeviceConnectionRoute(rawValue: activeRoute) { routes.append(active) }
+            return routes
+        }
+    }
+    struct DeviceGroup: Identifiable {
+        let id: String
+        var routes: [Device]
+        var name: String { routes.first(where: { $0.name != "Corptie Mobile" })?.name ?? routes[0].name }
+    }
+    var pairedDevices: [DeviceGroup] {
+        var groups = [DeviceGroup]()
+        for device in devices where !device.revoked {
+            let key = device.deviceKey ?? device.id
+            if let index = groups.firstIndex(where: { $0.id == key }) { groups[index].routes.append(device) }
+            else { groups.append(DeviceGroup(id: key, routes: [device])) }
+        }
+        return groups
     }
     struct Pending: Decodable, Identifiable {
         let pairingId: String
@@ -88,6 +111,7 @@ struct ClientDevicesSettingsView: View {
     @ObservedObject private var backendClient = BackendClient.shared
     @ObservedObject private var settingsState = BackendClient.shared.settingsController
     @State private var showHostSetup = false
+    @State private var selectedSSHConnection: String?
     @State private var confirmReset = false
     @State private var inventory: ClientDeviceInventory?
     @State private var invite: ClientDeviceInvite?
@@ -135,35 +159,36 @@ struct ClientDevicesSettingsView: View {
                 }
             }
             Section {
-                ForEach(inventory?.devices.filter { !$0.revoked } ?? []) { item in
-                    let route = item.activeRoute.flatMap(DeviceConnectionRoute.init(rawValue:))
-                    ConnectedDeviceRow(item.name, status: route == nil ? "已配对" : "已连接", route: route) {
-                        if !hosts.isEmpty {
-                            Menu("共享主机…") {
-                                ForEach(hosts) { host in
-                                    Button(host.label) {
-                                        hostCode = ""
-                                        workspaceAccess = true
-                                        shareTarget = ShareTarget(device: item, host: host)
-                                    }
+                ForEach(inventory?.pairedDevices ?? []) { group in
+                    let route = group.routes.compactMap { $0.activeRoute.flatMap(DeviceConnectionRoute.init(rawValue:)) }.first
+                    let status = route == nil ? "已离线" : "已连接"
+                    let sameName = inventory?.pairedDevices.contains { $0.id != group.id && $0.name == group.name } == true
+                    let detail = sameName ? status + " · " + String(group.id.prefix(8)) : status
+                    ConnectedDeviceRow(group.name, status: detail, routes: group.routes.flatMap(\.connectionRoutes), state: route == nil ? .offline : .online) {
+                        if group.routes.count == 1 {
+                            deviceActions(group.routes[0])
+                        } else {
+                            ForEach(group.routes, id: \.id) { device in
+                                Menu((device.authSource == "cloud_account" ? "Cloud" : "局域网配对") + " · " + String(device.id.prefix(8))) {
+                                    deviceActions(device)
                                 }
                             }
                         }
-                        ForEach((inventory?.hostShares ?? []).filter { $0.deviceId == item.id }, id: \.hostId) { share in
-                            Button("停止共享 " + share.name) {
-                                Task { await stopSharing(share) }
-                            }
-                        }
-                        Button("撤销本机访问…", role: .destructive) {
-                            confirmation = Action(id: item.id, name: item.name, revoke: true)
+                    }
+                }
+                ForEach(hosts) { host in
+                    ConnectedDeviceRow(host.label, status: "已保存", route: .ssh, state: .unknown) {
+                        Button("管理 SSH 连接…") {
+                            selectedSSHConnection = host.connectionId
+                            showHostSetup = true
                         }
                     }
                 }
-                if let inventory, inventory.devices.allSatisfy(\.revoked) {
+                if let inventory, hosts.isEmpty, inventory.devices.allSatisfy(\.revoked) {
                     Text("暂无已配对设备").foregroundStyle(.secondary)
                 }
                 Menu("连接新设备") {
-                    Button("通过 SSH 添加…") { showHostSetup = true }
+                    Button("通过 SSH 添加…") { selectedSSHConnection = nil; showHostSetup = true }
                     Button("局域网配对…") {
                         showSharing = true
                         Task {
@@ -174,9 +199,8 @@ struct ClientDevicesSettingsView: View {
                     Button("通过 Cloud 账号连接…") { showAccount = true }
                 }
                 .sheet(isPresented: $showHostSetup, onDismiss: { Task { await loadHosts() } }) {
-                    SSHWorkspaceSetupView(workspaceId: .constant(nil), hostSetup: true)
+                    SSHWorkspaceSetupView(workspaceId: .constant(nil), hostSetup: true, initialConnection: selectedSSHConnection)
                 }
-                if !hosts.isEmpty { Button("管理已保存的 SSH 连接…") { showHostSetup = true } }
                 if let hostError { Text(hostError).foregroundStyle(.secondary) }
                 if inventory == nil, let message { Text(message).foregroundStyle(.secondary) }
             } header: { Text("设备") }
@@ -327,6 +351,31 @@ struct ClientDevicesSettingsView: View {
         }
     }
 
+    @ViewBuilder private func deviceActions(_ item: ClientDeviceInventory.Device) -> some View {
+        if let createdAt = item.createdAt {
+            Text("首次配对 " + Date(timeIntervalSince1970: createdAt / 1000).formatted(date: .abbreviated, time: .shortened))
+        }
+        if !hosts.isEmpty {
+            Menu("共享主机…") {
+                ForEach(hosts) { host in
+                    Button(host.label) {
+                        hostCode = ""
+                        workspaceAccess = true
+                        shareTarget = ShareTarget(device: item, host: host)
+                    }
+                }
+            }
+        }
+        ForEach((inventory?.hostShares ?? []).filter { $0.deviceId == item.id }, id: \.hostId) { share in
+            Button("停止共享 " + share.name) {
+                Task { await stopSharing(share) }
+            }
+        }
+        Button("撤销本机访问…", role: .destructive) {
+            confirmation = Action(id: item.id, name: item.name, revoke: true)
+        }
+    }
+
     private func updateShare(_ target: ShareTarget, code: String?) async {
         await perform { root in
             var body = ["deviceId": target.device.id, "connectionId": target.host.id]
@@ -445,7 +494,7 @@ struct ClientDevicesSettingsView: View {
             if !revoked.isEmpty {
                 DisclosureGroup("已撤销的设备") {
                     ForEach(revoked) { item in
-                        ConnectedDeviceRow(item.name, status: "已撤销") {
+                        ConnectedDeviceRow(item.name, status: "已撤销", routes: item.connectionRoutes) {
                             Button("删除记录…", role: .destructive) { deletion = item }
                         }
                     }

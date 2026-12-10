@@ -42,8 +42,14 @@ public struct DevicePairingClient: Sendable {
         transport = try BackendTransport(endpoint: endpoint, pairingOnly: true, certificate: certificate)
     }
 
-    public func claim(pairingId: String, pairingSecret: String, name: String) async throws -> DevicePairingClaim {
-        try await post("pairing/claim", body: ["pairingId": pairingId, "pairingSecret": pairingSecret, "name": name])
+    public func claim(pairingId: String, pairingSecret: String, name: String, deviceProof: [String: String]? = nil) async throws -> DevicePairingClaim {
+        struct Claim: Encodable {
+            let pairingId: String
+            let pairingSecret: String
+            let name: String
+            let deviceProof: [String: String]?
+        }
+        return try await post("pairing/claim", body: Claim(pairingId: pairingId, pairingSecret: pairingSecret, name: name, deviceProof: deviceProof))
     }
 
     public func exchange(_ claim: DevicePairingClaim) async throws -> DeviceCredentials {
@@ -54,7 +60,7 @@ public struct DevicePairingClient: Sendable {
         try await post("auth/refresh", body: ["refreshToken": credentials.refreshToken])
     }
 
-    private func post<T: Decodable>(_ path: String, body: [String: String]) async throws -> T {
+    private func post<T: Decodable>(_ path: String, body: some Encodable) async throws -> T {
         var request = try transport.endpoint.request(path: ["client", "v1"] + path.split(separator: "/").map(String.init))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

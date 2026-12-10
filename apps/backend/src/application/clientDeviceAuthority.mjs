@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, createPublicKey, verify, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { mkdir, readFile, writeFile, rename, chmod, lstat } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -6,6 +6,19 @@ const token = () => randomBytes(32).toString("base64url");
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 const validToken = (value) => typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value);
 export const deviceError = (code, status = 401) => Object.assign(new Error(code), { code, status });
+
+function verifyDeviceKey(proof, purpose, serverId, challenge) {
+  if (!proof || typeof proof.key !== "string" || typeof proof.signature !== "string"
+      || !/^[A-Za-z0-9+/]{43}=$/.test(proof.key) || !/^[A-Za-z0-9+/]{86}==$/.test(proof.signature)) {
+    throw deviceError("INVALID_DEVICE_PROOF", 400);
+  }
+  const raw = Buffer.from(proof.key, "base64");
+  const publicKey = createPublicKey({ format: "der", type: "spki",
+    key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), raw]) });
+  const message = Buffer.from(["corptie-device-v1", purpose, serverId, challenge].join("\n"));
+  if (!verify(null, message, publicKey, Buffer.from(proof.signature, "base64"))) throw deviceError("INVALID_DEVICE_PROOF", 403);
+  return createHash("sha256").update(raw).digest("hex");
+}
 
 /** Canonical user actor for an authenticated paired device; never a Session identity. */
 export function pairedDeviceActor(identity) {
@@ -99,7 +112,7 @@ export class ClientDeviceAuthority {
     return { pairingId: id, pairingSecret: secret, expiresAt, serverId: this.state.serverId };
   }
 
-  claim({ pairingId, pairingSecret, name }) {
+  claim({ pairingId, pairingSecret, name, deviceProof }) {
     const item = this.pairing(pairingId);
     if (!validToken(pairingSecret) || item.inviteHash !== hash(pairingSecret) || item.status !== "invited") {
       throw deviceError("PAIRING_INVALID");
@@ -108,6 +121,7 @@ export class ClientDeviceAuthority {
       throw deviceError("INVALID_DEVICE_NAME", 400);
     }
     const secret = token();
+    if (deviceProof !== undefined) item.deviceKey = verifyDeviceKey(deviceProof, "pair", this.state.serverId, pairingId);
     item.pollHash = hash(secret);
     item.name = name.trim();
     item.status = "pending";
@@ -135,15 +149,31 @@ export class ClientDeviceAuthority {
     item.status = "exchanging";
     try {
       const result = await this.change(state => {
-        if (state.devices.length >= 100) throw deviceError("DEVICE_LIMIT", 409);
-        const device = { id: randomUUID(), name: item.name, createdAt: this.now(), revoked: false,
-          refreshExpiresAt: this.now() + 30 * 86400_000 };
-        state.devices.push(device);
+        let device = item.deviceKey && state.devices.find(d => d.deviceKey === item.deviceKey && !d.revoked && d.authSource !== "cloud_account");
+        if (!device) {
+          if (state.devices.length >= 100) throw deviceError("DEVICE_LIMIT", 409);
+          device = { id: randomUUID(), createdAt: this.now(), revoked: false };
+          state.devices.push(device);
+        }
+        device.name = item.name;
+        if (item.deviceKey) device.deviceKey = item.deviceKey;
+        device.refreshExpiresAt = this.now() + 30 * 86400_000;
         return this.issue(device, state.serverId);
       });
       this.pending.delete(pairingId);
       return result;
     } catch (error) { item.status = "approved"; throw error; }
+  }
+
+  bindDeviceKey(deviceId, proof) {
+    const key = verifyDeviceKey(proof, "bind", this.state.serverId, deviceId);
+    if (this.state.devices.some(d => d.id === deviceId && !d.revoked && d.deviceKey === key)) return { bound: true };
+    return this.change(state => {
+      const device = state.devices.find(d => d.id === deviceId && !d.revoked);
+      if (!device || (device.deviceKey && device.deviceKey !== key)) throw deviceError("DEVICE_IDENTITY_CONFLICT", 409);
+      device.deviceKey = key;
+      return { bound: true };
+    });
   }
 
   issueCloudGrant({ cloudDeviceId, name }) {
@@ -330,8 +360,8 @@ export class ClientDeviceAuthority {
   }
 
   list() {
-    return { devices: this.state.devices.map(({ id, name, createdAt, revoked, authSource = "local_pairing" }) =>
-      ({ id, name, createdAt, revoked, authSource })),
+    return { devices: this.state.devices.map(({ id, name, createdAt, revoked, deviceKey, authSource = "local_pairing" }) =>
+      ({ id, name, createdAt, revoked, authSource, ...(deviceKey && { deviceKey }) })),
       pending: [...this.pending].filter(([, p]) => p.expiresAt > this.now() && p.status === "pending")
         .map(([pairingId, p]) => ({ pairingId, name: p.name, expiresAt: p.expiresAt })) };
   }

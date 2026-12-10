@@ -195,6 +195,10 @@ private final class LANProbe {
             refreshExpiresAt: Date().timeIntervalSince1970 * 1000 + 86_400_000)
     }
     func verify(_ request: URLRequest, token: String) throws -> (Data, HTTPURLResponse) {
+        if request.url?.path == "/client/v1/device-identity" {
+            #expect(request.httpMethod == "POST")
+            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
         tokens.append(token)
         #expect(request.url?.path == "/client/v1/me")
         #expect(request.value(forHTTPHeaderField: "X-Corptie-Connection-ID") != nil)

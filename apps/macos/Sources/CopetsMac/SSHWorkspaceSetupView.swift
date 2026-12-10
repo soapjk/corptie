@@ -107,6 +107,7 @@ struct SSHWorkspaceHTTPClient: SSHWorkspaceAPI {
 struct SSHWorkspaceSetupView: View {
     @Binding var workspaceId: String?
     var hostSetup = false
+    var initialConnection: String? = nil
     @State private var backendStatus: String?
     @Environment(\.dismiss) private var dismiss
     @State private var connections: [SSHConnectionResource] = []
@@ -239,7 +240,9 @@ struct SSHWorkspaceSetupView: View {
             let envelope = try await client.listConnections()
             connections = envelope.connections
             aliases = envelope.aliases
-            if selectedConnection.isEmpty { selectedConnection = connections.first?.connectionId ?? "" }
+            if selectedConnection.isEmpty {
+                selectedConnection = connections.first { $0.connectionId == initialConnection }?.connectionId ?? connections.first?.connectionId ?? ""
+            }
         } catch { if !Task.isCancelled { errorMessage = error.localizedDescription } }
     }
 

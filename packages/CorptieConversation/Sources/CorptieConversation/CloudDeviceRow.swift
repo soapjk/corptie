@@ -1,7 +1,7 @@
 import SwiftUI
 import CorptieClientCore
 
-public enum DeviceConnectionRoute: String {
+public enum DeviceConnectionRoute: String, CaseIterable {
     case ssh, cloud, lan, relay
 
     var icon: String {
@@ -23,20 +23,49 @@ public enum DeviceConnectionRoute: String {
     }
 }
 
-/// The caller supplies only verified active routes and actions supported by its transport.
+public enum DeviceConnectionState {
+    case online, offline, connecting, unknown
+
+    var symbol: String {
+        switch self {
+        case .online: "checkmark.circle.fill"
+        case .offline: "wifi.slash"
+        case .connecting: "arrow.triangle.2.circlepath"
+        case .unknown: "questionmark.circle"
+        }
+    }
+
+    var label: LocalizedStringKey {
+        switch self {
+        case .online: "已连接"
+        case .offline: "连接已离线"
+        case .connecting: "正在连接"
+        case .unknown: "连接状态未知"
+        }
+    }
+}
+
+/// Route icons describe known paths. The status separately describes connectivity.
 public struct ConnectedDeviceRow<Actions: View>: View {
     private let name: String
     private let status: String
-    private let route: DeviceConnectionRoute?
+    private let state: DeviceConnectionState?
+    private let routes: [DeviceConnectionRoute]
     private let actions: Actions
     private let connect: (() -> Void)?
     private let hasActions: Bool
 
     public init(_ name: String, status: String, route: DeviceConnectionRoute? = nil,
-                hasActions: Bool = true, connect: (() -> Void)? = nil, @ViewBuilder actions: () -> Actions) {
+                state: DeviceConnectionState? = nil, hasActions: Bool = true, connect: (() -> Void)? = nil, @ViewBuilder actions: () -> Actions) {
+        self.init(name, status: status, routes: route.map { [$0] } ?? [], state: state, hasActions: hasActions, connect: connect, actions: actions)
+    }
+
+    public init(_ name: String, status: String, routes: [DeviceConnectionRoute],
+                state: DeviceConnectionState? = nil, hasActions: Bool = true, connect: (() -> Void)? = nil, @ViewBuilder actions: () -> Actions) {
         self.name = name
         self.status = status
-        self.route = route
+        self.state = state
+        self.routes = DeviceConnectionRoute.allCases.filter(routes.contains)
         self.hasActions = hasActions
         self.connect = connect
         self.actions = actions()
@@ -51,12 +80,21 @@ public struct ConnectedDeviceRow<Actions: View>: View {
             } else {
                 Text(name).lineLimit(1)
             }
-            if let route {
-                Image(systemName: route.icon).font(.caption).foregroundStyle(.secondary)
+            ForEach(routes, id: \.rawValue) { route in
+                Image(systemName: route.icon).font(.callout).foregroundStyle(.secondary).fixedSize()
                     .accessibilityLabel(Text(route.label)).help(Text(route.label))
             }
             Spacer(minLength: 8)
-            Text(status).font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 4) {
+                if let state {
+                    Image(systemName: state.symbol)
+                        .fixedSize()
+                        .accessibilityLabel(Text(state.label))
+                        .help(Text(state.label))
+                }
+                Text(status)
+            }.font(.caption).foregroundStyle(.secondary)
+                .accessibilityElement(children: .combine)
             if hasActions {
                 Menu { actions } label: { Image(systemName: "ellipsis.circle") }
                     .menuIndicator(.hidden)
@@ -90,7 +128,7 @@ public struct CloudDeviceRow: View {
     public var body: some View {
         let name = hasDuplicateName ? device.displayName + " · " + String(device.id.uuidString.prefix(8)) : device.displayName
         ConnectedDeviceRow(String(name), status: isCurrentDevice ? "本机" : (isConnected ? "已连接" : "已注册"),
-                           route: isConnected ? .cloud : nil, hasActions: !isCurrentDevice,
+                           route: .cloud, state: isCurrentDevice ? nil : (isConnected ? .online : .unknown), hasActions: !isCurrentDevice,
                            connect: isCurrentDevice || isConnected ? nil : connect) {
             if let connect, !isConnected { Button("连接", action: connect) }
             Button("移除账号设备…", role: .destructive, action: remove)

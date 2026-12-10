@@ -127,6 +127,7 @@ export class ClientDeviceGateway {
   deviceInventory() {
     const inventory = this.authority.list();
     const active = new Map();
+    for (const { deviceId, route } of this.sessionSync.deviceRoutes.values()) active.set(deviceId, route);
     for (const client of this.events.clients) {
       if (client.route && !client.closed) active.set(client.deviceId, client.route);
     }
@@ -265,6 +266,10 @@ export class ClientDeviceGateway {
         return reply(response, 200, result);
       }
       const identity = this.authenticateRequest(request);
+      if (path === "/client/v1/device-identity" && request.method === "POST") {
+        const proof = await body(request);
+        return reply(response, 200, await this.authority.bindDeviceKey(this.authenticateRequest(request).deviceId, proof));
+      }
       if (path === "/client/v1/hosts" && request.method === "GET") {
         const hosts = this.hostRelay.list(identity.deviceId).map(({ hostId, name, scope, principalId }) => ({ hostId, name, scope, principalId }));
         return reply(response, 200, { schemaVersion: 1, gatewayId: identity.serverId, hosts });

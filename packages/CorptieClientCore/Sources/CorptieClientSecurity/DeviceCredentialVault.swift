@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import CryptoKit
 import CorptieClientCore
 
 public enum CredentialVaultError: Error { case invalidIdentity, keychain(OSStatus) }
@@ -8,6 +9,34 @@ public enum CredentialVaultError: Error { case invalidIdentity, keychain(OSStatu
 public actor DeviceCredentialVault {
     private let service: String
     public init(service: String = "com.corptie.client.device-credentials") { self.service = service }
+
+    /// A host-specific signing key survives route changes and is never synced to other devices.
+    public func deviceProof(serverId: String, purpose: String, challenge: String) throws -> [String: String] {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service + ".identity", kSecAttrAccount as String: serverId.lowercased(),
+            kSecAttrSynchronizable as String: false]
+        func loadKey() throws -> Curve25519.Signing.PrivateKey? {
+            var result: CFTypeRef?
+            let status = SecItemCopyMatching(query.merging([kSecReturnData as String: true]) { _, new in new } as CFDictionary, &result)
+            if status == errSecItemNotFound { return nil }
+            guard status == errSecSuccess, let data = result as? Data else { throw CredentialVaultError.keychain(status) }
+            return try Curve25519.Signing.PrivateKey(rawRepresentation: data)
+        }
+        let key: Curve25519.Signing.PrivateKey
+        if let saved = try loadKey() { key = saved }
+        else {
+            let generated = Curve25519.Signing.PrivateKey()
+            let attributes: [String: Any] = [kSecValueData as String: generated.rawRepresentation,
+                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
+            let status = SecItemAdd(query.merging(attributes) { _, new in new } as CFDictionary, nil)
+            if status == errSecDuplicateItem, let saved = try loadKey() { key = saved }
+            else if status == errSecSuccess { key = generated }
+            else { throw CredentialVaultError.keychain(status) }
+        }
+        let message = ["corptie-device-v1", purpose, serverId.lowercased(), challenge].joined(separator: "\n")
+        return ["key": key.publicKey.rawRepresentation.base64EncodedString(),
+                "signature": try key.signature(for: Data(message.utf8)).base64EncodedString()]
+    }
 
     static func account(endpoint: BackendEndpoint, serverId: String) throws -> String {
         guard !serverId.isEmpty, serverId.count <= 256, endpoint.baseURL.scheme == "https" else {

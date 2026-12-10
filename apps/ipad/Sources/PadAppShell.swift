@@ -843,8 +843,9 @@ private struct PadDeviceSettingsView: View {
                 )
                 if connection.connected {
                     let name = connection.connectedCloudMacName ?? connection.address
-                    ConnectedDeviceRow(name, status: status == .connected ? "已连接" : status.title,
-                                       route: status == .connected ? (connection.connectedThroughCloud ? .cloud : .lan) : nil) {
+                    let state: DeviceConnectionState = status == .connected ? .online : (status == .connecting ? .connecting : .offline)
+                    ConnectedDeviceRow(name, status: state == .offline ? "已离线 · 正在重连" : (status == .connected ? "已连接" : status.title),
+                                       routes: connection.connectedCloudMacID != nil ? (PadPairedHosts.shared.addresses[connection.serverID] == nil ? [.cloud] : [.cloud, .lan]) : [.lan], state: state) {
                         Button("设备详情") { showDetails = true }
                         Button("断开连接") {
                             connection.disconnect()
@@ -852,11 +853,15 @@ private struct PadDeviceSettingsView: View {
                         }.disabled(connection.busy)
                     }
                 }
-                ForEach(PadPairedHosts.shared.addresses.keys.sorted().filter { $0 != connection.serverID }, id: \.self) { id in
+                ForEach(PadPairedHosts.shared.addresses.keys.sorted().filter { !connection.connected || $0 != connection.serverID }, id: \.self) { id in
                     if let address = PadPairedHosts.shared.addresses[id] {
-                        ConnectedDeviceRow(address, status: "已配对") {
+                        let shared = connection.sharedHosts.first { $0.id == UUID(uuidString: id) }
+                        let direct = id == connection.serverID ? connection : PadPairedHosts.shared.session(id: id, address: address)
+                        let offline = direct.lanRouteUnreachable && shared == nil
+                        ConnectedDeviceRow(address, status: offline ? "已离线" : "已配对", routes: shared == nil ? [.lan] : [.lan, .relay],
+                                           state: offline ? .offline : .unknown) {
                             Button("设备详情") { inspectedHost = Host(id: id, address: address) }
-                            if let shared = connection.sharedHosts.first(where: { $0.id == UUID(uuidString: id) }) {
+                            if let shared {
                                 Button("经网关浏览目录") { sharedDirectory = shared }
                                 Button("移除转接路径…", role: .destructive) { removingShare = shared }
                             }
@@ -867,7 +872,7 @@ private struct PadDeviceSettingsView: View {
                     !PadPairedHosts.shared.addresses.keys.contains { UUID(uuidString: $0) == shared.id }
                 }) { shared in
                     ConnectedDeviceRow(shared.name, status: "经由 " + (connection.connectedCloudMacName ?? connection.address),
-                                       route: .relay) {
+                                       route: .relay, state: .unknown) {
                         Button("浏览项目目录") { sharedDirectory = shared }
                         Button("移除转接路径…", role: .destructive) { removingShare = shared }
                     }
