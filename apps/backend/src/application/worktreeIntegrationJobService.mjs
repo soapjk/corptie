@@ -2880,16 +2880,16 @@ export class WorktreeIntegrationJobService {
     const goalId = plan.orchestration?.mainWorktreeId ?? plan.mainWorktreeId;
     const reviewed = graph?.reviewedItems ?? plan.items;
     const target = reviewed.find(item => item.worktreeId === goalId);
-    const isMainGoal = Boolean(plan.orchestration) || ((!plan.operationType || plan.operationType === "merge")
-      && target && (target.actualIsMain ?? target.isMain) && !plan.taskScope);
-    if (isMainGoal) {
-      if (!target) throw new WorktreeIntegrationJobError("INTEGRATION_FINAL_TARGET_INVALID", "The original main target is missing from the reviewed integration plan.", 409);
+    const verifyMergeGoal = Boolean(plan.orchestration) || ((!plan.operationType || plan.operationType === "merge")
+      && ((target?.actualIsMain ?? target?.isMain) || job.details.conflictAutomation) && !plan.taskScope);
+    if (verifyMergeGoal) {
+      if (!target) throw new WorktreeIntegrationJobError("INTEGRATION_FINAL_TARGET_INVALID", "The original target is missing from the reviewed integration plan.", 409);
       if (!this.inspectMainIntegrationCompletion) {
-        throw new WorktreeIntegrationJobError("INTEGRATION_COMPLETION_UNAVAILABLE", "Main integration verification is unavailable; this task cannot be marked complete.", 503);
+        throw new WorktreeIntegrationJobError("INTEGRATION_COMPLETION_UNAVAILABLE", "Target integration verification is unavailable; this task cannot be marked complete.", 503);
       }
       const steps = graph?.steps ?? [];
       if (steps.some(step => step.status !== "completed" && !(step.kind === "acceptance" && step.status === "skipped"))) {
-        throw new WorktreeIntegrationJobError("INTEGRATION_STEPS_PENDING", "Intermediate integration steps remain; the code is not yet confirmed in main.", 409);
+        throw new WorktreeIntegrationJobError("INTEGRATION_STEPS_PENDING", "Intermediate integration steps remain; the code is not yet confirmed in the target branch.", 409);
       }
       const sources=graph ? steps.flatMap(step=>(step.items ?? []).filter(item=>!item.isMain))
         : reviewed.filter(item=>item.worktreeId!==goalId);
@@ -2903,7 +2903,7 @@ export class WorktreeIntegrationJobService {
         expectedTargetHead, requiredHeads, requireMain: target.actualIsMain ?? target.isMain });
       if (verified?.mainWorktreeId !== goalId || !verified?.mainHead
         || !Array.isArray(verified?.verifiedHeads) || requiredHeads.some(head => !verified.verifiedHeads.includes(head))) {
-        throw new WorktreeIntegrationJobError("INTEGRATION_COMPLETION_INVALID", "The main verification result does not match this integration's target and source commits.", 409);
+        throw new WorktreeIntegrationJobError("INTEGRATION_COMPLETION_INVALID", "The target verification result does not match this integration's target and source commits.", 409);
       }
       completionEvidence = { schemaVersion: 1, verifiedAt: new Date().toISOString(),
         repositoryId: job.repositoryId, mainWorktreeId: goalId, mainHead: verified.mainHead,

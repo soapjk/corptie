@@ -16,7 +16,7 @@ export function createProductEventPublisher({
   getClientDeviceGateway, scheduleStateSyncPublish, requestTaskSummary,
   notifySessionEventListeners, publishDshSessionEvent, handleScheduledWorkEvent,
   reconcileConflictResolutionSession, reconcileDispatch, retryDelayMs = 2000,
-  logger = console, defer = setImmediate, invalidateDetail, onCommittedEvent
+  logger = console, invalidateDetail, onCommittedEvent
 }) {
   const publishing = new Map();
   const published = new Map();
@@ -150,11 +150,14 @@ export function createProductEventPublisher({
       if (["AgentWorkStarted", "AgentWorkCompleted", "AgentWorkFailed"].includes(type)) {
         notify("scheduled work reconciliation", handleScheduledWorkEvent, type, type, payload?.task);
       }
-      if ((["AgentWorkCompleted", "AgentWorkFailed", "AgentWorkStarted","SessionUserInputRequested","SessionUserInputResponded","SessionApprovalResponded"].includes(type) ||
-          sessionEvent?.item?.type === "userInput" || payload?.item?.type === "userInput" ||
-          type === "ExecutionChecklistChanged") && sessionId) {
-        defer(() => notify("conflict reconciliation", reconcileConflictResolutionSession, type, sessionId));
-      }
+    }
+    // Keep the event pending until the integration job has observed this transition.
+    if (sessionId && !broadcast.conflictReconciled &&
+        (["AgentWorkCompleted", "AgentWorkFailed", "AgentWorkStarted", "SessionUserInputRequested",
+          "SessionUserInputResponded", "SessionApprovalResponded", "ExecutionChecklistChanged"].includes(type)
+          || sessionEvent?.item?.type === "userInput" || payload?.item?.type === "userInput")) {
+      await reconcileConflictResolutionSession?.(sessionId);
+      broadcast.conflictReconciled = true;
     }
     if (!broadcast.dispatchReconciled && isDispatchExecutionEvent(type, payload)) {
       await reconcileDispatch(type, payload);
