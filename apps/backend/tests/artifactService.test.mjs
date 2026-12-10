@@ -67,13 +67,13 @@ test("storage routes declared ownership through Project, Task and Session contai
     f.store.upsertSession({ id: "session:solo", title: "独立会话", provider: "codex-app-server", sessionKind: "assistantChat", status: "idle" });
     const solo = await f.service.create({ ...localUserContext, projectId: null }, { title: "独立", scope: "session", visibility: "session_private", boundSessionId: "session:solo", content: "solo" });
     assert.match(project.versions[0].storageKey, /^projects\/One--p_one\/artifacts\//u);
-    assert.match(task.versions[0].storageKey, /^projects\/One--p_one\/tasks\/One--t_one\/artifacts\//u);
-    assert.match(privateTask.versions[0].storageKey, /^projects\/One--p_one\/tasks\/One--t_one\/sessions\/[^/]+--s_work\/artifacts\//u);
+    assert.match(task.versions[0].storageKey, /^projects\/One--p_one\/tasks\/Worker--t_one\/artifacts\//u);
+    assert.match(privateTask.versions[0].storageKey, /^projects\/One--p_one\/tasks\/Worker--t_one\/sessions\/[^/]+--s_work\/artifacts\//u);
     assert.match(projectChat.versions[0].storageKey, /^projects\/One--p_one\/sessions\/[^/]+--s_mana\/artifacts\//u);
     assert.match(solo.versions[0].storageKey, /^sessions\/独立会话--s_solo\/artifacts\//u);
     const before = task.versions[0].storageKey;
     f.store.db.run("UPDATE projects SET name='重命名Work' WHERE id='work:one'");
-    f.store.db.run("UPDATE tasks SET title='重命名Task' WHERE id='task:one'");
+    f.store.db.run("UPDATE sessions SET title='重命名会话' WHERE id='session:worker'");
     const restarted = new ArtifactService({ store: f.store, contentRoot: f.service.contentRoot });
     await restarted.initialize({ performMaintenance: false });
     const published = await restarted.publishVersion(localUserContext, task.artifactId, { content: "task v2" });
@@ -543,7 +543,7 @@ test("ownership transfer preserves immutable content and requires write access t
     await assert.rejects(() => f.service.updateMetadata(peerContext(f), id, { title: "Denied" }), { code: "ARTIFACT_READ_ONLY" });
     const transferred = f.store.getArtifactVersion(id, 1);
     assert.deepEqual({ ...transferred, storageKey: version.storageKey }, version);
-    assert.match(transferred.storageKey, /\/tasks\/One--t_one\/artifacts\/Ownership--a_/u);
+    assert.match(transferred.storageKey, /\/tasks\/Worker--t_one\/artifacts\/Ownership--a_/u);
     assert.equal(f.store.listArtifactAudit("work:one", id).filter(row => row.action === "artifact.ownership_changed").length, 2);
   } finally { f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
 });
