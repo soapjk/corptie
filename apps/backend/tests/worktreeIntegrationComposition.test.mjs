@@ -98,6 +98,7 @@ test("an existing plan reuses its Session and sends through the common execution
   const [, sessionId, prompt, source, options] = calls[1];
   assert.equal(sessionId, "session");
   assert.ok(prompt.includes("source-head"));
+  assert.match(prompt, /保持步骤进行中/);
   assert.equal(source.type, "worktree-integration");
   assert.equal(source.localVisibility, "normal");
   assert.match(source.messageId, /^integration-conflict:/);
@@ -145,6 +146,7 @@ test("a new plan Session atomically starts with exactly one conflict prompt", as
   assert.equal(calls[1][1].dispatchInitialTurn, true);
   assert.equal(calls[1][1].providerId, "configured-provider");
   assert.ok(calls[1][1].initialPrompt.includes("source-head"));
+  assert.match(calls[1][1].initialPrompt, /让原集成任务接手/);
   assert.equal(calls.filter(([kind]) => ["send", "admit"].includes(kind)).length, 0);
 });
 
