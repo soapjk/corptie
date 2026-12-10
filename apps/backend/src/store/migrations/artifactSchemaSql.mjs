@@ -4,6 +4,28 @@ import { queueArtifactDependents } from "../artifactRetentionSql.mjs";
 export const artifactAuditPageIndexSql = `CREATE INDEX IF NOT EXISTS idx_artifact_audit_page
   ON artifact_audit_events(artifact_id, created_at DESC, audit_id DESC)`;
 
+export const artifactSessionPublishSchemaSql = `
+      CREATE INDEX IF NOT EXISTS idx_artifact_references_session_page
+      ON artifact_references(session_id,revoked_at,artifact_id);
+      CREATE TABLE IF NOT EXISTS artifact_session_publish_operations (
+        actor_scope_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        logical_session_id TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        request_fingerprint TEXT NOT NULL,
+        artifact_id TEXT NOT NULL,
+        reference_id TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        operation_status TEXT NOT NULL DEFAULT 'completed',
+        created_at TEXT NOT NULL,
+        PRIMARY KEY(actor_scope_id,idempotency_key),
+        UNIQUE(artifact_id,version),
+        FOREIGN KEY(logical_session_id) REFERENCES logical_sessions(logical_session_id) ON DELETE RESTRICT,
+        FOREIGN KEY(artifact_id,version) REFERENCES artifact_versions(artifact_id,version) ON DELETE RESTRICT,
+        FOREIGN KEY(reference_id) REFERENCES artifact_references(reference_id) ON DELETE RESTRICT
+      );`;
+
 export const artifactSchemaSql = `
       CREATE TABLE IF NOT EXISTS artifact_storage_directories (
         entity_kind TEXT NOT NULL CHECK (entity_kind IN ('project', 'task', 'session', 'artifact')),
@@ -136,8 +158,7 @@ export const artifactSchemaSql = `
 
       CREATE INDEX IF NOT EXISTS idx_artifact_references_project_session
       ON artifact_references(project_id, session_id, revoked_at);
-      CREATE INDEX IF NOT EXISTS idx_artifact_references_session_page
-      ON artifact_references(session_id,revoked_at,artifact_id);
+      ${artifactSessionPublishSchemaSql}
 
       CREATE TABLE IF NOT EXISTS task_file_references (
         reference_id TEXT PRIMARY KEY,
@@ -207,25 +228,6 @@ export const artifactSchemaSql = `
 
       CREATE INDEX IF NOT EXISTS idx_artifact_worker_publish_scope
       ON artifact_worker_publish_operations(project_id, task_id, artifact_id, created_at DESC);
-
-      CREATE TABLE IF NOT EXISTS artifact_session_publish_operations (
-        actor_scope_id TEXT NOT NULL,
-        project_id TEXT NOT NULL,
-        logical_session_id TEXT NOT NULL,
-        content_hash TEXT NOT NULL,
-        idempotency_key TEXT NOT NULL,
-        request_fingerprint TEXT NOT NULL,
-        artifact_id TEXT NOT NULL,
-        reference_id TEXT NOT NULL,
-        version INTEGER NOT NULL,
-        operation_status TEXT NOT NULL DEFAULT 'completed',
-        created_at TEXT NOT NULL,
-        PRIMARY KEY(actor_scope_id,idempotency_key),
-        UNIQUE(artifact_id,version),
-        FOREIGN KEY(logical_session_id) REFERENCES logical_sessions(logical_session_id) ON DELETE RESTRICT,
-        FOREIGN KEY(artifact_id,version) REFERENCES artifact_versions(artifact_id,version) ON DELETE RESTRICT,
-        FOREIGN KEY(reference_id) REFERENCES artifact_references(reference_id) ON DELETE RESTRICT
-      );
 
       CREATE TABLE IF NOT EXISTS artifact_audit_events (
         audit_id TEXT PRIMARY KEY,

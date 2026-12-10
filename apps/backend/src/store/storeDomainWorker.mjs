@@ -222,6 +222,14 @@ handlers = {
     return previous;
   },
   feishuDeliveredItemIds: (id, seeds) => [...store.initializeFeishuDelivery(id, seeds)],
+  listWorktreeManagementSessions: worktreeIds => store.selectAll(
+    `SELECT l.active_workspace_id AS worktreeId, l.logical_session_id AS logicalSessionId,
+       s.id AS sessionId, COALESCE(NULLIF(l.title,''), NULLIF(s.title,''), l.logical_session_id) AS title
+     FROM logical_sessions l JOIN sessions s ON s.id=l.legacy_session_id
+     WHERE l.active_workspace_id IN (SELECT value FROM json_each(?))
+       AND l.deleted_at IS NULL AND s.deleted_at IS NULL ORDER BY l.rowid`,
+    [JSON.stringify(worktreeIds)]
+  ),
   listWorktreeRepositoryRoots: () => store.selectAll(`SELECT r.repository_id AS id, w.canonical_root_path AS root
     FROM git_repositories r JOIN workspaces w ON w.workspace_id=r.workspace_id`),
   readFailedStartupAllocation: (...args) => readFailedStartupAllocation(store, ...args),

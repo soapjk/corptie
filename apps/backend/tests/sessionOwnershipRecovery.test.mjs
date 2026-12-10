@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { replayRecoveryAdditions } from '../src/store/sessionOwnershipRecovery.mjs';
-import { createSessionRecoveryCheckpoint, restoreSessionRecoveryCheckpoint } from '../src/store/sessionOwnershipRecovery.mjs';
+import { replayRecoveryAdditions, createSessionRecoveryCheckpoint, restoreSessionRecoveryCheckpoint } from '../../../scripts/maintenance/sessionOwnershipRecovery.mjs';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

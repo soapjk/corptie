@@ -1,5 +1,12 @@
 import { parseJson } from "./storedJson.mjs";
 
+// Partially upgraded routes can have default ownership fields while the
+// attached Task still owns the worker. Migration assigns resource_id on cutover.
+export function sessionOwnerLifecycleSQL(logical, session) {
+  return `CASE WHEN ${logical}.resource_id IS NOT NULL OR ${session}.task_id IS NULL
+    THEN ${logical}.lifecycle_state END`;
+}
+
 export function sessionProjectionSelectSQL() {
   return `SELECT sessions.*,
     projection_task.processing_source AS processing_source,
@@ -16,7 +23,7 @@ export function sessionProjectionSelectSQL() {
     projection_logical.historical_task_id AS projection_historical_task_id,
     projection_logical.historical_parent_task_id AS projection_historical_parent_task_id,
     projection_logical.title AS projection_owner_title,
-    projection_logical.lifecycle_state AS projection_owner_lifecycle,
+    ${sessionOwnerLifecycleSQL("projection_logical", "sessions")} AS projection_owner_lifecycle,
     projection_logical.parent_logical_session_id AS projection_owner_parent_id,
     projection_logical.session_kind AS projection_owner_kind,
     projection_logical.coordination_enabled AS projection_owner_coordination,

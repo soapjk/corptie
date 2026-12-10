@@ -1,9 +1,9 @@
 import { migrateSessionOwnership, migrateSessionTimelineOwnership, migrateSessionParentOwnership,
-  recordMissingSessionRoutes, migrateSessionResourceIdentity } from './sessionOwnershipMigration.mjs';
+  recordMissingSessionRoutes, migrateSessionResourceIdentity } from '../../apps/backend/src/store/sessionOwnershipMigration.mjs';
 import { backupSessionOwnershipDatabase, createSessionRecoveryCheckpoint,
   sessionOwnershipMeasurementConditions } from './sessionOwnershipRecovery.mjs';
-import { inspectSessionOwnershipCutover, sealLegacyTaskWrites } from './sessionOwnershipCutover.mjs';
-import { migrateSessionArtifactOwnership } from './sessionArtifactOwnershipMigration.mjs';
+import { inspectSessionOwnershipCutover, sealLegacyTaskWrites } from '../../apps/backend/src/store/sessionOwnershipCutover.mjs';
+import { migrateSessionArtifactOwnership } from '../../apps/backend/src/store/sessionArtifactOwnershipMigration.mjs';
 
 // Application-owned maintenance lease must stop HTTP/tool writes, automation,
 // Provider ingress and every database writer before handing over the connection.

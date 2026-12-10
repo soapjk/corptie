@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { normalizeSessionTitle } from "../../utils/sessionTitles.mjs";
 import { SESSION_KIND } from "../../utils/sessionKinds.mjs";
 import { requiredText } from "../validation.mjs";
+import { sessionOwnerLifecycleSQL } from "../storedSessionProjection.mjs";
 import { parseJson } from "../storedJson.mjs";
 
 export class SessionRouteRepository {
@@ -111,7 +112,7 @@ export class SessionRouteRepository {
 
   getLogicalSession(logicalSessionId) {
     const row = this.selectOne(
-      `SELECT b.*,l.*,s.title AS legacy_title,s.agent_id AS owner_agent_id,
+      `SELECT b.*,l.*, ${sessionOwnerLifecycleSQL("l", "s")} AS owner_lifecycle,s.title AS legacy_title,s.agent_id AS owner_agent_id,
         b.created_at AS binding_created_at,b.updated_at AS binding_updated_at,
         b.routing_version AS binding_routing_version
        FROM logical_sessions l LEFT JOIN sessions s ON s.id=l.legacy_session_id
@@ -126,7 +127,7 @@ export class SessionRouteRepository {
       logicalSessionId: row.logical_session_id,
       projectId: row.project_id ?? null,
       parentLogicalSessionId: row.parent_logical_session_id ?? null,
-      lifecycleState: row.lifecycle_state ?? null,
+      lifecycleState: row.owner_lifecycle ?? null,
       sessionKind: row.session_kind ?? null,
       agentId: row.role_id ?? row.owner_agent_id ?? null,
       legacySessionId: row.legacy_session_id,

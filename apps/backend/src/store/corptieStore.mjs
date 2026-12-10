@@ -15,8 +15,8 @@ import { randomUUID } from "node:crypto";
 import { createStoreRepositories } from "./createStoreRepositories.mjs";
 import { installStoreRepositoryDelegates } from "./storeRepositoryDelegates.mjs";
 import { createUserMessageDelivery as commitUserMessageDelivery } from "./storeUserMessageDelivery.mjs";
-import { artifactAuditPageIndexSql } from "./migrations/artifactSchemaSql.mjs";
-import { dropCallbackTriggers, installExplicitWriteIndexes, migrateStoreDatabase } from "./migrations/migrateStoreDatabase.mjs";
+import { artifactAuditPageIndexSql, artifactSessionPublishSchemaSql } from "./migrations/artifactSchemaSql.mjs";
+import { dropCallbackTriggers, installExplicitWriteIndexes, migrateStoreDatabase, prepareSessionOwnershipColumns } from "./migrations/migrateStoreDatabase.mjs";
 import { disableNavigationMessages } from "./migrations/navigationMessages.mjs";
 import { EXPECTED_SCHEMA_VERSION, readSchemaVersion, writeSchemaVersion } from "./schemaVersion.mjs";
 import { StoreSettings } from "./storeSettings.mjs";
@@ -417,7 +417,7 @@ export class CorptieStore {
     // succeeds, so a failed upgrade is retried in full on the next start.
     const version = readSchemaVersion(this.db);
     if (version >= EXPECTED_SCHEMA_VERSION) return false;
-    if (version >= 31 && EXPECTED_SCHEMA_VERSION === 36) {
+    if (version >= 31 && EXPECTED_SCHEMA_VERSION === 37) {
       this.runInTransaction(() => {
         if (version === 31) this.db.run(artifactAuditPageIndexSql);
         if (version < 33) {
@@ -426,7 +426,9 @@ export class CorptieStore {
         }
         if (version < 34) disableNavigationMessages(this.db);
         this.db.run("DROP INDEX IF EXISTS idx_session_events_cursor");
-        migrateArtifactMetadataIndex(this.db);
+        if (version < 36) migrateArtifactMetadataIndex(this.db);
+        prepareSessionOwnershipColumns(this.ensureColumn.bind(this));
+        this.db.run(artifactSessionPublishSchemaSql);
         writeSchemaVersion(this.db);
       });
       return true;

@@ -708,6 +708,10 @@ struct WorktreeManagementView: View {
     }
 
     @State private var expandedHierarchyWorktrees: Set<String> = []
+    private var worktreeEntries: [ManagedWorktreeEntry] {
+        client.repositories.first { $0.id == client.selection.repositoryId }?.worktreeEntries ?? []
+    }
+
     private var worktreeColumn: some View {
         VStack(spacing: 0) {
             if layoutMode != .threeColumns || repositoryHidden {
@@ -723,7 +727,7 @@ struct WorktreeManagementView: View {
                 TextField(L10n("Search branches and Worktrees"), text: $worktreeQuery).textFieldStyle(.roundedBorder)
                 Picker(L10n("Status"), selection: $statusFilter) {
                     ForEach(WorktreeStatusFilter.allCases, id: \.self) { Text($0.title).tag($0) }
-                }.labelsHidden().frame(maxWidth: 140)
+                }.labelsHidden().frame(maxWidth: 140).disabled(client.detail == nil)
             }.padding(.horizontal, 12).padding(.vertical, 6)
             if isBatchSelecting {
                 let hiddenCount = selectedWorktreeIds.filter { !projection.matches.contains($0) }.count
@@ -844,6 +848,24 @@ struct WorktreeManagementView: View {
                         }
                     }
                     if isBatchSelecting { batchActionBar(inventory).disabled(!isBackendOnline) }
+                }
+            } else if !worktreeEntries.isEmpty {
+                List(selection: Binding(get: { client.selection.worktreeId }, set: { id in
+                    client.selectWorktree(id)
+                    compactShowsList = false
+                })) {
+                    ForEach(worktreeEntries.filter {
+                        WorktreePresentationPolicy.matches(worktreeQuery, values: [$0.branchName ?? "", $0.path])
+                    }) { entry in
+                        VStack(alignment: .leading) {
+                            Text(entry.branchName ?? URL(fileURLWithPath: entry.path).lastPathComponent)
+                            Text(entry.path).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        }.tag(entry.id)
+                    }
+                }.listStyle(.plain)
+                if case .failed(let message) = client.listLoadState {
+                    Text(message).font(.caption).textSelection(.enabled)
+                    Button(L10n("Retry")) { Task { await client.refreshSelected() } }
                 }
             } else if client.isLoading {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1033,6 +1055,13 @@ struct WorktreeManagementView: View {
                     }.padding(16).frame(maxWidth: 760, alignment: .leading)
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
+            } else if let entry = worktreeEntries.first(where: { $0.id == client.selection.worktreeId }) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(entry.branchName ?? URL(fileURLWithPath: entry.path).lastPathComponent)
+                        .font(WorkbenchTypography.font(for: .pageTitle))
+                    Text(entry.path).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
+                    if client.isLoading { ProgressView() }
+                }.padding()
             } else {
                 ContentUnavailableView(L10n("Select a Worktree"), systemImage: "arrow.triangle.branch")
             }

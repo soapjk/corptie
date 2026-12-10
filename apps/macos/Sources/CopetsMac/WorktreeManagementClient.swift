@@ -103,7 +103,9 @@ final class WorktreeManagementClient: ObservableObject {
             repositoryListMilliseconds = milliseconds(since: startedAt)
             repositories = envelope.repositories
             let previousRepositoryId = selection.repositoryId
-            selection.reconcile(repositories: repositories)
+            if !repositories.contains(where: { $0.id == previousRepositoryId }) {
+                selection.reconcile(repositories: repositories)
+            }
             if selection.repositoryId != previousRepositoryId { discardCandidateReview() }
             errorMessage = nil
             if let repositoryId = selection.repositoryId {
@@ -118,7 +120,8 @@ final class WorktreeManagementClient: ObservableObject {
                 job = nil
                 listLoadState = .idle
             }
-            lastAutomaticRefreshAt = now()
+            if listLoadState == .loaded || repositories.isEmpty { lastAutomaticRefreshAt = now() }
+            else { lastAutomaticRefreshAt = nil }
         } catch {
             ClientFailureDiagnostics.log(error, operation: "WorktreeManagementClient.loadRepositories")
             guard !Self.isCancellation(error) else { return }
@@ -1259,19 +1262,18 @@ final class WorktreeManagementClient: ObservableObject {
             if blocksVisibleContent, generation == detailGeneration { isLoading = false }
         }
         do {
-            async let detailRequest: ManagedRepositoryDetail = get(
+            var response: ManagedRepositoryDetail = try await get(
                 "worktree-management/repositories/\(id)",
                 queryItems: force ? [URLQueryItem(name: "forceFresh", value: "true")] : []
             )
-            async let serviceRequest: RepositoryDevelopmentServiceStatus? = try? get("repositories/\(id)/development-service")
-            async let branchRequest: ManagedBranchInventory = get("worktree-management/repositories/\(id)/branches")
-            var response = try await detailRequest
             guard generation == detailGeneration, selection.repositoryId == id else { return }
             if detail?.repository.id != id {
                 detail = response
                 selection.reconcile(repositories: repositories, worktrees: response.inventory.worktrees)
                 listLoadState = .loaded
             }
+            async let serviceRequest: RepositoryDevelopmentServiceStatus? = try? get("repositories/\(id)/development-service")
+            async let branchRequest: ManagedBranchInventory = get("worktree-management/repositories/\(id)/branches")
             do { response.inventory.applyBranchInventory(try await branchRequest) }
             catch { response.inventory.branchInventoryError = error.localizedDescription }
             let detailMilliseconds = milliseconds(since: startedAt)
@@ -1321,7 +1323,8 @@ final class WorktreeManagementClient: ObservableObject {
                 detail = nil
                 repositoryStatus = nil
                 job = nil
-                selection.worktreeId = nil
+                let entries = repositories.first { $0.id == id }?.worktreeEntries ?? []
+                if !entries.contains(where: { $0.id == selection.worktreeId }) { selection.worktreeId = nil }
             }
             errorMessage = error.localizedDescription
             listLoadState = .failed(error.localizedDescription)
@@ -1359,9 +1362,10 @@ final class WorktreeManagementClient: ObservableObject {
 
     private func scheduleGitHubPushInspection() {
         gitHubPushInspectionTask?.cancel()
-        guard detail?.inventory.branches == nil, let repositoryId = selection.repositoryId,
+        guard let detail, detail.inventory.branches == nil, let repositoryId = selection.repositoryId,
               let worktreeId = selection.worktreeId,
-              detail?.inventory.worktrees.first(where: { $0.worktreeId == worktreeId })?.gitHubPush == nil else {
+              let tree = detail.inventory.worktrees.first(where: { $0.worktreeId == worktreeId }),
+              tree.gitHubPush == nil else {
             return
         }
         gitHubPushInspectionTask = Task { [weak self] in

@@ -174,6 +174,7 @@ export class AsyncCorptieStore {
             const rows = await this.worktreeInventory.availableList(repo.id);
             const main = rows.find(row => row.isMain);
             return { ...repo, mainPath: main?.path ?? this.worktreeInventory.roots.get(repo.id) ?? dirname(repo.path),
+              worktreeEntries: rows.map(({ worktreeId, path, branchName }) => ({ worktreeId, path, branchName })),
               availability: main?.availability ?? "missing", worktreeCount: rows.filter(row => row.availability === "available").length };
           })));
       }

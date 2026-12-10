@@ -368,11 +368,21 @@ export class GitWorkspaceManager {
       throw new Error("The repository's main worktree is unavailable.");
     }
     const selectedWorktrees = selectWorktreesForInspection(snapshot.worktrees, options);
+    let managementSessions;
+    if (options.inspectionLevel === "management" && this.store.listWorktreeManagementSessions) {
+      managementSessions = new Map();
+      const rows = await this.store.listWorktreeManagementSessions(selectedWorktrees.map(tree => tree.worktreeId));
+      for (const { worktreeId, logicalSessionId, sessionId, title } of rows) {
+        if (!managementSessions.has(worktreeId)) managementSessions.set(worktreeId, []);
+        managementSessions.get(worktreeId).push({ logicalSessionId, sessionId, title, active: true });
+      }
+    }
     const worktrees = await mapConcurrentOrdered(
       selectedWorktrees,
       this.inspectionConcurrency,
       async (worktree) => {
-        const sessions = (await asyncFilter(await this.store.listLogicalSessionsByWorkspaceId(worktree.worktreeId),async (session) => Boolean((await this.store.getSession(session.legacySessionId)))))
+        const sessions = managementSessions ? (managementSessions.get(worktree.worktreeId) ?? [])
+          : (await asyncFilter(await this.store.listLogicalSessionsByWorkspaceId(worktree.worktreeId),async (session) => Boolean((await this.store.getSession(session.legacySessionId)))))
           .map((session) => ({
             logicalSessionId: session.logicalSessionId,
             sessionId: session.legacySessionId,

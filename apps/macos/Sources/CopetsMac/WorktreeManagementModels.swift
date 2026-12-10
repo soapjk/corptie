@@ -10,6 +10,14 @@ struct ManagedRepository: Identifiable, Decodable, Equatable, Sendable {
     let mainPath: String?
     let availability: String
     let worktreeCount: Int
+    var worktreeEntries: [ManagedWorktreeEntry]? = nil
+}
+
+struct ManagedWorktreeEntry: Identifiable, Decodable, Equatable, Sendable {
+    let worktreeId: String
+    let path: String
+    let branchName: String?
+    var id: String { worktreeId }
 }
 
 struct ManagedRepositoryListEnvelope: Decodable, Sendable {

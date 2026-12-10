@@ -4,7 +4,7 @@ import { eraseSessionRowsPage, eventErasurePredicates, fenceErasedBindings } fro
 import { childCreationSource } from "./childCreationSource.mjs";
 import { assignedConflictTargets } from "../application/worktreeExecutionBarrier.mjs";
 import { isMainThread } from "node:worker_threads";
-import { coordinationCreationPolicy, coordinationExecutionPolicy, coordinationDelegation, delegatedWorktreePaths } from "../domain/coordinationDelegation.mjs";
+import { coordinationCreationPolicy, coordinationExecutionPolicy, delegatedWorktreePaths } from "../domain/coordinationDelegation.mjs";
 import { persistProviderSessionProjection, persistSessionModelSelection } from "../application/providerSessionProjection.mjs";
 import { buildProjectSessionContext } from "../application/projectSessionContext.mjs";
 import { resolveMessageMentionContext } from "../application/messageMentionContext.mjs";
@@ -97,8 +97,12 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     const ownership = session.sessionKind === "worker" ? store.assertLogicalProjectSessionBinding(reference.logicalSessionId) : null;
     let taskTitle;
     let baseContext = session.sessionKind === "projectChat" && session.projectId ? projectChat.build(session.projectId, session) : null;
-    if (session.sessionKind === "worker") {
-      const task = store.getTask(ownership.taskId);
+    let delegation;
+    if (ownership) coordinationExecutionPolicy(store, reference.logicalSessionId, value => { delegation = value; });
+    const taskId = delegation?.taskId ?? ownership?.taskId;
+    const task = taskId ? store.getTask(taskId) : null;
+    if (taskId && !task) fail("TASK_NOT_FOUND");
+    if (task) {
       const project = task?.project_id ? store.getProject(task.project_id) : null;
       taskTitle = task?.title;
       const startupReceiptRow = store.selectOne(`SELECT receipt.receipt_json, operation.updated_at FROM project_session_startup_receipts receipt
@@ -108,7 +112,6 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
         WHERE execution.logical_session_id=? AND execution.status='ready' ORDER BY updated_at DESC LIMIT 1`,
       [reference.logicalSessionId, reference.logicalSessionId]);
       const toolMaterialization = store.getSessionToolCatalogMaterialization(reference.logicalSessionId, reference.bindingId);
-      const delegation = task && task.current_session_id !== session.id && coordinationDelegation(store, reference.logicalSessionId);
       const assignedConflicts = assignedConflictTargets(store, task);
       baseContext = buildProjectSessionContext({ session, task, project,
         coordination: task ? {

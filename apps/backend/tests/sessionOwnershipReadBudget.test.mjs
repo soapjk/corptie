@@ -8,7 +8,7 @@ test('canonical identity and binding reuse one read without legacy ownership que
     selectOne: () => {
       reads++;
       return { logical_session_id: 'logical:one', legacy_session_id: 'old-session',
-        title: 'canonical title', project_id: 'project', lifecycle_state: 'in_progress',
+        title: 'canonical title', project_id: 'project', lifecycle_state: 'in_progress', owner_lifecycle: 'in_progress',
         session_kind: 'worker', owner_agent_id: 'role', routing_version: 8,
         binding_id: 'binding', provider_thread_id: 'thread', active_thread_id: 'thread',
         binding_routing_version: 7, state: 'active', permission_snapshot_json: '{"mode":"workspace"}' };

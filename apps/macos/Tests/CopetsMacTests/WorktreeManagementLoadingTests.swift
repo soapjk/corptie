@@ -270,6 +270,11 @@ struct WorktreeManagementLoadingTests {
             Issue.record("Expected a failed list state")
             return
         }
+        #expect(client.repositories.first?.worktreeEntries?.first?.path == "/tmp/feature")
+        client.selectWorktree("wt:new")
+        await client.refreshSelected()
+        #expect(client.selection.worktreeId == "wt:new")
+        #expect(recorder.count(path: "/repositories/repository:one/development-service") == 0)
         #expect(message.contains("simulated detail failure"))
         #expect(client.detail == nil)
 
@@ -280,8 +285,9 @@ struct WorktreeManagementLoadingTests {
         await client.refreshSelected()
 
         #expect(client.listLoadState == .loaded)
+        #expect(client.selectedWorktree?.worktreeId == "wt:new")
         #expect(client.detail?.inventory.worktrees.map(\.worktreeId) == ["wt:main", "wt:new"])
-        #expect(recorder.count(path: "/worktree-management/repositories/repository:one") == 2)
+        #expect(recorder.count(path: "/worktree-management/repositories/repository:one") == 3)
     }
 
     @MainActor
@@ -505,7 +511,7 @@ struct WorktreeManagementLoadingTests {
 
     fileprivate static func repository(_ id: String) -> String {
         let suffix = id.split(separator: ":").last ?? "repo"
-        return "{\"id\":\"\(id)\",\"path\":\"/tmp/\(suffix)\",\"name\":\"\(suffix)\",\"discoveredAt\":\"2026-08-20T00:00:00Z\",\"lastValidatedAt\":\"2026-08-20T00:00:00Z\",\"mainPath\":\"/tmp/\(suffix)\",\"availability\":\"available\",\"worktreeCount\":1}"
+        return "{\"id\":\"\(id)\",\"path\":\"/tmp/\(suffix)\",\"name\":\"\(suffix)\",\"discoveredAt\":\"2026-08-20T00:00:00Z\",\"lastValidatedAt\":\"2026-08-20T00:00:00Z\",\"mainPath\":\"/tmp/\(suffix)\",\"availability\":\"available\",\"worktreeCount\":1,\"worktreeEntries\":[{\"worktreeId\":\"wt:new\",\"branchName\":\"feature/new\",\"path\":\"/tmp/feature\"}]}"
     }
 
     private static func worktree(

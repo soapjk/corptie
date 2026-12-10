@@ -30,7 +30,7 @@ const reads = [
   "readBenchmarkSearchReceipt", "benchmarkGetExperiment", "benchmarkListExperiments", "benchmarkGetReport", "benchmarkGetDecision", "benchmarkScope", "benchmarkRunGetExperiment", "benchmarkRunGetGateDecision", "benchmarkRunGetReport", "benchmarkRunListRunReports",
   "readMcpInstallationForUpdate",
   "getSessionRecoveryAttempt", "getSessionRecoveryAttemptByIdempotency", "listSessionRecoveryEventSample",
-  "readWorkspaceTransitionProviderSession", "listWorktreeRepositoryRoots", "readStartupWorktreeRegistration", "readFailedStartupAllocation", "readTaskStartupWorktree", "readTaskWorktreeOccupancy",
+  "readWorkspaceTransitionProviderSession", "listWorktreeRepositoryRoots", "listWorktreeManagementSessions", "readStartupWorktreeRegistration", "readFailedStartupAllocation", "readTaskStartupWorktree", "readTaskWorktreeOccupancy",
   "listFeishuAssignments", "listFeishuBots", "listFeishuBindings", "getFeishuAssignmentForBot", "getFeishuBot", "getFeishuBinding", "readFeishuBotInventory", "readFeishuEnabledAssignmentBots", "readEnabledFeishuAssignments",
   "readClaudeStoredSession", "hasSessionTurnForBinding",
   "rankCollaborationResources", "listActiveProviderSessionIds",

@@ -149,10 +149,6 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     ensureHubFoundationTables({ db: db });
 
     ensureColumn("sessions", "project_id", "TEXT");
-    // Additive storage preparation only; historical ownership backfill remains
-    // an explicit stopped-writer maintenance operation.
-    ensureColumn("session_items", "logical_session_id", "TEXT");
-    ensureColumn("session_events", "logical_session_id", "TEXT");
     ensureColumn("sessions", "task_id", "TEXT");
     ensureColumn("sessions", "session_kind", "TEXT NOT NULL DEFAULT 'legacy'");
     // Also upgrade databases that already have the Project tables.
@@ -534,21 +530,29 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
       ON project_session_startup_operations(logical_session_id, updated_at DESC) WHERE state='ready';`);
     runDataMigrationOnce("session-latest-memory-hits-v1", () => installLatestMemoryHits(db));
     installExplicitWriteIndexes(db, runDataMigrationOnce);
-    // Nullable fields distinguish unconverted legacy routes. Do not infer or
-    // backfill historical ownership during application startup.
-    for (const column of ['project_id', 'title', 'lifecycle_state', 'parent_logical_session_id', 'session_kind']) {
-      ensureColumn('logical_sessions', column, 'TEXT');
-    }
-    ensureColumn('logical_sessions', 'priority', "TEXT NOT NULL DEFAULT 'medium'");
-    ensureColumn('logical_sessions', 'role_id', 'TEXT');
-    ensureColumn('logical_sessions', 'ownership_revision', 'INTEGER NOT NULL DEFAULT 1');
-    ensureColumn('logical_sessions', 'resource_id', 'TEXT');
-    ensureColumn('logical_sessions', 'historical_task_id', 'TEXT');
-    ensureColumn('logical_sessions', 'historical_parent_task_id', 'TEXT');
-    ensureColumn('logical_sessions', 'auto_title_enabled', 'INTEGER NOT NULL DEFAULT 1');
-    ensureColumn('logical_sessions', 'coordination_enabled', 'INTEGER NOT NULL DEFAULT 0');
+    prepareSessionOwnershipColumns(ensureColumn);
     report(7); // finalize
 
+}
+
+export function prepareSessionOwnershipColumns(ensureColumn) {
+  // Additive storage preparation only; historical ownership backfill remains
+  // an explicit stopped-writer maintenance operation.
+  ensureColumn("session_items", "logical_session_id", "TEXT");
+  ensureColumn("session_events", "logical_session_id", "TEXT");
+  // Nullable fields distinguish unconverted legacy routes. Do not infer or
+  // backfill historical ownership during application startup.
+  for (const column of ['project_id', 'title', 'lifecycle_state', 'parent_logical_session_id', 'session_kind']) {
+    ensureColumn('logical_sessions', column, 'TEXT');
+  }
+  ensureColumn('logical_sessions', 'priority', "TEXT NOT NULL DEFAULT 'medium'");
+  ensureColumn('logical_sessions', 'role_id', 'TEXT');
+  ensureColumn('logical_sessions', 'ownership_revision', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn('logical_sessions', 'resource_id', 'TEXT');
+  ensureColumn('logical_sessions', 'historical_task_id', 'TEXT');
+  ensureColumn('logical_sessions', 'historical_parent_task_id', 'TEXT');
+  ensureColumn('logical_sessions', 'auto_title_enabled', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn('logical_sessions', 'coordination_enabled', 'INTEGER NOT NULL DEFAULT 0');
 }
 
 export function dropCallbackTriggers(db) {

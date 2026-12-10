@@ -62,6 +62,36 @@ test("a current schema version skips the migration pass on the next open", async
   }
 });
 
+test("v36 upgrades the session projection before its first provider read", async () => {
+  const root = await mkdtemp(join(os.tmpdir(), "corptie-schema-v36-"));
+  const store = new CorptieStore({ dbPath: join(root, "database", "corptie.sqlite"),
+    configPath: join(root, "config.json"), dataRoot: root });
+  try {
+    await store.initialize();
+    const id = "legacy-session";
+    store.createSession({ id, title: "Legacy title", provider: "codex-app-server" });
+    store.db.run(`ALTER TABLE logical_sessions DROP COLUMN project_id;
+      ALTER TABLE session_items DROP COLUMN logical_session_id;
+      ALTER TABLE session_events DROP COLUMN logical_session_id;
+      DROP TABLE artifact_session_publish_operations;
+      DROP INDEX idx_artifact_references_session_page;
+      PRAGMA user_version=36`);
+    assert.equal(store.migrate(), true);
+    assert.equal(store.sessionReadRepository.hasVisibleProvider("codex-app-server"), true);
+    assert.equal(store.getSession(id).title, "Legacy title");
+    assert.equal(store.getSession(id).lifecycleState, null);
+    for (const table of ["session_items", "session_events"]) {
+      assert.ok(store.selectAll(`PRAGMA table_info(${table})`).some(column => column.name === "logical_session_id"));
+    }
+    assert.ok(store.selectOne("SELECT 1 FROM sqlite_schema WHERE name='artifact_session_publish_operations'"));
+    assert.ok(store.selectOne("SELECT 1 FROM sqlite_schema WHERE name='idx_artifact_references_session_page'"));
+    assert.equal(store.migrate(), false);
+  } finally {
+    await store.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("a stale schema version re-runs the migration pass", async () => {
   const root = await mkdtemp(join(os.tmpdir(), "corptie-schema-stale-"));
   const dbPath = join(root, "database", "corptie.sqlite");
