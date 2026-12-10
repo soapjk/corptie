@@ -1,4 +1,5 @@
 import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./projectWorkspaceOutcome.mjs";
+import { resolveProjectDirectory } from "./clientProjectDirectories.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { lstat, mkdir, realpath, rmdir, stat } from "node:fs/promises";
@@ -33,7 +34,8 @@ export class ProjectInitializationService {
   // allocate its managed directory. Neither exposes the persistence primitive.
   createForClient(input, { commit = value => value } = {}) {
     const operation = this.tail.then(async () => {
-      const normalized = validateProjectInput(input, "create");
+      const { directoryPath, ...projectInput } = input;
+      const normalized = validateProjectInput(projectInput, "create");
       validateEntityName(normalized.name, "name", "Project");
       const id = normalized.id ?? `project:${randomUUID()}`;
       const existing = (await this.store.getProject(id));
@@ -49,7 +51,9 @@ export class ProjectInitializationService {
         return commit(await this.verify(result));
       }
       let directory;
-      if (normalized.workspaceId) {
+      if (directoryPath !== undefined) {
+        directory = { mode: "bind", path: (await resolveProjectDirectory(directoryPath, this.store)).path };
+      } else if (normalized.workspaceId) {
         const workspace = (await this.store.getWorkspace(normalized.workspaceId));
         if (!workspace || workspace.status !== "ready" || !workspace.canonicalRootPath
           || workspace.location?.transport === "ssh") throw fail("PROJECT_DIRECTORY_REQUIRED", "Selected Workspace must have a ready, actual local directory.");

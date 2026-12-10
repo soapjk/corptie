@@ -1,3 +1,4 @@
+import { browseProjectDirectory, projectDirectoryRoots, saveProjectDirectoryRoots } from "./clientProjectDirectories.mjs";
 import { sessionSyncRequestId, sessionSyncPath, SessionSyncSocketServer } from "./sessionSyncSocket.mjs";
 import { hasSessionRequestHeaders } from "../utils/sessionRequestHeaders.mjs";
 import { withDetailScope, refreshDetailScope } from "./detailRequestScope.mjs";
@@ -187,6 +188,21 @@ export class ClientDeviceGateway {
         return reply(response, 200, await this.authority.refresh(await body(request)));
       }
       const identity = this.authenticateRequest(request);
+      if (path === "/client/v1/settings/project-directories" && this.sessionAPI?.store) {
+        const store = this.sessionAPI.store;
+        if (request.method === "GET") return reply(response, 200, { schemaVersion: 1, roots: await projectDirectoryRoots(store) });
+        if (request.method !== "POST") throw deviceError("REQUEST_NOT_ALLOWED", 405);
+        if (!this.resourceWritesAllowed) throw deviceError("CAPABILITY_UNAVAILABLE", 403);
+        const input = await body(request, 32768);
+        const roots = await saveProjectDirectoryRoots(store, input.roots, () => this.authenticateRequest(request));
+        return reply(response, 200, { schemaVersion: 1, roots });
+      }
+      if (path === "/client/v1/projects/browse-directory" && request.method === "POST" && this.sessionAPI) {
+        const input = await body(request, 8192);
+        const listing = await browseProjectDirectory(input.path, this.sessionAPI.store);
+        this.authenticateRequest(request);
+        return reply(response, 200, listing);
+      }
       const verification = /^\/client\/v1\/tasks\/([^/]+)\/verification-budgets(?:\/([^/]+)\/(extend|stop))?$/.exec(path);
       const verificationDefaults = path === "/client/v1/settings/verification-budget";
       if ((verification || verificationDefaults) && this.verificationBudgetService) {

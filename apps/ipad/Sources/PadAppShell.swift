@@ -820,7 +820,12 @@ private struct PadDeviceSettingsView: View {
 
     var body: some View {
         Form {
-            Section("连接的 Mac") {
+            if connection.connected {
+                ProjectDirectorySettingsSection {
+                    try ClientSessionAPI(transport: connection.transport())
+                }.id(connection.automationNotificationScope)
+            }
+            Section("连接的主机") {
                 LabeledContent("连接方式", value: connection.connectedThroughCloud ? "Corptie Cloud · 账号连接" : "局域网连接")
                 if connection.connectedThroughCloud, let name = connection.connectedCloudMacName {
                     LabeledContent("当前 Mac", value: name)

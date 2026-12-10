@@ -220,6 +220,7 @@ test("real TLS route boundary and authenticated local approval", async () => {
     developmentServiceAction: async (repositoryId, action, input) => ({ repositoryId, action, input }),
     jobAction: async (jobId, action, input) => ({ job: { id: jobId, action, input } })
   }, sessionAPI: {
+    store: { getRuntimeState: key => f.state?.[key], setRuntimeState: (key, value) => { (f.state ??= {})[key] = value; } },
     providerSettings: {
       read: async providerId => ({ schemaVersion: 1, selectedProviderId: providerId ?? "provider:default" }),
       save: async (input, revalidate) => {
@@ -572,6 +573,17 @@ test("real TLS route boundary and authenticated local approval", async () => {
     assert.equal((await call(`${newChatPath}?x=1`, { token: creds.accessToken })).status, 403);
     assert.equal((await call(newChatPath, { token: creds.accessToken, method: "DELETE" })).status, 404);
     const newProjectPath = "/client/v1/projects/create";
+    const browsePath = "/client/v1/projects/browse-directory";
+    assert.equal((await call(browsePath, { method: "POST", value: {} })).status, 401);
+    const settingsPath = "/client/v1/settings/project-directories";
+    assert.equal((await call(settingsPath)).status, 401);
+    const settings = await call(settingsPath, { method: "POST", token: creds.accessToken, value: { roots: [f.dir] } });
+    assert.equal(settings.status, 200);
+    assert.deepEqual((await call(settingsPath, { token: creds.accessToken })).body.roots, settings.body.roots);
+    const browse = await call(browsePath, { method: "POST", token: creds.accessToken, value: {} });
+    assert.equal(browse.status, 200);
+    assert.ok(browse.body.directories.includes("auth"));
+    assert.equal(browse.body.parent, null);
     assert.equal((await call(newProjectPath)).status, 401);
     assert.equal((await call(newProjectPath, { token: creds.accessToken })).body.agents[0].id, "agent:test");
     const newProject = await call(newProjectPath, { token: creds.accessToken, method: "POST", value: { requestId: "project_create_1", name: "Project" } });

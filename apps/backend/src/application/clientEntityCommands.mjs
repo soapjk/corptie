@@ -1,3 +1,4 @@
+import { projectDirectoryRoots, resolveProjectDirectory } from "./clientProjectDirectories.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { createHash } from "node:crypto";
 import { deviceError, pairedDeviceActor } from "./clientDeviceAuthority.mjs";
@@ -155,19 +156,21 @@ export async function clientProjectLocalState(api, identity, projectId) {
 export async function clientProjectCreationOptions(api) {
   const commands = requireSupport(api);
   if (!commands.createProject) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
-  return { schemaVersion: 1, agents: (await api.store.listAgents()).map(agent => ({ id: agent.agentId, name: agent.name })) };
+  return { schemaVersion: 1, directoryBrowsing: true, directoryRoots: await projectDirectoryRoots(api.store),
+    agents: (await api.store.listAgents()).map(agent => ({ id: agent.agentId, name: agent.name })) };
 }
 
 export async function createClientProject(api, identity, input, revalidateIdentity) {
   const commands = requireSupport(api);
   if (!commands.createProject) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
   const code = "INVALID_PROJECT_COMMAND";
-  knownFields(input, ["requestId", "name", "description", "contributorAgentIds"], code);
+  knownFields(input, ["requestId", "name", "description", "contributorAgentIds", "directoryPath"], code);
   const fields = { name: name(input.name, "name", "Project", code).trim(),
     description: text(input.description ?? "", code) };
   if (!Array.isArray(input.contributorAgentIds) || !input.contributorAgentIds.length
       || input.contributorAgentIds.length > 100) throw deviceError(code, 400);
   fields.contributorAgentIds = [...new Set(input.contributorAgentIds.map(id => entityId(id, code)))].sort();
+  if (input.directoryPath !== undefined) fields.directoryPath = (await resolveProjectDirectory(input.directoryPath, api.store)).path;
   for (const id of fields.contributorAgentIds) if (!(await api.store.getAgent(id))) throw deviceError("AGENT_NOT_FOUND", 404);
   return execute(api, identity, revalidateIdentity, { kind: "project_create", entityId: "projects",
     requestId: input.requestId, fields, uncertainCode: "PROJECT_CREATE_OUTCOME_UNCERTAIN",

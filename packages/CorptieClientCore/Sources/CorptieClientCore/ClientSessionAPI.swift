@@ -1013,6 +1013,27 @@ public struct ClientSessionAPI: Sendable {
     public func createProject(_ body: ClientProjectCreation) async throws -> ClientCommandReceipt {
         try await post(path: ["client", "v1", "projects", "create"], body: body)
     }
+    public func browseProjectDirectory(_ path: String?) async throws -> ClientProjectDirectory {
+        var request = try transport.endpoint.request(path: ["client", "v1", "projects", "browse-directory"])
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(path.map { ["path": $0] } ?? [:])
+        return try await read(request)
+    }
+    public func projectDirectoryRoots() async throws -> [String] {
+        let request = try transport.endpoint.request(path: ["client", "v1", "settings", "project-directories"])
+        let settings: ProjectDirectorySettings = try await read(request)
+        return settings.roots
+    }
+    public func saveProjectDirectoryRoots(_ roots: [String]) async throws -> [String] {
+        var request = try transport.endpoint.request(path: ["client", "v1", "settings", "project-directories"])
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(ProjectDirectorySettings(roots: roots))
+        let settings: ProjectDirectorySettings = try await read(request)
+        return settings.roots
+    }
+    private struct ProjectDirectorySettings: Codable { let roots: [String] }
     public func taskCommand<Body: Encodable>(taskId: String, command: ClientTaskCommand, body: Body) async throws -> ClientCommandReceipt {
         try await post(path: ["client", "v1", "tasks", taskId, command.rawValue], body: body)
     }

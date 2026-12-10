@@ -132,6 +132,9 @@ struct PadCreateChatSheet: View {
 }
 
 struct PadCreateProjectSheet: View {
+    @State private var directory: ClientProjectDirectory?
+    @State private var pathInput = ""
+    @State private var browsing = false
     let connection: PadConnection
     let commands: PadEntityCommandState
     @Environment(\.dismiss) private var dismiss
@@ -150,6 +153,29 @@ struct PadCreateProjectSheet: View {
                     Text(EntityTitlePolicy.guidance)
                         .font(.caption).foregroundStyle(.secondary)
                     TextField("描述（可选）", text: $description, axis: .vertical)
+                }
+                if options?.directoryBrowsing == true {
+                    Section("项目目录") {
+                        if let roots = options?.directoryRoots, roots.count > 1 {
+                            Menu("选择起始目录") {
+                                ForEach(roots, id: \.self) { path in
+                                    Button(path) { Task { await browse(path) } }
+                                }
+                            }
+                        }
+                        TextField("目标主机上的绝对路径", text: $pathInput)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        Button("打开目录") { Task { await browse(pathInput.isEmpty ? nil : pathInput) } }
+                        if let directory {
+                            Text(directory.path).font(.caption).textSelection(.enabled)
+                            if let parent = directory.parent {
+                                Button("上一级") { Task { await browse(parent) } }
+                            }
+                            ForEach(directory.directories, id: \.self) { child in
+                                Button(child) { Task { await browse((directory.path as NSString).appendingPathComponent(child)) } }
+                            }
+                        }
+                    }.disabled(browsing)
                 }
                 Section("参与角色（至少选择一个）") {
                     if let options {
@@ -177,7 +203,8 @@ struct PadCreateProjectSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("创建") { Task { await create() } }
                         .disabled(options == nil || !EntityTitlePolicy.isValid(name)
-                            || selectedRoles.isEmpty || commands.isBusy)
+                            || selectedRoles.isEmpty || commands.isBusy || browsing
+                            || (options?.directoryBrowsing == true && directory?.path != pathInput))
                 }
             }
             .task { await loadOptions() }
@@ -193,8 +220,21 @@ struct PadCreateProjectSheet: View {
         defer { loading = false }
         do {
             options = try await ClientSessionAPI(transport: connection.transport()).projectCreationOptions()
+            if options?.directoryBrowsing == true { await browse(nil) }
         } catch let failure as ClientServiceFailure where ["CAPABILITY_UNSUPPORTED", "ROUTE_NOT_AVAILABLE"].contains(failure.code) {
             error = "此 Mac 服务端尚未支持新增项目，请更新服务端后重试。"
+        } catch { self.error = PadConnection.explain(error) }
+    }
+
+    private func browse(_ path: String?) async {
+        guard !browsing else { return }
+        browsing = true
+        defer { browsing = false }
+        do {
+            let listing = try await ClientSessionAPI(transport: connection.transport()).browseProjectDirectory(path)
+            directory = listing
+            pathInput = listing.path
+            error = nil
         } catch { self.error = PadConnection.explain(error) }
     }
 
@@ -202,7 +242,7 @@ struct PadCreateProjectSheet: View {
         let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let receipt = await commands.run(connection, target: .project("new"), kind: "project_create", label: "新增项目") { api, requestID in
             try await api.createProject(ClientProjectCreation(requestId: requestID, name: title,
-                description: description, contributorRoleIds: selectedRoles.sorted()))
+                description: description, contributorRoleIds: selectedRoles.sorted(), directoryPath: directory?.path))
         }
         if receipt?.status == "completed" { dismiss() }
     }

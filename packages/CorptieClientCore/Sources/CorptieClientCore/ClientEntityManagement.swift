@@ -198,10 +198,14 @@ public struct ClientProjectUpdate: Codable, Sendable, Equatable {
     public init(requestId: String) { self.requestId = requestId }
 }
 public struct ClientProjectCreationOptions: Decodable, Sendable {
+    public let directoryBrowsing: Bool?
+    public let directoryRoots: [String]?
     public let roles: [ClientTaskCreationOptions.Resource]
     // Legacy transport names remain stable; business code uses Role.
     enum CodingKeys: String, CodingKey {
         case roles = "agents"
+        case directoryBrowsing
+        case directoryRoots
     }
 }
 public struct ClientChatCreationOptions: Decodable, Sendable {
@@ -241,11 +245,13 @@ public struct ClientChatCreation: Encodable, Sendable {
     }
 }
 public struct ClientProjectCreation: Encodable, Sendable {
+    public let directoryPath: String?
     public let requestId: String
     public let name: String
     public let description: String
     public let contributorRoleIds: [String]
-    public init(requestId: String, name: String, description: String, contributorRoleIds: [String]) {
+    public init(requestId: String, name: String, description: String, contributorRoleIds: [String], directoryPath: String? = nil) {
+        self.directoryPath = directoryPath
         self.requestId = requestId; self.name = name; self.description = description
         self.contributorRoleIds = contributorRoleIds
     }
@@ -255,7 +261,13 @@ public struct ClientProjectCreation: Encodable, Sendable {
         case name
         case description
         case contributorRoleIds = "contributorAgentIds"
+        case directoryPath
     }
+}
+public struct ClientProjectDirectory: Decodable, Sendable {
+    public let path: String
+    public let parent: String?
+    public let directories: [String]
 }
 public struct ClientEntityRequest: Codable, Sendable, Equatable {
     public let requestId: String

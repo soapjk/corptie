@@ -88,6 +88,9 @@ struct ClientDevicesSettingsView: View {
     var body: some View {
         Form {
             MacCredentialMigrationSection()
+            ProjectDirectorySettingsSection {
+                try await ClientSessionAPI(transport: DesktopSessionSync.authenticatedTransport())
+            }
             Section {
                 Label {
                     VStack(alignment: .leading, spacing: 3) {
