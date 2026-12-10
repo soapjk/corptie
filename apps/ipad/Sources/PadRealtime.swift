@@ -115,7 +115,7 @@ extension PadWorkspace {
     }
 
     /// Owned by the scene. Cancellation closes the stream and pending refreshes.
-    func runRealtime(_ connection: PadConnection) async {
+    func runRealtime(_ connection: PadConnection, ownsGlobalNotifications: Bool = true) async {
         prepareTimelineScope(connection)
         guard !Task.isCancelled else { return }
         synchronizeTimelineAuthorityScope(connection)
@@ -151,8 +151,10 @@ extension PadWorkspace {
                 // updates globally; cached timelines resume their own cursors.
                 var automationCursor: String?
                 #if canImport(UIKit)
-                PadNotificationManager.shared.configureAutomationScope(connection.automationNotificationScope)
-                automationCursor = PadNotificationManager.shared.automationCursor
+                if ownsGlobalNotifications {
+                    PadNotificationManager.shared.configureAutomationScope(connection.automationNotificationScope)
+                    automationCursor = PadNotificationManager.shared.automationCursor
+                }
                 #endif
                 for try await update in api.subscribeRealtime(
                     sessionId: nil,
@@ -167,27 +169,31 @@ extension PadWorkspace {
                     consecutiveTransportFailures = 0
                     switch update {
                     case .automationNotifications(let batch):
+                        guard ownsGlobalNotifications else { continue }
                         #if canImport(UIKit)
                         PadNotificationManager.shared.consumeAutomationNotifications(batch)
                         #endif
                     case .userDecisionNotice(let notice):
+                        guard ownsGlobalNotifications else { continue }
                         #if canImport(UIKit)
                         if notice.resolved == true { PadNotificationManager.shared.clearOperation(notice.id) }
                         #endif
                         if let event = notice.notification { PadOperationNotifications.shared.complete(event) }
                     case .operationNotice(let notice):
+                        guard ownsGlobalNotifications else { continue }
                         if let event = notice.notification { PadOperationNotifications.shared.complete(event) }
                     case .operation(let job):
+                        guard ownsGlobalNotifications else { continue }
                         PadOperationNotifications.shared.observe(job)
                     case .ready:
                         #if canImport(UIKit)
-                        if case .ready(let ready) = update {
+                        if ownsGlobalNotifications, case .ready(let ready) = update {
                             PadNotificationManager.shared.setAutomationFeedAvailable(ready.automationNotifications == true)
                         }
                         #endif
                         quickMessageCache.connectionRecovered()
                         Self.realtimeLog.info("Realtime ready: generation=\(generation, privacy: .public)")
-                        PadOperationNotifications.shared.recover(connection: connection)
+                        if ownsGlobalNotifications { PadOperationNotifications.shared.recover(connection: connection) }
                         receivedV2Ready = true
                         realtimeConnected = true
                         realtimeReconnectFailed = false

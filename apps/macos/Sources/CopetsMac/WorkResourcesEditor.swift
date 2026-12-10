@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import CorptieConversation
 
 // Project 资源编辑器（唯一 Workspace / Contributor Agent）。
 // 创建页（ProjectCreateView）与详情编辑页（ProjectDetailView）复用。
@@ -111,7 +112,7 @@ struct ProjectResourcesEditor: View {
                         if editingProjectId == nil {
                             resourceRow(label: label, icon: "folder") { workspaceId = nil }
                         } else {
-                            Label(label, systemImage: "folder")
+                            DirectoryPathLabel(label)
                         }
                     }
                     if let location = selectedWorkspace?.location {
@@ -140,13 +141,7 @@ struct ProjectResourcesEditor: View {
     }
 
     private func chooseWorkspace() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        panel.message = "选择项目使用的文件夹"
-        panel.prompt = "添加"
-        if panel.runModal() == .OK, let url = panel.url {
+        if let url = LocalDirectoryPicker.choose(prompt: "添加", message: "选择项目使用的文件夹").first {
             WorkspaceAccessStore.shared.authorize(url)
             Task {
                 switch await client.registerWorkspace(path: url.path) {

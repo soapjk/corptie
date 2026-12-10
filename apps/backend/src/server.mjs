@@ -486,7 +486,7 @@ function getSshWorkspaceServices() {
     };
     const connections = new SshConnectionService({ repository, referenceDirectory: join(dataLocation.dataRoot, "ssh", "references") });
     const transport = new SshWorkspaceTransport({ resolveConnection: (id) => connections.resolve(id) });
-    sshWorkspaceServices = { dataRoot: dataLocation.dataRoot, repository, connections,
+    sshWorkspaceServices = { dataRoot: dataLocation.dataRoot, repository, connections, transport,
       probes: new SshWorkspaceProbeService({ repository, transport }) };
   }
   return sshWorkspaceServices;
@@ -2955,8 +2955,8 @@ server.on("request", request => {
 // 这两个 WebSocket 的「onOpen」是 DSH 前端严格就绪握手的组成部分——不建立则前端
 // 陷入 reconnecting 死循环。最小实现：完成握手后保持连接打开（downlink-only）。
 server.on("upgrade", (request, socket, head) => {
-  if (request.url === "/api/session-sync") {
-    if (clientDeviceGateway) clientDeviceGateway.sessionSync.upgrade(request, socket, head);
+  if (request.url === "/api/session-sync" || /^\/client\/v1\/hosts\/[a-f0-9-]{36}\/api\/session-sync$/.test(request.url)) {
+    if (clientDeviceGateway) clientDeviceGateway.upgrade(request, socket, head);
     else socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
     return;
   }
@@ -3225,6 +3225,7 @@ function startBackendRuntime() {
   firstScreenMaintenance.run(() => trackStartupMaintenance(taskSummaryService.start()));
   firstScreenMaintenance.run(() => worktreeAutoFollowService.start());
   startClientDeviceGateway({
+    getSshWorkspaceServices,
     modelCatalogScope, reserveSessionTitle,
     verificationBudgetService,executionChecklistService,sessionForkService,
     sessionAbilityPreferences,

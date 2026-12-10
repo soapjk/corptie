@@ -127,6 +127,7 @@ public final class BackendTransport: Sendable {
     private let pairingOnly: Bool
     private let dataHandler: DataHandler?
     private let byteHandler: ByteHandler?
+    private let hostSyncSocketFactory: (@Sendable (UUID) async throws -> any SessionSyncSocket)?
     private let syncSocketFactory: SessionSyncClient.SocketFactory?
     private let sessionSyncCache: SessionSyncCache?
     let modelCatalogs = ClientComposerCatalogs()
@@ -154,8 +155,11 @@ public final class BackendTransport: Sendable {
         try await openSessionSyncSocket(relayPeerID: nil)
     }
 
-    @_spi(AuthenticatedRelay) public func openSessionSyncSocket(relayPeerID: UUID?) async throws -> any SessionSyncSocket {
-        var request = try prepare(endpoint.request(path: ["api", "session-sync"]))
+    @_spi(AuthenticatedRelay) public func openSessionSyncSocket(relayPeerID: UUID?, targetHostID: UUID? = nil) async throws -> any SessionSyncSocket {
+        if let targetHostID, let hostSyncSocketFactory { return try await hostSyncSocketFactory(targetHostID) }
+        if targetHostID != nil && session == nil { throw ClientConnectionError.outsideEndpoint }
+        let path = targetHostID.map { ["client", "v1", "hosts", $0.uuidString.lowercased(), "api", "session-sync"] } ?? ["api", "session-sync"]
+        var request = try prepare(endpoint.request(path: path))
         if let relayPeerID {
             guard endpoint.isLoopback else { throw ClientConnectionError.outsideEndpoint }
             request.setValue(relayPeerID.uuidString.lowercased(), forHTTPHeaderField: "X-Corptie-Relay-Cloud-Device-Id")
@@ -202,6 +206,7 @@ public final class BackendTransport: Sendable {
             delegate: NoRedirects(host: endpoint.baseURL.host!, certificate: pin), delegateQueue: nil)
         dataHandler = nil
         byteHandler = nil
+        hostSyncSocketFactory = nil
         syncSocketFactory = nil
         self.sessionSyncCache = sessionSyncCache
     }
@@ -209,13 +214,15 @@ public final class BackendTransport: Sendable {
     /// Provider-neutral request seam used by a secure relay. The caller still
     /// receives a normal BackendTransport and every URL remains origin-bound.
     public init(endpoint: BackendEndpoint, data: @escaping DataHandler, bytes: @escaping ByteHandler,
-                sessionSyncSocket: SessionSyncClient.SocketFactory? = nil, sessionSyncCache: SessionSyncCache? = nil) {
+                sessionSyncSocket: SessionSyncClient.SocketFactory? = nil,
+                hostSyncSocket: (@Sendable (UUID) async throws -> any SessionSyncSocket)? = nil, sessionSyncCache: SessionSyncCache? = nil) {
         self.endpoint = endpoint
         self.session = nil
         self.bearerToken = nil
         self.pairingOnly = false
         self.dataHandler = data
         self.byteHandler = bytes
+        self.hostSyncSocketFactory = hostSyncSocket
         self.syncSocketFactory = sessionSyncSocket
         self.sessionSyncCache = sessionSyncCache
     }
@@ -389,5 +396,79 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
                     newRequest request: URLRequest) async -> URLRequest? {
         // API redirects must be resolved explicitly, never replay bodies or tokens.
         nil
+    }
+}
+
+public struct ClientSharedHost: Decodable, Identifiable, Equatable, Sendable {
+    public let hostId: UUID
+    public let name: String
+    public let scope: String?
+    public let principalId: UUID?
+    public var canOperate: Bool { scope == "workspace" && principalId != nil }
+    public init(hostId: UUID, name: String, scope: String? = nil, principalId: UUID? = nil) {
+        self.hostId = hostId
+        self.name = name
+        self.scope = scope
+        self.principalId = principalId
+    }
+    public var id: UUID { hostId }
+}
+
+extension BackendTransport {
+    public func sharedHosts() async throws -> [ClientSharedHost] {
+        struct Directory: Decodable {
+            let schemaVersion: Int
+            let hosts: [ClientSharedHost]
+        }
+        let request = try endpoint.request(path: ["client", "v1", "hosts"])
+        let (data, _) = try await data(for: request)
+        let directory = try JSONDecoder().decode(Directory.self, from: data)
+        guard directory.schemaVersion == 1 else { throw ClientConnectionError.invalidResponse }
+        return directory.hosts
+    }
+
+    public func removeSharedHost(_ host: ClientSharedHost) async throws {
+        var request = try endpoint.request(path: ["client", "v1", "hosts", host.id.uuidString.lowercased(), "access"])
+        request.httpMethod = "DELETE"
+        _ = try await data(for: request)
+    }
+
+    public func workspaceTransport(to host: ClientSharedHost) throws -> BackendTransport {
+        guard host.canOperate else { throw ClientConnectionError.invalidCredential }
+        @Sendable func routed(_ request: URLRequest) throws -> URLRequest {
+            guard let url = request.url, endpoint.contains(url),
+                  var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                  parts.percentEncodedPath.hasPrefix("/client/") else { throw ClientConnectionError.outsideEndpoint }
+            parts.percentEncodedPath = "/client/v1/hosts/" + host.id.uuidString.lowercased() + "/api" + parts.percentEncodedPath
+            guard let destination = parts.url else { throw ClientConnectionError.invalidResponse }
+            var result = URLRequest(url: destination)
+            result.httpMethod = request.httpMethod
+            result.httpBody = request.httpBody
+            for header in ["Accept", "Content-Type", "Range", "If-Range", "If-None-Match", "Last-Event-ID", "X-Corptie-Request-Id"] {
+                result.setValue(request.value(forHTTPHeaderField: header), forHTTPHeaderField: header)
+            }
+            return result
+        }
+        return BackendTransport(endpoint: endpoint, data: { [self] in try await httpResponse(for: routed($0)) },
+            bytes: { [self] in try await bytes(for: routed($0)) }, sessionSyncSocket: { [self] in
+                try await openSessionSyncSocket(relayPeerID: nil, targetHostID: host.id)
+            })
+    }
+
+    public func readOnlyTransport(to host: ClientSharedHost) -> BackendTransport {
+        BackendTransport(endpoint: endpoint, data: { [self] request in
+            guard let url = request.url, endpoint.contains(url),
+                  let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                  (request.httpMethod == "GET" && components.percentEncodedPath == "/client/v1/projects") ||
+                  (request.httpMethod == "POST" && components.percentEncodedPath == "/client/v1/projects/browse-directory")
+            else { throw ClientConnectionError.outsideEndpoint }
+            let suffix = components.percentEncodedPath.split(separator: "/").map(String.init)
+            var forwarded = try endpoint.request(path: ["client", "v1", "hosts", host.id.uuidString.lowercased(), "api"] + suffix,
+                                                 query: components.queryItems ?? [])
+            forwarded.httpMethod = request.httpMethod
+            forwarded.httpBody = request.httpBody
+            forwarded.setValue(request.value(forHTTPHeaderField: "Content-Type"), forHTTPHeaderField: "Content-Type")
+            return try await httpResponse(for: forwarded)
+        }, bytes: { _ in throw ClientConnectionError.outsideEndpoint })
     }
 }

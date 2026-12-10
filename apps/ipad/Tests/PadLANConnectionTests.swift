@@ -5,6 +5,33 @@ import CorptieClientCore
 
 @MainActor
 struct PadLANConnectionTests {
+    @Test func savedHostsRetainLegacyPairingAndUpdateByServerID() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("first", forKey: "serverID")
+        defaults.set("https://mac.local", forKey: "serverAddress")
+        let hosts = PadPairedHosts(defaults: defaults)
+        hosts.remember(id: "second", address: "https://linux.local")
+        let session = hosts.session(id: "second", address: "https://linux.local")
+        #expect(session === hosts.session(id: "second", address: "https://linux.local"))
+        #expect(session !== hosts.session(id: "first", address: "https://mac.local"))
+        hosts.remember(id: "second", address: "https://linux-new.local")
+        #expect(session !== hosts.session(id: "second", address: "https://linux-new.local"))
+        #expect(PadPairedHosts(defaults: defaults).addresses ==
+            ["first": "https://mac.local", "second": "https://linux-new.local"])
+        #expect(defaults.string(forKey: "serverID") == "first")
+    }
+
+    @Test func alternateReadPathRequiresNetworkFailure() {
+        #expect(PadConnection.isRouteUnavailable(URLError(.timedOut)))
+        #expect(PadConnection.isRouteUnavailable(URLError(.networkConnectionLost)))
+        #expect(!PadConnection.isRouteUnavailable(URLError(.serverCertificateUntrusted)))
+        #expect(!PadConnection.isRouteUnavailable(URLError(.cancelled)))
+        #expect(!PadConnection.isRouteUnavailable(ClientServiceFailure(statusCode: 403, code: "DEVICE_REVOKED")))
+        #expect(!PadConnection.isRouteUnavailable(ClientServiceFailure(statusCode: 409, code: "LAN_IDENTITY_MISMATCH")))
+    }
+
     private func fixture(_ probe: LANProbe, cloudTarget: UUID? = nil) -> PadConnection {
         let connection = PadConnection(cloudTargetMacID: cloudTarget,
             relayFactory: { _ in probe.relayRecoveries += 1; throw URLError(.cannotConnectToHost) },

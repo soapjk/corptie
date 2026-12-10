@@ -66,8 +66,20 @@ export class ClientDeviceAuthority {
     const operation = this.tail.then(async () => {
       const next = structuredClone(this.state);
       const result = action(next);
+      if (next.hostShares) {
+        next.hostShares = next.hostShares.filter(share => next.devices.some(d => d.id === share.deviceId && !d.revoked));
+      }
+      const previous = this.state.hostShares ?? [];
+      const outstanding = (next.pendingHostReleases ?? []).filter(s => s.expires > this.now());
+      for (const share of previous) {
+        if (share.expires > this.now() && !next.hostShares?.some(s => s.key === share.key)
+            && !outstanding.some(s => s.key === share.key)) outstanding.push(share);
+      }
+      if (outstanding.length || next.pendingHostReleases) next.pendingHostReleases = outstanding;
       await this.save(next);
       this.state = next;
+      for (const share of previous) if (!next.hostShares?.some(s => s.key === share.key)) this.onHostShareRemoved?.(share);
+      if (outstanding.length) this.onHostReleasePending?.();
       return result;
     });
     this.tail = operation.catch(() => {});
@@ -275,6 +287,11 @@ export class ClientDeviceAuthority {
   }
 
   messageGrantRevision(deviceId) {
+    const delegated = this.state.hostReadGrants?.find(g => g.principalId === deviceId && g.scope === "workspace");
+    if (delegated) {
+      if (!delegated.keyHash || delegated.expires <= this.now()) throw deviceError("DEVICE_REVOKED", 403);
+      return delegated.revision;
+    }
     if (deviceId === "desktop-session-sync") return 0;
     const device = this.state.devices.find(item => item.id === deviceId);
     if (!device || device.revoked) throw deviceError("DEVICE_REVOKED", 403);

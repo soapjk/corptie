@@ -69,7 +69,7 @@ export class ClientDeviceSetup extends ClientDeviceGateway {
     return this;
   }
 
-  status() { return { ...this.authority.list(), state: this.state, address: this.address ?? null, errorCode: this.errorCode }; }
+  status() { return { ...this.deviceInventory(), state: this.state, address: this.address ?? null, errorCode: this.errorCode }; }
 
   async enable(port = 0) {
     if (this.state === "ready") return;
@@ -86,7 +86,7 @@ export class ClientDeviceSetup extends ClientDeviceGateway {
         await saveJSON(join(this.directory, "access.json"), { enabled: true, port: listening.port });
         this.state = "ready";
       } catch (error) {
-        await super.close();
+        await super.close({ keepHostRelay: true });
         this.state = "error"; this.address = null;
         this.errorCode = error.code ?? "DEVICE_SETUP_FAILED";
         throw error;
@@ -98,7 +98,7 @@ export class ClientDeviceSetup extends ClientDeviceGateway {
   async disable() {
     if (this.operation) await this.operation.catch(() => {});
     await saveJSON(join(this.directory, "access.json"), { enabled: false });
-    await super.close();
+    await super.close({ keepHostRelay: true });
     this.authority.pending.clear();
     this.state = "disabled"; this.address = null; this.errorCode = null;
   }

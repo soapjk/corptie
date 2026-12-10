@@ -10,6 +10,7 @@ struct ClientDeviceInventory: Decodable {
         let id: String
         let name: String
         let revoked: Bool
+        let activeRoute: String?
         let authSource: String
     }
     struct Pending: Decodable, Identifiable {
@@ -18,6 +19,22 @@ struct ClientDeviceInventory: Decodable {
         var id: String { pairingId }
     }
     let devices: [Device]
+    struct HostShare: Decodable {
+        let hostId: String
+        let deviceId: String
+        let name: String
+    }
+    struct IncomingGrant: Decodable {
+        let gatewayId: String
+        let deviceId: String
+        let expires: Double
+        let deviceName: String?
+        let gatewayName: String?
+        let scope: String?
+        var id: String { gatewayId + deviceId }
+    }
+    let incomingHostGrants: [IncomingGrant]?
+    let hostShares: [HostShare]?
     let pending: [Pending]
 }
 
@@ -70,6 +87,7 @@ enum LocalDeviceAdminClient {
 struct ClientDevicesSettingsView: View {
     @ObservedObject private var backendClient = BackendClient.shared
     @ObservedObject private var settingsState = BackendClient.shared.settingsController
+    @State private var showHostSetup = false
     @State private var confirmReset = false
     @State private var inventory: ClientDeviceInventory?
     @State private var invite: ClientDeviceInvite?
@@ -85,105 +103,24 @@ struct ClientDevicesSettingsView: View {
         let revoke: Bool
     }
 
+    @State private var showSharing = false
+    @State private var showAccount = false
+    @State private var hosts: [SSHConnectionResource] = []
+    private struct ShareTarget: Identifiable {
+        let device: ClientDeviceInventory.Device
+        let host: SSHConnectionResource
+        var id: String { device.id + host.id }
+    }
+    @State private var shareTarget: ShareTarget?
+    @State private var workspaceAccess = true
+    @State private var hostCode = ""
+    @State private var localReadInvite: String?
+    @State private var hostError: String?
+
     var body: some View {
         Form {
-            MacCredentialMigrationSection()
-            ProjectDirectorySettingsSection {
-                try await ClientSessionAPI(transport: DesktopSessionSync.authenticatedTransport())
-            }
-            Section {
-                Label {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(cloud.signedIn ? "已登录 Corptie Cloud" : "登录后从外网安全连接这台 Mac")
-                            .font(.headline)
-                        Text(cloud.status)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
-                } icon: {
-                    Image(systemName: cloud.connected ? "checkmark.icloud.fill" : "person.crop.circle")
-                        .foregroundStyle(cloud.connected ? .green : .secondary)
-                }
-                .accessibilityElement(children: .combine)
-                if cloud.restoring {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text("正在恢复账号…").foregroundStyle(.secondary)
-                    }
-                }
-                HStack {
-                    if cloud.signedIn {
-                        Toggle("允许远程连接", isOn: Binding(
-                            get: { cloud.enabled }, set: { cloud.setEnabled($0) }
-                        ))
-                        .toggleStyle(.switch)
-                        Spacer()
-                        Button("刷新设备") { Task { await cloud.refreshDeviceDirectory() } }
-                            .disabled(cloud.busy || cloud.restoring)
-                        Button("退出账号", role: .destructive) { Task { await cloud.signOut() } }
-                    } else {
-                        Button("登录 Corptie Cloud") { Task { await cloud.signIn() } }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(cloud.restoring)
-                    }
-                    if cloud.busy { ProgressView().controlSize(.small) }
-                }
-                if cloud.signedIn {
-                    let activeDevices = cloud.devices.filter { $0.revokedAt == nil }
-                    if activeDevices.isEmpty {
-                        Text("暂无已注册设备").foregroundStyle(.secondary)
-                    } else {
-                        ForEach(activeDevices) { device in
-                            CloudDeviceRow(device: device, isCurrentDevice: device.id == cloud.currentDeviceID,
-                                hasDuplicateName: activeDevices.filter {
-                                    $0.kind == device.kind && $0.displayName == device.displayName
-                                }.count > 1,
-                                busy: cloud.busy || cloud.restoring, remove: { cloudRevocation = device })
-                        }
-                    }
-                }
-                Text("账号凭据保存在本机钥匙串；Relay 只转发端到端加密数据。局域网配对仍可独立使用。")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-            } header: {
-                Text("Corptie 账号")
-            }
-            Section("连接手机或 iPad") {
-                Text("让同一局域网内的设备访问这台 Mac。扫码申请并经你批准后，设备即可使用客户端提供的全部功能。")
-                    .font(.callout).foregroundStyle(.secondary)
-                Text(statusText).font(.callout)
-                HStack {
-                    if inventory?.state == "disabled" || inventory?.state == "error" {
-                        Button(inventory?.state == "error" ? "重试开启" : "开启设备接入") { Task { await configure("enable") } }
-                            .buttonStyle(.borderedProminent)
-                    } else if inventory?.state == "ready" || (inventory != nil && inventory?.state == nil) {
-                        Button("配对新设备") { Task { await generateInvite() } }
-                        if inventory?.state == "ready" {
-                            Button("关闭接入") { Task { await configure("disable") } }
-                        }
-                    }
-                    Button("刷新") { Task { await refresh() } }
-                    if busy { ProgressView().controlSize(.small) }
-                }
-                if let message { Text(message).font(.callout).foregroundStyle(.secondary) }
-                if inventory?.state == "error", ["NETWORK_CHANGED", "CERTIFICATE_EXPIRED"].contains(inventory?.errorCode ?? "") {
-                    Button("重新配置连接…") { confirmReset = true }
-                }
-                if let invite {
-                    DevicePairingQRCodeView(invite: invite).id(invite.pairingId)
-                    DisclosureGroup("一次性配对信息（请勿公开分享）") {
-                        Text("服务器标识：\(invite.serverId)").textSelection(.enabled)
-                        Text("申请 ID：\(invite.pairingId)").textSelection(.enabled)
-                        Text("配对密钥：\(invite.pairingSecret)").textSelection(.enabled)
-                        Text("有效期至 \(Date(timeIntervalSince1970: invite.expiresAt / 1000).formatted(date: .omitted, time: .standard))")
-                        Text("请只扫描你自己的 Mac 显示的二维码，并核对待批准设备。")
-                            .foregroundStyle(.secondary)
-                    }.font(.caption)
-                }
-            }
-            if let inventory {
+            if let inventory, !inventory.pending.isEmpty {
                 Section("待批准") {
-                    if inventory.pending.isEmpty { Text("暂无配对申请").foregroundStyle(.secondary) }
                     ForEach(inventory.pending) { item in
                         HStack {
                             VStack(alignment: .leading) {
@@ -196,33 +133,144 @@ struct ClientDevicesSettingsView: View {
                         }
                     }
                 }
-                Section("已配对设备") {
-                    if inventory.devices.isEmpty { Text("暂无已配对设备").foregroundStyle(.secondary) }
-                    ForEach(inventory.devices) { item in
-                        HStack {
-                            VStack(alignment: .leading) {
-                                Text(item.name)
-                                Text(item.authSource == "cloud_account" ? "账号设备 · 最长离线 24 小时" : "本地配对")
-                                    .font(.caption).foregroundStyle(.secondary)
-                                Text(item.id).font(.caption2).foregroundStyle(.tertiary)
+            }
+            Section {
+                ForEach(inventory?.devices.filter { !$0.revoked } ?? []) { item in
+                    let route = item.activeRoute.flatMap(DeviceConnectionRoute.init(rawValue:))
+                    ConnectedDeviceRow(item.name, status: route == nil ? "已配对" : "已连接", route: route) {
+                        if !hosts.isEmpty {
+                            Menu("共享主机…") {
+                                ForEach(hosts) { host in
+                                    Button(host.label) {
+                                        hostCode = ""
+                                        workspaceAccess = true
+                                        shareTarget = ShareTarget(device: item, host: host)
+                                    }
+                                }
                             }
-                            Spacer()
-                            if item.revoked {
-                                Text("已撤销").foregroundStyle(.secondary)
-                                Button("删除", role: .destructive) { deletion = item }
-                                    .accessibilityLabel("删除已撤销设备：\(item.name)")
+                        }
+                        ForEach((inventory?.hostShares ?? []).filter { $0.deviceId == item.id }, id: \.hostId) { share in
+                            Button("停止共享 " + share.name) {
+                                Task { await stopSharing(share) }
                             }
-                            else {
-                                Button("撤销", role: .destructive) { confirmation = Action(id: item.id, name: item.name, revoke: true) }
+                        }
+                        Button("撤销本机访问…", role: .destructive) {
+                            confirmation = Action(id: item.id, name: item.name, revoke: true)
+                        }
+                    }
+                }
+                if let inventory, inventory.devices.allSatisfy(\.revoked) {
+                    Text("暂无已配对设备").foregroundStyle(.secondary)
+                }
+                Menu("连接新设备") {
+                    Button("通过 SSH 添加…") { showHostSetup = true }
+                    Button("局域网配对…") {
+                        showSharing = true
+                        Task {
+                            if inventory?.state == "disabled" { await configure("enable") }
+                            else if inventory?.state == "ready" { await generateInvite() }
+                        }
+                    }
+                    Button("通过 Cloud 账号连接…") { showAccount = true }
+                }
+                .sheet(isPresented: $showHostSetup, onDismiss: { Task { await loadHosts() } }) {
+                    SSHWorkspaceSetupView(workspaceId: .constant(nil), hostSetup: true)
+                }
+                if !hosts.isEmpty { Button("管理已保存的 SSH 连接…") { showHostSetup = true } }
+                if let hostError { Text(hostError).foregroundStyle(.secondary) }
+                if inventory == nil, let message { Text(message).foregroundStyle(.secondary) }
+            } header: { Text("设备") }
+            .sheet(item: $shareTarget) { target in
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("将 " + target.host.label + " 共享给 " + target.device.name)
+                    Picker("访问权限", selection: $workspaceAccess) {
+                        Text("项目与会话").tag(true)
+                        Text("只读").tag(false)
+                    }
+                    if workspaceAccess {
+                        Text("允许此设备在目标主机浏览目录、创建项目、操作会话及发送消息。使用已保存的 SSH 身份授权。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        SecureField("目标主机签发的只读授权码", text: $hostCode)
+                    }
+                    HStack {
+                        Button("取消") { shareTarget = nil; hostCode = "" }
+                        Button("授权") {
+                            let code = workspaceAccess ? nil : hostCode.trimmingCharacters(in: .whitespacesAndNewlines)
+                            shareTarget = nil
+                            hostCode = ""
+                            Task { await updateShare(target, code: code) }
+                        }.disabled(!workspaceAccess && hostCode.isEmpty)
+                    }
+                }.padding().frame(minWidth: 340)
+            }
+            .task { await loadHosts() }
+            DisclosureGroup("本机共享", isExpanded: $showSharing) {
+                Button("生成本机只读转接授权码") {
+                    Task {
+                        await perform { root in
+                            struct Invite: Decodable { let code: String }
+                            let data = try await LocalDeviceAdminClient.request(dataRoot: root, action: "host-read-invite")
+                            localReadInvite = try JSONDecoder().decode(Invite.self, from: data).code
+                        }
+                    }
+                }
+                ForEach(inventory?.incomingHostGrants ?? [], id: \.id) { grant in
+                    LabeledContent("已授权的转接设备") {
+                        VStack(alignment: .trailing) {
+                            Text(grant.deviceName ?? grant.deviceId).font(.caption).textSelection(.enabled)
+                            Text((grant.scope == "workspace" ? "项目与会话" : "只读") + " · 经由 " + (grant.gatewayName ?? grant.gatewayId)).font(.caption).foregroundStyle(.secondary)
+                            Button("撤销访问", role: .destructive) {
+                                Task {
+                                    await perform { root in
+                                        _ = try await LocalDeviceAdminClient.request(dataRoot: root, action: "revoke-incoming-host",
+                                            body: ["deviceId": grant.deviceId, "gatewayId": grant.gatewayId])
+                                        inventory = try JSONDecoder().decode(ClientDeviceInventory.self,
+                                            from: await LocalDeviceAdminClient.request(dataRoot: root))
+                                    }
+                                }
                             }
                         }
                     }
                 }
+                if let localReadInvite {
+                    Text(localReadInvite).textSelection(.enabled)
+                    Button("隐藏授权码") { self.localReadInvite = nil }
+                }
+                Section("通过互联网访问这台 Mac") {
+                    if cloud.signedIn {
+                        Toggle("通过 Corptie Cloud 共享", isOn: Binding(
+                            get: { cloud.enabled }, set: { cloud.setEnabled($0) }
+                        )).disabled(cloud.busy || cloud.restoring)
+                        Text(cloud.status).font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Button("登录 Corptie Cloud…") { Task { await cloud.signIn() } }
+                            .disabled(cloud.busy || cloud.restoring)
+                    }
+                }
+                localSharing.disabled(busy)
+                ProjectDirectorySettingsSection(chooseLocalDirectories: { LocalDirectoryPicker.choose(multiple: true) }) {
+                    try await ClientSessionAPI(transport: DesktopSessionSync.authenticatedTransport())
+                }
+            }
+            DisclosureGroup("Cloud 账号与设备", isExpanded: $showAccount) {
+                cloudAccount
+                MacCredentialMigrationSection()
             }
         }
         .formStyle(.grouped)
-        .disabled(busy)
-        .task(id: backendClient.settings?.dataRoot) { await refresh() }
+        .task(id: backendClient.settings?.dataRoot) {
+            await refresh()
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                guard !busy, invite == nil, let root = backendClient.settings?.dataRoot else { continue }
+                if let data = try? await LocalDeviceAdminClient.request(dataRoot: root),
+                   !Task.isCancelled, !busy, invite == nil,
+                   let latest = try? JSONDecoder().decode(ClientDeviceInventory.self, from: data) {
+                    inventory = latest
+                }
+            }
+        }
         .task { await cloud.restore() }
         .task(id: invite?.pairingId) {
             guard let invite else { return }
@@ -276,6 +324,133 @@ struct ClientDevicesSettingsView: View {
             }
         } message: {
             Text("\(deletion?.name ?? "")\n\(deletion?.id ?? "")\n仅删除本机已撤销的配对记录，不会恢复访问权限，也不会删除会话或消息。此操作不可撤销；再次接入需要重新授权。")
+        }
+    }
+
+    private func updateShare(_ target: ShareTarget, code: String?) async {
+        await perform { root in
+            var body = ["deviceId": target.device.id, "connectionId": target.host.id]
+            if let code { body["code"] = code } else { body["scope"] = "workspace" }
+            _ = try await LocalDeviceAdminClient.request(dataRoot: root, action: "share-host", body: body)
+            inventory = try JSONDecoder().decode(ClientDeviceInventory.self, from: await LocalDeviceAdminClient.request(dataRoot: root))
+        }
+    }
+
+    private func stopSharing(_ share: ClientDeviceInventory.HostShare) async {
+        await perform { root in
+            struct Result: Decodable { let targetConfirmed: Bool }
+            let data = try await LocalDeviceAdminClient.request(dataRoot: root, action: "unshare-host",
+                body: ["deviceId": share.deviceId, "hostId": share.hostId])
+            let confirmed = try JSONDecoder().decode(Result.self, from: data).targetConfirmed
+            hostError = confirmed ? nil : "本机已停止共享，目标主机尚未确认撤销。"
+            inventory = try JSONDecoder().decode(ClientDeviceInventory.self, from: await LocalDeviceAdminClient.request(dataRoot: root))
+        }
+    }
+
+    private func loadHosts() async {
+        do {
+            hosts = try await SSHWorkspaceHTTPClient().listConnections().connections
+            hostError = nil
+        } catch { hostError = error.localizedDescription }
+    }
+
+    @ViewBuilder private var cloudAccount: some View {
+        Section {
+            Label {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(cloud.signedIn ? "已登录 Corptie Cloud" : "尚未登录 Corptie Cloud")
+                        .font(.headline)
+                    Text(cloud.status)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            } icon: {
+                Image(systemName: cloud.connected ? "checkmark.icloud.fill" : "person.crop.circle")
+                    .foregroundStyle(cloud.connected ? .green : .secondary)
+            }
+            .accessibilityElement(children: .combine)
+            if cloud.restoring {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在恢复账号…").foregroundStyle(.secondary)
+                }
+            }
+            HStack {
+                if cloud.signedIn {
+                    Button("刷新设备") { Task { await cloud.refreshDeviceDirectory() } }
+                        .disabled(cloud.busy || cloud.restoring)
+                    Button("退出账号", role: .destructive) { Task { await cloud.signOut() } }
+                } else {
+                    Button("登录 Corptie Cloud") { Task { await cloud.signIn() } }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(cloud.restoring)
+                }
+                if cloud.busy { ProgressView().controlSize(.small) }
+            }
+            if cloud.signedIn {
+                let activeDevices = cloud.devices.filter { $0.revokedAt == nil }
+                if activeDevices.isEmpty {
+                    Text("暂无已注册设备").foregroundStyle(.secondary)
+                } else {
+                    ForEach(activeDevices) { device in
+                        CloudDeviceRow(device: device, isCurrentDevice: device.id == cloud.currentDeviceID,
+                            hasDuplicateName: activeDevices.filter {
+                                $0.kind == device.kind && $0.displayName == device.displayName
+                            }.count > 1,
+                            busy: cloud.busy || cloud.restoring, remove: { cloudRevocation = device })
+                    }
+                }
+            }
+        } header: {
+            Text("Corptie 账号")
+        }
+    }
+
+    @ViewBuilder private var localSharing: some View {
+        Section("局域网配对") {
+            Text("让同一局域网内的设备访问这台 Mac。扫码申请并经你批准后，设备即可使用客户端提供的全部功能。")
+                .font(.callout).foregroundStyle(.secondary)
+            Text(statusText).font(.callout)
+            HStack {
+                if inventory?.state == "disabled" || inventory?.state == "error" {
+                    Button(inventory?.state == "error" ? "重试开启" : "开启设备接入") { Task { await configure("enable") } }
+                        .buttonStyle(.borderedProminent)
+                } else if inventory?.state == "ready" || (inventory != nil && inventory?.state == nil) {
+                    Button("配对新设备") { Task { await generateInvite() } }
+                    if inventory?.state == "ready" {
+                        Button("关闭接入") { Task { await configure("disable") } }
+                    }
+                }
+                Button("刷新") { Task { await refresh() } }
+                if busy { ProgressView().controlSize(.small) }
+            }
+            if let message { Text(message).font(.callout).foregroundStyle(.secondary) }
+            if inventory?.state == "error", ["NETWORK_CHANGED", "CERTIFICATE_EXPIRED"].contains(inventory?.errorCode ?? "") {
+                Button("重新配置连接…") { confirmReset = true }
+            }
+            if let invite {
+                DevicePairingQRCodeView(invite: invite).id(invite.pairingId)
+                DisclosureGroup("一次性配对信息（请勿公开分享）") {
+                    Text("服务器标识：\(invite.serverId)").textSelection(.enabled)
+                    Text("申请 ID：\(invite.pairingId)").textSelection(.enabled)
+                    Text("配对密钥：\(invite.pairingSecret)").textSelection(.enabled)
+                    Text("有效期至 \(Date(timeIntervalSince1970: invite.expiresAt / 1000).formatted(date: .omitted, time: .standard))")
+                    Text("请只扫描你自己的 Mac 显示的二维码，并核对待批准设备。")
+                        .foregroundStyle(.secondary)
+                }.font(.caption)
+            }
+        }
+        if let inventory {
+            let revoked = inventory.devices.filter(\.revoked)
+            if !revoked.isEmpty {
+                DisclosureGroup("已撤销的设备") {
+                    ForEach(revoked) { item in
+                        ConnectedDeviceRow(item.name, status: "已撤销") {
+                            Button("删除记录…", role: .destructive) { deletion = item }
+                        }
+                    }
+                }
+            }
         }
     }
 

@@ -37,6 +37,43 @@ final class CloudSignInCallbackBridge: @unchecked Sendable {
 }
 
 @MainActor @Observable
+final class PadPairedHosts {
+    static let shared = PadPairedHosts()
+    private let defaults: UserDefaults
+    private let key = "corptie.mobile.pairedLANHosts"
+    private(set) var addresses: [String: String]
+    private(set) var projectRevisions: [String: Int] = [:]
+
+    func refreshProjects(on hostID: String) { projectRevisions[hostID, default: 0] += 1 }
+
+    @ObservationIgnored private var sessions: [String: PadConnection] = [:]
+
+    func session(id: String, address: String) -> PadConnection {
+        if let existing = sessions[id], existing.address == address { return existing }
+        let connection = PadConnection(additionalHost: true)
+        connection.serverID = id
+        connection.address = address
+        sessions[id] = connection
+        return connection
+    }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        var hosts = defaults.dictionary(forKey: key) as? [String: String] ?? [:]
+        if let id = defaults.string(forKey: "serverID"), !id.isEmpty,
+           let address = defaults.string(forKey: "serverAddress"), !address.isEmpty, hosts[id] == nil {
+            hosts[id] = address
+        }
+        addresses = hosts
+    }
+
+    func remember(id: String, address: String) {
+        addresses[id] = address
+        defaults.set(addresses, forKey: key)
+    }
+}
+
+@MainActor @Observable
 final class PadConnection {
     let messageImageRepository = ConversationImageRepository()
     private(set) var messageImageOwnerID = UUID().uuidString
@@ -48,12 +85,12 @@ final class PadConnection {
         messageImageRepository.invalidate(); messageImageOwnerID = UUID().uuidString
     }
     var automationNotificationScope: String {
-        let principal = cloudTargetMacID != nil ? cloudCredential?.identity.id.uuidString : credentials?.deviceId
+        let principal = cloudTargetMacID != nil ? cloudCredential?.identity.id.uuidString : deviceID
         let server = cloudTargetMacID.map { "cloud-mac:\($0.uuidString)" } ?? serverID
         return "\(server)|\(principal ?? "unavailable")"
     }
     func businessDisplayScope(sessionID: String, taskID: String?, projectID: String?) -> ClientDetailBusinessScope {
-        let principal = cloudTargetMacID != nil ? cloudCredential?.identity.id.uuidString : credentials?.deviceId
+        let principal = cloudTargetMacID != nil ? cloudCredential?.identity.id.uuidString : deviceID
         let server = cloudTargetMacID.map { "cloud-mac:\($0.uuidString)" } ?? "\(serverID):\(address)"
         return .init(serverID: server, ownerID: detailBusinessOwnerID, principalID: principal ?? "unavailable",
             sessionID: sessionID, taskID: taskID, projectID: projectID)
@@ -97,6 +134,34 @@ final class PadConnection {
     var serverID = UserDefaults.standard.string(forKey: "serverID") ?? "" {
         didSet { if oldValue != serverID { retireDetailBusinessOwner() } }
     }
+    private(set) var sharedHosts: [ClientSharedHost] = []
+
+    func removeSharedHost(_ host: ClientSharedHost) async throws {
+        let scope = automationNotificationScope
+        try await transport().removeSharedHost(host)
+        if automationNotificationScope == scope { sharedHosts.removeAll { $0.id == host.id } }
+    }
+
+    func observeSharedHosts() async {
+        let scope = automationNotificationScope
+        sharedHosts = []
+        guard connected else { return }
+        while !Task.isCancelled {
+            do {
+                let hosts = try await transport().sharedHosts()
+                try Task.checkCancellation()
+                guard connected, automationNotificationScope == scope else { return }
+                if hosts != sharedHosts { sharedHosts = hosts }
+            } catch {
+                guard !Task.isCancelled, automationNotificationScope == scope else { return }
+                sharedHosts = []
+                if let failure = error as? ClientServiceFailure,
+                   failure.statusCode == 404 || failure.statusCode == 405 { return }
+            }
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+        }
+    }
+
     var pairingID = ""
     var secret = ""
     var claim: DevicePairingClaim?
@@ -108,6 +173,16 @@ final class PadConnection {
     var notice = ""
     var lanConnecting = false
     var lanConnectionNotice = ""
+    private(set) var lanRouteUnreachable = false
+
+    static func isRouteUnavailable(_ error: Error) -> Bool {
+        guard let networkError = error as? URLError else { return false }
+        switch networkError.code {
+        case .timedOut, .cannotFindHost, .cannotConnectToHost, .networkConnectionLost,
+             .dnsLookupFailed, .notConnectedToInternet: return true
+        default: return false
+        }
+    }
     var cloudNotice = ""
     var cloudDevices: [CloudDevice] = []
     private(set) var cloudAccountState: CloudAccountState = .signedOut
@@ -135,11 +210,35 @@ final class PadConnection {
     private(set) var connectedCloudMacName: String?
     private var endpoint: BackendEndpoint?
     private var credentials: DeviceCredentials? { didSet { if oldValue?.deviceId != credentials?.deviceId { retireDetailBusinessOwner() } } }
-    var deviceID: String? { credentials?.deviceId }
+    @ObservationIgnored private weak var relayGateway: PadConnection?
+    private var relayHost: ClientSharedHost?
+    private var relayScope: String?
+    private var relayParentTransport: BackendTransport?
+    var deviceID: String? { relayHost?.principalId?.uuidString.lowercased() ?? credentials?.deviceId }
+
+    convenience init(gateway: PadConnection, host: ClientSharedHost) {
+        self.init(additionalHost: true)
+        relayGateway = gateway
+        relayHost = host
+        relayScope = gateway.automationNotificationScope
+        serverID = host.id.uuidString.lowercased()
+        address = host.name
+        connected = host.canOperate
+        restoringConnection = false
+    }
     /// Opaque credential-owner bindings for local recovery encryption only.
     /// They are never sent as server authority or decoded from a JWT by the UI.
     func detailActionScope(sessionID: String, negotiation: ClientDetailV2Negotiation) throws -> ClientDetailActionScope {
         guard connected else { throw ClientServiceFailure(statusCode: 401, code: "DETAIL_SCOPE_REVOKED") }
+        if let host = relayHost {
+            guard let gateway = relayGateway, gateway.automationNotificationScope == relayScope,
+                  gateway.sharedHosts.contains(host), let deviceID else {
+                throw ClientServiceFailure(statusCode: 401, code: "DETAIL_SCOPE_REVOKED")
+            }
+            let parent = try gateway.detailActionScope(sessionID: sessionID, negotiation: negotiation)
+            return .init(serverID: serverID, principalID: deviceID, sessionID: sessionID, accountID: parent.accountID,
+                credentialBindingID: parent.credentialBindingID, catalog: negotiation.catalog, capabilityDigest: negotiation.capabilityDigest)
+        }
         if connectedThroughCloud {
             guard let credential = cloudCredential, let mac = connectedCloudMacID else {
                 throw ClientServiceFailure(statusCode: 401, code: "DETAIL_SCOPE_REVOKED")
@@ -173,10 +272,13 @@ final class PadConnection {
     private var cloudAuthorization: CloudOAuthAuthorization?
     private var cloudClient: CloudRelayHTTPClient?
 
-    init(transportOverride: BackendTransport? = nil, cloudTargetMacID: UUID? = nil,
+    let additionalHost: Bool
+
+    init(additionalHost: Bool = false, transportOverride: BackendTransport? = nil, cloudTargetMacID: UUID? = nil,
          relayFactory: RelayFactory? = nil, credentials: DeviceCredentials? = nil,
          cloudAuthDependencies: CloudAuthDependencies? = nil,
          lanAuthDependencies: LANAuthDependencies? = nil) {
+        self.additionalHost = additionalHost
         self.transportOverride = transportOverride
         self.cloudTargetMacID = cloudTargetMacID
         self.relayFactory = relayFactory
@@ -184,6 +286,7 @@ final class PadConnection {
         self.lanAuthDependencies = lanAuthDependencies
         // Injectable identity only accompanies the explicit test transport seam.
         if transportOverride != nil { self.credentials = credentials }
+        if additionalHost { address = ""; serverID = "" }
     }
 
     /// One monitor for the shell lifetime. No timer, inventory polling, or message observation.
@@ -317,7 +420,7 @@ final class PadConnection {
             switch error.code {
             case "PAIRING_DENIED": return "Mac 已拒绝此设备。请核对设备后重新扫码。"
             case "PAIRING_EXPIRED": return "配对已过期，请重新扫描 Mac 上的二维码。"
-            case "PAIRING_NOT_APPROVED": return "等待 Mac 批准设备…"
+            case "PAIRING_NOT_APPROVED": return "等待主机批准设备…"
             case "INVALID_CREDENTIAL": return "设备凭据无效或已被撤销，请重新扫码配对。"
             case "DEVICE_REVOKED": return "此设备已被 Mac 撤销，请重新扫码配对。"
             default: return "配对信息已失效，请重新扫码。"
@@ -396,12 +499,16 @@ final class PadConnection {
     }
 
     func requestPairing() async {
+        if additionalHost, PadPairedHosts.shared.addresses[serverID] != nil {
+            notice = "这台主机已配对。"
+            return
+        }
         await perform {
             let endpoint = try configuredEndpoint()
             claim = try await DevicePairingClient(endpoint: endpoint, certificate: pairingCertificate).claim(pairingId: pairingID, pairingSecret: secret, name: "Corptie Mobile")
             self.endpoint = endpoint
             secret = ""
-            notice = "请在 Mac 的设备设置中批准，然后点击完成配对。"
+            notice = "请在 目标主机上批准，然后点击完成配对。"
         }
     }
 
@@ -413,7 +520,7 @@ final class PadConnection {
         pairingID = code.pairingId; secret = code.pairingSecret
         pairingCertificate = code.certificate
         hasSavedPairing = false
-        notice = "已识别 Mac，正在申请配对。"
+        notice = "已识别主机，正在申请配对。"
     }
 
     func finishPairing() async {
@@ -446,7 +553,7 @@ final class PadConnection {
                 return
             } catch is CancellationError { return }
             catch let error as DevicePairingFailure where error.code == "PAIRING_NOT_APPROVED" {
-                notice = "等待 Mac 批准设备…"
+                notice = "等待主机批准设备…"
             } catch {
                 notice = Self.explain(error)
                 if let error = error as? DevicePairingFailure,
@@ -515,10 +622,12 @@ final class PadConnection {
             cloudCredential = credential
             cloudCredentialNeedsSave = false
             cloudAccountState = .authenticated
-            UserDefaults.standard.set("cloud", forKey: "connectionMode")
+            if !connected { UserDefaults.standard.set("cloud", forKey: "connectionMode") }
             try await registerCloudDeviceAndRefresh(credential, configuration: configuration)
             let macs = cloudDevices.filter { $0.kind == .mac && $0.revokedAt == nil }
-            if macs.count == 1 {
+            if connected {
+                cloudNotice = "已登录 Corptie Cloud。"
+            } else if macs.count == 1 {
                 try await connectCloudImpl(to: macs[0])
                 cloudNotice = "已自动连接 \(macs[0].displayName)。"
             } else {
@@ -648,6 +757,7 @@ final class PadConnection {
         guard cloudTargetMacID == macID || connectedCloudMacID == macID else { return }
         UserDefaults.standard.removeObject(forKey: "connectionMode")
         connected = false
+        sharedHosts = []
         pageBinding.retire()
         networkRecoveryTask?.cancel(); networkRecoveryTask = nil
         invalidateRealtimeTransport()
@@ -911,9 +1021,29 @@ final class PadConnection {
         cloudDevices = refreshed.filter { !removedCloudDeviceIDs.contains($0.id) }
     }
 
+    @ObservationIgnored private var hostCommands: PadEntityCommandState?
+    func projectCommands() -> PadEntityCommandState {
+        if let hostCommands, hostCommands.matches(self) { return hostCommands }
+        let state = PadEntityCommandState(connection: self)
+        hostCommands = state
+        return state
+    }
+
+    @ObservationIgnored private var pairingRecovery: Task<Void, Never>?
+
+    func connectIfNeeded() async {
+        guard !connected else { return }
+        if let pairingRecovery { await pairingRecovery.value; return }
+        let task = Task { await reconnect() }
+        pairingRecovery = task
+        await task.value
+        pairingRecovery = nil
+    }
+
     func reconnect() async {
         guard !lanConnecting else { return }
         guard !busy else { lanConnectionNotice = "正在处理其他连接操作，请稍后重试。"; return }
+        lanRouteUnreachable = false
         lanConnecting = true; busy = true
         let attempt = UUID(), generation = connectionGeneration
         let expectedServer = serverID, expectedAddress = address
@@ -985,6 +1115,7 @@ final class PadConnection {
         } catch is CancellationError {
             lanConnectionNotice = "连接操作已取消，请重新连接。"
         } catch {
+            lanRouteUnreachable = Self.isRouteUnavailable(error)
             if Self.lanCredentialRejected(error) {
                 lanConnectionNotice = "设备授权无法恢复或已被撤销，请重新扫码配对。原配对记录已保留。"
             } else if (error as? ClientServiceFailure)?.code == "LAN_IDENTITY_MISMATCH" {
@@ -1047,6 +1178,8 @@ final class PadConnection {
 
     private func remember(_ endpoint: BackendEndpoint) {
         address = endpoint.baseURL.absoluteString
+        PadPairedHosts.shared.remember(id: serverID, address: address)
+        guard !additionalHost else { return }
         UserDefaults.standard.set(address, forKey: "serverAddress")
         UserDefaults.standard.set(serverID, forKey: "serverID")
         UserDefaults.standard.set("lan", forKey: "connectionMode")
@@ -1068,12 +1201,24 @@ final class PadConnection {
         address = lanEndpoint.baseURL.absoluteString
         serverID = grant.serverId
         hasSavedPairing = true
+        PadPairedHosts.shared.remember(id: serverID, address: address)
         UserDefaults.standard.set(address, forKey: "serverAddress")
         UserDefaults.standard.set(serverID, forKey: "serverID")
     }
 
     // Background reads and the event stream share one token rotation, never parallel refreshes.
     func transport() async throws -> BackendTransport {
+        if let host = relayHost {
+            guard let gateway = relayGateway, gateway.connected, gateway.automationNotificationScope == relayScope,
+                  gateway.sharedHosts.contains(host) else { throw ClientConnectionError.invalidCredential }
+            let base = try await gateway.transport()
+            guard gateway.automationNotificationScope == relayScope, gateway.sharedHosts.contains(host) else { throw ClientConnectionError.invalidCredential }
+            if relayParentTransport === base, let cachedTransport { return cachedTransport }
+            let routed = try base.workspaceTransport(to: host)
+            cachedTransport = routed
+            relayParentTransport = base
+            return routed
+        }
         if let transportOverride { return transportOverride }
         guard networkAvailable else { throw URLError(.notConnectedToInternet) }
         guard recoveryBlockedMessage == nil else { throw ClientConnectionError.invalidCredential }
@@ -1160,6 +1305,7 @@ final class PadConnection {
     func disconnect() {
         guard !busy else { return }
         connected = false
+        sharedHosts = []
         pageBinding.retire()
         networkRecoveryTask?.cancel(); networkRecoveryTask = nil
         invalidateRealtimeTransport()

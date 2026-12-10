@@ -13,7 +13,7 @@ import { pairedDeviceActor } from "./clientDeviceAuthority.mjs";
 import { TaskCreationSettingsService } from "./taskCreationSettingsService.mjs";
 
 export function startClientDeviceGateway({
-  modelCatalogScope, reserveSessionTitle,
+  getSshWorkspaceServices, modelCatalogScope, reserveSessionTitle,
   store, storeSettings = store, messageStore, verificationBudgetService, executionChecklistService, sessionForkService, environmentName, developmentPreview, worktreeIntegrationJobService, repositoryApplicationService, emitEvent,
   readSessionTimelineWindow, getTimelineReadPool, requireAsyncSessionReference, sessionContextReferenceService,
   artifactService, scheduledSessionTaskService, turnObservability, agentProviderRegistry,
@@ -28,7 +28,7 @@ export function startClientDeviceGateway({
   warmMessageSession = null, sessionPreparations = null, detailActionService = null, detailWritesAllowed = false, sessionAbilityPreferences = null
 }) {
   const startDeviceAccess = process.env.CORPTIE_REMOTE_ACCESS === "1" ? startConfiguredDeviceGateway : createDeviceSetup;
-  void startDeviceAccess({ directory: join(store.dataRoot, "client-devices"), preview: developmentPreview,
+  void startDeviceAccess({ getSshWorkspaceServices, directory: join(store.dataRoot, "client-devices"), preview: developmentPreview,
     verificationBudgetService, executionChecklistService,userDecisionNotices: () => projectService.childTaskDiscardService?.pendingNotices() ?? [],
     resourceWritesAllowed: !developmentPreview,
     automationNotifications: (_identity, cursor) => messageStore.pollAutomationNotifications(environmentName, cursor),

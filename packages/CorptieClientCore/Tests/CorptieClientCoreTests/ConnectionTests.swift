@@ -3,6 +3,54 @@ import Testing
 @testable import CorptieClientCore
 
 struct ConnectionTests {
+    @Test func hostReadTransportRoutesProjectsAndRejectsWrites() async throws {
+        let id = UUID()
+        let endpoint = try BackendEndpoint(URL(string: "https://gateway.example")!)
+        let transport = BackendTransport(endpoint: endpoint, data: { request in
+            let url = try #require(request.url)
+            #expect(url.path == "/client/v1/hosts/\(id.uuidString.lowercased())/api/client/v1/projects")
+            #expect(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains(.init(name: "cursor", value: "next")) == true)
+            let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+            return (Data(#"{"schemaVersion":1,"items":[],"hasMore":false,"nextCursor":null}"#.utf8), response)
+        }, bytes: { _ in throw ClientConnectionError.invalidResponse })
+        let target = transport.readOnlyTransport(to: ClientSharedHost(hostId: id, name: "A"))
+        let page = try await ClientInventory(transport: target).projects(cursor: "next")
+        #expect(page.items.isEmpty)
+        var write = try endpoint.request(path: ["client", "v1", "projects", "create"])
+        write.httpMethod = "POST"
+        let writeRequest = write
+        await #expect(throws: ClientConnectionError.outsideEndpoint) { _ = try await target.data(for: writeRequest) }
+    }
+
+    @Test func workspaceTransportPreservesTheTargetAndUsesItsSyncChannel() async throws {
+        let id = UUID()
+        let host = ClientSharedHost(hostId: id, name: "Linux", scope: "workspace", principalId: UUID())
+        let endpoint = try BackendEndpoint(URL(string: "https://gateway.example")!)
+        let base = BackendTransport(endpoint: endpoint, data: { request in
+            let url = try #require(request.url)
+            #expect(url.path == "/client/v1/hosts/" + id.uuidString.lowercased() + "/api/client/v1/projects/create")
+            #expect(request.httpMethod == "POST")
+            #expect(request.httpBody == Data("{}".utf8))
+            #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+            return (Data(), try #require(HTTPURLResponse(url: url, statusCode: 202, httpVersion: nil, headerFields: nil)))
+        }, bytes: { _ in throw ClientConnectionError.invalidResponse }, sessionSyncSocket: {
+            Issue.record("Opened the gateway session socket")
+            throw ClientConnectionError.invalidResponse
+        }, hostSyncSocket: { target in
+            #expect(target == id)
+            throw CancellationError()
+        })
+        let routed = try base.workspaceTransport(to: host)
+        var request = try endpoint.request(path: ["client", "v1", "projects", "create"])
+        request.httpMethod = "POST"
+        request.httpBody = Data("{}".utf8)
+        _ = try await routed.data(for: request)
+        await #expect(throws: CancellationError.self) { _ = try await routed.openSessionSyncSocket() }
+        #expect(throws: ClientConnectionError.invalidCredential) {
+            try base.workspaceTransport(to: ClientSharedHost(hostId: id, name: "Linux"))
+        }
+    }
+
     @Test func unpairedTransportCannotAccessBusinessOrAdminRoutes() throws {
         let endpoint = try BackendEndpoint(URL(string: "https://server.example")!)
         let transport = try BackendTransport(endpoint: endpoint, pairingOnly: true)

@@ -661,6 +661,8 @@ test("real TLS route boundary and authenticated local approval", async () => {
       req.on("error", reject);
       req.setTimeout(3000, () => req.destroy(new Error("stream timeout")));
     });
+    const pairedDevice = () => gateway.deviceInventory().devices.find(device => device.id === creds.deviceId);
+    assert.equal(pairedDevice().activeRoute, "lan");
     const update = new Promise(resolve => stream.once("data", chunk => resolve(chunk.toString())));
     gateway.events.invalidate({ sessionId: "session:test", inventory: true }); gateway.events.flush();
     assert.match(await update, /session:test/);
@@ -671,6 +673,7 @@ test("real TLS route boundary and authenticated local approval", async () => {
     await call("/internal/client-devices/revoke", { local: true, token, method: "POST", value: { deviceId: creds.deviceId } });
     assert.ok(authenticatedSockets.every(socket => socket.destroyed));
     await streamClosed;
+    assert.equal(pairedDevice().activeRoute, undefined);
     remoteAgent.destroy();
     // Isolate revoked-token authentication from the read budget consumed above.
     assert.equal((await call("/client/v1/me", { token: creds.accessToken })).status, 401);

@@ -1,0 +1,158 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import net from "node:net";
+import { WebSocket } from "ws";
+import { once } from "node:events";
+import { spawn } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { ClientDeviceAuthority } from "../src/application/clientDeviceAuthority.mjs";
+import { SshWorkspaceTransport } from "../src/runtime/sshWorkspaceTransport.mjs";
+import { ClientDeviceGateway } from "../src/application/clientDeviceGateway.mjs";
+
+test("Cloud peer uses read and workspace grants through SSH, with target-side revocation", async t => {
+  async function host(options) {
+    const dir = await mkdtemp(join(tmpdir(), "corptie-relay-test-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const authority = new ClientDeviceAuthority(dir);
+    await authority.initialize();
+    const gateway = new ClientDeviceGateway(authority, options);
+    const server = http.createServer((req, res) => req.url.startsWith("/internal/")
+      ? gateway.handleAdmin(req, res) : gateway.handle(req, res));
+    server.on("upgrade", (req, socket, head) => gateway.upgrade(req, socket, head));
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(async () => { server.closeAllConnections(); await new Promise(r => server.close(r)); await gateway.close(); });
+    const port = server.address().port;
+    async function call(path, body, peer) {
+      const headers = { "content-type": "application/json" };
+      if (peer || path.startsWith("/internal/")) headers.authorization = "Bearer " + authority.adminToken;
+      if (peer) headers["x-corptie-relay-cloud-device-id"] = peer;
+      const response = await fetch("http://127.0.0.1:" + port + path,
+        { method: body === undefined ? "GET" : "POST", headers, body: JSON.stringify(body) });
+      return { status: response.status, body: await response.json() };
+    }
+    return { authority, port, call };
+  }
+  const root = await mkdtemp(join(tmpdir(), "relay-projects-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const a = await host({ readAPI: { list: async (kind, params) => ({ items: ["A"], cursor: params.get("cursor") }) },
+    sessionAPI: {
+      createProject: async (identity, input, authenticate) => ({ project: input.name, principal: authenticate().deviceId }),
+      reliableMessage: async (identity, sessionId, input, authenticate) => {
+        assert.equal(identity.deviceId, authenticate().deviceId);
+        assert.equal(sessionId, "session-on-A");
+        assert.equal(input.text, "hello A");
+        return { messageId: "accepted-on-A" };
+      },
+      store: { getRuntimeState: () => ({ roots: [root] }) }
+    } });
+  const saved = { connectionId: "saved", hostIdentity: "pinned", label: "A" };
+  const configPath = process.env.CORPTIE_TEST_RELAY_SSH_CONFIG;
+  const pinnedTransport = configPath && new SshWorkspaceTransport({ spawnProcess: (binary, args, options) => {
+    const adapted = [...args];
+    adapted[adapted.length - 1] = adapted.at(-1).replace("47321", String(a.port));
+    return spawn(binary, adapted, options);
+  }, resolveConnection: async () => ({
+    configPath, knownHostsPath: configPath + ".known_hosts", hostAlias: "relay-fixture",
+    hostKeyAlias: "relay-fixture", hostIdentity: saved.hostIdentity
+  }) });
+  let reachable = true;
+  const ssh = { repository: { connection: async () => saved }, transport: {
+    async openBackendChannel(route) {
+      if (pinnedTransport) return pinnedTransport.openBackendChannel(route);
+      return net.connect(a.port, "127.0.0.1");
+    },
+    async execute(input) {
+      if (!reachable) return { state: "unknown" };
+      const { expectedHostIdentity, argv, stdin } = input;
+      assert.equal(expectedHostIdentity, "pinned");
+      const adapted = [...argv.slice(0, -1), argv.at(-1).replace("47321", String(a.port))];
+      if (pinnedTransport) return pinnedTransport.execute({ ...input, argv: adapted });
+      const child = spawn(adapted[0], adapted.slice(1));
+      const output = [];
+      child.stdout.on("data", data => output.push(data));
+      child.stdin.end(stdin);
+      const [exitCode] = await once(child, "close");
+      return { state: "completed", exitCode, stdout: Buffer.concat(output).toString() };
+    }
+  } };
+  const mac = await host({ getSshWorkspaceServices: () => ssh });
+  const phone = randomUUID(), other = randomUUID();
+  const { deviceId } = await mac.authority.registerCloudRelayPeer({ cloudDeviceId: phone, name: "Phone" });
+  await mac.authority.registerCloudRelayPeer({ cloudDeviceId: other, name: "Other" });
+  const { code } = (await a.call("/internal/client-devices/host-read-invite", {})).body;
+  const share = { connectionId: "saved", deviceId, code };
+  const shared = await mac.call("/internal/client-devices/share-host", share);
+  assert.equal(shared.status, 200);
+  const hostId = a.authority.state.serverId;
+  assert.equal(shared.body.hostId, hostId);
+  assert.equal((await mac.call("/internal/client-devices/share-host", share)).status, 200);
+  const directory = (await mac.call("/client/v1/hosts", undefined, phone)).body;
+  assert.deepEqual(directory.hosts, [{ hostId, name: "A" }]);
+  assert.deepEqual((await mac.call("/client/v1/hosts", undefined, other)).body.hosts, []);
+  const path = "/client/v1/hosts/" + hostId + "/api/client/v1/projects";
+  assert.deepEqual((await mac.call(path + "?cursor=next", undefined, phone)).body, { items: ["A"], cursor: "next" });
+  assert.equal((await mac.call(path, undefined, other)).status, 403);
+  assert.equal((await mac.call(path, {}, phone)).status, 405);
+  assert.equal((await mac.call(path + "/browse-directory", {}, phone)).body.path, root);
+  assert.equal((await mac.call(path + "/browse-directory", { path: "/" }, phone)).status, 403);
+  reachable = false;
+  assert.equal((await mac.call("/internal/client-devices/unshare-host", { deviceId, hostId })).body.targetConfirmed, false);
+  assert.equal((await mac.call(path, undefined, phone)).status, 403);
+  assert.equal(mac.authority.state.pendingHostReleases.length, 1);
+  reachable = true;
+  assert.equal((await mac.call("/internal/client-devices/unshare-host", { deviceId, hostId })).body.targetConfirmed, true);
+  assert.equal(mac.authority.state.pendingHostReleases.length, 0);
+  assert.equal((await mac.call(path, undefined, phone)).status, 403);
+  assert.equal((await mac.call("/internal/client-devices/share-host", share)).status, 403);
+  const newInvite = (await a.call("/internal/client-devices/host-read-invite", {})).body;
+  assert.equal((await mac.call("/internal/client-devices/share-host", { ...share, code: newInvite.code })).status, 200);
+  const grants = (await a.call("/internal/client-devices")).body.incomingHostGrants;
+  assert.equal(grants.length, 1);
+  assert.equal(grants[0].deviceId, deviceId);
+  await a.call("/internal/client-devices/revoke-incoming-host", { gatewayId: grants[0].gatewayId, deviceId });
+  assert.equal((await mac.call(path, undefined, phone)).status, 403);
+  assert.equal((await mac.call("/internal/client-devices/share-host", { ...share, code: newInvite.code })).status, 403);
+  const approved = await mac.call("/internal/client-devices/share-host", { deviceId, connectionId: "saved", scope: "workspace" });
+  assert.equal(approved.status, 200, JSON.stringify(approved.body));
+  const [workspace] = (await mac.call("/client/v1/hosts", undefined, phone)).body.hosts;
+  assert.equal(workspace.scope, "workspace");
+  assert.ok(workspace.principalId);
+  const created = await mac.call(path + "/create", { name: "on A" }, phone);
+  assert.deepEqual(created, { status: 202, body: { project: "on A", principal: workspace.principalId } });
+  assert.ok((await mac.call(path + "/create", { name: "other" }, other)).status >= 400);
+  const ws = new WebSocket("ws://127.0.0.1:" + mac.port + "/client/v1/hosts/" + hostId + "/api/session-sync", "corptie.session.v1",
+    { headers: { authorization: "Bearer " + mac.authority.adminToken, "x-corptie-relay-cloud-device-id": phone }, handshakeTimeout: 5000 });
+  await once(ws, "open");
+  async function exchange(frame) {
+    const next = once(ws, "message");
+    ws.send(JSON.stringify(frame));
+    return JSON.parse((await next)[0].toString());
+  }
+  assert.equal((await exchange({ type: "hello", version: 1 })).type, "ready");
+  const receipt = await exchange({ type: "command", commandId: "test-message", sessionId: "session-on-A", operation: "send",
+    params: { clientMessageId: "test-client-message", text: "hello A" } });
+  assert.equal(receipt.messageId, "accepted-on-A");
+  const events = await fetch("http://127.0.0.1:" + mac.port + "/client/v1/hosts/" + hostId + "/api/client/v1/events", {
+    headers: { authorization: "Bearer " + mac.authority.adminToken, "x-corptie-relay-cloud-device-id": phone },
+    signal: AbortSignal.timeout(10000)
+  });
+  assert.equal(events.status, 200);
+  const reader = events.body.getReader();
+  assert.match(Buffer.from((await reader.read()).value).toString(), /event: reset/);
+  const closed = once(ws, "close");
+  await a.call("/internal/client-devices/revoke-incoming-host", { gatewayId: grants[0].gatewayId, deviceId });
+  await closed;
+  assert.equal((await mac.call(path + "/create", { name: "revoked" }, phone)).status, 403);
+  const remove = peer => fetch("http://127.0.0.1:" + mac.port + "/client/v1/hosts/" + hostId + "/access", {
+    method: "DELETE", headers: { authorization: "Bearer " + mac.authority.adminToken, "x-corptie-relay-cloud-device-id": peer }
+  });
+  assert.equal((await remove(other)).status, 200);
+  assert.equal((await mac.call("/client/v1/hosts", undefined, phone)).body.hosts.length, 1);
+  assert.equal((await remove(phone)).status, 200);
+  assert.deepEqual((await mac.call("/client/v1/hosts", undefined, phone)).body.hosts, []);
+});

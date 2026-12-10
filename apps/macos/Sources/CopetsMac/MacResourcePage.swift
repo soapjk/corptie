@@ -38,6 +38,12 @@ struct MacResourcePage: View {
                 if let message = await ArtifactSystemApplicationOpener.open(receipt) {
                     throw EntityLaunchError(message: message, code: "ARTIFACT_SYSTEM_OPEN_FAILED")
                 }
+            }, previewImageFile: { focus in
+                guard let version = focus.version else { throw ClientConnectionError.invalidResponse }
+                let receipt = try await ArtifactAPIClient.shared.localFile(artifactID: focus.id, version: version)
+                guard receipt.artifactId == focus.id, receipt.version == version,
+                      (receipt.path as NSString).isAbsolutePath else { throw ClientConnectionError.invalidResponse }
+                return receipt.fileURL
             }, columnLayout: ResourceBrowserColumnLayout(
                 sidebarBackground: WorkbenchStyle.sidebarColor,
                 readingBackground: WorkbenchStyle.canvas,

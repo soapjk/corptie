@@ -84,7 +84,7 @@ struct CloudRelayClosedConnectionWindow {
 
 public struct CloudRelayApplicationMessage: Codable, Equatable, Sendable {
     public enum Kind: String, Codable, Sendable {
-        case request, response, chunk, cancel, syncOpen, syncData, syncClose
+        case request, response, chunk, cancel, syncOpen, hostSyncOpen, syncData, syncClose
     }
     public let kind: Kind
     public let id: UUID
@@ -212,16 +212,19 @@ public actor CloudRelayHTTPClient {
         }, sessionSyncSocket: { [weak self] in
             guard let self else { throw CloudRelayTransportError.disconnected }
             return try await self.openSync()
+        }, hostSyncSocket: { [weak self] target in
+            guard let self else { throw CloudRelayTransportError.disconnected }
+            return try await self.openSync(target: target)
         }, sessionSyncCache: sessionSyncCache)
     }
 
-    private func openSync() async throws -> any SessionSyncSocket {
+    private func openSync(target: UUID? = nil) async throws -> any SessionSyncSocket {
         try startReceiver()
         let id = UUID()
         let pair = AsyncThrowingStream<Data, Error>.makeStream(bufferingPolicy: .bufferingOldest(4))
         syncStreams[id] = SyncStream(stream: pair.continuation)
         do {
-            try await channel.send(PropertyListEncoder().encode(CloudRelayApplicationMessage.sync(.syncOpen, id)))
+            try await channel.send(PropertyListEncoder().encode(CloudRelayApplicationMessage.sync(target == nil ? .syncOpen : .hostSyncOpen, id, body: target.map { Data($0.uuidString.utf8) })))
             return RelaySyncSocket(id: id, client: self, stream: pair.stream)
         } catch {
             syncStreams.removeValue(forKey: id)?.stream.finish(throwing: error)
@@ -798,12 +801,14 @@ public actor CloudRelayMacAgent {
         connection = live
         let message = try PropertyListDecoder().decode(CloudRelayApplicationMessage.self, from: plaintext)
         switch message.kind {
-        case .syncOpen:
+        case .syncOpen, .hostSyncOpen:
             guard connection.syncSockets[message.id] == nil,
                   connection.requests[message.id] == nil else { throw CloudRelayTransportError.invalidApplicationMessage }
             do {
                 try await registerPeer(connectionID: connectionID)
-                let channel = try await localTransport.openSessionSyncSocket(relayPeerID: connection.peer.id)
+                let target = message.body.flatMap { String(data: $0, encoding: .utf8) }.flatMap(UUID.init(uuidString:))
+                guard message.kind == .syncOpen || target != nil else { throw CloudRelayTransportError.invalidApplicationMessage }
+                let channel = try await localTransport.openSessionSyncSocket(relayPeerID: connection.peer.id, targetHostID: message.kind == .hostSyncOpen ? target : nil)
                 guard connections[connectionID] != nil else { channel.close(); return }
                 connections[connectionID]?.syncSockets[message.id] = channel
                 connections[connectionID]?.syncBuffers[message.id] = RelaySyncBuffer()

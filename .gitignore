@@ -92,6 +92,7 @@ development-docs/
 *.[mM][dD]
 *.markdown
 *.mdown
+!/AGENTS.md
 !/README.en.md
 !/README.md
 !/README.zh-CN.md

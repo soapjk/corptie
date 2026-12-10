@@ -16,8 +16,44 @@ struct PadProjectOutline: View {
     let createTask: (ClientProject) -> Void
     var createChild: (ClientTask) -> Void = {_ in}
     let onEntityRoute: (PadEntityRoute) -> Void
+    var focusedProject: ClientProject?
     @AppStorage("corptie.mobile.projectOutlineSort") private var sortRaw = PadOutlineSort.standard.rawValue
     @AppStorage("corptie.mobile.projectOutlineView") private var viewMode = "groups"
+    @AppStorage("corptie.mobile.groupProjectsByHost") private var groupByHost = true
+    private var otherHosts: [String] {
+        guard focusedProject == nil && !connection.additionalHost else { return [] }
+        return PadPairedHosts.shared.addresses.keys.filter { $0 != connection.serverID }.sorted()
+    }
+    private var relayHosts: [ClientSharedHost] {
+        guard focusedProject == nil && !connection.additionalHost else { return [] }
+        let direct = Set((otherHosts + [connection.serverID]).compactMap(UUID.init(uuidString:)))
+        return connection.sharedHosts.filter { !direct.contains($0.id) }
+    }
+    @ViewBuilder private func hostChoices(createSession: Bool) -> some View {
+        Button(hostName) {
+            if createSession { openCreation(selectedProjectID) } else { onEntityRoute(.createProject) }
+        }
+        ForEach(relayHosts.filter(\.canOperate)) { host in
+            Button(host.name) {
+                creationHost = CreationHost(id: host.id.uuidString.lowercased(), address: host.name,
+                    relayConnection: PadConnection(gateway: connection, host: host), createSession: createSession)
+            }
+        }
+        ForEach(otherHosts, id: \.self) { id in
+            if let address = PadPairedHosts.shared.addresses[id] {
+                Button(address) { creationHost = CreationHost(id: id, address: address, createSession: createSession) }
+            }
+        }
+    }
+
+    private var hostName: String { connection.connectedCloudMacName ?? connection.address }
+    private struct CreationHost: Identifiable {
+        let id: String
+        let address: String
+        var relayConnection: PadConnection? = nil
+        var createSession = false
+    }
+    @State private var creationHost: CreationHost?
     @State private var orderedProjects: [ClientProject] = []
     @State private var archivedSessions: [ClientSession] = []
     @State private var archiveLoaded = false
@@ -81,7 +117,7 @@ struct PadProjectOutline: View {
                                     in: RoundedRectangle(cornerRadius: 8))
                         .accessibilityIdentifier("server-connection-status")
                 }
-                if !showingArchived { chatGroup }
+                if !showingArchived, focusedProject == nil { chatGroup }
                 if showingArchived && archiveLoaded && workerSessions.isEmpty {
                     Text("没有归档 Task")
                         .font(.caption).foregroundStyle(.secondary)
@@ -94,7 +130,12 @@ struct PadProjectOutline: View {
                             .font(.caption2).foregroundStyle(.secondary)
                     }
                 } else {
-                    ForEach(orderedProjects) { project in projectGroup(project) }
+                    if groupByHost, !otherHosts.isEmpty || !relayHosts.isEmpty {
+                        PadProjectHostHeader(name: hostName) { onEntityRoute(.createProject) }
+                    }
+                    ForEach(orderedProjects) { project in
+                        projectGroup(project)
+                    }
                 }
                 if workspace.projectCursor != nil || workspace.taskCursor != nil || workspace.sessionCursor != nil {
                     Color.clear
@@ -103,6 +144,22 @@ struct PadProjectOutline: View {
                             guard !connection.busy else { return }
                             await workspace.inventory(connection, more: true)
                         }
+                }
+                if viewMode != "tasks", !showingArchived {
+                    ForEach(relayHosts) { host in
+                        PadSharedHostProjects(connection: connection, host: host, query: searchText, grouped: groupByHost, sort: sort)
+                            .id([connection.automationNotificationScope, host.id.uuidString])
+                    }
+                    ForEach(otherHosts, id: \.self) { hostID in
+                        if let address = PadPairedHosts.shared.addresses[hostID] {
+                            PadPairedHostProjects(hostID: hostID, address: address, query: searchText,
+                                                  sort: sort, grouped: groupByHost, active: isActive,
+                                                  gateway: connection, relayHost: connection.sharedHosts.first {
+                                                      $0.id == UUID(uuidString: hostID)
+                                                  })
+                                .id([hostID, address])
+                        }
+                    }
                 }
             }
             .padding(.horizontal, ConsoleProjectOutlineMetrics.groupHorizontalInset)
@@ -136,6 +193,14 @@ struct PadProjectOutline: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) { outlineToolbar }
+        .sheet(item: $creationHost) { host in
+            if host.createSession {
+                PadHostSessionCreation(hostID: host.id, address: host.address, relayConnection: host.relayConnection)
+            } else {
+                PadHostProjectCreation(hostID: host.id, address: host.address, relayConnection: host.relayConnection)
+                    .onDisappear { PadPairedHosts.shared.refreshProjects(on: host.id) }
+            }
+        }
         .background(WorkbenchCanvasSurface.color)
         .alert("重命名聊天", isPresented: $renamingChat, presenting: actionChat) { chat in
             TextField("会话名称", text: $chatTitle)
@@ -203,6 +268,7 @@ struct PadProjectOutline: View {
     private func rebuildOrder() {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         orderedProjects = sort.projects(workspace.projects, latestSessionActivity: workspace.latestSessionActivityByProject)
+        if let focusedProject { orderedProjects = orderedProjects.filter { $0.id == focusedProject.id } }
         projectNames = Dictionary(workspace.projects.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         let orderedTasks = sort.tasks(workspace.tasks, latestSessionActivity: workspace.latestSessionActivityByTask,
                                  showingArchived: showingArchived).filter {
@@ -215,6 +281,7 @@ struct PadProjectOutline: View {
         let matching = (showingArchived ? archivedSessions : workspace.sessions).filter { session in
             guard session.sessionKind == "worker", (session.sessionPurpose ?? .ordinary) == .ordinary,
                   let projectID = session.projectId else { return false }
+            if let focusedProject, projectID != focusedProject.id { return false }
             return query.isEmpty || session.title.localizedCaseInsensitiveContains(query)
                 || projectNames[projectID]?.localizedCaseInsensitiveContains(query) == true
         }
@@ -289,6 +356,9 @@ struct PadProjectOutline: View {
                     Text("项目分组").tag("groups")
                     Text("卡片").tag("tasks")
                 }
+                if viewMode != "tasks", !otherHosts.isEmpty || !relayHosts.isEmpty {
+                    Toggle("按主机分组", isOn: $groupByHost)
+                }
             } label: {
                 PlatformProjectOutlineToolbarGlyph(
                     symbol: viewMode == "tasks" ? "rectangle.grid.2x2" : "rectangle.3.group"
@@ -316,10 +386,20 @@ struct PadProjectOutline: View {
             .accessibilityLabel(showingArchived ? "返回活动 Task" : "查看归档 Task")
             .accessibilityIdentifier("project-outline-archive")
         } trailing: {
-            Button { openCreation(selectedProjectID) } label: { PlatformProjectOutlineToolbarGlyph(symbol: "plus") }
-            .platformProjectOutlineToolbarControl()
-            .accessibilityLabel("新建会话")
-            .accessibilityIdentifier("project-outline-create")
+            if otherHosts.isEmpty && !relayHosts.contains(where: \.canOperate) {
+                Button { openCreation(focusedProject?.id ?? selectedProjectID) } label: { PlatformProjectOutlineToolbarGlyph(symbol: "plus") }
+                    .platformProjectOutlineToolbarControl()
+                    .accessibilityLabel("新建会话")
+                    .accessibilityIdentifier("project-outline-create")
+            } else {
+                Menu {
+                    Menu("新建会话") { hostChoices(createSession: true) }
+                    Menu("新建项目") { hostChoices(createSession: false) }
+                } label: { PlatformProjectOutlineToolbarGlyph(symbol: "plus") }
+                .platformProjectOutlineToolbarControl()
+                .accessibilityLabel("新建")
+                .accessibilityIdentifier("project-outline-create")
+            }
         }
         if isSearching {
             HStack {
@@ -497,12 +577,17 @@ struct PadProjectOutline: View {
                     HStack(spacing: 7) {
                         PadProjectAvatar(project: project, size: isPhone ? 28 : ProjectOutlineMetrics.headerIconSize,
                             image: projectAvatars.image(for: project))
-                        ConsoleProjectTitle(title: project.name,
+                        VStack(alignment: .leading, spacing: 2) {
+                            ConsoleProjectTitle(title: project.name,
                             isWorking: workspace.processingProjectIDs.contains(project.id),
                             isActive: isActive)
                             .font(headerFont)
                             .foregroundStyle(isSelected ? Color.primary : Color.secondary)
                             .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                            if !groupByHost, !otherHosts.isEmpty || !relayHosts.isEmpty {
+                                Text(hostName).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        }
                     }
                 }
                 .padding(.vertical, headerPadding)
@@ -819,5 +904,478 @@ struct PadProjectOutline: View {
             .foregroundStyle(.secondary)
             .padding(.leading, ConsoleProjectOutlineMetrics.childIndent + 24)
             .padding(.vertical, ProjectOutlineMetrics.rowPadding)
+    }
+}
+
+private struct PadProjectHostHeader: View {
+    let name: String
+    let create: () -> Void
+
+    var body: some View {
+        HStack {
+            Label(name, systemImage: "desktopcomputer").lineLimit(1)
+            Spacer()
+            Button(action: create) {
+                Image(systemName: "folder.badge.plus").frame(minWidth: 44, minHeight: 44)
+            }
+            .accessibilityLabel("在 \(name) 新建项目")
+        }
+        .font(.subheadline).foregroundStyle(.secondary)
+    }
+}
+
+struct PadPairedHostProjects: View {
+    let hostID: String
+    let address: String
+    let query: String
+    let sort: PadOutlineSort
+    let grouped: Bool
+    let active: Bool
+    let gateway: PadConnection
+    let relayHost: ClientSharedHost?
+    @State private var useSharedReads = false
+    private var connection: PadConnection { PadPairedHosts.shared.session(id: hostID, address: address) }
+    @State private var expanded = Set<String>()
+    @State private var openedProject: ClientProject?
+    @State private var commands: PadEntityCommandState?
+    @State private var projects: [ClientProject] = []
+    @State private var route: PadEntityRoute?
+    @State private var failure: String?
+    @State private var loading = true
+    @State private var revision = 0
+
+    private var visible: [ClientProject] {
+        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return sort.projects(projects).filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if grouped {
+                PadProjectHostHeader(name: address) { route = .createProject }
+                    .disabled(commands == nil || failure != nil)
+            }
+            if let failure {
+                if !useSharedReads || relayHost == nil { Text(grouped ? failure : "\(address) · \(failure)").font(.caption).foregroundStyle(.secondary) }
+                Button("重试直连") { revision += 1 }
+                if let relayHost {
+                    if useSharedReads {
+                        PadSharedHostProjects(connection: gateway, host: relayHost, query: query, grouped: grouped, sort: sort)
+                    }
+                }
+            } else if loading {
+                ProgressView(grouped ? "正在读取项目…" : address).font(.caption)
+            } else if projects.isEmpty, query.isEmpty {
+                Text(grouped ? "暂无项目" : "\(address) · 暂无项目").font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(failure != nil && useSharedReads ? [] : visible) { project in
+                let toggle: () -> Void = {
+                    if !expanded.insert(project.id).inserted { expanded.remove(project.id) }
+                }
+                ProjectOutlineHeaderRow(minimumHeight: 44, toggleExpanded: toggle) {
+                    Button(action: toggle) {
+                        HStack {
+                            ProjectOutlineDisclosureChevron(isExpanded: expanded.contains(project.id))
+                            PadProjectAvatar(project: project, size: ProjectOutlineMetrics.headerIconSize, image: nil)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(project.name).lineLimit(2)
+                                if !grouped { Text(address).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
+                            }
+                        }
+                    }.buttonStyle(.plain)
+                } discussion: { EmptyView() } actions: {
+                    Menu {
+                        Button("打开项目") { openedProject = project }
+                        Button("编辑项目") { route = .editProject(project) }
+                        Button("在此主机新建项目") { route = .createProject }
+                    } label: { Image(systemName: "ellipsis.circle").frame(minWidth: 44, minHeight: 44) }
+                }
+                .disabled(failure != nil || commands == nil)
+                if expanded.contains(project.id), failure == nil {
+                    Button("打开项目工作区") { openedProject = project }
+                        .padding(.leading, ConsoleProjectOutlineMetrics.childIndent)
+                    PadPairedProjectTasks(connection: connection, project: project, revision: revision) {
+                        route = .editTask($0)
+                    }
+                    .padding(.leading, ConsoleProjectOutlineMetrics.childIndent)
+                }
+            }
+            if !grouped, projects.isEmpty, commands != nil, failure == nil {
+                Button("在 \(address) 新建项目") { route = .createProject }
+            }
+            if let commands, commands.pending != nil {
+                Button("核对操作状态") { Task { await commands.reconcile(connection) } }
+                    .disabled(commands.checking)
+            }
+        }
+        .task(id: [String(active), String(revision), String(PadPairedHosts.shared.projectRevisions[hostID] ?? 0)]) {
+            guard active else { return }
+            await load()
+        }
+        .onChange(of: commands?.outcome) { _, outcome in
+            if outcome?.status == "completed" { revision += 1 }
+        }
+        .sheet(item: $openedProject, onDismiss: { revision += 1 }) { project in
+            PadHostProjectWorkspace(connection: connection, project: project, hostName: address)
+                .id([hostID, project.id])
+        }
+        .sheet(item: $route, onDismiss: { revision += 1 }) { destination in
+            if let commands {
+                switch destination {
+                case .createProject:
+                    PadCreateProjectSheet(connection: connection, commands: commands)
+                case .editProject(let project):
+                    PadEditProjectSheet(connection: connection, commands: commands, project: project) {}
+                case .editTask(let task):
+                    PadEditTaskSheet(connection: connection, commands: commands, task: task) {}
+                default: EmptyView()
+                }
+            }
+        }
+    }
+
+    private func load() async {
+        loading = true
+        failure = nil
+        await connection.connectIfNeeded()
+        guard !Task.isCancelled else { return }
+        guard connection.connected else {
+            useSharedReads = connection.lanRouteUnreachable
+            projects = []
+            failure = connection.lanConnectionNotice
+            loading = false
+            return
+        }
+        commands = connection.projectCommands()
+        do {
+            let api = ClientInventory(transport: try await connection.transport())
+            var cursor: String?
+            var visited = Set<String>()
+            var records = [String: ClientProject]()
+            repeat {
+                let page = try await api.projects(cursor: cursor)
+                try Task.checkCancellation()
+                for project in page.items { records[project.id] = project }
+                cursor = page.nextCursor
+                if let cursor, !visited.insert(cursor).inserted { throw ClientConnectionError.invalidResponse }
+            } while cursor != nil
+            useSharedReads = false
+            projects = records.values.sorted { $0.id < $1.id }
+        } catch {
+            guard !Task.isCancelled else { return }
+            projects = []
+            useSharedReads = PadConnection.isRouteUnavailable(error)
+            failure = PadConnection.explain(error)
+        }
+        loading = false
+    }
+}
+
+private struct PadPairedProjectTasks: View {
+    let connection: PadConnection
+    let project: ClientProject
+    let revision: Int
+    let editTask: (ClientTask) -> Void
+    @State private var tasks: [ClientTask] = []
+    @State private var error: String?
+    @State private var loading = true
+    @State private var retry = 0
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            if loading { ProgressView().controlSize(.small) }
+            else if let error {
+                Text(error).font(.caption).foregroundStyle(.secondary)
+                Button("重试") { retry += 1 }
+            } else if tasks.isEmpty {
+                Text("暂无进行中的 Task").font(.caption).foregroundStyle(.secondary)
+            } else {
+                ForEach(tasks) { task in
+                    Button { editTask(task) } label: {
+                        Label(task.title, systemImage: "checklist").frame(minHeight: 44)
+                    }.buttonStyle(.plain)
+                }
+            }
+        }
+        .task(id: [revision, retry]) {
+            loading = true
+            error = nil
+            do {
+                let api = ClientTaskHierarchyAPI(transport: try await connection.transport(), surface: .pairedDevice)
+                var cursor: String?
+                var cursors = Set<String>()
+                var ids = Set<String>()
+                var result: [ClientTask] = []
+                repeat {
+                    let page = try await api.page(projectID: project.id, cursor: cursor, includeCompleted: false)
+                    try Task.checkCancellation()
+                    for task in page.tasks where task.projectId == project.id && ids.insert(task.id).inserted {
+                        result.append(task)
+                    }
+                    cursor = page.nextCursor
+                    if let cursor, !cursors.insert(cursor).inserted { throw ClientConnectionError.invalidResponse }
+                } while cursor != nil
+                tasks = result
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.error = PadConnection.explain(error)
+            }
+            loading = false
+        }
+    }
+}
+
+private struct PadHostSessionCreation: View {
+    let hostID: String
+    let address: String
+    let relayConnection: PadConnection?
+    @State private var attempt = 0
+    private var connection: PadConnection { relayConnection ?? PadPairedHosts.shared.session(id: hostID, address: address) }
+
+    var body: some View {
+        Group {
+            if connection.connected {
+                PadHostProjectWorkspace(connection: connection, project: nil, hostName: address)
+            } else if connection.lanConnectionNotice.isEmpty || connection.lanConnecting {
+                ProgressView("正在连接 " + address)
+            } else {
+                Text(connection.lanConnectionNotice)
+                Button("重试") { attempt += 1 }
+            }
+        }.task(id: attempt) { await connection.connectIfNeeded() }
+    }
+}
+
+private struct PadHostProjectCreation: View {
+    let hostID: String
+    let address: String
+    var relayConnection: PadConnection? = nil
+    @State private var commands: PadEntityCommandState?
+    @State private var retry = 0
+    @State private var error: String?
+    @Environment(\.dismiss) private var dismiss
+
+    private var connection: PadConnection { relayConnection ?? PadPairedHosts.shared.session(id: hostID, address: address) }
+
+    var body: some View {
+        Group {
+            if let commands {
+                PadCreateProjectSheet(connection: connection, commands: commands)
+            } else if let error {
+                VStack {
+                    Text(address)
+                    Text(error).foregroundStyle(.secondary)
+                    Button("重试") { retry += 1 }
+                    Button("取消") { dismiss() }
+                }
+            } else { ProgressView("正在连接 \(address)…") }
+        }
+        .task(id: retry) {
+            error = nil
+            await connection.connectIfNeeded()
+            guard !Task.isCancelled else { return }
+            if connection.connected { commands = connection.projectCommands() }
+            else { error = connection.lanConnectionNotice }
+        }
+        .task(id: commands?.pending?.requestID) {
+            guard let commands, commands.pending != nil else { return }
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            await commands.reconcile(connection)
+        }
+    }
+}
+
+private struct PadSharedHostProjects: View {
+    let connection: PadConnection
+    let host: ClientSharedHost
+    let query: String
+    let grouped: Bool
+    let sort: PadOutlineSort
+    @State private var projects: [ClientProject] = []
+    @State private var error: String?
+    @State private var loading = true
+    @State private var revision = 0
+    @State private var browsing = false
+    @State private var selectedProject: ClientProject?
+    @State private var routedConnection: PadConnection?
+    @State private var creating = false
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            HStack {
+                if grouped { Label(host.name, systemImage: "desktopcomputer").lineLimit(1) }
+                Spacer()
+                Menu {
+                    if host.canOperate {
+                        Button("新建项目") {
+                            routedConnection = PadConnection(gateway: connection, host: host)
+                            creating = true
+                        }
+                    }
+                    Button("刷新项目") { revision += 1 }
+                    Button("浏览项目目录") { browsing = true }
+                } label: { Image(systemName: "ellipsis.circle").frame(minHeight: 44) }
+                .accessibilityLabel("管理 " + host.name)
+            }
+            if let error {
+                Text(error).font(.caption).foregroundStyle(.secondary)
+                Button("重试") { revision += 1 }
+            } else if loading { ProgressView() }
+            else if projects.isEmpty { Text("暂无项目").font(.caption).foregroundStyle(.secondary) }
+            ForEach(sort.projects(projects).filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }) { project in
+                Button {
+                    routedConnection = PadConnection(gateway: connection, host: host)
+                    selectedProject = project
+                } label: {
+                    HStack {
+                    PadProjectAvatar(project: project, size: ProjectOutlineMetrics.headerIconSize, image: nil)
+                    VStack(alignment: .leading) {
+                        Text(project.name)
+                        if !grouped { Text(host.name).font(.caption2).foregroundStyle(.secondary) }
+                    }
+                    }.frame(minHeight: 44)
+                }.buttonStyle(.plain).disabled(!host.canOperate)
+            }
+        }
+        .sheet(item: $selectedProject, onDismiss: { revision += 1 }) { project in
+            if let routedConnection {
+                PadHostProjectWorkspace(connection: routedConnection, project: project, hostName: host.name)
+            }
+        }
+        .sheet(isPresented: $creating, onDismiss: { revision += 1 }) {
+            if let routedConnection {
+                PadHostProjectCreation(hostID: host.id.uuidString.lowercased(), address: host.name, relayConnection: routedConnection)
+            }
+        }
+        .sheet(isPresented: $browsing) { PadSharedHostDirectory(connection: connection, host: host) }
+        .task(id: [revision, PadPairedHosts.shared.projectRevisions[host.id.uuidString.lowercased()] ?? 0]) {
+            loading = true
+            error = nil
+            do {
+                let transport = try await connection.transport().readOnlyTransport(to: host)
+                let api = ClientInventory(transport: transport)
+                var result = [String: ClientProject]()
+                var cursor: String?
+                var seen = Set<String>()
+                repeat {
+                    let page = try await api.projects(cursor: cursor)
+                    try Task.checkCancellation()
+                    for project in page.items { result[project.id] = project }
+                    cursor = page.nextCursor
+                    if let cursor, !seen.insert(cursor).inserted { throw ClientConnectionError.invalidResponse }
+                } while cursor != nil
+                projects = result.values.sorted { $0.id < $1.id }
+            } catch {
+                guard !Task.isCancelled else { return }
+                projects = []
+                self.error = PadConnection.explain(error)
+            }
+            loading = false
+        }
+    }
+}
+
+struct PadSharedHostDirectory: View {
+    let connection: PadConnection
+    let host: ClientSharedHost
+    @State private var listing: ClientProjectDirectory?
+    @State private var path: String?
+    @State private var retry = 0
+    @State private var error: String?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let error {
+                    Text(error)
+                    Button("重试") { retry += 1 }
+                } else if let listing {
+                    DirectoryPathLabel(listing.path)
+                    if let parent = listing.parent { Button("上一级") { path = parent } }
+                    ForEach(listing.directories, id: \.self) { name in
+                        Button { path = (listing.path as NSString).appendingPathComponent(name) } label: {
+                            DirectoryPathLabel(name)
+                        }
+                    }
+                } else { ProgressView() }
+            }
+            .navigationTitle(host.name)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .task(id: [path ?? "", String(retry)]) {
+                listing = nil
+                error = nil
+                do {
+                    let transport = try await connection.transport().readOnlyTransport(to: host)
+                    let result = try await ClientSessionAPI(transport: transport).browseProjectDirectory(path)
+                    try Task.checkCancellation()
+                    listing = result
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    self.error = PadConnection.explain(error)
+                }
+            }
+        }
+    }
+}
+
+/// A project opened from the cross-host list keeps its own selection, command
+/// receipts, timeline and inventory throughout the life of the presentation.
+struct PadHostProjectWorkspace: View {
+    let connection: PadConnection
+    let project: ClientProject?
+    let hostName: String
+    @State private var workspace = PadWorkspace()
+    @State private var controls = PadControlStore()
+    @State private var controlTab: PadTab?
+    @State private var openRequest = 0
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                VStack(alignment: .leading) {
+                    Text(project?.name ?? "新建会话").font(.headline).lineLimit(1)
+                    Text(hostName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+                Button("完成") { dismiss() }
+            }.padding(.horizontal).padding(.vertical, 8)
+            WorkspaceView(connection: connection, workspace: workspace, compactOpenSessionRequest: openRequest,
+                onCompactRootChange: { _ in }, onOpenWorktrees: { controlTab = .worktrees },
+                onOpenAutomation: { id in controlTab = controls.selectAutomation(id: id) }, focusedProject: project, startInCreation: project == nil)
+        }
+        .sheet(isPresented: Binding(get: { controlTab != nil }, set: { if !$0 { controlTab = nil } })) {
+            if let tab = controlTab {
+                PadControlView(tab: tab, connection: connection, store: controls, openSession: { id in
+                    controlTab = nil
+                    workspace.selection = id
+                    openRequest += 1
+                })
+                .task { controls.activate(tab, connection: connection) }
+            }
+        }
+        .onChange(of: workspace.controlRevision) {
+            if !workspace.controlPages.isEmpty { controls.apply(workspace.controlPages) }
+            else if let snapshot = workspace.directControlSnapshot { controls.apply(snapshot) }
+            else { controls.invalidate(connection) }
+        }
+        .onChange(of: scenePhase) {
+            workspace.messageDeliverySceneChanged(active: scenePhase == .active, connection: connection)
+            if scenePhase == .active { connection.requestRealtimeRecovery() }
+            else { controls.pause() }
+        }
+        .task { await connection.monitorNetwork() }
+        .task(id: connection.recoveryRevision) {
+            guard connection.networkAvailable, connection.recoveryBlockedMessage == nil else { return }
+            await workspace.runRealtime(connection, ownsGlobalNotifications: false)
+        }
+        .task(id: scenePhase == .active ? workspace.reconciliationKey(connection) : nil) {
+            if scenePhase == .active { await workspace.reconcileAutomatically(connection) }
+        }
+        .onChange(of: workspace.deliveryKey(connection), initial: true) {
+            workspace.scheduleMessageDelivery(connection)
+        }
     }
 }

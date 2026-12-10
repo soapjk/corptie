@@ -735,14 +735,7 @@ struct SettingsView: View {
     }
 
     private func addTrustedWorkspace() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = true
-        panel.canCreateDirectories = false
-        panel.prompt = L10n("Add Workspace")
-        guard panel.runModal() == .OK else { return }
-        for url in panel.urls {
+        for url in LocalDirectoryPicker.choose(prompt: L10n("Add Workspace"), multiple: true, allowCreation: false) {
             WorkspaceAccessStore.shared.authorize(url)
             let path = url.standardizedFileURL.path
             if !draft.gateway.trustedWorkspaces.contains(path) {
@@ -829,14 +822,8 @@ struct SettingsView: View {
     }
 
     private func chooseDataRoot() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        panel.canCreateDirectories = true
-        panel.directoryURL = URL(fileURLWithPath: draft.dataRoot.isEmpty ? defaultDataRoot : draft.dataRoot)
-
-        if panel.runModal() == .OK, let url = panel.url {
+        let start = URL(fileURLWithPath: draft.dataRoot.isEmpty ? defaultDataRoot : draft.dataRoot)
+        if let url = LocalDirectoryPicker.choose(startingAt: start, allowCreation: true).first {
             WorkspaceAccessStore.shared.authorize(url)
             draft.dataRoot = url.path
         }

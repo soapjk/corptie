@@ -106,6 +106,8 @@ struct SSHWorkspaceHTTPClient: SSHWorkspaceAPI {
 /// Local configuration only. Saving does not connect, copy a repository, or start an Agent.
 struct SSHWorkspaceSetupView: View {
     @Binding var workspaceId: String?
+    var hostSetup = false
+    @State private var backendStatus: String?
     @Environment(\.dismiss) private var dismiss
     @State private var connections: [SSHConnectionResource] = []
     @State private var aliases: [String] = []
@@ -122,7 +124,7 @@ struct SSHWorkspaceSetupView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(L10n("SSH 远程 Workspace")).font(.title3.bold())
+            Text(hostSetup ? L10n("SSH 项目主机") : L10n("SSH 远程 Workspace")).font(.title3.bold())
             Form {
                 Picker(L10n("SSH 连接"), selection: $selectedConnection) {
                     Text(L10n("请选择连接")).tag("")
@@ -131,11 +133,13 @@ struct SSHWorkspaceSetupView: View {
                     }
                 }
                 .accessibilityIdentifier("ssh.workspace.connection")
-                TextField(L10n("远端仓库绝对根目录"), text: $rootPath, prompt: Text("/home/user/project"))
-                    .accessibilityIdentifier("ssh.workspace.root")
-                Text(L10n("目录是命令工作目录，不是安全沙箱。项目和 Worktree 保留在远端，Provider 与认证保留在本机。"))
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                if !hostSetup {
+                    TextField(L10n("远端仓库绝对根目录"), text: $rootPath, prompt: Text("/home/user/project"))
+                        .accessibilityIdentifier("ssh.workspace.root")
+                    Text(L10n("目录是命令工作目录，不是安全沙箱。项目和 Worktree 保留在远端，Provider 与认证保留在本机。"))
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 DisclosureGroup(L10n("添加已有 OpenSSH 连接")) {
                     connectionForm
                 }
@@ -143,9 +147,13 @@ struct SSHWorkspaceSetupView: View {
             .formStyle(.grouped)
             .disabled(isBusy)
 
-            Text(L10n("保存仅记录本机配置。尚未验证远端仓库、Provider 工具路由和进程管理，暂不能用于项目执行。"))
-                .font(.callout).foregroundStyle(.secondary)
-                .accessibilityIdentifier("ssh.workspace.availability")
+            if hostSetup {
+                if let backendStatus { Text(backendStatus) }
+            } else {
+                Text(L10n("保存仅记录本机配置。尚未验证远端仓库、Provider 工具路由和进程管理，暂不能用于项目执行。"))
+                    .font(.callout).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("ssh.workspace.availability")
+            }
             if let errorMessage {
                 Text(errorMessage).font(.callout).foregroundStyle(.red).textSelection(.enabled)
             }
@@ -154,17 +162,31 @@ struct SSHWorkspaceSetupView: View {
                 Spacer()
                 Button(L10n("取消")) { operation?.cancel(); dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button(L10n("保存配置")) { run(saveWorkspace) }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(isBusy || selectedConnection.isEmpty || !rootPath.hasPrefix("/"))
-                    .accessibilityIdentifier("ssh.workspace.save")
+                if hostSetup {
+                    Button(L10n("测试主机连接")) { run(checkBackend) }
+                        .disabled(isBusy || selectedConnection.isEmpty)
+                } else {
+                    Button(L10n("保存配置")) { run(saveWorkspace) }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(isBusy || selectedConnection.isEmpty || !rootPath.hasPrefix("/"))
+                        .accessibilityIdentifier("ssh.workspace.save")
+                }
             }
         }
         .padding(24)
         .frame(width: 560)
         .task { await loadConnections() }
         .onDisappear { operation?.cancel() }
+        .onChange(of: selectedConnection) { _, _ in backendStatus = nil }
         .onChange(of: selectedAlias) { _, _ in inspection = nil; selectedFingerprint = "" }
+    }
+
+    @MainActor private func checkBackend() async throws {
+        struct Health: Decodable { let ready: Bool; let version: String }
+        backendStatus = nil
+        let health: Health = try await SSHWorkspaceHTTPClient().request("ssh/connections/backend-health",
+            input: ["connectionId": selectedConnection])
+        backendStatus = health.ready ? "Corptie " + health.version + " · " + L10n("主机已就绪") : L10n("主机正在初始化")
     }
 
     private var connectionForm: some View {

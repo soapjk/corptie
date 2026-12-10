@@ -1,0 +1,143 @@
+import http from "node:http";
+import { mkdtemp, rm } from "node:fs/promises";
+import { once } from "node:events";
+import { join } from "node:path";
+import { deviceError } from "./clientDeviceAuthority.mjs";
+
+// Only the OS account that owns the Corptie service can enter this private
+// directory. The SSH operation never handles the target's admin credential.
+export async function ownerEndpoint({ enroll, incoming, revoke }) {
+  const directory = await mkdtemp("/tmp/corptie-enroll-");
+  const socketPath = join(directory, "owner.sock");
+  const server = http.createServer({ requestTimeout: 5000, headersTimeout: 5000 }, async (req, res) => {
+    try {
+      if (req.method === "GET" && req.url === "/grants" && !req.headers.origin) {
+        res.end(JSON.stringify(incoming()));
+        return;
+      }
+      if (req.method !== "POST" || !["/grant", "/revoke"].includes(req.url) || req.headers.origin) throw deviceError("HOST_ACCESS_DENIED", 403);
+      const chunks = [];
+      let length = 0;
+      for await (const chunk of req) {
+        if ((length += chunk.length) > 4096) throw deviceError("HOST_GRANT_INVALID", 400);
+        chunks.push(chunk);
+      }
+      const action = req.url === "/grant" ? enroll : revoke;
+      const result = await action(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      res.writeHead(200); res.end(JSON.stringify(result));
+    } catch (error) { res.writeHead(error.status ?? 400); res.end(JSON.stringify({ code: error.code ?? "HOST_GRANT_INVALID" })); }
+  });
+  server.maxConnections = 8;
+  try { server.listen(socketPath); await once(server, "listening"); }
+  catch (error) { await rm(directory, { recursive: true, force: true }); throw error; }
+  server.unref();
+  return { socketPath, async close() {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    await rm(directory, { recursive: true, force: true });
+  } };
+}
+
+export const enrollmentProgram = `import http.client, json, os, socket, stat, sys
+data = json.load(sys.stdin)
+client = http.client.HTTPConnection("127.0.0.1", 47321, timeout=8)
+client.request("GET", "/client/v1/host-grants/owner-endpoint")
+response = client.getresponse()
+if response.status != 200: raise RuntimeError("unsupported")
+path = json.loads(response.read(2048))["socketPath"]
+directory = os.path.dirname(path)
+owner = os.lstat(directory)
+if os.path.dirname(directory) != "/tmp" or not os.path.basename(directory).startswith("corptie-enroll-") or os.path.basename(path) != "owner.sock" or not stat.S_ISDIR(owner.st_mode) or owner.st_uid != os.getuid() or owner.st_mode & 0o077 or not stat.S_ISSOCK(os.lstat(path).st_mode): raise RuntimeError("owner mismatch")
+conn = http.client.HTTPConnection("localhost", timeout=8)
+conn.sock = socket.socket(socket.AF_UNIX)
+conn.sock.settimeout(8)
+conn.sock.connect(path)
+conn.request("POST", "/grant", json.dumps(data), {"Content-Type":"application/json"})
+response = conn.getresponse()
+print(json.dumps({"status":response.status,"body":json.loads(response.read(4096))}))
+`;
+
+const reads = [
+  /^\/client\/v1\/(projects|tasks|sessions|me|events|capabilities|search|settings\/project-directories|provider-settings\/task-creation)$/,
+  /^\/client\/v2\/events$/,
+  /^\/client\/v1\/(projects|chats)\/create$/,
+  /^\/client\/v1\/projects\/[^/]+\/(avatar|discussion|management|task-hierarchy)$/,
+  /^\/client\/v1\/tasks\/[^/]+\/management$/,
+  /^\/client\/v1\/sessions\/[^/]+\/(messages|capabilities|composer|tasks|task-startup|images|quick-messages|conversation-commands|usage|detail|detail\/(events|capabilities)|preparation)$/,
+  /^\/client\/v1\/commands\/[a-zA-Z0-9_-]{8,128}$/
+];
+const writes = [
+  /^\/client\/v1\/(projects\/(create|browse-directory)|chats\/create)$/,
+  /^\/client\/v1\/projects\/[^/]+\/discussion$/,
+  /^\/client\/v1\/sessions\/[^/]+\/(messages|message-deliveries|stop|tasks|read-receipt|image-uploads)$/
+];
+
+export function workspacePath(method, raw) {
+  if (typeof raw !== "string" || raw.length > 16384 || /[\\#\x00-\x20]/.test(raw)) return false;
+  const path = raw.split("?")[0];
+  if (path.split("/").some(s => {
+    try { const value = decodeURIComponent(s); return value === "." || value === ".." || /[\/\\%\x00-\x1f]/.test(value); }
+    catch { return true; }
+  })) return false;
+  if (["GET", "PUT", "DELETE"].includes(method) && /^\/client\/v1\/sessions\/[^/]+\/image-uploads\/[a-zA-Z0-9_-]{8,128}$/.test(path)) return true;
+  const routes = method === "GET" ? reads : method === "POST" ? writes : [];
+  return routes.some(pattern => pattern.test(path));
+}
+
+const pick = (headers, names) => Object.fromEntries(names.filter(n => headers[n] !== undefined).map(n => [n, headers[n]]));
+
+export async function proxyWorkspace({ req, res, route, path, open, authorize, head, track }) {
+  const upgrade = head !== undefined;
+  const headers = pick(req.headers, ["accept","content-type","range","if-range","if-none-match","last-event-id","x-corptie-request-id"]);
+  if (upgrade) {
+    if (req.headers["sec-websocket-protocol"] !== "corptie.session.v1" || req.headers.upgrade?.toLowerCase() !== "websocket") {
+      throw deviceError("HOST_PROTOCOL_INVALID", 400);
+    }
+    Object.assign(headers, pick(req.headers, ["sec-websocket-key","sec-websocket-version","sec-websocket-protocol"]));
+    headers.upgrade = "websocket"; headers.connection = "Upgrade";
+  }
+  Object.assign(headers, { "x-corptie-host-key": route.key, "x-corptie-target-host": route.hostId,
+    "x-corptie-gateway": route.gatewayId, "x-corptie-device": route.deviceId });
+  const socket = await open(route);
+  if (res.destroyed) { socket.destroy(); return; }
+  try { authorize(); } catch (error) { socket.destroy(); throw error; }
+  const agent = new http.Agent({ keepAlive: false });
+  agent.createConnection = () => socket;
+  const upstream = http.request({ host: "127.0.0.1", port: 47321, path, method: req.method, headers, agent });
+  const deadline = setTimeout(() => upstream.destroy(new Error("Target response timed out")), 30000);
+  deadline.unref();
+  const close = () => {
+    clearTimeout(deadline);
+    upstream.destroy();
+    socket.destroy();
+    agent.destroy();
+  };
+  const revoke = () => { res.destroy(); close(); };
+  track(revoke, res);
+  res.once("close", close);
+  upstream.once("error", () => {
+    clearTimeout(deadline);
+    if (res.destroyed) return;
+    if (upgrade || res.headersSent) res.destroy();
+    else { res.writeHead(502, { "content-type": "application/json" }); res.end('{"code":"HOST_CONNECTION_LOST"}'); }
+  });
+  upstream.once("response", response => {
+    clearTimeout(deadline);
+    if (upgrade) { response.destroy(); return revoke(); }
+    try { authorize(); } catch { response.destroy(); return revoke(); }
+    res.writeHead(response.statusCode, pick(response.headers, ["content-type","content-length","etag","content-range","accept-ranges","cache-control","x-corptie-image-variant","x-corptie-revision"]));
+    res.flushHeaders(); response.on("error", revoke); response.pipe(res);
+  });
+  upstream.once("upgrade", (response, remote, remaining) => {
+    clearTimeout(deadline);
+    try { authorize(); } catch { remote.destroy(); return revoke(); }
+    const handshake = pick(response.headers, ["upgrade","connection","sec-websocket-accept","sec-websocket-protocol"]);
+    res.write("HTTP/1.1 101 Switching Protocols\r\n" + Object.entries(handshake).map(([k,v]) => k + ": " + v).join("\r\n") + "\r\n\r\n");
+    if (remaining.length) res.write(remaining);
+    if (head.length) remote.write(head);
+    remote.on("error", revoke); res.on("error", close);
+    remote.once("close", () => res.destroy());
+    remote.pipe(res); res.pipe(remote);
+  });
+  if (upgrade) upstream.end(); else req.pipe(upstream);
+}

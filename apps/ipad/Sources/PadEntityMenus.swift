@@ -167,7 +167,7 @@ struct PadCreateProjectSheet: View {
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
                         Button("打开目录") { Task { await browse(pathInput.isEmpty ? nil : pathInput) } }
                         if let directory {
-                            Text(directory.path).font(.caption).textSelection(.enabled)
+                            DirectoryPathLabel(directory.path).font(.caption).textSelection(.enabled)
                             if let parent = directory.parent {
                                 Button("上一级") { Task { await browse(parent) } }
                             }

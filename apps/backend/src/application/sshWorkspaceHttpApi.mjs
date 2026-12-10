@@ -1,7 +1,7 @@
 import { RemoteWorkspaceError } from "../runtime/sshWorkspaceTransport.mjs";
 
 /** Configuration stays local; only an explicit /probe POST contacts the saved host. */
-export async function handleSshWorkspaceHttpRequest({ request, response, url, connections, repository, probes }) {
+export async function handleSshWorkspaceHttpRequest({ request, response, url, connections, repository, probes, transport }) {
   if (!url.pathname.startsWith("/ssh/")) return false;
   const send = (status, body) => {
     response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
@@ -26,6 +26,23 @@ export async function handleSshWorkspaceHttpRequest({ request, response, url, co
       throw error("SSH_CONTENT_TYPE_REQUIRED", "JSON content type is required.", 415);
     }
     const input = await readInput(request);
+    if (url.pathname === "/ssh/connections/backend-health") {
+      fields(input, ["connectionId"]);
+      const saved = await repository.connection(input.connectionId);
+      if (!saved) throw error("SSH_CONNECTION_NOT_FOUND", "找不到已保存的 SSH 连接。", 404);
+      const result = await transport.execute({ connectionRef: saved.connectionId,
+        expectedHostIdentity: saved.hostIdentity, cwd: "/",
+        argv: ["curl", "--disable", "--noproxy", "*", "--fail", "--silent", "--max-time", "5", "http://127.0.0.1:47321/health"] });
+      let health;
+      if (result.state === "completed" && result.exitCode === 0) {
+        try { health = JSON.parse(result.stdout); } catch { /* Invalid response from the target. */ }
+      }
+      if (health?.service !== "corptie-backend" || health.ok !== true) {
+        throw error("SSH_BACKEND_UNAVAILABLE", "通过 SSH 检查 Corptie 后端失败，请检查 SSH 连接与远端服务。", 503);
+      }
+      send(200, { ready: health.storeReady === true, version: String(health.version ?? "").slice(0, 80) });
+      return true;
+    }
     const probeMatch = /^\/ssh\/workspaces\/(workspace:[a-f0-9-]+)\/probe$/u.exec(url.pathname);
     if (probeMatch) {
       fields(input, []);

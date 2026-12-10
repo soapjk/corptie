@@ -1,7 +1,71 @@
 import SwiftUI
 import CorptieClientCore
 
-/// Shared by Mac, iPhone and iPad; no networking, timers or local persistence.
+public enum DeviceConnectionRoute: String {
+    case ssh, cloud, lan, relay
+
+    var icon: String {
+        switch self {
+        case .relay: "point.3.connected.trianglepath.dotted"
+        case .ssh: "terminal"
+        case .cloud: "icloud"
+        case .lan: "network"
+        }
+    }
+
+    var label: LocalizedStringKey {
+        switch self {
+        case .relay: "经主机转接"
+        case .ssh: "SSH"
+        case .cloud: "Corptie Cloud"
+        case .lan: "局域网"
+        }
+    }
+}
+
+/// The caller supplies only verified active routes and actions supported by its transport.
+public struct ConnectedDeviceRow<Actions: View>: View {
+    private let name: String
+    private let status: String
+    private let route: DeviceConnectionRoute?
+    private let actions: Actions
+    private let connect: (() -> Void)?
+    private let hasActions: Bool
+
+    public init(_ name: String, status: String, route: DeviceConnectionRoute? = nil,
+                hasActions: Bool = true, connect: (() -> Void)? = nil, @ViewBuilder actions: () -> Actions) {
+        self.name = name
+        self.status = status
+        self.route = route
+        self.hasActions = hasActions
+        self.connect = connect
+        self.actions = actions()
+    }
+
+    public var body: some View {
+        HStack {
+            if let connect {
+                Button(action: connect) { Text(name).lineLimit(1) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("连接 \(name)")
+            } else {
+                Text(name).lineLimit(1)
+            }
+            if let route {
+                Image(systemName: route.icon).font(.caption).foregroundStyle(.secondary)
+                    .accessibilityLabel(Text(route.label)).help(Text(route.label))
+            }
+            Spacer(minLength: 8)
+            Text(status).font(.caption).foregroundStyle(.secondary)
+            if hasActions {
+                Menu { actions } label: { Image(systemName: "ellipsis.circle") }
+                    .menuIndicator(.hidden)
+                    .accessibilityLabel("管理设备 \(name)")
+            }
+        }
+    }
+}
+
 public struct CloudDeviceRow: View {
     private let device: CloudDevice
     private let isCurrentDevice: Bool
@@ -24,47 +88,13 @@ public struct CloudDeviceRow: View {
     }
 
     public var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: device.kind == .mac ? "desktopcomputer" : "ipad.and.iphone")
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                if let connect, !isConnected {
-                    Button(action: connect) { Text(device.displayName).foregroundStyle(.primary) }
-                        .buttonStyle(.plain)
-                        .disabled(busy)
-                        .accessibilityLabel("连接 \(device.displayName)")
-                } else {
-                    Text(device.displayName)
-                }
-                if isCurrentDevice {
-                    Text(device.kind == .mac ? "此 Mac" : "此设备")
-                        .font(.caption).foregroundStyle(.secondary)
-                } else if isConnected {
-                    Text("当前连接").font(.caption).foregroundStyle(.secondary)
-                }
-                Text("注册于 \(device.createdAt.formatted(date: .abbreviated, time: .shortened))")
-                    .font(.caption).foregroundStyle(.secondary)
-                Text("最近联系 \(device.lastSeenAt.formatted(date: .abbreviated, time: .shortened))")
-                    .font(.caption).foregroundStyle(.secondary)
-                if hasDuplicateName {
-                    Text("设备编号 \(String(device.id.uuidString.prefix(8)))")
-                        .font(.caption.monospaced()).foregroundStyle(.secondary)
-                }
-            }
-            Spacer(minLength: 8)
-            if !isCurrentDevice {
-                Menu {
-                    Button("移除设备…", role: .destructive, action: remove)
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .frame(minWidth: 28, minHeight: 28)
-                }
-                .menuIndicator(.hidden)
-                .disabled(busy)
-                .accessibilityLabel("管理设备 \(device.displayName)")
-            }
-        }
+        let name = hasDuplicateName ? device.displayName + " · " + String(device.id.uuidString.prefix(8)) : device.displayName
+        ConnectedDeviceRow(String(name), status: isCurrentDevice ? "本机" : (isConnected ? "已连接" : "已注册"),
+                           route: isConnected ? .cloud : nil, hasActions: !isCurrentDevice,
+                           connect: isCurrentDevice || isConnected ? nil : connect) {
+            if let connect, !isConnected { Button("连接", action: connect) }
+            Button("移除账号设备…", role: .destructive, action: remove)
+        }.disabled(busy)
     }
 }
 

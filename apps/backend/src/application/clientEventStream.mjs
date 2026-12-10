@@ -109,12 +109,12 @@ export class ClientEventStream {
     this.control = false;
     for (const client of this.clients) if (client.version !== 2) client.write("invalidate", payload);
   }
-  attach(response, authenticate) {
+  attach(response, authenticate, route = null) {
     const identity = authenticate();
     response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store, no-transform", "x-accel-buffering": "no" });
     response.flushHeaders?.();
     const close = () => { clearInterval(heartbeat); this.clients.delete(client); if (!response.destroyed) response.destroy(); };
-    const client = { deviceId: identity.deviceId, close, write: (event, payload) => {
+    const client = { deviceId: identity.deviceId, route, close, write: (event, payload) => {
       try {
         authenticate();
         if (response.writableLength > 65536 || !response.write(`id: ${++this.sequence}\nevent: ${event}\ndata: ${clientSafeJSONStringify(payload)}\n\n`)) close();
@@ -127,9 +127,9 @@ export class ClientEventStream {
     client.write("reset", { schemaVersion: 1, inventory: true, control: true, sessions: [], allSessions: true });
   }
 
-  attachV2(response, authenticate, { sessionId = null, stateRevision = 0, timelineRevision = 0,
+  attachV2(response, authenticate, { route = null, sessionId = null, stateRevision = 0, timelineRevision = 0,
     pagedInventory = false, timelineRevisions = {}, backgroundTimelineLimit = null, timelineCoalescing = false, operationNotifications = false,
-    quickMessageNotifications = false, automationNotifications = false, automationCursor = null } = {}) {
+    quickMessageNotifications = false, automationNotifications = false, automationCursor = null, workspaceOnly = false } = {}) {
     const identity = authenticate();
     response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8",
       "cache-control": "no-store, no-transform", "x-accel-buffering": "no" });
@@ -144,10 +144,12 @@ export class ClientEventStream {
     };
     const client = {
       version: 2,
+      route,
       pagedInventory,
-      operationNotifications,
-      quickMessageNotifications,
-      automationNotifications,
+      workspaceOnly,
+      operationNotifications: !workspaceOnly && operationNotifications,
+      quickMessageNotifications: !workspaceOnly && quickMessageNotifications,
+      automationNotifications: !workspaceOnly && automationNotifications,
       automationCursor,
       automationRecovery: true,
       closed: false,
@@ -203,7 +205,7 @@ export class ClientEventStream {
     this.clients.add(client);
     response.once("close", close);
     client.write("stream-ready", { schemaVersion: 2, pushPayloads: true,
-      ...(this.automationNotifications ? { automationNotifications: true } : {}),
+      ...(!workspaceOnly && this.automationNotifications ? { automationNotifications: true } : {}),
       backgroundTimelines: true, eventRecovery: "server-snapshot" });
     this.#enqueue(client, async () => {
       if (client.operationNotifications && this.operationNotices) {
@@ -378,6 +380,7 @@ export class ClientEventStream {
   }
 
   async #pushControl(client, kinds = ["agents", "skills", "repositories", "automations"]) {
+    if (client.workspaceOnly) return;
     const identity = client.authenticate();
     if (client.automationNotifications && this.automationNotifications) {
       let batch;

@@ -2,33 +2,84 @@ import SwiftUI
 import CorptieClientCore
 
 public struct ProjectDirectorySettingsSection: View {
+    private let chooseLocalDirectories: (() -> [URL])?
     private let api: () async throws -> ClientSessionAPI
-    @State private var draft = ""
+    @State private var draft: [String] = []
+    @State private var enteringPath = false
+    @State private var input = ""
     @State private var saved: [String] = []
     @State private var busy = false
     @State private var error: String?
 
-    public init(api: @escaping () async throws -> ClientSessionAPI) {
+    public init(chooseLocalDirectories: (() -> [URL])? = nil, api: @escaping () async throws -> ClientSessionAPI) {
+        self.chooseLocalDirectories = chooseLocalDirectories
         self.api = api
-    }
-
-    private var paths: [String] {
-        draft.components(separatedBy: .newlines).filter { !$0.isEmpty }
     }
 
     public var body: some View {
         Section("项目目录") {
-            Text("已授权的客户端可以在以下目录中选择项目。每行填写一个主机上的绝对路径，首行是默认起点。")
-                .font(.caption).foregroundStyle(.secondary)
-            TextEditor(text: $draft).frame(minHeight: 65)
-                .disabled(busy || saved.isEmpty)
-            Button("保存目录范围") { Task { await update(save: true) } }
-                .disabled(busy || saved.isEmpty || paths.isEmpty || paths == saved)
+            ForEach(draft, id: \.self) { path in
+                HStack {
+                    DirectoryPathLabel(path)
+                    Spacer()
+                    if path == draft.first { Text("默认").font(.caption).foregroundStyle(.secondary) }
+                    Menu {
+                        if path != draft.first {
+                            Button("设为默认目录") {
+                                draft.removeAll { $0 == path }
+                                draft.insert(path, at: 0)
+                            }
+                        }
+                        Button("移除目录", role: .destructive) { draft.removeAll { $0 == path } }
+                            .disabled(draft.count == 1)
+                    } label: { Image(systemName: "ellipsis.circle") }
+                    .fixedSize()
+                    .accessibilityLabel(Text("目录操作") + Text(verbatim: " " + path))
+                }
+            }
+            HStack {
+                Menu("添加目录") {
+                    if let chooseLocalDirectories {
+                        Button("选择本机文件夹…") {
+                            for url in chooseLocalDirectories() { append(url.path) }
+                        }
+                    }
+                    Button("输入主机路径…") { enteringPath = true }
+                }
+                .disabled(saved.isEmpty)
+                Spacer()
+                if busy { ProgressView().controlSize(.small) }
+                if draft != saved {
+                    Button("取消") { draft = saved }
+                    Button("保存") { Task { await update(save: true) } }
+                }
+            }
+            if enteringPath {
+                HStack {
+                    TextField("主机上的绝对路径", text: $input)
+                        .onSubmit { acceptInput() }
+                    Button("添加", action: acceptInput).disabled(!input.hasPrefix("/"))
+                    Button("取消") { input = ""; enteringPath = false }
+                }
+            }
             if let error {
                 Text(error).foregroundStyle(.red)
                 if saved.isEmpty { Button("重新加载") { Task { await update(save: false) } } }
             }
-        }.task { await update(save: false) }
+        }
+        .disabled(busy)
+        .task { await update(save: false) }
+    }
+
+    private func append(_ path: String) {
+        if !draft.contains(path) { draft.append(path) }
+    }
+
+    private func acceptInput() {
+        guard input.hasPrefix("/") else { return }
+        append(input)
+        input = ""
+        enteringPath = false
     }
 
     @MainActor private func update(save: Bool) async {
@@ -38,10 +89,10 @@ public struct ProjectDirectorySettingsSection: View {
         do {
             let client = try await api()
             let result: [String]
-            if save { result = try await client.saveProjectDirectoryRoots(paths) }
+            if save { result = try await client.saveProjectDirectoryRoots(draft) }
             else { result = try await client.projectDirectoryRoots() }
             saved = result
-            draft = result.joined(separator: "\n")
+            draft = result
             error = nil
         } catch { self.error = error.localizedDescription }
     }

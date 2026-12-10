@@ -133,6 +133,9 @@ struct PadAppShell: View {
         // Task only changes the local timeline projection; it must never tear
         // down the connection and request another bootstrap snapshot.
         .task { await connection.monitorNetwork() }
+        .task(id: [connection.automationNotificationScope, String(connection.recoveryRevision), String(scenePhase == .active)]) {
+            if scenePhase == .active { await connection.observeSharedHosts() }
+        }
         .onChange(of: workspace.deliveryKey(connection), initial: true) {
             workspace.scheduleMessageDelivery(connection)
         }
@@ -818,73 +821,124 @@ private struct PadDeviceSettingsView: View {
     let disconnected: () -> Void
     @State private var cloudRevocation: CloudDevice?
 
+    private struct Host: Identifiable {
+        let id: String
+        let address: String
+    }
+    @State private var pairing: PadConnection?
+    @State private var inspectedHost: Host?
+    @State private var sharedDirectory: ClientSharedHost?
+    @State private var removingShare: ClientSharedHost?
+    @State private var shareError: String?
+    @State private var showDetails = false
+    @State private var showAccount = false
+
     var body: some View {
         Form {
-            if connection.connected {
-                ProjectDirectorySettingsSection {
-                    try ClientSessionAPI(transport: connection.transport())
-                }.id(connection.automationNotificationScope)
-            }
-            Section("连接的主机") {
-                LabeledContent("连接方式", value: connection.connectedThroughCloud ? "Corptie Cloud · 账号连接" : "局域网连接")
-                if connection.connectedThroughCloud, let name = connection.connectedCloudMacName {
-                    LabeledContent("当前 Mac", value: name)
-                } else {
-                    LabeledContent("地址", value: connection.address)
-                    LabeledContent("服务器", value: connection.serverID)
-                }
+            Section("设备") {
                 let status = PadServerConnectionStatus.resolve(
                     hasPairing: connection.connected,
                     realtimeConnected: workspace.realtimeConnected,
                     hasInterrupted: workspace.realtimePausedAt != nil
                 )
-                Label(status == .connected ? workspace.liveStatus : status.title,
-                      systemImage: status == .connected ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                    .foregroundStyle(workspace.realtimeConnected ? Color.green : Color.secondary)
+                if connection.connected {
+                    let name = connection.connectedCloudMacName ?? connection.address
+                    ConnectedDeviceRow(name, status: status == .connected ? "已连接" : status.title,
+                                       route: status == .connected ? (connection.connectedThroughCloud ? .cloud : .lan) : nil) {
+                        Button("设备详情") { showDetails = true }
+                        Button("断开连接") {
+                            connection.disconnect()
+                            disconnected()
+                        }.disabled(connection.busy)
+                    }
+                }
+                ForEach(PadPairedHosts.shared.addresses.keys.sorted().filter { $0 != connection.serverID }, id: \.self) { id in
+                    if let address = PadPairedHosts.shared.addresses[id] {
+                        ConnectedDeviceRow(address, status: "已配对") {
+                            Button("设备详情") { inspectedHost = Host(id: id, address: address) }
+                            if let shared = connection.sharedHosts.first(where: { $0.id == UUID(uuidString: id) }) {
+                                Button("经网关浏览目录") { sharedDirectory = shared }
+                                Button("移除转接路径…", role: .destructive) { removingShare = shared }
+                            }
+                        }
+                    }
+                }
+                ForEach(connection.sharedHosts.filter { shared in
+                    !PadPairedHosts.shared.addresses.keys.contains { UUID(uuidString: $0) == shared.id }
+                }) { shared in
+                    ConnectedDeviceRow(shared.name, status: "经由 " + (connection.connectedCloudMacName ?? connection.address),
+                                       route: .relay) {
+                        Button("浏览项目目录") { sharedDirectory = shared }
+                        Button("移除转接路径…", role: .destructive) { removingShare = shared }
+                    }
+                }
+                if let shareError { Text(shareError).foregroundStyle(.secondary) }
+                Menu("连接新设备") {
+                    Button("局域网配对…") { pairing = PadConnection(additionalHost: true) }
+                    Button("通过 Cloud 账号连接…") { showAccount = true }
+                }
             }
-            if connection.cloudSignedIn {
-                Section {
-                    let macs = connection.cloudDevices.filter { $0.kind == .mac && $0.revokedAt == nil }
-                    ForEach(macs) { mac in
-                        CloudDeviceRow(device: mac, isCurrentDevice: false,
-                            isConnected: connection.connectedCloudMacID == mac.id,
-                            hasDuplicateName: macs.filter { $0.displayName == mac.displayName }.count > 1,
+            if connection.connected {
+                DisclosureGroup("当前主机详情", isExpanded: $showDetails) {
+                    if !connection.connectedThroughCloud {
+                        LabeledContent("地址", value: connection.address)
+                        LabeledContent("服务器", value: connection.serverID)
+                    }
+                    ProjectDirectorySettingsSection {
+                        try ClientSessionAPI(transport: connection.transport())
+                    }.id(connection.automationNotificationScope)
+                }
+            }
+            DisclosureGroup("连接与账号", isExpanded: $showAccount) {
+                if connection.cloudSignedIn {
+                    let candidates = connection.cloudDevices.filter {
+                        $0.revokedAt == nil && $0.id != connection.cloudCurrentDeviceID
+                    }
+                    ForEach(candidates) { device in
+                        CloudDeviceRow(device: device, isCurrentDevice: false,
+                            isConnected: connection.connectedThroughCloud && connection.connectedCloudMacID == device.id && workspace.realtimeConnected,
+                            hasDuplicateName: candidates.filter { $0.displayName == device.displayName }.count > 1,
                             busy: connection.busy,
-                            connect: { Task { await connection.connectCloud(to: mac) } },
-                            remove: { cloudRevocation = mac })
+                            connect: device.kind == .mac ? { Task { await connection.connectCloud(to: device) } } : nil,
+                            remove: { cloudRevocation = device })
                     }
-                    let mobileDevices = connection.cloudDevices.filter { $0.kind == .mobile && $0.revokedAt == nil }
-                    ForEach(mobileDevices) { device in
-                        CloudDeviceRow(device: device,
-                            isCurrentDevice: device.id == connection.cloudCurrentDeviceID,
-                            hasDuplicateName: mobileDevices.filter { $0.displayName == device.displayName }.count > 1,
-                            busy: connection.busy, remove: { cloudRevocation = device })
-                    }
-                    if !connection.cloudNotice.isEmpty {
-                        Text(connection.cloudNotice).font(.callout).foregroundStyle(.secondary)
-                    }
+                    if !connection.cloudNotice.isEmpty { Text(connection.cloudNotice).foregroundStyle(.secondary) }
+                    Button("刷新设备列表") { Task { await connection.refreshCloudDevices() } }
                     Button("退出 Cloud 账号", role: .destructive) {
                         Task {
                             await connection.signOutCloud()
                             disconnected()
                         }
-                    }
-                    .disabled(connection.busy)
-                } header: {
-                    Text("Corptie Cloud 设备")
-                } footer: {
-                    Text("点击 Mac 名称即可连接；菜单可移除旧设备。最近联系时间不表示实时在线状态。移除设备需要最近重新验证账号。")
+                    }.disabled(connection.busy)
+                }
+                if !connection.cloudSignedIn {
+                    NavigationLink("登录 Corptie Cloud") { PairingView(connection: connection, cloudOnly: true) }
                 }
             }
-            Section {
-                Button("断开连接", role: .destructive) {
-                    connection.disconnect()
-                    disconnected()
+        }
+        .sheet(isPresented: Binding(get: { pairing != nil }, set: { if !$0 { pairing = nil } })) {
+            if let pairing { PairingView(connection: pairing, addingLANHost: true) }
+        }
+        .sheet(item: $sharedDirectory) { host in
+            PadSharedHostDirectory(connection: connection, host: host)
+        }
+        .onChange(of: connection.sharedHosts) { _, hosts in
+            if let sharedDirectory, !hosts.contains(sharedDirectory) { self.sharedDirectory = nil }
+        }
+        .sheet(item: $inspectedHost) { host in
+            PadPairedHostDetails(serverID: host.id, address: host.address)
+        }
+        .alert("移除本设备的转接路径？", isPresented: Binding(get: { removingShare != nil },
+            set: { if !$0 { removingShare = nil } }), presenting: removingShare) { host in
+            Button("取消", role: .cancel) { }
+            Button("移除", role: .destructive) {
+                Task {
+                    do { try await connection.removeSharedHost(host); shareError = nil }
+                    catch { shareError = PadConnection.explain(error) }
                 }
-                .disabled(connection.busy)
-            } footer: {
-                Text("此 iPad 已由你在 Mac 上扫码批准，使用与其他已批准客户端一致的功能权限。")
             }
+        } message: { host in
+            Text("移除后，如需再次经此网关访问 " + host.name + "，请在网关上重新共享。")
         }
         .alert("移除 Cloud 设备？", isPresented: Binding(
             get: { cloudRevocation != nil }, set: { if !$0 { cloudRevocation = nil } }
@@ -897,6 +951,37 @@ private struct PadDeviceSettingsView: View {
         } message: { device in
             CloudDeviceRemovalMessage(device: device,
                 disconnectsCurrentMac: device.id == connection.connectedCloudMacID)
+        }
+    }
+}
+
+private struct PadPairedHostDetails: View {
+    let serverID: String
+    let address: String
+    private var connection: PadConnection { PadPairedHosts.shared.session(id: serverID, address: address) }
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                LabeledContent("地址", value: address)
+                LabeledContent("服务器", value: serverID)
+                if connection.connected {
+                    ProjectDirectorySettingsSection {
+                        try ClientSessionAPI(transport: connection.transport())
+                    }
+                } else if connection.lanConnecting {
+                    ProgressView("正在验证主机…")
+                } else if !connection.lanConnectionNotice.isEmpty {
+                    Text(connection.lanConnectionNotice)
+                    Button("重试") { Task { await connection.connectIfNeeded() } }
+                }
+            }
+            .navigationTitle("设备详情")
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .task {
+                await connection.connectIfNeeded()
+            }
         }
     }
 }

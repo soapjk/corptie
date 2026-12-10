@@ -65,6 +65,23 @@ import CorptieClientCore
         #expect(store.items.isEmpty); #expect(store.error == nil); #expect(!store.loading)
     }
     #if os(macOS)
+    @Test func screenshotPreviewDecodesJPEGFromFileAndPagedBytes() async throws {
+        #expect(ResourceImagePreview.matches(mimeType: "image/jpeg", title: "全页截图"))
+        #expect(ResourceImagePreview.matches(mimeType: "application/octet-stream", title: "全页截图.JPG"))
+        let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 24, pixelsHigh: 96,
+            bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0))
+        let bytes = try #require(bitmap.representation(using: .jpeg, properties: [:]))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try bytes.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        for source in [ResourceImagePreview.Source.file(url), .bytes(bytes)] {
+            let image = await ResourceImagePreview.load(source)
+            #expect(image?.width == 24)
+            #expect(image?.height == 96)
+        }
+    }
+
     @Test func columnBackgroundsFillTheViewportAtDifferentSizes() throws {
         for size in [NSSize(width: 1200, height: 700), .init(width: 700, height: 900),
                      .init(width: 1000, height: 620)] {

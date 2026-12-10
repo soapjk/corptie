@@ -2,6 +2,7 @@ import SwiftUI
 import Observation
 import CorptieClientCore
 import UniformTypeIdentifiers
+import ImageIO
 import CryptoKit
 
 @MainActor @Observable
@@ -95,6 +96,7 @@ public struct ResourceBrowser: View {
     let openSession: (String) -> Void
     let revealFile: (@MainActor (ClientResourceFocus) async throws -> Void)?
     let openFile: (@MainActor (ClientResourceFocus) async throws -> Void)?
+    let previewImageFile: (@MainActor (ClientResourceFocus) async throws -> URL)?
     let columnLayout: ResourceBrowserColumnLayout?
     @State private var store = ResourceBrowserStore()
     @State private var query = ""
@@ -118,10 +120,12 @@ public struct ResourceBrowser: View {
                 api: @escaping @MainActor () async throws -> ClientResourceAPI, openSession: @escaping (String) -> Void,
                 revealFile: (@MainActor (ClientResourceFocus) async throws -> Void)? = nil,
                 openFile: (@MainActor (ClientResourceFocus) async throws -> Void)? = nil,
+                previewImageFile: (@MainActor (ClientResourceFocus) async throws -> URL)? = nil,
                 columnLayout: ResourceBrowserColumnLayout? = nil) {
         _focus = focus; self.active = active; self.connected = connected; self.projects = projects
         self.currentProjectId = currentProjectId; self.api = api; self.openSession = openSession
         self.revealFile = revealFile
+        self.previewImageFile = previewImageFile
         self.openFile = openFile
         self.columnLayout = columnLayout
         _project = State(initialValue: focus.wrappedValue?.projectId ?? "")
@@ -251,7 +255,7 @@ public struct ResourceBrowser: View {
     @ViewBuilder private func selected(desktopHeader: ResourceBrowserColumnLayout?) -> some View {
         if let focus, !focus.id.isEmpty, connected {
             ResourceDetail(focus: focus, active: active, desktopHeader: desktopHeader, api: api, openSession: openSession,
-                           revealFile: revealFile, openFile: openFile,
+                           revealFile: revealFile, openFile: openFile, previewImageFile: previewImageFile,
                            changed: { refreshID &+= 1 }, removed: { self.focus = nil; refreshID &+= 1 }).id(focus)
         } else {
             ContentUnavailableView {
@@ -300,6 +304,7 @@ private struct ResourceDetail: View {
     let openSession: (String) -> Void
     let revealFile: (@MainActor (ClientResourceFocus) async throws -> Void)?
     let openFile: (@MainActor (ClientResourceFocus) async throws -> Void)?
+    let previewImageFile: (@MainActor (ClientResourceFocus) async throws -> URL)?
     let changed: () -> Void
     let removed: () -> Void
     @State private var detail: ClientResourceDetail?
@@ -312,6 +317,7 @@ private struct ResourceDetail: View {
     @State private var readID = UUID().uuidString
     @State private var error: String?
     @State private var loading = false
+    @State private var previewImage: CGImage?
     @State private var binary = false
     @State private var busy = false
     @State private var deleteConfirm = false
@@ -408,7 +414,13 @@ private struct ResourceDetail: View {
                     if focus.version == version { Text("正在查看会话引用的固定版本，不会自动跟随更新").font(.caption).foregroundStyle(.secondary) }
                     else if focus.version != nil { Text("正在预览其他版本，原会话引用未改变").font(.caption).foregroundStyle(.secondary) }
                     if version > 0 && detail.resource.currentVersion > version { Text("有更新版本，可从版本菜单选择；当前阅读内容保持不变").font(.caption).foregroundStyle(.secondary) }
-                    if binary { Text("此版本无法直接预览，请在“更多”中选择“导出此版本”获取原文件。").foregroundStyle(.secondary) }
+                    if let previewImage, loadedVersion == version {
+                        Image(decorative: previewImage, scale: 1)
+                            .resizable().scaledToFit().frame(maxWidth: .infinity)
+                            .accessibilityLabel(detail.resource.title)
+                    } else if binary && loading {
+                        ProgressView("正在加载图片…")
+                    } else if binary && error == nil { Text("此版本无法直接预览，请在“更多”中选择“导出此版本”获取原文件。").foregroundStyle(.secondary) }
                     if selectedVersion?.mimeType == "application/vnd.corptie.repository-reference" { Text("此资源引用仓库中的文件，不存储独立正文。").foregroundStyle(.secondary) }
                     ForEach(chunks) { chunk in ResourceDocumentView(chunk: chunk) }
                     if let error { Text(error).font(.caption).foregroundStyle(.red); Button("重试") { beginRead() } }
@@ -496,8 +508,8 @@ private struct ResourceDetail: View {
         .task(id: "\(version):\(active)") {
             readTask?.cancel(); readTask = nil
             guard active, version > 0 else { return }
-            if loadedVersion == version && !chunks.isEmpty { return }
-            chunks = []; loadedPages = 0; offset = 0; error = nil; binary = false; readID = UUID().uuidString
+            if loadedVersion == version && (!chunks.isEmpty || previewImage != nil) { return }
+            chunks = []; previewImage = nil; loadedPages = 0; offset = 0; error = nil; binary = false; readID = UUID().uuidString
             loading = false; loadedVersion = version
             await loadNext()
         }
@@ -556,6 +568,58 @@ private struct ResourceDetail: View {
         loading = true
         defer { if readID == expectedRead { loading = false } }
         do {
+            if let detail, detail.resource.capabilities.contains("read"),
+               ResourceImagePreview.matches(mimeType: selectedVersion.mimeType, title: detail.resource.title) {
+                let resource = detail.resource
+                binary = true
+                let target = ClientResourceFocus(id: resource.id, version: expectedVersion,
+                    hash: selectedVersion.contentHash, projectId: resource.projectId)
+                let image: CGImage?
+                if let previewImageFile, detail.references.contains(where: { $0.version == expectedVersion }) {
+                    let url = try await previewImageFile(target)
+                    try Task.checkCancellation()
+                    image = await ResourceImagePreview.load(.file(url))
+                } else if selectedVersion.byteLength > 2 * 1024 * 1024 {
+                    guard selectedVersion.byteLength <= 16 * 1024 * 1024, resource.capabilities.contains("export") else {
+                        error = "此图片超过当前连接的预览大小上限。"
+                        return
+                    }
+                    let original = try await api().export(resource, version: expectedVersion, hash: selectedVersion.contentHash)
+                    try Task.checkCancellation()
+                    guard let bytes = Data(base64Encoded: original.dataBase64), bytes.count == selectedVersion.byteLength else {
+                        throw ClientConnectionError.invalidResponse
+                    }
+                    image = await ResourceImagePreview.load(.bytes(bytes))
+                } else {
+                    let client = try await api()
+                    var data = Data()
+                    repeat {
+                        let page = try await client.read(resource.id, version: expectedVersion, hash: selectedVersion.contentHash,
+                                                         offset: data.count, readId: expectedRead)
+                        try Task.checkCancellation()
+                        guard page.artifactId == resource.id, page.version == expectedVersion,
+                              page.contentHash == selectedVersion.contentHash, page.range.offset == data.count,
+                              page.encoding == "base64", let content = page.content, let bytes = Data(base64Encoded: content),
+                              !bytes.isEmpty, bytes.count <= selectedVersion.byteLength - data.count else {
+                            throw ClientConnectionError.invalidResponse
+                        }
+                        data.append(bytes)
+                        guard page.range.nextOffset == (data.count == selectedVersion.byteLength ? nil : data.count)
+                        else { throw ClientConnectionError.invalidResponse }
+                    } while data.count < selectedVersion.byteLength
+                    image = await ResourceImagePreview.load(.bytes(data))
+                }
+                try Task.checkCancellation()
+                guard active, version == expectedVersion, readID == expectedRead else { return }
+                guard let image else {
+                    error = "无法解码此图片，可使用系统 App 打开原文件。"
+                    return
+                }
+                previewImage = image
+                offset = nil
+                error = nil
+                return
+            }
             let page = try await api().read(focus.id, version: expectedVersion, hash: selectedVersion.contentHash, offset: requested, readId: expectedRead)
             try Task.checkCancellation()
             guard active, version == expectedVersion, readID == expectedRead else { return }
@@ -621,9 +685,37 @@ private struct ResourceDetail: View {
     }
     private func fail(_ error: Error) {
         if let failure = error as? ClientServiceFailure, [401, 403, 404].contains(failure.statusCode) {
-            detail = nil; chunks = []; offset = nil; version = 0; loadedVersion = 0; readID = UUID().uuidString; exportBytes = Data()
+            detail = nil; previewImage = nil; chunks = []; offset = nil; version = 0; loadedVersion = 0; readID = UUID().uuidString; exportBytes = Data()
         }
         self.error = ResourceBrowserStore.message(error)
+    }
+}
+
+enum ResourceImagePreview {
+    static func matches(mimeType: String, title: String) -> Bool {
+        let type = UTType(mimeType: mimeType)
+        if type?.conforms(to: .image) == true { return true }
+        guard mimeType.isEmpty || mimeType == "application/octet-stream" else { return false }
+        return UTType(filenameExtension: (title as NSString).pathExtension)?.conforms(to: .image) == true
+    }
+
+    enum Source: Sendable { case file(URL), bytes(Data) }
+
+    static func load(_ input: Source) async -> CGImage? {
+        await Task.detached(priority: .utility) {
+            let options = [kCGImageSourceShouldCache: false] as CFDictionary
+            let source: CGImageSource?
+            switch input {
+            case .file(let url): source = CGImageSourceCreateWithURL(url as CFURL, options)
+            case .bytes(let data): source = CGImageSourceCreateWithData(data as CFData, options)
+            }
+            guard let source else { return nil as CGImage? }
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 4096
+            ] as CFDictionary)
+        }.value
     }
 }
 

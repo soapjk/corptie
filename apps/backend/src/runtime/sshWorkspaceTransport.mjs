@@ -1,3 +1,4 @@
+import { Duplex } from "node:stream";
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -74,7 +75,15 @@ export class SshWorkspaceTransport {
       }
       if (signal?.aborted) return notStarted("cancelled");
       const command = `cd -- ${shellQuote(directory)} && exec ${argv.map(shellQuote).join(" ")}`;
-      const args = [
+      const args = this.commandArgs(connection, command);
+      return await this.#run(args, stdin, signal, timeoutMs, onOutput);
+    } finally {
+      this.active -= 1;
+    }
+  }
+
+  commandArgs(connection, command) {
+    return [
         "-T", "-F", connection.configPath,
         "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
         "-o", `UserKnownHostsFile=${sshConfigPath(connection.knownHostsPath)}`,
@@ -87,10 +96,36 @@ export class SshWorkspaceTransport {
         "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=5",
         "-o", "ServerAliveCountMax=2", "--", connection.hostAlias, command
       ];
-      return await this.#run(args, stdin, signal, timeoutMs, onOutput);
-    } finally {
-      this.active -= 1;
-    }
+  }
+
+  async openBackendChannel(route) {
+    const connection = await this.resolveConnection(route.connectionId);
+    validateConnection(connection);
+    if (connection.hostIdentity !== route.hostIdentity) throw new RemoteWorkspaceError("SSH_HOST_IDENTITY_CHANGED", "SSH host identity changed.");
+    const bridge = `import os, socket, sys, threading
+s = socket.create_connection(("127.0.0.1", 47321), 8)
+s.settimeout(None)
+def transmit():
+    try:
+        while True:
+            block = os.read(0, 65536)
+            if not block: break
+            s.sendall(block)
+        s.shutdown(socket.SHUT_WR)
+    except OSError: pass
+threading.Thread(target=transmit, daemon=True).start()
+while True:
+    block = s.recv(65536)
+    if not block: break
+    sys.stdout.buffer.write(block)
+    sys.stdout.buffer.flush()
+`;
+    const args = this.commandArgs(connection, "exec python3 -I -c " + shellQuote(bridge));
+    const child = this.spawnProcess("/usr/bin/ssh", args, { stdio: ["pipe","pipe","ignore"], shell: false, env: sshClientEnvironment() });
+    const stream = Duplex.from({ readable: child.stdout, writable: child.stdin });
+    child.once("error", error => stream.destroy(error));
+    stream.once("close", () => child.kill());
+    return stream;
   }
 
   #run(args, stdin, signal, timeoutMs, onOutput) {
@@ -168,7 +203,8 @@ export class SshWorkspaceTransport {
         });
       });
       if (signal?.aborted) abort();
-      child.stdin.end(stdin);
+      if (stdin.length) child.stdin.end(stdin);
+      else child.stdin.end();
     });
   }
 }

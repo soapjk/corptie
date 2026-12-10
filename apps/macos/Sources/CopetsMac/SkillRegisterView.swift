@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import CorptieConversation
 
 // Skill 登记弹层：把一个新的 Skill 加入全局 Skill 维护中心。
 // 支持两种来源：本地项目目录或 Git 仓库。后端递归发现其中所有可安装的 SKILL.md，
@@ -146,13 +147,7 @@ struct SkillRegisterView: View {
     }
 
     private func chooseDirectory() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        panel.message = L10n("选择项目目录，Corptie 将扫描其中所有可安装 Skill")
-        panel.prompt = "选择"
-        if panel.runModal() == .OK, let url = panel.url {
+        if let url = LocalDirectoryPicker.choose(prompt: "选择", message: L10n("选择项目目录，Corptie 将扫描其中所有可安装 Skill")).first {
             localPath = url.path
             scanSelectedSource()
         }
