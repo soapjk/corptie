@@ -105,7 +105,9 @@ extension UnifiedConsoleView {
     private func outlineEntryContent(_ entry: ConsoleNativeOutlineEntry) -> some View {
         switch entry {
         case .session(let row):
-            ConsoleSidebarSessionRow(row: row, task: row.session.taskId.flatMap { entityClient.task($0) },
+            let task = row.session.taskId.flatMap { entityClient.task($0) }
+            ConsoleSidebarSessionRow(row: row, runningChildren: sessionIndexStore.runningChildCount(
+                parentID: row.session.taskId, hierarchyCount: task?.hierarchy?.runningChildCount), task: task,
                 projectName: navigationMode == .sessionList ? row.session.projectId.flatMap { id in entityClient.projects.first { $0.id == id }?.name } : nil,
                 isActive: sidebarState.isSelected,
                 isSelected: selectionController.presentationSessionID == row.id,

@@ -234,6 +234,10 @@ final class SessionIndexStore: ObservableObject {
         if ids != processingProjectIDs { processingProjectIDs = ids }
     }
 
+    func runningChildCount(parentID: String?, hierarchyCount: Int?) -> Int {
+        max(hierarchyCount ?? 0, parentID.flatMap { runningChildrenByParent[$0] } ?? 0)
+    }
+
     private func updateOutlineSummaries(_ patch: SessionCollectionPatch) {
         func unread(_ session: TaskSession?, delta: Int) {
             guard let session, isSessionUnread(session), session.hasValidProductClassification,

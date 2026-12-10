@@ -14,12 +14,15 @@ struct SessionCollectionPatchTests {
         second.boundParentTaskId = "task:parent"
         store.replaceAll(with: [parent, first, second])
         #expect(store.runningChildrenByParent == ["task:parent": 2])
+        #expect(store.runningChildCount(parentID: "task:parent", hierarchyCount: 0) == 2)
+        #expect(store.runningChildCount(parentID: "task:parent", hierarchyCount: 3) == 3)
         parent.executionStatus = "running"
         first.executionStatus = "blocked"
         store.replaceAll(with: [parent, first, second])
         #expect(store.runningChildrenByParent == ["task:parent": 1])
         store.replaceAll(with: [parent, first])
         #expect(store.runningChildrenByParent.isEmpty)
+        #expect(store.runningChildCount(parentID: "task:parent", hierarchyCount: 0) == 0)
     }
 
     @Test func taskRestartNeverFallsBackToAnUnrelatedOrHistoricalSession() {
