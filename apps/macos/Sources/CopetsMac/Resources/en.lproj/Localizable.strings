@@ -2490,3 +2490,18 @@
 "SSH 登录测试成功" = "SSH login test succeeded";
 
 "Shadow Session" = "Shadow";
+
+"已连接并保存" = "Connected and saved";
+
+"确认指纹并测试" = "Confirm fingerprint and test";
+
+"连接" = "Connect";
+
+"删除已保存的连接" = "Remove saved connection";
+
+"已删除连接" = "Connection removed";
+
+"远端 Workspace 正在使用此连接，无法删除。" = "A remote Workspace still uses this connection.";
+"确认连接" = "Confirm Connection";
+"SSH 已连通，已检测到 Corptie 服务" = "SSH connected. Corptie service detected.";
+"SSH 已连通，未检测到 Corptie 服务" = "SSH connected. Corptie service not detected.";

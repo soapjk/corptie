@@ -183,6 +183,7 @@ handlers = {
   sshWorkspaceListConnections: (...args) => store.sshWorkspaces.listConnections(...args),
   sshWorkspaceLocation: (...args) => store.sshWorkspaces.location(...args),
   sshWorkspaceObservation: (...args) => store.sshWorkspaces.observation(...args),
+  sshWorkspaceRemoveConnection: (...args) => store.sshWorkspaces.removeConnection(...args),
   sshWorkspaceRegisterConnection: (...args) => store.sshWorkspaces.registerConnection(...args),
   sshWorkspaceRegisterWorkspace: (...args) => store.sshWorkspaces.registerWorkspace(...args),
   sshWorkspaceRecordObservation: (...args) => store.sshWorkspaces.recordObservation(...args),

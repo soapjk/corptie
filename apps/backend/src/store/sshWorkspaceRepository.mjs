@@ -13,6 +13,7 @@ export function migrateSshWorkspaces(db) {
       host_key_alias TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS ssh_connections_host_idx ON ssh_workspace_connections(host_identity);
     CREATE TABLE IF NOT EXISTS ssh_workspace_locations (
       workspace_id TEXT PRIMARY KEY REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
       connection_id TEXT NOT NULL REFERENCES ssh_workspace_connections(connection_id) ON DELETE RESTRICT,
@@ -54,11 +55,15 @@ export class SshWorkspaceRepository {
     }
     this.store.db.run(
       `INSERT INTO ssh_workspace_connections(connection_id,label,host_identity,credential_ref,host_alias,host_key_alias,created_at)
-       VALUES(?,?,?,?,?,?,?)`,
-      [connectionId, input.label, input.hostIdentity, input.credentialRef, input.hostAlias, input.hostKeyAlias, new Date().toISOString()]
+       SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM ssh_workspace_connections WHERE host_identity=?)`,
+      [connectionId, input.label, input.hostIdentity, input.credentialRef, input.hostAlias, input.hostKeyAlias, new Date().toISOString(), input.hostIdentity]
     );
-    this.store.scheduleSave();
-    return this.presentConnection(this.connection(connectionId));
+    if (this.store.db.getRowsModified()) this.store.scheduleSave();
+    return this.store.selectOne(
+      `SELECT connection_id AS connectionId,label,host_identity AS hostIdentity,host_alias AS hostAlias,
+              host_key_alias AS hostKeyAlias,created_at AS createdAt
+       FROM ssh_workspace_connections WHERE host_identity=? ORDER BY rowid LIMIT 1`, [input.hostIdentity]
+    );
   }
 
   connection(id) {
@@ -77,8 +82,23 @@ export class SshWorkspaceRepository {
   }
 
   listConnections() {
-    return this.store.selectAll("SELECT connection_id FROM ssh_workspace_connections ORDER BY label,connection_id")
-      .map((row) => this.presentConnection(this.connection(row.connection_id)));
+    return this.store.selectAll(
+      `SELECT connection_id AS connectionId,label,host_identity AS hostIdentity,host_alias AS hostAlias,
+              host_key_alias AS hostKeyAlias,created_at AS createdAt
+       FROM ssh_workspace_connections WHERE rowid IN
+         (SELECT MIN(rowid) FROM ssh_workspace_connections GROUP BY host_identity)
+       ORDER BY label,connection_id`
+    );
+  }
+
+  removeConnection(connectionId) {
+    if (typeof connectionId !== "string" || !connectionId.trim()) invalid("connectionId");
+    if (this.store.selectOne("SELECT 1 FROM ssh_workspace_locations WHERE connection_id=? LIMIT 1", [connectionId])) {
+      return { inUse: true };
+    }
+    this.store.db.run("DELETE FROM ssh_workspace_connections WHERE connection_id=?", [connectionId]);
+    this.store.scheduleSave();
+    return { inUse: false };
   }
 
   registerWorkspace(input) {

@@ -75,13 +75,14 @@ final class SSHWorkspaceTests: XCTestCase {
 
 @MainActor
 private struct OfflineSSHWorkspaceAPI: SSHWorkspaceAPI {
+    func removeConnection(_ id: String) async throws { throw URLError(.notConnectedToInternet) }
     func observation(workspaceId: String) async throws -> SSHWorkspaceObservationEnvelope { .init(observation: nil) }
     func probe(workspaceId: String) async throws -> SSHWorkspaceObservationEnvelope { throw CancellationError() }
     func listConnections() async throws -> SSHConnectionsEnvelope { .init(connections: [], aliases: []) }
     func inspectCommand(_ command: String) async throws -> SSHHostInspection { throw CancellationError() }
     func registerCommand(_ command: String, label: String, fingerprint: String) async throws -> SSHConnectionEnvelope { throw CancellationError() }
     func inspectAlias(_ alias: String) async throws -> SSHHostInspection { throw CancellationError() }
-    func testConnection(source: String, fingerprint: String) async throws { throw CancellationError() }
+    func testConnection(source: String, fingerprint: String) async throws -> Bool { throw CancellationError() }
     func registerConnection(alias: String, label: String, fingerprint: String) async throws -> SSHConnectionEnvelope { throw CancellationError() }
     func registerWorkspace(connectionId: String, rootPath: String) async throws -> WorkspaceRegistrationEnvelope { throw CancellationError() }
 }

@@ -141,14 +141,15 @@ test("draft login tests use the reviewed key and never save a connection", async
   const run = f.service.run;
   let attempts = 0;
   f.service.run = (bin, args, opts) => {
-    if (args.at(-1) !== "true") return run(bin, args, opts);
+    if (!args.at(-1).startsWith("curl -q ")) return run(bin, args, opts);
     if (++attempts === 2) throw new Error("authentication refused");
-    return {};
+    return { stdout: attempts === 1 ? '{"service":"corptie-backend"}' : "" };
   };
-  assert.deepEqual(await f.service.testConnection({ hostAlias: "fixture-one", fingerprint }), { connected: true });
+  assert.deepEqual(await f.service.testConnection({ hostAlias: "fixture-one", fingerprint }), { connected: true, serviceDetected: true });
   await assert.rejects(f.service.testConnection({ command: "ssh fixture@fixture.example.invalid", fingerprint }), { code: "SSH_LOGIN_FAILED" });
   await assert.rejects(f.service.testConnection({ hostAlias: "fixture-one", fingerprint: "changed" }), { code: "SSH_HOST_KEY_CHANGED" });
-  assert.equal(attempts, 2);
+  assert.deepEqual(await f.service.testConnection({ hostAlias: "fixture-one", fingerprint }), { connected: true, serviceDetected: false });
+  assert.equal(attempts, 3);
   assert.equal(f.records.size, 0);
   assert.deepEqual(await readdir(join(f.root, "references")), []);
 });

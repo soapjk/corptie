@@ -117,15 +117,25 @@ export class SshConnectionService {
       if (testOnly || command || verifyConnection === "yes") {
         const args = sshConnectionArguments({ configPath: command ? "/dev/null" : this.configPath,
           knownHostsPath: pinnedPath, hostKeyAlias, hostAlias,
-          options: command ? parseConnectionCommand(command).options : [] }, "true");
-        try { await this.run("/usr/bin/ssh", args, commandOptions()); }
+          options: command ? parseConnectionCommand(command).options : [] }, testOnly ? "curl -q -s --noproxy '*' --max-time 2 --max-filesize 65536 http://127.0.0.1:47321/health 2>/dev/null || true" : "true");
+        try {
+          const { stdout } = await this.run("/usr/bin/ssh", args, commandOptions());
+          if (testOnly) {
+            let health;
+            try { health = JSON.parse(stdout); } catch { /* No readable health response. */ }
+            return { connected: true, serviceDetected: health?.service === "corptie-backend" };
+          }
+        }
         catch { throw failure("SSH_LOGIN_FAILED", "SSH login failed. Check the user, key and host fingerprint."); }
       }
-      if (testOnly) return { connected: true };
       await writeFile(referencePath, JSON.stringify({ version: 1, hostAlias, hostKeyAlias, hostIdentity,
         command, scanned: inspected.scanned, target: inspected.target, configPath: command ? "/dev/null" : this.configPath, knownHostsPath: this.knownHostsPath, pinnedHash: hash(pinned) }), { flag: "wx", mode: 0o600 });
-      return await this.repository.registerConnection({ connectionId: `ssh-connection:${id}`, label: label.trim(),
+      const connection = await this.repository.registerConnection({ connectionId: `ssh-connection:${id}`, label: label.trim(),
         hostIdentity, credentialRef, hostAlias, hostKeyAlias });
+      if (connection.connectionId !== `ssh-connection:${id}`) {
+        await Promise.all([rm(pinnedPath, { force: true }), rm(referencePath, { force: true })]);
+      }
+      return connection;
     } catch (error) {
       if (error.outcome === "unknown") throw error;
       await Promise.all([rm(pinnedPath, { force: true }), rm(referencePath, { force: true })]);

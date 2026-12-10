@@ -26,6 +26,7 @@ struct SSHHostInspection: Decodable {
     }
     let hostAlias: String
     let target: Target
+    let scanned: Bool?
     let keys: [Key]
 }
 
@@ -52,13 +53,14 @@ struct SSHWorkspaceObservation: Decodable {
     let observedAt: String
 }
 
-private struct SSHConfigurationAPIError: Decodable { let error: String }
+private struct SSHConfigurationAPIError: Decodable { let error: String; let code: String? }
 
 @MainActor
 protocol SSHWorkspaceAPI {
+    func removeConnection(_ id: String) async throws
     func listConnections() async throws -> SSHConnectionsEnvelope
     func inspectAlias(_ alias: String) async throws -> SSHHostInspection
-    func testConnection(source: String, fingerprint: String) async throws
+    func testConnection(source: String, fingerprint: String) async throws -> Bool
     func registerConnection(alias: String, label: String, fingerprint: String) async throws -> SSHConnectionEnvelope
     func inspectCommand(_ command: String) async throws -> SSHHostInspection
     func registerCommand(_ command: String, label: String, fingerprint: String) async throws -> SSHConnectionEnvelope
@@ -73,14 +75,21 @@ struct SSHWorkspaceHTTPClient: SSHWorkspaceAPI {
 
     private func sourceKey(_ source: String) -> String { source.contains(where: { $0.isWhitespace }) || source.hasPrefix("/") ? "command" : "hostAlias" }
 
+    func removeConnection(_ id: String) async throws {
+        struct Result: Decodable { let removed: Bool }
+        let result: Result = try await request("ssh/connections/remove", input: ["connectionId": id])
+        guard result.removed else { throw URLError(.badServerResponse) }
+    }
+
     func listConnections() async throws -> SSHConnectionsEnvelope { try await request("ssh/connections") }
     func inspectAlias(_ alias: String) async throws -> SSHHostInspection {
         try await request("ssh/connections/inspect", input: [sourceKey(alias): alias])
     }
-    func testConnection(source: String, fingerprint: String) async throws {
-        struct Result: Decodable { let connected: Bool }
+    func testConnection(source: String, fingerprint: String) async throws -> Bool {
+        struct Result: Decodable { let connected: Bool; let serviceDetected: Bool }
         let result: Result = try await request("ssh/connections/test", input: [sourceKey(source): source, "fingerprint": fingerprint])
         guard result.connected else { throw URLError(.cannotConnectToHost) }
+        return result.serviceDetected
     }
     func registerConnection(alias: String, label: String, fingerprint: String) async throws -> SSHConnectionEnvelope {
         try await request("ssh/connections", input: [sourceKey(alias): alias, "label": label, "fingerprint": fingerprint, "verifyConnection": "yes"])
@@ -112,7 +121,8 @@ struct SSHWorkspaceHTTPClient: SSHWorkspaceAPI {
         let (data, response) = try await URLSession.shared.data(for: request)
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            let message = (try? JSONDecoder().decode(SSHConfigurationAPIError.self, from: data).error) ?? L10n("SSH 配置请求失败")
+            let failure = try? JSONDecoder().decode(SSHConfigurationAPIError.self, from: data)
+            let message = failure?.code == "SSH_CONNECTION_IN_USE" ? L10n("远端 Workspace 正在使用此连接，无法删除。") : (failure?.error ?? L10n("SSH 配置请求失败"))
             throw NSError(domain: "SSHWorkspace", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
         }
         return try JSONDecoder().decode(T.self, from: data)
@@ -152,9 +162,11 @@ struct SSHWorkspaceSetupView: View {
     @State private var selectedFingerprint = ""
     @State private var rootPath = ""
     @State private var connectionLabel = ""
-    @State private var inspection: SSHHostInspection?
     @State private var errorMessage: String?
-    @State private var testSucceeded = false
+    @State private var savedConnection: SSHConnectionResource?
+    @State private var confirmingRemoval = false
+    @State private var removedLabel: String?
+    @State private var serviceDetected: Bool?
     @State private var isBusy = false
     @State private var operation: Task<Void, Never>?
     var client: any SSHWorkspaceAPI = SSHWorkspaceHTTPClient()
@@ -163,17 +175,25 @@ struct SSHWorkspaceSetupView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(hostSetup ? L10n("SSH 项目主机") : L10n("SSH 远程 Workspace")).font(.title3.bold())
             Form {
-                connectionForm
-                if !connections.isEmpty {
-                Picker(L10n("SSH 连接"), selection: $selectedConnection) {
-                    Text(L10n("请选择连接")).tag("")
-                    ForEach(connections) { connection in
-                        Text("\(connection.label) · \(connection.hostAlias)").tag(connection.connectionId)
+                if let savedConnection {
+                    Label("\(L10n("已连接并保存")) · \(savedConnection.label)", systemImage: "checkmark.circle.fill")
+                        .accessibilityIdentifier("ssh.connection.success")
+                } else {
+                    connectionForm
+                }
+                if savedConnection == nil && !input.canInspect && !connections.isEmpty {
+                    Picker(L10n("SSH 连接"), selection: $selectedConnection) {
+                        Text(L10n("请选择连接")).tag("")
+                        ForEach(connections) { connection in
+                            Text("\(connection.label) · \(connection.hostAlias)").tag(connection.connectionId)
+                        }
                     }
+                    .accessibilityIdentifier("ssh.workspace.connection")
                 }
-                .accessibilityIdentifier("ssh.workspace.connection")
+                if !selectedConnection.isEmpty {
+                    Button(L10n("删除已保存的连接"), role: .destructive) { confirmingRemoval = true }
                 }
-                if !hostSetup {
+                if !hostSetup && !selectedConnection.isEmpty {
                     TextField(L10n("远端仓库绝对根目录"), text: $rootPath, prompt: Text("/home/user/project"))
                         .accessibilityIdentifier("ssh.workspace.root")
                     Text(L10n("目录是命令工作目录，不是安全沙箱。项目和 Worktree 保留在远端，Provider 与认证保留在本机。"))
@@ -186,10 +206,13 @@ struct SSHWorkspaceSetupView: View {
 
             if hostSetup {
                 if let backendStatus { Text(backendStatus) }
-            } else {
+            } else if !selectedConnection.isEmpty {
                 Text(L10n("保存仅记录本机配置。尚未验证远端仓库、Provider 工具路由和进程管理，暂不能用于项目执行。"))
                     .font(.callout).foregroundStyle(.secondary)
                     .accessibilityIdentifier("ssh.workspace.availability")
+            }
+            if let removedLabel {
+                Label("\(L10n("已删除连接")) · \(removedLabel)", systemImage: "checkmark.circle")
             }
             if let errorMessage {
                 Text(errorMessage).font(.callout).foregroundStyle(.red).textSelection(.enabled)
@@ -197,12 +220,12 @@ struct SSHWorkspaceSetupView: View {
             HStack {
                 if isBusy { ProgressView().controlSize(.small) }
                 Spacer()
-                Button(L10n("取消")) { operation?.cancel(); dismiss() }
+                Button(savedConnection == nil ? L10n("取消") : L10n("完成")) { operation?.cancel(); dismiss() }
                     .keyboardShortcut(.cancelAction)
                 if hostSetup {
                     Button(L10n("测试主机连接")) { run(checkBackend) }
                         .disabled(isBusy || selectedConnection.isEmpty)
-                } else {
+                } else if !selectedConnection.isEmpty {
                     Button(L10n("保存配置")) { run(saveWorkspace) }
                         .keyboardShortcut(.defaultAction)
                         .disabled(isBusy || selectedConnection.isEmpty || !rootPath.hasPrefix("/"))
@@ -212,11 +235,15 @@ struct SSHWorkspaceSetupView: View {
         }
         .padding(16)
         .frame(width: 520)
+        .alert(L10n("删除已保存的连接"), isPresented: $confirmingRemoval) {
+            Button(L10n("取消"), role: .cancel) {}
+            Button(L10n("删除"), role: .destructive) { run(removeSelectedConnection) }
+        } message: {
+            Text(connections.first { $0.id == selectedConnection }?.label ?? "")
+        }
         .task { await loadConnections() }
         .onDisappear { operation?.cancel() }
         .onChange(of: selectedConnection) { _, _ in backendStatus = nil }
-        .onChange(of: selectedFingerprint) { _, _ in testSucceeded = false; errorMessage = nil }
-        .onChange(of: selectedAlias) { _, _ in inspection = nil; selectedFingerprint = "" }
     }
 
     @MainActor private func checkBackend() async throws {
@@ -241,34 +268,14 @@ struct SSHWorkspaceSetupView: View {
                 Text(L10n("未找到本机 Host 别名，可在上方输入 SSH 命令。"))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Text(command.isEmpty ? L10n("当前使用本机 Host 配置") : L10n("当前使用 SSH 命令；不会使用别名配置"))
-                .font(.caption).foregroundStyle(.secondary)
-            Button(L10n("读取目标与主机指纹")) { run(inspectAlias) }
+            Button(L10n("测试连接")) { run(testConnection) }
                 .disabled(!input.canInspect)
-            Text(L10n("命令目标须放在最后，例如 ssh -p 2222 user@host。读取新主机指纹可能连接远端，请核验后保存。"))
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if let inspection {
-                Text("\(inspection.target.user)@\(inspection.target.hostname):\(inspection.target.port)")
-                    .font(.callout).textSelection(.enabled)
-                Picker(L10n("固定主机公钥"), selection: $selectedFingerprint) {
-                    ForEach(inspection.keys) { key in
-                        Text("\(key.algorithm) · \(key.fingerprint)").tag(key.fingerprint)
-                    }
-                }
-                Button(L10n("测试连接")) {
-                    run {
-                        testSucceeded = false
-                        try await client.testConnection(source: connectionSource, fingerprint: selectedFingerprint)
-                        testSucceeded = true
-                    }
-                }
-                .disabled(selectedFingerprint.isEmpty)
                 .accessibilityIdentifier("ssh.connection.test")
-                if testSucceeded { Text(L10n("SSH 登录测试成功")).font(.callout) }
-                TextField(L10n("连接名称"), text: $connectionLabel)
-                Button(L10n("确认指纹并连接")) { run(registerConnection) }
-                    .disabled(selectedFingerprint.isEmpty || connectionLabel.trimmingCharacters(in: .whitespaces).isEmpty)
+            if let serviceDetected {
+                Text(serviceDetected ? L10n("SSH 已连通，已检测到 Corptie 服务") : L10n("SSH 已连通，未检测到 Corptie 服务"))
+                    .font(.callout)
+                Button(L10n("确认连接")) { run(registerConnection) }
+                    .buttonStyle(.borderedProminent)
             }
         }
         .padding(.vertical, 8)
@@ -279,9 +286,8 @@ struct SSHWorkspaceSetupView: View {
     }
 
     private func invalidateSelection() {
-        testSucceeded = false
+        serviceDetected = nil
         connectionLabel = ""
-        inspection = nil
         selectedFingerprint = ""
         selectedConnection = ""
         errorMessage = nil
@@ -290,6 +296,7 @@ struct SSHWorkspaceSetupView: View {
     private func run(_ action: @escaping @MainActor () async throws -> Void) {
         guard !isBusy else { return }
         isBusy = true
+        removedLabel = nil
         errorMessage = nil
         operation = Task { @MainActor in
             defer { isBusy = false }
@@ -297,6 +304,17 @@ struct SSHWorkspaceSetupView: View {
             catch is CancellationError { }
             catch { if !Task.isCancelled { errorMessage = error.localizedDescription } }
         }
+    }
+
+    @MainActor private func removeSelectedConnection() async throws {
+        guard let target = connections.first(where: { $0.id == selectedConnection }) else { return }
+        try await client.removeConnection(target.id)
+        connections.removeAll { $0.id == target.id }
+        savedConnection = nil
+        input = SSHConnectionInput()
+        invalidateSelection()
+        rootPath = ""
+        removedLabel = target.label
     }
 
     @MainActor private func loadConnections() async {
@@ -307,19 +325,19 @@ struct SSHWorkspaceSetupView: View {
             connections = envelope.connections
             aliases = envelope.aliases
             if selectedConnection.isEmpty {
-                selectedConnection = connections.first { $0.connectionId == initialConnection }?.connectionId ?? connections.first?.connectionId ?? ""
+                selectedConnection = connections.first { $0.connectionId == initialConnection }?.connectionId ?? (hostSetup ? connections.first?.connectionId : nil) ?? ""
             }
         } catch { if !Task.isCancelled { errorMessage = error.localizedDescription } }
     }
 
-    @MainActor private func inspectAlias() async throws {
-        testSucceeded = false
+    @MainActor private func testConnection() async throws {
+        serviceDetected = nil
         let result: SSHHostInspection
         if command.isEmpty { result = try await client.inspectAlias(selectedAlias) }
         else { result = try await client.inspectCommand(command) }
-        inspection = result
         selectedFingerprint = result.keys.first?.fingerprint ?? ""
         connectionLabel = result.hostAlias
+        serviceDetected = try await client.testConnection(source: connectionSource, fingerprint: selectedFingerprint)
     }
 
     @MainActor private func registerConnection() async throws {
@@ -331,6 +349,7 @@ struct SSHWorkspaceSetupView: View {
         }
         connections.removeAll { $0.connectionId == envelope.connection.connectionId }
         connections.append(envelope.connection)
+        savedConnection = envelope.connection
         selectedConnection = envelope.connection.connectionId
     }
 
