@@ -5,13 +5,13 @@ import { PublishedSessionContexts } from "../src/application/publishedSessionCon
 
 test("cold readers wait for the producer and refresh retains the last publication", async () => {
   const ref = { sessionId: "s", bindingId: "b", routingVersion: 1 };
-  let version = 1, auth = 0, builds = 0;
+  let version = 1, builds = 0;
   let next = Promise.withResolvers();
   const cache = new PublishedSessionContexts({
     inventory: async () => ["s"], build: async () => {
       builds++;
       return { ...ref, value: await next.promise };
-    }, revision: () => version, authority: () => auth, report: assert.fail
+    }, revision: () => version, report: assert.fail
   });
   const cold = cache.read(ref);
   assert.equal(builds, 0);
@@ -29,12 +29,8 @@ test("cold readers wait for the producer and refresh retains the last publicatio
   next.resolve("two");
   await refresh;
   assert.equal((await cache.read(ref)).value, "two");
-  auth++;
-  version++;
-  assert.equal(cache.current(ref), null);
-  const protectedRead = cache.read(ref);
-  await cache.refresh();
-  assert.equal((await protectedRead).authorityVersion, auth);
+  assert.equal(cache.current({ ...ref, bindingId: "other" }), null);
+  assert.equal(cache.current({ ...ref, routingVersion: 2 }), null);
   cache.close();
 });
 

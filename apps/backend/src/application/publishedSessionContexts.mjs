@@ -10,8 +10,8 @@ export class PublishedSessionContexts {
   running = false;
   requested = false;
 
-  constructor({ inventory, build, revision, authority, report, retired, published }) {
-    Object.assign(this, { inventory, build, revision, authority, report, retired, published });
+  constructor({ inventory, build, revision, report, retired, published }) {
+    Object.assign(this, { inventory, build, revision, report, retired, published });
   }
 
   sourceChanged(id) {
@@ -31,8 +31,7 @@ export class PublishedSessionContexts {
 
   current(ref) {
     const entry = this.entries.get(ref.sessionId);
-    return entry && entry.bindingId === ref.bindingId && entry.routingVersion === ref.routingVersion
-      && entry.authorityVersion != null && this.authority(entry) === entry.authorityVersion ? entry : null;
+    return entry && entry.bindingId === ref.bindingId && entry.routingVersion === ref.routingVersion ? entry : null;
   }
 
   read(ref) {
@@ -67,7 +66,6 @@ export class PublishedSessionContexts {
             this.dirty.add(id);
             continue;
           }
-          entry.authorityVersion = this.authority(entry);
           this.entries.set(id, entry);
           this.published?.(id);
           for (const waiter of this.waiters.get(id) ?? []) {
@@ -155,7 +153,6 @@ export function createPublishedSessionContexts({ store, catalogService, sessionT
       return { ...reference, ordinaryScopeEpoch: 0, assemble, toolContext, history, toolOptions: toolContext.options };
     })),
     revision: ref => store.ordinaryMessageEpoch(ref),
-    authority: ref => store.ordinaryDispatchEpoch(ref),
     report
   });
   catalogService.listeners.add(() => {
