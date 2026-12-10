@@ -149,6 +149,7 @@ enum SessionCollectionDiffer {
             || previous.roleId != next.roleId
             || previous.sessionKind != next.sessionKind
             || previous.projectId != next.projectId
+            || previous.superAgentEnabled != next.superAgentEnabled
             || previous.boundParentTaskId != next.boundParentTaskId
             || previous.runningRequestShadowCount != next.runningRequestShadowCount
             || previous.shadowOwnerSessionId != next.shadowOwnerSessionId

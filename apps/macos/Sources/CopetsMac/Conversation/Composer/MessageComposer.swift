@@ -357,13 +357,12 @@ struct SessionMessageComposerSurface: View {
                 }
         } controls: {
             if let session {
-                if session.resolvedSessionKind == .worker, !session.isCoordinationShadow,
-                   let id = session.taskId,
-                   let task = renderInputs?.composerTask ?? backendClient.appState.task(id),
-                   task.id == id, task.logicalSessionId != nil, task.logicalSessionId == (session.logicalSessionId ?? session.external?.logicalSessionId), let mode = task.coordinationEnabled {
-                    ComposerSuperModeControl(taskID: id, enabled: mode, compact: toolbarCompact,
-                        available: online && allowsActions && !viewsHistoricalThread && task.archived != true)
-                        .id(id)
+                if session.resolvedSessionKind == .worker, !session.isCoordinationShadow {
+                    let ownerID = session.logicalSessionId ?? session.external?.logicalSessionId
+                    ComposerSuperModeControl(ownerID: ownerID, enabled: session.superAgentEnabled ?? false,
+                        compact: toolbarCompact, available: ownerID != nil && session.superAgentEnabled != nil
+                            && online && allowsActions && !viewsHistoricalThread && session.archived != true)
+                        .id(session.id)
                 }
                 SessionComposerPermissionControl(session: session, backend: backendClient,
                     enabled: allowsActions && !sendingMessage, compact: toolbarCompact)
