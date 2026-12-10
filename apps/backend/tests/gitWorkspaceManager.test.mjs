@@ -2005,6 +2005,37 @@ test("integration merge permits an untracked target file even when the source is
   }
 });
 
+test("merge replaces an ignored Worktree link without touching the linked file", async () => {
+  const f = await createFixture("ignored-merge-link", { activeFeatureWorktree: true });
+  const store = projectWorkspaceTestStore(f.store);
+  const manager = new GitWorkspaceManager({ store: {
+    ...store,
+    readGitArtifactPromotionReceipts: async (_root, path) => path === "AGENTS.md"
+      ? [{ authorization_json: JSON.stringify({ path, eventId: "event:1", sessionId: "session:1", turnId: "turn:1" }) }]
+      : []
+  }, transitions: {} });
+  try {
+    const name = "AGENTS.md";
+    const linkedFile = join(f.directory, "shared-instructions");
+    await writeFile(linkedFile, "local instructions");
+    await symlink(linkedFile, join(f.activeWorktree, name));
+    await writeFile(join(f.repository, name), "tracked instructions");
+    await git(["add", "-f", "--", name], f.repository);
+    await git(["commit", "-m", "track instructions"], f.repository);
+    const sourceHead = (await gitOutput(["rev-parse", "HEAD"], f.repository)).trim();
+    const expectedMainHead = (await gitOutput(["rev-parse", "HEAD"], f.activeWorktree)).trim();
+    const exclude = (await gitOutput(["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"], f.activeWorktree)).trim();
+    await writeFile(exclude, "\n/AGENTS.md\n", { flag: "a" });
+    const result = await manager.mergeIntegrationSource({
+      mainPath: f.activeWorktree, sourceHead, expectedMainHead, jobId: "job:ignored-link"
+    });
+    assert.equal(result.merged, true);
+    assert.ok((await lstat(join(f.activeWorktree, name))).isFile());
+    assert.equal(await readFile(join(f.activeWorktree, name), "utf8"), "tracked instructions");
+    assert.equal(await readFile(linkedFile, "utf8"), "local instructions");
+  } finally { await f.close(); }
+});
+
 for (const [strategy,choice] of [["no-ff","source"],["ff-only","parent"],["no-ff","merged"]]) {
   test(`untracked merge compares content and resumes the reviewed source (${strategy}, ${choice})`, async () => {
     const f = await createFixture("untracked-merge-review", {activeFeatureWorktree:true});
