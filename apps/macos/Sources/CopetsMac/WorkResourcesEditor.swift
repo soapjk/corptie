@@ -82,7 +82,7 @@ struct ProjectResourcesEditor: View {
                 } else {
                     Menu {
                         Button(L10n("本机文件夹"), action: chooseWorkspace)
-                        Button(L10n("SSH 远程 Workspace")) { showSSHWorkspaceSetup = true }
+                        Button(L10n("通过 SSH 连接添加")) { showSSHWorkspaceSetup = true }
                     } label: {
                         Image(systemName: "plus.circle")
                     }
