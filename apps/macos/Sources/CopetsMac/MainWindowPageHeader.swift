@@ -11,18 +11,15 @@ import CorptieConversation
 struct MainWindowPageHeader<Actions: View>: View {
     let title: String
     let systemImage: String?
-    let titleFont: Font
     let titleIdentifier: String?
     @ViewBuilder let actions: Actions
 
     init(
         title: String,
         systemImage: String? = nil,
-        titleFont: Font = WorkbenchTypography.font(for: .conversationTitle),
         titleIdentifier: String? = nil,
         @ViewBuilder actions: () -> Actions = { EmptyView() }
     ) {
-        self.titleFont = titleFont
         self.title = title
         self.systemImage = systemImage
         self.titleIdentifier = titleIdentifier
@@ -38,7 +35,7 @@ struct MainWindowPageHeader<Actions: View>: View {
                     .frame(width: 20)
             }
             Text(title)
-                .font(titleFont)
+                .font(WorkbenchTypography.font(for: .conversationTitle))
                 .lineLimit(1)
                 .accessibilityIdentifier(titleIdentifier ?? "main-window.page-header.title")
                 .accessibilityAddTraits(.isHeader)
@@ -56,5 +53,15 @@ struct MainWindowPageHeader<Actions: View>: View {
         .platformProjectOutlineToolbarDensity(.titlebar)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("main-window.page-header")
+    }
+}
+
+extension View {
+    func mainWindowPageHeader<Header: View>(@ViewBuilder _ header: () -> Header) -> some View {
+        VStack(spacing: 0) {
+            header()
+            self
+        }
+        .ignoresSafeArea(.container, edges: .top)
     }
 }

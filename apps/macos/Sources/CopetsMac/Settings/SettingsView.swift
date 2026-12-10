@@ -116,7 +116,6 @@ struct SettingsView: View {
             let wide = geometry.size.width >= 800
             HSplitView {
                 settingsCategories
-                    .padding(.top, MainWindowLayoutMetrics.titlebarHeight)
                     .modifier(SettingsColumnSurface(sidebar: true))
                     .frame(minWidth: wide ? SettingsPageLayout.sidebarMinimum : 0,
                            idealWidth: wide ? SettingsPageLayout.sidebarIdeal : 0,
@@ -124,20 +123,18 @@ struct SettingsView: View {
                     .clipped()
                     .accessibilityHidden(!wide)
                 settingsDetail(compact: !wide, inset: geometry.size.width < 480 ? 16 : 20)
-                    .padding(.top, MainWindowLayoutMetrics.titlebarHeight)
                     .modifier(SettingsColumnSurface())
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(WorkbenchStyle.canvas.ignoresSafeArea(.container, edges: .vertical))
-        .overlay(alignment: .top) {
+        .mainWindowPageHeader {
             MainWindowPageHeader(
                 title: L10n("Settings"),
-                titleFont: .title2.weight(.semibold),
+                systemImage: AppTab.settings.systemImage,
                 titleIdentifier: "settings.page.title"
             )
         }
-        .ignoresSafeArea(.container, edges: .top)
         .accessibilityIdentifier("settings.page")
         .environmentObject(backendClient)
         .task { if loadsSettings { await loadSettings() } }

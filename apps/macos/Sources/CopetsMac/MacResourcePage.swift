@@ -43,12 +43,11 @@ struct MacResourcePage: View {
                 readingBackground: WorkbenchStyle.canvas))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(WorkbenchStyle.canvas.ignoresSafeArea(.container, edges: .vertical))
-            .safeAreaInset(edge: .top, spacing: 0) {
+            .mainWindowPageHeader {
                 MainWindowPageHeader(
                     title: AppTab.resources.title,
                     systemImage: AppTab.resources.systemImage
                 )
             }
-            .ignoresSafeArea(.container, edges: .top)
     }
 }

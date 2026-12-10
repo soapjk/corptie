@@ -339,7 +339,7 @@ struct WorktreeManagementView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(WorkbenchStyle.canvas.ignoresSafeArea(.container, edges: .vertical))
-        .safeAreaInset(edge: .top, spacing: 0) {
+        .mainWindowPageHeader {
             MainWindowPageHeader(
                 title: AppTab.worktrees.title,
                 systemImage: AppTab.worktrees.systemImage
