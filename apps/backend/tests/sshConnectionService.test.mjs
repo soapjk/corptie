@@ -160,6 +160,8 @@ test("command options survive registration and reach the actual SSH argument vec
   const command = `ssh -p 2222 -i "${identity}" -C -o IdentitiesOnly=yes fixture@fixture.example.invalid`;
   const inspection = await f.service.inspectCommand(command);
   assert.deepEqual(inspection.target, { hostname: "fixture.example.invalid", port: "2222", user: "fixture" });
+  const run = f.service.run;
+  f.service.run = (binary, args, options) => args.at(-1) === "true" ? {} : run(binary, args, options);
   const connection = await f.service.register({ command, label: "Command", fingerprint: inspection.keys[0].fingerprint });
   const transport = new SshWorkspaceTransport({
     resolveConnection: (id) => f.service.resolve(id),
