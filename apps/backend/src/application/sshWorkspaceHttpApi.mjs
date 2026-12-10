@@ -32,13 +32,13 @@ export async function handleSshWorkspaceHttpRequest({ request, response, url, co
       if (!probes) throw error("SSH_PROBE_UNAVAILABLE", "Repository inspection is unavailable.", 409);
       send(200, await probes.inspect(probeMatch[1]));
     } else if (url.pathname === "/ssh/connections/inspect") {
-      fields(input, ["hostAlias"]);
-      const inspection = await connections.inspectAlias(input.hostAlias);
+      fields(input, [input.command === undefined ? "hostAlias" : "command"]);
+      const inspection = input.command === undefined ? await connections.inspectAlias(input.hostAlias) : await connections.inspectCommand(input.command);
       // Fingerprints identify public host keys; raw key blobs need not travel
       // through the UI or into a model's context.
       send(200, { ...inspection, keys: inspection.keys.map(({ algorithm, fingerprint }) => ({ algorithm, fingerprint })) });
     } else if (url.pathname === "/ssh/connections") {
-      fields(input, ["hostAlias", "label", "fingerprint"]);
+      fields(input, [input.command === undefined ? "hostAlias" : "command", "label", "fingerprint"]);
       send(201, { connection: await connections.register(input) });
     } else if (url.pathname === "/ssh/workspaces") {
       fields(input, ["connectionId", "rootPath"]);

@@ -85,7 +85,7 @@ export class SshWorkspaceTransport {
         "-o", "ControlMaster=no", "-o", "ControlPath=none",
         "-o", "PermitLocalCommand=no", "-o", "RequestTTY=no",
         "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=5",
-        "-o", "ServerAliveCountMax=2", "--", connection.hostAlias, command
+        "-o", "ServerAliveCountMax=2", ...(connection.options ?? []), "--", connection.hostAlias, command
       ];
       return await this.#run(args, stdin, signal, timeoutMs, onOutput);
     } finally {
