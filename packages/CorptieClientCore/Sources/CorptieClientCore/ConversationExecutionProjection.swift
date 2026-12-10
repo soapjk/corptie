@@ -70,6 +70,7 @@ public struct ConversationExecutionPlan: Codable, Sendable, Hashable {
 
     public var closed: Bool? = nil
     public var taskId: String? = nil
+    public var logicalSessionId: String? = nil
     public var stopReason: String? = nil
     public var completedCount: Int? = nil
     public var executionAvailable: Bool? = nil

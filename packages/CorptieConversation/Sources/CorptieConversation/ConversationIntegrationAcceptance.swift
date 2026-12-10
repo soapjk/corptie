@@ -92,7 +92,7 @@ public struct ConversationIntegrationAcceptance<Actions: View>: View {
         requestToken = token; busy = true
         defer { if requestToken == token { busy = false } }
         do {
-            let value = try await api().acceptance(taskID: scope)
+            let value = try await api().acceptance(logicalSessionID: scope)
             guard !Task.isCancelled, requestToken == token, activeTaskID == scope else { return }
             status = value; failure = nil
         } catch {
@@ -107,7 +107,7 @@ public struct ConversationIntegrationAcceptance<Actions: View>: View {
         requestToken = token; busy = true
         defer { if requestToken == token { busy = false } }
         do {
-            let value = try await api().prepareManualAcceptance(taskID: scope, requestID: UUID().uuidString,
+            let value = try await api().prepareManualAcceptance(logicalSessionID: scope, requestID: UUID().uuidString,
                 revision: revision, bindingRevision: binding)
             guard !Task.isCancelled, requestToken == token, activeTaskID == scope else { return }
             approval = value; failure = nil

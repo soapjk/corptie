@@ -63,7 +63,7 @@ struct SessionDetailPanel: View {
                 if $0.summaryNeedsIntervention != $1.summaryNeedsIntervention { return $0.summaryNeedsIntervention }
                 return $0.updatedAt > $1.updatedAt
             }.prefix(3).map {
-                ConversationFocusTask(id: $0.id, title: $0.title, sessionID: $0.currentSessionId, summary: $0.conversationDetailSummary)
+                ConversationFocusTask(id: $0.id, title: $0.title, sessionID: $0.logicalSessionId, summary: $0.conversationDetailSummary)
             }
         }
     }
@@ -386,7 +386,7 @@ struct SessionDetailPanel: View {
             }
             guard action.operation == "resource.open" else { return false }
             if target.resourceType == "task" {
-                return displayValues.tasks.first(where: { $0.id == target.id })?.currentSessionId != nil
+                return !target.id.isEmpty
             }
             if target.resourceType == "session" { return residentDetailSessionID(target.id) != nil }
             if target.resourceType == "artifact" { return true } // Host registers the exact destination; catalog reads reauthorize it.
@@ -421,8 +421,18 @@ struct SessionDetailPanel: View {
                     AppTabRouter.shared.openSession(id, source: .userSelection)
                 }
             case "task":
-                if let id = displayValues.tasks.first(where: { $0.id == target.id })?.currentSessionId {
-                    AppTabRouter.shared.openTaskSession(taskId: target.id, sessionId: id, source: .userSelection)
+                let token = detailOpeningGeneration
+                Task {
+                    do {
+                        let transport = CorptieAppEnvironment.backendTransport
+                        let request = try transport.endpoint.request(path: ClientSessionOwnershipContract.historicalTaskPath(target.id, paired: false))
+                        let (data, _) = try await transport.data(for: request)
+                        let resolved = try JSONDecoder().decode(ClientHistoricalTaskSession.self, from: data)
+                        guard resolved.schemaVersion == 1, resolved.taskId == target.id else { throw ClientConnectionError.invalidResponse }
+                        let owner = try ClientSessionOwnershipContract.requireLogicalID(resolved.logicalSessionId)
+                        guard isPresentationActive, token == detailOpeningGeneration else { return }
+                        AppTabRouter.shared.openSession(resolved.historicalSessionId ?? owner, source: .userSelection)
+                    } catch { ClientFailureDiagnostics.log(error, operation: "historicalTaskSession") }
                 }
             case "schedule": AppTabRouter.shared.openAutomation(target.id)
             case "artifact":
@@ -431,7 +441,7 @@ struct SessionDetailPanel: View {
                     do {
                         let detail = try await ClientResourceAPI(transport: CorptieAppEnvironment.backendTransport, route: .desktop).detail(target.id)
                         guard isPresentationActive, token == detailOpeningGeneration else { return }
-                        let pin = detail.references.first { ($0.taskId != nil && $0.taskId == session.taskId) || $0.sessionId == session.id }
+                        let pin = detail.references.first { $0.sessionId == (session.logicalSessionId ?? session.external?.logicalSessionId) }
                         AppTabRouter.shared.openResource(.init(id: target.id, version: pin?.version, hash: pin?.hash, projectId: detail.resource.projectId ?? ""))
                     } catch { if isPresentationActive && token == detailOpeningGeneration { AppTabRouter.shared.navigationError = "资源打开失败，请在资源管理中重试" } }
                 }
@@ -454,7 +464,7 @@ struct SessionDetailPanel: View {
     private func residentDetailSessionID(_ id: String, expectedTaskID: String? = nil) -> String? {
         guard let destination = backendClient.appState.session(id) else { return nil }
         let task = destination.taskId.flatMap { backendClient.appState.task($0) }
-        let bound = task?.currentSessionId.flatMap { backendClient.appState.session($0)?.id }
+        let bound = task?.logicalSessionId.flatMap { backendClient.appState.session($0)?.id }
         guard ClientDetailNavigationPolicy.permitsSession(targetID: destination.id, sourceProjectID: session.projectId,
             destinationProjectID: destination.projectId ?? task?.projectId, destinationTaskID: destination.taskId,
             taskID: task?.id, taskProjectID: task?.projectId, taskCurrentSessionID: bound,

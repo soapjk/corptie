@@ -112,13 +112,13 @@ struct CoordinationBlockerActions: View {
         do {
             let client = try await api()
             if startupPhase {
-                let record = try await client.coordinationStartup(sessionID: progress.parentSessionId).status(taskId: taskID)
+                let record = try await client.coordinationStartup(sessionID: progress.parentSessionId, targetLogicalSessionID: item.logicalSessionId).status(taskId: taskID)
                 try Task.checkCancellation()
                 guard record.taskId == taskID else { return }
                 startup = record
                 feedback = record.status
             } else {
-                let record = try await client.coordinationWorktrees.hierarchyAPI.childDelivery(taskID: taskID)
+                let record = try await client.coordinationWorktrees.hierarchyAPI.childDelivery(logicalSessionID: item.logicalSessionId)
                 try Task.checkCancellation()
                 guard record.taskId == taskID else { return }
                 delivery = record.operation
@@ -138,9 +138,9 @@ struct CoordinationBlockerActions: View {
         defer { busy = false }
         do {
             let client = try await api()
-            _ = try await client.coordinationStartup(sessionID: progress.parentSessionId)
+            _ = try await client.coordinationStartup(sessionID: progress.parentSessionId, targetLogicalSessionID: item.logicalSessionId)
                 .requestReclamation(taskId: operation.taskId, preserving: (startupID,operation.operationId))
-            delivery = try await client.coordinationWorktrees.hierarchyAPI.childDelivery(taskID: operation.taskId).operation
+            delivery = try await client.coordinationWorktrees.hierarchyAPI.childDelivery(logicalSessionID: item.logicalSessionId).operation
             feedback = delivery?.state
         } catch { feedback = error.localizedDescription }
     }
@@ -160,7 +160,7 @@ struct CoordinationBlockerActions: View {
         busy = true
         defer { busy = false }
         do {
-            startup = try await api().coordinationStartup(sessionID: progress.parentSessionId).retry(taskId: taskID, startupOperationId: operation)
+            startup = try await api().coordinationStartup(sessionID: progress.parentSessionId, targetLogicalSessionID: item.logicalSessionId).retry(taskId: taskID, startupOperationId: operation)
             feedback = startup?.status
         } catch { startup = nil; feedback = error.localizedDescription }
     }

@@ -15,6 +15,7 @@ public struct ClientChildDelivery: Decodable, Sendable, Identifiable {
     }
     public var deliveredGit: GitReceipt? = nil
     public let operationId: String
+    public var logicalSessionId: String? = nil
     public let taskId: String
     public let parentTaskId: String
     public let title: String
@@ -34,14 +35,17 @@ public struct ClientChildDeliveryPage: Decodable, Sendable {
     public let nextCursor: String?
 }
 public struct ClientChildDeliveryStatus: Decodable, Sendable {
+    public var logicalSessionId: String? = nil
     public let taskId: String
     public let title: String
+    public var parentLogicalSessionId: String? = nil
     public let parentTaskId: String?
     public let operation: ClientChildDelivery?
     public var retryReviewId: String? = nil
     public var canPreviewArtifacts: Bool? = nil
-    public init(taskId: String,title: String,parentTaskId: String?,operation: ClientChildDelivery?) {
+    public init(taskId: String,title: String,parentTaskId: String?,operation: ClientChildDelivery?, logicalSessionId: String? = nil, parentLogicalSessionId: String? = nil) {
         self.taskId=taskId; self.title=title; self.parentTaskId=parentTaskId; self.operation=operation
+        self.logicalSessionId=logicalSessionId; self.parentLogicalSessionId=parentLogicalSessionId
     }
 }
 public struct ClientChildArtifactPreview: Decodable, Sendable {
@@ -51,12 +55,14 @@ public struct ClientChildArtifactPreview: Decodable, Sendable {
 public struct ClientChildCompletionIntent: Codable, Sendable {
     public let intentToken: String
     public let requestId: String
+    public var logicalSessionId: String? = nil
     public let taskId: String
 }
 
 public struct ClientReclamationHistory: Decodable, Sendable {
     public struct Item: Decodable, Sendable, Identifiable {
-        public let taskId: String
+        public var logicalSessionId: String? = nil
+    public let taskId: String
         public let title: String
         public let disposition: String
         public let operationId: String?
@@ -71,56 +77,60 @@ public struct ClientReclamationHistory: Decodable, Sendable {
 }
 
 extension ClientTaskHierarchyAPI {
-    public func reclamationHistory(taskID: String, cursor: String? = nil) async throws -> ClientReclamationHistory {
+    public func reclamationHistory(logicalSessionID: String?, cursor: String? = nil) async throws -> ClientReclamationHistory {
         var query = [URLQueryItem(name:"preview",value:"history")]
         if let cursor { query.append(.init(name:"cursor",value:cursor)) }
-        return try await deliveryRequest(path:["tasks",taskID,"child-deliveries"],query:query)
+        return try await deliveryRequest(path:ClientSessionOwnershipContract.path(logicalSessionID, operation:"child-deliveries", paired:false),query:query)
     }
-    public func reconcileHistory(taskID:String,requestIDs:[String]) async throws -> [String] {
+    public func reconcileHistory(logicalSessionID:String?,requestIDs:[String]) async throws -> [String] {
         struct Request: Encodable { let action: String; let requestIds:[String] }
         struct Response: Decodable {
             struct Item: Decodable { let id:String; let handled:Bool; let reason:String? }
             let results:[Item]
         }
-        let result:Response = try await deliveryRequest(path:["tasks",taskID,"child-deliveries"],
+        let result:Response = try await deliveryRequest(path:ClientSessionOwnershipContract.path(logicalSessionID, operation:"child-deliveries", paired:false),
             body:JSONEncoder().encode(Request(action:"reconcile_history",requestIds:requestIDs)))
         return result.results.filter { !$0.handled }.map { [$0.id,$0.reason].compactMap { $0 }.joined(separator:" · ") }
     }
-    public func retryReview(taskID: String,dispatchID: String) async throws {
+    public func retryReview(logicalSessionID: String?,dispatchID: String) async throws {
         struct Receipt: Decodable { let taskId: String }
-        let _: Receipt = try await deliveryRequest(path:["tasks",taskID,"child-delivery"],
+        let _: Receipt = try await deliveryRequest(path:ClientSessionOwnershipContract.path(logicalSessionID, operation:"child-delivery", paired:false),
             body:JSONEncoder().encode(["action":"retry_review","dispatchId":dispatchID]))
     }
-    public func reclaimFromHistory(taskID: String,parentID:String) async throws {
+    public func reclaimFromHistory(logicalSessionID: String?,parentLogicalSessionID:String?) async throws {
         struct Receipt: Decodable { let taskId: String }
-        let _: Receipt = try await deliveryRequest(path:["tasks",taskID,"child-delivery"],
-            body:JSONEncoder().encode(["action":"request_reclamation","parentTaskId":parentID]))
+        let _: Receipt = try await deliveryRequest(path:ClientSessionOwnershipContract.path(logicalSessionID, operation:"child-delivery", paired:false),
+            body:JSONEncoder().encode(["action":"request_reclamation","parentLogicalSessionId":try ClientSessionOwnershipContract.requireLogicalID(parentLogicalSessionID)]))
     }
-    public func childArtifactPreview(taskID: String) async throws -> ClientChildArtifactPreview {
-        try await deliveryRequest(path: ["tasks", taskID, "child-delivery"], query: [.init(name: "preview", value: "artifacts")])
+    public func childArtifactPreview(logicalSessionID: String?) async throws -> ClientChildArtifactPreview {
+        try await deliveryRequest(path: ClientSessionOwnershipContract.path(logicalSessionID, operation:"child-delivery", paired:false), query: [.init(name: "preview", value: "artifacts")])
     }
-    public func childDelivery(taskID: String) async throws -> ClientChildDeliveryStatus {
-        try await deliveryRequest(path:["tasks",taskID,"child-delivery"])
+    public func childDelivery(logicalSessionID: String?) async throws -> ClientChildDeliveryStatus {
+        try await deliveryRequest(path:ClientSessionOwnershipContract.path(logicalSessionID, operation:"child-delivery", paired:false))
     }
-    public func childDeliveries(taskID: String, cursor: String? = nil) async throws -> ClientChildDeliveryPage {
-        try await deliveryRequest(path:["tasks",taskID,"child-deliveries"],
+    public func childDeliveries(logicalSessionID: String?, cursor: String? = nil) async throws -> ClientChildDeliveryPage {
+        try await deliveryRequest(path:ClientSessionOwnershipContract.path(logicalSessionID, operation:"child-deliveries", paired:false),
             query:cursor.map { [URLQueryItem(name:"cursor",value:$0)] } ?? [])
     }
     public func retryChildDelivery(operationID: String) async throws -> ClientChildDelivery {
         try await deliveryRequest(path:["child-deliveries",operationID,"retry"],body:Data("{}".utf8))
     }
-    public func prepareChildAcceptance(taskID: String, title: String, requestID: String) async throws -> ClientChildCompletionIntent {
+    public func prepareChildAcceptance(logicalSessionID: String?, taskID: String, title: String, requestID: String) async throws -> ClientChildCompletionIntent {
         struct Body: Encodable {
             let requestId: String; let interactionId: String; let uiSurface = "task_completion_confirmation"
             let displayedTaskId: String; let displayedTaskTitle: String
         }
-        return try await deliveryRequest(path:["tasks",taskID,"completion-intents"],body:JSONEncoder().encode(
+        let intent: ClientChildCompletionIntent = try await deliveryRequest(path:ClientSessionOwnershipContract.path(logicalSessionID, operation:"completion-intents", paired:false),body:JSONEncoder().encode(
             Body(requestId:requestID,interactionId:requestID,displayedTaskId:taskID,displayedTaskTitle:title)))
+        guard intent.logicalSessionId == (try ClientSessionOwnershipContract.requireLogicalID(logicalSessionID)), intent.taskId == taskID else {
+            throw ClientConnectionError.invalidResponse
+        }
+        return intent
     }
     public func acceptChild(_ intent: ClientChildCompletionIntent) async throws -> ClientChildDelivery {
         struct Body: Encodable { let intentToken: String; let requestId: String; let idempotencyKey: String }
         struct Envelope: Decodable { let childDelivery: ClientChildDelivery }
-        let result: Envelope = try await deliveryRequest(path:["tasks",intent.taskId,"confirm-completion"],body:JSONEncoder().encode(
+        let result: Envelope = try await deliveryRequest(path:ClientSessionOwnershipContract.path(intent.logicalSessionId, operation:"confirm-completion", paired:false),body:JSONEncoder().encode(
             Body(intentToken:intent.intentToken,requestId:intent.requestId,idempotencyKey:"child-acceptance:\(intent.requestId)")))
         return result.childDelivery
     }

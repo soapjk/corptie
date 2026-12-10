@@ -100,6 +100,11 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
     var hasRunningRequestShadow = false
     var runningRequestShadowCount = 0
     var verificationPause: ClientVerificationPause? = nil
+    var logicalSessionId: String? = nil
+    var lifecycleState: String? = nil
+    var parentLogicalSessionId: String? = nil
+    var routingVersion: Int? = nil
+    var bindingId: String? = nil
     let id: String
     let title: String
     let agent: String
@@ -230,6 +235,7 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
         case shadowOwnerSessionId
         case hasRunningRequestShadow, runningRequestShadowCount
         case verificationPause
+        case logicalSessionId, lifecycleState, parentLogicalSessionId, routingVersion, bindingId
         case id
         case title
         case agent
@@ -280,6 +286,11 @@ extension TaskSession {
         runningRequestShadowCount = try values.decodeIfPresent(Int.self, forKey: .runningRequestShadowCount) ?? (hasRunningRequestShadow ? 1 : 0)
         verificationPause = try values.decodeIfPresent(ClientVerificationPause.self, forKey: .verificationPause)
         id = try values.decode(String.self, forKey: .id)
+        logicalSessionId = try values.decodeIfPresent(String.self, forKey: .logicalSessionId)
+        lifecycleState = try values.decodeIfPresent(String.self, forKey: .lifecycleState)
+        parentLogicalSessionId = try values.decodeIfPresent(String.self, forKey: .parentLogicalSessionId)
+        routingVersion = try values.decodeIfPresent(Int.self, forKey: .routingVersion)
+        bindingId = try values.decodeIfPresent(String.self, forKey: .bindingId)
         title = try values.decode(String.self, forKey: .title)
         agent = try values.decode(String.self, forKey: .agent)
         roleId = try values.decodeIfPresent(String.self, forKey: .roleId)

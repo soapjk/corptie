@@ -146,7 +146,7 @@ struct PadTaskCreationSheet: View {
                 ConversationTaskStartupRecovery(taskId: target.id, api: {
                     guard state.matches(connection) else { throw ClientConnectionError.invalidResponse }
                     return ClientTaskStartupAPI(transport: try await connection.transport(), route: .paired,
-                        sourceSessionId: state.sourceSessionID)
+                        sourceSessionId: state.sourceSessionID, logicalSessionID: state.failedLogicalSessionID)
                 }, openSession: { sessionId in
                     guard state.matches(connection) else { return }
                     state.acceptRecovered(taskId: target.id, sessionId: sessionId)
@@ -305,7 +305,7 @@ struct PadConversationCreationPage: View {
         .sheet(item: $recoveryTask) { target in
             if let state = taskState {
                 ConversationTaskStartupRecovery(taskId: target.id, api: {
-                    ClientTaskStartupAPI(transport: try await connection.transport(), route: .paired, sourceSessionId: state.sourceSessionID)
+                    ClientTaskStartupAPI(transport: try await connection.transport(), route: .paired, sourceSessionId: state.sourceSessionID, logicalSessionID: state.failedLogicalSessionID)
                 }, openSession: { id in state.acceptRecovered(taskId: target.id, sessionId: id); recoveryTask = nil
                     if !submitted { open(id) }
                 }, openParent: { parent in if let id = workspace.sessionIDByTaskID[parent] { open(id) } })

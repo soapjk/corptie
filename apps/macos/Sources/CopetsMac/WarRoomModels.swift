@@ -100,6 +100,7 @@ func repositoryIDs(for project: Project?, in repositories: [GitRepository]) -> [
 
 struct CorptieTask: Identifiable, Codable, Hashable {
     var sessionPurpose: SessionPurpose? = nil
+    var logicalSessionId: String? = nil
     let id: String
     var projectId: String
     var parentTaskId: String? = nil
@@ -130,7 +131,7 @@ struct CorptieTask: Identifiable, Codable, Hashable {
     // Legacy transport names remain stable; business code uses Role.
     enum CodingKeys: String, CodingKey {
         case sessionPurpose
-        case id
+        case id, logicalSessionId
         case projectId
         case parentTaskId
         case hierarchy
@@ -165,6 +166,7 @@ extension CorptieTask {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(String.self, forKey: .id)
+        logicalSessionId = try values.decodeIfPresent(String.self, forKey: .logicalSessionId)
         projectId = try values.decode(String.self, forKey: .projectId)
         parentTaskId = try values.decodeIfPresent(String.self, forKey: .parentTaskId)
         hierarchy = try values.decodeIfPresent(TaskHierarchySummary.self, forKey: .hierarchy)

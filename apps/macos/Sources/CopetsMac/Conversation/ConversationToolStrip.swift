@@ -71,7 +71,7 @@ private struct ConversationChildList: View {
                 if let error = entities.tasksLoadError { Text(error).foregroundStyle(.secondary) }
                 ForEach(children) { child in
                     Button {
-                        if let id = child.currentSessionId {
+                        if let id = child.logicalSessionId {
                             close()
                             AppTabRouter.shared.openTaskSession(taskId: child.id, sessionId: id, source: .userSelection)
                         }
@@ -82,7 +82,7 @@ private struct ConversationChildList: View {
                             Text(child.hierarchy?.activity?.title ?? child.executionStatus ?? child.lifecycleState)
                                 .foregroundStyle(.secondary)
                         }
-                    }.buttonStyle(.plain).disabled(child.currentSessionId == nil)
+                    }.buttonStyle(.plain).disabled(child.logicalSessionId == nil)
                     Divider()
                 }
                 if entities.taskChildrenCursors[parent.id] != nil {

@@ -234,7 +234,7 @@ extension UnifiedConsoleView {
     ) -> some View {
         let currentSession = sessionIndexStore.taskSessionLookup.currentSession(for: task)
         TaskFixedDisplayMenuItem(task: task)
-        if (session == nil || task.currentSessionId == nil) && task.deletionStatus == nil {
+        if (session == nil || task.logicalSessionId == nil) && task.deletionStatus == nil {
             Button(L10n("启动状态与恢复"), systemImage: "arrow.clockwise") { taskStartupRecoveryTarget = .init(id: task.id, parentTaskId: task.parentTaskId, projectId: task.projectId) }
         }
         if task.hierarchy?.canCreateChild == true {

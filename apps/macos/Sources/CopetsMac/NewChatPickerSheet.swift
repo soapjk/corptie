@@ -586,16 +586,16 @@ struct NewSessionCreationSheet: View {
         providerId: String,
         title: String?
     ) {
-        let baselineSessionId = task.currentSessionId
+        let baselineSessionId = ConsoleTaskSelectionPolicy.session(for: task, in: BackendClient.shared.sessions)?.bindingId
         let taskId = "task-session:\(task.id):\(baselineSessionId ?? "none")"
         let started = BackgroundTaskCenter.shared.start(
             id: taskId,
             title: L10nFormat("启动 CorptieTask：%@", task.title)
         ) {
-            if let latest = await client.task(id: task.id),
+            if let latest = client.task(task.id),
                WorkerSessionBackgroundRetryDecision.resolve(
                    baselineSessionId: baselineSessionId,
-                   currentSessionId: latest.currentSessionId
+                   currentSessionId: ConsoleTaskSelectionPolicy.session(for: latest, in: BackendClient.shared.sessions)?.bindingId
                ) == .alreadyCreated {
                 await AppStateSyncController.shared.refreshSnapshot()
                 return .success(L10nFormat("CorptieTask“%@”已开始执行。", task.title))

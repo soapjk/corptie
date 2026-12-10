@@ -32,6 +32,7 @@ public struct ClientTaskStartup: Codable, Sendable, Equatable {
         }
     }
     public let cleanup: Cleanup?
+    public var logicalSessionId: String? = nil
     public let taskId: String
     public let projectId: String
     public let parentTaskId: String?
@@ -64,22 +65,21 @@ public struct ClientTaskStartupAPI: Sendable {
     public enum Route: Sendable { case desktop, paired }
     private let transport: BackendTransport
     private let route: Route
+    private let logicalSessionID: String?
     private let sourceSessionId: String
-    public init(transport: BackendTransport, route: Route, sourceSessionId: String) {
-        self.transport = transport; self.route = route; self.sourceSessionId = sourceSessionId
+    public init(transport: BackendTransport, route: Route, sourceSessionId: String, logicalSessionID: String? = nil) {
+        self.transport = transport; self.route = route; self.sourceSessionId = sourceSessionId; self.logicalSessionID = logicalSessionID
     }
     public func status(taskId: String) async throws -> ClientTaskStartup {
         try await request(taskId: taskId, operation: nil)
     }
     public func deliveryStatus(taskId: String) async throws -> ClientChildDeliveryStatus {
-        let prefix = route == .desktop ? [] : ["client","v1"]
-        let request = try transport.endpoint.request(path: prefix + ["tasks",taskId,"child-delivery"])
+        let request = try transport.endpoint.request(path: ClientSessionOwnershipContract.path(logicalSessionID, operation: "child-delivery", paired: route == .paired))
         let (data, _) = try await transport.data(for: request)
         return try JSONDecoder().decode(ClientChildDeliveryStatus.self, from: data)
     }
     public func requestReclamation(taskId: String, preserving startup: (id: String, operation: String)? = nil) async throws -> String {
-        let prefix = route == .desktop ? [] : ["client","v1"]
-        var request = try transport.endpoint.request(path: prefix + ["tasks",taskId,"child-delivery"])
+        var request = try transport.endpoint.request(path: ClientSessionOwnershipContract.path(logicalSessionID, operation: "child-delivery", paired: route == .paired))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(startup.map { ["action":"preserve_worktrees","startupId":$0.id,"operationId":$0.operation] } ?? ["action":"request_reclamation"])
@@ -92,32 +92,32 @@ public struct ClientTaskStartupAPI: Sendable {
         try await request(taskId: taskId, operation: startupOperationId)
     }
     private func request(taskId: String, operation: String?) async throws -> ClientTaskStartup {
-        let path: [String] = route == .desktop ? ["tasks", taskId, "startup-recovery"]
-            : ["client", "v1", "sessions", sourceSessionId, "task-startup"]
-        var query: [URLQueryItem] = []
-        if route == .paired && operation == nil { query = [.init(name: "taskId", value: taskId)] }
-        var request = try transport.endpoint.request(path: path, query: query)
-        if route == .desktop { request.setValue(sourceSessionId, forHTTPHeaderField: "X-Corptie-Logical-Session-Id") }
+        let path = try ClientSessionOwnershipContract.path(logicalSessionID, operation: "startup-recovery", paired: route == .paired)
+        var request = try transport.endpoint.request(path: path)
+        request.setValue(sourceSessionId, forHTTPHeaderField: "X-Corptie-Logical-Session-Id")
         if let operation {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            var body = ["startupOperationId": operation]
-            if route == .paired { body["taskId"] = taskId }
-            request.httpBody = try JSONEncoder().encode(body)
+            request.httpBody = try JSONEncoder().encode(["startupOperationId": operation])
         }
         let (data, _) = try await transport.data(for: request)
-        return try JSONDecoder().decode(ClientTaskStartup.self, from: data)
+        let value = try JSONDecoder().decode(ClientTaskStartup.self, from: data)
+        guard value.logicalSessionId == logicalSessionID, value.taskId == taskId else {
+            throw ClientConnectionError.invalidResponse
+        }
+        return value
     }
 }
 
 extension ClientTaskStartup {
     private enum CodingKeys: String, CodingKey {
-        case taskId, projectId, parentTaskId, status, phase, startupOperationId
+        case logicalSessionId, taskId, projectId, parentTaskId, status, phase, startupOperationId
         case sessionId, canRetry, error, cleanupFailure, cleanup
     }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
+        logicalSessionId = try values.decodeIfPresent(String.self, forKey: .logicalSessionId)
         taskId = try values.decode(String.self, forKey: .taskId)
         projectId = try values.decode(String.self, forKey: .projectId)
         parentTaskId = try values.decodeIfPresent(String.self, forKey: .parentTaskId)

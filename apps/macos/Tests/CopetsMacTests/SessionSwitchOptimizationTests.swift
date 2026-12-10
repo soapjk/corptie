@@ -580,17 +580,21 @@ final class SessionSwitchOptimizationTests: XCTestCase {
     }
 
     private func task(_ id: String = "task:one", current: String? = nil) -> CorptieTask {
-        CorptieTask(id: id, projectId: "project:one", title: id,
+        var value = CorptieTask(id: id, projectId: "project:one", title: id,
             priority: "medium", lifecycleState: "todo", mainRoleId: nil, currentSessionId: current,
             executionStatus: "idle", createdAt: "2026-09-01", updatedAt: "2026-09-01")
+        value.logicalSessionId = "logical:" + id
+        return value
     }
 
     private func session(_ id: String, taskID: String? = "task:one", archived: Bool = false,
                          updatedAt: String = "2026-09-01", status: TaskStatus = .complete) -> TaskSession {
-        TaskSession(id: id, title: id, agent: "Fixture", roleId: nil, sessionKind: .worker,
+        var value = TaskSession(id: id, title: id, agent: "Fixture", roleId: nil, sessionKind: .worker,
             projectId: "project:one", taskId: taskID, status: status, progress: 0, summary: "",
             suggestedOptions: nil, suggestedPrompt: nil, activityStatus: nil, updatedAt: updatedAt,
             accent: .cyan, archived: archived, pinned: false, sortOrder: 0, capabilities: nil, external: nil)
+        value.logicalSessionId = taskID.map { "logical:" + $0 }
+        return value
     }
 
     func testIndexedPoliciesMatchExistingBindingFallbackAndArchiveSemantics() {

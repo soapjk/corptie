@@ -86,7 +86,7 @@ enum SessionNotificationScope {
         let resourceIndex = NotificationResourceIndex(
             projects: projects.map { .init(id: $0.id, name: $0.name) },
             tasks: tasks.map { .init(id: $0.id, title: $0.title, projectID: $0.projectId) },
-            sessions: sessions.map { .init(id: $0.id, projectID: $0.projectId, taskID: $0.taskId) }
+            sessions: sessions.map { .init(id: $0.id, projectID: $0.projectId, taskID: $0.taskId, logicalSessionID: $0.logicalSessionId ?? $0.external?.logicalSessionId, title: $0.title) }
         )
         return sessions
             .filter { $0.archived != true }

@@ -565,7 +565,7 @@ struct PadWorktreeManagementView: View {
             if job.phase != "awaiting_integration_acceptance" {
                 Text("阶段：\(job.phase)").font(.footnote).foregroundStyle(.secondary)
             }
-            if job.phase == "awaiting_integration_acceptance",let taskID=job.graphExecution?.acceptanceTaskID {
+            if job.phase == "awaiting_integration_acceptance",let taskID=job.graphExecution?.acceptanceLogicalSessionID {
                 ConversationIntegrationAcceptance(taskID:taskID,api:{
                     ClientTaskHierarchyAPI(transport:try await connection.transport(),surface:.pairedDevice)
                 },openParent:openSession) { status in

@@ -320,7 +320,7 @@ final class AppStateStore: ObservableObject {
         if let direct = state.sessions[id] { return direct }
         if cachedSessionAliases == nil {
             cachedSessionAliases = ClientDetailNavigationPolicy.sessionAliases(state.sessions.values
-                .filter { $0.archived != true }.map { (id: $0.id, logicalID: $0.external?.logicalSessionId) })
+                .filter { $0.archived != true }.map { (id: $0.id, logicalID: $0.logicalSessionId ?? $0.external?.logicalSessionId) })
         }
         guard let resolved = cachedSessionAliases?[id] else { return nil }
         return state.sessions[resolved]

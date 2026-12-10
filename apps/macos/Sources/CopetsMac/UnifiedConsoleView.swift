@@ -270,7 +270,7 @@ struct UnifiedConsoleView: View {
                     throw ClientConnectionError.invalidResponse
                 }
                 return ClientTaskStartupAPI(transport: try BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)),
-                    route: .desktop, sourceSessionId: sourceId)
+                    route: .desktop, sourceSessionId: sourceId, logicalSessionID: entityClient.task(task.id)?.logicalSessionId)
             }, openSession: { sessionId in
                 router.pendingSessionId = sessionId
             }, openParent: { parentId in
@@ -514,7 +514,7 @@ struct UnifiedConsoleView: View {
                 openChat: openSessionFromUserSelection, createChat: { beginCreation(.resolve(session: backendClient.selectedSession, projectID: nil, chatSpace: true)) },
                 openTask: { task, session in
                     openTask(task, session: session)
-                    if session == nil, let id = task.currentSessionId {
+                    if session == nil, let id = task.logicalSessionId {
                         Task { @MainActor in
                             var hydrated = await AppStateSyncController.shared.hydrateSession(id)
                             if hydrated == nil { hydrated = await backendClient.loadArchivedSession(id: id) }
@@ -1280,7 +1280,7 @@ struct UnifiedConsoleView: View {
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 360)
-                    if task.currentSessionId == nil && task.archived != true
+                    if task.logicalSessionId == nil && task.archived != true
                         && task.deletionStatus == nil && task.lifecycleState == "todo" {
                         Button(L10n("准备聊天"), systemImage: "bubble.left") {
                             prepareTaskChat(task)

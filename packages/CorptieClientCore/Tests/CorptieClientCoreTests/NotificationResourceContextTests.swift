@@ -27,4 +27,14 @@ struct NotificationResourceContextTests {
         ])
         #expect(ambiguous.context(forSessionID: "provider:same").isEmpty)
     }
+    @Test func canonicalIdentityAndSessionMetadataWinWithoutTaskRows() {
+        let current = NotificationResourceIndex(
+            projects: [.init(id: "p", name: "Current project")],
+            sessions: [.init(id: "provider:old", projectID: "p", taskID: nil,
+                             logicalSessionID: "logical:stable", title: "Current session")])
+        #expect(current.context(forSessionID: "logical:stable").taskTitle == "Current session")
+        #expect(current.context(forSessionID: "logical:stable").projectName == "Current project")
+        #expect(current.context(forSessionID: "provider:old").taskTitle == "Current session")
+        #expect(current.context(forSessionID: "logical:old").isEmpty)
+    }
 }

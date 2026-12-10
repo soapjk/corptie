@@ -422,6 +422,33 @@ export class ArtifactRepository {
       version: selected.artifact_id ? artifactVersionFromRow(selected) : null };
   }
 
+  getArtifactAuthorizationRecords(artifactId, referenceId, version) {
+    // Both joins use primary keys; LEFT JOIN preserves the authorizer's distinct
+    // missing-reference, pin-mismatch and missing-version errors in one read.
+    const row = this.selectOne(`SELECT a.*,
+      json_object('reference_id', r.reference_id, 'artifact_id', r.artifact_id,
+        'project_id', r.project_id, 'task_id', r.task_id, 'session_id', r.session_id,
+        'relation', r.relation, 'required', r.required, 'version_policy', r.version_policy,
+        'pinned_version', r.pinned_version, 'pending_version', r.pending_version,
+        'authorized_by_actor_id', r.authorized_by_actor_id, 'authorized_at', r.authorized_at,
+        'revoked_at', r.revoked_at, 'revoked_by_actor_id', r.revoked_by_actor_id,
+        'revocation_reason', r.revocation_reason, 'resource_version', r.resource_version) AS reference_json,
+      json_object('artifact_id', v.artifact_id, 'version', v.version,
+        'byte_length', v.byte_length, 'mime_type', v.mime_type, 'storage_key', v.storage_key,
+        'source_session_id', v.source_session_id, 'source_event_id', v.source_event_id,
+        'supersedes_version', v.supersedes_version, 'approval_status', v.approval_status,
+        'created_by_actor_id', v.created_by_actor_id, 'created_at', v.created_at) AS version_json
+      FROM artifacts a
+      LEFT JOIN artifact_references r ON r.reference_id = ? AND r.artifact_id = a.artifact_id
+      LEFT JOIN artifact_versions v ON v.artifact_id = a.artifact_id AND v.version = ?
+      WHERE a.artifact_id = ?`, [referenceId, version, artifactId]);
+    if (!row) return null;
+    const reference = JSON.parse(row.reference_json), selected = JSON.parse(row.version_json);
+    return { artifact: artifactFromRow(row),
+      reference: reference.reference_id ? artifactReferenceFromRow(reference) : null,
+      version: selected.artifact_id ? artifactVersionFromRow(selected) : null };
+  }
+
   getArtifactReference(referenceId) {
     const row = this.selectOne(`SELECT * FROM artifact_references WHERE reference_id = ?`, [referenceId]);
     return row ? artifactReferenceFromRow(row) : null;

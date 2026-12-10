@@ -10,6 +10,7 @@ public struct ClientTaskCreation: Codable, Sendable {
     public var model: String?
     public var reasoningLevel: String?
     public var parentTaskId: String?
+    public var parentLogicalSessionId: String?
 
     // Decode legacy requests, but new requests never use the parent's general
     // resource revision as a creation precondition.
@@ -23,7 +24,9 @@ public struct ClientTaskCreation: Codable, Sendable {
         try values.encodeIfPresent(priority, forKey: .priority)
         try values.encodeIfPresent(model, forKey: .model)
         try values.encodeIfPresent(reasoningLevel, forKey: .reasoningLevel)
-        try values.encodeIfPresent(parentTaskId, forKey: .parentTaskId)
+        if parentTaskId != nil || parentLogicalSessionId != nil {
+            try values.encode(ClientSessionOwnershipContract.requireLogicalID(parentLogicalSessionId), forKey: .parentLogicalSessionId)
+        }
     }
 
     public init(requestId: String, projectId: String, title: String, mainRoleId: String, providerId: String) {
@@ -43,11 +46,13 @@ public struct ClientTaskCreation: Codable, Sendable {
         case priority
         case model
         case reasoningLevel
+        case parentLogicalSessionId
         case parentTaskId
     }
 }
 
 public struct ClientTaskCreationResult: Codable, Sendable, Equatable {
+    public var logicalSessionId: String? = nil
     public let taskId: String
     public let sessionId: String
     public let projectId: String
@@ -111,17 +116,19 @@ extension ClientTaskCreation {
         model = try values.decodeIfPresent(String.self, forKey: .model)
         reasoningLevel = try values.decodeIfPresent(String.self, forKey: .reasoningLevel)
         parentTaskId = try values.decodeIfPresent(String.self, forKey: .parentTaskId)
+        parentLogicalSessionId = try values.decodeIfPresent(String.self, forKey: .parentLogicalSessionId)
     }
 }
 
 extension ClientTaskCreationResult {
     private enum CodingKeys: String, CodingKey {
-        case taskId, sessionId, projectId, startupOperationId
+        case taskId, logicalSessionId, sessionId, projectId, startupOperationId
     }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         taskId = try values.decode(String.self, forKey: .taskId)
+        logicalSessionId = try values.decodeIfPresent(String.self, forKey: .logicalSessionId)
         sessionId = try values.decode(String.self, forKey: .sessionId)
         projectId = try values.decode(String.self, forKey: .projectId)
         startupOperationId = try values.decodeIfPresent(String.self, forKey: .startupOperationId)

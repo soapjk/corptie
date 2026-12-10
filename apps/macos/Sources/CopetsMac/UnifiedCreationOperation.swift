@@ -129,6 +129,7 @@ final class UnifiedCreationService: UnifiedCreationServing {
     let urlSession: URLSession
     private var taskCreationAttempted = false
     private var recoveryOperationID: String?
+    private var recoveryLogicalSessionID: String?
 
     init(backend: BackendClient, urlSession: URLSession = .shared) {
         self.backend = backend
@@ -148,7 +149,9 @@ final class UnifiedCreationService: UnifiedCreationServing {
                 "title": input.initialTitle, "mainAgentId": input.roleID,
                 "providerId": input.providerID, "idempotencyKey": "task:\(input.requestID)"]
             if !input.modelID.isEmpty { fields["model"] = input.modelID }
-            if let parent = input.parentTaskID { fields["parentTaskId"] = parent }
+            if let parent = input.parentTaskID {
+                fields["parentLogicalSessionId"] = try ClientSessionOwnershipContract.requireLogicalID(EntityAPIClient.shared.task(parent)?.logicalSessionId)
+            }
             data = try await post("desktop/tasks/create", fields: fields, headers: [
                 "X-Corptie-Operation-Id": "task:\(input.requestID)"
             ])
@@ -187,7 +190,8 @@ final class UnifiedCreationService: UnifiedCreationServing {
         }.value
         do {
             let (data, response) = try await MacCredentialServices.loopbackMessageSender.sendInitialMessage(
-                baseURL: backend.baseURL, sessionID: session.id, messageID: input.messageID,
+                baseURL: backend.baseURL, sessionID: session.id,
+                logicalSessionID: try ClientSessionOwnershipContract.requireLogicalID(session.logicalSessionId ?? session.external?.logicalSessionId), messageID: input.messageID,
                 deliveryID: input.deliveryID, text: input.text, managedPaths: images.map(\.managedPath), images: localImages)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                 throw BackendError.message(BackendClient.errorMessage(from: data) ?? L10n("发送失败，草稿已保留。"))
@@ -204,17 +208,19 @@ final class UnifiedCreationService: UnifiedCreationServing {
     /// Only an explicit retry enters recovery. Reuse the existing compensation
     /// and exact-operation gate; a lost recovery response retains its identity.
     private func recoverTaskIfSafe(_ input: UnifiedCreationSubmission) async throws {
-        let path = "desktop/tasks/task:\(input.requestID)/startup-recovery"
+        let receiptPath = "desktop/creation-operations/task:\(input.requestID)"
         if recoveryOperationID == nil {
             // Creation may have failed before persistence. In that case replay
             // the original create command, which revalidates its authorization.
-            if let data = try? await request(path, fields: nil, headers: [:]),
+            if let data = try? await request(receiptPath, fields: nil, headers: [:]),
                let state = try? JSONDecoder().decode(TaskRecovery.self, from: data), state.canRetry {
+                recoveryLogicalSessionID = try ClientSessionOwnershipContract.requireLogicalID(state.logicalSessionId)
                 recoveryOperationID = state.startupOperationId
             }
         }
         guard let operationID = recoveryOperationID else { return }
-        let data = try await post(path, fields: ["startupOperationId": operationID])
+        let owner = try ClientSessionOwnershipContract.requireLogicalID(recoveryLogicalSessionID)
+        let data = try await post("sessions/\(owner)/startup-recovery", fields: ["startupOperationId": operationID])
         let state = try JSONDecoder().decode(TaskRecovery.self, from: data)
         if state.status == "ready" {
             recoveryOperationID = nil
@@ -243,6 +249,7 @@ final class UnifiedCreationService: UnifiedCreationServing {
     private struct CreatedTask: Decodable { let session: TaskSession }
     private struct CreatedChat: Decodable { let receipt: ClientCommandReceipt; let session: TaskSession? }
     private struct TaskRecovery: Decodable {
+        let logicalSessionId: String?
         let status: String
         let canRetry: Bool
         let startupOperationId: String?

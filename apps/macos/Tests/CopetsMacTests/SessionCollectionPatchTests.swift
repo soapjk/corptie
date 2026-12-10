@@ -951,7 +951,7 @@ private func makeSession(
     pinned: Bool = false,
     external: ExternalSession? = nil
 ) -> TaskSession {
-    TaskSession(
+    var value = TaskSession(
         id: id,
         title: title ?? id,
         agent: "Codex",
@@ -978,6 +978,8 @@ private func makeSession(
         external: external,
         actions: nil,
     )
+    value.logicalSessionId = taskId.map { "logical:" + $0 }
+    return value
 }
 
 private func emptyControlPlaneState(sessions: [TaskSession]) -> ControlPlaneStatePayload {
@@ -1008,7 +1010,7 @@ private func makeProject(id: String, name: String) -> Project {
 }
 
 private func makeCorptieTask(id: String, lifecycleState: String) -> CorptieTask {
-    CorptieTask(
+    var value = CorptieTask(
         id: id,
         projectId: "project:1",
         title: id,
@@ -1023,4 +1025,6 @@ private func makeCorptieTask(id: String, lifecycleState: String) -> CorptieTask 
         createdAt: "2026-08-12T00:00:00Z",
         updatedAt: "2026-08-12T00:00:00Z"
     )
+    value.logicalSessionId = "logical:" + id
+    return value
 }
