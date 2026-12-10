@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile, lstat, rm } from "node:fs/promises";
 import { join, isAbsolute } from "node:path";
 import { homedir } from "node:os";
-import { RemoteWorkspaceError, sshClientEnvironment } from "../runtime/sshWorkspaceTransport.mjs";
+import { RemoteWorkspaceError, sshClientEnvironment, sshConnectionArguments } from "../runtime/sshWorkspaceTransport.mjs";
 
 import { parseConnectionCommand } from "./sshConnectionCommand.mjs";
 
@@ -58,12 +58,14 @@ export class SshConnectionService {
   async #inspectAlias(hostAlias, configPath, knownHostsPath, options = [], allowScan = false) {
     if (!ALIAS.test(hostAlias ?? "")) throw failure("SSH_ALIAS_INVALID", "Select a concrete OpenSSH Host alias.");
     const target = await this.#target(hostAlias, configPath, options);
+    let scanned = false;
     let output;
     try {
       output = (await this.run("/usr/bin/ssh-keygen", ["-F", target.port === "22" ? target.hostname : `[${target.hostname}]:${target.port}`, "-f", knownHostsPath], commandOptions())).stdout;
     } catch (error) {
       if (allowScan && error.code === 1) {
         try {
+          scanned = true;
           output = (await this.run("/usr/bin/ssh-keyscan", ["-T", "5", "-p", target.port, target.hostname], commandOptions())).stdout;
         } catch {
           throw failure("SSH_HOST_UNREACHABLE", "Could not read the SSH host key. Check the address and port.");
@@ -81,11 +83,19 @@ export class SshConnectionService {
       keys.push({ algorithm: fields[1], publicKey: fields[2], fingerprint: `SHA256:${createHash("sha256").update(key).digest("base64").replace(/=+$/u, "")}` });
     }
     if (!keys.length) throw failure("SSH_TRUSTED_HOST_KEY_REQUIRED", "No supported pinned public host key was found.");
-    return { hostAlias, target, keys };
+    return { hostAlias, target, keys, scanned };
   }
 
-  async register({ hostAlias, command, label, fingerprint }) {
-    if (typeof label !== "string" || !label.trim() || label.length > 200) throw failure("SSH_LABEL_INVALID", "An SSH connection label is required.");
+  async testConnection(input) {
+    return this.#connect(input, true);
+  }
+
+  async register(input) {
+    return this.#connect(input, false);
+  }
+
+  async #connect({ hostAlias, command, label, fingerprint, verifyConnection }, testOnly) {
+    if (!testOnly && (typeof label !== "string" || !label.trim() || label.length > 200)) throw failure("SSH_LABEL_INVALID", "An SSH connection label is required.");
     const inspected = command !== undefined ? await this.inspectCommand(command) : await this.inspectAlias(hostAlias);
     hostAlias = inspected.hostAlias;
     const key = inspected.keys.find((candidate) => candidate.fingerprint === fingerprint);
@@ -104,14 +114,24 @@ export class SshConnectionService {
     const pinned = `${hostKeyAlias} ${key.algorithm} ${key.publicKey}\n`;
     try {
       await writeFile(pinnedPath, pinned, { flag: "wx", mode: 0o600 });
+      if (testOnly || command || verifyConnection === "yes") {
+        const args = sshConnectionArguments({ configPath: command ? "/dev/null" : this.configPath,
+          knownHostsPath: pinnedPath, hostKeyAlias, hostAlias,
+          options: command ? parseConnectionCommand(command).options : [] }, "true");
+        try { await this.run("/usr/bin/ssh", args, commandOptions()); }
+        catch { throw failure("SSH_LOGIN_FAILED", "SSH login failed. Check the user, key and host fingerprint."); }
+      }
+      if (testOnly) return { connected: true };
       await writeFile(referencePath, JSON.stringify({ version: 1, hostAlias, hostKeyAlias, hostIdentity,
-        command, target: inspected.target, configPath: command ? "/dev/null" : this.configPath, knownHostsPath: this.knownHostsPath, pinnedHash: hash(pinned) }), { flag: "wx", mode: 0o600 });
+        command, scanned: inspected.scanned, target: inspected.target, configPath: command ? "/dev/null" : this.configPath, knownHostsPath: this.knownHostsPath, pinnedHash: hash(pinned) }), { flag: "wx", mode: 0o600 });
       return await this.repository.registerConnection({ connectionId: `ssh-connection:${id}`, label: label.trim(),
         hostIdentity, credentialRef, hostAlias, hostKeyAlias });
     } catch (error) {
       if (error.outcome === "unknown") throw error;
       await Promise.all([rm(pinnedPath, { force: true }), rm(referencePath, { force: true })]);
       throw error;
+    } finally {
+      if (testOnly) await rm(pinnedPath, { force: true });
     }
   }
 
@@ -137,7 +157,7 @@ export class SshConnectionService {
       const trustPath = reference.knownHostsPath ?? this.knownHostsPath;
       if (!isAbsolute(trustPath)) throw new Error("trust source changed");
       const options = reference.command ? parseConnectionCommand(reference.command).options : [];
-      const inspected = await this.#inspectAlias(reference.hostAlias, reference.configPath, trustPath, options, Boolean(reference.command));
+      const inspected = await this.#inspectAlias(reference.hostAlias, reference.configPath, trustPath, options, reference.scanned === true);
       if (JSON.stringify(inspected.target) !== JSON.stringify(reference.target)) throw new Error("target changed");
       if (!inspected.keys.some((key) => pinned === `${reference.hostKeyAlias} ${key.algorithm} ${key.publicKey}\n`)) throw new Error("trust removed");
       return { configPath: reference.configPath, knownHostsPath, options,

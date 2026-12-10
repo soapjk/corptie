@@ -37,8 +37,11 @@ export async function handleSshWorkspaceHttpRequest({ request, response, url, co
       // Fingerprints identify public host keys; raw key blobs need not travel
       // through the UI or into a model's context.
       send(200, { ...inspection, keys: inspection.keys.map(({ algorithm, fingerprint }) => ({ algorithm, fingerprint })) });
+    } else if (url.pathname === "/ssh/connections/test") {
+      fields(input, [input.command === undefined ? "hostAlias" : "command", "fingerprint"]);
+      send(200, await connections.testConnection(input));
     } else if (url.pathname === "/ssh/connections") {
-      fields(input, [input.command === undefined ? "hostAlias" : "command", "label", "fingerprint"]);
+      fields(input, [input.command === undefined ? "hostAlias" : "command", "label", "fingerprint", "verifyConnection"]);
       send(201, { connection: await connections.register(input) });
     } else if (url.pathname === "/ssh/workspaces") {
       fields(input, ["connectionId", "rootPath"]);

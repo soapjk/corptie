@@ -2481,3 +2481,10 @@
 "关闭 Super Agent 模式" = "Turn off Super Agent Mode";
 "开启 Super Agent 模式" = "Turn on Super Agent Mode";
 "模式切换失败" = "Could not switch modes";
+"SSH 命令" = "SSH command";
+"已有 OpenSSH 配置" = "Saved OpenSSH host";
+"查看主机指纹" = "Review host fingerprint";
+"确认指纹并连接" = "Confirm fingerprint and connect";
+
+"测试连接" = "Test Connection";
+"SSH 登录测试成功" = "SSH login test succeeded";

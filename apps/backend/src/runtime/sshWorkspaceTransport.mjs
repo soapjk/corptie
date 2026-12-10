@@ -74,19 +74,7 @@ export class SshWorkspaceTransport {
       }
       if (signal?.aborted) return notStarted("cancelled");
       const command = `cd -- ${shellQuote(directory)} && exec ${argv.map(shellQuote).join(" ")}`;
-      const args = [
-        "-T", "-F", connection.configPath,
-        "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-        "-o", `UserKnownHostsFile=${sshConfigPath(connection.knownHostsPath)}`,
-        "-o", "GlobalKnownHostsFile=/dev/null",
-        "-o", `HostKeyAlias=${connection.hostKeyAlias}`,
-        "-o", "UpdateHostKeys=no", "-o", "ForwardAgent=no",
-        "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes",
-        "-o", "ControlMaster=no", "-o", "ControlPath=none",
-        "-o", "PermitLocalCommand=no", "-o", "RequestTTY=no",
-        "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=5",
-        "-o", "ServerAliveCountMax=2", ...(connection.options ?? []), "--", connection.hostAlias, command
-      ];
+      const args = sshConnectionArguments(connection, command);
       return await this.#run(args, stdin, signal, timeoutMs, onOutput);
     } finally {
       this.active -= 1;
@@ -171,6 +159,22 @@ export class SshWorkspaceTransport {
       child.stdin.end(stdin);
     });
   }
+}
+
+export function sshConnectionArguments(connection, command) {
+  return [
+    "-T", "-F", connection.configPath,
+    "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+    "-o", `UserKnownHostsFile=${sshConfigPath(connection.knownHostsPath)}`,
+    "-o", "GlobalKnownHostsFile=/dev/null",
+    "-o", `HostKeyAlias=${connection.hostKeyAlias}`,
+    "-o", "UpdateHostKeys=no", "-o", "ForwardAgent=no",
+    "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes",
+    "-o", "ControlMaster=no", "-o", "ControlPath=none",
+    "-o", "PermitLocalCommand=no", "-o", "RequestTTY=no",
+    "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=5",
+    "-o", "ServerAliveCountMax=2", ...(connection.options ?? []), "--", connection.hostAlias, command
+  ];
 }
 
 function validateConnection(connection) {

@@ -58,6 +58,7 @@ private struct SSHConfigurationAPIError: Decodable { let error: String }
 protocol SSHWorkspaceAPI {
     func listConnections() async throws -> SSHConnectionsEnvelope
     func inspectAlias(_ alias: String) async throws -> SSHHostInspection
+    func testConnection(source: String, fingerprint: String) async throws
     func registerConnection(alias: String, label: String, fingerprint: String) async throws -> SSHConnectionEnvelope
     func registerWorkspace(connectionId: String, rootPath: String) async throws -> WorkspaceRegistrationEnvelope
     func observation(workspaceId: String) async throws -> SSHWorkspaceObservationEnvelope
@@ -68,12 +69,19 @@ protocol SSHWorkspaceAPI {
 struct SSHWorkspaceHTTPClient: SSHWorkspaceAPI {
     var baseURL = CorptieAppEnvironment.backendBaseURL
 
+    private func sourceKey(_ source: String) -> String { source.contains(where: { $0.isWhitespace }) || source.hasPrefix("/") ? "command" : "hostAlias" }
+
     func listConnections() async throws -> SSHConnectionsEnvelope { try await request("ssh/connections") }
     func inspectAlias(_ alias: String) async throws -> SSHHostInspection {
-        try await request("ssh/connections/inspect", input: ["hostAlias": alias])
+        try await request("ssh/connections/inspect", input: [sourceKey(alias): alias])
+    }
+    func testConnection(source: String, fingerprint: String) async throws {
+        struct Result: Decodable { let connected: Bool }
+        let result: Result = try await request("ssh/connections/test", input: [sourceKey(source): source, "fingerprint": fingerprint])
+        guard result.connected else { throw URLError(.cannotConnectToHost) }
     }
     func registerConnection(alias: String, label: String, fingerprint: String) async throws -> SSHConnectionEnvelope {
-        try await request("ssh/connections", input: ["hostAlias": alias, "label": label, "fingerprint": fingerprint])
+        try await request("ssh/connections", input: [sourceKey(alias): alias, "label": label, "fingerprint": fingerprint, "verifyConnection": "yes"])
     }
     func registerWorkspace(connectionId: String, rootPath: String) async throws -> WorkspaceRegistrationEnvelope {
         try await request("ssh/workspaces", input: ["connectionId": connectionId, "rootPath": rootPath])
@@ -110,12 +118,14 @@ struct SSHWorkspaceSetupView: View {
     @State private var connections: [SSHConnectionResource] = []
     @State private var aliases: [String] = []
     @State private var selectedConnection = ""
+    @State private var command = ""
     @State private var selectedAlias = ""
     @State private var selectedFingerprint = ""
     @State private var rootPath = ""
     @State private var connectionLabel = ""
     @State private var inspection: SSHHostInspection?
     @State private var errorMessage: String?
+    @State private var testSucceeded = false
     @State private var isBusy = false
     @State private var operation: Task<Void, Never>?
     var client: any SSHWorkspaceAPI = SSHWorkspaceHTTPClient()
@@ -124,6 +134,8 @@ struct SSHWorkspaceSetupView: View {
         VStack(alignment: .leading, spacing: 16) {
             Text(L10n("SSH 远程 Workspace")).font(.title3.bold())
             Form {
+                connectionForm
+                if !connections.isEmpty {
                 Picker(L10n("SSH 连接"), selection: $selectedConnection) {
                     Text(L10n("请选择连接")).tag("")
                     ForEach(connections) { connection in
@@ -131,14 +143,13 @@ struct SSHWorkspaceSetupView: View {
                     }
                 }
                 .accessibilityIdentifier("ssh.workspace.connection")
+                }
                 TextField(L10n("远端仓库绝对根目录"), text: $rootPath, prompt: Text("/home/user/project"))
                     .accessibilityIdentifier("ssh.workspace.root")
                 Text(L10n("目录是命令工作目录，不是安全沙箱。项目和 Worktree 保留在远端，Provider 与认证保留在本机。"))
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                DisclosureGroup(L10n("添加已有 OpenSSH 连接")) {
-                    connectionForm
-                }
+
             }
             .formStyle(.grouped)
             .disabled(isBusy)
@@ -164,24 +175,28 @@ struct SSHWorkspaceSetupView: View {
         .frame(width: 560)
         .task { await loadConnections() }
         .onDisappear { operation?.cancel() }
+        .onChange(of: selectedFingerprint) { _, _ in testSucceeded = false; errorMessage = nil }
         .onChange(of: selectedAlias) { _, _ in inspection = nil; selectedFingerprint = "" }
     }
 
     private var connectionForm: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if aliases.isEmpty {
-                Text(L10n("未找到具体 Host 别名。请先在本机 OpenSSH 配置中建立连接并核验主机密钥。"))
-                    .font(.caption).foregroundStyle(.secondary)
-            } else {
-                Picker(L10n("OpenSSH Host"), selection: $selectedAlias) {
-                    Text(L10n("请选择 Host" )).tag("")
-                    ForEach(aliases, id: \.self) { Text($0).tag($0) }
-                }
-                Button(L10n("读取本机目标与已信任指纹")) { run(inspectAlias) }
-                    .disabled(selectedAlias.isEmpty)
-                Text(L10n("读取会由 OpenSSH 解析本机配置，包括已有 Match 条件；此步骤不会连接远端。"))
-                    .font(.caption).foregroundStyle(.secondary)
+            TextField(L10n("SSH 命令"), text: Binding(get: { command }, set: {
+                command = $0
+                selectedAlias = ""
+                invalidateSelection()
+            }), prompt: Text("ssh -p 2222 user@host"))
+            Picker(L10n("已有 OpenSSH 配置"), selection: Binding(get: { selectedAlias }, set: {
+                selectedAlias = $0
+                command = ""
+                invalidateSelection()
+            })) {
+                Text(L10n("请选择 Host")).tag("")
+                ForEach(aliases, id: \.self) { Text($0).tag($0) }
             }
+            .disabled(aliases.isEmpty)
+            Button(L10n("查看主机指纹")) { run(inspectAlias) }
+                .disabled(connectionSource.isEmpty)
             if let inspection {
                 Text("\(inspection.target.user)@\(inspection.target.hostname):\(inspection.target.port)")
                     .font(.callout).textSelection(.enabled)
@@ -190,12 +205,33 @@ struct SSHWorkspaceSetupView: View {
                         Text("\(key.algorithm) · \(key.fingerprint)").tag(key.fingerprint)
                     }
                 }
+                Button(L10n("测试连接")) {
+                    run {
+                        testSucceeded = false
+                        try await client.testConnection(source: connectionSource, fingerprint: selectedFingerprint)
+                        testSucceeded = true
+                    }
+                }
+                .disabled(selectedFingerprint.isEmpty)
+                .accessibilityIdentifier("ssh.connection.test")
+                if testSucceeded { Text(L10n("SSH 登录测试成功")).font(.callout) }
                 TextField(L10n("连接名称"), text: $connectionLabel)
-                Button(L10n("保存此指纹的连接")) { run(registerConnection) }
+                Button(L10n("确认指纹并连接")) { run(registerConnection) }
                     .disabled(selectedFingerprint.isEmpty || connectionLabel.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
         .padding(.vertical, 8)
+    }
+
+    private var connectionSource: String {
+        selectedAlias.isEmpty ? command.trimmingCharacters(in: .whitespacesAndNewlines) : selectedAlias
+    }
+
+    private func invalidateSelection() {
+        inspection = nil
+        selectedFingerprint = ""
+        selectedConnection = ""
+        errorMessage = nil
     }
 
     private func run(_ action: @escaping @MainActor () async throws -> Void) {
@@ -222,14 +258,15 @@ struct SSHWorkspaceSetupView: View {
     }
 
     @MainActor private func inspectAlias() async throws {
-        let result = try await client.inspectAlias(selectedAlias)
+        testSucceeded = false
+        let result = try await client.inspectAlias(connectionSource)
         inspection = result
         selectedFingerprint = result.keys.first?.fingerprint ?? ""
         connectionLabel = result.hostAlias
     }
 
     @MainActor private func registerConnection() async throws {
-        let envelope = try await client.registerConnection(alias: selectedAlias, label: connectionLabel, fingerprint: selectedFingerprint)
+        let envelope = try await client.registerConnection(alias: connectionSource, label: connectionLabel, fingerprint: selectedFingerprint)
         connections.removeAll { $0.connectionId == envelope.connection.connectionId }
         connections.append(envelope.connection)
         selectedConnection = envelope.connection.connectionId

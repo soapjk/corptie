@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtemp, readFile, writeFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, writeFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { SshConnectionService } from "../src/application/sshConnectionService.mjs";
@@ -112,4 +112,43 @@ test("transport options preserve private known_hosts paths containing spaces in 
   assert.ok(result.stdout.includes(`userknownhostsfile ${resolved.knownHostsPath}`));
   assert.match(result.stdout, /forwardagent no/u);
   assert.match(result.stdout, /stricthostkeychecking true|stricthostkeychecking yes/u);
+});
+
+test("pasted SSH commands preserve connection arguments without executing shell text", async (t) => {
+  const f = await fixture(t);
+  const command = 'ssh -C -p 2200 -i "/tmp/key with spaces" -o IdentitiesOnly=yes dev@fixture.example.invalid';
+  await writeFile(f.knownHostsPath, `[fixture.example.invalid]:2200 ${f.publicKey}\n`);
+  const inspected = await f.service.inspectCommand(command);
+  assert.equal(inspected.target.port, "2200");
+  assert.equal(inspected.target.user, "dev");
+  const run = f.service.run;
+  let login;
+  f.service.run = (bin, args, opts) => {
+    if (args.at(-1) === "true") { login = args; return {}; }
+    return run(bin, args, opts);
+  };
+  const saved = await f.service.register({ command, label: "direct", fingerprint: inspected.keys[0].fingerprint });
+  assert.ok(login.includes("/tmp/key with spaces"));
+  assert.ok((await f.service.resolve(saved.connectionId)).options.includes("2200"));
+  for (const bad of ["ssh -o ProxyCommand=anything host", "ssh host echo test", "ssh -p 99999 host"]) {
+    await assert.rejects(f.service.inspectCommand(bad), { code: "SSH_COMMAND_INVALID" });
+  }
+});
+
+test("draft login tests use the reviewed key and never save a connection", async (t) => {
+  const f = await fixture(t);
+  const fingerprint = (await f.service.inspectAlias("fixture-one")).keys[0].fingerprint;
+  const run = f.service.run;
+  let attempts = 0;
+  f.service.run = (bin, args, opts) => {
+    if (args.at(-1) !== "true") return run(bin, args, opts);
+    if (++attempts === 2) throw new Error("authentication refused");
+    return {};
+  };
+  assert.deepEqual(await f.service.testConnection({ hostAlias: "fixture-one", fingerprint }), { connected: true });
+  await assert.rejects(f.service.testConnection({ command: "ssh fixture@fixture.example.invalid", fingerprint }), { code: "SSH_LOGIN_FAILED" });
+  await assert.rejects(f.service.testConnection({ hostAlias: "fixture-one", fingerprint: "changed" }), { code: "SSH_HOST_KEY_CHANGED" });
+  assert.equal(attempts, 2);
+  assert.equal(f.records.size, 0);
+  assert.deepEqual(await readdir(join(f.root, "references")), []);
 });

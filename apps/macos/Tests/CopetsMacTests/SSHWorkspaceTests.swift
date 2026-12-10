@@ -61,6 +61,7 @@ private struct OfflineSSHWorkspaceAPI: SSHWorkspaceAPI {
     func probe(workspaceId: String) async throws -> SSHWorkspaceObservationEnvelope { throw CancellationError() }
     func listConnections() async throws -> SSHConnectionsEnvelope { .init(connections: [], aliases: []) }
     func inspectAlias(_ alias: String) async throws -> SSHHostInspection { throw CancellationError() }
+    func testConnection(source: String, fingerprint: String) async throws { throw CancellationError() }
     func registerConnection(alias: String, label: String, fingerprint: String) async throws -> SSHConnectionEnvelope { throw CancellationError() }
     func registerWorkspace(connectionId: String, rootPath: String) async throws -> WorkspaceRegistrationEnvelope { throw CancellationError() }
 }
