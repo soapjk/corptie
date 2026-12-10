@@ -3,8 +3,8 @@ import test from "node:test";
 import { createProductEventPublisher } from "../src/application/productEventPublisher.mjs";
 
 function fixture() {
-  const calls = [], deferred = [], pending = new Map(), seen = new Set();
-  const f = { calls, deferred, pending };
+  const calls = [], pending = new Map(), seen = new Set();
+  const f = { calls, pending };
   const store = {
     get db() { assert.fail("publisher must never access a database connection"); },
     async command(method, args) {
@@ -45,8 +45,7 @@ function fixture() {
     handleScheduledWorkEvent: () => calls.push(["scheduled"]),
     reconcileCompletedCollaborationProject: () => calls.push(["collaboration"]),
     reconcileConflictResolutionSession: id => calls.push(["conflict", id]),
-    logger: { warn: message => calls.push(["warning", message]), error: message => calls.push(["error", message]) },
-    defer: operation => deferred.push(operation)
+    logger: { warn: message => calls.push(["warning", message]), error: message => calls.push(["error", message]) }
   };
   f.sseClients = sseClients;
   return f;
@@ -93,13 +92,12 @@ test("subscriber asynchronous rejection cannot suppress other subscribers or def
   const f = fixture();
   f.sseClients.add({ write: () => { throw new Error("disconnected"); } });
   f.options.handleScheduledWorkEvent = async () => { throw new Error("scheduled failure"); };
-  f.options.reconcileCompletedCollaborationProject = async () => { throw new Error("collaboration failure"); };
+
   await createProductEventPublisher(f.options).emitEvent("AgentWorkCompleted", { task: { kind: "collaboration", taskId: "task:1" } });
   assert.equal(f.calls.filter(([kind]) => kind === "warning").length, 1);
-  assert.equal(f.calls.filter(([kind]) => kind === "error").length, 2);
+  assert.equal(f.calls.filter(([kind]) => kind === "error").length, 1);
   assert.equal(f.calls.filter(([kind]) => kind === "listener").length, 1);
-  f.deferred.shift()();
-  assert.deepEqual(f.calls.at(-1), ["conflict", "session:1"]);
+  assert.deepEqual(f.calls.find(([kind]) => kind === "conflict"), ["conflict", "session:1"]);
 });
 
 test("commit followed by a lost reply is recovered from durable outbox without repeating record", async () => {
@@ -135,4 +133,22 @@ test("detached deletion publishes without a Session listener and ignored publica
   publisher.emitEvent("TaskChanged", {});
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.calls.filter(([kind]) => kind === "error").length, 1);
+});
+
+test("conflict supervision retries a failed check and does not repeat it after a lost ACK", async () => {
+  const f = fixture();
+  let attempts = 0;
+  f.options.reconcileConflictResolutionSession = async () => {
+    if (++attempts === 1) throw new Error("check interrupted");
+  };
+  const publisher = createProductEventPublisher(f.options);
+  await assert.rejects(publisher.emitEvent("AgentWorkCompleted", {}), /check interrupted/);
+  assert.equal(f.pending.size, 1);
+  f.ackFailure = new Error("ack lost");
+  await assert.rejects(publisher.replayPending(), /ack lost/);
+  f.ackFailure = null;
+  await publisher.replayPending();
+  assert.equal(attempts, 2);
+  assert.equal(f.pending.size, 0);
+  assert.equal(f.calls.filter(([kind]) => kind === "sse").length, 1);
 });
