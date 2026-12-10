@@ -206,7 +206,7 @@ export async function clientTaskCommand(api, identity, taskId, command, input, r
           return { taskId: current.id, status: typeof result?.status === "string" ? result.status : "restarted" };
         }
         case "delete": {
-          const result = await commands.deleteTask(current.id, { ...fields, idempotencyKey: `task-delete:${current.id}:device:${fingerprint}` },
+          const result = await commands.deleteTask(current.id, { ...fields, idempotencyKey: fields.idempotencyKey ?? `task-delete:${current.id}:device:${fingerprint}` },
             pairedDeviceActor(identity));
           return { taskId: current.id, operationId: result?.operation?.operationId ?? null, state: result?.operation?.state ?? null };
         }
@@ -279,7 +279,7 @@ async function validateTaskCommand(api, task, command, input) {
       knownFields(input, ["requestId"], code);
       return {};
     case "delete": {
-      knownFields(input, ["requestId", "mode", "deleteWorktree", "artifactDisposition", "acknowledgeDataLoss", "stopRunning", "cancelStartup", "deleteAssociatedTasks", "cancelIntegration"], code);
+      knownFields(input, ["requestId", "mode", "deleteWorktree", "artifactDisposition", "acknowledgeDataLoss", "stopRunning", "cancelStartup", "deleteAssociatedTasks", "cancelIntegration", "idempotencyKey"], code);
       const fields = { mode: input.mode ?? "safe", deleteWorktree: input.deleteWorktree ?? true,
         artifactDisposition: input.artifactDisposition ?? "delete" };
       if (!["safe", "force"].includes(fields.mode) || typeof fields.deleteWorktree !== "boolean"
@@ -294,6 +294,7 @@ async function validateTaskCommand(api, task, command, input) {
         if (typeof input.acknowledgeDataLoss !== "boolean") throw deviceError(code, 400);
         fields.acknowledgeDataLoss = input.acknowledgeDataLoss;
       }
+      if ("idempotencyKey" in input) fields.idempotencyKey = text(input.idempotencyKey, code, {limit:200,required:true});
       return fields;
     }
     default: throw deviceError("ROUTE_NOT_AVAILABLE", 404);

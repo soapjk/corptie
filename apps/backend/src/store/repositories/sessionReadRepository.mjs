@@ -241,6 +241,13 @@ export class SessionReadRepository {
   }
 
   rowToSession(row) {
+    if (row.projection_owner_lifecycle != null) {
+      row = { ...row, project_id: row.projection_owner_project_id, task_id: row.projection_historical_task_id ?? row.task_id,
+        title: row.projection_owner_title ?? row.title, session_kind: row.projection_owner_kind,
+        super_agent_enabled: row.projection_owner_coordination, mode_owner_session_id: row.id,
+        agent_id: row.projection_owner_role_id ?? row.agent_id,
+        bound_parent_task_id: row.projection_historical_parent_task_id ?? row.bound_parent_task_id, projection_task_status: null, projection_task_archived: 0 };
+    }
     const rawStatus = parseJson(row.raw_json, {});
     const args = parseJson(row.args_json, []);
     // Stored Provider turn outcomes use "completed"; the product Session
@@ -312,6 +319,8 @@ export class SessionReadRepository {
       title: sessionPresentationTitle(row),
       sessionName: sessionPresentationTitle(row),
       logicalSessionId: logicalIdentity?.logical_session_id ?? null,
+      lifecycleState: row.projection_owner_lifecycle ?? null,
+      parentLogicalSessionId: row.projection_owner_parent_id ?? null,
       transitionState: logicalIdentity?.transition_state ?? null,
       agent: row.agent,
       agentId: row.agent_id ?? agentIdentity?.agent_id ?? null,

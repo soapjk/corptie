@@ -50,6 +50,7 @@ enum SessionListTitlePolicy {
 /// active fallback, matching the existing two presentation policies.
 struct TaskSessionLookup {
     private var byID: [String: TaskSession] = [:]
+    private var logicalMembers: [String: Set<String>] = [:]
     private var firstActiveByTaskID: [String: TaskSession] = [:]
     private var latestActiveByTaskID: [String: TaskSession] = [:]
     private var firstByTaskID: [String: TaskSession] = [:]
@@ -75,7 +76,7 @@ struct TaskSessionLookup {
             if let old = byID[update.sessionID] {
                 if let id = old.taskId { tasks.insert(id) }
                 if let id = old.projectId { projects.insert(id) }
-                if old.taskId != update.session.taskId || chatProject(old) != chatProject(update.session) || old.isCoordinationShadow != update.session.isCoordinationShadow {
+                if owner(old) != owner(update.session) || old.taskId != update.session.taskId || chatProject(old) != chatProject(update.session) || old.isCoordinationShadow != update.session.isCoordinationShadow {
                     removeMembership(old); addMembership(update.session)
                 }
             } else { addMembership(update.session) }
@@ -93,12 +94,20 @@ struct TaskSessionLookup {
     private func chatProject(_ session: TaskSession) -> String? {
         session.resolvedSessionKind == .projectChat && session.archived != true ? session.projectId : nil
     }
+    private func owner(_ session: TaskSession) -> String? {
+        session.logicalSessionId ?? session.external?.logicalSessionId
+    }
     private mutating func addMembership(_ session: TaskSession) {
         guard !session.isCoordinationShadow else { return }
+        if let id = owner(session) { logicalMembers[id, default: []].insert(session.id) }
         if let id = session.taskId { taskMembers[id, default: []].append(session.id) }
         if let id = chatProject(session) { projectChatMembers[id, default: []].append(session.id) }
     }
     private mutating func removeMembership(_ session: TaskSession) {
+        if let id = owner(session) {
+            logicalMembers[id]?.remove(session.id)
+            if logicalMembers[id]?.isEmpty == true { logicalMembers[id] = nil }
+        }
         if let id = session.taskId {
             taskMembers[id]?.removeAll { $0 == session.id }
             if taskMembers[id]?.isEmpty == true { taskMembers[id] = nil }
@@ -125,21 +134,17 @@ struct TaskSessionLookup {
 
     /// Task restart targets only the authoritative current binding, never a fallback/history row.
     func currentSession(for task: CorptieTask) -> TaskSession? {
-        guard let id = task.currentSessionId, let current = byID[id],
-              current.taskId == task.id, current.archived != true else { return nil }
-        return current
+        guard let id = task.logicalSessionId else { return nil }
+        let active = (logicalMembers[id] ?? []).compactMap { byID[$0] }.filter { $0.archived != true }
+        // Multiple active projections cannot select a writable binding.
+        return active.count == 1 ? active.first : nil
     }
 
-    func session(for task: CorptieTask) -> TaskSession? {
-        if let id = task.currentSessionId, let current = byID[id],
-           current.taskId == task.id, current.archived != true { return current }
-        return firstActiveByTaskID[task.id]
-    }
+    func session(for task: CorptieTask) -> TaskSession? { currentSession(for: task) }
 
     func activity(for task: CorptieTask) -> TaskSessionActivity {
-        let currentID = task.currentSessionId?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let bound = currentID.flatMap { byID[$0] } ?? latestActiveByTaskID[task.id]
-        return TaskSessionActivity.resolve(hasBinding: currentID?.isEmpty == false || bound != nil,
+        let bound = currentSession(for: task)
+        return TaskSessionActivity.resolve(hasBinding: task.logicalSessionId != nil || bound != nil,
             sessionExecutionStatus: bound?.executionTaskStatus.rawValue,
             taskExecutionStatus: task.executionStatus)
     }
@@ -219,7 +224,7 @@ final class SessionIndexStore: ObservableObject {
         projectTasks = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         boundTasksBySession = [:]; processingTasks = []; processingCounts = [:]
         for task in tasks {
-            if let id = task.currentSessionId?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty {
+            if let id = task.logicalSessionId?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty {
                 boundTasksBySession[id, default: []].insert(task.id)
             }
             if taskSessionLookup.activity(for: task) == .processing {
@@ -232,6 +237,10 @@ final class SessionIndexStore: ObservableObject {
     private func publishProcessingProjects() {
         let ids = Set(processingCounts.compactMap { $0.value > 0 ? $0.key : nil })
         if ids != processingProjectIDs { processingProjectIDs = ids }
+    }
+
+    func runningChildCount(parentID: String?, hierarchyCount: Int?) -> Int {
+        max(hierarchyCount ?? 0, parentID.flatMap { runningChildrenByParent[$0] } ?? 0)
     }
 
     private func updateOutlineSummaries(_ patch: SessionCollectionPatch) {
@@ -275,7 +284,9 @@ final class SessionIndexStore: ObservableObject {
                 || old?.taskId != new?.taskId || old?.archived != new?.archived { activityChanged = true }
             for session in [old, new].compactMap({ $0 }) {
                 if let id = session.taskId { affectedTasks.insert(id) }
-                affectedTasks.formUnion(boundTasksBySession[session.id] ?? [])
+                if let owner = session.logicalSessionId ?? session.external?.logicalSessionId {
+                    affectedTasks.formUnion(boundTasksBySession[owner] ?? [])
+                }
             }
         }
         if childCounts != runningChildrenByParent { runningChildrenByParent = childCounts }

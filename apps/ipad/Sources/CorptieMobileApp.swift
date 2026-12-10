@@ -1047,7 +1047,7 @@ struct ConversationView: View {
                                       let plan = message.executionPlan {
                                 PadExecutionPlanTimelineCard(plan: plan, laneWidth: width, submit: { command in
                                     guard let taskID = plan.taskId else { return }
-                                    _ = try await ClientExecutionChecklistAPI(transport: try await connection.transport(), route: .pairedDevice).update(taskID: taskID, command: command)
+                                    _ = try await ClientExecutionChecklistAPI(transport: try await connection.transport(), route: .pairedDevice).update(logicalSessionID: plan.logicalSessionId, command: command)
                                 })
                             } else {
                                 MobileMessageBubble(message: message, openHandlerSession: { workspace.selection = $0 },

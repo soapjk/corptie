@@ -58,6 +58,7 @@ export const sessionSchemaSql = `
 
       CREATE TABLE IF NOT EXISTS session_items (
         id TEXT PRIMARY KEY,
+        logical_session_id TEXT,
         session_id TEXT NOT NULL,
         turn_id TEXT NOT NULL,
         turn_status TEXT NOT NULL,
@@ -151,6 +152,7 @@ export const sessionSchemaSql = `
 
       CREATE TABLE IF NOT EXISTS session_events (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
+        logical_session_id TEXT,
         event_id TEXT NOT NULL UNIQUE,
         session_id TEXT NOT NULL,
         sequence INTEGER NOT NULL,

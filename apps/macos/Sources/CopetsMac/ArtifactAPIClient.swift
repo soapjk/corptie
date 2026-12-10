@@ -130,6 +130,10 @@ final class ArtifactAPIClient: ObservableObject {
         }
     }
 
+    private func logicalOwner(_ taskId: String) throws -> String {
+        try ClientSessionOwnershipContract.requireLogicalID(EntityAPIClient.shared.task(taskId)?.logicalSessionId)
+    }
+
     func refresh(taskId: String) async {
         let key = "task:\(taskId)"
         touchCollection(key)
@@ -139,7 +143,7 @@ final class ArtifactAPIClient: ObservableObject {
         taskLoadStates[taskId] = .loading(previousValue: previous)
         do {
             var components = URLComponents(
-                url: Self.endpointURL(baseURL: baseURL, path: "tasks/\(taskId)/artifacts"),
+                url: Self.endpointURL(baseURL: baseURL, path: "sessions/\(try logicalOwner(taskId))/artifacts"),
                 resolvingAgainstBaseURL: false
             )!
             components.queryItems = [URLQueryItem(name: "includeTotal", value: "false"), URLQueryItem(name: "limit", value: "100")]
@@ -177,8 +181,8 @@ final class ArtifactAPIClient: ObservableObject {
         if let taskId { offset = taskNextOffsets[taskId] }
         else { offset = projectNextOffsets[projectId] }
         guard let offset else { return }
-        let path = taskId.map { "tasks/\($0)/artifacts" } ?? "projects/\(projectId)/artifacts"
         do {
+            let path = try taskId.map { "sessions/\(try logicalOwner($0))/artifacts" } ?? "projects/\(projectId)/artifacts"
             var components = URLComponents(
                 url: Self.endpointURL(baseURL: baseURL, path: path),
                 resolvingAgainstBaseURL: false
@@ -252,13 +256,23 @@ final class ArtifactAPIClient: ObservableObject {
         var body: [String: Any] = [
             "title": title, "summary": summary, "content": content, "visibility": visibility.rawValue
         ]
-        if let boundTaskId { body["boundTaskId"] = boundTaskId }
+        if let boundTaskId {
+            guard let owner = try? logicalOwner(boundTaskId) else {
+                errorMessage = "会话归属数据需要更新，原内容已保留。"; return nil
+            }
+            body["logicalSessionId"] = owner
+        }
         return await mutate("projects/\(projectId)/artifacts", method: "POST", body: body)
     }
 
     func importFile(projectId: String, fileURL: URL, visibility: ArtifactVisibility, boundTaskId: String?) async -> ArtifactImportEnvelope? {
         var body: [String: Any] = ["importPath": fileURL.path, "title": fileURL.lastPathComponent, "visibility": visibility.rawValue]
-        if let boundTaskId { body["boundTaskId"] = boundTaskId }
+        if let boundTaskId {
+            guard let owner = try? logicalOwner(boundTaskId) else {
+                errorMessage = "会话归属数据需要更新，原内容已保留。"; return nil
+            }
+            body["logicalSessionId"] = owner
+        }
         let result: ArtifactImportEnvelope? = await mutate(
             "projects/\(projectId)/artifacts", method: "POST", body: body)
         return result
@@ -276,8 +290,12 @@ final class ArtifactAPIClient: ObservableObject {
                 body: ["content": content, "summary": summary, "approvalStatus": "approved"])
             return result != nil
         }
+        guard let logicalSessionId = try? logicalOwner(taskId) else {
+            errorMessage = "会话归属数据需要更新，内容已保留。"
+            return false
+        }
         guard let reference = artifact.references.first(where: {
-                  $0.taskId == taskId && $0.revokedAt == nil && $0.versionPolicy == "fixed"
+                  $0.sessionId == logicalSessionId && $0.revokedAt == nil && $0.versionPolicy == "fixed"
               }) else {
             errorMessage = L10n("This Artifact is read-only in this task.")
             return false
@@ -288,7 +306,7 @@ final class ArtifactAPIClient: ObservableObject {
         let idempotencyKey = publishIdempotencyKeys[requestIdentity] ?? UUID().uuidString
         publishIdempotencyKeys[requestIdentity] = idempotencyKey
         let result: ArtifactPublicationEnvelope? = await mutate(
-            "tasks/\(taskId)/artifacts/\(artifact.artifactId)/publish", method: "POST",
+            "sessions/\(logicalSessionId)/artifacts/\(artifact.artifactId)/publish", method: "POST",
             body: [
                 "content": content, "summary": summary, "approvalStatus": "approved",
                 "referenceId": reference.referenceId,
@@ -304,8 +322,12 @@ final class ArtifactAPIClient: ObservableObject {
     }
 
     func reference(artifactId: String, taskId: String, relation: String, required: Bool, versionPolicy: String) async -> Bool {
+        guard let logicalSessionId = try? logicalOwner(taskId) else {
+            errorMessage = "会话归属数据需要更新。"
+            return false
+        }
         let result: ArtifactReference? = await mutate("artifacts/\(artifactId)/references", method: "POST", body: [
-            "taskId": taskId, "relation": relation, "required": required, "versionPolicy": versionPolicy
+            "logicalSessionId": logicalSessionId, "relation": relation, "required": required, "versionPolicy": versionPolicy
         ])
         return result != nil
     }

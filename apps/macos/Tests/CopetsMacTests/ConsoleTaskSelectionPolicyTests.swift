@@ -78,7 +78,7 @@ struct ConsoleTaskSelectionPolicyTests {
         projectID: String,
         currentSessionID: String? = nil
     ) -> CorptieTask {
-        CorptieTask(
+        var value = CorptieTask(
             id: id,
             projectId: projectID,
             title: "Task",
@@ -91,6 +91,8 @@ struct ConsoleTaskSelectionPolicyTests {
             createdAt: "2026-09-04T00:00:00Z",
             updatedAt: "2026-09-04T00:00:00Z"
         )
+        value.logicalSessionId = "logical:" + id
+        return value
     }
 
     private func makeSession(
@@ -98,7 +100,7 @@ struct ConsoleTaskSelectionPolicyTests {
         taskID: String,
         projectID: String
     ) -> TaskSession {
-        TaskSession(
+        var value = TaskSession(
             id: id,
             title: id,
             agent: "Agent",
@@ -121,5 +123,7 @@ struct ConsoleTaskSelectionPolicyTests {
             external: nil,
             actions: nil
         )
+        value.logicalSessionId = "logical:" + taskID
+        return value
     }
 }

@@ -105,7 +105,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                     ConversationDetailChecklist(plan: plan, failed: false) { plan in
                         TaskExecutionChecklist(plan: plan, columns: 1, canEdit: store.connected && !locked) { command in
                             _ = try await ClientExecutionChecklistAPI(transport: try await connection.transport(),
-                                route: .pairedDevice).update(taskID: taskID, command: command)
+                                route: .pairedDevice).update(logicalSessionID: plan.logicalSessionId, command: command)
                         }
                     }
                 }
@@ -450,6 +450,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                         sessionID: sessionID, connection: connection) }
                 }, hierarchy: taskHierarchy(definition) ?? task?.hierarchy,
                 deliveryTaskID:store.snapshot?.taskId ?? task?.id,
+                deliveryLogicalSessionID:task?.logicalSessionId,
                 deliveryRefreshID:String(task?.resourceVersion ?? 0),deliveryAPI:{
                     ClientTaskHierarchyAPI(transport:try await connection.transport(),surface:.pairedDevice)
                 }, openDeliveryArtifact: { NotificationCenter.default.post(name: .corptieOpenResource, object: $0) }) {

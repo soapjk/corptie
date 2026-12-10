@@ -194,8 +194,8 @@ final class EntityAPIClient: ObservableObject {
         var cursor: String?
         do {
             repeat {
-                var url=URLComponents(url:baseURL.appending(path:"projects/\(projectID)/task-hierarchy"),resolvingAgainstBaseURL:false)!
-                url.queryItems=[.init(name:"parentTaskId",value:"root"),.init(name:"limit",value:"100")]
+                var url=URLComponents(url:baseURL.appending(path:"projects/\(projectID)/session-hierarchy"),resolvingAgainstBaseURL:false)!
+                url.queryItems=[.init(name:"parentLogicalSessionId",value:"root"),.init(name:"limit",value:"100")]
                 if let cursor { url.queryItems?.append(.init(name:"cursor",value:cursor)) }
                 let (data,response)=try await URLSession.shared.data(from:url.url!)
                 guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
@@ -214,8 +214,8 @@ final class EntityAPIClient: ObservableObject {
         if more && taskChildrenCursors[parent.id] == nil { return }
         do {
             let cursor=more ? taskChildrenCursors[parent.id] : nil
-                var url=URLComponents(url:baseURL.appending(path:"projects/\(parent.projectId)/task-hierarchy"),resolvingAgainstBaseURL:false)!
-                url.queryItems=[URLQueryItem(name:"parentTaskId",value:parent.id),URLQueryItem(name:"limit",value:"100"),URLQueryItem(name:"includeArchived",value:"true")]
+                var url=URLComponents(url:baseURL.appending(path:"projects/\(parent.projectId)/session-hierarchy"),resolvingAgainstBaseURL:false)!
+                url.queryItems=[URLQueryItem(name:"parentLogicalSessionId",value:try ClientSessionOwnershipContract.requireLogicalID(parent.logicalSessionId)),URLQueryItem(name:"limit",value:"100"),URLQueryItem(name:"includeArchived",value:"true")]
                 if let cursor {url.queryItems?.append(.init(name:"cursor",value:cursor))}
                 let (data,response)=try await URLSession.shared.data(from:url.url!)
                 guard (response as? HTTPURLResponse)?.statusCode == 200 else {throw URLError(.badServerResponse)}
@@ -319,7 +319,7 @@ final class EntityAPIClient: ObservableObject {
 
     func task(id: String) async -> CorptieTask? {
         do {
-            let url = baseURL.appending(path: "tasks/\(id)")
+            let url = baseURL.appending(path: "history/tasks/\(id)")
             let (data, response) = try await URLSession.shared.data(from: url)
             if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
                 errorMessage = "加载 CorptieTask 失败（HTTP \(http.statusCode)）"
@@ -335,11 +335,22 @@ final class EntityAPIClient: ObservableObject {
         }
     }
 
-    // 更新 CorptieTask：PATCH /tasks/:id → task（直接返回对象，非 envelope）
+    private func sessionManagementURL(taskId: String, operation: String) -> URL? {
+        do {
+            let id = try ClientSessionOwnershipContract.requireLogicalID(task(taskId)?.logicalSessionId)
+            return baseURL.appending(path: "sessions/\(id)/\(operation)")
+        } catch {
+            errorMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    // Update the retained resource through its logical Session management route.
     @discardableResult
     func updateCorptieTask(taskId: String, title: String? = nil, priority: String? = nil, lifecycleState: String? = nil,
                         mainRoleId: String? = nil, autoTitleEnabled: Bool? = nil, coordinationEnabled: Bool? = nil) async -> CorptieTask? {
-        var request = URLRequest(url: baseURL.appending(path: "tasks/\(taskId)"))
+        guard let url = sessionManagementURL(taskId: taskId, operation: "management") else { return nil }
+        var request = URLRequest(url: url)
         request.httpMethod = "PATCH"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var body: [String: Any] = [:]
@@ -355,7 +366,8 @@ final class EntityAPIClient: ObservableObject {
 
     @discardableResult
     func setTaskArchived(_ archived: Bool, taskId: String) async -> CorptieTask? {
-        var request = URLRequest(url: baseURL.appending(path: "tasks/\(taskId)/archive"))
+        guard let url = sessionManagementURL(taskId: taskId, operation: "archive") else { return nil }
+        var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try? JSONSerialization.data(withJSONObject: ["archived": archived])
@@ -364,7 +376,8 @@ final class EntityAPIClient: ObservableObject {
 
     @discardableResult
     func restartCorptieTask(taskId: String) async -> Bool {
-        var request = URLRequest(url: baseURL.appending(path: "tasks/\(taskId)/restart"))
+        guard let url = sessionManagementURL(taskId: taskId, operation: "restart") else { return false }
+        var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try? JSONSerialization.data(withJSONObject: [
@@ -389,7 +402,8 @@ final class EntityAPIClient: ObservableObject {
     }
 
     func inspectCorptieTaskDeletion(taskId: String) async -> CorptieTaskDeletionPlan? {
-        let url = baseURL.appending(path: "tasks/\(taskId)/deletion")
+        guard let ownershipURL = sessionManagementURL(taskId: taskId, operation: "deletion") else { return nil }
+        let url = ownershipURL
         do {
             let (data, response) = try await URLSession.shared.data(from: url)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
@@ -413,7 +427,8 @@ final class EntityAPIClient: ObservableObject {
         artifactDisposition: CorptieTaskArtifactDisposition = .delete,
         options: ClientTaskDeletionOptions = .init()
     ) async -> Bool {
-        var request = URLRequest(url: baseURL.appending(path: "tasks/\(taskId)/actions/delete"))
+        guard let ownershipURL = sessionManagementURL(taskId: taskId, operation: "actions/delete") else { return false }
+        var request = URLRequest(url: ownershipURL)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var body: [String: Any] = [
@@ -488,8 +503,9 @@ final class EntityAPIClient: ObservableObject {
         requestId: String,
         uiSurface: String
     ) async -> CorptieTaskCompletionIntentReceipt? {
+        guard let ownershipURL = sessionManagementURL(taskId: task.id, operation: "completion-intents") else { return nil }
         var request = URLRequest(
-            url: baseURL.appending(path: "tasks/\(task.id)/completion-intents")
+            url: ownershipURL
         )
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -528,8 +544,9 @@ final class EntityAPIClient: ObservableObject {
     func confirmCorptieTaskCompletion(submission: CorptieTaskCompletionSubmission) async -> CorptieTask? {
         let taskId = submission.taskId
         let receipt = submission.receipt
+        guard let ownershipURL = sessionManagementURL(taskId: taskId, operation: "confirm-completion") else { return nil }
         var request = URLRequest(
-            url: baseURL.appending(path: "tasks/\(taskId)/confirm-completion")
+            url: ownershipURL
         )
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -560,8 +577,9 @@ final class EntityAPIClient: ObservableObject {
     }
 
     func restoreCorptieTaskExecution(taskId: String) async -> EntityCorptieTaskRestoreResult {
+        guard let ownershipURL = sessionManagementURL(taskId: taskId, operation: "actions/restore") else { return .failure(message: errorMessage ?? "Session ownership unavailable") }
         var request = URLRequest(
-            url: baseURL.appending(path: "tasks/\(taskId)/actions/restore")
+            url: ownershipURL
         )
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -588,7 +606,8 @@ final class EntityAPIClient: ObservableObject {
 
     func worktreeStatus(taskId: String) async -> CorptieTaskWorktreeStatus? {
         do {
-            let url = baseURL.appending(path: "tasks/\(taskId)/worktree")
+            guard let ownershipURL = sessionManagementURL(taskId: taskId, operation: "worktree") else { return nil }
+            let url = ownershipURL
             let (data, response) = try await URLSession.shared.data(from: url)
             guard let http = response as? HTTPURLResponse,
                   (200..<300).contains(http.statusCode) else {
@@ -609,8 +628,9 @@ final class EntityAPIClient: ObservableObject {
     }
 
     func reclaimWorktree(taskId: String) async -> CorptieTaskWorktreeStatus? {
+        guard let ownershipURL = sessionManagementURL(taskId: taskId, operation: "worktree/reclaim") else { return nil }
         var request = URLRequest(
-            url: baseURL.appending(path: "tasks/\(taskId)/worktree/reclaim")
+            url: ownershipURL
         )
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -638,8 +658,9 @@ final class EntityAPIClient: ObservableObject {
     // 用户明确驳回已通过的自动验收结论，保留评估证据但撤销“可完成”建议。
     @discardableResult
     func rejectCorptieTaskAcceptance(taskId: String) async -> CorptieTask? {
+        guard let ownershipURL = sessionManagementURL(taskId: taskId, operation: "reject-acceptance") else { return nil }
         var request = URLRequest(
-            url: baseURL.appending(path: "tasks/\(taskId)/reject-acceptance")
+            url: ownershipURL
         )
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -655,8 +676,9 @@ final class EntityAPIClient: ObservableObject {
         sourceSessionId: String,
         results: [CorptieTaskAcceptanceResult]
     ) async -> CorptieTask? {
+        guard let ownershipURL = sessionManagementURL(taskId: taskId, operation: "acceptance-assessment") else { return nil }
         var request = URLRequest(
-            url: baseURL.appending(path: "tasks/\(taskId)/acceptance-assessment")
+            url: ownershipURL
         )
         request.httpMethod = "PUT"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -719,7 +741,10 @@ final class EntityAPIClient: ObservableObject {
         ]
         if let id, !id.isEmpty { body["id"] = id }
         if let parentTaskId {
-            body["parentTaskId"] = parentTaskId
+            guard let owner = try? ClientSessionOwnershipContract.requireLogicalID(appState.task(parentTaskId)?.logicalSessionId) else {
+                errorMessage = "会话归属数据需要更新，草稿已保留。"; return nil
+            }
+            body["parentLogicalSessionId"] = owner
         }
         if let mainRoleId, !mainRoleId.isEmpty { body["mainAgentId"] = mainRoleId }
         if let priority { body["priority"] = priority }
@@ -735,7 +760,7 @@ final class EntityAPIClient: ObservableObject {
 
     func taskSnapshots(taskId: String) async -> [CorptieTaskSnapshot] {
         do {
-            let url = baseURL.appending(path: "tasks/\(taskId)/snapshots")
+            let url = baseURL.appending(path: "history/tasks/\(taskId)/snapshots")
             let (data, response) = try await URLSession.shared.data(from: url)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                 throw EntityLaunchError(message: L10n("Unable to load Task history."), code: "TASK_SNAPSHOTS_LOAD_FAILED")
@@ -758,7 +783,8 @@ final class EntityAPIClient: ObservableObject {
         executionSummary: String,
         sourceMessageId: String? = nil
     ) async -> CorptieTaskRevisionEnvelope? {
-        var request = URLRequest(url: baseURL.appending(path: "tasks/\(task.id)/revisions"))
+        guard let ownershipURL = sessionManagementURL(taskId: task.id, operation: "revisions") else { return nil }
+        var request = URLRequest(url: ownershipURL)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var body: [String: Any] = [
@@ -778,7 +804,7 @@ final class EntityAPIClient: ObservableObject {
     // There is no view-local HTTP cache to drift from the session list.
     func sessions(for task: CorptieTask) async -> [CorptieTaskSessionSummary] {
         appState.sessions
-            .filter { $0.taskId == task.id }
+            .filter { task.logicalSessionId != nil && ($0.logicalSessionId ?? $0.external?.logicalSessionId) == task.logicalSessionId }
             .sorted { $0.updatedAt > $1.updatedAt }
             .map {
                 CorptieTaskSessionSummary(
@@ -1120,7 +1146,7 @@ final class EntityAPIClient: ObservableObject {
         sourceSession explicitSourceSession: TaskSession? = nil,
         dispatchInitialTurn: Bool = true
     ) async -> EntitySessionLaunchResult {
-        guard let task = await task(id: taskId) else {
+        guard let task = appState.task(taskId) else {
             let message = errorMessage ?? L10n("CorptieTask 不存在或无法读取最新版本。")
             errorMessage = message
             return .failure(message: message, code: "TASK_NOT_FOUND")
@@ -1135,7 +1161,8 @@ final class EntityAPIClient: ObservableObject {
             errorMessage = message
             return .failure(message: message, code: "SOURCE_SESSION_NOT_FOUND")
         }
-        var request = URLRequest(url: baseURL.appending(path: "tasks/\(taskId)/start"))
+        guard let ownershipURL = sessionManagementURL(taskId: taskId, operation: "start") else { return .failure(message: errorMessage ?? "Session ownership unavailable", code: "SESSION_OWNERSHIP_UPGRADE_REQUIRED") }
+        var request = URLRequest(url: ownershipURL)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(sourceSessionId, forHTTPHeaderField: "X-Corptie-Logical-Session-Id")

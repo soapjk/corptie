@@ -12,6 +12,15 @@ export function sessionProjectionSelectSQL() {
     (SELECT COUNT(*) FROM coordination_requests rq
       WHERE rq.main_session_id=projection_logical.logical_session_id AND rq.status='running') AS running_request_shadow_count,
     projection_logical.logical_session_id AS projection_logical_session_id,
+    projection_logical.project_id AS projection_owner_project_id,
+    projection_logical.historical_task_id AS projection_historical_task_id,
+    projection_logical.historical_parent_task_id AS projection_historical_parent_task_id,
+    projection_logical.title AS projection_owner_title,
+    projection_logical.lifecycle_state AS projection_owner_lifecycle,
+    projection_logical.parent_logical_session_id AS projection_owner_parent_id,
+    projection_logical.session_kind AS projection_owner_kind,
+    projection_logical.coordination_enabled AS projection_owner_coordination,
+    projection_logical.role_id AS projection_owner_role_id,
     projection_logical.transition_state AS projection_transition_state,
     projection_logical.routing_version AS projection_routing_version,
     projection_logical.active_workspace_id AS projection_active_workspace_id,
@@ -69,6 +78,7 @@ export function sessionProjectionSelectSQL() {
 }
 
 export function sessionPresentationTitle(row) {
+  if (row.projection_owner_lifecycle != null) return row.projection_owner_title ?? row.title ?? row.id;
   return row.title ?? row.id;
 }
 

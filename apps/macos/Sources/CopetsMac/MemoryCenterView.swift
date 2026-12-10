@@ -531,7 +531,7 @@ struct MemoryCenterView: View {
         let result = await Task.detached(priority: .utility) {
             var values: [MemoryCenterOwner] = [.init(type: "global", resourceID: "user:local", title: globalTitle)]
             values += projects.map { .init(type: "project", resourceID: $0.id, title: $0.name) }
-            values += tasks.map { .init(type: "task", resourceID: $0.id, title: $0.title, isStarted: $0.currentSessionId != nil) }
+            values += tasks.map { .init(type: "task", resourceID: $0.id, title: $0.title, isStarted: $0.logicalSessionId != nil) }
             values += roles.map { .init(type: "agent", resourceID: $0.roleId, title: "\($0.name) · \(legacyTitle)") }
             return values
         }.value

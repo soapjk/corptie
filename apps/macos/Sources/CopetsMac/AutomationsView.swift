@@ -147,8 +147,7 @@ struct AutomationsView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(WorkbenchStyle.canvas.ignoresSafeArea(.container, edges: .vertical))
-        .safeAreaInset(edge: .top, spacing: 0) { pageHeader }
-        .ignoresSafeArea(.container, edges: .top)
+        .mainWindowPageHeader { pageHeader }
         .safeAreaInset(edge: .bottom) {
             if let error = scheduling.automationsError {
                 HStack {

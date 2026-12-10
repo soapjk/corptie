@@ -4,6 +4,7 @@ import CorptieClientCore
 /// A bounded, event-refreshed view. No timer, Provider call or history copy.
 public struct ConversationChildDelivery: View {
     let taskID: String
+    let logicalSessionID: String?
     let refreshID: String
     let api: @MainActor () async throws -> ClientTaskHierarchyAPI
     let openArtifact: ((ClientResourceFocus) -> Void)?
@@ -18,9 +19,9 @@ public struct ConversationChildDelivery: View {
     @State private var previewOpen = false
     @State private var preview: ClientChildArtifactPreview?
     @State private var previewError: String?
-    public init(taskID: String,refreshID: String,api: @escaping @MainActor () async throws -> ClientTaskHierarchyAPI,
+    public init(taskID: String,logicalSessionID: String? = nil,refreshID: String,api: @escaping @MainActor () async throws -> ClientTaskHierarchyAPI,
                 openArtifact: ((ClientResourceFocus) -> Void)? = nil) {
-        self.taskID=taskID; self.refreshID=refreshID; self.api=api
+        self.taskID=taskID; self.logicalSessionID=logicalSessionID; self.refreshID=refreshID; self.api=api
         self.openArtifact = openArtifact
     }
     public var body: some View {
@@ -29,7 +30,7 @@ public struct ConversationChildDelivery: View {
                 if let id = status.retryReviewId {
                     Button("重试原任务的模型评审") {
                         Task {
-                            do { try await api().retryReview(taskID:taskID,dispatchID:id); await load() }
+                            do { try await api().retryReview(logicalSessionID:logicalSessionID,dispatchID:id); await load() }
                             catch { self.error = error.localizedDescription }
                         }
                     }
@@ -45,10 +46,10 @@ public struct ConversationChildDelivery: View {
                     }
                 }
                 if status.operation == nil || status.operation?.state == "blocked" {
-                    if let parent = status.parentTaskId {
+                    if let parent = status.parentLogicalSessionId {
                         Button("请求宿主回收") {
                             Task {
-                                do { try await api().reclaimFromHistory(taskID:taskID,parentID:parent); await load() }
+                                do { try await api().reclaimFromHistory(logicalSessionID:logicalSessionID,parentLogicalSessionID:parent); await load() }
                                 catch { self.error = error.localizedDescription }
                             }
                         }
@@ -68,7 +69,7 @@ public struct ConversationChildDelivery: View {
                             guard previewOpen else { return }
                             preview = nil; previewError = nil
                             do {
-                                let result = try await api().childArtifactPreview(taskID: taskID)
+                                let result = try await api().childArtifactPreview(logicalSessionID: logicalSessionID)
                                 try Task.checkCancellation()
                                 preview = result
                             } catch is CancellationError { } catch {
@@ -98,7 +99,7 @@ public struct ConversationChildDelivery: View {
                                 Text(item.title)
                                 Text(historyLabel(item.disposition)).foregroundStyle(.secondary)
                                 if ["request_only","no_reclamation_request","purge_pending"].contains(item.disposition) {
-                                    Button("请求回收") { Task { await loadHistory(reclaim:item.taskId) } }
+                                    Button("请求回收") { Task { await loadHistory(reclaim:item) } }
                                 }
                             }
                             if let id = item.gitJobId ?? item.operationId ?? item.mailboxId { Text(verbatim:id).textSelection(.enabled) }
@@ -140,16 +141,16 @@ public struct ConversationChildDelivery: View {
         defer { busy = false }
         do {
             let client = try await api()
-            let failures = try await client.reconcileHistory(taskID:taskID,requestIDs:ids)
-            history = try await client.reclamationHistory(taskID:taskID)
+            let failures = try await client.reconcileHistory(logicalSessionID:logicalSessionID,requestIDs:ids)
+            history = try await client.reclamationHistory(logicalSessionID:logicalSessionID)
             error = failures.isEmpty ? nil : failures.joined(separator:"\n")
         } catch { self.error = error.localizedDescription }
     }
-    @MainActor private func loadHistory(cursor: String? = nil, reclaim: String? = nil) async {
+    @MainActor private func loadHistory(cursor: String? = nil, reclaim: ClientReclamationHistory.Item? = nil) async {
         do {
             let client = try await api()
-            if let reclaim { try await client.reclaimFromHistory(taskID:reclaim,parentID:taskID) }
-            let page = try await client.reclamationHistory(taskID:taskID,cursor:cursor)
+            if let reclaim { try await client.reclaimFromHistory(logicalSessionID:reclaim.logicalSessionId,parentLogicalSessionID:logicalSessionID) }
+            let page = try await client.reclamationHistory(logicalSessionID:logicalSessionID,cursor:cursor)
             try Task.checkCancellation()
             history = page
         } catch is CancellationError {} catch { self.error = error.localizedDescription }
@@ -184,11 +185,11 @@ public struct ConversationChildDelivery: View {
         guard !busy else { return }; busy=true; defer { busy=false }
         do {
             let client=try await api()
-            let value=try await client.childDelivery(taskID:taskID)
+            let value=try await client.childDelivery(logicalSessionID:logicalSessionID)
             guard !Task.isCancelled else { return }
             status=value
             if value.parentTaskId == nil {
-                let page=try await client.childDeliveries(taskID:taskID,cursor:more ? cursor : nil)
+                let page=try await client.childDeliveries(logicalSessionID:logicalSessionID,cursor:more ? cursor : nil)
                 guard !Task.isCancelled else { return }
                 records=more ? records + page.items : page.items; cursor=page.nextCursor
             }
@@ -201,11 +202,11 @@ public struct ConversationChildDelivery: View {
             let client=try await api()
             // Retain the exact submission after a lost response. Never turn a
             // network retry into a new human approval for a different version.
-            if intent == nil { intent=try await client.prepareChildAcceptance(taskID:taskID,title:status.title,requestID:UUID().uuidString) }
+            if intent == nil { intent=try await client.prepareChildAcceptance(logicalSessionID:logicalSessionID,taskID:taskID,title:status.title,requestID:UUID().uuidString) }
             guard let intent else { return }
             guard intent.taskId == taskID else { self.intent=nil; return }
             let result=try await client.acceptChild(intent)
-            self.status = .init(taskId:status.taskId,title:status.title,parentTaskId:status.parentTaskId,operation:result)
+            self.status = .init(taskId:status.taskId,title:status.title,parentTaskId:status.parentTaskId,operation:result,logicalSessionId:status.logicalSessionId,parentLogicalSessionId:status.parentLogicalSessionId)
             self.intent=nil; error=nil
         } catch { self.error=error.localizedDescription }
     }

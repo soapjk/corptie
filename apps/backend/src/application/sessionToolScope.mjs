@@ -46,6 +46,9 @@ export function createSessionToolContextResolver({ store, resolveToolHostBinding
       sessionId: session.id, logicalSessionId: logical.logicalSessionId,
       parentTaskId: binding.parentTaskId ?? null, projectId: session.projectId ?? null, taskId: session.taskId ?? null,
       providerBindingId: binding.providerBindingId, providerId: binding.providerId,
+      routingVersion: binding.routingVersion,
+      ownershipRevision: binding.ownershipRevision ?? null,
+      parentLogicalSessionId: binding.parentLogicalSessionId ?? null,
       providerSessionId: binding.providerSessionId
     });
     return {
@@ -57,7 +60,9 @@ export function createSessionToolContextResolver({ store, resolveToolHostBinding
         revalidate: () => {
           const current = resolveSessionToolContext(credentials).context;
           if (current.metadata.logicalSessionId !== metadata.logicalSessionId
-            || current.metadata.providerBindingId !== metadata.providerBindingId) scopeRequired();
+            || current.metadata.providerBindingId !== metadata.providerBindingId
+            || current.metadata.routingVersion !== metadata.routingVersion
+            || current.metadata.ownershipRevision !== metadata.ownershipRevision) scopeRequired();
           return current;
         }
       })

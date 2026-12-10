@@ -150,6 +150,7 @@ public struct ConversationTaskInformationCard<Actions: View>: View {
     private let onCoordinationChange: ((Bool) -> Void)?
     public let hierarchy: TaskHierarchySummary?
     private let deliveryTaskID: String?
+    private let deliveryLogicalSessionID: String?
     private let deliveryRefreshID: String
     private let deliveryAPI: (@MainActor () async throws -> ClientTaskHierarchyAPI)?
     private let openDeliveryArtifact: ((ClientResourceFocus) -> Void)?
@@ -167,7 +168,7 @@ public struct ConversationTaskInformationCard<Actions: View>: View {
                 coordinationDispatches: [ClientTaskCoordinationDispatch] = [],
                 onCoordinationChange: ((Bool) -> Void)? = nil,
                 hierarchy: TaskHierarchySummary? = nil,
-                deliveryTaskID: String? = nil, deliveryRefreshID: String = "",
+                deliveryTaskID: String? = nil, deliveryLogicalSessionID: String? = nil, deliveryRefreshID: String = "",
                 deliveryAPI: (@MainActor () async throws -> ClientTaskHierarchyAPI)? = nil,
                 openDeliveryArtifact: ((ClientResourceFocus) -> Void)? = nil,
                 @ViewBuilder actions: () -> Actions) {
@@ -186,7 +187,7 @@ public struct ConversationTaskInformationCard<Actions: View>: View {
         self.coordinationDispatches = coordinationDispatches
         self.onCoordinationChange = onCoordinationChange
         self.hierarchy = hierarchy
-        self.deliveryTaskID=deliveryTaskID; self.deliveryRefreshID=deliveryRefreshID; self.deliveryAPI=deliveryAPI
+        self.deliveryTaskID=deliveryTaskID; self.deliveryLogicalSessionID=deliveryLogicalSessionID; self.deliveryRefreshID=deliveryRefreshID; self.deliveryAPI=deliveryAPI
         self.openDeliveryArtifact = openDeliveryArtifact
         self.actions = actions()
     }
@@ -205,7 +206,7 @@ public struct ConversationTaskInformationCard<Actions: View>: View {
                             updating: coordinationUpdating, dispatches: coordinationDispatches, onChange: onCoordinationChange)
                     }
                     if let deliveryTaskID, let deliveryAPI {
-                        ConversationChildDelivery(taskID:deliveryTaskID,refreshID:deliveryRefreshID,api:deliveryAPI,openArtifact:openDeliveryArtifact)
+                        ConversationChildDelivery(taskID:deliveryTaskID,logicalSessionID:deliveryLogicalSessionID,refreshID:deliveryRefreshID,api:deliveryAPI,openArtifact:openDeliveryArtifact)
                             .id(deliveryTaskID)
                     }
                     if isExpanded {

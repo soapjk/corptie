@@ -140,7 +140,12 @@ enum SessionCollectionDiffer {
             || previous.lastMessageAt != next.lastMessageAt {
             fields.insert(.ordering)
         }
-        if previous.external != next.external
+        if previous.logicalSessionId != next.logicalSessionId
+            || previous.parentLogicalSessionId != next.parentLogicalSessionId
+            || previous.bindingId != next.bindingId
+            || previous.routingVersion != next.routingVersion
+            || previous.lifecycleState != next.lifecycleState
+            || previous.external != next.external
             || previous.roleId != next.roleId
             || previous.sessionKind != next.sessionKind
             || previous.projectId != next.projectId

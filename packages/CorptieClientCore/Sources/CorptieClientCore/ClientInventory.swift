@@ -66,6 +66,7 @@ public struct ClientTask: Decodable, Sendable, Identifiable, Equatable {
     public let projectId: String
     public let lifecycleState: String
     public let executionStatus: String
+    public let logicalSessionId: String?
     public let currentSessionId: String?
     /// Mirrors the macOS outline `ConsoleScheduledWakeIcon` signal.
     public let hasPendingScheduledWake: Bool
@@ -80,6 +81,7 @@ public struct ClientTask: Decodable, Sendable, Identifiable, Equatable {
     enum CodingKeys: String, CodingKey {
         case sessionPurpose
         case parentTaskId, hierarchy, resourceVersion, coordinationEnabled, coordinationDispatches
+        case logicalSessionId
         case id, title, autoTitleEnabled, projectId, lifecycleState, executionStatus, currentSessionId, hasPendingScheduledWake, deletionStatus, archived, updatedAt
     }
     public init(from decoder: Decoder) throws {
@@ -96,6 +98,7 @@ public struct ClientTask: Decodable, Sendable, Identifiable, Equatable {
         projectId = try container.decode(String.self, forKey: .projectId)
         lifecycleState = try container.decode(String.self, forKey: .lifecycleState)
         executionStatus = try container.decode(String.self, forKey: .executionStatus)
+        logicalSessionId = try container.decodeIfPresent(String.self, forKey: .logicalSessionId)
         currentSessionId = try container.decodeIfPresent(String.self, forKey: .currentSessionId)
         hasPendingScheduledWake = try container.decodeIfPresent(Bool.self, forKey: .hasPendingScheduledWake) ?? false
         deletionStatus = try container.decodeIfPresent(String.self, forKey: .deletionStatus)
@@ -112,6 +115,10 @@ public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
     public let summary: String?
     public let id: String
     public let logicalSessionId: String?
+    public var lifecycleState: String? = nil
+    public var parentLogicalSessionId: String? = nil
+    public var routingVersion: Int? = nil
+    public var bindingId: String? = nil
     public let title: String
     public let projectId: String?
     public let taskId: String?
@@ -129,6 +136,7 @@ public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case sessionPurpose, syncRevision
+        case lifecycleState, parentLogicalSessionId, routingVersion, bindingId
         case id, logicalSessionId, title, projectId, taskId, sessionKind, executionStatus, activityStatus, summary
         case hasRunningRequestShadow, runningRequestShadowCount
         case lastAgentMessageSequence, lastReadMessageSequence, lastMessageAt, updatedAt, verificationPause, executionTurn
@@ -143,6 +151,10 @@ public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
         verificationPause = try container.decodeIfPresent(ClientVerificationPause.self, forKey: .verificationPause)
         id = try container.decode(String.self, forKey: .id)
         logicalSessionId = try container.decodeIfPresent(String.self, forKey: .logicalSessionId)
+        lifecycleState = try container.decodeIfPresent(String.self, forKey: .lifecycleState)
+        parentLogicalSessionId = try container.decodeIfPresent(String.self, forKey: .parentLogicalSessionId)
+        routingVersion = try container.decodeIfPresent(Int.self, forKey: .routingVersion)
+        bindingId = try container.decodeIfPresent(String.self, forKey: .bindingId)
         title = try container.decode(String.self, forKey: .title)
         projectId = try container.decodeIfPresent(String.self, forKey: .projectId)
         taskId = try container.decodeIfPresent(String.self, forKey: .taskId)

@@ -128,14 +128,13 @@ struct SettingsView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(WorkbenchStyle.canvas.ignoresSafeArea(.container, edges: .vertical))
-        .safeAreaInset(edge: .top, spacing: 0) {
+        .mainWindowPageHeader {
             MainWindowPageHeader(
                 title: L10n("Settings"),
                 systemImage: AppTab.settings.systemImage,
                 titleIdentifier: "settings.page.title"
             )
         }
-        .ignoresSafeArea(.container, edges: .top)
         .accessibilityIdentifier("settings.page")
         .environmentObject(backendClient)
         .task { if loadsSettings { await loadSettings() } }

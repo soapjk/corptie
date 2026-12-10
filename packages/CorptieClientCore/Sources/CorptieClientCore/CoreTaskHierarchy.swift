@@ -157,6 +157,7 @@ public struct ClientTaskHierarchyPage: Decodable, Sendable {
         public let projectId: String
         public let mode: String
         public let parentTaskId: String?
+        public var parentLogicalSessionId: String? = nil
         public let queryHash: String
     }
     public let schemaVersion: Int
@@ -169,6 +170,7 @@ public struct ClientTaskHierarchyPage: Decodable, Sendable {
 }
 
 public struct TaskHierarchyScope: Codable, Sendable, Hashable {
+    public var rootLogicalSessionId: String? = nil
     public var version = 1
     public let rootTaskId: String
     public let action: String
@@ -182,6 +184,7 @@ public struct TaskHierarchyScope: Codable, Sendable, Hashable {
 }
 
 public struct WorktreeHierarchy: Codable, Sendable, Hashable {
+    public var rootLogicalSessionId: String? = nil
     public var changeState: String? = nil
     public var integrationRequirement: String? = nil
     public struct Comparison: Codable, Sendable, Hashable {
@@ -245,6 +248,7 @@ public struct TaskIntegrationAcceptanceStatus: Decodable, Sendable {
 }
 
 public struct TaskIntegrationUserApproval: Decodable, Sendable, Identifiable {
+    public var parentLogicalSessionId: String? = nil
     public var id: String { intentId }
     public let intentId: String
     public let confirmationToken: String
@@ -258,7 +262,7 @@ public struct TaskIntegrationUserApproval: Decodable, Sendable, Identifiable {
 
 extension ClientTaskHierarchyPage.Scope {
     private enum CodingKeys: String, CodingKey {
-        case projectId, mode, parentTaskId, queryHash
+        case projectId, mode, parentTaskId, parentLogicalSessionId, queryHash
     }
 
     public init(from decoder: Decoder) throws {
@@ -266,6 +270,7 @@ extension ClientTaskHierarchyPage.Scope {
         projectId = try values.decode(String.self, forKey: .projectId)
         mode = try values.decode(String.self, forKey: .mode)
         parentTaskId = try values.decodeIfPresent(String.self, forKey: .parentTaskId)
+        parentLogicalSessionId = try values.decodeIfPresent(String.self, forKey: .parentLogicalSessionId)
         queryHash = try values.decode(String.self, forKey: .queryHash)
     }
 }

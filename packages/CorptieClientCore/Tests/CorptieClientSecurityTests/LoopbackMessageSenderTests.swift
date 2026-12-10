@@ -108,7 +108,7 @@ final class LoopbackMessageSenderTests: XCTestCase {
         XCTAssertEqual(failed?.errorCode, "SESSION_BUSY")
     }
 
-    func testManualRetryUsesOriginalRejectedReceiptAndMessage() async throws {
+    func testManualRetryUsesOriginalRejectedReceiptAndLogicalSession() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let outbox = ReliableMessageOutbox(directory: directory, key: SymmetricKey(size: .bits256))
@@ -116,17 +116,19 @@ final class LoopbackMessageSenderTests: XCTestCase {
         let id = "message:" + requestID, stamp = "2026-12-07T13:36:02.482Z"
         let sender = LoopbackMessageSender(outbox: outbox, synchronizedSend: { record, messageID, submit in
             XCTAssertEqual(record.id, requestID)
+            XCTAssertEqual(record.sessionID, "logical:stable")
+            XCTAssertEqual(record.displaySessionID, "s")
             XCTAssertEqual(messageID, id)
             try await submit()
             guard record.retryRejectedAt == stamp else { throw ClientServiceFailure(statusCode: 409, code: "SESSION_BINDING_CHANGED") }
             return "accepted-original"
         }, synchronizedReceipt: { _ in
             let data = try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "requestId": requestID,
-                "sessionId": "s", "kind": "send", "status": "rejected", "errorCode": "SESSION_BINDING_CHANGED", "updatedAt": stamp])
+                "sessionId": "logical:stable", "kind": "send", "status": "rejected", "errorCode": "SESSION_BINDING_CHANGED", "updatedAt": stamp])
             return try JSONDecoder().decode(ClientCommandReceipt.self, from: data)
         })
         do {
-            _ = try await sender.submitMessage(baseURL: base, sessionID: "s", messageID: id, deliveryID: "delivery",
+            _ = try await sender.submitMessage(baseURL: base, sessionID: "s", logicalSessionID: "logical:stable", messageID: id, deliveryID: "delivery",
                 text: "hello", managedImages: [], images: [], freshlyAllocated: true)
             XCTFail("expected pre-submission rejection")
         } catch let error as ClientServiceFailure { XCTAssertEqual(error.code, "SESSION_BINDING_CHANGED") }

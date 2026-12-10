@@ -18,6 +18,7 @@ import { SessionContextRepository } from "./repositories/sessionContextRepositor
 import { TimelineReadRepository } from "./repositories/timelineReadRepository.mjs";
 import { LegacyHistoryRepository } from "./repositories/legacyHistoryRepository.mjs";
 import { SessionRouteRepository } from "./repositories/sessionRouteRepository.mjs";
+import { SessionOwnershipRepository } from "./repositories/sessionOwnershipRepository.mjs";
 import { WorkspaceTransitionRepository } from "./repositories/workspaceTransitionRepository.mjs";
 import { SessionRecoveryRepository } from "./repositories/sessionRecoveryRepository.mjs";
 import { MessageDeliveryRepository } from "./repositories/messageDeliveryRepository.mjs";
@@ -208,6 +209,13 @@ export function createStoreRepositories({ getDatabase, getSshWorkspaces, environ
       upsertSessionTurn: (...args) => ports.upsertSessionTurn(...args),
       notifyTimelineDirty: (...args) => ports.notifyTimelineDirty(...args)
     });
+    const sessionOwnershipRepository = new SessionOwnershipRepository({
+      getDatabase,
+      selectOne: (...args) => ports.selectOne(...args),
+      selectAll: (...args) => ports.selectAll(...args),
+      runInTransaction: (...args) => ports.runInTransaction(...args),
+      scheduleSave: (...args) => ports.scheduleSave(...args)
+    });
     const sessionRouteRepository = new SessionRouteRepository({
       getDatabase: () => getDatabase(),
       sessionProjectionSelectSQL,
@@ -339,6 +347,7 @@ export function createStoreRepositories({ getDatabase, getSshWorkspaces, environ
       scheduleSave: bound.scheduleSave
     });
   return {
+    sessionOwnershipRepository,
     sessionCapabilityRepository,
     runtimeStateRepository,
     sessionAssociationRepository,

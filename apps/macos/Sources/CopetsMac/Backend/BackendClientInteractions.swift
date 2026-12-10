@@ -75,7 +75,7 @@ extension BackendClient {
     ) async throws -> ChatImageReference {
         do {
             return try await ClientLocalImageAPI(baseURL: baseURL).importFile(
-                fileURL, sessionID: session.id, preserveOriginal: preserveOriginal)
+                fileURL, sessionID: ClientSessionOwnershipContract.requireLogicalID(session.logicalSessionId ?? session.external?.logicalSessionId), preserveOriginal: preserveOriginal)
         } catch let failure as ClientServiceFailure {
             throw ChatImageImportFailure(statusCode: failure.statusCode, code: failure.code)
         } catch ClientConnectionError.httpStatus(let status) {
@@ -89,7 +89,7 @@ extension BackendClient {
     }
 
     func removeUnsentChatImage(_ image: ChatImageReference, from session: TaskSession) async {
-        try? await ClientLocalImageAPI(baseURL: baseURL).removeUnsent(sessionID: session.id, managedPath: image.managedPath)
+        try? await ClientLocalImageAPI(baseURL: baseURL).removeUnsent(sessionID: ClientSessionOwnershipContract.requireLogicalID(session.logicalSessionId ?? session.external?.logicalSessionId), managedPath: image.managedPath)
     }
 
     func chatImageURL(sessionID: String, managedPath: String) -> URL? {

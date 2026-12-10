@@ -339,7 +339,7 @@ struct WorktreeManagementView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(WorkbenchStyle.canvas.ignoresSafeArea(.container, edges: .vertical))
-        .safeAreaInset(edge: .top, spacing: 0) {
+        .mainWindowPageHeader {
             MainWindowPageHeader(
                 title: AppTab.worktrees.title,
                 systemImage: AppTab.worktrees.systemImage
@@ -1265,7 +1265,7 @@ struct WorktreeManagementView: View {
             .fixedSize()
         }
         if !isChild && readyForAcceptance {
-            ConversationIntegrationAcceptance(taskID: hierarchy.rootTaskId, api: {
+            ConversationIntegrationAcceptance(taskID: hierarchy.rootLogicalSessionId ?? "", api: {
                 ClientTaskHierarchyAPI(transport: try BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)), surface: .local)
             }, openParent: { openConflictSession(sessionId: $0, taskId: hierarchy.rootTaskId) }, localize: L10n) { status in
                 hierarchyAction(L10nFormat("合入 %@", target), tree, "promote_parent", hierarchy.actions.promoteToMain, receipt: status?.receiptId)
@@ -1497,7 +1497,7 @@ struct WorktreeManagementView: View {
             if let graph = job.graphExecution {
                 WorktreeIntegrationStepsView(steps: graph.steps)
                 if job.phase == "awaiting_integration_acceptance", graph.steps.indices.contains(graph.index),
-                   let taskID=graph.steps[graph.index].rootTaskId {
+                   let taskID=graph.steps[graph.index].rootLogicalSessionId {
                     ConversationIntegrationAcceptance(taskID:taskID,api:{
                         ClientTaskHierarchyAPI(transport:try BackendTransport(endpoint:BackendEndpoint(CorptieAppEnvironment.backendBaseURL)),surface:.local)
                     },openParent:{ sessionID in openConflictSession(sessionId:sessionID,taskId:taskID) },localize:L10n) { status in

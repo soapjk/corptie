@@ -971,11 +971,21 @@ public struct ClientSessionAPI: Sendable {
         return value
     }
     // MARK: Project / Task management (macOS outline context menus)
-    public func taskManagement(taskId: String) async throws -> ClientTaskManagement {
-        try await read(transport.endpoint.request(path: ["client", "v1", "tasks", taskId, "management"]))
+    public func taskManagement(logicalSessionID: String?) async throws -> ClientTaskManagement {
+        try await read(transport.endpoint.request(path: ClientSessionOwnershipContract.path(logicalSessionID, operation: "management", paired: true)))
     }
-    public func taskDeletionPlan(taskId: String) async throws -> ClientTaskDeletionPlan {
-        try await read(transport.endpoint.request(path: ["client", "v1", "tasks", taskId, "deletion"]))
+    public func taskDeletionPlan(logicalSessionID: String?) async throws -> ClientTaskDeletionPlan {
+        try await read(transport.endpoint.request(path: ClientSessionOwnershipContract.path(logicalSessionID, operation: "deletion", paired: true)))
+    }
+    public func taskCommand<Body: Encodable>(logicalSessionID: String?, command: ClientTaskCommand, body: Body) async throws -> ClientCommandReceipt {
+        try await post(path: ClientSessionOwnershipContract.path(logicalSessionID, operation: command.rawValue, paired: true), body: body)
+    }
+    public func historicalTaskSession(taskID: String) async throws -> ClientHistoricalTaskSession {
+        let value: ClientHistoricalTaskSession = try await read(transport.endpoint.request(path:
+            ClientSessionOwnershipContract.historicalTaskPath(taskID, paired: true)))
+        guard value.schemaVersion == 1, value.taskId == taskID else { throw ClientConnectionError.invalidResponse }
+        _ = try ClientSessionOwnershipContract.requireLogicalID(value.logicalSessionId)
+        return value
     }
     public func projectManagement(projectId: String) async throws -> ClientProjectManagement {
         try await read(transport.endpoint.request(path: ["client", "v1", "projects", projectId, "management"]))

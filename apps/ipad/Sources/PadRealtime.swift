@@ -13,7 +13,7 @@ extension PadWorkspace {
         }
         // A Task fallback is valid only for its explicitly bound current Session.
         return tasks.contains { task in
-            task.currentSessionId.map { isSelectedTimeline($0) } == true
+            task.logicalSessionId.map { isSelectedTimeline($0) } == true
                 && SessionExecutionState(executionStatus: task.executionStatus) == .running
         }
     }

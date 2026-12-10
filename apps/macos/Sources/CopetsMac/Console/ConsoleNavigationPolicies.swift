@@ -440,15 +440,11 @@ enum ConsoleTaskSelectionPolicy {
         for task: CorptieTask,
         in sessions: [TaskSession]
     ) -> TaskSession? {
-        if let currentSessionID = task.currentSessionId,
-           let current = sessions.first(where: {
-               $0.id == currentSessionID
-                   && $0.taskId == task.id
-                   && $0.archived != true
-           }) {
-            return current
+        guard let owner = task.logicalSessionId else { return nil }
+        let active = sessions.filter {
+            ($0.logicalSessionId ?? $0.external?.logicalSessionId) == owner && $0.archived != true && !$0.isCoordinationShadow
         }
-        return sessions.first { $0.taskId == task.id && $0.archived != true }
+        return active.count == 1 ? active.first : nil
     }
 }
 

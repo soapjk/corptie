@@ -9,8 +9,13 @@ export function getSessionReferenceData(store, requestedSessionId, { includeRead
   if (!requested) return null;
   const logical = store.getLogicalSession(requested) ?? store.getLogicalSessionByLegacySessionId(requested);
   const sessionId = logical?.legacySessionId ?? requested;
-  const session = store.getSession(sessionId);
+  let session = store.getSession(sessionId);
   if (!session) return null;
+  if (logical?.lifecycleState != null) {
+    session = { ...session, taskId: null, projectId: logical.projectId,
+      title: logical.title, sessionKind: logical.sessionKind,
+      lifecycleState: logical.lifecycleState, parentLogicalSessionId: logical.parentLogicalSessionId };
+  }
   const data = { requestedSessionId: requested, sessionId, session, logical };
   if (includeReadinessContract) {
     const binding = logical?.activeBinding;

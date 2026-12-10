@@ -2,7 +2,7 @@ import { isMainThread } from "node:worker_threads";
 import { CollaborationCore } from "../collaboration/collaborationCore.mjs";
 import { SessionChannelService } from "../collaboration/sessionChannelService.mjs";
 import { createCollaborationTimelinePresentation } from "../collaboration/collaborationTimelinePresentation.mjs";
-import { resolveDurableEventSessionId } from "../application/providerSessionIdentity.mjs";
+import { resolveDurableEventSessionIdentity } from "../application/providerSessionIdentity.mjs";
 import { canonicalSessionIdFromEventPayload } from "../application/providerSessionProjection.mjs";
 import { automationTimelineItems } from "../utils/sessionEventPresentation.mjs";
 import { sessionEventFromRow } from "./sessionEventRow.mjs";
@@ -31,11 +31,13 @@ export function createProductEventDomain(store) {
       || store.selectOne("SELECT 1 FROM event_outbox WHERE outbox_id = ?", [outboxId])) return { duplicate: true };
     const requestedSessionId = options.detachedSession === true ? null
       : options.sessionId || sessionIdFromEventPayload(payload);
-    const sessionId = resolveDurableEventSessionId(store, requestedSessionId);
+    const identity = resolveDurableEventSessionIdentity(store, requestedSessionId);
+    const sessionId = identity?.sessionId ?? null;
     let sessionEvent = null, outbox;
     if (sessionId && options.recordSessionEvent !== false) {
       sessionEvent = store.appendSessionEvent({
         eventId: durableEventId,
+        logicalSessionId: identity.logicalSessionId,
         sessionId,
         type,
         source: options.source || payload?.source || null,
@@ -60,6 +62,7 @@ export function createProductEventDomain(store) {
         }
         store.upsertTimelineItemProjection(sessionId, {
           ...item,
+          logicalSessionId: identity.logicalSessionId,
           // Coordination writers already provide canonical metadata. Do
           // not wrap it in another item on every durable/SSE projection.
           rawMetadataJSON: ["SessionCoordinationCompleted", "SessionCoordinationMilestone"].includes(type)

@@ -163,7 +163,7 @@ struct PadConversationInspector: View {
             if target.resourceType == "memory" { return detailMemory(target.id) != nil }
             if target.resourceType == "reference" { return detailReferenceURL(target.id) != nil }
             if target.resourceType == "task" {
-                return workspace.tasks.first(where: { $0.id == target.id })?.currentSessionId != nil
+                return !target.id.isEmpty
             }
             return false
         }, perform: { action, fields in
@@ -204,7 +204,15 @@ struct PadConversationInspector: View {
                     detailDocument = .init(title: "记忆审计", resource: "memory-audit", value: memory, parameters: ["id": memory["id"]])
                 }
             case "task":
-                if let id = workspace.tasks.first(where: { $0.id == target.id })?.currentSessionId { workspace.selection = id }
+                detailOpeningGeneration &+= 1
+                let generation = detailOpeningGeneration
+                Task {
+                    do {
+                        let result = try await ClientSessionAPI(transport: connection.transport()).historicalTaskSession(taskID: target.id)
+                        guard generation == detailOpeningGeneration, inspector.connected else { return }
+                        workspace.selection = result.historicalSessionId ?? workspace.detailSession(result.logicalSessionId)?.id ?? result.logicalSessionId
+                    } catch { if generation == detailOpeningGeneration { inspector.error = "历史会话不可用或无权读取" } }
+                }
             default: break
             }
         })
@@ -227,7 +235,7 @@ struct PadConversationInspector: View {
         guard inspector.connected, inspector.snapshot?.sessionId == sessionID,
               let destination = workspace.detailSession(id) else { return nil }
         let task = destination.taskId.flatMap { taskID in workspace.tasks.first { $0.id == taskID } }
-        let bound = task?.currentSessionId.flatMap { workspace.detailSession($0)?.id }
+        let bound = task?.logicalSessionId.flatMap { workspace.detailSession($0)?.id }
         guard ClientDetailNavigationPolicy.permitsSession(targetID: destination.id, sourceProjectID: session?.projectId,
             destinationProjectID: destination.projectId ?? task?.projectId, destinationTaskID: destination.taskId,
             taskID: task?.id, taskProjectID: task?.projectId, taskCurrentSessionID: bound,
@@ -277,7 +285,7 @@ struct PadConversationInspector: View {
             ConversationProjectOverviewCard(description: inspector.snapshot?.projectDescription ?? project.description)
             let tasks = (inspector.sections["focusTasks"]?.items ?? []).compactMap { value -> ConversationFocusTask? in
                 let resident = workspace.tasks.first { $0.id == value["id"].text }
-                return ConversationFocusTask(inspectorValue: value, sessionID: resident?.currentSessionId)
+                return ConversationFocusTask(inspectorValue: value, sessionID: resident?.logicalSessionId)
             }
             ConversationFocusTasksCard(tasks: tasks) { _, sessionID in
                 workspace.selection = sessionID

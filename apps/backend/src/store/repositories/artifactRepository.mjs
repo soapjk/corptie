@@ -37,8 +37,11 @@ export class ArtifactRepository {
     return this.getArtifact(input.artifactId);
   }
 
-  getArtifact(artifactId) {
-    const row = this.selectOne(`SELECT * FROM artifacts WHERE artifact_id = ?`, [artifactId]);
+  getArtifact(artifactId, logicalSessionId = null) {
+    const row = logicalSessionId ? this.selectOne(`SELECT a.* FROM artifacts a
+      JOIN logical_sessions l ON l.legacy_session_id=a.bound_session_id AND l.project_id=a.project_id
+      WHERE a.artifact_id=? AND l.logical_session_id=? AND l.deleted_at IS NULL`, [artifactId,logicalSessionId])
+      : this.selectOne(`SELECT * FROM artifacts WHERE artifact_id = ?`, [artifactId]);
     return row ? artifactFromRow(row) : null;
   }
 
@@ -143,6 +146,19 @@ export class ArtifactRepository {
     )?.count ?? 0);
   }
 
+  listArtifactsReferencedBySession(sessionId, { limit = 101, offset = 0 } = {}) {
+    return this.selectAll(`SELECT DISTINCT a.* FROM artifacts a
+      JOIN artifact_references r ON r.artifact_id=a.artifact_id
+      WHERE r.session_id=? AND r.revoked_at IS NULL AND a.status<>'revoked'
+      ORDER BY a.updated_at DESC,a.artifact_id LIMIT ? OFFSET ?`, [sessionId,limit,offset]).map(artifactFromRow);
+  }
+
+  countArtifactsReferencedBySession(sessionId) {
+    return Number(this.selectOne(`SELECT COUNT(DISTINCT a.artifact_id) AS count FROM artifacts a
+      JOIN artifact_references r ON r.artifact_id=a.artifact_id
+      WHERE r.session_id=? AND r.revoked_at IS NULL AND a.status<>'revoked'`, [sessionId])?.count ?? 0);
+  }
+
   listArtifactVersionsByArtifactIds(artifactIds) {
     if (!Array.isArray(artifactIds) || artifactIds.length === 0) return [];
     return this.selectAll(
@@ -151,15 +167,17 @@ export class ArtifactRepository {
     ).map(artifactVersionFromRow);
   }
 
-  listArtifactReferencesByArtifactIds(artifactIds, { taskId = null, includeRevoked = false } = {}) {
+  listArtifactReferencesByArtifactIds(artifactIds, { taskId = null, sessionId = null, includeRevoked = false } = {}) {
     if (!Array.isArray(artifactIds) || artifactIds.length === 0) return [];
     const params = [...artifactIds];
     const taskClause = taskId ? "AND task_id = ?" : "";
     if (taskId) params.push(taskId);
+    const sessionClause = sessionId ? 'AND session_id = ?' : '';
+    if (sessionId) params.push(sessionId);
     return this.selectAll(
       `SELECT * FROM artifact_references
        WHERE artifact_id IN (${artifactIds.map(() => "?").join(",")})
-         ${taskClause} ${includeRevoked ? "" : "AND revoked_at IS NULL"}
+         ${taskClause} ${sessionClause} ${includeRevoked ? "" : "AND revoked_at IS NULL"}
        ORDER BY artifact_id, required DESC, authorized_at DESC`, params
     ).map(artifactReferenceFromRow);
   }
@@ -354,9 +372,9 @@ export class ArtifactRepository {
     return this.getArtifactWorkerCreateOperation(input.sessionId, input.idempotencyKey);
   }
 
-  getArtifactWorkerPublishOperation(actorScopeId, idempotencyKey) {
+  getArtifactWorkerPublishOperation(actorScopeId, idempotencyKey, logicalSessionId = null) {
     return this.selectOne(
-      `SELECT * FROM artifact_worker_publish_operations
+      `SELECT * FROM ${logicalSessionId ? 'artifact_session_publish_operations' : 'artifact_worker_publish_operations'}
        WHERE actor_scope_id = ? AND idempotency_key = ?`,
       [actorScopeId, idempotencyKey]
     );
@@ -364,17 +382,71 @@ export class ArtifactRepository {
 
   createArtifactWorkerPublishOperation(input) {
     this.db.run(
-      `INSERT INTO artifact_worker_publish_operations (
-         actor_scope_id, project_id, task_id, idempotency_key, request_fingerprint,
-         artifact_id, reference_id, version, operation_status, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO ${input.logicalSessionId ? 'artifact_session_publish_operations' : 'artifact_worker_publish_operations'} (
+         actor_scope_id, project_id, ${input.logicalSessionId ? 'logical_session_id' : 'task_id'}, idempotency_key, request_fingerprint,
+         artifact_id, reference_id, version, operation_status, created_at${input.logicalSessionId ? ',content_hash' : ''}
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?${input.logicalSessionId ? ',?' : ''})`,
       [
-        input.actorScopeId, input.projectId, input.taskId, input.idempotencyKey,
+        input.actorScopeId, input.projectId, input.logicalSessionId ?? input.taskId, input.idempotencyKey,
         input.requestFingerprint, input.artifactId, input.referenceId, input.version,
-        input.operationStatus ?? "completed", input.createdAt
+        input.operationStatus ?? "completed", input.createdAt,...(input.logicalSessionId ? [input.contentHash] : [])
       ]
     );
-    return this.getArtifactWorkerPublishOperation(input.actorScopeId, input.idempotencyKey);
+    return this.getArtifactWorkerPublishOperation(input.actorScopeId, input.idempotencyKey, input.logicalSessionId);
+  }
+
+  getArtifactAuthorizationRecords(artifactId, referenceId, version) {
+    // Both joins use primary keys; LEFT JOIN preserves the authorizer's distinct
+    // missing-reference, pin-mismatch and missing-version errors in one read.
+    const row = this.selectOne(`SELECT a.*,
+      json_object('reference_id', r.reference_id, 'artifact_id', r.artifact_id,
+        'project_id', r.project_id, 'task_id', r.task_id, 'session_id', r.session_id,
+        'relation', r.relation, 'required', r.required, 'version_policy', r.version_policy,
+        'pinned_version', r.pinned_version, 'pending_version', r.pending_version,
+        'authorized_by_actor_id', r.authorized_by_actor_id, 'authorized_at', r.authorized_at,
+        'revoked_at', r.revoked_at, 'revoked_by_actor_id', r.revoked_by_actor_id,
+        'revocation_reason', r.revocation_reason, 'resource_version', r.resource_version) AS reference_json,
+      json_object('artifact_id', v.artifact_id, 'version', v.version,
+        'byte_length', v.byte_length, 'mime_type', v.mime_type, 'storage_key', v.storage_key,
+        'source_session_id', v.source_session_id, 'source_event_id', v.source_event_id,
+        'supersedes_version', v.supersedes_version, 'approval_status', v.approval_status,
+        'created_by_actor_id', v.created_by_actor_id, 'created_at', v.created_at) AS version_json
+      FROM artifacts a
+      LEFT JOIN artifact_references r ON r.reference_id = ? AND r.artifact_id = a.artifact_id
+      LEFT JOIN artifact_versions v ON v.artifact_id = a.artifact_id AND v.version = ?
+      WHERE a.artifact_id = ?`, [referenceId, version, artifactId]);
+    if (!row) return null;
+    const reference = JSON.parse(row.reference_json), selected = JSON.parse(row.version_json);
+    return { artifact: artifactFromRow(row),
+      reference: reference.reference_id ? artifactReferenceFromRow(reference) : null,
+      version: selected.artifact_id ? artifactVersionFromRow(selected) : null };
+  }
+
+  getArtifactAuthorizationRecords(artifactId, referenceId, version) {
+    // Both joins use primary keys; LEFT JOIN preserves the authorizer's distinct
+    // missing-reference, pin-mismatch and missing-version errors in one read.
+    const row = this.selectOne(`SELECT a.*,
+      json_object('reference_id', r.reference_id, 'artifact_id', r.artifact_id,
+        'project_id', r.project_id, 'task_id', r.task_id, 'session_id', r.session_id,
+        'relation', r.relation, 'required', r.required, 'version_policy', r.version_policy,
+        'pinned_version', r.pinned_version, 'pending_version', r.pending_version,
+        'authorized_by_actor_id', r.authorized_by_actor_id, 'authorized_at', r.authorized_at,
+        'revoked_at', r.revoked_at, 'revoked_by_actor_id', r.revoked_by_actor_id,
+        'revocation_reason', r.revocation_reason, 'resource_version', r.resource_version) AS reference_json,
+      json_object('artifact_id', v.artifact_id, 'version', v.version,
+        'byte_length', v.byte_length, 'mime_type', v.mime_type, 'storage_key', v.storage_key,
+        'source_session_id', v.source_session_id, 'source_event_id', v.source_event_id,
+        'supersedes_version', v.supersedes_version, 'approval_status', v.approval_status,
+        'created_by_actor_id', v.created_by_actor_id, 'created_at', v.created_at) AS version_json
+      FROM artifacts a
+      LEFT JOIN artifact_references r ON r.reference_id = ? AND r.artifact_id = a.artifact_id
+      LEFT JOIN artifact_versions v ON v.artifact_id = a.artifact_id AND v.version = ?
+      WHERE a.artifact_id = ?`, [referenceId, version, artifactId]);
+    if (!row) return null;
+    const reference = JSON.parse(row.reference_json), selected = JSON.parse(row.version_json);
+    return { artifact: artifactFromRow(row),
+      reference: reference.reference_id ? artifactReferenceFromRow(reference) : null,
+      version: selected.artifact_id ? artifactVersionFromRow(selected) : null };
   }
 
   getArtifactReference(referenceId) {

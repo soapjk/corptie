@@ -2,6 +2,7 @@ import Foundation
 
 public struct ClientVerificationPerformance: Decodable, Equatable, Sendable {
     public let sessionId: String
+    public var logicalSessionId: String? = nil
     public let taskId: String?
     public let available: Bool
     public let policyEditable: Bool

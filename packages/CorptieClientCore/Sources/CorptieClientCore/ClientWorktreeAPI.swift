@@ -362,10 +362,15 @@ public struct ClientWorktreeGraphExecution: Decodable, Equatable, Sendable {
     public struct Step: Decodable, Equatable, Sendable {
         public let kind: String
         public let rootTaskId: String?
+        public var rootLogicalSessionId: String? = nil
     }
     public let index: Int
     public let steps: [Step]
     public let acceptanceSessionId: String?
+    public var acceptanceLogicalSessionID: String? {
+        guard steps.indices.contains(index), steps[index].kind == "acceptance" else { return nil }
+        return steps[index].rootLogicalSessionId
+    }
     public var acceptanceTaskID: String? {
         guard steps.indices.contains(index), steps[index].kind == "acceptance" else { return nil }
         return steps[index].rootTaskId

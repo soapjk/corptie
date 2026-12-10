@@ -281,6 +281,12 @@ export class SessionMutationRepository {
       const sessionName = requiredText(title, "title");
       const logical = this.getLogicalSessionByLegacySessionId(id) ?? this.getLogicalSession(id);
       const storageSessionId = logical?.legacySessionId ?? id;
+      if (logical?.lifecycleState != null) {
+        this.db.run('UPDATE logical_sessions SET title=?,updated_at=? WHERE logical_session_id=? AND deleted_at IS NULL',
+          [sessionName, new Date().toISOString(), logical.logicalSessionId]);
+        this.scheduleSave();
+        return this.getSession(storageSessionId);
+      }
       this.db.run("UPDATE sessions SET title = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL",
         [sessionName, new Date().toISOString(), storageSessionId]);
       this.scheduleSave();

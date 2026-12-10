@@ -131,12 +131,19 @@ public struct ClientResourceAPI: Sendable {
         return try JSONDecoder().decode(ClientResourceDetail.self, from: data)
     }
     public func export(_ resource: ClientResourceSummary, version: Int, hash: String? = nil) async throws -> ClientResourceExport {
-        let data = try await post([resource.id, "commands"], input: ["action": .string("export"), "expectedRevision": .number(Double(resource.revision)), "version": .number(Double(version)), "confirmed": .bool(true)])
+        var input: [String: ClientInspectorValue] = ["action": .string("export"), "expectedRevision": .number(Double(resource.revision)), "version": .number(Double(version)), "confirmed": .bool(true)]
+        if let hash { input["contentHash"] = .string(hash) }
+        let data = try await post([resource.id, "commands"], input: input)
         guard data.count <= 24 * 1024 * 1024 else { throw ClientConnectionError.invalidResponse }
         return try JSONDecoder().decode(ClientResourceExport.self, from: data)
     }
     public func read(_ id: String, version: Int, hash: String? = nil, offset: Int, readId: String) async throws -> ClientResourceRead {
-        try await get([id, "read"], query: [.init(name: "version", value: String(version)), .init(name: "offset", value: String(offset)), .init(name: "readId", value: readId)])
+        var query = [URLQueryItem(name: "version", value: String(version)), .init(name: "offset", value: String(offset)), .init(name: "readId", value: readId)]
+        if let hash { query.append(.init(name: "contentHash", value: hash)) }
+        let result: ClientResourceRead = try await get([id, "read"], query: query)
+        guard result.artifactId == id, result.version == version,
+              hash == nil || result.contentHash == hash else { throw ClientConnectionError.invalidResponse }
+        return result
     }
     public func command(_ resource: ClientResourceSummary, action: String, fields: [String: ClientInspectorValue] = [:]) async throws {
         var input = fields; input["action"] = .string(action); input["expectedRevision"] = .number(Double(resource.revision))

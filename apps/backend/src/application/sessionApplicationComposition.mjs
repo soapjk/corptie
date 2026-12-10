@@ -308,7 +308,9 @@ export function createSessionApplicationComposition({
       const created = await store.persistCreatedProviderSession({ providerId, session: productSession,
         input: { actorId: input.toolHost?.actorId ?? context.actorId ?? null, sessionKind: input.sessionKind },
         context: creationScope(context) });
-      const logical = await ensureLogicalRouteForProviderSession(productSession, providerId, {
+      const logical = await ensureLogicalRouteForProviderSession({ ...productSession,
+        projectId: created.projectId, sessionKind: created.sessionKind }, providerId, {
+        parentLogicalSessionId: context.parentLogicalSessionId ?? null,
         instructionSources: input.instructionSources,
         runtimeWorkspaceRoots: input.runtimeWorkspaceRoots,
         approvalPolicy: input.approvalPolicy,

@@ -2825,3 +2825,10 @@
 
 "Shadow" = "影子";
 "A request shadow is processing your message" = "请求影子正在处理你的消息";
+"SSH 命令" = "SSH 命令";
+"已有 OpenSSH 配置" = "已有 OpenSSH 配置";
+"查看主机指纹" = "查看主机指纹";
+"确认指纹并连接" = "确认指纹并连接";
+
+"测试连接" = "测试连接";
+"SSH 登录测试成功" = "SSH 登录测试成功";

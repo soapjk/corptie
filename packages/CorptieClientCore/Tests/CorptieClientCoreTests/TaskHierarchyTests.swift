@@ -57,12 +57,12 @@ struct TaskHierarchyTests {
                 #expect(body["actor"] == nil)
                 let response: String
                 if url.path.hasSuffix("intents") {
-                    #expect(url.path == prefix + "/tasks/task:p/integration-acceptance-intents")
+                    #expect(url.path == prefix + "/sessions/logical:p/integration-acceptance-intents")
                     #expect(body["expectedHierarchyRevision"] as? Int == 4)
                     #expect(body["expectedBindingRevision"] as? Int == 2)
-                    response = #"{"intentId":"intent:one","confirmationToken":"test-only","expiresAt":"2099-01-01T00:00:00Z","snapshotId":"snapshot:one","parentTaskId":"task:p","parentTaskTitle":"Parent","parentHeadOid":"abc","automatedVerification":"failed"}"#
+                    response = #"{"intentId":"intent:one","confirmationToken":"test-only","expiresAt":"2099-01-01T00:00:00Z","snapshotId":"snapshot:one","parentTaskId":"task:p","parentLogicalSessionId":"logical:p","parentTaskTitle":"Parent","parentHeadOid":"abc","automatedVerification":"failed"}"#
                 } else {
-                    #expect(url.path == prefix + "/tasks/task:p/integration-acceptance-confirmations")
+                    #expect(url.path == prefix + "/sessions/logical:p/integration-acceptance-confirmations")
                     #expect(body["confirmationToken"] as? String == "test-only")
                     #expect(body["acknowledgedAutomatedFailure"] as? Bool == true)
                     response = #"{"state":"passed","receiptId":"approval:one","testedHeadOid":null,"acceptedHeadOid":"abc","canPromote":true,"reason":null,"approvalSource":"manual_user","automatedVerification":"failed"}"#
@@ -70,7 +70,7 @@ struct TaskHierarchyTests {
                 return (Data(response.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
             }, bytes: { _ in throw ClientConnectionError.invalidResponse })
             let api = ClientTaskHierarchyAPI(transport: transport, surface: surface)
-            let intent = try await api.prepareManualAcceptance(taskID: "task:p", requestID: "prepare_user_123", revision: 4, bindingRevision: 2)
+            let intent = try await api.prepareManualAcceptance(logicalSessionID: "logical:p", requestID: "prepare_user_123", revision: 4, bindingRevision: 2)
             let status = try await api.confirmManualAcceptance(intent, requestID: "confirm_user_123", acknowledgedFailure: true)
             #expect(status.approvalSource == "manual_user")
             #expect(status.testedHeadOid == nil)
@@ -88,12 +88,14 @@ struct TaskHierarchyTests {
         #expect(old["parentTaskId"] == nil)
         #expect(old["expectedParentResourceVersion"] == nil)
         creation.parentTaskId = "task:parent"
+        creation.parentLogicalSessionId = "logical:parent"
         let child = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(creation)) as? [String: Any])
-        #expect(child["parentTaskId"] as? String == "task:parent")
+        #expect(child["parentTaskId"] == nil)
+        #expect(child["parentLogicalSessionId"] as? String == "logical:parent")
         #expect(child["expectedParentResourceVersion"] == nil)
         let legacy = try JSONDecoder().decode(ClientTaskCreation.self, from: Data(#"{"requestId":"request_legacy","projectId":"project:w","title":"Child","mainAgentId":"agent:a","providerId":"neutral","parentTaskId":"task:parent","expectedParentResourceVersion":1}"#.utf8))
-        let encodedLegacy = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(legacy)) as? [String: Any])
-        #expect(encodedLegacy["expectedParentResourceVersion"] == nil)
+        #expect(legacy.parentTaskId == "task:parent")
+        #expect(throws: ClientServiceFailure.self) { try JSONEncoder().encode(legacy) }
     }
 
     @Test func indexDeduplicatesAncestorsWithoutPromotingOrphansOrTraversingCycles() {
@@ -140,14 +142,14 @@ struct TaskHierarchyTests {
             let endpoint = try BackendEndpoint(URL(string: "https://unit-test.invalid")!)
             let transport = BackendTransport(endpoint: endpoint, data: { request in
                 let url = try #require(request.url)
-                #expect(url.path == (surface == .local ? "/projects/project:w/task-hierarchy" : "/client/v1/projects/project:w/task-hierarchy"))
+                #expect(url.path == (surface == .local ? "/projects/project:w/session-hierarchy" : "/client/v1/projects/project:w/session-hierarchy"))
                 let query = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
-                #expect(query.first(where: { $0.name == "parentTaskId" })?.value == "task:p")
+                #expect(query.first(where: { $0.name == "parentLogicalSessionId" })?.value == "logical:p")
                 #expect(query.first(where: { $0.name == "q" })?.value == "中 文&x")
-                let data = Data(#"{"schemaVersion":1,"scope":{"projectId":"project:w","mode":"search","parentTaskId":"task:p","queryHash":"hash"},"tasks":[],"ancestors":[],"hasMore":false,"nextCursor":null}"#.utf8)
+                let data = Data(#"{"schemaVersion":1,"scope":{"projectId":"project:w","mode":"search","parentLogicalSessionId":"logical:p","queryHash":"hash"},"tasks":[],"ancestors":[],"hasMore":false,"nextCursor":null}"#.utf8)
                 return (data, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
             }, bytes: { _ in throw ClientConnectionError.invalidResponse })
-            let page = try await ClientTaskHierarchyAPI(transport: transport, surface: surface).page(projectID: "project:w", parentTaskID: "task:p", query: "中 文&x")
+            let page = try await ClientTaskHierarchyAPI(transport: transport, surface: surface).page(projectID: "project:w", parentLogicalSessionID: "logical:p", query: "中 文&x")
             #expect(page.scope.mode == "search")
             #expect(page.taskHierarchyCapabilities == nil)
         }
@@ -182,7 +184,7 @@ struct TaskHierarchyTests {
             let endpoint = try BackendEndpoint(URL(string: "https://unit-test.invalid")!)
             let transport = BackendTransport(endpoint: endpoint, data: { request in
                 let url = try #require(request.url)
-                let prefix = surface == .local ? "/tasks/task:parent/" : "/client/v1/tasks/task:parent/"
+                let prefix = surface == .local ? "/sessions/logical:parent/" : "/client/v1/sessions/logical:parent/"
                 let response: Data
                 if request.httpMethod == "POST" {
                     #expect(url.path == prefix + "integration-snapshots")
@@ -200,9 +202,9 @@ struct TaskHierarchyTests {
                 return (response, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
             }, bytes: { _ in throw ClientConnectionError.invalidResponse })
             let api = ClientTaskHierarchyAPI(transport: transport, surface: surface)
-            let snapshot = try await api.captureIntegrationSnapshot(taskID: "task:parent", requestID: "snapshot_request", revision: 8, bindingRevision: 2)
+            let snapshot = try await api.captureIntegrationSnapshot(logicalSessionID: "logical:parent", requestID: "snapshot_request", revision: 8, bindingRevision: 2)
             #expect(snapshot.parentHeadOid == "abc123")
-            let status = try await api.acceptance(taskID: "task:parent")
+            let status = try await api.acceptance(logicalSessionID: "logical:parent")
             #expect(status.state == "passed")
             #expect(!status.canPromote)
         }

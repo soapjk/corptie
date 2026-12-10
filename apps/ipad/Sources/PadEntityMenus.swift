@@ -399,9 +399,9 @@ struct PadRenameTaskSheet: View {
                             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
                             let receipt = await commands.run(connection, target: .task(task.id), kind: "task_update", label: "重命名 Task") { api, requestID in
                                 var req = ClientTaskUpdate(requestId: requestID)
-                                if title != (session?.title ?? task.title) { req.title = trimmed; req.titleSessionId = session?.id }
+                                if title != (session?.title ?? task.title) { req.title = trimmed; req.titleSessionId = task.logicalSessionId }
                                 req.autoTitleEnabled = autoTitleEnabled
-                                return try await api.taskCommand(taskId: task.id, command: .update, body: req)
+                                return try await api.taskCommand(logicalSessionID: task.logicalSessionId, command: .update, body: req)
                             }
                             submitting = false
                             if receipt?.status == "completed" {
@@ -501,7 +501,7 @@ struct PadEditTaskSheet: View {
                                     guard try connection.detailActionScope(sessionID: detailSessionID, negotiation: .legacy) == detailScope else {
                                         throw ClientServiceFailure(statusCode: 401, code: "INVALID_CREDENTIAL")
                                     }
-                                    let current = try await api.taskManagement(taskId: task.id)
+                                    let current = try await api.taskManagement(logicalSessionID: task.logicalSessionId)
                                     guard current.task.id == task.id, current.actions.edit.available else {
                                         throw ClientServiceFailure(statusCode: 403, code: "CAPABILITY_UNSUPPORTED")
                                     }
@@ -515,7 +515,7 @@ struct PadEditTaskSheet: View {
                                     if priority != (definition["priority"].text ?? "medium") { req.priority = priority }
                                     if mainRoleID != (definition["mainAgentId"].text ?? "") { req.mainRoleId = mainRoleID }
                                 }
-                                return try await api.taskCommand(taskId: task.id, command: .update, body: req)
+                                return try await api.taskCommand(logicalSessionID: task.logicalSessionId, command: .update, body: req)
                             }
                             submitting = false
                             if receipt?.status == "completed" {
@@ -535,7 +535,7 @@ struct PadEditTaskSheet: View {
             guard detailDefinition != nil else { return }
             do {
                 let transport = try await connection.transport()
-                let current = try await ClientSessionAPI(transport: transport).taskManagement(taskId: task.id)
+                let current = try await ClientSessionAPI(transport: transport).taskManagement(logicalSessionID: task.logicalSessionId)
                 guard !Task.isCancelled, current.task.id == task.id else { return }
                 if let detailScope, let detailSessionID {
                     guard try connection.detailActionScope(sessionID: detailSessionID, negotiation: .legacy) == detailScope else {
@@ -748,7 +748,7 @@ struct PadDeleteTaskSheet: View {
         deleteNotice = nil
         do {
             let api = ClientSessionAPI(transport: try await connection.transport())
-            let response = try await api.taskDeletionPlan(taskId: task.id)
+            let response = try await api.taskDeletionPlan(logicalSessionID: task.logicalSessionId)
             guard !Task.isCancelled else { return }
             plan = response
             loading = false
@@ -777,7 +777,7 @@ struct PadDeleteTaskSheet: View {
                 if force {
                     request.acknowledgeDataLoss = true
                 }
-                return try await api.taskCommand(taskId: task.id, command: .delete, body: request)
+                return try await api.taskCommand(logicalSessionID: task.logicalSessionId, command: .delete, body: request)
             }
             submitting = false
             if receipt?.status == "completed" {

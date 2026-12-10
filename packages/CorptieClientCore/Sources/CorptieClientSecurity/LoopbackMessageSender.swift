@@ -41,13 +41,13 @@ public actor LoopbackMessageSender {
     private var liveFailures: [String: (record: ReliableOutgoingMessage, saved: Bool)] = [:]
     private var failureWrites: [String: Task<Void, Never>] = [:]
 
-    public func send(_ request: URLRequest, baseURL: URL, sessionID: String, messageID: String,
+    public func send(_ request: URLRequest, baseURL: URL, sessionID: String, logicalSessionID: String? = nil, messageID: String,
                      images: [ClientDraftImage] = [],
                      onPersisted: @escaping @Sendable () async -> Void = {}) async throws -> (Data, URLResponse) {
         guard let body = request.httpBody, let text = String(data: body, encoding: .utf8),
               let id = messageID.split(separator: ":").last, UUID(uuidString: String(id)) != nil else { throw ReliableOutboxError.invalidIdentity }
         var candidate = ReliableOutgoingMessage(serverID: baseURL.absoluteString, deviceID: identity,
-            sessionID: sessionID, displaySessionID: sessionID, text: text, images: images, id: String(id))
+            sessionID: logicalSessionID ?? sessionID, displaySessionID: sessionID, text: text, images: images, id: String(id))
         if synchronizedSend != nil, request.value(forHTTPHeaderField: "X-Corptie-Session-Sync") == "1" {
             candidate.sessionSyncVersion = 1
         }
@@ -64,7 +64,9 @@ public actor LoopbackMessageSender {
             record = previous
         } else { record = candidate; try await outbox.save(record) }
         await onPersisted()
-        do { return try await deliver(record, request: request, baseURL: baseURL, outbox: outbox, fresh: previous == nil) }
+        var routedRequest = request
+        routedRequest.url = baseURL.appending(path: "sessions/\(record.sessionID)/messages")
+        do { return try await deliver(record, request: routedRequest, baseURL: baseURL, outbox: outbox, fresh: previous == nil) }
         catch {
             if var current = try await outbox.record(id: record.id), current.state == .waiting {
                 current.state = .rejected
@@ -74,23 +76,24 @@ public actor LoopbackMessageSender {
         }
     }
 
-    public func sendInitialMessage(baseURL: URL, sessionID: String, messageID: String,
+    public func sendInitialMessage(baseURL: URL, sessionID: String, logicalSessionID: String? = nil, messageID: String,
                                    deliveryID: String, text: String, managedPaths: [String],
                                    images: [ClientDraftImage]) async throws -> (Data, URLResponse) {
-        try await submitMessage(baseURL: baseURL, sessionID: sessionID, messageID: messageID,
+        try await submitMessage(baseURL: baseURL, sessionID: sessionID, logicalSessionID: logicalSessionID, messageID: messageID,
             deliveryID: deliveryID, text: text, managedImages: managedPaths.map { ($0, nil) }, images: images,
             initial: true)
     }
 
-    public func submitMessage(baseURL: URL, sessionID: String, messageID: String, deliveryID: String,
+    public func submitMessage(baseURL: URL, sessionID: String, logicalSessionID: String? = nil, messageID: String, deliveryID: String,
                               text: String, managedImages: [(path: String, original: String?)],
-                              images: [ClientDraftImage], mentions: [ClientDraftMention] = [],
+                              images: [ClientDraftImage], managedReferences: [ClientImportedImage] = [], mentions: [ClientDraftMention] = [],
                               choice: Bool = false, ordinary: Bool = true, initial: Bool = false, freshlyAllocated: Bool = false,
                               trace: (id: String, clicked: Int64, started: Int64)? = nil,
                               onPersisted: @escaping @Sendable () async -> Void = {}) async throws -> (Data, URLResponse) {
+        let targetSessionID = logicalSessionID ?? sessionID
         let endpoint = try BackendEndpoint(baseURL)
         guard endpoint.isLoopback else { throw ClientConnectionError.outsideEndpoint }
-        var request = try endpoint.request(path: ["sessions", sessionID, "messages"])
+        var request = try endpoint.request(path: ["sessions", targetSessionID, "messages"])
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let ordinaryText = ordinary && !text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/")
@@ -105,8 +108,15 @@ public actor LoopbackMessageSender {
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "text": text, "messageId": messageID, "deliveryId": deliveryID, "isChoiceSelection": choice,
             "images": managedImages.map { image -> [String: Any] in
-                if initial { return ["managedPath": image.path] }
-                return ["managedPath": image.path, "originalPath": image.original as Any? ?? NSNull()]
+                var value: [String: Any] = ["managedPath": image.path]
+                if !initial { value["originalPath"] = image.original as Any? ?? NSNull() }
+                if let fixed = managedReferences.first(where: { $0.managedPath == image.path }) {
+                    if let id = fixed.referenceId { value["referenceId"] = id }
+                    if let id = fixed.artifactId { value["artifactId"] = id }
+                    if let version = fixed.version { value["version"] = version }
+                    if let hash = fixed.contentHash { value["contentHash"] = hash }
+                }
+                return value
             },
             "mentions": mentions.map { ["targetType": $0.targetType, "targetId": $0.targetId, "displayName": $0.displayName] }
         ])
@@ -116,7 +126,7 @@ public actor LoopbackMessageSender {
             // Only the composer that just allocated this UUID can take this path.
             // Retries continue to use the original durable identity and reconcile its receipt.
             var outgoing = ReliableOutgoingMessage(serverID: baseURL.absoluteString, deviceID: identity,
-                sessionID: sessionID, displaySessionID: sessionID, text: payload, images: images, id: id)
+                sessionID: targetSessionID, displaySessionID: sessionID, text: payload, images: images, id: id)
             outgoing.sessionSyncVersion = 1
             outgoing.submissionStartedAt = Date()
             let record = outgoing
@@ -145,7 +155,7 @@ public actor LoopbackMessageSender {
             }
         }
         if initial || ordinaryText || !images.isEmpty {
-            return try await send(request, baseURL: baseURL, sessionID: sessionID, messageID: messageID,
+            return try await send(request, baseURL: baseURL, sessionID: sessionID, logicalSessionID: targetSessionID, messageID: messageID,
                                   images: images, onPersisted: onPersisted)
         }
         await onPersisted()
@@ -169,7 +179,7 @@ public actor LoopbackMessageSender {
 
     public func failedSubmission(baseURL: URL, sessionID: String, messageID: String) async throws -> FailedSubmission? {
         if let id = messageID.split(separator: ":").last, let record = liveFailures[String(id)]?.record,
-           record.serverID == baseURL.absoluteString, record.sessionID == sessionID {
+           record.serverID == baseURL.absoluteString, record.displaySessionID == sessionID {
             return try failure(record)
         }
         return try await failedSubmissions(baseURL: baseURL, sessionID: sessionID).first { $0.messageID == messageID }
@@ -180,12 +190,12 @@ public actor LoopbackMessageSender {
         let records = try await outbox.pendingRecords(serverID: baseURL.absoluteString, deviceID: identity)
         var byID = Dictionary(uniqueKeysWithValues: records.filter { $0.state == .rejected }.map { ($0.id, $0) })
         for (id, entry) in liveFailures where entry.record.serverID == baseURL.absoluteString { byID[id] = entry.record }
-        return try byID.values.filter { $0.sessionID == sessionID }.sorted { $0.createdAt < $1.createdAt }.map(failure)
+        return try byID.values.filter { $0.displaySessionID == sessionID }.sorted { $0.createdAt < $1.createdAt }.map(failure)
     }
 
     private func ensureFailureSaved(id: String, server: URL, sessionID: String) async throws {
         await failureWrites[id]?.value
-        if let entry = liveFailures[id], entry.record.serverID == server.absoluteString, entry.record.sessionID == sessionID {
+        if let entry = liveFailures[id], entry.record.serverID == server.absoluteString, entry.record.displaySessionID == sessionID {
             if !entry.saved { try await resolveOutbox().save(entry.record) }
             liveFailures[id] = nil
         }
@@ -197,9 +207,9 @@ public actor LoopbackMessageSender {
         try await ensureFailureSaved(id: id, server: baseURL, sessionID: sessionID)
         let outbox = try await resolveOutbox()
         guard let record = try await outbox.record(id: id), record.serverID == baseURL.absoluteString,
-              record.deviceID == identity, record.sessionID == sessionID, record.errorCode == "COMMAND_OUTCOME_UNCERTAIN" else { return false }
+              record.deviceID == identity, record.displaySessionID == sessionID, record.errorCode == "COMMAND_OUTCOME_UNCERTAIN" else { return false }
         let receipt = try await synchronizedReceipt(record)
-        guard receipt.requestId == id, receipt.sessionId == sessionID, receipt.kind == "send",
+        guard receipt.requestId == id, receipt.sessionId == record.sessionID, receipt.kind == "send",
               receipt.status == "accepted", receipt.messageId != nil else { return false }
         try await outbox.remove(id)
         return true
@@ -212,10 +222,10 @@ public actor LoopbackMessageSender {
         let outbox = try await resolveOutbox()
         try await ensureFailureSaved(id: id, server: baseURL, sessionID: sessionID)
         guard let record = try await outbox.record(id: id), record.serverID == baseURL.absoluteString,
-              record.sessionID == sessionID, record.deviceID == identity,
+              record.displaySessionID == sessionID, record.deviceID == identity,
               var resumed = try await outbox.resumeFailedMessage(serverID: record.serverID, deviceID: record.deviceID,
                   sessionID: sessionID, messageID: record.messageID) else { throw ReliableOutboxError.invalidIdentity }
-        var request = URLRequest(url: baseURL.appending(path: "sessions/\(sessionID)/messages"))
+        var request = URLRequest(url: baseURL.appending(path: "sessions/\(record.sessionID)/messages"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data(record.text.utf8)

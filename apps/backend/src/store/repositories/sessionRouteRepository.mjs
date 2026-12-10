@@ -50,8 +50,14 @@ export class SessionRouteRepository {
         `INSERT INTO logical_sessions (
           logical_session_id, legacy_session_id, active_thread_id, active_workspace_id,
           repository_id, routing_version, transition_state, pinned,
-          archived, created_at, updated_at
-        ) VALUES (?, ?, NULL, ?, ?, 1, NULL, ?, ?, ?, ?)`,
+          archived, created_at, updated_at, project_id,title,lifecycle_state,parent_logical_session_id,session_kind
+        ) VALUES (?, ?, NULL, ?, ?, 1, NULL, ?, ?, ?, ?, ?, ?, 'in_progress', ?, ?)
+        ON CONFLICT(logical_session_id) DO UPDATE SET
+          active_workspace_id=excluded.active_workspace_id,
+          repository_id=excluded.repository_id,updated_at=excluded.updated_at
+        WHERE logical_sessions.active_thread_id IS NULL
+          AND logical_sessions.deleted_at IS NULL
+          AND logical_sessions.legacy_session_id IS excluded.legacy_session_id`,
         [
           logicalSessionId,
           input.legacySessionId || null,
@@ -60,9 +66,16 @@ export class SessionRouteRepository {
           input.pinned ? 1 : 0,
           input.archived ? 1 : 0,
           timestamp,
-          timestamp
+          timestamp,
+          input.projectId ?? null,
+          input.title ?? logicalSessionId,
+          input.parentLogicalSessionId ?? null,
+          input.sessionKind ?? 'assistantChat'
         ]
       );
+      if (this.db.getRowsModified() !== 1) {
+        throw Object.assign(new Error('Session already has an execution route.'), { code: 'SESSION_BINDING_CHANGED' });
+      }
       this.db.run(
         `INSERT INTO provider_thread_bindings (
           provider_thread_id, binding_id, provider_id, provider_session_id,
@@ -98,19 +111,30 @@ export class SessionRouteRepository {
 
   getLogicalSession(logicalSessionId) {
     const row = this.selectOne(
-      "SELECT * FROM logical_sessions WHERE logical_session_id = ? AND deleted_at IS NULL",
+      `SELECT b.*,l.*,s.title AS legacy_title,s.agent_id AS owner_agent_id,
+        b.created_at AS binding_created_at,b.updated_at AS binding_updated_at,
+        b.routing_version AS binding_routing_version
+       FROM logical_sessions l LEFT JOIN sessions s ON s.id=l.legacy_session_id
+       LEFT JOIN provider_thread_bindings b ON b.provider_thread_id=l.active_thread_id
+         AND b.logical_session_id=l.logical_session_id AND b.state='active'
+       WHERE l.logical_session_id = ? AND l.deleted_at IS NULL`,
       [logicalSessionId]
     );
     if (!row) return null;
-    const projectedSession = row.legacy_session_id ? this.getSession(row.legacy_session_id) : null;
-    const title = projectedSession?.title ?? row.logical_session_id;
+    const title = row.title || row.legacy_title || row.logical_session_id;
     return {
       logicalSessionId: row.logical_session_id,
+      projectId: row.project_id ?? null,
+      parentLogicalSessionId: row.parent_logical_session_id ?? null,
+      lifecycleState: row.lifecycle_state ?? null,
+      sessionKind: row.session_kind ?? null,
+      agentId: row.role_id ?? row.owner_agent_id ?? null,
       legacySessionId: row.legacy_session_id,
       activeThreadId: row.active_thread_id,
       activeWorkspaceId: row.active_workspace_id,
       repositoryId: row.repository_id,
       routingVersion: Number(row.routing_version),
+      ownershipRevision: Number(row.ownership_revision ?? 1),
       transitionState: row.transition_state,
       sessionName: title, // Compatibility field for existing clients.
       title,
@@ -118,8 +142,9 @@ export class SessionRouteRepository {
       archived: Boolean(row.archived),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
-      activeBinding: row.active_thread_id
-        ? this.getProviderThreadBinding(row.active_thread_id)
+      activeBinding: row.binding_id
+        ? providerThreadBindingFromRow({ ...row, created_at: row.binding_created_at,
+          updated_at: row.binding_updated_at, routing_version: row.binding_routing_version })
         : null
     };
   }
@@ -526,6 +551,14 @@ export class SessionRouteRepository {
   // must therefore remain intact before and after every route commit.
   assertLogicalProjectSessionBinding(logicalSessionId) {
     const logical = this.getLogicalSession(logicalSessionId);
+    if (logical?.lifecycleState != null) {
+      if (logical.sessionKind === SESSION_KIND.worker && !logical.projectId) {
+        throw Object.assign(new Error('Worker Session has no Project.'), { code: 'PROJECT_SESSION_BINDING_INVALID' });
+      }
+      return { logicalSessionId, sessionId: logical.legacySessionId,
+        projectId: logical.projectId, agentId: logical.agentId, taskId: null,
+        parentLogicalSessionId: logical.parentLogicalSessionId, routingVersion: logical.routingVersion };
+    }
     if (!logical?.legacySessionId) {
       // Provider-only routes can exist during migration/recovery. They are not
       // Project Sessions and therefore have no Task ownership to preserve.

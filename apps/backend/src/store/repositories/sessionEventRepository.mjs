@@ -58,8 +58,8 @@ export class SessionEventRepository {
         `INSERT INTO session_events (
           event_id, session_id, log_id, sequence, type, producer, surface,
           source_event_seqs_json, call_id, source_json, payload_json, storage_version,
-          has_agent_message, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          has_agent_message, created_at, logical_session_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           event.eventId,
           sessionId,
@@ -74,7 +74,8 @@ export class SessionEventRepository {
           JSON.stringify(event.payload ?? {}),
           Math.max(1, Number(event.storageVersion) || 1),
           eventHasAgentMessage(event) ? 1 : 0,
-          event.createdAt || new Date().toISOString()
+          event.createdAt || new Date().toISOString(),
+          event.logicalSessionId ?? null
         ]
       );
       this.scheduleSave();

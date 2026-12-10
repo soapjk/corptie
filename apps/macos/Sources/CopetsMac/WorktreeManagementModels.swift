@@ -829,6 +829,7 @@ struct WorktreeIntegrationGraphStep: Identifiable, Decodable, Equatable, Sendabl
     let id: String
     let kind: String
     let rootTaskId: String?
+    var rootLogicalSessionId: String? = nil
     let sourceWorktreeIds: [String]
     let targetWorktreeId: String
     let sourceBranchNames: [String]

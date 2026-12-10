@@ -50,3 +50,13 @@ struct MainWindowPageHeader<Actions: View>: View {
         .accessibilityIdentifier("main-window.page-header")
     }
 }
+
+extension View {
+    func mainWindowPageHeader<Header: View>(@ViewBuilder _ header: () -> Header) -> some View {
+        VStack(spacing: 0) {
+            header()
+            self
+        }
+        .ignoresSafeArea(.container, edges: .top)
+    }
+}

@@ -1,7 +1,9 @@
 import { workspacePath } from "./hostWorkspaceRelay.mjs";
 import { HostReadRelay, issueHostReadInvite } from "./hostReadRelay.mjs";
 import { browseProjectDirectory, projectDirectoryRoots, saveProjectDirectoryRoots } from "./clientProjectDirectories.mjs";
+import { clientTaskDeletionPlan } from './clientEntityCommands.mjs';
 import { sessionSyncRequestId, sessionSyncPath, SessionSyncSocketServer } from "./sessionSyncSocket.mjs";
+import { handleSessionArtifactHttp } from './sessionArtifactHttp.mjs';
 import { hasSessionRequestHeaders } from "../utils/sessionRequestHeaders.mjs";
 import { withDetailScope, refreshDetailScope } from "./detailRequestScope.mjs";
 import { messageImageResponse } from "./messageImageResponse.mjs";
@@ -79,6 +81,9 @@ function streamFile(response, { path, contentType, size, etag }) {
 }
 
 /** Separate TLS listener with a closed route list; never forwards to the legacy router. */
+const sendClientReply = reply;
+const readClientBody = body;
+
 export class ClientDeviceGateway {
   constructor(authority, { getSshWorkspaceServices = null, readAPI = null, sessionAPI = null, controlAPI = null, worktreeAPI = null,
     detailActionService = null, detailWritesAllowed = false, resourceWritesAllowed = true, automationNotifications = null, userDecisionNotices = null, verificationBudgetService = null,executionChecklistService=null } = {}) {
@@ -183,11 +188,33 @@ export class ClientDeviceGateway {
 
   async handle(request, response) {
     let worktreeDiagnosticAllowed = false;
+    let routeOwner = null;
+    const reply = (response,status,value) => sendClientReply(response,status,
+      routeOwner && value && typeof value === 'object' && !Array.isArray(value)
+        ? {...value,logicalSessionId:routeOwner.logicalSessionId,parentLogicalSessionId:routeOwner.parentLogicalSessionId,
+          ...(value.checklist ? {checklist:{...value.checklist,logicalSessionId:routeOwner.logicalSessionId}} : {})} : value);
+    const body = async (request,maxBytes) => {
+      const input = await readClientBody(request,maxBytes);
+      if (routeOwner && input?.parentLogicalSessionId !== undefined) {
+        if (input.parentLogicalSessionId !== routeOwner.parentLogicalSessionId || !routeOwner.parentTaskId)
+          throw deviceError('SESSION_PARENT_SCOPE_MISMATCH',403);
+        const {parentLogicalSessionId,...rest} = input;
+        return {...rest,parentTaskId:routeOwner.parentTaskId};
+      }
+      return input;
+    };
     try {
       if (request.headers.origin || hasSessionRequestHeaders(request)) {
         throw deviceError("REQUEST_NOT_ALLOWED", 403);
       }
       const url = new URL(request.url, "https://client.invalid");
+      const ownerResourceRoute = /^\/client\/v1\/sessions\/([^/]+)\/(integration-(?:acceptance(?:-intents|-confirmations)?|snapshots)|child-deliver(?:y|ies)|completion-intents|confirm-completion|execution-checklist|verification-budgets(?:\/[^/]+\/(?:extend|stop))?)$/.exec(url.pathname);
+      if (ownerResourceRoute) {
+        this.authenticateRequest(request);
+        routeOwner = await requireSessionOwner(this.readAPI?.store ?? this.sessionAPI.store,decode(ownerResourceRoute[1],'INVALID_SESSION_ID'));
+        if (!routeOwner.taskId) throw deviceError('SESSION_RESOURCE_FLOW_REQUIRED',409);
+        url.pathname = `/client/v1/tasks/${encodeURIComponent(routeOwner.taskId)}/${ownerResourceRoute[2]}`;
+      }
       const path = url.pathname;
       if (request.headers["x-corptie-host-key"] !== undefined) this.trackDelegated(request, response);
       if (path === "/client/v1/host-grants/owner-endpoint" && request.method === "GET" && this.localGrantChannel(request)) {
@@ -213,6 +240,8 @@ export class ClientDeviceGateway {
       const eventV2 = path === "/client/v2/events";
       const inventory = /^\/client\/v1\/(projects|tasks|sessions)$/.exec(path);
       const taskHierarchy = /^\/client\/v1\/projects\/([^/]+)\/task-hierarchy$/.exec(path);
+      const sessionHierarchy = /^\/client\/v1\/projects\/([^/]+)\/session-hierarchy$/.exec(path);
+      const sessionArtifacts = /^\/client\/v1\/sessions\/[^/]+\/artifacts(?:\/[^/]+\/publish)?$/.test(path);
       const discussion = /^\/client\/v1\/projects\/([^/]+)\/discussion$/.exec(path);
       const deletionOperation = /^\/client\/v1\/task-deletion-operations\/([^/]+)$/.exec(path);
       const taskEntity = /^\/client\/v1\/tasks\/([^/]+)\/(management|deletion|update|archive|restart|delete)$/.exec(path);
@@ -238,9 +267,11 @@ export class ClientDeviceGateway {
       if(checklistRead&&[...url.searchParams.keys()].some(key=>key!=='planId'))throw deviceError('REQUEST_NOT_ALLOWED',403);
       const progressRead = /^\/client\/v1\/sessions\/[^/]+\/coordination-progress\/[^/]+$/.test(path) && request.method === "GET";
       if(progressRead && [...url.searchParams.keys()].some(key=>!["offset","assignment"].includes(key))) throw deviceError("REQUEST_NOT_ALLOWED",403);
+      const verificationRead = /^\/client\/v1\/tasks\/[^/]+\/verification-budgets$/.test(path) && request.method === 'GET';
+      if (verificationRead && [...url.searchParams.keys()].some(key => !['instructionId','before'].includes(key))) throw deviceError('REQUEST_NOT_ALLOWED',403);
       const syncReceipt = commandReceipt && request.method === "GET" && url.search === "?protocol=session-sync-v1";
-      if (url.search && !(hostRead && !hostRead[2] && request.method === "GET") && !syncReceipt && !checklistRead && !progressRead && !resource && !search && !inventory && !taskHierarchy && !control && !eventV2 && !worktreeRepository
-          && !/^\/client\/v1\/tasks\/[^/]+\/child-deliveries$/.test(path)
+      if (url.search && !(hostRead && !hostRead[2] && request.method === "GET") && !syncReceipt && !verificationRead && !checklistRead && !progressRead && !resource && !search && !inventory && !taskHierarchy && !sessionHierarchy && !sessionArtifacts && !control && !eventV2 && !worktreeRepository
+          && !/^\/client\/v1\/tasks\/[^/]+\/child-deliver(?:y|ies)$/.test(path)
           && !(path === "/client/v1/provider-settings/task-creation" && request.method === "GET")
           && !(["fork", "messages", "tasks", "task-startup", "images", "resources", "usage"].includes(conversation?.[2]) && request.method === "GET")) {
         throw deviceError("REQUEST_NOT_ALLOWED", 403);
@@ -297,6 +328,38 @@ export class ClientDeviceGateway {
         this.authenticateRequest(request);
         return reply(response, 200, listing);
       }
+      if (await handleSessionArtifactHttp({ request, response, url, prefix: '/client/v1',
+        service: this.sessionAPI?.inspector?.artifacts, actorId: `device:${identity.deviceId}`,
+        writesAllowed: this.resourceWritesAllowed, readJson: body, sendJson: reply,
+        revalidate: () => { if (this.authenticateRequest(request).deviceId !== identity.deviceId) throw deviceError('DEVICE_AUTH_CHANGED', 403); }
+      })) return;
+      const ownerCommand = /^\/client\/v1\/sessions\/([^/]+)\/(management|deletion|update|archive|delete)$/.exec(path);
+      if (ownerCommand && this.sessionAPI) {
+        const id = decode(ownerCommand[1], 'INVALID_SESSION_ID');
+        if (request.method === 'GET' && ownerCommand[2] === 'deletion') {
+          const owner = await requireSessionOwner(this.sessionAPI.store,id);
+          if (!owner.taskId) throw deviceError('SESSION_DELETION_FLOW_REQUIRED',409);
+          const plan = await clientTaskDeletionPlan(this.sessionAPI,identity,owner.taskId);
+          if (this.authenticateRequest(request).deviceId !== identity.deviceId) throw deviceError('DEVICE_AUTH_CHANGED',403);
+          return reply(response,200,{...plan,logicalSessionId:id});
+        }
+        if (request.method === 'GET' && ownerCommand[2] === 'management') {
+          const owner = await requireSessionOwner(this.sessionAPI.store,id,{management:true});
+          if (this.authenticateRequest(request).deviceId !== identity.deviceId) throw deviceError('DEVICE_AUTH_CHANGED',403);
+          return reply(response,200,presentSessionManagement(owner));
+        }
+        if (request.method !== 'POST' || ownerCommand[2] === 'management') throw deviceError('REQUEST_NOT_ALLOWED',405);
+        if (!this.resourceWritesAllowed) throw deviceError('CAPABILITY_UNAVAILABLE',403);
+        const input = await body(request,64*1024);
+        return reply(response,202,await clientSessionOwnershipCommand(this.sessionAPI,identity,id,ownerCommand[2],input,() => this.authenticateRequest(request)));
+      }
+      const historicalOwner = /^\/client\/v1\/history\/tasks\/([^/]+)\/session$/.exec(path);
+      if (historicalOwner && this.readAPI) {
+        if (request.method !== 'GET') throw deviceError('HISTORY_READ_ONLY', 405);
+        const taskId = decode(historicalOwner[1], 'INVALID_TASK_ID');
+        const result = historicalTaskSessionResponse(taskId, await this.readAPI.store.resolveHistoricalSessionOwner('task', taskId));
+        return reply(response, result.status, result.body);
+      }
       const verification = /^\/client\/v1\/tasks\/([^/]+)\/verification-budgets(?:\/([^/]+)\/(extend|stop))?$/.exec(path);
       const verificationDefaults = path === "/client/v1/settings/verification-budget";
       if ((verification || verificationDefaults) && this.verificationBudgetService) {
@@ -351,6 +414,11 @@ export class ClientDeviceGateway {
           }}));
         }
         throw deviceError("REQUEST_NOT_ALLOWED",405);
+      }
+      if (sessionHierarchy && this.readAPI) {
+        if (request.method !== 'GET') throw deviceError('REQUEST_NOT_ALLOWED', 405);
+        return reply(response, 200, await this.readAPI.store.readOwnedSessionHierarchyPage(
+          decode(sessionHierarchy[1], 'INVALID_PROJECT_ID'), [...url.searchParams]));
       }
       if (taskHierarchy && this.readAPI) {
         if (request.method !== "GET") throw deviceError("REQUEST_NOT_ALLOWED", 405);
@@ -1007,3 +1075,5 @@ export async function startConfiguredDeviceGateway({ directory, preview, getSshW
   catch (error) { await gateway.close(); throw error; }
   return gateway;
 }
+import { historicalTaskSessionResponse } from './sessionOwnershipHttpApi.mjs';
+import { requireSessionOwner, presentSessionManagement, clientSessionOwnershipCommand } from './clientSessionOwnershipCommands.mjs';

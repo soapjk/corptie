@@ -5,6 +5,7 @@ import CorptieClientCore
 
 struct PadTaskDraft: Codable {
     var parentTaskId: String?
+    var parentLogicalSessionId: String?
     var title = ""
     var roleID = ""
     var providerID = ""
@@ -34,6 +35,7 @@ final class PadTaskCreationState {
     var draft = PadTaskDraft() { didSet { scheduleSave() } }
     private(set) var pending: Pending?
     private(set) var result: ClientTaskCreationResult?
+    private(set) var failedLogicalSessionID: String?
     private(set) var failedTaskID: String?
     private(set) var options: ClientTaskCreationOptions?
     private var baseOptions: ClientTaskCreationOptions?
@@ -92,6 +94,7 @@ final class PadTaskCreationState {
     func selectParent(_ parent: ClientTask?) {
         guard pending == nil,!submitting,parent == nil || parent?.projectId == projectID else {return}
         draft.parentTaskId=parent?.id
+        draft.parentLogicalSessionId=parent?.logicalSessionId
     }
 
     func loadOptions(_ connection: PadConnection, refresh: Bool = false) async {
@@ -149,6 +152,7 @@ final class PadTaskCreationState {
         input.priority = draft.priority
         input.model = draft.model.isEmpty ? nil : draft.model
         input.parentTaskId=draft.parentTaskId
+        input.parentLogicalSessionId=draft.parentLogicalSessionId
         input.reasoningLevel = draft.reasoning.isEmpty ? nil : draft.reasoning
         do {
             let api = ClientSessionAPI(transport: try await connection.transport())
@@ -214,6 +218,7 @@ final class PadTaskCreationState {
         if receipt.status == "failed", let value = receipt.taskResult, value.projectId == projectID,
            !value.taskId.isEmpty, value.startupOperationId != nil {
             failedTaskID = value.taskId
+            failedLogicalSessionID = value.logicalSessionId
             notice = "Task 已保存，但会话未启动。请查看启动状态与恢复，不要重复创建。"
             return
         }

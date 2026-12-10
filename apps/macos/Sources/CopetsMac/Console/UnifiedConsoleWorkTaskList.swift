@@ -164,6 +164,10 @@ extension UnifiedConsoleView {
         }
     }
 
+    func runningChildCount(for task: CorptieTask) -> Int {
+        sessionIndexStore.runningChildCount(parentID: task.id, hierarchyCount: task.hierarchy?.runningChildCount)
+    }
+
     @ViewBuilder
     func taskRow(_ task: CorptieTask, ownsContextMenu: Bool = true, showsHoverFeedback: Bool = true, projectName: String? = nil) -> some View {
         let session = workerSession(for: task)
@@ -177,6 +181,7 @@ extension UnifiedConsoleView {
             if let session, let row = sessionIndexStore.row(id: session.id)
                 ?? archivedSessionIndexStore.row(id: session.id) {
                 ConsoleObservedSessionItem(row: row, title: row.session.title, task: presentedTask, projectName: projectName,
+                    runningChildren: runningChildCount(for: task),
                     showsHoverFeedback: showsHoverFeedback,
                     isSelected: selectedTaskId == task.id, isActive: sidebarState.isSelected) {
                         openTask(task, session: row.session)
@@ -186,6 +191,7 @@ extension UnifiedConsoleView {
             showsHoverFeedback: showsHoverFeedback,
             task: presentedTask,
             projectName: projectName,
+            runningChildren: runningChildCount(for: task),
             session: session,
             isSelected: selectedTaskId == task.id,
             isUnread: session.map(isSessionUnread) ?? false,
@@ -228,7 +234,7 @@ extension UnifiedConsoleView {
     ) -> some View {
         let currentSession = sessionIndexStore.taskSessionLookup.currentSession(for: task)
         TaskFixedDisplayMenuItem(task: task)
-        if (session == nil || task.currentSessionId == nil) && task.deletionStatus == nil {
+        if (session == nil || task.logicalSessionId == nil) && task.deletionStatus == nil {
             Button(L10n("启动状态与恢复"), systemImage: "arrow.clockwise") { taskStartupRecoveryTarget = .init(id: task.id, parentTaskId: task.parentTaskId, projectId: task.projectId) }
         }
         if task.hierarchy?.canCreateChild == true {

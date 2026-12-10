@@ -5,6 +5,24 @@ import XCTest
 
 @MainActor
 final class SSHWorkspaceTests: XCTestCase {
+    func testConnectionSourceSwitchClearsAllOtherParameters() {
+        var input = SSHConnectionInput()
+        XCTAssertFalse(input.canInspect)
+        input.enterCommand("ssh -p 2222 -i key alice@192.0.2.1")
+        XCTAssertTrue(input.canInspect)
+        XCTAssertEqual(input.alias, "")
+        input.selectAlias("production")
+        XCTAssertEqual(input.command, "")
+        XCTAssertEqual(input.alias, "production")
+        input.enterCommand("ssh bob@192.0.2.2")
+        XCTAssertEqual(input.alias, "")
+        XCTAssertEqual(input.command, "ssh bob@192.0.2.2")
+        input.enterCommand("   ")
+        XCTAssertFalse(input.canInspect)
+        input.selectAlias("")
+        XCTAssertFalse(input.canInspect)
+    }
+
     func testLocalWorkspaceDecodingKeepsExistingExecutionBehavior() throws {
         let workspace = try JSONDecoder().decode(WorkspaceResource.self, from: Data(#"{"workspaceId":"workspace:local","kind":"linkedLocal","ownership":"userManaged","rootPath":"/local","canonicalRootPath":"/local","status":"ready"}"#.utf8))
         XCTAssertNil(workspace.location)
@@ -60,7 +78,10 @@ private struct OfflineSSHWorkspaceAPI: SSHWorkspaceAPI {
     func observation(workspaceId: String) async throws -> SSHWorkspaceObservationEnvelope { .init(observation: nil) }
     func probe(workspaceId: String) async throws -> SSHWorkspaceObservationEnvelope { throw CancellationError() }
     func listConnections() async throws -> SSHConnectionsEnvelope { .init(connections: [], aliases: []) }
+    func inspectCommand(_ command: String) async throws -> SSHHostInspection { throw CancellationError() }
+    func registerCommand(_ command: String, label: String, fingerprint: String) async throws -> SSHConnectionEnvelope { throw CancellationError() }
     func inspectAlias(_ alias: String) async throws -> SSHHostInspection { throw CancellationError() }
+    func testConnection(source: String, fingerprint: String) async throws { throw CancellationError() }
     func registerConnection(alias: String, label: String, fingerprint: String) async throws -> SSHConnectionEnvelope { throw CancellationError() }
     func registerWorkspace(connectionId: String, rootPath: String) async throws -> WorkspaceRegistrationEnvelope { throw CancellationError() }
 }

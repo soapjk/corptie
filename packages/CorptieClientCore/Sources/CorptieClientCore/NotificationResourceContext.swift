@@ -50,14 +50,18 @@ public struct NotificationResourceIndex: Sendable {
         public let id: String
         public let projectID: String?
         public let taskID: String?
-        public init(id: String, projectID: String?, taskID: String?) {
+        public let logicalSessionID: String?
+        public let title: String?
+        public init(id: String, projectID: String?, taskID: String?, logicalSessionID: String? = nil, title: String? = nil) {
             self.id = id; self.projectID = projectID; self.taskID = taskID
+            self.logicalSessionID = logicalSessionID; self.title = title
         }
     }
 
     private let projectsByID: [String: Project]
     private let tasksByID: [String: Task]
     private let sessionsByID: [String: Session]
+    private let sessionsByLogicalID: [String: Session]
     private let uniqueSessionsByAlias: [String: Session]
 
     public init(projects: [Project] = [], tasks: [Task] = [], sessions: [Session] = []) {
@@ -65,7 +69,11 @@ public struct NotificationResourceIndex: Sendable {
         tasksByID = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0) })
         sessionsByID = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0) })
 
-        let groups = Dictionary(grouping: sessions, by: { Self.alias(for: $0.id) })
+        sessionsByLogicalID = Dictionary(grouping: sessions.filter { $0.logicalSessionID != nil },
+            by: { $0.logicalSessionID! }).reduce(into: [:]) { result, entry in
+                if entry.value.count == 1 { result[entry.key] = entry.value[0] }
+            }
+        let groups = Dictionary(grouping: sessions.filter { $0.logicalSessionID == nil }, by: { Self.alias(for: $0.id) })
         uniqueSessionsByAlias = groups.reduce(into: [:]) { result, entry in
             if entry.value.count == 1 { result[entry.key] = entry.value[0] }
         }
@@ -75,19 +83,19 @@ public struct NotificationResourceIndex: Sendable {
         self.init(
             projects: projects.map { Project(id: $0.id, name: $0.name) },
             tasks: tasks.map { Task(id: $0.id, title: $0.title, projectID: $0.projectId) },
-            sessions: sessions.map { Session(id: $0.id, projectID: $0.projectId, taskID: $0.taskId) }
+            sessions: sessions.map { Session(id: $0.id, projectID: $0.projectId, taskID: $0.taskId, logicalSessionID: $0.logicalSessionId, title: $0.title) }
         )
     }
 
     public func context(forSessionID sessionID: String?) -> NotificationResourceContext {
         guard let sessionID else { return NotificationResourceContext() }
-        let session = sessionsByID[sessionID] ?? uniqueSessionsByAlias[Self.alias(for: sessionID)]
+        let session = sessionsByLogicalID[sessionID] ?? sessionsByID[sessionID] ?? uniqueSessionsByAlias[Self.alias(for: sessionID)]
         guard let session else { return NotificationResourceContext() }
         let task = session.taskID.flatMap { tasksByID[$0] }
-        let projectID = task?.projectID ?? session.projectID
+        let projectID = session.projectID ?? task?.projectID
         return NotificationResourceContext(
             projectName: projectID.flatMap { projectsByID[$0]?.name },
-            taskTitle: task?.title
+            taskTitle: session.title ?? task?.title
         )
     }
 

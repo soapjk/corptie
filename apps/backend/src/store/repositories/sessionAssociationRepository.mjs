@@ -62,6 +62,10 @@ export class SessionAssociationRepository {
 
   assertSessionAssociation({ sessionId, sessionKind, projectId, taskId }) {
     if (sessionKind !== "worker") return;
+    if (!taskId && projectId) {
+      if (!this.getProject(projectId)) throw Object.assign(new Error('Session Project not found.'), { code: 'SESSION_PROJECT_NOT_FOUND' });
+      return;
+    }
     if (!projectId || !taskId) {
       const error = new Error(`Worker Session ${sessionId ?? "<unknown>"} requires projectId and taskId.`);
       error.name = "SessionAssociationError";

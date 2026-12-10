@@ -106,7 +106,7 @@ public struct ClientSessionWorktreeAPI: Sendable {
             sources=[]
             var cursor:String?
             repeat {
-                let page=try await hierarchyAPI.page(projectID:projectID,parentTaskID:h.rootTaskId,cursor:cursor,includeArchived:true)
+                let page=try await hierarchyAPI.page(projectID:projectID,parentLogicalSessionID:try ClientSessionOwnershipContract.requireLogicalID(h.rootLogicalSessionId),cursor:cursor,includeArchived:true)
                 for task in page.tasks {
                     guard let id=task.hierarchy?.deliveryWorktreeId else { throw ClientServiceFailure(statusCode:409,code:"PARENT_WORKTREE_REQUIRED") }
                     sources.append(id)
@@ -117,7 +117,9 @@ public struct ClientSessionWorktreeAPI: Sendable {
         }
         let target=["merge_children","sync_children"].contains(action) ? (h.parentWorktreeId ?? source) : main
         let operation:ClientWorktreePlanOperation=["sync_children","sync_main"].contains(action) ? .synchronize : .merge
-        let body=try ClientWorktreePlanRequest(operation:operation,sources:sources,target:target,taskScope:h.scope(action,receiptId:receiptId),syncStrategy:action == "sync_main" ? "merge" : nil)
+        var scope = h.scope(action, receiptId: receiptId)
+        scope.rootLogicalSessionId = try ClientSessionOwnershipContract.requireLogicalID(h.rootLogicalSessionId)
+        let body=try ClientWorktreePlanRequest(operation:operation,sources:sources,target:target,taskScope:scope,syncStrategy:action == "sync_main" ? "merge" : nil)
         let result:Envelope=try await request(root+["repositories",repository,"integration-plans"],body:JSONEncoder().encode(body))
         return result.job
     }
