@@ -47,6 +47,12 @@ test("connections cannot be silently retargeted or accept embedded credentials",
   const { store } = await fixture(t);
   const first = store.sshWorkspaces.registerConnection(connection());
   assert.deepEqual(store.sshWorkspaces.registerConnection(connection()), first);
+  assert.deepEqual(store.sshWorkspaces.registerConnection(connection("ssh-connection:retry")), first);
+  assert.equal(store.sshWorkspaces.connection("ssh-connection:retry"), null);
+  store.db.run(`INSERT INTO ssh_workspace_connections SELECT 'ssh-connection:legacy',label,host_identity,
+    credential_ref,host_alias,host_key_alias,created_at FROM ssh_workspace_connections`);
+  assert.deepEqual(store.sshWorkspaces.listConnections(), [first]);
+  assert.ok(store.sshWorkspaces.connection("ssh-connection:legacy"));
   assert.throws(() => store.sshWorkspaces.registerConnection({ ...connection(), hostIdentity: "replacement" }), { code: "SSH_CONNECTION_IMMUTABLE" });
   for (const input of [{ ...connection(), privateKey: "sensitive" }, { ...connection(), password: "sensitive" }, { ...connection(), hostAlias: "-oProxyCommand=evil" }]) {
     assert.throws(() => store.sshWorkspaces.registerConnection(input), { code: "SSH_CONFIGURATION_INVALID" });
@@ -108,4 +114,17 @@ test("an unverified remote Workspace cannot create a Project or accidentally lau
   await assert.rejects(service.createProject({ name: "Remote", workspaceId: workspace.workspaceId, contributorAgentIds: ["agent:one"] }),
     { code: "SSH_EXECUTION_NOT_VERIFIED" });
   assert.equal(store.listProjects().length, before);
+});
+
+test("removing a saved connection preserves workspace references and tolerates retries", async (t) => {
+  const f = await fixture(t);
+  const repository = f.store.sshWorkspaces;
+  const used = repository.registerConnection(connection());
+  const spare = repository.registerConnection(connection("ssh-connection:spare", "spare"));
+  repository.registerWorkspace({ connectionId: used.connectionId, rootPath: "/repo" });
+  assert.deepEqual(repository.removeConnection(used.connectionId), { inUse: true });
+  assert.deepEqual(repository.removeConnection(spare.connectionId), { inUse: false });
+  assert.deepEqual(repository.removeConnection(spare.connectionId), { inUse: false });
+  await f.restart();
+  assert.deepEqual(f.store.sshWorkspaces.listConnections(), [used]);
 });

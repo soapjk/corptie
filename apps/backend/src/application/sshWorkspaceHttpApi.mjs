@@ -37,6 +37,12 @@ export async function handleSshWorkspaceHttpRequest({ request, response, url, co
       // Fingerprints identify public host keys; raw key blobs need not travel
       // through the UI or into a model's context.
       send(200, { ...inspection, keys: inspection.keys.map(({ algorithm, fingerprint }) => ({ algorithm, fingerprint })) });
+    } else if (url.pathname === "/ssh/connections/remove") {
+      fields(input, ["connectionId"]);
+      if (typeof input.connectionId !== "string" || !input.connectionId.trim()) throw error("SSH_INPUT_INVALID", "Select a saved connection.", 400);
+      const result = await repository.removeConnection(input.connectionId);
+      if (result.inUse) throw error("SSH_CONNECTION_IN_USE", "A remote Workspace still uses this connection.", 409);
+      send(200, { removed: true });
     } else if (url.pathname === "/ssh/connections/test") {
       fields(input, [input.command === undefined ? "hostAlias" : "command", "fingerprint"]);
       send(200, await connections.testConnection(input));

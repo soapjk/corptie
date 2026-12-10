@@ -87,7 +87,7 @@ const writes = [
   "setAgentRegistrySkills",
   "recordLegacyHistoryRepair", "importLegacyHistoryRepair", "importMissingProviderTurns", "failSessionRecoveryAttempt", "createAgent", "deleteAgent", "deleteSession", "invalidateProviderSessionProjections",
   "claimDueScheduledSessionTasks", "createScheduledSessionRun", "createScheduledSessionTask", "recordScheduledSessionEvent", "updateScheduledSessionRun", "updateScheduledSessionTask",
-  "sshWorkspaceRegisterConnection", "sshWorkspaceRegisterWorkspace", "sshWorkspaceRecordObservation", "sshWorkspaceRecordConnectionState",
+  "sshWorkspaceRemoveConnection", "sshWorkspaceRegisterConnection", "sshWorkspaceRegisterWorkspace", "sshWorkspaceRecordObservation", "sshWorkspaceRecordConnectionState",
   "adoptCompatibleSessionToolCatalogDefinition", "applySessionToolCatalogReceipt", "beginSessionToolCatalogRefresh", "cancelSessionToolCatalogMaterialization", "failSessionToolCatalogRefresh", "invalidateSessionToolCatalogAppliedProof", "markSessionToolCatalogRecoveryRequired", "recordSessionToolCatalogPendingReceipt", "writeSessionToolCatalogDesired",
   "taskSummaryRequest", "taskSummaryCancel", "taskSummaryBlock", "taskSummaryComplete", "taskSummaryFail", "taskSummaryClaim",
   "putProjectCodeReceipt", "changeClientInspectorMemory", "pollAutomationNotifications", "upsertProviderModelUsage", "ensureAssistantAgent", "ensureFirstRunAssistantGreeting",

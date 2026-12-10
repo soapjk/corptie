@@ -479,6 +479,7 @@ function getSshWorkspaceServices() {
       listConnections: (...args) => domainStore.sshWorkspaceListConnections(...args),
       location: (...args) => domainStore.sshWorkspaceLocation(...args),
       observation: (...args) => domainStore.sshWorkspaceObservation(...args),
+      removeConnection: (...args) => domainStore.sshWorkspaceRemoveConnection(...args),
       registerConnection: (...args) => domainStore.sshWorkspaceRegisterConnection(...args),
       registerWorkspace: (...args) => domainStore.sshWorkspaceRegisterWorkspace(...args),
       recordObservation: (...args) => domainStore.sshWorkspaceRecordObservation(...args),
