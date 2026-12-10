@@ -243,11 +243,12 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     },
     commitProviderSessionRoute({ routeInput, snapshot = null }) {
       const existing = store.getLogicalSessionByLegacySessionId(routeInput.legacySessionId);
-      if (existing) {
+      if (existing?.activeBinding) {
         if (existing.activeBinding?.providerId !== routeInput.providerId
           || existing.activeBinding?.providerSessionId !== routeInput.providerSessionId) fail("SESSION_BINDING_CHANGED");
         return existing;
       }
+      if (existing && existing.logicalSessionId !== routeInput.logicalSessionId) fail("SESSION_BINDING_CHANGED");
       if (!store.getSession(routeInput.legacySessionId)) fail("SESSION_NOT_FOUND");
       if (snapshot) store.upsertGitWorkspaceSnapshot(snapshot);
       return store.createLogicalSessionRoute(routeInput);

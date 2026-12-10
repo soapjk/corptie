@@ -71,9 +71,10 @@ export class TimelineMutationRepository {
     this.db.run(
       `INSERT INTO session_items (
         id, session_id, turn_id, turn_status, type, title, text, options_json, raw_metadata_json,
-        binding_id, presentation_role, presentation_text, status, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        binding_id, presentation_role, presentation_text, status, created_at, logical_session_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(session_id, id) DO UPDATE SET
+        logical_session_id=COALESCE(session_items.logical_session_id,excluded.logical_session_id),
         created_at=CASE WHEN excluded.type='coordinationProgress' THEN excluded.created_at ELSE session_items.created_at END,
         turn_id=excluded.turn_id,
         turn_status=excluded.turn_status,
@@ -87,6 +88,7 @@ export class TimelineMutationRepository {
         presentation_text=COALESCE(excluded.presentation_text, session_items.presentation_text),
         status=excluded.status
       WHERE session_items.turn_id IS NOT excluded.turn_id
+         OR (session_items.logical_session_id IS NULL AND excluded.logical_session_id IS NOT NULL)
          OR session_items.turn_status IS NOT excluded.turn_status
          OR session_items.type IS NOT excluded.type
          OR session_items.title IS NOT excluded.title
@@ -111,7 +113,8 @@ export class TimelineMutationRepository {
         item.presentationRole || null,
         item.presentationText || null,
         item.status || null,
-        createdAt
+        createdAt,
+        item.logicalSessionId ?? null
       ]
     );
     const changed = this.db.getRowsModified() > 0;

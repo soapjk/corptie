@@ -72,6 +72,7 @@ export function createUserMessageDelivery(store, {
       const images = Array.isArray(content?.images) ? content.images : [];
       const event = store.appendSessionEvent({
         eventId: `user-message:${messageId}`,
+        logicalSessionId: binding.logicalSessionId,
         sessionId,
         type: "SessionUserMessageCreated",
         producer: "user",
@@ -91,6 +92,7 @@ export function createUserMessageDelivery(store, {
           work.source, event, existing);
       }
       store.upsertTimelineItemProjection(sessionId, {
+        logicalSessionId: binding.logicalSessionId,
         id: messageId,
         bindingId: binding.bindingId,
         turnId: `delivery:${deliveryId}`,

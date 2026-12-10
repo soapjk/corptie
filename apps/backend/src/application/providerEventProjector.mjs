@@ -47,6 +47,8 @@ export class ProviderEventProjector {
 
   project({ event, binding }) {
     const sessionId = binding.sessionId;
+    const persistOwnedItem = (id, item, bindingId, delivery = null, task = null) =>
+      this.persistItem(id, item, bindingId, delivery, task, binding.logicalSessionId);
     const session = this.store.getSession(sessionId);
     if (!session) throw projectionError("SESSION_NOT_FOUND", `Session ${sessionId} is not registered.`);
 
@@ -92,7 +94,7 @@ export class ProviderEventProjector {
       // items must not reopen it as active: the card would start counting up
       // again after the Session already reported completion.
       const settledTurnStatus = existingTurn?.execution_status;
-      timelineChanged = this.persistItem(
+      timelineChanged = persistOwnedItem(
         sessionId,
         ["completed", "failed", "cancelled"].includes(settledTurnStatus) && !isAsyncInput(event.payload.item)
           ? { ...event.payload.item, turnStatus: settledTurnStatus,
@@ -112,7 +114,7 @@ export class ProviderEventProjector {
       // Late retries or completions cannot reopen/overwrite an already settled turn.
       if (!["completed", "failed", "cancelled"].includes(settled)) {
         const connection = connectionStatusProjection(event, existing, id);
-        if (connection) timelineChanged = this.persistItem(sessionId, connection, event.bindingId) || timelineChanged;
+        if (connection) timelineChanged = persistOwnedItem(sessionId, connection, event.bindingId) || timelineChanged;
       }
     }
     if (event.type === "plan.updated" && event.turnId) {
@@ -154,7 +156,7 @@ export class ProviderEventProjector {
           // a failed Turn with a stale "active" materialized plan.
           this.store.upsertExecutionPlanState(sessionId, event.bindingId, "claude-tasks", nextPlan);
         }
-        timelineChanged = this.persistItem(sessionId, executionPlanItem(nextPlan, {
+        timelineChanged = persistOwnedItem(sessionId, executionPlanItem(nextPlan, {
           turnId: event.turnId,
           turnStatus: existing?.turnStatus && ["completed", "failed", "cancelled"].includes(existing.turnStatus)
             ? existing.turnStatus : "inProgress",
@@ -178,7 +180,7 @@ export class ProviderEventProjector {
         if (retryDiagnostic && event.turnId && this.store.getSessionItem?.(sessionId,
           `connection-status:${event.bindingId}:${event.turnId}`)) continue;
         if (!event.turnId || item?.turnId === event.turnId) {
-          timelineChanged = this.persistItem(
+          timelineChanged = persistOwnedItem(
             sessionId,
             item,
             event.bindingId,
@@ -198,7 +200,7 @@ export class ProviderEventProjector {
             if (planId.endsWith(":claude-tasks")) {
               this.store.upsertExecutionPlanState(sessionId, event.bindingId, "claude-tasks", plan);
             }
-            timelineChanged = this.persistItem(sessionId, executionPlanItem(plan, {
+            timelineChanged = persistOwnedItem(sessionId, executionPlanItem(plan, {
               turnId: event.turnId,
               turnStatus: TERMINAL_EVENT_STATUS.get(event.type),
               createdAt: existing.createdAt
@@ -219,7 +221,7 @@ export class ProviderEventProjector {
         ["system", "warning"].includes(item?.type)
         && (!event.turnId || !item?.turnId || item.turnId === event.turnId));
       if (!carriesNotice) {
-        timelineChanged = this.persistItem(sessionId, {
+        timelineChanged = persistOwnedItem(sessionId, {
           id: `turn-failure:${event.bindingId}:${event.turnId}`,
           turnId: event.turnId,
           turnStatus: "failed",
@@ -242,7 +244,7 @@ export class ProviderEventProjector {
       for (const item of projectedTurnItems) {
         if (item.type !== "userInput" || item.bindingId !== event.bindingId) continue;
         if (!["pending", "dispatching", "submitted"].includes(item.status)) continue;
-        timelineChanged = this.persistItem(sessionId, {
+        timelineChanged = persistOwnedItem(sessionId, {
           ...item,
           turnStatus: TERMINAL_EVENT_STATUS.get(event.type),
           status: item.status === "pending" && !isAsyncInput(item) ? "expired" : item.status
@@ -257,7 +259,7 @@ export class ProviderEventProjector {
         if (item.type === "userMessage" || item.type === "userInput") continue;
         if (item.turnStatus === settledItemStatus) continue;
         if (!ACTIVE_TURN_STATUSES.has(String(item.turnStatus ?? "").toLowerCase())) continue;
-        timelineChanged = this.persistItem(sessionId, { ...item, turnStatus: settledItemStatus },
+        timelineChanged = persistOwnedItem(sessionId, { ...item, turnStatus: settledItemStatus },
           event.bindingId) || timelineChanged;
       }
     }
@@ -279,7 +281,7 @@ export class ProviderEventProjector {
       const finalStatus = ["completed", "failed", "cancelled"].includes(effectiveStatus) ? effectiveStatus : turnStatus;
       if (finalItem?.bindingId === event.bindingId && finalItem.presentationRole === "final_answer"
           && ["completed", "failed", "cancelled"].includes(finalStatus) && finalItem.turnStatus !== finalStatus) {
-        timelineChanged = this.persistItem(sessionId, { ...finalItem, turnStatus: finalStatus }, event.bindingId) || timelineChanged;
+        timelineChanged = persistOwnedItem(sessionId, { ...finalItem, turnStatus: finalStatus }, event.bindingId) || timelineChanged;
       }
       this.store.upsertSessionTurn({
         sessionId,
@@ -352,7 +354,7 @@ export class ProviderEventProjector {
     };
   }
 
-  persistItem(sessionId, item, bindingId, delivery = null, task = null) {
+  persistItem(sessionId, item, bindingId, delivery = null, task = null, logicalSessionId = null) {
     if (!item?.id) return false;
     if (item.type === "userMessage" && isMailboxOperation(task)) return false;
     let canonicalItem = item;
@@ -417,7 +419,8 @@ export class ProviderEventProjector {
         })
       };
     }
-    return this.store.upsertTimelineItemProjection(sessionId, { ...canonicalItem, bindingId }) !== false;
+    return this.store.upsertTimelineItemProjection(sessionId, { ...canonicalItem, bindingId,
+      logicalSessionId: logicalSessionId ?? canonicalItem.logicalSessionId ?? null }) !== false;
   }
 
   projectSession(session, event, binding, terminalOutcome = null) {

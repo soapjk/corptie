@@ -1877,3 +1877,20 @@ test("upgrading populated hash pins keeps the authorized version and reads the c
     await rm(f.directory, { recursive: true, force: true });
   }
 });
+
+
+test("worker creation returns the same exact authorization reference on retry", async () => {
+  const f = await fixture();
+  try {
+    const input = { title: "Screenshot", content: "fixed content", idempotencyKey: "reference-replay" };
+    const created = await f.service.create(workerContext(f), input);
+    assert.ok(created.referenceId);
+    assert.equal(f.store.getArtifactReference(created.referenceId).artifactId, created.artifactId);
+    const replay = await f.service.create(workerContext(f), input);
+    assert.equal(replay.referenceId, created.referenceId);
+    assert.equal(replay.artifactId, created.artifactId);
+    assert.equal(replay.idempotentReplay, true);
+    await assert.rejects(() => f.service.create(workerContext(f), { ...input, content: "changed" }),
+      { code: "ARTIFACT_IDEMPOTENCY_CONFLICT" });
+  } finally { f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
+});

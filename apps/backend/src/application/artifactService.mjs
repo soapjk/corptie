@@ -246,6 +246,35 @@ export class ArtifactService {
       .filter(row => this.#canRead(context, row)).map(row => this.#presentForContext(context, row));
   }
 
+  // The HTTP caller has already resolved and authorized this owner. Use its
+  // stable timeline projection key, without one legacy-ID lookup per Artifact.
+  listForOwnedSession(contextInput, owner, { limit = 101, offset = 0 } = {}) {
+    const context = this.context(contextInput);
+    if (owner.projectId !== context.projectId || owner.deletedAt)
+      throw artifactError('ARTIFACT_SESSION_FORBIDDEN', 'Session is outside this Project.', 403);
+    const sessionId = owner.historicalSessionId;
+    const artifacts = this.store.listArtifactsReferencedBySession(sessionId, { limit, offset });
+    const ids = artifacts.map(row => row.artifactId);
+    const versions = groupByArtifactId(this.store.listArtifactVersionsByArtifactIds(ids));
+    const references = groupByArtifactId(this.store.listArtifactReferencesByArtifactIds(ids, { sessionId }));
+    const audit = groupByArtifactId(this.store.listArtifactAuditByArtifactIds(ids));
+    return artifacts.filter(row => this.#canRead(context, row)).map(artifact => {
+      const manageable = this.#canManageArtifact(context, artifact);
+      const refs = references.get(artifact.artifactId) ?? [];
+      const privatePublish = manageable && artifact.status === 'active'
+        && artifact.scope === 'session' && artifact.visibility === 'session_private'
+        && artifact.boundSessionId === sessionId && refs.some(ref => ref.versionPolicy === 'fixed');
+      return { ...artifact, logicalSessionId: owner.logicalSessionId,
+        boundSessionId: artifact.boundSessionId === sessionId ? owner.logicalSessionId : artifact.boundSessionId,
+        versions: versions.get(artifact.artifactId) ?? [],
+        references: refs.map(ref => ({ ...ref, sessionId:owner.logicalSessionId })),
+        audit: audit.get(artifact.artifactId) ?? [],
+        access: { read: true, write: manageable, delete: manageable, manageReferences: manageable },
+        availableActions: ['read', ...(privatePublish ? ['publish_and_repin'] : []),
+          ...(manageable && artifact.scope === 'project' && artifact.status === 'active' ? ['publish'] : [])] };
+    });
+  }
+
   prepareReadDatabase(contextInput, artifactId, options = {}) {
     const context = this.#pinnedReadContext(contextInput);
     if (options.version == null) throw artifactError("ARTIFACT_INVALID_INPUT", "version is required.", 400);
@@ -881,7 +910,7 @@ export class ArtifactService {
       this.store.updateArtifactContentOperation(prepared.operationId, "completed");
       const created = this.store.getArtifact(artifactId);
       this.#indexArtifact(created);
-      return { ...this.present(created), idempotentReplay: false };
+      return { ...this.present(created), referenceId, idempotentReplay: false };
     } catch (error) {
       yield { kind: "rollback", prepared, error };
       const raced = this.store.getArtifactWorkerCreateOperation(context.sessionId, idempotencyKey);
@@ -914,7 +943,7 @@ export class ArtifactService {
       || reference.revokedAt != null) {
       throw artifactError("ARTIFACT_IDEMPOTENCY_STATE_INVALID", "Stored Worker Artifact operation is incomplete or outside its authoritative scope.", 409);
     }
-    return { ...this.present(artifact), idempotentReplay: true };
+    return { ...this.present(artifact), referenceId: reference.referenceId, idempotentReplay: true };
   }
 
   async importLocalFile(contextInput, input = {}) {
@@ -1125,14 +1154,19 @@ export class ArtifactService {
 
   *publishAndRepinDatabaseSteps(contextInput, artifactId, input = {}, onPublished = null) {
     const context = this.context(contextInput);
-    const artifact = this.#sameProjectArtifact(context, artifactId);
-    const taskId = context.kind === "worker"
+    const logicalSessionId = optionalText(input.logicalSessionId);
+    const artifact = this.#sameProjectArtifact(context, artifactId, logicalSessionId);
+    const sessionId = logicalSessionId ? requiredText(input.sessionId, 'sessionId') : null;
+    const taskId = logicalSessionId ? null : context.kind === "worker"
       ? context.taskId
       : requiredText(input.taskId, "taskId");
     if (context.kind === "worker") this.#assertActiveWorkerBinding(context);
     else this.#assertManager(context);
-    if (artifact.visibility !== "task_private" || artifact.scope !== "task"
-      || artifact.boundTaskId !== taskId) {
+    if (logicalSessionId && context.kind === 'worker' && context.logicalSessionId !== logicalSessionId)
+      throw artifactError('ARTIFACT_SESSION_FORBIDDEN', 'Session binding does not match.', 403);
+    if (logicalSessionId
+      ? artifact.visibility !== 'session_private' || artifact.scope !== 'session' || artifact.boundSessionId !== sessionId
+      : artifact.visibility !== "task_private" || artifact.scope !== "task" || artifact.boundTaskId !== taskId) {
       throw artifactError(
         "ARTIFACT_PRIVATE_PUBLISH_FORBIDDEN",
         "Restricted publish requires a private Artifact owned by the current Task.",
@@ -1162,18 +1196,19 @@ export class ArtifactService {
       : enumValue(input.approvalStatus, new Set(["draft", "approved"]), "ARTIFACT_APPROVAL_STATUS_INVALID");
     const contentHash = sha256(buffer);
     const requestFingerprint = sha256(Buffer.from(JSON.stringify({
-      artifactId: artifact.artifactId, taskId, expectedResourceVersion,
+      artifactId: artifact.artifactId, taskId, ...(logicalSessionId ? { logicalSessionId, sessionId } : {}), expectedResourceVersion,
       expectedPinnedVersion, contentHash, mimeType, summary, approvalStatus,
+      ...(logicalSessionId ? { expectedPinnedHash: input.expectedPinnedHash ?? null } : {}),
       referenceId: optionalText(input.referenceId), ...(input.attachments?.length ? { attachments: input.attachments } : {})
     }), "utf8"));
-    const replay = this.store.getArtifactWorkerPublishOperation(actorScopeId, idempotencyKey);
+    const replay = this.store.getArtifactWorkerPublishOperation(actorScopeId, idempotencyKey, logicalSessionId);
     if (replay) return this.#publishAndRepinReplay(context, replay, requestFingerprint);
 
     if (artifact.resourceVersion !== expectedResourceVersion) {
       throw artifactError("ARTIFACT_RESOURCE_VERSION_CONFLICT", "Artifact resource version changed before publish.", 409);
     }
     const candidates = this.store.listArtifactReferences({ artifactId: artifact.artifactId })
-      .filter((reference) => reference.taskId === taskId
+      .filter((reference) => (logicalSessionId ? reference.sessionId === sessionId : reference.taskId === taskId)
         && reference.versionPolicy === "fixed"
         && reference.pinnedVersion === expectedPinnedVersion
         && (!input.referenceId || reference.referenceId === input.referenceId));
@@ -1184,13 +1219,21 @@ export class ArtifactService {
       throw artifactError("ARTIFACT_REFERENCE_AMBIGUOUS", "referenceId is required when multiple fixed References share the expected pin.", 409);
     }
     const reference = candidates[0];
+    let pinCheck = null;
+    if (logicalSessionId && input.expectedPinnedHash != null) {
+      if (!/^[a-f0-9]{64}$/.test(input.expectedPinnedHash)) throw artifactError('ARTIFACT_INVALID_INPUT', 'Invalid pinned hash.', 400);
+      const pinned = this.store.getArtifactVersion(artifact.artifactId,expectedPinnedVersion);
+      if (!pinned?.storageKey) throw artifactError('ARTIFACT_REFERENCE_PIN_CONFLICT', 'Pinned content is unavailable.', 409);
+      pinCheck = { storageKey:pinned.storageKey,hash:input.expectedPinnedHash };
+    }
     const versionNumber = artifact.currentVersion + 1;
-    const prepared = yield { kind: "content", args: [artifact.artifactId, versionNumber, buffer, artifact.title, mimeType] };
+    const prepared = yield { kind: "content", args: [artifact.artifactId, versionNumber, buffer, artifact.title, mimeType, null, pinCheck] };
     const createdAt = this.clock();
     const actorContext = context.kind === "worker" ? { ...context, actorId: context.sessionId } : context;
     try {
       this.store.runInTransaction(() => {
-        const currentArtifact = this.store.getArtifact(artifact.artifactId);
+        context.revalidateUser?.();
+        const currentArtifact = this.store.getArtifact(artifact.artifactId, logicalSessionId);
         const currentReference = this.store.getArtifactReference(reference.referenceId);
         if (!currentArtifact || currentArtifact.resourceVersion !== expectedResourceVersion
           || currentArtifact.currentVersion !== artifact.currentVersion) {
@@ -1198,6 +1241,7 @@ export class ArtifactService {
         }
         if (!currentReference || currentReference.revokedAt
           || currentReference.resourceVersion !== reference.resourceVersion
+          || (logicalSessionId && currentReference.sessionId !== sessionId)
           || currentReference.pinnedVersion !== expectedPinnedVersion) {
           throw artifactError("ARTIFACT_REFERENCE_PIN_CONFLICT", "Artifact Reference pin changed while the version was being prepared.", 409);
         }
@@ -1228,7 +1272,7 @@ export class ArtifactService {
           toVersion: versionNumber
         }, expectedPinnedVersion, versionNumber);
         this.store.createArtifactWorkerPublishOperation({
-          actorScopeId, projectId: context.projectId, taskId,
+          actorScopeId, projectId: context.projectId, taskId, logicalSessionId, contentHash,
           idempotencyKey, requestFingerprint, artifactId: artifact.artifactId,
           referenceId: reference.referenceId, version: versionNumber,
           operationStatus: "completed", createdAt
@@ -1239,10 +1283,10 @@ export class ArtifactService {
       this.store.updateArtifactContentOperation(prepared.operationId, "completed");
       const updated = this.store.getArtifact(artifact.artifactId);
       this.#indexArtifact(updated);
-      return this.#publishAndRepinResult(updated, reference.referenceId, versionNumber, "completed", false);
+      return this.#publishAndRepinResult(updated, reference.referenceId, versionNumber, "completed", false, logicalSessionId ? contentHash : undefined);
     } catch (error) {
       yield { kind: "rollback", prepared, error };
-      const raced = this.store.getArtifactWorkerPublishOperation(actorScopeId, idempotencyKey);
+      const raced = this.store.getArtifactWorkerPublishOperation(actorScopeId, idempotencyKey, logicalSessionId);
       if (raced) return this.#publishAndRepinReplay(context, raced, requestFingerprint);
       throw error;
     }
@@ -1262,19 +1306,19 @@ export class ArtifactService {
     }
     return this.#publishAndRepinResult(
       artifact, reference.referenceId, version.version,
-      operation.operation_status ?? "completed", true
+      operation.operation_status ?? "completed", true, operation.content_hash
     );
   }
 
-  #publishAndRepinResult(artifact, referenceId, versionNumber, operationStatus, idempotentReplay) {
+  #publishAndRepinResult(artifact, referenceId, versionNumber, operationStatus, idempotentReplay, contentHash = undefined) {
     const reference = this.store.getArtifactReference(referenceId);
     const version = this.store.getArtifactVersion(artifact.artifactId, versionNumber);
     return {
       artifact: this.present(artifact), version, reference,
-      artifactId: artifact.artifactId, contentHash: version.contentHash,
+      artifactId: artifact.artifactId, contentHash: contentHash ?? version.contentHash,
       byteLength: version.byteLength, resourceVersion: artifact.resourceVersion,
       referenceId: reference.referenceId, pinnedVersion: reference.pinnedVersion,
-      pinnedHash: reference.pinnedHash, operationStatus, idempotentReplay
+      pinnedHash: contentHash ?? reference.pinnedHash, operationStatus, idempotentReplay
     };
   }
 
@@ -2730,8 +2774,8 @@ export class ArtifactService {
     throw artifactError("ARTIFACT_REFERENCE_READ_ONLY", "Another Task's Artifact Reference is read-only.", 403);
   }
 
-  #sameProjectArtifact(context, artifactIdValue) {
-    const artifact = this.store.getArtifact(requiredText(artifactIdValue, "artifactId"));
+  #sameProjectArtifact(context, artifactIdValue, logicalSessionId = null) {
+    const artifact = this.store.getArtifact(requiredText(artifactIdValue, "artifactId"), logicalSessionId);
     if (!artifact) throw artifactError("ARTIFACT_NOT_FOUND", "Artifact not found.", 404);
     if (artifact.projectId !== context.projectId) throw artifactError("ARTIFACT_CROSS_PROJECT_FORBIDDEN", "Artifact belongs to another Project.", 403);
     return artifact;
@@ -2933,7 +2977,9 @@ export class ArtifactService {
     return result.value;
   }
 
-  async #prepareContent(artifactId, version, buffer, title, mimeType, ownership = null) {
+  async #prepareContent(artifactId, version, buffer, title, mimeType, ownership = null, pinCheck = null) {
+    if (pinCheck && sha256(await readFile(this.#safeStoragePath(pinCheck.storageKey))) !== pinCheck.hash)
+      throw artifactError('ARTIFACT_REFERENCE_PIN_CONFLICT', 'Pinned content hash changed.', 409);
     const artifact = ownership ?? this.store.getArtifact(artifactId);
     if (!artifact) throw artifactError("ARTIFACT_NOT_FOUND", "Artifact ownership is required before preparing content.", 404);
     const filename = artifactSuggestedFilename(title, mimeType);

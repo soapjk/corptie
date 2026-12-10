@@ -1,6 +1,10 @@
 // CorptieStore is the stable public Store API. These entries preserve its
 // methods while keeping repository-owned operations beside their repositories.
 const foundationalDelegates = Object.freeze({
+  sessionOwnershipRepository: [
+    "createOwnedSession", "getSessionOwnership", "updateSessionOwnership", "listOwnedSessionEventsAfter",
+    "resolveHistoricalSessionOwner", "listOwnedSessionChildren", "tombstoneOwnedSession", "readOwnedSessionHierarchyPage", "patchOwnedSessionMetadata"
+  ],
   skillRegistryRepository: [
     "listRegistrySkills", "getRegistrySkill", "createRegistrySkill", "updateRegistrySkill",
     "deleteRegistrySkill", "registrySkillDeletionImpact", "createSkillDeletionOperation",
@@ -163,6 +167,7 @@ const domainDelegates = Object.freeze({
     "assertStandaloneWorktreeMutation", "taskHierarchyAncestors"
   ],
   artifactRepository: [
+    "listArtifactsReferencedBySession", "countArtifactsReferencedBySession",
     "createArtifactMetadata", "getArtifact", "listArtifacts", "resourceArtifactPage",
     "listArtifactContextCandidates", "listArtifactContextVersions", "listArtifactsByProject", "countArtifactsByProject", "listArtifactsReferencedByTask",
     "countArtifactsReferencedByTask", "listArtifactVersionsByArtifactIds", "listArtifactReferencesByArtifactIds",
@@ -170,7 +175,7 @@ const domainDelegates = Object.freeze({
     "searchArtifactDocuments", "createArtifactVersion", "getArtifactVersion", "relocateArtifactVersion",
     "listArtifactVersions", "createArtifactReference", "getArtifactWorkerCreateOperation",
     "createArtifactWorkerCreateOperation", "getArtifactWorkerPublishOperation", "createArtifactWorkerPublishOperation",
-    "getArtifactReference", "listArtifactReferences", "createTaskFileReference",
+    "getArtifactAuthorizationRecords", "getArtifactReference", "listArtifactReferences", "createTaskFileReference",
     "getTaskFileReference", "listTaskFileReferences", "updateArtifactReference",
     "appendArtifactAudit", "listArtifactAudit", "createArtifactContentOperation",
     "updateArtifactContentOperation", "listIncompleteArtifactContentOperations", "recordArtifactUsage",

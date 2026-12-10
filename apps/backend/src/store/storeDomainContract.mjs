@@ -61,13 +61,17 @@ const reads = [
   "getLatestTimelineItemWindow", "getTimelineItemWindow", "getSessionTimelineHistoryPage",
   "sessionTimelineRevision", "sessionTimelineChangesAfter", "listSessionTimelineRevisions",
   "getLogicalSession", "getLogicalSessionByLegacySessionId", "getProviderThreadBinding",
+  "getSessionOwnership", "listOwnedSessionEventsAfter",
+  "listArtifactsReferencedBySession", "countArtifactsReferencedBySession",
+  "resolveHistoricalSessionOwner", "listOwnedSessionChildren", "readOwnedSessionHierarchyPage",
   "getMessageDelivery", "getMessageDeliveryForMessage", "getMessageDeliveryForProviderTurn",
   "getAgentTask", "getRunningAgentTaskForSession", "getSessionRuntimeBlocker",
   "getGitRepository", "getGitRepositoryForWorkspace", "getGitWorktree", "listGitWorktrees",
-  "getTaskDeliveryBinding", "getTaskWorkspaceContext", "getArtifact", "getArtifactVersion", "getArtifactReference", "countArtifactsReferencedByTask", "countArtifactsByProject",
+  "getTaskDeliveryBinding", "getTaskWorkspaceContext", "getArtifact", "getArtifactVersion", "getArtifactAuthorizationRecords", "getArtifactReference", "countArtifactsReferencedByTask", "countArtifactsByProject",
   "getRuntimeState", "getSessionContextReference", "listSessionContextReferences"
 ];
 const writes = [
+  "createOwnedSession", "updateSessionOwnership", "tombstoneOwnedSession", "patchOwnedSessionMetadata",
   "writePlatformOperationReceipt", "createRoleWithRegistrySkills",
   "benchmarkCreateExperiment", "benchmarkRunCreateAttempt", "benchmarkRunLinkReceipts", "benchmarkRunSaveGateDecision", "benchmarkRunSaveReport", "benchmarkRunTransitionExperiment", "benchmarkRunUpdateAttemptControl",
   "cancelSessionRecoveryAttempt", "claimSessionRecoveryBoundary", "commitSessionRecoveryBinding", "freezeSessionRecoveryAttempt", "recordSessionRecoveryReplacement", "replaceSessionRecoveryReplacement", "requestSessionRecoveryCancellation", "retryUnstartedSessionRecoveryAttempt", "saveSessionRecoveryManifest",

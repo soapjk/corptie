@@ -30,6 +30,18 @@ export function createSessionToolBindingProjection({ store, prepareDesiredReplac
     const active = logical?.activeBinding ?? null;
     if (!logical || !active || active.bindingId !== providerBindingId) return null;
     const session = logical.legacySessionId ? store.getSession(logical.legacySessionId) : null;
+    if (logical.lifecycleState != null) {
+      if (!session || session.deletedAt || logical.archived || logical.lifecycleState === 'canceled') return null;
+      const delegation = coordinationDelegation(store,logicalSessionId);
+      return { delegation,logicalSessionId,providerBindingId:active.bindingId,providerId:active.providerId,
+        providerSessionId:active.providerSessionId,routingVersion:logical.routingVersion,state:active.state,
+        isCurrent:logical.activeThreadId===active.providerThreadId,tombstoned:false,sessionId:session.id,
+        sessionKind:logical.sessionKind,projectId:logical.projectId,taskId:null,parentTaskId:null,
+        parentLogicalSessionId:logical.parentLogicalSessionId,currentTaskSessionId:null,
+        taskSessionAuthorization:delegation?.kind ?? 'session',sessionOwnershipAuthorization:true,
+        startupOperationId:null,agentId:logical.agentId,platformAdmin:isPlatformSession(store,session),
+        ownershipRevision:logical.ownershipRevision,authorizationRevision:Number(logical.routingVersion) };
+    }
     const task = session?.taskId ? store.getTask(session.taskId) : null;
     const startupAuthorization = session?.sessionKind === "worker" && task?.current_session_id !== session.id
       ? (store.records.sessionToolBindingProjection.startupByToolset(session.taskId, session.id, logical.logicalSessionId, active.providerId, active.providerSessionId) ?? store.records.sessionToolBindingProjection.executionByToolset(session.taskId, session.id, logical.logicalSessionId))

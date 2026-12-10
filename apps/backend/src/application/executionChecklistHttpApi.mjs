@@ -1,14 +1,22 @@
+import { requireSessionOwner } from './clientSessionOwnershipCommands.mjs';
 import { hasSessionRequestHeaders } from "../utils/sessionRequestHeaders.mjs";
 export function handleExecutionChecklistHttp({ request, response, url, service, sendJson, readJson, preview }) {
-  const match = url.pathname.match(/^\/tasks\/([^/]+)\/execution-checklist$/);
+  const match = url.pathname.match(/^\/(?:tasks|sessions)\/([^/]+)\/execution-checklist$/);
   if (!match) return false;
+  let owner = null;
+  const emit = sendJson;
+  sendJson = (response,status,value) => emit(response,status,owner && value?.checklist
+    ? {...value,logicalSessionId:owner.logicalSessionId,checklist:{...value.checklist,logicalSessionId:owner.logicalSessionId}} : value);
   void Promise.resolve().then(async () => {
     if (request.headers.origin || hasSessionRequestHeaders(request)
       || !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(request.socket.remoteAddress)) {
       throw Object.assign(new Error("LOCAL_USER_REQUIRED"), { statusCode: 403 });
     }
-    const taskId = decodeURIComponent(match[1]);
-    if (!(await service.store.getTask(taskId))) throw Object.assign(new Error("TASK_NOT_FOUND"), { statusCode: 404 });
+    const canonical = url.pathname.startsWith('/sessions/');
+    owner = canonical ? await requireSessionOwner(service.store,decodeURIComponent(match[1])) : null;
+    if (canonical && !owner.taskId) throw Object.assign(new Error('SESSION_RESOURCE_FLOW_REQUIRED'),{statusCode:409});
+    const taskId = owner?.taskId ?? decodeURIComponent(match[1]);
+    if (!owner && !(await service.store.getTask(taskId))) throw Object.assign(new Error("TASK_NOT_FOUND"), { statusCode: 404 });
     if (request.method === "GET") return sendJson(response, 200, { checklist: await service.display(await service.read(taskId,url.searchParams.has('planId')?{planId:url.searchParams.get('planId')}:{})), writesAllowed: !preview });
     if (preview) throw Object.assign(new Error("DEVELOPMENT_PREVIEW_READ_ONLY"), { statusCode: 403 });
     if (request.method !== "POST") return sendJson(response, 405, { code: "METHOD_NOT_ALLOWED" });
