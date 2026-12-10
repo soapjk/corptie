@@ -95,7 +95,7 @@ enum ComposerServiceTier {
 }
 
 struct ComposerSuperModeControl: View {
-    let taskID: String
+    let ownerID: String?
     let enabled: Bool
     let compact: Bool
     let available: Bool
@@ -135,11 +135,11 @@ struct ComposerSuperModeControl: View {
     }
 
     private func change(_ value: Bool) {
-        guard available, pending == nil else { return }
+        guard available, pending == nil, let ownerID else { return }
         pending = value
         Task { @MainActor in
             let client = EntityAPIClient.shared
-            if await client.updateCorptieTask(taskId: taskID, coordinationEnabled: value) == nil {
+            if !(await client.setComposerSuperMode(value, logicalSessionID: ownerID)) {
                 failure = client.errorMessage ?? L10n("模式切换失败")
             }
             pending = nil

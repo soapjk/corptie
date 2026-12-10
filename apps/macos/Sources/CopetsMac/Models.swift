@@ -95,6 +95,7 @@ struct SessionAttention: Codable, Equatable, Sendable {
 
 struct TaskSession: Identifiable, Codable, Equatable, Sendable {
     var sessionPurpose: SessionPurpose? = nil
+    var superAgentEnabled: Bool? = nil
     var boundParentTaskId: String? = nil
     var shadowOwnerSessionId: String? = nil
     var hasRunningRequestShadow = false
@@ -231,6 +232,7 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
     // Legacy transport names remain stable; business code uses Role.
     enum CodingKeys: String, CodingKey {
         case sessionPurpose
+        case superAgentEnabled
         case boundParentTaskId
         case shadowOwnerSessionId
         case hasRunningRequestShadow, runningRequestShadowCount
@@ -279,6 +281,7 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
 extension TaskSession {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
+        superAgentEnabled = try values.decodeIfPresent(Bool.self, forKey: .superAgentEnabled)
         boundParentTaskId = try values.decodeIfPresent(String.self, forKey: .boundParentTaskId)
         sessionPurpose = try values.decodeIfPresent(SessionPurpose.self, forKey: .sessionPurpose)
         shadowOwnerSessionId = try values.decodeIfPresent(String.self, forKey: .shadowOwnerSessionId)

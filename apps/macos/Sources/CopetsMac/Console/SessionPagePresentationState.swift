@@ -80,7 +80,6 @@ final class SessionPageRenderInputs {
     private(set) var sendFailure: String?
     private(set) var restarting = false
     private(set) var verifyingBinding = false
-    private(set) var composerTask: CorptieTask?
     private(set) var tasks: [CorptieTask] = []
     private(set) var projects: [Project] = []
     private(set) var projectName: String?
@@ -360,7 +359,6 @@ final class SessionPageRenderInputs {
             mentionSessions = backend.sessions
         }
         if changes.contains(.entities) || changes.contains(.metadata) {
-            composerTask = session.taskId.flatMap { entities.task($0) }
             mentionCatalogRevision &+= 1
             projectName = session.projectId.flatMap { sourceState.project($0)?.name }
         }

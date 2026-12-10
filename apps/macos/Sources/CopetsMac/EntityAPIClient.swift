@@ -345,6 +345,23 @@ final class EntityAPIClient: ObservableObject {
         }
     }
 
+    func setComposerSuperMode(_ enabled: Bool, logicalSessionID: String) async -> Bool {
+        struct ModeReceipt: Decodable {
+            let logicalSessionId: String
+            let coordinationEnabled: Bool
+        }
+        guard let owner = try? ClientSessionOwnershipContract.requireLogicalID(logicalSessionID) else {
+            errorMessage = L10n("模式切换失败")
+            return false
+        }
+        var request = URLRequest(url: baseURL.appending(path: "sessions/\(owner)/management"))
+        request.httpMethod = "PATCH"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONEncoder().encode(["coordinationEnabled": enabled])
+        guard let receipt = await performEntityMutation(request, as: ModeReceipt.self) else { return false }
+        return receipt.logicalSessionId == owner && receipt.coordinationEnabled == enabled
+    }
+
     // Update the retained resource through its logical Session management route.
     @discardableResult
     func updateCorptieTask(taskId: String, title: String? = nil, priority: String? = nil, lifecycleState: String? = nil,
