@@ -12,7 +12,7 @@ export function createProviderSessionRouteBootstrap({
       || session.external?.sessionId
       || normalizeSessionId(session.id);
     const existing = await store.getLogicalSessionByLegacySessionId(session.id);
-    if (existing) {
+    if (existing?.activeBinding) {
       if (existing.activeBinding?.providerId !== providerId || existing.activeBinding?.providerSessionId !== providerThreadId) {
         throw Object.assign(new Error("The Session route now belongs to another Provider binding."), { code: "SESSION_BINDING_CHANGED" });
       }
@@ -39,7 +39,7 @@ export function createProviderSessionRouteBootstrap({
         };
     try {
       return await store.commitProviderSessionRoute({ snapshot, routeInput: {
-        logicalSessionId: `logical:${randomUUID()}`,
+        logicalSessionId: existing?.logicalSessionId ?? `logical:${randomUUID()}`,
         legacySessionId: session.id,
         providerThreadId,
         providerId,
@@ -56,6 +56,9 @@ export function createProviderSessionRouteBootstrap({
         },
         providerMetadata: options.providerMetadata ?? {},
         title: session.title,
+        projectId: session.projectId ?? null,
+        sessionKind: session.sessionKind ?? 'assistantChat',
+        parentLogicalSessionId: options.parentLogicalSessionId ?? null,
         pinned: session.pinned,
         archived: session.archived
       } });

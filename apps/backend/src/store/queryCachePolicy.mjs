@@ -1,15 +1,20 @@
 // Actual SQLite dependencies cover all named commands. These families refine
 // Session-scoped timelines and support Workers without dependency metadata.
 const families = {
+  sessionOwnership: ["getSessionOwnership", "resolveHistoricalSessionOwner", "listOwnedSessionChildren"],
   runtime: ["getRuntimeState"],
   projects: ["getProject", "listProjects", "listClientProjectPage"],
   tasks: ["getTask", "listTasks", "listTasksByProject"],
   checklist: ["readExecutionChecklistTool"],
-  artifacts: ["getArtifact", "getArtifactVersion", "getArtifactReference", "searchArtifactDocuments"],
+  artifacts: ["getArtifact", "getArtifactVersion", "getArtifactAuthorizationRecords", "getArtifactReference", "searchArtifactDocuments"],
   timeline: ["getItems", "getItemsForTurn", "timelineWindow", "timelineHistoryPage", "timelineChanges", "storedTimelineSnapshot", "quickMessages"]
 };
 const readFamilies = new Map(Object.entries(families).flatMap(([family, names]) => names.map(name => [name, family])));
 const writes = {
+  createOwnedSession: ["sessionOwnership", "projects"],
+  updateSessionOwnership: ["sessionOwnership", "projects"],
+  patchOwnedSessionMetadata: ["sessionOwnership", "projects"],
+  tombstoneOwnedSession: ["sessionOwnership", "projects", "allTimelines"],
   // User admission and receipt projection update session content and the active
   // instruction. Checklist selection can depend on that instruction.
   admitUserMessage: ["timeline", "checklist", "tasks", "artifacts"],

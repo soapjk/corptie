@@ -30,15 +30,20 @@ export function resolveStableSessionIdForProviderDetail({
 // before entering the persistence transaction. An unavailable/tombstoned
 // route still produces a global product event, but must not make the primary
 // operation fail with an opaque SQLite foreign-key error.
-export function resolveDurableEventSessionId(store, requestedSessionId) {
+export function resolveDurableEventSessionIdentity(store, requestedSessionId) {
   const requested = String(requestedSessionId ?? "").trim();
   if (!requested) return null;
-  if (store.getSession(requested)) return requested;
+  const session = store.getSession(requested);
+  if (session) return { sessionId: requested, logicalSessionId: session.logicalSessionId ?? session.external?.logicalSessionId ?? null };
 
   const logical = store.getLogicalSession(requested)
     ?? store.getLogicalSessionByLegacySessionId(requested);
   const durableSessionId = String(logical?.legacySessionId ?? "").trim();
   return durableSessionId && store.getSession(durableSessionId)
-    ? durableSessionId
+    ? { sessionId: durableSessionId, logicalSessionId: logical.logicalSessionId }
     : null;
+}
+
+export function resolveDurableEventSessionId(store, requestedSessionId) {
+  return resolveDurableEventSessionIdentity(store, requestedSessionId)?.sessionId ?? null;
 }

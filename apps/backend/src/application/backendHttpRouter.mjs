@@ -270,6 +270,8 @@ export async function routeBackendHttpRequest(request, response, ports) {
     sessionForkService, readJson, sendJson, errorStatus, unifiedErrorStatus, sessionTitleErrorPayload
   })) return;
 
+  if (handleSessionOwnershipHttpRequest({ request, response, url, store, readJson, sendJson })) return;
+
   if (handleSessionOrganizationHttpRequest({
     request, response, url, store, normalizeSessionId, listGatewaySessions,
     readJson, sendJson, emitEvent, errorStatus, unifiedErrorStatus,
@@ -359,3 +361,4 @@ export async function routeBackendHttpRequest(request, response, ports) {
 
   sendJson(response, 404, { error: "Not found" });
 }
+import { handleSessionOwnershipHttpRequest } from './sessionOwnershipHttpApi.mjs';

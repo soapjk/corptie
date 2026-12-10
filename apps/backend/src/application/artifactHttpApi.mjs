@@ -1,11 +1,13 @@
 import { logHttpFailure, logError } from "../utils/errorDiagnostics.mjs";
 import { ClientResourceAPI } from "./clientResourceAPI.mjs";
+import { handleSessionArtifactHttp } from './sessionArtifactHttp.mjs';
+import { desktopUserIdentity } from './desktopChatCreationHttp.mjs';
 
 export function handleArtifactHttpRequest({ request, response, url, service, requestTimeoutMs = 5_000, writesAllowed = true }) {
   const path = url.pathname;
   const isArtifactApi = path === "/resources" || path.startsWith("/resources/") || path === "/artifacts" || path.startsWith("/artifacts/")
     || /^\/projects\/[^/]+\/artifacts(?:\/(?:backup|restore))?$/.test(path)
-    || /^\/tasks\/[^/]+\/artifacts(?:\/[^/]+\/publish)?$/.test(path);
+    || /^\/(?:tasks|sessions)\/[^/]+\/artifacts(?:\/[^/]+\/publish)?$/.test(path);
   if (!isArtifactApi) return false;
 
   const timeout = setTimeout(() => {
@@ -16,6 +18,8 @@ export function handleArtifactHttpRequest({ request, response, url, service, req
     });
   }, requestTimeoutMs);
   Promise.resolve().then(async () => {
+    if (await handleSessionArtifactHttp({ request, response, url, service, writesAllowed,
+      actorId: 'macos-local-user', revalidate: () => desktopUserIdentity(request), readJson, sendJson })) return;
     if (path === "/resources" || path.startsWith("/resources/")) {
       const api = new ClientResourceAPI({ store: service.store, artifacts: service, writesAllowed });
       const identity = { deviceId: "local-macos" };

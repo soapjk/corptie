@@ -111,7 +111,8 @@ export function createArtifactContentDomain(store, service, authority) {
         }
         const spec = fileSpec(step), file = files[index++];
         if (!file || spec.artifactId !== file.artifactId || spec.version !== file.version || spec.hash !== file.hash
-          || spec.byteLength !== file.byteLength || (spec.sourceStorageKey ?? null) !== (file.sourceStorageKey ?? null)) fail("ARTIFACT_RESOURCE_VERSION_CONFLICT");
+          || spec.byteLength !== file.byteLength || (spec.sourceStorageKey ?? null) !== (file.sourceStorageKey ?? null)
+          || JSON.stringify(spec.pinCheck ?? null) !== JSON.stringify(file.pinCheck ?? null)) fail("ARTIFACT_RESOURCE_VERSION_CONFLICT");
         const operation = store.selectOne("SELECT * FROM artifact_content_operations WHERE operation_id=?", [file.operationId]);
         if (!operation || !["prepared", "file_committed"].includes(operation.status)) fail("ARTIFACT_OPERATION_CLOSED");
         store.updateArtifactContentOperation(file.operationId, "file_committed");
@@ -129,9 +130,9 @@ export function createArtifactContentDomain(store, service, authority) {
         byteLength: version.byteLength, mime: version.mimeType, title, sourceStorageKey: version.storageKey };
     }
     if (step.kind !== "content") fail("ARTIFACT_PHASE_INVALID");
-    const [artifactId, version, buffer, title, mime, suppliedOwnership] = step.args;
+    const [artifactId, version, buffer, title, mime, suppliedOwnership, pinCheck = null] = step.args;
     return { artifact: suppliedOwnership ?? store.getArtifact(artifactId), artifactId, version,
-      hash: buffer.contentHash, byteLength: buffer.byteLength, title, mime };
+      hash: buffer.contentHash, byteLength: buffer.byteLength, title, mime, pinCheck };
   }
   function allocateFile(request, spec, index) {
     const { artifact, artifactId, version, title, mime, hash, byteLength, sourceStorageKey } = spec;
@@ -139,7 +140,7 @@ export function createArtifactContentDomain(store, service, authority) {
     const filename = `${basename(name, extension)}_${digest(`${request.mutationId}:${index}`).slice(0, 16)}${extension}`;
     const storageKey = resolveArtifactVersionStorageKey(store, artifact, version, filename), root = store.layout.artifactsDirectory;
     const file = { operationId: `artifact_content_operation:${request.mutationId}:${index}`, artifactId, version,
-      hash, byteLength, storageKey, sourceStorageKey: sourceStorageKey ?? null,
+      hash, byteLength, storageKey, sourceStorageKey: sourceStorageKey ?? null, pinCheck: spec.pinCheck ?? null,
       finalPath: join(root, storageKey), tempPath: join(root, "tmp", `${digest(`${request.mutationId}:${index}`)}.tmp`) };
     store.createArtifactContentOperation({ ...file, contentHash: hash, createdAt: new Date().toISOString() });
     return file;

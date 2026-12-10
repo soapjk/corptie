@@ -1,3 +1,4 @@
+import { requireSessionOwner } from './clientSessionOwnershipCommands.mjs';
 import { logError, logHttpFailure } from "../utils/errorDiagnostics.mjs";
 import { hasSessionRequestHeaders } from "../utils/sessionRequestHeaders.mjs";
 import { desktopUserIdentity } from "./desktopChatCreationHttp.mjs";
@@ -141,7 +142,24 @@ export function handleEntityHttpRequest({
   clearProjectAvatarFile = clearProjectAvatar,
   auditLog = (entry) => console.log(`[agent-create] ${JSON.stringify(entry)}`)
 }) {
-  const path = url.pathname;
+  let path = url.pathname;
+  const ownerRoute = /^\/sessions\/([^/]+)\/(deletion|actions\/(?:delete|restore)|worktree(?:\/reclaim)?|reject-acceptance|acceptance-assessment|revisions|completion-intents|confirm-completion|startup-recovery|integration-(?:acceptance(?:-intents|-confirmations)?|snapshots)|child-deliver(?:y|ies))$/.exec(path);
+  const historyRoute = /^\/history\/tasks\/([^/]+)(\/snapshots)?$/.exec(path);
+  let routeOwner = null;
+  const readJson = async request => {
+    const input = await readEntityJson(request);
+    if (routeOwner && input?.parentLogicalSessionId !== undefined) {
+      if (input.parentLogicalSessionId !== routeOwner.parentLogicalSessionId || !routeOwner.parentTaskId)
+        throw apiError('SESSION_PARENT_SCOPE_MISMATCH','Parent does not match this Session.',403);
+      const {parentLogicalSessionId,...rest} = input;
+      return {...rest,parentTaskId:routeOwner.parentTaskId};
+    }
+    return input;
+  };
+  const sendJson = (response,status,value,extraHeaders) => sendEntityJson(response,status,
+    routeOwner && value && typeof value === 'object' && !Array.isArray(value)
+      ? {...value,logicalSessionId:routeOwner.logicalSessionId,parentLogicalSessionId:routeOwner.parentLogicalSessionId,
+        ...(value.task?.id === routeOwner.taskId ? {task:{...value.task,logicalSessionId:routeOwner.logicalSessionId}} : {})} : value,extraHeaders);
   const presentRole = async (role) => {
     const agent = roleToLegacyAgentWire(role);
     if (!agent) return null;
@@ -180,7 +198,7 @@ export function handleEntityHttpRequest({
 
   const desktopCreate = path === "/desktop/tasks/create";
   const desktopRecovery = path.match(/^\/desktop\/tasks\/([^/]+)\/startup-recovery$/);
-  const isEntityApi = desktopCreate || desktopRecovery ||
+  const isEntityApi = ownerRoute || historyRoute || desktopCreate || desktopRecovery ||
     path === "/projects" || path.startsWith("/projects/") ||
     path === "/tasks" || path.startsWith("/tasks/") ||
     path === "/child-progress/notices" || path.startsWith("/child-deliveries/") ||
@@ -253,6 +271,20 @@ export function handleEntityHttpRequest({
 
   Promise.resolve()
     .then(async () => {
+      if (ownerRoute) {
+        desktopUserIdentity(request);
+        routeOwner = await requireSessionOwner(projectService.store,decodeURIComponent(ownerRoute[1]));
+        if (!routeOwner.taskId) throw apiError('SESSION_RESOURCE_FLOW_REQUIRED','This Session requires the canonical lifecycle service.',409);
+        // This is a command on an existing resource, not an old-ID ownership
+        // resolver. Preserve every option and receipt in the existing service.
+        path = `/tasks/${encodeURIComponent(routeOwner.taskId)}/${ownerRoute[2]}`;
+        url = new URL(url); url.pathname = path;
+      }
+      if (historyRoute) {
+        desktopUserIdentity(request);
+        if (request.method !== 'GET') throw apiError('HISTORY_READ_ONLY','Historical resources are read-only.',405);
+        path = `/tasks/${historyRoute[1]}${historyRoute[2] ?? ''}`;
+      }
       // ---- Assistant ----
       if (request.method === "POST" && path === "/assistant/chat") {
         const input = await readJson(request);
@@ -863,6 +895,11 @@ export function handleEntityHttpRequest({
         });
       }
       const hierarchyMatch = path.match(/^\/projects\/([^/]+)\/task-hierarchy$/);
+      const sessionHierarchyMatch = path.match(/^\/projects\/([^/]+)\/session-hierarchy$/);
+      if (request.method === 'GET' && sessionHierarchyMatch) {
+        return sendJson(response, 200, await projectService.store.readOwnedSessionHierarchyPage(
+          decodeURIComponent(sessionHierarchyMatch[1]), [...url.searchParams]));
+      }
       const integrationMatch = path.match(/^\/tasks\/([^/]+)\/integration-(snapshots|acceptance)$/);
       const userApprovalMatch = path.match(/^\/tasks\/([^/]+)\/integration-acceptance-(intents|confirmations)$/);
       if (userApprovalMatch && request.method === "POST") {
@@ -1720,7 +1757,7 @@ async function readJson(request) {
   }
 }
 
-function sendJson(response, status, payload, extraHeaders = {}) {
+function sendEntityJson(response, status, payload, extraHeaders = {}) {
   if (response.headersSent) return;
   logHttpFailure("entityHttpApi.response", response, status, payload);
   response.writeHead(status, { "content-type": "application/json; charset=utf-8", ...extraHeaders });
@@ -1730,3 +1767,7 @@ function sendJson(response, status, payload, extraHeaders = {}) {
 function roundedMilliseconds(value) {
   return Math.round(Math.max(0, value) * 100) / 100;
 }
+
+const sendJson = sendEntityJson;
+
+const readEntityJson = readJson;

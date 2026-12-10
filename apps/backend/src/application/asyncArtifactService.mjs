@@ -494,6 +494,8 @@ export class AsyncArtifactService {
       input: metadata, content: descriptor, ...(patch ? { patch } : {}) }], { operationId: `prepare:${mutationId}` });
     if (plan.status === "completed") return plan.result;
     for (const file of plan.files) {
+      if (file.pinCheck && digest(await readFile(safeArtifactStoragePath(this.contentRoot,file.pinCheck.storageKey))) !== file.pinCheck.hash)
+        throw artifactError('ARTIFACT_REFERENCE_PIN_CONFLICT', 'Pinned content hash changed.', 409);
       const content = file.sourceStorageKey ? await readFile(safeArtifactStoragePath(this.contentRoot, file.sourceStorageKey)) : bytes;
       if (!content) throw Object.assign(new Error("Artifact file plan is missing."), { code: "ARTIFACT_PHASE_INVALID" });
       await this.publishPreparedFile(file, content);
