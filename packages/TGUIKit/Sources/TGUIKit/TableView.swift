@@ -868,6 +868,7 @@ class TGFlipableTableView : NSTableView, CALayerDelegate {
         super.viewDidEndLiveResize()
         if liveWidth != frame.width {
             liveWidth = frame.width
+            if usesAutomaticRowHeights { table?.scheduleAutomaticHeightUpdate(); return }
             if let table, table.resizesRowFramesInPlace {
                 table.scheduleStaleRowsLayout()
             } else {
@@ -3086,7 +3087,7 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
             }
             view.set(item: item, animated: animated)
             view.updateLayout(size: NSMakeSize(frame.width, height), transition: transition)
-            (geometryAnimated ? transition : .immediate).updateFrame(view: view, frame: CGRect(origin: view.frame.origin, size: NSMakeSize(frame.width, height)))
+            if automaticCell == nil { (geometryAnimated ? transition : .immediate).updateFrame(view: view, frame: CGRect(origin: view.frame.origin, size: NSMakeSize(frame.width, height))) }
         }
     }
     
@@ -3115,7 +3116,7 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
                 
                 view.set(item: item, animated: animated)
                 view.updateLayout(size: rect.size, transition: transition)
-                (geometryAnimated ? transition : .immediate).updateFrame(view: view, frame: rect)
+                if automaticCell == nil { (geometryAnimated ? transition : .immediate).updateFrame(view: view, frame: rect) }
                 NSAnimationContext.current.duration = geometryAnimated ? duration : 0.0
                 NSAnimationContext.current.timingFunction = geometryAnimated ? CAMediaTimingFunction(name: .easeOut) : nil
                 self.tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integer: row))
@@ -3661,7 +3662,7 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
             }
             view?.identifier = NSUserInterfaceItemIdentifier(rawValue: identifier)
         }
-        if view!.frame.height != item.heightValue {
+        if automaticCell == nil && view!.frame.height != item.heightValue {
             view?.setFrameSize(NSMakeSize(frame.width, item.heightValue))
         }
         return view as! TableRowView;
@@ -3683,6 +3684,61 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
         return self.count;
     }
     
+    private var automaticCell: ((TableRowItem, NSTableView) -> NSView)?
+    private var automaticColumn: NSTableColumn?
+    private var pendingAutomaticHeightUpdate = false
+
+    fileprivate func scheduleAutomaticHeightUpdate() {
+        guard !pendingAutomaticHeightUpdate, !tableView.inLiveResize else { return }
+        pendingAutomaticHeightUpdate = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.pendingAutomaticHeightUpdate = false
+            guard !self.tableView.inLiveResize else { return }
+            let table = self.tableView
+            table.layoutSubtreeIfNeeded()
+            let visible = table.rows(in: table.visibleRect)
+            guard visible.length > 0 else { return }
+            // Discard the width-dependent AppKit row cache after the gesture.
+            // Keep scroll-time row reuse and the model order intact.
+            let rows = IndexSet(integersIn: visible.location..<NSMaxRange(visible))
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0
+                context.allowsImplicitAnimation = false
+                table.beginUpdates()
+                table.removeRows(at: rows, withAnimation: [])
+                table.insertRows(at: rows, withAnimation: [])
+                table.endUpdates()
+                table.noteHeightOfRows(withIndexesChanged: rows)
+            }
+        }
+    }
+
+    /// Install before inserting items. Existing columnless TGUIKit tables retain their delegate sizing.
+    public func useAutomaticRowHeights(cell: @escaping (TableRowItem, NSTableView) -> NSView) {
+        precondition(count == 0 && automaticColumn == nil)
+        automaticCell = cell
+        tableView.style = .plain
+        tableView.intercellSpacing = .zero
+        let column = NSTableColumn(identifier: .init("content"))
+        column.minWidth = 0
+        column.width = max(1, contentSize.width)
+        column.resizingMask = .autoresizingMask
+        automaticColumn = column
+        tableView.addTableColumn(column)
+        tableView.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+        tableView.usesAutomaticRowHeights = true
+        // NSTableView caches which optional delegate methods are implemented.
+        tableView.delegate = nil
+        tableView.delegate = self
+        tableView.reloadData()
+    }
+
+    public override func responds(to selector: Selector!) -> Bool {
+        if selector == #selector(NSTableViewDelegate.tableView(_:heightOfRow:)), automaticCell != nil { return false }
+        return super.responds(to: selector)
+    }
+
     public func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         return max(self.item(at: row).heightValue, 1)
     }
@@ -3692,8 +3748,8 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
     }
     
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        
-        return nil
+        guard let automaticCell, let item = optionalItem(at: row) else { return nil }
+        return automaticCell(item, tableView)
     }
     
 
@@ -3730,6 +3786,7 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
     }
 
     public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        guard list.indices.contains(row) else { return nil }
         let item = itemWithCurrentAppearance(at: row)
         
         let view: TableRowView = self.rowView(item: item);
@@ -3737,7 +3794,7 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
         self.beforeSetupItem?(view, item)
         let size = NSMakeSize(item.width, item.height)
         
-        if view.frame.size != size {
+        if automaticCell == nil && view.frame.size != size {
             view.setFrameSize(size)
         }
         view.set(item: item, animated: false)
@@ -4987,6 +5044,16 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
         let oldHeight = frame.height
         super.setFrameSize(newSize)
        
+        if let column = automaticColumn {
+            if oldWidth != frame.width {
+                self.tile()
+                let width = max(1, clipView.bounds.width)
+                tableView.setFrameSize(NSSize(width: width, height: tableView.frame.height))
+                column.width = width
+                scheduleAutomaticHeightUpdate()
+            }
+            return
+        }
         if newSize.width > 0 || newSize.height > 0 {
             if oldWidth != frame.width, newSize.width > 0 && newSize.height > 0 {
                 NSAnimationContext.runAnimationGroup { context in

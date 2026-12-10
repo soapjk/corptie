@@ -122,8 +122,16 @@ struct TelegramTimeline: NSViewRepresentable {
                       table.item(stableId: position.rowID) != nil else { return }
                 initialRestorePending = false
                 pendingPosition = nil
-                table.scroll(to: .top(id: position.rowID, innerId: nil, animated: false,
-                    focus: .init(focus: false), inset: -CGFloat(position.offset)))
+                guard let item = table.item(stableId: position.rowID),
+                      let index = table.index(of: item), let list = table.documentView as? NSTableView else { return }
+                list.scrollRowToVisible(index)
+                list.layoutSubtreeIfNeeded()
+                let clip = table.clipView
+                var visible = clip.bounds
+                visible.origin.y = list.rect(ofRow: index).maxY - visible.height
+                    + table.contentInsets.top - CGFloat(position.offset)
+                clip.updateBounds(to: clip.constrainBoundsRect(visible).origin, cancel: true)
+                table.reflectScrolledClipView(clip)
             }
         }
         var searchRevision: Int?
@@ -165,7 +173,6 @@ struct TelegramTimeline: NSViewRepresentable {
             }
         }
 
-        fileprivate let measurement = TelegramTimelineRowMeasurement()
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: TableView, context: Context) -> CGSize? {
@@ -191,12 +198,27 @@ struct TelegramTimeline: NSViewRepresentable {
             }
             state?.scheduleRestore(in: table)
         }
+        table.resizesRowFramesInPlace = true
+        table.useAutomaticRowHeights { item, nativeTable in
+            if let message = item as? TelegramTimelineItem {
+                let identifier = NSUserInterfaceItemIdentifier("chat.message")
+                let cell = nativeTable.makeView(withIdentifier: identifier, owner: nil) as? TelegramMessageCell ?? TelegramMessageCell()
+                cell.identifier = identifier
+                cell.bind(message, width: nativeTable.tableColumns[0].width)
+                return cell
+            }
+            let spacer = state.bottom
+            let view = NSTableCellView()
+            let constraint = view.heightAnchor.constraint(equalToConstant: spacer.height)
+            constraint.isActive = true
+            spacer.heightConstraint = constraint
+            return view
+        }
         let bottom = state.bottom
         _ = table.addItem(item: bottom)
         let reading = ChatReadingSpace(table: table, spacerId: bottom.stableId,
             base: { bottom.clearance }, apply: { bottom.readingHeight = $0 })
         state.readingSpace = reading
-        table.resizesRowFramesInPlace = true
         table.instantRowGeometry = true
         table.changeCoordinator = { [weak reading] change in
             if let reading { reading.perform(change) } else { change() }
@@ -341,13 +363,11 @@ struct TelegramTimeline: NSViewRepresentable {
             state.remainingPrefix = 0
             let projected = processRows(input.rows)
             var next = projected
-            let measurement = state.measurement
             var deleted: [Int] = []
             var inserted: [(Int, TableRowItem)] = []
             var updated: [(Int, TableRowItem)] = []
             func item(_ index: Int) -> TelegramTimelineItem {
-                TelegramTimelineItem(row: next[index], width: table.bounds.width > 0 ? table.bounds.width : 480, input: input, skin: skin,
-                              measurement: measurement)
+                TelegramTimelineItem(row: next[index], width: table.bounds.width > 0 ? table.bounds.width : 480, input: input, skin: skin)
             }
             let openingAtTail = newSession && input.initialPosition?.followsLatest != false &&
                 input.navigationRowID == nil && input.searchRowID == nil && input.scrollToTurnID == nil
@@ -443,7 +463,7 @@ struct TelegramTimeline: NSViewRepresentable {
                 let appearance = skin
                 state.scheduleHistory(in: table) { [weak table] index in
                     TelegramTimelineItem(row: rows[index], width: max(1, table?.bounds.width ?? 1), input: rowInput,
-                                  skin: appearance, measurement: measurement)
+                                  skin: appearance)
                 }
             }
             state.revision = input.contentRevision
@@ -536,42 +556,10 @@ private final class TelegramTimelineTableView: TableView {
 }
 
 private final class TelegramTimelineBottomItem: TableRowItem, @unchecked Sendable {
-    var clearance: CGFloat = 0
-    var readingHeight: CGFloat = 0
+    weak var heightConstraint: NSLayoutConstraint?
+    var clearance: CGFloat = 0 { didSet { heightConstraint?.constant = height } }
+    var readingHeight: CGFloat = 0 { didSet { heightConstraint?.constant = height } }
     override var height: CGFloat { clearance + readingHeight }
-}
-
-// The timeline creates, measures and merges its items exclusively on the AppKit thread.
-@MainActor
-fileprivate final class TelegramTimelineRowMeasurement {
-    private var shared: NSHostingController<MacSharedMessageTextCard>?
-    private var native: AppKitChatNativeTextCell?
-
-    func height(of item: TelegramTimelineItem, width: CGFloat) -> CGFloat {
-        if MacSharedMessageTextCard.supports(item.row) {
-            let layout = NativeTimelineLayoutCache.shared.intrinsicContent(for: item.row, columnWidth: width, skin: item.skin)
-            let card = MacSharedMessageTextCard(skin: item.skin, row: item.row, layout: layout, baseDirectory: item.baseDirectory)
-            let controller: NSHostingController<MacSharedMessageTextCard>
-            if let shared {
-                shared.rootView = card
-                controller = shared
-            } else {
-                controller = NSHostingController(rootView: card)
-                shared = controller
-            }
-            // Give SwiftUI the mounted lane width and let wrapped text choose its height.
-            return max(1, ceil(controller.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height))
-        }
-        let view = item.cell(width: width, reusing: native)
-        native = view as? AppKitChatNativeTextCell
-        // TextKit and hosting views consult their actual bounds during layout.
-        view.setFrameSize(NSSize(width: width, height: view.frame.height))
-        let constraint = view.widthAnchor.constraint(equalToConstant: width)
-        constraint.isActive = true
-        defer { constraint.isActive = false }
-        view.layoutSubtreeIfNeeded()
-        return max(1, ceil(view.fittingSize.height))
-    }
 }
 
 fileprivate final class TelegramTimelineItem: TableRowItem, @unchecked Sendable {
@@ -581,17 +569,17 @@ fileprivate final class TelegramTimelineItem: TableRowItem, @unchecked Sendable 
     let action: (AppKitChatTimelineRow.Action) -> Void
     let skin: ConversationSkin
     let centersReadingLane: Bool
-    private let measurement: TelegramTimelineRowMeasurement
-    private var measuredImageGeometries: [MessageImageGeometry?] = []
-    private var measuredLaneWidth: CGFloat?
-    private var measured: CGFloat = 1
-    override var height: CGFloat { measured }
+    @MainActor fileprivate weak var mountedCell: TelegramMessageCell?
+    // TGUIKit uses an estimate for preparing the initial page before AppKit installs its rows.
+    override var height: CGFloat {
+        MainActor.assumeIsolated { mountedCell.map { max(1, $0.frame.height) } ?? 60 }
+    }
     override var accessibilityLabel: String? { row.title.isEmpty ? row.nativeText : row.title }
     override var accessibilityIncludesChildren: Bool { true }
     override func viewClass() -> AnyClass { TelegramTimelineRow.self }
 
     @MainActor init(row: AppKitChatTimelineRow, width: CGFloat, input: AppKitChatTimelineView,
-                    skin: ConversationSkin, measurement: TelegramTimelineRowMeasurement) {
+                    skin: ConversationSkin) {
         var scopedRow = row
         if scopedRow.sessionID == nil { scopedRow.sessionID = input.sessionID }
         self.row = scopedRow
@@ -604,24 +592,7 @@ fileprivate final class TelegramTimelineItem: TableRowItem, @unchecked Sendable 
         action = input.onAction
         self.skin = skin
         centersReadingLane = input.centersReadingLane && input.reservesVerticalScrollerGutter
-        self.measurement = measurement
         super.init(NSSize(width: width, height: 0), stableId: row.id)
-        if row.processStep != nil { measured = 60 }
-        _ = makeSize(width)
-    }
-
-    @MainActor func prepareMountedHeight(width: CGFloat) {
-        guard row.processStep != nil else { return }
-        let lane = readingLane(viewportWidth: width)
-        guard lane.width > 0, measuredLaneWidth != lane.width else { return }
-        let previous = measured
-        measured = measurement.height(of: self, width: lane.width)
-        measuredLaneWidth = lane.width
-        guard measured != previous else { return }
-        DispatchQueue.main.async { [weak self] in
-            guard let self, let table = self.table, table.item(stableId: self.stableId) === self else { return }
-            self.noteHeightOfRow(animated: false)
-        }
     }
 
     @MainActor func cell(width: CGFloat, reusing existing: (NSTableCellView & AppKitChatRowRendering)? = nil) -> NSTableCellView & AppKitChatRowRendering {
@@ -648,32 +619,12 @@ fileprivate final class TelegramTimelineItem: TableRowItem, @unchecked Sendable 
         return lane
     }
 
-    @MainActor func refreshImageGeometry() {
-        guard let table, table.item(stableId: stableId) === self,
-              let width = measuredLaneWidth, measuredImageGeometries != row.imageGeometries else { return }
-        measuredImageGeometries = row.imageGeometries
-        measured = measurement.height(of: self, width: width)
-        redraw(animated: false)
-    }
-
-    override func makeSize(_ width: CGFloat, oldWidth: CGFloat = 0) -> Bool {
-        if self.oldWidth == width { return false }
-        _ = super.makeSize(width, oldWidth: oldWidth)
-        MainActor.assumeIsolated {
-            let lane = readingLane(viewportWidth: width)
-            // A wider viewport can move a capped reading lane without rewrapping its text.
-            guard (row.processStep == nil || view != nil), measuredLaneWidth != lane.width else { return }
-            measuredImageGeometries = row.imageGeometries
-            measured = measurement.height(of: self, width: lane.width)
-            measuredLaneWidth = lane.width
-        }
-        return true
-    }
 }
 
 private final class TelegramTimelineRow: TableRowView {
-    private var content: (NSTableCellView & AppKitChatRowRendering)?
-    func refreshProcessElapsed() { content?.refreshProcessElapsed(now: Date()) }
+    func refreshProcessElapsed() {
+        (item as? TelegramTimelineItem)?.mountedCell?.content?.refreshProcessElapsed(now: Date())
+    }
 
     override func canAnimateUpdate(_ item: TableRowItem) -> Bool {
         if let next = item as? TelegramTimelineItem, let previous = self.item as? TelegramTimelineItem,
@@ -687,48 +638,62 @@ private final class TelegramTimelineRow: TableRowView {
     }
 
     override func set(item: TableRowItem, animated: Bool) {
-        let sameItem = self.item === item
+        let previous = self.item as? TelegramTimelineItem
         super.set(item: item, animated: animated)
-        guard let model = item as? TelegramTimelineItem else { return }
-        model.prepareMountedHeight(width: bounds.width)
-        let lane = model.readingLane(viewportWidth: bounds.width)
-        let frame = NSRect(x: lane.minX, y: 0, width: lane.width, height: bounds.height)
-        // A repeated SDK assignment of the identical immutable text item needs no new host root.
-        if sameItem, model.row.images.isEmpty, let content, content.frame == frame { return }
-        let view = model.cell(width: max(1, lane.width), reusing: content)
-        if model.row.images.isEmpty {
-            view.onImageGeometryChanged = nil
-        } else {
-            // Decoding may finish before this offscreen item first mounts.
-            // Defer height notifications until TGUIKit finishes installing the row.
-            let refresh = { [weak model] in
-                DispatchQueue.main.async { [weak model] in model?.refreshImageGeometry() }
-            }
-            view.onImageGeometryChanged = refresh
-            refresh()
+        if let model = item as? TelegramTimelineItem, previous?.stableId == model.stableId,
+           let cell = previous?.mountedCell, cell.model !== model {
+            cell.bind(model, width: bounds.width)
         }
-        if view !== content {
-            content?.setAccessibilityParent(nil)
-            content?.removeFromSuperview()
+    }
+}
+
+/// NSTableView owns the row height. The mounted renderer supplies its natural
+/// height through its top and bottom constraints, including after text wraps.
+fileprivate final class TelegramMessageCell: NSTableCellView {
+    fileprivate weak var model: TelegramTimelineItem?
+    fileprivate var content: (NSTableCellView & AppKitChatRowRendering)?
+    private var leading: NSLayoutConstraint?
+    private var trailing: NSLayoutConstraint?
+    private var laneWidth: CGFloat = 0
+
+    func bind(_ model: TelegramTimelineItem, width: CGFloat) {
+        if self.model?.mountedCell === self { self.model?.mountedCell = nil }
+        self.model = model
+        model.mountedCell = self
+        let lane = model.readingLane(viewportWidth: width)
+        let renderer = model.cell(width: max(1, lane.width), reusing: content)
+        if renderer !== content {
             content?.releaseRenderingResources()
-            // TGUIKit exposes rows through stand-ins, without NSTableColumns.
-            // Keep AppKit from synthesizing a cell parent for column zero.
-            view.setAccessibilityParent(accessibilityStandIn)
-            addSubview(view)
-            content = view
+            content?.removeFromSuperview()
+            content = renderer
+            renderer.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(renderer)
+            let left = renderer.leadingAnchor.constraint(equalTo: leadingAnchor)
+            let right = renderer.trailingAnchor.constraint(equalTo: trailingAnchor)
+            leading = left
+            trailing = right
+            NSLayoutConstraint.activate([left, right, renderer.topAnchor.constraint(equalTo: topAnchor),
+                                         renderer.bottomAnchor.constraint(equalTo: bottomAnchor)])
         }
-        if view.frame != frame { view.frame = frame }
+        renderer.onImageGeometryChanged = { [weak self] in self?.invalidateIntrinsicContentSize() }
+        laneWidth = lane.width
+        updateLane(width: width)
     }
 
-    override func layout() {
-        super.layout()
-        guard let model = item as? TelegramTimelineItem, let content else { return }
-        let lane = model.readingLane(viewportWidth: bounds.width)
-        let frame = NSRect(x: lane.minX, y: 0, width: lane.width, height: bounds.height)
-        guard content.frame != frame else { return }
-        if content.frame.width != lane.width {
-            _ = content.reflow(model.row, availableWidth: lane.width)
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        updateLane(width: newSize.width)
+    }
+
+    private func updateLane(width: CGFloat) {
+        guard width > 0, let model else { return }
+        let lane = model.readingLane(viewportWidth: width)
+        if leading?.constant != lane.minX { leading?.constant = lane.minX }
+        let end = lane.maxX - width
+        if trailing?.constant != end { trailing?.constant = end }
+        if laneWidth != lane.width {
+            laneWidth = lane.width
+            _ = content?.reflow(model.row, availableWidth: lane.width)
         }
-        content.frame = frame
     }
 }
