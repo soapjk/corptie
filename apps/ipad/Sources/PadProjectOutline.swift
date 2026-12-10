@@ -158,7 +158,7 @@ struct PadProjectOutline: View {
                     ?? workspace.sessions.first(where: { $0.projectId == task.projectId && $0.taskId == (task.parentTaskId ?? task.id) }) else {
                     throw ClientConnectionError.invalidResponse
                 }
-                return ClientTaskStartupAPI(transport: try await connection.transport(), route: .paired, sourceSessionId: source.id)
+                return ClientTaskStartupAPI(transport: try await connection.transport(), route: .paired, sourceSessionId: source.logicalSessionId ?? source.id, logicalSessionID: task.logicalSessionId)
             }, openSession: onOpenSession, openParent: { parentId in
                 if let sessionId = workspace.sessionIDByTaskID[parentId] { onOpenSession(sessionId) }
             })
@@ -223,7 +223,7 @@ struct PadProjectOutline: View {
         let visibleIDs = Set(sorted.map(\.id))
         let children = Dictionary(grouping: sorted) { session -> String? in
             guard !showingArchived, let taskID = session.taskId, let parentTaskID = taskMetadata[taskID]?.parentTaskId,
-                  let parent = taskMetadata[parentTaskID]?.currentSessionId, parent != session.id,
+                  let parent = taskMetadata[parentTaskID]?.logicalSessionId, parent != session.id,
                   visibleIDs.contains(parent) else { return nil }
             return parent
         }
@@ -747,7 +747,7 @@ struct PadProjectOutline: View {
         .accessibilityValue(Text(LocalizedStringKey(isDeleting ? "回收中" : reclamation?.title ?? activity.labelKey)))
         .accessibilityIdentifier("project-task-\(task.id)")
         .contextMenu {
-            if (sessionID == nil || task.currentSessionId == nil) && task.deletionStatus == nil {
+            if (sessionID == nil || task.logicalSessionId == nil) && task.deletionStatus == nil {
                 Button("启动状态与恢复", systemImage: "arrow.clockwise") { startupRecoveryTask = task }
             }
             if task.hierarchy?.canCreateChild == true {
@@ -773,7 +773,7 @@ struct PadProjectOutline: View {
             Button {
                 Task {
                     _ = await entityCommands.run(connection, target: .task(task.id), kind: "task_restart", label: "重启 Task") { api, requestID in
-                        try await api.taskCommand(taskId: task.id, command: .restart, body: ClientEntityRequest(requestId: requestID))
+                        try await api.taskCommand(logicalSessionID: task.logicalSessionId, command: .restart, body: ClientEntityRequest(requestId: requestID))
                     }
                 }
             } label: {
@@ -807,7 +807,7 @@ struct PadProjectOutline: View {
         Task {
             _ = await entityCommands.run(connection, target: .task(task.id), kind: "task_archive",
                                           label: willArchive ? "归档 Task" : "恢复 Task") { api, requestID in
-                try await api.taskCommand(taskId: task.id, command: .archive,
+                try await api.taskCommand(logicalSessionID: task.logicalSessionId, command: .archive,
                     body: ClientTaskArchive(requestId: requestID, archived: willArchive))
             }
         }

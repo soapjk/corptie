@@ -3,6 +3,38 @@ import Testing
 @testable import CorptieClientCore
 
 struct SessionAPITests {
+    @Test func managementRejectsMissingOwnershipBeforeNetworkAndPreservesRequestIdentity() async throws {
+        let api = ClientSessionAPI(transport: BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://localhost")!), data: { request in
+            #expect(request.url?.path == "/client/v1/sessions/logical:owner/archive")
+            let body = try JSONSerialization.jsonObject(with: #require(request.httpBody)) as? [String: Any]
+            #expect(body?["requestId"] as? String == "original-request")
+            #expect(body?["archived"] as? Bool == true)
+            throw ClientServiceFailure(statusCode: 409, code: "STALE_SESSION_ROUTE")
+        }, bytes: { _ in throw CancellationError() }))
+        do {
+            _ = try await api.taskCommand(logicalSessionID: nil, command: .archive,
+                body: ClientTaskArchive(requestId: "original-request", archived: true))
+            Issue.record("Missing ownership must not submit")
+        } catch let error as ClientServiceFailure { #expect(error.code == "SESSION_OWNERSHIP_UPGRADE_REQUIRED") }
+        do {
+            _ = try await api.taskCommand(logicalSessionID: "logical:owner", command: .archive,
+                body: ClientTaskArchive(requestId: "original-request", archived: true))
+            Issue.record("Stale route must remain rejected")
+        } catch let error as ClientServiceFailure { #expect(error.code == "STALE_SESSION_ROUTE") }
+    }
+
+    @Test func sessionOwnershipKeepsBusinessAndExecutionStatesIndependent() throws {
+        let data = Data(#"{"id":"provider:old","logicalSessionId":"logical:stable","title":"Session","executionStatus":"idle","lifecycleState":"in_progress","parentLogicalSessionId":"logical:parent","routingVersion":4,"bindingId":"binding:current","updatedAt":"2026-12-10T00:00:00Z"}"#.utf8)
+        let session = try JSONDecoder().decode(ClientSession.self, from: data)
+        #expect(session.logicalSessionId == "logical:stable")
+        #expect(session.lifecycleState == "in_progress")
+        #expect(session.executionStatus == "idle")
+        #expect(session.taskId == nil)
+        #expect(session.parentLogicalSessionId == "logical:parent")
+        #expect(session.routingVersion == 4)
+        #expect(session.bindingId == "binding:current")
+    }
+
     @Test func localControlsKeepRestartKeyAndReconcileOnlyOneProviderRetry() async throws {
         struct Route: Decodable, Sendable { let version: Int }
         actor Recorder {
@@ -199,13 +231,13 @@ struct SessionAPITests {
         let transport = try BackendTransport(endpoint: BackendEndpoint(URL(string: "https://unit-test.invalid")!),
             bearerToken: "test-only", configuration: config)
         let api = ClientSessionAPI(transport: transport)
-        let management = try await api.taskManagement(taskId: "task:one")
+        let management = try await api.taskManagement(logicalSessionID: "logical:one")
         #expect(management.task.title == "Task")
         #expect(management.task.archived == false)
         #expect(management.actions.restart == ClientEntityAction(available: false, reason: "PROVIDER_INITIALIZING"))
         #expect(management.actions.delete.available)
         #expect(management.roles.map(\.id) == ["agent:test"])
-        let plan = try await api.taskDeletionPlan(taskId: "task:one")
+        let plan = try await api.taskDeletionPlan(logicalSessionID: "logical:one")
         #expect(plan.status == "risky")
         #expect(plan.worktree?.branchName == "task/abc")
         #expect(plan.risks.first?.files == ["a.swift"])
@@ -216,13 +248,13 @@ struct SessionAPITests {
         var update = ClientTaskUpdate(requestId: "update_12345")
         update.title = "Renamed"
         update.autoTitleEnabled = false
-        let renamed = try await api.taskCommand(taskId: "task:one", command: .update, body: update)
+        let renamed = try await api.taskCommand(logicalSessionID: "logical:one", command: .update, body: update)
         #expect(renamed.kind == "task_update")
         #expect(renamed.entityResult?.title == "Renamed")
         #expect(renamed.taskResult == nil && renamed.commandResult == nil)
         var deletion = ClientTaskDeletion(requestId: "delete_12345")
         deletion.mode = "force"; deletion.acknowledgeDataLoss = true
-        let deleted = try await api.taskCommand(taskId: "task:one", command: .delete, body: deletion)
+        let deleted = try await api.taskCommand(logicalSessionID: "logical:one", command: .delete, body: deletion)
         #expect(deleted.entityResult?.operationId == "op:1")
         let removed = try await api.projectCommand(projectId: "project:one", command: .delete, body: ClientEntityRequest(requestId: "delete_project12"))
         #expect(removed.kind == "project_delete")
@@ -472,18 +504,18 @@ private final class SessionProtocol: URLProtocol, @unchecked Sendable {
                 #expect(body?["contributorAgentIds"] as? [String] == ["agent:test"])
                 #expect(body?["requestId"] as? String == "project_create1")
                 json = #"{"schemaVersion":1,"requestId":"project_create1","sessionId":"","kind":"project_create","status":"completed","updatedAt":"now","entityResult":{"projectId":"project:new","name":"NewProject"}}"#
-            case ("/client/v1/tasks/task:one/management", _, "GET"):
+            case ("/client/v1/sessions/logical:one/management", _, "GET"):
                 json = #"{"schemaVersion":1,"task":{"id":"task:one","projectId":"project:one","title":"Task","description":"","acceptanceCriteria":"","verificationCriteria":"","priority":"medium","lifecycleState":"todo","archived":false,"mainAgentId":"agent:test","deletionStatus":null},"agents":[{"id":"agent:test","name":"Test"}],"priorities":["low","medium","high","urgent"],"actions":{"rename":{"available":true,"reason":null},"edit":{"available":true,"reason":null},"restart":{"available":false,"reason":"PROVIDER_INITIALIZING"},"archive":{"available":true,"reason":null},"unarchive":{"available":false,"reason":"TASK_NOT_ARCHIVED"},"delete":{"available":true,"reason":null}}}"#
-            case ("/client/v1/tasks/task:one/deletion", _, "GET"):
+            case ("/client/v1/sessions/logical:one/deletion", _, "GET"):
                 json = #"{"schemaVersion":1,"taskId":"task:one","status":"risky","associatedSessionCount":1,"artifacts":[{"id":"artifact:a","title":"Plan"}],"worktree":{"branchName":"task/abc","dirty":true,"mergedIntoMain":false,"aheadOfMain":2},"risks":[{"code":"DIRTY_WORKTREE","message":"uncommitted","files":["a.swift"],"commitCount":2}],"blockers":[]}"#
             case ("/client/v1/projects/project:one/management", _, "GET"):
                 json = #"{"schemaVersion":1,"project":{"id":"project:one","name":"Project","description":"","status":"active"},"actions":{"edit":{"available":true,"reason":null},"delete":{"available":false,"reason":"PROJECT_TASK_DELETING"}}}"#
-            case ("/client/v1/tasks/task:one/update", _, "POST"):
+            case ("/client/v1/sessions/logical:one/update", _, "POST"):
                 #expect(body?["title"] as? String == "Renamed")
                 #expect(body?["autoTitleEnabled"] as? Bool == false)
                 #expect(body?["description"] == nil, "unset optionals stay off the wire")
                 json = #"{"schemaVersion":1,"requestId":"update_12345","sessionId":"","kind":"task_update","status":"completed","errorCode":null,"updatedAt":"now","entityResult":{"taskId":"task:one","title":"Renamed"}}"#
-            case ("/client/v1/tasks/task:one/delete", _, "POST"):
+            case ("/client/v1/sessions/logical:one/delete", _, "POST"):
                 #expect(body?["mode"] as? String == "force")
                 #expect(body?["acknowledgeDataLoss"] as? Bool == true)
                 #expect(Set(body?.keys.map { $0 } ?? []) == Set(["requestId", "mode", "deleteWorktree", "artifactDisposition", "acknowledgeDataLoss",

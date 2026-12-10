@@ -31,15 +31,15 @@ public struct ClientVerificationBudgetAPI: Sendable {
         let (data, _) = try await transport.data(for: request)
         return try JSONDecoder().decode(T.self, from: data)
     }
-    public func read(taskID: String) async throws -> [VerificationBudget] {
+    public func read(logicalSessionID: String?) async throws -> [VerificationBudget] {
         struct Response: Decodable { let budgets: [VerificationBudget] }
-        let response: Response = try await request(path: ["tasks", taskID, "verification-budgets"])
+        let response: Response = try await request(path: ["sessions", try ClientSessionOwnershipContract.requireLogicalID(logicalSessionID), "verification-budgets"])
         return response.budgets
     }
-    public func update(taskID: String, instructionID: String, stop: Bool, requestID: String) async throws {
+    public func update(logicalSessionID: String?, instructionID: String, stop: Bool, requestID: String) async throws {
         struct Body: Encodable { let requestId: String; let amount = 1 }
         struct Response: Decodable { let budget: VerificationBudget }
-        let _: Response = try await request(path: ["tasks", taskID, "verification-budgets", instructionID, stop ? "stop" : "extend"],
+        let _: Response = try await request(path: ["sessions", try ClientSessionOwnershipContract.requireLogicalID(logicalSessionID), "verification-budgets", instructionID, stop ? "stop" : "extend"],
             body: JSONEncoder().encode(Body(requestId: requestID)))
     }
     public func defaultLimit(_ value: Int? = nil) async throws -> Int {

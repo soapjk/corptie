@@ -281,16 +281,9 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
             discussionSessions[projectID] = session.id
         }
         discussionSessionIDByProject = discussionSessions
-        let byID = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0) })
-        var latest: [String: TaskSession] = [:]
-        for session in sessions where session.archived != true {
-            guard let id = session.taskId else { continue }
-            if latest[id] == nil || latest[id]!.updatedAt < session.updatedAt { latest[id] = session }
-        }
+        let lookup = TaskSessionLookup(sessions: sessions)
         var bindings: [String: TaskSession] = [:]
-        for task in tasks {
-            bindings[task.id] = task.currentSessionId.flatMap { byID[$0] } ?? latest[task.id]
-        }
+        for task in tasks { bindings[task.id] = lookup.currentSession(for: task) }
         sessionByTask = bindings
         var nextDeferred = deferred
         for task in tasks {
@@ -423,7 +416,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
     }
 
     private func card(_ task: CorptieTask) -> some View {
-        let session = sessionByTask[task.id] ?? sessions.first { $0.id == task.currentSessionId }
+        let session = sessionByTask[task.id] ?? ConsoleTaskSelectionPolicy.session(for: task, in: sessions)
         let execution = session?.executionTaskStatus ?? task.executionStatus.flatMap(TaskStatus.init(rawValue:))
         let needsAttention = session?.attention != nil || ConsoleAttentionPolicy.currentSummary(task, session: session)?.intervention == "required"
         return Button {
@@ -458,7 +451,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
     private func isDeferred(_ task: CorptieTask) -> Bool {
         if displayPreferences.taskIDs.contains(task.id) { return false }
         guard let receipt = deferred[task.id] else { return false }
-        let session = sessionByTask[task.id] ?? sessions.first { $0.id == task.currentSessionId }
+        let session = sessionByTask[task.id] ?? ConsoleTaskSelectionPolicy.session(for: task, in: sessions)
         return receipt == ConsoleAttentionPolicy.receipt(task, session: session)
     }
 
@@ -472,7 +465,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
         }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         guard let previous = clickHistory.dismiss(id, eligible: Set(candidates.keys)),
               let task = candidates[previous] else { clearSelection(); return }
-        let session = sessionByTask[task.id] ?? sessions.first { $0.id == task.currentSessionId }
+        let session = sessionByTask[task.id] ?? ConsoleTaskSelectionPolicy.session(for: task, in: sessions)
         openTask(task, session)
     }
 

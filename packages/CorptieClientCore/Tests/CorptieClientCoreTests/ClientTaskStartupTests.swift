@@ -8,7 +8,7 @@ import Testing
             let probe = StartupProbe(paired: paired)
             let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
                 data: { try await probe.handle($0) }, bytes: { _ in throw URLError(.cancelled) })
-            let api = ClientTaskStartupAPI(transport: transport, route: paired ? .paired : .desktop, sourceSessionId: "session:source")
+            let api = ClientTaskStartupAPI(transport: transport, route: paired ? .paired : .desktop, sourceSessionId: "session:source", logicalSessionID: "logical:child")
             let failed = try await api.status(taskId: "task:child")
             #expect(failed.canRetry)
             #expect(failed.reasonKey.contains("未提交改动"))
@@ -52,16 +52,16 @@ private actor StartupProbe {
     init(paired: Bool) { self.paired = paired }
     func handle(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
         methods.append(request.httpMethod ?? "GET")
-        #expect(request.url?.path == (paired ? "/client/v1/sessions/session:source/task-startup" : "/tasks/task:child/startup-recovery"))
+        #expect(request.url?.path == (paired ? "/client/v1/sessions/logical:child/startup-recovery" : "/sessions/logical:child/startup-recovery"))
         if !paired { #expect(request.value(forHTTPHeaderField: "X-Corptie-Logical-Session-Id") == "session:source") }
         if request.httpMethod == "POST" {
             let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: String]
             #expect(body["startupOperationId"] == "startup:failed")
-            #expect(body["taskId"] == (paired ? "task:child" : nil))
+            #expect(body["taskId"] == nil)
         } else if paired {
-            #expect(URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first?.value == "task:child")
+            #expect(URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems == nil)
         }
-        let data = Data(#"{"taskId":"task:child","projectId":"project","parentTaskId":"parent","status":"failed","startupOperationId":"startup:failed","sessionId":null,"canRetry":true,"error":{"code":"PARENT_WORKTREE_DIRTY","retryable":true}}"#.utf8)
+        let data = Data(#"{"taskId":"task:child","logicalSessionId":"logical:child","projectId":"project","parentTaskId":"parent","status":"failed","startupOperationId":"startup:failed","sessionId":null,"canRetry":true,"error":{"code":"PARENT_WORKTREE_DIRTY","retryable":true}}"#.utf8)
         return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
     }
 }

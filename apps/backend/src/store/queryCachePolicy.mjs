@@ -5,7 +5,7 @@ const families = {
   projects: ["getProject", "listProjects", "listClientProjectPage"],
   tasks: ["getTask", "listTasks", "listTasksByProject"],
   checklist: ["readExecutionChecklistTool"],
-  artifacts: ["getArtifact", "getArtifactVersion", "getArtifactReference", "searchArtifactDocuments"],
+  artifacts: ["getArtifact", "getArtifactVersion", "getArtifactAuthorizationRecords", "getArtifactReference", "searchArtifactDocuments"],
   timeline: ["getItems", "getItemsForTurn", "timelineWindow", "timelineHistoryPage", "timelineChanges", "storedTimelineSnapshot", "quickMessages"]
 };
 const readFamilies = new Map(Object.entries(families).flatMap(([family, names]) => names.map(name => [name, family])));

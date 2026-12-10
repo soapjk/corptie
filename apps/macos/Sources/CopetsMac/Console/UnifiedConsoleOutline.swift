@@ -42,7 +42,7 @@ extension UnifiedConsoleView {
             let searching = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             while let id = taskID, let parentID = entityClient.task(id)?.parentTaskId,
                   searching || expandedParentTaskIDs.contains(parentID),
-                  let parentSession = entityClient.task(parentID)?.currentSessionId,
+                  let parentSession = entityClient.task(parentID)?.logicalSessionId,
                   selectedAncestors.insert("session:" + parentSession).inserted {
                 taskID = parentID
             }
@@ -194,7 +194,7 @@ extension UnifiedConsoleView {
             func parentSessionID(_ row: SessionRowModel) -> String? {
                 guard !isShowingWorkerArchive, let id = row.session.taskId,
                       let parentID = entityClient.task(id)?.parentTaskId,
-                      let parent = entityClient.task(parentID)?.currentSessionId,
+                      let parent = entityClient.task(parentID)?.logicalSessionId,
                       parent != row.id, visibleIDs.contains(parent) else { return nil }
                 return parent
             }

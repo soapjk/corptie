@@ -64,7 +64,7 @@ const reads = [
   "getMessageDelivery", "getMessageDeliveryForMessage", "getMessageDeliveryForProviderTurn",
   "getAgentTask", "getRunningAgentTaskForSession", "getSessionRuntimeBlocker",
   "getGitRepository", "getGitRepositoryForWorkspace", "getGitWorktree", "listGitWorktrees",
-  "getTaskDeliveryBinding", "getTaskWorkspaceContext", "getArtifact", "getArtifactVersion", "getArtifactReference", "countArtifactsReferencedByTask", "countArtifactsByProject",
+  "getTaskDeliveryBinding", "getTaskWorkspaceContext", "getArtifact", "getArtifactVersion", "getArtifactAuthorizationRecords", "getArtifactReference", "countArtifactsReferencedByTask", "countArtifactsByProject",
   "getRuntimeState", "getSessionContextReference", "listSessionContextReferences"
 ];
 const writes = [

@@ -112,8 +112,8 @@ struct ConversationNativeBusinessDetail: View {
                             perform(state.id, action, fields)
                         }
                     }, readVerificationRecords: { instructionID, cursor in
-                        guard let api, let taskID = value.verification?.taskId else { throw ClientConnectionError.invalidResponse }
-                        return try await api.verificationRecords(taskID: taskID, instructionID: instructionID, before: cursor)
+                        guard let api else { throw ClientConnectionError.invalidResponse }
+                        return try await api.verificationRecords(logicalSessionID: value.verification?.logicalSessionId, instructionID: instructionID, before: cursor)
                     })
                     .disabled(!store.isCurrent)
         case .worktree(let value):

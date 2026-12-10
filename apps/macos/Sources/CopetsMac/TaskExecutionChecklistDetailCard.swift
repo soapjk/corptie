@@ -258,7 +258,7 @@ struct TaskExecutionChecklistDetailCard: View {
     private func load() async {
         let generation = requestGeneration
         do {
-            let response = try await desktopExecutionChecklistAPI().read(taskID: taskID)
+            let response = try await desktopExecutionChecklistAPI().read(logicalSessionID: EntityAPIClient.shared.task(taskID)?.logicalSessionId)
             guard !Task.isCancelled, generation == requestGeneration else { return }
             if (response.checklist?.revision ?? 0) >= (plan?.revision ?? 0) { plan = response.checklist }
             writesAllowed = response.writesAllowed == true
@@ -298,14 +298,14 @@ struct DesktopExecutionChecklistContent: View {
                                    AppTabRouter.shared.openTaskSession(taskId: childID, sessionId: childSessionID, source: .userSelection)
                                }) { command in
             do {
-                let response = try await desktopExecutionChecklistAPI().update(taskID: taskID, command: command)
+                let response = try await desktopExecutionChecklistAPI().update(logicalSessionID: currentPlan.logicalSessionId, command: command)
                 accept(response.checklist)
                 if command.action == "close", let next = response.checklist {
                     NotificationCenter.default.post(name: .executionChecklistChanged, object: taskID,
                         userInfo: ["checklist": next])
                 }
             } catch {
-                if let response = try? await desktopExecutionChecklistAPI().read(taskID: taskID) { accept(response.checklist) }
+                if let response = try? await desktopExecutionChecklistAPI().read(logicalSessionID: EntityAPIClient.shared.task(taskID)?.logicalSessionId) { accept(response.checklist) }
                 throw error
             }
         }
@@ -324,7 +324,7 @@ struct DesktopExecutionChecklistContent: View {
         .onDisappear { assignmentRefresh?.cancel() }
     }
     private func loadAssignments() async {
-        if let response = try? await desktopExecutionChecklistAPI().read(taskID: taskID), !Task.isCancelled {
+        if let response = try? await desktopExecutionChecklistAPI().read(logicalSessionID: EntityAPIClient.shared.task(taskID)?.logicalSessionId), !Task.isCancelled {
             accept(response.checklist)
         }
     }

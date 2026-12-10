@@ -76,7 +76,7 @@ enum ConsoleAttentionPolicy {
         // Keep the last issue identity while its replacement is generating.
         // Freshness still gates decisions in input(), not dismissal identity.
         let summary = task.userSummary?.content
-        return Receipt(sessionID: session?.id ?? task.currentSessionId, taskRevision: task.revision,
+        return Receipt(sessionID: session?.id ?? task.logicalSessionId, taskRevision: task.revision,
             replySequence: session?.lastAgentMessageSequence ?? 0,
             execution: session?.executionTaskStatus.rawValue ?? task.executionStatus,
             attentionKind: session?.attention?.kind,

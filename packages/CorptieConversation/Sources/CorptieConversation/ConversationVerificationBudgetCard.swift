@@ -4,7 +4,7 @@ import CorptieClientCore
 /// Shared across desktop and paired clients. Loads on presentation/state change
 /// or explicit refresh only; it does not poll while a verification is running.
 public struct ConversationVerificationBudgetCard: View {
-    private let taskID: String
+    private let logicalSessionID: String?
     private let refreshID: String
     private let api: @MainActor () async throws -> ClientVerificationBudgetAPI
     @State private var budgets: [VerificationBudget] = []
@@ -12,8 +12,8 @@ public struct ConversationVerificationBudgetCard: View {
     @State private var error: String?
     @State private var loadGeneration = 0
     @State private var pending: (instruction: String, stop: Bool, request: String)?
-    public init(taskID: String, refreshID: String = "", api: @escaping @MainActor () async throws -> ClientVerificationBudgetAPI) {
-        self.taskID = taskID; self.refreshID = refreshID; self.api = api
+    public init(logicalSessionID: String?, refreshID: String = "", api: @escaping @MainActor () async throws -> ClientVerificationBudgetAPI) {
+        self.logicalSessionID = logicalSessionID; self.refreshID = refreshID; self.api = api
     }
     public var body: some View {
         ConversationDetailModuleCard(title: "验证预算", systemImage: "checkmark.shield") {
@@ -46,7 +46,7 @@ public struct ConversationVerificationBudgetCard: View {
                 Button("刷新") { Task { await load() } }.disabled(busy)
             }
         }
-        .task(id: "\(taskID):\(refreshID)") { await load() }
+        .task(id: "\(logicalSessionID ?? ""):\(refreshID)") { await load() }
     }
     private func label(_ status: String) -> String {
         switch status {
@@ -59,7 +59,7 @@ public struct ConversationVerificationBudgetCard: View {
     }
     @MainActor private func load() async {
         loadGeneration += 1; let generation = loadGeneration
-        do { let service = try await api(); let result = try await service.read(taskID: taskID)
+        do { let service = try await api(); let result = try await service.read(logicalSessionID: logicalSessionID)
             guard !Task.isCancelled, generation == loadGeneration else { return }; budgets = result; error = nil
         } catch { if !Task.isCancelled, generation == loadGeneration { self.error = error.localizedDescription } }
     }
@@ -72,7 +72,7 @@ public struct ConversationVerificationBudgetCard: View {
         let request = pending?.request ?? UUID().uuidString
         pending = (budget.id, stop, request)
         do { let service = try await api()
-            try await service.update(taskID: taskID, instructionID: budget.id, stop: stop, requestID: request)
+            try await service.update(logicalSessionID: logicalSessionID, instructionID: budget.id, stop: stop, requestID: request)
             pending = nil; await load()
         } catch { self.error = error.localizedDescription }
     }

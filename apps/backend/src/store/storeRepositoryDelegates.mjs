@@ -170,7 +170,7 @@ const domainDelegates = Object.freeze({
     "searchArtifactDocuments", "createArtifactVersion", "getArtifactVersion", "relocateArtifactVersion",
     "listArtifactVersions", "createArtifactReference", "getArtifactWorkerCreateOperation",
     "createArtifactWorkerCreateOperation", "getArtifactWorkerPublishOperation", "createArtifactWorkerPublishOperation",
-    "getArtifactReference", "listArtifactReferences", "createTaskFileReference",
+    "getArtifactAuthorizationRecords", "getArtifactReference", "listArtifactReferences", "createTaskFileReference",
     "getTaskFileReference", "listTaskFileReferences", "updateArtifactReference",
     "appendArtifactAudit", "listArtifactAudit", "createArtifactContentOperation",
     "updateArtifactContentOperation", "listIncompleteArtifactContentOperations", "recordArtifactUsage",

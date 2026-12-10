@@ -1,6 +1,10 @@
 import Foundation
 
 public struct ClientImportedImage: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public var referenceId: String? = nil
+    public var artifactId: String? = nil
+    public var version: Int? = nil
+    public var contentHash: String? = nil
     public let managedPath: String
     public let originalPath: String?
     public var pixelWidth: Int?

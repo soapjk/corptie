@@ -32,13 +32,13 @@ public struct ClientExecutionChecklistAPI: Sendable {
     private let route: ClientDetailAPI.Route
     public init(transport: BackendTransport, route: ClientDetailAPI.Route = .desktop) { self.transport = transport; self.route = route }
     private var prefix: [String] { route == .desktop ? [] : ["client", "v1"] }
-    public func read(taskID: String, planID: String? = nil) async throws -> Response {
-        let request = try transport.endpoint.request(path: prefix + ["tasks", taskID, "execution-checklist"], query: planID.map { [URLQueryItem(name: "planId", value: $0)] } ?? [])
+    public func read(logicalSessionID: String?, planID: String? = nil) async throws -> Response {
+        let request = try transport.endpoint.request(path: prefix + ["sessions", try ClientSessionOwnershipContract.requireLogicalID(logicalSessionID), "execution-checklist"], query: planID.map { [URLQueryItem(name: "planId", value: $0)] } ?? [])
         let (data, _) = try await transport.data(for: request)
         return try JSONDecoder().decode(Response.self, from: data)
     }
-    public func update(taskID: String, command: ExecutionChecklistCommand) async throws -> Response {
-        var request = try transport.endpoint.request(path: prefix + ["tasks", taskID, "execution-checklist"])
+    public func update(logicalSessionID: String?, command: ExecutionChecklistCommand) async throws -> Response {
+        var request = try transport.endpoint.request(path: prefix + ["sessions", try ClientSessionOwnershipContract.requireLogicalID(logicalSessionID), "execution-checklist"])
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(command)

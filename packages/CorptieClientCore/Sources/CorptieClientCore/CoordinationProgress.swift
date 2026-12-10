@@ -50,6 +50,7 @@ public struct ClientCoordinationProgress: Codable, Equatable, Sendable {
 }
 
 public struct ClientCoordinationProgressItem: Codable, Equatable, Identifiable, Sendable {
+    public var logicalSessionId: String? = nil
     public var id: String { assignmentId }
     public var reclamationRequested: Bool? = nil
     public let assignmentId: String

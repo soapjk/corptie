@@ -24,7 +24,7 @@ enum CorptieTaskSessionSourcePolicy {
     }
 
     static func sourceSessionId(for session: TaskSession) -> String? {
-        if let logical = normalized(session.external?.logicalSessionId),
+        if let logical = normalized(session.logicalSessionId ?? session.external?.logicalSessionId),
            logical.hasPrefix("logical:") {
             return logical
         }

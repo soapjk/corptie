@@ -203,7 +203,7 @@ struct CorptieTaskDetailView: View {
                         if await client.updateCorptieTask(taskId: task.id, coordinationEnabled: enabled) != nil { onRequestReload() }
                         isUpdatingCoordination = false
                     }
-                }, deliveryTaskID:task.id,deliveryRefreshID:String(task.resourceVersion),deliveryAPI:{
+                }, deliveryTaskID:task.id,deliveryLogicalSessionID:task.logicalSessionId,deliveryRefreshID:String(task.resourceVersion),deliveryAPI:{
                     ClientTaskHierarchyAPI(transport:try BackendTransport(endpoint:BackendEndpoint(CorptieAppEnvironment.backendBaseURL)),surface:.local)
                 }, openDeliveryArtifact: { AppTabRouter.shared.openResource($0) }) {
                 Button { showEdit = true } label: { ConversationDetailHeaderIcon(systemName: "pencil") }
@@ -775,11 +775,9 @@ struct CorptieTaskDetailView: View {
     private func refreshExecution() async {
         if client.roles.isEmpty { await client.refreshRoles() }
         let sessions = await client.sessions(for: task)
-        // 优先用 task.currentSessionId 匹配；匹配不到（例如旧 task 值仍为 nil）时，
-        // 取后端返回列表里 updatedAt 最新的那一条，避免因陈旧 currentSessionId 导致「当前执行」显示为空。
-        currentSession = sessions.first { $0.id == task.currentSessionId }
-            ?? sessions.max(by: { $0.updatedAt < $1.updatedAt })
-        if CorptieTaskMemoryPresentationPolicy.shouldLoad(currentSessionId: task.currentSessionId) {
+        // Execution rows are already scoped by logical ownership in EntityAPIClient.
+        currentSession = sessions.max(by: { $0.updatedAt < $1.updatedAt })
+        if CorptieTaskMemoryPresentationPolicy.shouldLoad(currentSessionId: task.logicalSessionId) {
             if let loaded = await client.memories(ownerType: "task", ownerId: task.id) {
                 memories = loaded.filter {
                     $0.ownerType == "task" && $0.ownerId == task.id && $0.taskId == task.id

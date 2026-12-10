@@ -81,16 +81,15 @@ export class ArtifactReferenceAuthorizer {
 
   authorize(context, request = {}) {
     const artifactId = required(request.artifactId, "artifactId");
-    const artifact = this.store.getArtifact(artifactId);
+    const explicitReferenceId = normalized(request.referenceId);
+    if (!explicitReferenceId) throw hiddenArtifactError();
+    const records = this.store.getArtifactAuthorizationRecords(artifactId, explicitReferenceId, Number.isSafeInteger(request.version) ? request.version : null);
+    const artifact = records?.artifact;
     if (!artifact || artifact.status === "revoked") {
       throw hiddenArtifactError();
     }
-    const explicitReferenceId = normalized(request.referenceId);
-    // Body access always names the exact authorization record. Merely having
-    // some related Reference is not an implicit content grant.
-    if (!explicitReferenceId) throw hiddenArtifactError();
     const isManager = ["projectChat", "local_user", "platform_admin"].includes(context.kind);
-    const reference = this.store.getArtifactReference(explicitReferenceId);
+    const reference = records?.reference;
     if (!reference || reference.artifactId !== artifactId || reference.revokedAt ||
       !(context.productSessionId || isManager || reference.authorizedByActorId === "system:work-scope-read" ||
         (context.taskId && reference.taskId === context.taskId))) throw hiddenArtifactError();
@@ -98,7 +97,7 @@ export class ArtifactReferenceAuthorizer {
     if (reference.pinnedVersion !== version) {
       throw artifactError("ARTIFACT_VERSION_NOT_PINNED", "Requested Artifact version is not pinned by an active Reference.", 403);
     }
-    const artifactVersion = this.store.getArtifactVersion(artifactId, version);
+    const artifactVersion = records?.version;
     if (!artifactVersion) throw artifactError("ARTIFACT_VERSION_NOT_FOUND", "Pinned Artifact version is missing.", 404);
     const authorizationRevision = revision([
       context.authorizationRevision,

@@ -37,7 +37,7 @@ public struct ConversationHierarchyActions: View {
             if hierarchy.role != "child" {
                 operation("同步主分支","sync_main",hierarchy.actions.syncFromMain)
                 Divider()
-                ConversationIntegrationAcceptance(taskID: hierarchy.rootTaskId, api: api, openParent: openParent, localize: localize) { status in
+                ConversationIntegrationAcceptance(taskID: hierarchy.rootLogicalSessionId ?? "", api: api, openParent: openParent, localize: localize) { status in
                     Button(localize("合并到主分支")) { Task { await prepare("promote_parent",status?.receiptId) } }
                         .disabled(!hierarchy.actions.promoteToMain.available)
                 }

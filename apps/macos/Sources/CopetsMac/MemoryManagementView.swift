@@ -746,7 +746,7 @@ struct MemoryCreationSheet: View {
         switch ownerType {
         case "global": options = [MemoryOwnerOption(id: "user:local", label: L10n("You"))]
         case "task": options = client.tasks.compactMap {
-            guard $0.currentSessionId != nil else { return nil }
+            guard $0.logicalSessionId != nil else { return nil }
             return MemoryOwnerOption(id: $0.id, label: $0.title)
         }
         case "project": options = client.projects.map { MemoryOwnerOption(id: $0.id, label: $0.name) }
@@ -767,7 +767,7 @@ struct MemoryCreationSheet: View {
 
     private var sourceSessionId: String? {
         guard ownerType == "task" else { return nil }
-        return client.tasks.first(where: { $0.id == ownerId })?.currentSessionId
+        return client.tasks.first(where: { $0.id == ownerId })?.logicalSessionId
     }
 
     private func selectFirstOwnerIfNeeded() {

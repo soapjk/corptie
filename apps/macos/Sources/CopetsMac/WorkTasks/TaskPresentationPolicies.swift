@@ -71,13 +71,8 @@ typealias CorptieTaskBoundSessionActivity = TaskSessionActivity
 
 extension TaskSessionActivity {
     static func resolve(task: CorptieTask, sessions: [TaskSession]) -> Self {
-        let currentSessionId = task.currentSessionId?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let boundSession = currentSessionId.flatMap { sessionId in
-            sessions.first(where: { $0.id == sessionId })
-        }
-            ?? sessions
-                .filter { $0.taskId == task.id && $0.archived != true }
-                .max(by: { $0.updatedAt < $1.updatedAt })
+        let currentSessionId = task.logicalSessionId
+        let boundSession = ConsoleTaskSelectionPolicy.session(for: task, in: sessions)
 
         return Self.resolve(hasBinding: currentSessionId?.isEmpty == false || boundSession != nil,
             sessionExecutionStatus: boundSession?.executionTaskStatus.rawValue,

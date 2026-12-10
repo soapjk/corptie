@@ -66,7 +66,7 @@ struct CorptieTaskCardStatusTests {
         ) == .paused)
     }
 
-    @Test func findsTheLatestLiveTaskSessionBeforeTheTaskBindingSnapshotCatchesUp() {
+    @Test func missingLogicalOwnerDoesNotAdoptAnotherExecution() {
         let task = makeCorptieTask(currentSessionId: nil, executionStatus: "idle")
         let older = makeCorptieTaskSession(
             id: "session:older",
@@ -82,7 +82,7 @@ struct CorptieTaskCardStatusTests {
         #expect(CorptieTaskBoundSessionActivity.resolve(
             task: task,
             sessions: [older, latest]
-        ) == .processing)
+        ) == .noSession)
     }
 
     @Test func projectActivityIncludesOnlyProjectsWithProcessingTasks() {
@@ -122,7 +122,7 @@ struct CorptieTaskCardStatusTests {
 }
 
 private func makeCorptieTask(currentSessionId: String?, executionStatus: String?) -> CorptieTask {
-    CorptieTask(
+    var value = CorptieTask(
         id: "task:one",
         projectId: "project:one",
         title: "CorptieTask",
@@ -137,6 +137,8 @@ private func makeCorptieTask(currentSessionId: String?, executionStatus: String?
         createdAt: "2026-08-19T00:00:00Z",
         updatedAt: "2026-08-19T00:00:00Z"
     )
+    value.logicalSessionId = currentSessionId.map { "logical:" + $0 }
+    return value
 }
 
 private func makeCorptieTaskSession(
@@ -144,7 +146,7 @@ private func makeCorptieTaskSession(
     status: TaskStatus,
     updatedAt: String = "2026-08-19T00:00:00Z"
 ) -> TaskSession {
-    TaskSession(
+    var value = TaskSession(
         id: id,
         title: id,
         agent: "Agent",
@@ -167,4 +169,6 @@ private func makeCorptieTaskSession(
         external: nil,
         actions: nil,
     )
+    value.logicalSessionId = "logical:" + id
+    return value
 }

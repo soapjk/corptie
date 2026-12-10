@@ -881,7 +881,7 @@ export class ArtifactService {
       this.store.updateArtifactContentOperation(prepared.operationId, "completed");
       const created = this.store.getArtifact(artifactId);
       this.#indexArtifact(created);
-      return { ...this.present(created), idempotentReplay: false };
+      return { ...this.present(created), referenceId, idempotentReplay: false };
     } catch (error) {
       yield { kind: "rollback", prepared, error };
       const raced = this.store.getArtifactWorkerCreateOperation(context.sessionId, idempotencyKey);
@@ -914,7 +914,7 @@ export class ArtifactService {
       || reference.revokedAt != null) {
       throw artifactError("ARTIFACT_IDEMPOTENCY_STATE_INVALID", "Stored Worker Artifact operation is incomplete or outside its authoritative scope.", 409);
     }
-    return { ...this.present(artifact), idempotentReplay: true };
+    return { ...this.present(artifact), referenceId: reference.referenceId, idempotentReplay: true };
   }
 
   async importLocalFile(contextInput, input = {}) {

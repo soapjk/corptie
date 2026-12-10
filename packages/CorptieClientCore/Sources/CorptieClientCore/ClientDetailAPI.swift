@@ -22,8 +22,8 @@ public struct ClientDetailAPI: Sendable {
     public var coordinationWorktrees: ClientSessionWorktreeAPI {
         .init(transport: transport, route: route == .desktop ? .desktop : .pairedDevice)
     }
-    public func coordinationStartup(sessionID: String) -> ClientTaskStartupAPI {
-        .init(transport: transport, route: route == .desktop ? .desktop : .paired, sourceSessionId: sessionID)
+    public func coordinationStartup(sessionID: String, targetLogicalSessionID: String? = nil) -> ClientTaskStartupAPI {
+        .init(transport: transport, route: route == .desktop ? .desktop : .paired, sourceSessionId: sessionID, logicalSessionID: targetLogicalSessionID)
     }
     public var actionTransport: ClientDetailActionAPI {
         ClientDetailActionAPI(transport: transport, route: route, negotiation: negotiation)
@@ -40,11 +40,11 @@ public struct ClientDetailAPI: Sendable {
         request.timeoutInterval = events ? 35 : 15
         return request
     }
-    public func verificationRecords(taskID: String, instructionID: String, before: String? = nil) async throws -> ClientVerificationRunPage {
+    public func verificationRecords(logicalSessionID: String?, instructionID: String, before: String? = nil) async throws -> ClientVerificationRunPage {
         let prefix = route == .desktop ? [] : ["client", "v1"]
         var query = [URLQueryItem(name: "instructionId", value: instructionID)]
         if let before { query.append(URLQueryItem(name: "before", value: before)) }
-        var request = try transport.endpoint.request(path: prefix + ["tasks", taskID, "verification-budgets"], query: query)
+        var request = try transport.endpoint.request(path: prefix + ["sessions", try ClientSessionOwnershipContract.requireLogicalID(logicalSessionID), "verification-budgets"], query: query)
         request.timeoutInterval = 15
         let (data, _) = try await transport.data(for: request)
         return try JSONDecoder().decode(ClientVerificationRunPage.self, from: data)

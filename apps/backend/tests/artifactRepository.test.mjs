@@ -1,4 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
+import { artifactSchemaSql } from "../src/store/migrations/artifactSchemaSql.mjs";
+import { ArtifactReferenceAuthorizer } from "../src/application/artifactAuthorization.mjs";
 import { ArtifactRepository } from "../src/store/repositories/artifactRepository.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -59,5 +61,36 @@ test("required context references exclude optional and revoked rows before proje
     const repo = new ArtifactRepository({ selectAll: (sql, args) => db.prepare(sql).all(...args) });
     assert.deepEqual(repo.listArtifactReferences({ taskId: "task:one", requiredOnly: true }).map(r => r.referenceId), ["needed"]);
     assert.equal(repo.listArtifactReferences({ taskId: "task:one" }).length, 2);
+  } finally { db.close(); }
+});
+
+
+test("body authorization joins exact reference and version in one read without writes", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec("PRAGMA foreign_keys=OFF; CREATE TABLE projects(id TEXT PRIMARY KEY); CREATE TABLE tasks(id TEXT PRIMARY KEY)");
+    db.exec(artifactSchemaSql.split("CREATE TABLE IF NOT EXISTS task_file_references")[0]);
+    db.exec(`INSERT INTO artifacts(artifact_id,project_id,title,visibility,created_by_actor_id,created_at,updated_at)
+      VALUES('a','p','Image','project_private','actor','now','now');
+      INSERT INTO artifact_versions(artifact_id,version,byte_length,created_by_actor_id,created_at)
+      VALUES('a',1,4,'actor','now');
+      INSERT INTO artifact_references(reference_id,artifact_id,project_id,relation,version_policy,pinned_version,authorized_by_actor_id,authorized_at)
+      VALUES('r','a','p','handoff','fixed',1,'actor','now')`);
+    let reads = 0;
+    const repository = new ArtifactRepository({ selectOne(sql, args) {
+      reads++;
+      return db.prepare(sql).get(...args);
+    } });
+    const authorizer = new ArtifactReferenceAuthorizer({ store: repository });
+    const request = { artifactId: "a", referenceId: "r", version: 1 };
+    const context = { kind: "local_user" };
+    const changes = db.prepare("SELECT total_changes() AS count").get().count;
+    assert.equal(authorizer.authorize(context, request).version.byteLength, 4);
+    assert.equal(reads, 1);
+    assert.equal(db.prepare("SELECT total_changes() AS count").get().count, changes);
+    assert.throws(() => authorizer.authorize(context, { ...request, version: 2 }), { code: "ARTIFACT_VERSION_NOT_PINNED" });
+    assert.throws(() => authorizer.authorize(context, { ...request, referenceId: "foreign" }), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
+    db.exec("UPDATE artifact_references SET revoked_at='later' WHERE reference_id='r'");
+    assert.throws(() => authorizer.authorize(context, request), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
   } finally { db.close(); }
 });

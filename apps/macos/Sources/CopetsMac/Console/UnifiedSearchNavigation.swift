@@ -72,12 +72,22 @@ extension UnifiedConsoleView {
             return
         }
         if hit.kind == "task" {
-            let (data, response) = try await URLSession.shared.data(from: backendClient.baseURL.appending(path: "tasks/\(hit.resourceId)"))
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw BackendError.message(L10n("This Task no longer exists.")) }
+            let transport = BackendTransport(endpoint: try BackendEndpoint(backendClient.baseURL))
+            let request = try transport.endpoint.request(path: ClientSessionOwnershipContract.historicalTaskPath(hit.resourceId, paired: false))
+            let (data, _) = try await transport.data(for: request)
+            let target = try JSONDecoder().decode(ClientHistoricalTaskSession.self, from: data)
+            guard target.schemaVersion == 1, target.taskId == hit.resourceId else { throw ClientConnectionError.invalidResponse }
+            let owner = try ClientSessionOwnershipContract.requireLogicalID(target.logicalSessionId)
+            let known = (backendClient.sessions + backendClient.archivedSessions).first {
+                $0.logicalSessionId == owner || $0.external?.logicalSessionId == owner
+            }
+            let historicalID = target.historicalSessionId ?? known?.id ?? owner
+            var session = known
+            if session == nil { session = await backendClient.loadArchivedSession(id: historicalID) }
             try Task.checkCancellation()
-            let task = try JSONDecoder().decode(CorptieTask.self, from: data)
-            AppStateStore.shared.acceptCorptieTask(task)
-            openTask(task, session: nil)
+            guard let session else { throw BackendError.message(L10n("This conversation no longer exists.")) }
+            isShowingWorkerArchive = isArchivedWorkerSession(session)
+            selectSessionAfterHighlight(session)
         } else if hit.kind == "project" || hit.kind == "work" {
             let (data, response) = try await URLSession.shared.data(from: backendClient.baseURL.appending(path: "projects/\(hit.resourceId)"))
             guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw BackendError.message(L10n("This Project no longer exists.")) }

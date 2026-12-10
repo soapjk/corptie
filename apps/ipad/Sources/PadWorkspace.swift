@@ -620,7 +620,7 @@ final class PadWorkspace {
         }
         do {
             let api = ClientTaskHierarchyAPI(transport: try await connection.transport(), surface: .pairedDevice)
-            let page = try await api.page(projectID: parent.projectId, parentTaskID: parent.id,
+            let page = try await api.page(projectID: parent.projectId, parentLogicalSessionID: try ClientSessionOwnershipContract.requireLogicalID(parent.logicalSessionId),
                 cursor: more ? taskChildrenCursors[parent.id] : nil, includeArchived: true)
             guard !Task.isCancelled, taskChildrenRequests[parent.id] == token,
                   scope == "\(connection.automationNotificationScope)|\(connection.address)",
@@ -832,7 +832,7 @@ final class PadWorkspace {
         guard cancellingQueuedMessages.insert(key).inserted else { return }
         defer { cancellingQueuedMessages.remove(key) }
         let server = connection.serverID
-        let routedID = capabilities?.sessionId ?? sessionID
+        let routedID = detailSession(sessionID)?.logicalSessionId ?? capabilities?.sessionId ?? sessionID
         let revision = lastTimelineRevision
         do {
             let api = ClientSessionAPI(transport: try await connection.transport())
@@ -1156,7 +1156,7 @@ final class PadWorkspace {
 
     func rememberOpenedMobileTask(_ connection: PadConnection, sessionID: String) {
         guard let task = tasks.first(where: {
-            (sessionIDByTaskID[$0.id] ?? $0.currentSessionId) == sessionID
+            (sessionIDByTaskID[$0.id] ?? $0.logicalSessionId) == sessionID
         }) else { return }
         lastOpenedMobileTaskID = task.id
         lastOpenedMobileTaskScope = connection.serverID + "|" + (connection.deviceID ?? "")
@@ -1166,7 +1166,7 @@ final class PadWorkspace {
         guard lastOpenedMobileTaskScope == connection.serverID + "|" + (connection.deviceID ?? ""),
               let taskID = lastOpenedMobileTaskID,
               let task = tasks.first(where: { $0.id == taskID }), task.deletionStatus == nil,
-              let sessionID = sessionIDByTaskID[taskID] ?? task.currentSessionId,
+              let sessionID = sessionIDByTaskID[taskID] ?? task.logicalSessionId,
               !sessionIsKnownUnavailable(sessionID) else { return nil }
         return sessionID
     }
@@ -1312,11 +1312,11 @@ final class PadWorkspace {
             latestSessionActivityByProject[projectID] = max(latestSessionActivityByProject[projectID] ?? "", timestamp)
         }
         for task in tasks {
-            let matches = task.currentSessionId == sessionID
-                || normalizedSessionID(task.currentSessionId ?? "") == normalized
+            let matches = task.logicalSessionId == sessionID
+                || normalizedSessionID(task.logicalSessionId ?? "") == normalized
                 || sessionIDByTaskID[task.id] == sessionID
                 || normalizedSessionID(sessionIDByTaskID[task.id] ?? "") == normalized
-                || (session?.taskId == task.id)
+                || (task.logicalSessionId != nil && session?.logicalSessionId == task.logicalSessionId)
             if matches {
                 latestSessionActivityByTask[task.id] = max(latestSessionActivityByTask[task.id] ?? "", timestamp)
                 latestSessionActivityByProject[task.projectId] = max(latestSessionActivityByProject[task.projectId] ?? "", timestamp)
@@ -1842,7 +1842,7 @@ final class PadWorkspace {
         logicalSessionAliases = ClientDetailNavigationPolicy.sessionAliases(sessions.map { (id: $0.id, logicalID: $0.logicalSessionId) })
         tasksByProject = Dictionary(grouping: tasks.filter { task in
             guard (task.sessionPurpose ?? .ordinary) == .ordinary, !task.archived && task.lifecycleState != "done" else { return false }
-            if let sessionID = task.currentSessionId, !sessionID.isEmpty,
+            if let sessionID = task.logicalSessionId, !sessionID.isEmpty,
                sessionCursor == nil && detailSession(sessionID) == nil {
                 return false
             }
@@ -1877,8 +1877,8 @@ final class PadWorkspace {
             }
         }
         for task in tasks {
-            let bindingID = task.currentSessionId?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let bound = bindingID.flatMap { detailSession($0) } ?? latestByTask[task.id]
+            let bindingID = task.logicalSessionId?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let bound = bindingID.flatMap { detailSession($0) }
             if let sessionID = bound?.id ?? bindingID, !sessionID.isEmpty {
                 resolvedSessionIDs[task.id] = sessionID
                 let recorded = effectiveRecordedFormalMessageActivity(for: sessionID)
@@ -2148,7 +2148,7 @@ final class PadWorkspace {
             let api = ClientSessionAPI(transport: try await connection.transport())
             guard !Task.isCancelled, selection == id, generation == timelineGeneration,
                   presentationScope(connection) == scope else { return }
-            async let usage: Void = loadUsage(api, sessionID: id, routedID: capabilities?.sessionId ?? id, generation: generation, connection: connection)
+            async let usage: Void = loadUsage(api, sessionID: id, routedID: detailSession(id)?.logicalSessionId ?? capabilities?.sessionId ?? id, generation: generation, connection: connection)
             async let catalog: Void = loadMissingCommandCatalog(connection)
             async let composer: Void = loadComposerPresentation(connection)
             _ = await (usage, catalog, composer)
@@ -2186,7 +2186,7 @@ final class PadWorkspace {
         do {
             let api = ClientSessionAPI(transport: try await connection.transport())
             guard selection == id, !Task.isCancelled else { return }
-            await loadUsage(api, sessionID: id, routedID: capabilities?.sessionId ?? id, generation: generation)
+            await loadUsage(api, sessionID: id, routedID: detailSession(id)?.logicalSessionId ?? capabilities?.sessionId ?? id, generation: generation)
             if selection == id { saveResidentState(for: id) }
         } catch { }
     }
@@ -2244,7 +2244,7 @@ final class PadWorkspace {
 
     func loadCommandCatalog(_ connection: PadConnection) async {
         guard let id = selection else { return }
-        let routedID = capabilities?.sessionId ?? id
+        let routedID = detailSession(id)?.logicalSessionId ?? capabilities?.sessionId ?? id
         let scope = presentationScope(connection)
         let generation = timelineGeneration
         do {
@@ -2285,7 +2285,7 @@ final class PadWorkspace {
             guard !Task.isCancelled, selection == id, presentationScope(connection) == scope else { return }
         }
         guard !Task.isCancelled, selection == id, presentationScope(connection) == scope else { return }
-        let routedID = capabilities?.sessionId ?? id
+        let routedID = detailSession(id)?.logicalSessionId ?? capabilities?.sessionId ?? id
         composerGeneration += 1
         let generation = composerGeneration
         configuringComposer = true
@@ -2321,7 +2321,10 @@ final class PadWorkspace {
             return
         }
         guard let id = selection, pending == nil, importingImagesForSession != id else { return }
-        let routedID = capabilities?.sessionId ?? id
+        guard let routedID = try? ClientSessionOwnershipContract.requireLogicalID(detailSession(id)?.logicalSessionId) else {
+            status = "会话归属数据需要更新，消息仍保留在草稿中。"
+            return
+        }
         let text = suggestedReply ?? (drafts[id] ?? "")
         let images = suggestedReply == nil ? (draftImages[id] ?? []) : []
         let mentions = suggestedReply == nil

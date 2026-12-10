@@ -90,7 +90,7 @@ struct PadConversationShortcuts: View {
                     ScrollView {
                         TaskExecutionChecklist(plan: plan, columns: 1, canEdit: connection.connected && plan.continuation != nil) { command in
                             _ = try await ClientExecutionChecklistAPI(transport: try await connection.transport(),
-                                route: .pairedDevice).update(taskID: taskID, command: command)
+                                route: .pairedDevice).update(logicalSessionID: plan.logicalSessionId, command: command)
                         }
                     }.frame(maxHeight: 260).fixedSize(horizontal: false, vertical: true)
                 }
@@ -99,7 +99,7 @@ struct PadConversationShortcuts: View {
                     ScrollView {
                         LazyVStack(alignment: .leading) {
                             ForEach(children, id: \.id) { child in
-                                let target = workspace.sessionIDByTaskID[child.id] ?? child.currentSessionId
+                                let target = workspace.sessionIDByTaskID[child.id] ?? child.logicalSessionId
                                 Button(child.title) {
                                     if let target { close(); workspace.selection = target }
                                 }.disabled(target == nil)

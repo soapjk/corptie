@@ -1,0 +1,229 @@
+import Foundation
+
+/// Coordinated maintenance-window contract. Task IDs remain historical resources;
+/// they never select the owner of a new command. No client-side legacy lookup on writes.
+public enum ClientSessionOwnershipContract {
+    public static let version = 1
+    public static func requireLogicalID(_ value: String?) throws -> String {
+        guard let value, (value.hasPrefix("logical:") || value.hasPrefix("session:")), value.count > 8 else {
+            throw ClientServiceFailure(statusCode: 409, code: "SESSION_OWNERSHIP_UPGRADE_REQUIRED",
+                message: "会话归属数据需要更新，草稿和原请求已保留。")
+        }
+        return value
+    }
+    public static func path(_ logicalSessionID: String?, operation: String, paired: Bool) throws -> [String] {
+        (paired ? ["client", "v1"] : []) + ["sessions", try requireLogicalID(logicalSessionID), operation]
+    }
+    /// GET only. The server checks access before returning logicalSessionId and
+    /// historicalSessionId. Resolving a historical link never authorizes mutation.
+    public static func historicalTaskPath(_ taskID: String, paired: Bool) -> [String] {
+        (paired ? ["client", "v1"] : []) + ["history", "tasks", taskID, "session"]
+    }
+}
+
+public struct ClientHistoricalTaskSession: Decodable, Sendable {
+    public let schemaVersion: Int
+    public let taskId: String
+    public let logicalSessionId: String
+    public let historicalSessionId: String?
+}
+
+extension ClientSessionOwnershipContract {
+    /// Integration metadata for the backend owner. Prefix paired routes with
+    /// /client/v1. All IDs in :logicalSessionId are canonical; no Task lookup.
+    /// Existing response resource IDs and receipt keys are preserved. These are
+    /// wire contracts, not assertions that the matching server is deployed.
+    public struct Endpoint: Sendable {
+        public let method: String
+        public let route: String
+        public let requestFields: [String]
+        public let responseFields: [String]
+        public let consumers: [String]
+    }
+    public static let endpoints: [Endpoint] = [
+        .init(method: "GET", route: "sessions/:logicalSessionId/management", requestFields: [],
+              responseFields: ["schemaVersion", "logicalSessionId", "routingVersion", "task", "agents", "priorities", "actions"],
+              consumers: ["ClientSessionAPI.taskManagement", "PadEntityMenus"]),
+        .init(method: "PATCH", route: "sessions/:logicalSessionId/management",
+              requestFields: ["title", "priority", "lifecycleState", "mainAgentId", "autoTitleEnabled", "coordinationEnabled"],
+              responseFields: ["id", "logicalSessionId", "projectId", "title", "lifecycleState", "executionStatus"],
+              consumers: ["EntityAPIClient.updateCorptieTask"]),
+        .init(method: "POST", route: "sessions/:logicalSessionId/:command",
+              requestFields: ["requestId", "command-specific fields from ClientTaskUpdate/Archive/Deletion"],
+              responseFields: ["schemaVersion", "requestId", "sessionId", "kind", "status", "errorCode", "updatedAt", "entityResult"],
+              consumers: ["ClientSessionAPI.taskCommand", "PadProjectOutline", "PadEntityMenus"]),
+        .init(method: "GET", route: "sessions/:logicalSessionId/deletion", requestFields: [],
+              responseFields: ["schemaVersion", "logicalSessionId", "taskId", "status", "risks", "blockers", "artifacts", "worktree"],
+              consumers: ["ClientSessionAPI.taskDeletionPlan", "EntityAPIClient"]),
+        .init(method: "GET", route: "projects/:projectId/session-hierarchy",
+              requestFields: ["parentLogicalSessionId", "cursor", "limit", "q", "includeCompleted", "includeArchived"],
+              responseFields: ["schemaVersion", "scope.projectId", "scope.parentLogicalSessionId", "scope.mode", "scope.queryHash", "tasks[].logicalSessionId", "ancestors", "hasMore", "nextCursor"],
+              consumers: ["ClientTaskHierarchyAPI.page", "ClientSessionWorktreeAPI.prepareHierarchy", "PadWorkspace.loadChildren"]),
+        .init(method: "GET", route: "sessions/:logicalSessionId/integration-acceptance", requestFields: [],
+              responseFields: ["TaskIntegrationAcceptanceStatus", "parentLogicalSessionId", "hierarchyRevision", "bindingRevision"],
+              consumers: ["ConversationIntegrationAcceptance"]),
+        .init(method: "POST", route: "sessions/:logicalSessionId/integration-acceptance-intents",
+              requestFields: ["requestId", "expectedHierarchyRevision", "expectedBindingRevision"],
+              responseFields: ["TaskIntegrationUserApproval", "parentLogicalSessionId", "intentId", "snapshotId", "confirmationToken", "expiresAt"],
+              consumers: ["ClientTaskHierarchyAPI.prepareManualAcceptance"]),
+        .init(method: "POST", route: "sessions/:logicalSessionId/integration-acceptance-confirmations",
+              requestFields: ["requestId", "snapshotId", "confirmationToken", "acknowledgedAutomatedFailure"],
+              responseFields: ["TaskIntegrationAcceptanceStatus"], consumers: ["ClientTaskHierarchyAPI.confirmManualAcceptance"]),
+        .init(method: "POST", route: "sessions/:logicalSessionId/integration-snapshots",
+              requestFields: ["requestId", "expectedHierarchyRevision", "expectedBindingRevision"],
+              responseFields: ["TaskIntegrationSnapshot"], consumers: ["ClientTaskHierarchyAPI.captureIntegrationSnapshot"]),
+        .init(method: "GET/POST", route: "sessions/:logicalSessionId/startup-recovery",
+              requestFields: ["startupOperationId (POST only)"], responseFields: ["ClientTaskStartup", "logicalSessionId"],
+              consumers: ["ClientTaskStartupAPI"]),
+        .init(method: "GET/POST", route: "sessions/:logicalSessionId/child-delivery",
+              requestFields: ["action", "startupId", "operationId"], responseFields: ["ClientChildDeliveryStatus", "batchId", "operationId"],
+              consumers: ["ClientTaskStartupAPI.deliveryStatus/requestReclamation"]),
+        .init(method: "GET", route: "sessions/:logicalSessionId/artifacts",
+              requestFields: ["limit", "offset", "includeTotal"], responseFields: ["artifacts", "nextOffset", "totalCount (only if requested)"],
+              consumers: ["ArtifactAPIClient.refresh/loadMore"]),
+        .init(method: "POST", route: "sessions/:logicalSessionId/artifacts/:artifactId/publish",
+              requestFields: ["version", "referenceId", "idempotencyKey", "content", "mimeType"],
+              responseFields: ["artifact", "version", "reference", "referenceId", "idempotentReplay"],
+              consumers: ["ArtifactAPIClient.publish"]),
+        .init(method: "GET", route: "history/tasks/:taskId/session", requestFields: [],
+              responseFields: ["schemaVersion", "taskId", "logicalSessionId", "historicalSessionId"],
+              consumers: ["ClientSessionAPI.historicalTaskSession", "PadConversationInspector resource.open(task)"])
+    ]
+}
+
+extension ClientSessionOwnershipContract {
+    /// Canonical tool gateway requirements for the coordinated backend change.
+    /// The authenticated invocation owns these identities; arguments cannot pick
+    /// a different caller. New calls do not resolve Task aliases.
+    public static let toolAuthorityFields = ["logicalSessionId", "providerBindingId", "routingVersion"]
+    public static let toolConsumers: [String: [String]] = [
+        "artifactDynamicTools.mjs": ["corptie_artifact_create", "corptie_artifact_publish_version", "corptie_artifact_get", "corptie_artifact_transfer", "corptie_artifact_reference"],
+        "executionChecklistService.mjs": ["corptie_execution_checklist_manage"],
+        "verification": ["corptie_verification"],
+        "collaboration": ["corptie_child_deliver", "corptie_child_reclaim", "corptie_collaboration_channel_open", "corptie_collaboration_message_send"],
+        "integration": ["corptie_task_capture_integration"]
+    ]
+    // Backend invariants: resolve ownership once from authenticated invocation;
+    // compare bindingId+routingVersion again inside the existing write transaction.
+    // Shadows may read only through their delegated audience. Keep original plan,
+    // budget, request, delivery, operation and approval IDs and receipt keys.
+    // Offline retry reauthorizes against the current route with the original key;
+    // equal key + unequal content is a conflict, never a replacement write.
+    // Attachment authorization joins artifact/reference/fixed version once. The
+    // message stores referenceId in its original INSERT; no per-message lookup.
+    // A project-shared artifact keeps its existing audience. History resolution
+    // is GET-only and does not grant a live write capability.
+}
+
+extension ClientSessionOwnershipContract {
+    /// Additional existing consumer commands. Preserve the original resource
+    /// payloads; only the route selects ownership. Paired requests still require
+    /// device scope, local requests require authenticated caller scope, and both
+    /// reauthorize mutations inside the transaction. Body sourceSessionId is
+    /// provenance, never permission to impersonate the authenticated caller.
+    public static let remainingEndpoints: [Endpoint] = [
+        .init(method: "POST", route: "sessions/:logicalSessionId/actions/delete",
+              requestFields: ["mode", "deleteWorktree", "artifactDisposition", "stopRunning", "cancelStartup", "deleteAssociatedTasks", "cancelIntegration", "idempotencyKey", "acknowledgeDataLoss"],
+              responseFields: ["existing deletion receipt and operation status"],
+              consumers: ["EntityAPIClient.deleteCorptieTask"]),
+        .init(method: "POST", route: "sessions/:logicalSessionId/completion-intents",
+              requestFields: ["requestId", "interactionId", "uiSurface", "displayedTaskId", "displayedTaskTitle", "displayedAcceptanceStatus (desktop)"],
+              responseFields: ["logicalSessionId", "taskId", "intentToken", "requestId"],
+              consumers: ["EntityAPIClient.issueCorptieTaskCompletionIntent", "ClientTaskHierarchyAPI.prepareChildAcceptance"]),
+        .init(method: "POST", route: "sessions/:logicalSessionId/confirm-completion",
+              requestFields: ["intentToken", "requestId", "idempotencyKey"],
+              responseFields: ["task", "childDelivery"],
+              consumers: ["EntityAPIClient.confirmCorptieTaskCompletion", "ClientTaskHierarchyAPI.acceptChild"]),
+        .init(method: "POST", route: "sessions/:logicalSessionId/actions/restore",
+              requestFields: [], responseFields: ["existing EntityCorptieTaskRestoreResult"],
+              consumers: ["EntityAPIClient.restoreCorptieTaskExecution"]),
+        .init(method: "GET/POST", route: "sessions/:logicalSessionId/worktree[/reclaim]",
+              requestFields: [], responseFields: ["CorptieTaskWorktreeStatus"],
+              consumers: ["EntityAPIClient.worktreeStatus/reclaimWorktree"]),
+        .init(method: "POST", route: "sessions/:logicalSessionId/reject-acceptance",
+              requestFields: [], responseFields: ["CorptieTask"],
+              consumers: ["EntityAPIClient.rejectCorptieTaskAcceptance"]),
+        .init(method: "PUT", route: "sessions/:logicalSessionId/acceptance-assessment",
+              requestFields: ["sourceSessionId", "results"], responseFields: ["CorptieTask"],
+              consumers: ["EntityAPIClient acceptance assessment"]),
+        .init(method: "POST", route: "sessions/:logicalSessionId/revisions",
+              requestFields: ["expectedRevision", "createdBySessionId", "executionSummary", "next.title", "sourceMessageId"],
+              responseFields: ["CorptieTaskRevisionEnvelope"],
+              consumers: ["EntityAPIClient.reviseCorptieTask"]),
+        .init(method: "POST", route: "sessions/:logicalSessionId/start",
+              requestFields: ["ProjectSessionStartRequest (resource taskId retained)", "idempotencyKey"],
+              responseFields: ["existing Session launch receipt"],
+              consumers: ["EntityAPIClient.createSession"]),
+        .init(method: "GET/POST", route: "sessions/:logicalSessionId/child-deliveries",
+              requestFields: ["cursor", "preview=history", "action=reconcile_history (POST)", "requestIds (POST)"],
+              responseFields: ["items[].logicalSessionId", "items[].taskId", "items[].operationId", "nextCursor", "results[].id/handled/reason (POST)"],
+              consumers: ["ClientTaskHierarchyAPI childDeliveries/reclamationHistory/reconcileHistory"]),
+        .init(method: "GET/POST", route: "sessions/:logicalSessionId/child-delivery",
+              requestFields: ["preview=artifacts", "action=retry_review|request_reclamation", "dispatchId", "parentLogicalSessionId"],
+              responseFields: ["logicalSessionId", "parentLogicalSessionId", "taskId", "parentTaskId", "operation", "retryReviewId", "canPreviewArtifacts", "counts", "deliverables"],
+              consumers: ["ConversationChildDelivery", "CoordinationBlockerActions"]),
+        .init(method: "GET/POST", route: "sessions/:logicalSessionId/execution-checklist",
+              requestFields: ["planId", "ExecutionChecklistCommand (original operationId, item IDs, expectedRevision)"],
+              responseFields: ["checklist.logicalSessionId", "checklist.taskId (historical resource)", "checklist", "writesAllowed"],
+              consumers: ["ClientExecutionChecklistAPI", "TaskExecutionChecklistDetailCard", "PadComposer", "PadInspectorResources", "CorptieMobileApp"]),
+        .init(method: "GET", route: "sessions/:logicalSessionId/verification-budgets",
+              requestFields: ["instructionId", "before"], responseFields: ["budgets", "ClientVerificationRunPage"],
+              consumers: ["ClientVerificationBudgetAPI", "ClientDetailAPI.verificationRecords"]),
+        .init(method: "POST", route: "sessions/:logicalSessionId/verification-budgets/:instructionId/:extendOrStop",
+              requestFields: ["requestId", "amount"], responseFields: ["budget"],
+              consumers: ["ClientVerificationBudgetAPI.update"]),
+        .init(method: "GET", route: "desktop/creation-operations/:operationId",
+              requestFields: [], responseFields: ["logicalSessionId", "status", "canRetry", "startupOperationId", "error"],
+              consumers: ["UnifiedCreationService.recoverTaskIfSafe"]),
+        .init(method: "POST", route: "existing creation routes (desktop/tasks/create, sessions/:source/tasks, tasks)",
+              requestFields: ["parentLogicalSessionId replaces parentTaskId", "original creation fields, requestId/idempotencyKey"],
+              responseFields: ["taskResult.logicalSessionId", "session.logicalSessionId", "original receipt"],
+              consumers: ["UnifiedCreationService", "ClientTaskCreation", "EntityAPIClient.createCorptieTask"]),
+        .init(method: "POST", route: "projects/:projectId/artifacts",
+              requestFields: ["logicalSessionId replaces boundTaskId for session-owned create/import", "original content/importPath/title/visibility"],
+              responseFields: ["original ArtifactImportEnvelope/ProjectArtifact"],
+              consumers: ["ArtifactAPIClient.create/importFile"]),
+        .init(method: "GET", route: "history/tasks/:taskId[/snapshots]",
+              requestFields: [], responseFields: ["original task resource / snapshots"],
+              consumers: ["EntityAPIClient.task/taskSnapshots"])
+    ]
+
+    /// Static call accounting, not SQL measurements. No new per-message lookup.
+    /// Migrating the server implementation is required before these consumers ship.
+    public static let databaseCallAccounting: [String: String] = [
+        "consumer route substitutions": "SQL +0 reads/+0 writes in consumer code; one existing HTTP command remains one command; server counts pending unified verification",
+        "EntityAPIClient.createSession": "removed one preliminary history Task GET; uses existing inventory ownership; server SELECT savings not measured",
+        "historical navigation": "one authorized history resolver GET per explicit old Task link; zero resolver calls for new commands",
+        "creation recovery": "one original operation receipt GET replaces Task startup GET; no new ID mapping query; same retry key",
+        "artifact authorization": "existing prepared shared backend diff replaces 3 SELECT with 1 indexed joined SELECT: static -2 reads/+0 writes; not measured",
+        "screenshot ownership": "target -2 reads/+0 writes, in-transaction binding check retained; migration owner must implement and measure",
+        "message referenceId": "target +0 SQL by original message INSERT; migration owner must integrate and measure"
+    ]
+}
+
+
+// Shared backend edits already present in this worktree, reserved for the
+// migration owner to integrate (consumer work must not rewrite these files):
+// store/repositories/artifactRepository.mjs: getArtifactAuthorizationRecords
+// joins artifact + reference + fixed version, preserving existing row mappers.
+// application/artifactAuthorization.mjs: consumes that joined result and keeps
+// missing/revoked/pin-mismatch outcomes. Audience/hash transaction work remains
+// the migration owner's responsibility.
+// store/storeRepositoryDelegates.mjs, store/storeDomainContract.mjs,
+// store/queryCachePolicy.mjs: register the same read method and cache domain.
+// application/artifactService.mjs: createWorkerDatabaseSteps fresh/replay result
+// includes the existing referenceId; receipt/attachment write counts unchanged.
+// tests/artifactRepository.test.mjs, tests/artifactService.test.mjs: added joined
+// authorization and idempotent reference replay/conflict cases; NOT executed.
+//
+// Additional wire fields required by consumer code:
+// - Resource read query/export command: contentHash; reject a version/hash
+//   mismatch. ClientResourceAPI validates returned artifactId/version/hash.
+// - Image import result/message image payload: referenceId/artifactId/version/
+//   contentHash retained by ClientImportedImage and LoopbackMessageSender.
+// - Inventory/detail/timeline/creation receipts: logicalSessionId separately
+//   from preserved Task resource IDs, bindingId/routingVersion on Session.
+// - Existing deletion options, titleSessionId and completion intent provenance
+//   remain accepted and validated; a simple tombstone is not the deletion flow.
+// - Management task DTO must retain updatedAt/executionStatus and original id;
+//   hierarchy returns original id/parentTaskId plus canonical ownership fields.

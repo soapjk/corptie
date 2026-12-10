@@ -60,7 +60,7 @@ struct PadEntityCommandTests {
 
     private func archive(_ state: PadEntityCommandState, _ connection: PadConnection) async -> ClientCommandReceipt? {
         await state.run(connection, target: .task("task:a"), kind: "task_archive", label: "归档 Task") { api, requestID in
-            try await api.taskCommand(taskId: "task:a", command: .archive, body: ClientTaskArchive(requestId: requestID, archived: true))
+            try await api.taskCommand(logicalSessionID: "logical:a", command: .archive, body: ClientTaskArchive(requestId: requestID, archived: true))
         }
     }
 
@@ -76,7 +76,7 @@ struct PadEntityCommandTests {
         #expect(state.outcome?.status == "completed")
         #expect(state.outcome?.result?.archived == true)
         #expect(state.notice == "归档 Task已完成。")
-        #expect(EntityProtocol.lastPath == "/client/v1/tasks/task:a/archive")
+        #expect(EntityProtocol.lastPath == "/client/v1/sessions/logical:a/archive")
         #expect(PadEntityCommandState(connection: connection, defaults: defaults).pending == nil)
     }
 

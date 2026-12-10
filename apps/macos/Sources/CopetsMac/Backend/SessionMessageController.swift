@@ -124,8 +124,9 @@ final class SessionMessageController {
                 let requestStartedAtMs = SessionMessageLatencyTrace.nowMs
                 latencyTrace.log(stage: "request_sent", requestStartedAtMs: requestStartedAtMs)
                 let (data, response) = try await messageSender.submitMessage(baseURL: baseURL, sessionID: session.id,
+                    logicalSessionID: try ClientSessionOwnershipContract.requireLogicalID(session.logicalSessionId ?? session.external?.logicalSessionId),
                     messageID: messageID, deliveryID: deliveryID, text: trimmed,
-                    managedImages: images.map { ($0.managedPath, $0.originalPath) }, images: outgoingImages,
+                    managedImages: images.map { ($0.managedPath, $0.originalPath) }, images: outgoingImages, managedReferences: images,
                     mentions: mentions.map { ClientDraftMention(targetType: $0.targetType.rawValue,
                         targetId: $0.targetId, displayName: $0.displayName) },
                     choice: isChoiceSelection, ordinary: presentsAcknowledgedUserMessage, freshlyAllocated: true,

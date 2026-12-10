@@ -27,18 +27,18 @@ struct ChildDeliveryTests {
                 #expect(body["requestId"] as? String == "user_click_123")
                 let response: String
                 if url.path.hasSuffix("completion-intents") {
-                    #expect(url.path == prefix + "/tasks/task:c/completion-intents")
+                    #expect(url.path == prefix + "/sessions/logical:child/completion-intents")
                     #expect(body["displayedTaskTitle"] as? String == "Child")
-                    response = #"{"intentToken":"fixed-token","requestId":"user_click_123","taskId":"task:c"}"#
+                    response = #"{"logicalSessionId":"logical:child","intentToken":"fixed-token","requestId":"user_click_123","taskId":"task:c"}"#
                 } else {
-                    #expect(url.path == prefix + "/tasks/task:c/confirm-completion")
+                    #expect(url.path == prefix + "/sessions/logical:child/confirm-completion")
                     #expect(body["idempotencyKey"] as? String == "child-acceptance:user_click_123")
                     response = #"{"childDelivery":{"operationId":"delivery:1","taskId":"task:c","parentTaskId":"task:p","title":"Child","state":"queued","phase":"code","errorMessage":null,"canRetry":false,"artifacts":[]}}"#
                 }
                 return (Data(response.utf8),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
             },bytes:{_ in throw ClientConnectionError.invalidResponse})
             let api=ClientTaskHierarchyAPI(transport:transport,surface:surface)
-            let intent=try await api.prepareChildAcceptance(taskID:"task:c",title:"Child",requestID:"user_click_123")
+            let intent=try await api.prepareChildAcceptance(logicalSessionID:"logical:child",taskID:"task:c",title:"Child",requestID:"user_click_123")
             let first=try await api.acceptChild(intent)
             let retry=try await api.acceptChild(intent)
             #expect(first.id == retry.id)
