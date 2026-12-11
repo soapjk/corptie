@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { handleSshWorkspaceHttpRequest } from "../src/application/sshWorkspaceHttpApi.mjs";
 
-async function request(path, { method = "GET", input, origin, contentType = "application/json", connections = {}, repository = {}, probes } = {}) {
+async function request(path, { method = "GET", input, origin, contentType = "application/json", connections = {}, repository = {}, probes, transport } = {}) {
   let status;
   let body;
   const handled = await handleSshWorkspaceHttpRequest({
@@ -10,7 +10,7 @@ async function request(path, { method = "GET", input, origin, contentType = "app
     request: { method, headers: { ...(origin ? { origin } : {}), "content-type": contentType },
       async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(input ?? {})); } },
     response: { writeHead(code) { status = code; }, end(data) { body = JSON.parse(data); } },
-    connections, repository, probes
+    connections, repository, probes, transport
   });
   return { handled, status, body };
 }
@@ -60,4 +60,20 @@ test("browser origins, credential fields, oversized payloads and wrong content t
   const failed = await request("/ssh/connections", { connections: { listAliases: async () => { throw new Error("/secret/private-key"); } }, repository: { listConnections: () => [] } });
   assert.equal(failed.status, 500);
   assert.ok(!JSON.stringify(failed.body).includes("private-key"));
+});
+
+test("saved host checks distinguish an SSH failure from an unavailable remote service", async () => {
+  const check = result => request("/ssh/connections/backend-health", {
+    method: "POST", input: { connectionId: "ssh:one" },
+    repository: { connection: () => ({ connectionId: "ssh:one", hostIdentity: "saved-key" }) },
+    transport: { execute: async invocation => {
+      assert.equal(invocation.expectedHostIdentity, "saved-key");
+      return result;
+    } }
+  });
+  assert.equal((await check({ state: "unknown" })).status, 503);
+  assert.equal((await check({ state: "completed", exitCode: 7 })).body.serviceDetected, false);
+  const stdout = JSON.stringify({ service: "corptie-backend", ok: true, storeReady: true, version: "1" });
+  assert.deepEqual((await check({ state: "completed", exitCode: 0, stdout })).body,
+    { serviceDetected: true, ready: true, version: "1" });
 });

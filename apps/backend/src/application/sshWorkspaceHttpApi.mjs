@@ -38,9 +38,11 @@ export async function handleSshWorkspaceHttpRequest({ request, response, url, co
         try { health = JSON.parse(result.stdout); } catch { /* Invalid response from the target. */ }
       }
       if (health?.service !== "corptie-backend" || health.ok !== true) {
-        throw error("SSH_BACKEND_UNAVAILABLE", "通过 SSH 检查 Corptie 后端失败，请检查 SSH 连接与远端服务。", 503);
+        if (result.state !== "completed") throw error("SSH_BACKEND_UNAVAILABLE", "SSH 连接失败，请检查网络、主机和 SSH 配置。", 503);
+        send(200, { serviceDetected: false, ready: false, version: "" });
+        return true;
       }
-      send(200, { ready: health.storeReady === true, version: String(health.version ?? "").slice(0, 80) });
+      send(200, { serviceDetected: true, ready: health.storeReady === true, version: String(health.version ?? "").slice(0, 80) });
       return true;
     }
     const probeMatch = /^\/ssh\/workspaces\/(workspace:[a-f0-9-]+)\/probe$/u.exec(url.pathname);
