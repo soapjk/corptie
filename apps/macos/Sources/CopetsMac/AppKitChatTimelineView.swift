@@ -10,6 +10,7 @@ struct AppKitChatTimelineView: View {
     var projectionSource: String? = nil
     var visibleCheck: UInt64? = nil
     var contentRevision: UInt64? = nil
+    var streamingTailRevision: UInt64? = nil
     var memoryMarkerCounts: [String: Int] = [:]
     var renderInputs: SessionPageRenderInputs? = nil
     var baseDirectory: String? = nil

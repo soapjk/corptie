@@ -177,8 +177,12 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         let rows = (0..<160).map { index in
             row(id: "resize-\(index)", text: String(repeating: "消息正文与换行 ", count: 20 + index % 15))
         }
+        // Open a retained reading position so the full history is mounted even
+        // when a background test window receives no display-link callbacks.
         let page = AppKitChatTimelineView(sessionID: "resize-history", rows: rows, scrollToBottomRevision: 0,
-            followsLatest: .constant(true), onToggleExpansion: { _ in }, centersReadingLane: true)
+            followsLatest: .constant(false), onToggleExpansion: { _ in },
+            initialPosition: .init(rowID: "resize-159", offset: 0, absoluteScrollY: 0, followsLatest: false),
+            centersReadingLane: true)
         let host = NSHostingView(rootView: page)
         host.sizingOptions = []
         host.autoresizingMask = [.width, .height]
@@ -322,8 +326,11 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         rows.append(reply)
         var follows = true
         let binding = Binding(get: { follows }, set: { follows = $0 })
+        var revision: UInt64 = 0
+        var dock = ConversationChecklistDockProjection(rows: rows)
         func page(_ snapshot: [AppKitChatTimelineRow]) -> some View {
             AppKitChatTimelineView(sessionID: "continuous-geometry", rows: snapshot, scrollToBottomRevision: 0,
+                contentRevision: revision, streamingTailRevision: dock.changedOnlyStreamingTail ? revision : nil,
                 followsLatest: binding, onToggleExpansion: { _ in }).frame(width: 420, height: 320)
         }
         func findTable(_ view: NSView) -> NSTableView? {
@@ -348,6 +355,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
             })
         }
         let initialHeight = table.rect(ofRow: try tailIndex()).height
+        let initialDiffs = ChatPerformanceRecorder.shared.snapshot()[.timelineStructureDiffs]
         for reading in [false, true] {
             if reading {
                 clip.scroll(to: CGPoint(x: 0, y: max(0, (table.bounds.height - clip.bounds.height) / 2)))
@@ -357,12 +365,15 @@ final class AppKitChatTimelineControlTests: XCTestCase {
             let visible = table.rows(in: table.visibleRect)
             let anchor = visible.location + min(1, max(0, visible.length - 1))
             let offset = table.rect(ofRow: anchor).minY - clip.bounds.minY
-            for chunk in 1...16 {
+            for chunk in 1...50 {
                 let text = rows.last!.nativeText + " 连续追加 \(chunk) " + String(repeating: "固定宽度自然换行正文 ", count: 8)
                 var next = row(id: "stream-tail", revision: rows.last!.contentRevision + 1, text: text, showsHeader: false)
-                next.isStreamingReply = true
+                next.isStreamingReply = !(reading && chunk == 50)
+                let previous = rows
                 rows[rows.count - 1] = next
-                host.rootView = page(rows)
+                dock.update(rows: rows, previousRows: previous)
+                revision += 1
+                host.rootView = page(dock.timelineRows)
                 window.layoutIfNeeded()
                 await settleMainQueue()
                 if reading {
@@ -398,7 +409,13 @@ final class AppKitChatTimelineControlTests: XCTestCase {
                 print("STREAM_GROWTH: initial=\(initialHeight) final=\(table.rect(ofRow: try tailIndex()).height)")
             }
         }
-        print("STREAM_GEOMETRY: sampled 420x320, 16 bottom + 16 history chunks")
+        XCTAssertEqual(ChatPerformanceRecorder.shared.snapshot()[.timelineStructureDiffs], initialDiffs)
+        let tail = table.rowView(atRow: try tailIndex(), makeIfNecessary: true) as? TableRowView
+        let model = tail?.item.flatMap { item in
+            Mirror(reflecting: item).children.first { $0.label == "row" }?.value as? AppKitChatTimelineRow
+        }
+        XCTAssertEqual(model?.nativeText, rows.last?.nativeText)
+        XCTAssertEqual(model?.isStreamingReply, false)
     }
 
     func testTelegramStreamingReplySkipsVerticalUpdateAnimation() async throws {

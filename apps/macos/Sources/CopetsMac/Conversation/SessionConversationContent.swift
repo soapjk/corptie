@@ -76,6 +76,7 @@ struct SessionConversationSurface: View {
     @State private var cachedSourceTailItem: CodexThreadItem?
     @State private var cachedDisplayEntries: [ChatDisplayEntry] = []
     @State private var visibleTimelineCheck: UInt64 = 0
+    @State private var streamingTailRevision: UInt64?
     @State private var cachedRowsRevision: UInt64 = 0
     @State private var messageMemoryMarkers = MessageMemoryMarkerStore()
     @AppStorage private var dismissedLatestDeliveryID: String
@@ -87,8 +88,10 @@ struct SessionConversationSurface: View {
     @State private var cachedAppKitRows: [AppKitChatTimelineRow] = [] {
         didSet {
             cachedRowsRevision &+= 1
+            streamingTailRevision = nil
             if !updatingDisclosureRow {
                 cachedChecklistDock.update(rows: cachedAppKitRows, previousRows: oldValue)
+                if cachedChecklistDock.changedOnlyStreamingTail { streamingTailRevision = cachedRowsRevision }
             }
         }
     }
@@ -820,6 +823,7 @@ struct SessionConversationSurface: View {
                     && cachedSessionId == sessionId && cachedDetailSourceSignature == appKitDetailRevision
                     ? visibleTimelineCheck : nil,
                 contentRevision: searchRowID == nil && cachedSessionId == sessionId && cachedAppKitRows.count == displayEntries.count ? cachedRowsRevision : nil,
+                streamingTailRevision: dismissedDeliveryNoticeIDs.isEmpty ? streamingTailRevision : nil,
                 memoryMarkerCounts: messageMemoryMarkers.counts(for: sessionId),
                 renderInputs: renderInputs,
                 baseDirectory: displayedTimelineSnapshot?.cwd,

@@ -11,6 +11,8 @@ private typealias TableFont = UIFont
 /// measurement. No GeometryReader, cell-size preferences, or per-frame work.
 @MainActor
 public final class ConversationMarkdownTableLayout {
+    private let measurements: [[CellMeasurement]]
+    private let naturalColumnWidths: [CGFloat]
     private let typography: ConversationTypography
     public let cells: [[NSAttributedString]]
     public let columnWidths: [CGFloat]
@@ -76,13 +78,8 @@ public final class ConversationMarkdownTableLayout {
         return value
     }
 
-    private init(_ table: ConversationMarkdownTable, width: CGFloat, style: MessageMarkdown.Style, typography: ConversationTypography) {
-        self.typography = typography
-        viewportWidth = width
-        guard !table.exceedsDisplayBudget else {
-            cells = []; columnWidths = []; rowHeights = [44]; textHeights = []; return
-        }
-        let measuredCells: [[CellMeasurement]] = table.rows.enumerated().map { row, values in
+    private convenience init(_ table: ConversationMarkdownTable, width: CGFloat, style: MessageMarkdown.Style, typography: ConversationTypography) {
+        let measuredCells: [[CellMeasurement]] = table.exceedsDisplayBudget ? [] : table.rows.enumerated().map { row, values in
             values.enumerated().map { column, cell in
                 let alignment = table.alignments.indices.contains(column) ? table.alignments[column] : .left
                 let key = "\(style):\(row == 0):\(alignment.rawValue):\(cell.markdown)" as NSString
@@ -122,15 +119,36 @@ public final class ConversationMarkdownTableLayout {
                 return measured
             }
         }
-        self.cells = measuredCells.map { $0.map(\.text) }
         let count = measuredCells.first?.count ?? 0
-        var widths = (0..<count).map { column in
+        let naturalWidths = (0..<count).map { column in
             let natural = measuredCells.map { row -> CGFloat in
                 guard row.indices.contains(column) else { return 0 }
                 return row[column].naturalWidth
             }.max() ?? 0
             return min(260, max(72, natural + Self.horizontalInset * 2))
         }
+        self.init(width: width, typography: typography, measurements: measuredCells,
+                  cells: measuredCells.map { $0.map(\.text) }, naturalWidths: naturalWidths)
+    }
+
+    public func resized(to width: CGFloat) -> ConversationMarkdownTableLayout {
+        let normalized = width.isFinite ? max(20, floor(width)) : 320
+        if normalized == viewportWidth { return self }
+        return ConversationMarkdownTableLayout(width: normalized, typography: typography,
+            measurements: measurements, cells: cells, naturalWidths: naturalColumnWidths)
+    }
+
+    private init(width: CGFloat, typography: ConversationTypography, measurements: [[CellMeasurement]],
+                 cells: [[NSAttributedString]], naturalWidths: [CGFloat]) {
+        self.typography = typography
+        self.measurements = measurements
+        self.cells = cells
+        self.naturalColumnWidths = naturalWidths
+        viewportWidth = width
+        guard !measurements.isEmpty else {
+            columnWidths = []; rowHeights = [44]; textHeights = []; return
+        }
+        var widths = naturalWidths
         // Shrink spacious columns evenly, but never crush all columns merely
         // to avoid horizontal scrolling on a phone.
         var excess = widths.reduce(0, +) - width
@@ -151,7 +169,7 @@ public final class ConversationMarkdownTableLayout {
             widths = widths.map { $0 + share }
         }
         columnWidths = widths
-        let textHeights = measuredCells.map { row in
+        let textHeights = measurements.map { row in
             row.enumerated().map { column, cell in
                 cell.height(width: widths[column] - Self.horizontalInset * 2)
             }
