@@ -104,7 +104,7 @@ while True:
     sys.stdout.buffer.write(block)
     sys.stdout.buffer.flush()
 `;
-    const args = sshConnectionArguments(connection, "exec python3 -I -c " + shellQuote(bridge));
+    const args = sshConnectionArguments(connection, 'if command -v python3 >/dev/null; then exec python3 -I -c ' + shellQuote(bridge) + '; else exec /opt/conda/bin/python3 -I -c ' + shellQuote(bridge) + '; fi');
     const child = this.spawnProcess("/usr/bin/ssh", args, { stdio: ["pipe","pipe","ignore"], shell: false, env: sshClientEnvironment() });
     const stream = Duplex.from({ readable: child.stdout, writable: child.stdin });
     child.once("error", error => stream.destroy(error));

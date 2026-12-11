@@ -10,7 +10,7 @@ const digest = value => createHash("sha256").update(value).digest("hex");
 const secret = () => randomBytes(32).toString("base64url");
 const isKey = value => typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value);
 const isID = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
-const live = (state, id) => state.devices.some(d => d.id === id && !d.revoked);
+const live = (state, id) => (id && id === state.serverId) || state.devices.some(d => d.id === id && !d.revoked);
 const inviteDir = directory => join(directory, "host-read-invites");
 
 export async function issueHostReadInvite(directory, now = Date.now()) {
@@ -207,7 +207,7 @@ export class HostReadRelay {
 
   async contact(route, action, fields) {
     const result = await this.ssh().transport.execute({ connectionRef: route.connectionId,
-      expectedHostIdentity: route.hostIdentity, cwd: "/", argv: ["python3", "-I", "-c", action === "enroll" ? enrollmentProgram : remoteRead],
+      expectedHostIdentity: route.hostIdentity, cwd: "/", argv: ["sh", "-c", 'if command -v python3 >/dev/null; then exec python3 -I -c "$1"; else exec /opt/conda/bin/python3 -I -c "$1"; fi', "corptie-relay", action === "enroll" ? enrollmentProgram : remoteRead],
       stdin: JSON.stringify({ action, ...fields }) });
     if (result.state !== "completed" || result.exitCode !== 0) throw deviceError("HOST_UNREACHABLE", 503);
     let packet;
@@ -235,8 +235,12 @@ export class HostReadRelay {
     const key = scope ? secret() : createHash("sha256").update(JSON.stringify(["host-read-v1", code, gatewayId, deviceId])).digest("base64url");
     if (state.pendingHostReleases?.some(s => s.key === key)) throw deviceError("HOST_INVITE_USED", 403);
     const previous = state.hostShares?.find(s => s.connectionId === connectionId && s.deviceId === deviceId);
+    if (deviceId === gatewayId && scope === "workspace" && previous?.scope === scope
+        && previous.hostIdentity === saved.hostIdentity && previous.expires > Date.now() + 60000) {
+      return { hostId: previous.hostId };
+    }
     const grant = scope ? await this.contact(saved, "enroll", { scope, deviceId, gatewayId, key,
-      expectedHostId: previous?.hostId, deviceName: state.devices.find(d => d.id === deviceId).name, gatewayName: hostname() })
+      expectedHostId: previous?.hostId, deviceName: deviceId === gatewayId ? hostname() : state.devices.find(d => d.id === deviceId).name, gatewayName: hostname() })
       : await this.contact(saved, "redeem", { code, gatewayId, deviceId, key });
     const { hostId, expires, principalId } = grant;
     if (scope && (grant.scope !== scope || !isID(principalId))) throw deviceError("HOST_GRANT_INVALID", 409);

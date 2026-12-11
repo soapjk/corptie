@@ -152,7 +152,8 @@ export class ClientDeviceGateway {
       const peer = request.headers["x-corptie-relay-cloud-device-id"];
       if (peer !== undefined) return this.authority.authenticateCloudRelayPeer(peer);
       if (isDesktopRequest(request)) {
-        return { deviceId: "desktop-session-sync", name: "Corptie Desktop", serverId: this.authority.state.serverId };
+        const hostRoute = request.url === "/client/v1/hosts" || request.url?.startsWith("/client/v1/hosts/");
+        return { deviceId: hostRoute ? this.authority.state.serverId : "desktop-session-sync", name: "Corptie Desktop", serverId: this.authority.state.serverId };
       }
       // Compatibility for old Mac relays. Never accept a peer header from TLS
       // or a paired-device credential; only the local admin is a relay authority.
@@ -1027,6 +1028,12 @@ export class ClientDeviceGateway {
       }
       if (request.method === "POST" && request.url === "/internal/client-devices/revoke-incoming-host") {
         return reply(response, 200, await this.hostRelay.revokeIncoming(await body(request)));
+      }
+      if (request.method === "POST" && request.url === "/internal/client-devices/open-desktop-host") {
+        const { connectionId } = await body(request);
+        return reply(response, 200, await this.hostRelay.configure("share-host", {
+          connectionId, deviceId: this.authority.state.serverId, scope: "workspace"
+        }));
       }
       const sharing = /^\/internal\/client-devices\/(share-host|unshare-host)$/.exec(request.url)?.[1];
       if (sharing && request.method === "POST") {

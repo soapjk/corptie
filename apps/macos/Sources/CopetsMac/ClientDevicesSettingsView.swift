@@ -110,6 +110,7 @@ enum LocalDeviceAdminClient {
 struct ClientDevicesSettingsView: View {
     @ObservedObject private var backendClient = BackendClient.shared
     @ObservedObject private var settingsState = BackendClient.shared.settingsController
+    @State private var remoteProjectHost: SSHConnectionResource?
     @State private var showHostSetup = false
     @State private var selectedSSHConnection: String?
     @State private var confirmReset = false
@@ -177,7 +178,7 @@ struct ClientDevicesSettingsView: View {
                     }
                 }
                 ForEach(hosts) { host in
-                    SavedSSHDeviceRow(host: host) {
+                    SavedSSHDeviceRow(host: host, openProjects: { remoteProjectHost = host }) {
                         selectedSSHConnection = host.connectionId
                         showHostSetup = true
                     }
@@ -202,6 +203,9 @@ struct ClientDevicesSettingsView: View {
                 if let hostError { Text(hostError).foregroundStyle(.secondary) }
                 if inventory == nil, let message { Text(message).foregroundStyle(.secondary) }
             } header: { Text("设备") }
+            .sheet(item: $remoteProjectHost) { host in
+                RemoteHostProjectsView(host: host)
+            }
             .sheet(item: $shareTarget) { target in
                 VStack(alignment: .leading, spacing: 12) {
                     Text("将 " + target.host.label + " 共享给 " + target.device.name)
@@ -581,6 +585,7 @@ struct ClientDevicesSettingsView: View {
 
 private struct SavedSSHDeviceRow: View {
     let host: SSHConnectionResource
+    let openProjects: () -> Void
     let manage: () -> Void
     @State private var operation: Task<Void, Never>?
     @State private var status = L10n("已保存 · 未测试")
@@ -591,6 +596,7 @@ private struct SavedSSHDeviceRow: View {
             ConnectedDeviceRow(host.label, status: status, route: .ssh, state: state) {
                 Button("管理 SSH 连接…", action: manage)
             }
+            Button("打开项目", action: openProjects)
             Button("测试连接") {
                 guard operation == nil else { return }
                 state = .connecting
