@@ -4,6 +4,15 @@ import CorptieClientCore
 public enum DeviceConnectionRoute: String, CaseIterable {
     case ssh, cloud, lan, relay
 
+    var tint: Color {
+        switch self {
+        case .relay: .purple
+        case .ssh: .indigo
+        case .cloud: .blue
+        case .lan: .teal
+        }
+    }
+
     var icon: String {
         switch self {
         case .relay: "point.3.connected.trianglepath.dotted"
@@ -25,6 +34,15 @@ public enum DeviceConnectionRoute: String, CaseIterable {
 
 public enum DeviceConnectionState {
     case online, offline, connecting, unknown
+
+    var tint: Color {
+        switch self {
+        case .online: .green
+        case .offline: .orange
+        case .connecting: .blue
+        case .unknown: .secondary
+        }
+    }
 
     var symbol: String {
         switch self {
@@ -81,13 +99,14 @@ public struct ConnectedDeviceRow<Actions: View>: View {
                 Text(name).lineLimit(1)
             }
             ForEach(routes, id: \.rawValue) { route in
-                Image(systemName: route.icon).font(.callout).foregroundStyle(.secondary).fixedSize()
+                Image(systemName: route.icon).font(.callout).foregroundStyle(route.tint).fixedSize()
                     .accessibilityLabel(Text(route.label)).help(Text(route.label))
             }
             Spacer(minLength: 8)
             HStack(spacing: 4) {
                 if let state {
                     Image(systemName: state.symbol)
+                        .foregroundStyle(state.tint)
                         .fixedSize()
                         .accessibilityLabel(Text(state.label))
                         .help(Text(state.label))

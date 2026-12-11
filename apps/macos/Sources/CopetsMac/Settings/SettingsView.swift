@@ -11,7 +11,6 @@ enum SettingsPageLayout {
     static let sidebarMinimum: CGFloat = 180
     static let sidebarIdeal: CGFloat = 200
     static let sidebarMaximum: CGFloat = 240
-    static let contentMaximum: CGFloat = 720
 }
 
 enum SettingsTab: Hashable, CaseIterable {
@@ -402,7 +401,6 @@ struct SettingsView: View {
             }
             .frame(minHeight: 52)
         }
-        .frame(maxWidth: SettingsPageLayout.contentMaximum, maxHeight: .infinity, alignment: .topLeading)
         .padding(inset)
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
