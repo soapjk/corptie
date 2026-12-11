@@ -21,7 +21,7 @@ run_wait_scenario() {
   state_file="$(mktemp)"
   printf '0\n' >"${state_file}"
 
-  production_is_running() { return 0; }
+  production_backend_is_running() { return 0; }
   sleep() { :; }
   unfinished_sessions() {
     local step
@@ -48,6 +48,32 @@ run_wait_scenario() {
   rm -f "${state_file}"
   printf '%s' "${output}"
 }
+
+(
+  launchctl() { printf 'state = not running\n'; }
+  lsof() { return 1; }
+  production_app_pids() { echo 123; }
+  production_is_running
+  if production_backend_is_running; then exit 1; fi
+  assert_count 1 "proceeding with installation" "$(wait_for_production_sessions)"
+  launchctl() { printf 'state = running\n  pid = 123\n'; }
+  production_backend_is_running
+  launchctl() { return 1; }
+  lsof() { return 0; }
+  production_backend_is_running
+)
+
+(
+  curl() { return 7; }
+  result=0
+  output="$(check_production_sessions 2>&1)" || result=$?
+  [[ "${result}" == 3 ]]
+  assert_count 0 "SyntaxError" "${output}"
+  curl() { echo '{}'; }
+  if unfinished_sessions; then exit 1; fi
+  curl() { echo '{"sessions":[]}'; }
+  unfinished_sessions
+)
 
 availability_output="$(run_wait_scenario availability)"
 assert_count 1 "installation is waiting" "${availability_output}"

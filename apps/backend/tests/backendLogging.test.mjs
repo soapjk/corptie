@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rename, stat, rm } from "node:fs/promises";
 import os from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { configureBackendLogging, logSettings } from "../src/utils/backendLogging.mjs";
+import { configureBackendLogging, logSettings, suspendBackendLogging } from "../src/utils/backendLogging.mjs";
 
 test("backend logging uses the configured directory and rotates bounded files", async () => {
   const directory = await mkdtemp(join(os.tmpdir(), "corptie-logging-"));
@@ -19,4 +19,18 @@ test("backend logging uses the configured directory and rotates bounded files", 
   assert.match(await readFile(join(directory, "backend.out.log"), "utf8"), /^b+/);
   assert.match(await readFile(join(directory, "backend.err.log"), "utf8"), /stderr-entry/);
   assert.ok((await stat(join(directory, "backend.out.log"))).size <= 100);
+});
+
+test("losing the directory during rotation keeps console and subsequent suspension usable", async () => {
+  const directory = await mkdtemp(join(os.tmpdir(), "corptie-log-rotation-"));
+  const moved = directory + "-moved";
+  configureBackendLogging(directory, { maxBytes: 8 });
+  await rename(directory, moved);
+  try {
+    console.warn("trigger rotation");
+    console.warn("subsequent warning");
+    await suspendBackendLogging();
+  } finally {
+    await rm(moved, { recursive: true, force: true });
+  }
 });
