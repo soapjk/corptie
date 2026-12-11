@@ -4,8 +4,8 @@ fn main() {
     napi_build::setup();
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
     let mac = env::var("CARGO_CFG_TARGET_OS").unwrap() == "macos";
-    let cc = env::var_os("CC").unwrap_or_else(|| "cc".into());
-    let ar = env::var_os("AR").unwrap_or_else(|| "ar".into());
+    let cc = if mac { "/usr/bin/cc".into() } else { env::var_os("CC").unwrap_or_else(|| "cc".into()) };
+    let ar = if mac { "/usr/bin/ar".into() } else { env::var_os("AR").unwrap_or_else(|| "ar".into()) };
     let library = output.join("libcorptie_safe_fs.a");
     let mut archive = Command::new(ar);
     archive.arg("crs").arg(&library);
