@@ -2505,3 +2505,9 @@
 "确认连接" = "Confirm Connection";
 "SSH 已连通，已检测到 Corptie 服务" = "SSH connected. Corptie service detected.";
 "SSH 已连通，未检测到 Corptie 服务" = "SSH connected. Corptie service not detected.";
+
+"通过远端设备添加" = "Add from Remote Device";
+
+"选择远端设备" = "Choose Remote Device";
+
+"暂无可用的远端设备" = "No remote devices available";

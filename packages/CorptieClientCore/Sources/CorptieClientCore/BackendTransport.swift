@@ -404,12 +404,14 @@ public struct ClientSharedHost: Decodable, Identifiable, Equatable, Sendable {
     public let name: String
     public let scope: String?
     public let principalId: UUID?
+    public let connectionId: String?
     public var canOperate: Bool { scope == "workspace" && principalId != nil }
     public init(hostId: UUID, name: String, scope: String? = nil, principalId: UUID? = nil) {
         self.hostId = hostId
         self.name = name
         self.scope = scope
         self.principalId = principalId
+        self.connectionId = nil
     }
     public var id: UUID { hostId }
 }

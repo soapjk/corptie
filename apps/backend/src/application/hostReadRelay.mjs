@@ -187,7 +187,7 @@ export class HostReadRelay {
   list(deviceId) {
     const state = this.authority.state;
     return (state.hostShares ?? []).filter(s => (!deviceId || s.deviceId === deviceId) && live(state, s.deviceId) && s.expires > Date.now())
-      .map(({ hostId, name, deviceId, scope, principalId }) => ({ hostId, name, deviceId, scope, principalId }));
+      .map(({ hostId, name, deviceId, scope, principalId, connectionId }) => ({ hostId, name, deviceId, scope, principalId, connectionId }));
   }
 
   incoming() {

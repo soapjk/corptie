@@ -303,7 +303,9 @@ export class ClientDeviceGateway {
         return reply(response, 200, await this.authority.bindDeviceKey(this.authenticateRequest(request).deviceId, proof));
       }
       if (path === "/client/v1/hosts" && request.method === "GET") {
-        const hosts = this.hostRelay.list(identity.deviceId).map(({ hostId, name, scope, principalId }) => ({ hostId, name, scope, principalId }));
+        const hosts = this.hostRelay.list(identity.deviceId).map(({ hostId, name, scope, principalId, connectionId }) => ({
+          hostId, name, scope, principalId, ...(identity.deviceId === identity.serverId ? { connectionId } : {})
+        }));
         return reply(response, 200, { schemaVersion: 1, gatewayId: identity.serverId, hosts });
       }
       if (hostRead) {

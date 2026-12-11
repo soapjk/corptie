@@ -20,7 +20,7 @@ struct ProjectCreateView: View {
     @State private var tagsText = ""
     @State private var showAdvanced = false
     @State private var workspaceId: String?
-    @State private var remoteHost: SSHConnectionResource?
+    @State private var remoteHost: ProjectDevice?
     @State private var editedRoleIds: Set<String>?
     @State private var avatarSourcePath: String?
     @State private var creationId = "project:\(UUID().uuidString.lowercased())"

@@ -2,9 +2,56 @@ import SwiftUI
 import CorptieClientCore
 import CorptieConversation
 
+enum ProjectDevice: Identifiable {
+    case shared(ClientSharedHost)
+    case configured(SSHConnectionResource)
+
+    var id: String {
+        switch self {
+        case .shared(let host): host.id.uuidString
+        case .configured(let host): host.id
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .shared(let host): host.name
+        case .configured(let host): host.label
+        }
+    }
+
+    @MainActor static func available() async throws -> [Self] {
+        if BackendClient.shared.settings == nil { await BackendClient.shared.loadSettings() }
+        let base = try await DesktopSessionSync.authenticatedTransport()
+        let shared = try await base.sharedHosts().filter(\.canOperate)
+        let connections = try await SSHWorkspaceHTTPClient().listConnections().connections
+        let registered = Set(connections.map(\.id))
+        // Prefer the saved route for enrolled devices so an expired grant can be renewed.
+        return (shared.filter { !registered.contains($0.connectionId ?? "") }.map(Self.shared)
+            + connections.map(Self.configured)).sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
+    }
+
+    @MainActor func connect() async throws -> BackendTransport {
+        let base = try await DesktopSessionSync.authenticatedTransport()
+        switch self {
+        case .shared(let host):
+            return try base.workspaceTransport(to: host)
+        case .configured(let host):
+            guard let root = BackendClient.shared.settings?.dataRoot else { throw ClientConnectionError.invalidCredential }
+            struct Grant: Decodable { let hostId: UUID }
+            let data = try await LocalDeviceAdminClient.request(dataRoot: root, action: "open-desktop-host", body: ["connectionId": host.id])
+            let grant = try JSONDecoder().decode(Grant.self, from: data)
+            guard let target = try await base.sharedHosts().first(where: { $0.id == grant.hostId && $0.canOperate }) else {
+                throw ClientConnectionError.invalidCredential
+            }
+            return try base.workspaceTransport(to: target)
+        }
+    }
+}
+
 /// All project, directory and conversation requests use the selected host's scoped transport.
 struct RemoteHostProjectsView: View {
-    let host: SSHConnectionResource
+    let host: ProjectDevice
     let onBack: () -> Void
     @State private var customName: String?
     @State private var createID = UUID().uuidString
@@ -134,14 +181,7 @@ struct RemoteHostProjectsView: View {
     }
 
     @MainActor private func connect() async throws {
-        if BackendClient.shared.settings == nil { await BackendClient.shared.loadSettings() }
-        guard let root = BackendClient.shared.settings?.dataRoot else { throw ClientConnectionError.invalidCredential }
-        struct Grant: Decodable { let hostId: UUID }
-        let grant = try JSONDecoder().decode(Grant.self, from: await LocalDeviceAdminClient.request(
-            dataRoot: root, action: "open-desktop-host", body: ["connectionId": host.id]))
-        let base = try await DesktopSessionSync.authenticatedTransport(expectedRoot: root)
-        guard let destination = try await base.sharedHosts().first(where: { $0.id == grant.hostId && $0.canOperate }) else { throw ClientConnectionError.invalidCredential }
-        transport = try base.workspaceTransport(to: destination)
+        transport = try await host.connect()
         try await loadProjects()
     }
 
