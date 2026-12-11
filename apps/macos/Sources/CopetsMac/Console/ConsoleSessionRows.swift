@@ -304,16 +304,14 @@ struct ConsoleSessionListItem: View {
             TaskReclaimingLabel()
         } else if let outlineActivity {
             if outlineActivity.sessionId == nil { OutlineActivityLabel(activity: outlineActivity) }
-        } else if sessionActivity == .processing && liveState.liveStateSyncPending {
-            Text("状态同步中").foregroundStyle(.secondary)
-        } else if sessionActivity == .processing {
+        } else if sessionActivity == .processing && !liveState.liveStateSyncPending {
             activityIndicator
             Text(sessionActivity.label).foregroundStyle(Color.accentColor)
             if let turn = session?.executionTurn, turn.processState == .running, turn.endedAt == nil,
                let start = turn.startedAt.flatMap(ISO8601DateFormatter.corptieThreadItemDate(from:)), start <= Date.now {
                 Text(start, style: .timer).monospacedDigit().fixedSize().foregroundStyle(Color.accentColor)
             }
-        } else if task?.parentTaskId != nil || [.waitingForInput, .paused, .failed].contains(sessionActivity) {
+        } else if sessionActivity != .processing && (task?.parentTaskId != nil || [.waitingForInput, .paused, .failed].contains(sessionActivity)) {
             activityIndicator
         }
         if let count = session?.runningRequestShadowCount, count > 0 {

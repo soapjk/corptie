@@ -189,6 +189,28 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
       const turns = turnId && !(operation.target_turn_id && delivery?.provider_turn_id && operation.target_turn_id !== delivery.provider_turn_id)
         ? selectAll(`SELECT * FROM session_turns WHERE session_id=? AND turn_id=?
             ${delivery ? "AND binding_id=?" : ""} LIMIT 2`, [operation.session_id, turnId, ...(delivery ? [delivery.binding_id] : [])]) : [];
+      // A mailbox coordination turn is owned by this backend process. Its
+      // synthetic id cannot produce a late native Provider receipt after restart.
+      const localTurn = turns.length === 1 && turns[0];
+      if (operation.status === "running" && source.type === "mailbox_event" && source.mailboxMessageId
+          && turnId === `coordination:${source.mailboxMessageId}` && !source.coordinationContinuation
+          && localTurn?.execution_status === "running" && !localTurn.native_turn_id
+          && delivery?.provider_turn_id === turnId && delivery.status === "processing") {
+        const failure = { code: "HOST_RESTARTED", message: RESTART_INTERRUPTION };
+        db.run(`UPDATE session_turns SET execution_status='failed', ended_at=?, updated_at=?, failure_json=?
+          WHERE session_id=? AND binding_id=? AND turn_id=?`,
+          [timestamp, timestamp, JSON.stringify(failure), operation.session_id, localTurn.binding_id, turnId]);
+        counts.turns += db.getRowsModified();
+        db.run(`UPDATE session_mailbox_messages SET disposition='withdrawn', updated_at=?
+          WHERE message_id=? AND operation_id=? AND disposition='pending'`,
+          [timestamp, source.mailboxMessageId, operation.task_id]);
+        db.run(`UPDATE sessions SET status='failed', progress=1, updated_at=?,
+          raw_json=json_set(raw_json,'$.activeTurnId',NULL,'$.activityStatus',NULL,'$.lastSettledTurnId',?)
+          WHERE id=? AND json_extract(raw_json,'$.activeTurnId')=?`, [timestamp, turnId, operation.session_id, turnId]);
+        localTurn.execution_status = "failed";
+        localTurn.ended_at = timestamp;
+        localTurn.failure_json = JSON.stringify(failure);
+      }
       const terminal = turns.length === 1 && ["completed", "failed", "cancelled"].includes(turns[0].execution_status) ? turns[0] : null;
       // A receipt-missing `failed` Delivery is not a definite Provider
       // outcome; keep the operation running so a late turn can settle it.

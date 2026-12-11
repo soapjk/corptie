@@ -140,3 +140,29 @@ test("startup releases a legacy database admission timeout only without Provider
     assert.equal(store.getAgentTask("message:1").executionEvidence.restartRecovery.state, "outcome_unknown");
   } finally { await store.close(); }
 });
+
+test("restarting settles a host mailbox coordination turn without another dispatch", async t => {
+  const store = new CorptieStore({ dbPath: ":memory:", configPath: "/unused-host-turn", manageProcessEnvironment: false });
+  await store.initialize({ resolveDataPath: false });
+  t.after(() => store.close());
+  const sessionId = "session:shadow", mailboxMessageId = "mailbox:checklist-run:14";
+  const turnId = "coordination:" + mailboxMessageId;
+  store.createAgent({ id: "agent:test", name: "Test" });
+  store.upsertSession({ id: sessionId, title: "Shadow", agentId: "agent:test", provider: "test",
+    status: "running", external: { activeTurnId: turnId } });
+  const binding = { bindingId: "b", providerId: "test", providerSessionId: "p", routingVersion: 1 };
+  store.createUserMessageDelivery({ deliveryId: mailboxMessageId, messageId: "m", sessionId, agentId: "agent:test",
+    binding, text: "continue", source: { type: "mailbox_event", mailboxMessageId, deliveryId: mailboxMessageId } });
+  store.updateAgentTask("m", { status: "running", targetTurnId: turnId });
+  store.updateMessageDelivery(mailboxMessageId, { status: "processing", attemptCount: 1, providerTurnId: turnId });
+  store.upsertSessionTurn({ sessionId, ...binding, turnId, executionStatus: "running" });
+  for (let boot = 0; boot < 2; boot++) {
+    const queued = [];
+    store.reconcileInterruptedSessionExecutionAtStartup(undefined, [], null, { onQueued: id => queued.push(id) });
+    assert.deepEqual(queued, []);
+    assert.equal(store.getAgentTask("m").status, "failed");
+    assert.equal(store.getSessionTurn(sessionId, "b", turnId).execution_status, "failed");
+    assert.equal(store.getMessageDelivery(mailboxMessageId).attemptCount, 1);
+    assert.ok(!store.getSession(sessionId).external.activeTurnId);
+  }
+});
