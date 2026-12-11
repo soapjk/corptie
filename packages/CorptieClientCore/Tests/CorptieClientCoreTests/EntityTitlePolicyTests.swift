@@ -17,6 +17,8 @@ struct EntityTitlePolicyTests {
         #expect(EntityTitlePolicy.generatedDefault("123 project") == "_123_project")
         #expect(EntityTitlePolicy.generatedDefault("收益%") == "收益_")
         #expect(EntityTitlePolicy.generatedDefault("🔥") == "Session")
+        #expect(EntityTitlePolicy.generatedDefault("🔥", fallback: "Project") == "Project")
+        #expect(EntityTitlePolicy.generatedDefault("项目 v2.0", fallback: "Project") == "项目_v2_0")
         #expect(!EntityTitlePolicy.isValid("123 project"))
     }
 }

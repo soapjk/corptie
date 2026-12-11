@@ -16,12 +16,16 @@ public enum EntityTitlePolicy {
 
     /// Generated suggestions only; never use this to silently rewrite a rename.
     public static func generatedDefault(_ value: String) -> String {
+        generatedDefault(value, fallback: "Session")
+    }
+
+    public static func generatedDefault(_ value: String, fallback: String) -> String {
         let raw = value.trimmingCharacters(in: .whitespacesAndNewlines)
         if raw.isEmpty || invalidCharacters.firstMatch(in: raw,
-            range: NSRange(raw.startIndex..., in: raw))?.range.length == raw.utf16.count { return "Session" }
+            range: NSRange(raw.startIndex..., in: raw))?.range.length == raw.utf16.count { return fallback }
         let cleaned = invalidCharacters.stringByReplacingMatches(in: raw,
             range: NSRange(raw.startIndex..., in: raw), withTemplate: "_")
-        guard !cleaned.isEmpty else { return "Session" }
+        guard !cleaned.isEmpty else { return fallback }
         return cleaned.first?.isNumber == true ? "_" + cleaned : cleaned
     }
 }

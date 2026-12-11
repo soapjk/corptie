@@ -1,4 +1,5 @@
 import SwiftUI
+import CorptieClientCore
 import UniformTypeIdentifiers
 
 // Project 创建弹窗：名称、唯一 Workspace 与 Contributor Agent。
@@ -14,14 +15,35 @@ struct ProjectCreateView: View {
     @ObservedObject private var client = EntityAPIClient.shared
     @Environment(\.dismiss) private var dismiss
 
-    @State private var name = ""
+    @State private var editedName: String?
     @State private var detail = ""
     @State private var tagsText = ""
     @State private var showAdvanced = false
     @State private var workspaceId: String?
-    @State private var contributorRoleIds = Set<String>()
+    @State private var editedRoleIds: Set<String>?
     @State private var avatarSourcePath: String?
     @State private var creationId = "project:\(UUID().uuidString.lowercased())"
+
+    private var selectedWorkspace: WorkspaceResource? {
+        client.workspaces.first { $0.workspaceId == workspaceId }
+    }
+
+    private var name: String {
+        if let editedName { return editedName }
+        guard let workspace = selectedWorkspace,
+              let folder = (workspace.location?.rootPath ?? workspace.rootPath).split(separator: "/").last
+        else { return "" }
+        return EntityTitlePolicy.generatedDefault(String(folder), fallback: "Project")
+    }
+
+    private var contributorRoleIds: Set<String> {
+        if let editedRoleIds { return editedRoleIds }
+        let available = client.roles.filter { $0.status == "available" }
+        if let role = available.first(where: { $0.isPlatformAssistant }) ?? (available.count == 1 ? available.first : nil) {
+            return [role.roleId]
+        }
+        return []
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -29,6 +51,16 @@ struct ProjectCreateView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     Text(L10n("创建项目"))
                         .font(.title3.bold())
+
+                    ProjectResourcesEditor(
+                        workspaceId: $workspaceId,
+                        contributorRoleIds: Binding(get: { contributorRoleIds }, set: { editedRoleIds = $0 })
+                    )
+                    if contributorRoleIds.isEmpty {
+                        Text(L10n("请至少选择一个 Contributor 角色；创建项目时会由其中一个角色建立项目讨论。"))
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
 
                     if !isFirstRun {
                         HStack(spacing: 12) {
@@ -55,7 +87,7 @@ struct ProjectCreateView: View {
                     }
                     field(L10n("名称 *")) {
                         VStack(alignment: .leading, spacing: 4) {
-                            TextField(L10n("项目名称"), text: $name)
+                            TextField(L10n("项目名称"), text: Binding(get: { name }, set: { editedName = $0 }))
                             EntityNameValidationMessage(value: name)
                         }
                     }
@@ -69,16 +101,6 @@ struct ProjectCreateView: View {
                             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.2), lineWidth: 1))
                     }
                     Divider()
-
-                    ProjectResourcesEditor(
-                        workspaceId: $workspaceId,
-                        contributorRoleIds: $contributorRoleIds
-                    )
-                    if contributorRoleIds.isEmpty {
-                        Text(L10n("请至少选择一个 Contributor 角色；创建项目时会由其中一个角色建立项目讨论。"))
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
 
                     DisclosureGroup(L10n("高级选项"), isExpanded: $showAdvanced) {
                         VStack(alignment: .leading, spacing: 12) {
@@ -180,8 +202,7 @@ struct ProjectCreateView: View {
     }
 
     private var workspaceSupportsExecution: Bool {
-        guard let workspaceId, let workspace = client.workspaces.first(where: { $0.workspaceId == workspaceId }) else { return true }
-        return workspace.supportsProjectExecution
+        workspaceId == nil || selectedWorkspace?.supportsProjectExecution == true
     }
 
     private func projectAvatar(path: String?, size: CGFloat) -> some View {
@@ -194,7 +215,7 @@ struct ProjectCreateView: View {
     }
 
     private func applyGeneratedFields(_ fields: [String: String]) {
-        name = fields["name"] ?? name
+        if let generatedName = fields["name"] { editedName = generatedName }
         detail = fields["description"] ?? detail
         tagsText = fields["tags"] ?? tagsText
         if !tagsText.isEmpty { showAdvanced = true }
