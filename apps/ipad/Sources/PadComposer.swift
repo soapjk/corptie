@@ -165,9 +165,8 @@ struct PadComposer<Header: View>: View {
     }
 
     var body: some View {
-        SessionComposerLayout {
+        VStack(alignment: .leading, spacing: 8) {
             editorRow
-        } toolbar: {
             SessionComposerToolbar {
                 moreMenu
             } status: {
@@ -182,7 +181,10 @@ struct PadComposer<Header: View>: View {
                     sendButton
                 }
             }
+            .padding(.horizontal, 8)
         }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 10)
         .environment(\.padComposerFocus, { editor.focus() })
         .background {
             // Content-owned buttons/text editing sit above this fallback.
@@ -507,6 +509,10 @@ private struct PadModelMenu: View {
     let sessionID: String
     @State private var browsed: String?
     @State private var search = ""
+    @State private var remoteModels: [TaskCreationSettings.Model] = []
+    @State private var loadedProvider: String?
+    @State private var refreshRevision = 0
+    @State private var applying = false
     @State private var failure: String?
     private var store: PadInspectorStore { workspace.inspectorStore(for: sessionID) }
     private var adapter: PadDetailConfigurationAdapter {
@@ -533,6 +539,7 @@ private struct PadModelMenu: View {
 
     var body: some View {
         Button {
+            browsed = nil; search = ""; failure = nil; refreshRevision = 0
             isPresented = true
         } label: {
             ComposerModelMenuLabel(
@@ -550,66 +557,108 @@ private struct PadModelMenu: View {
         .accessibilityHint("打开模型与推理设置")
         .accessibilityIdentifier("conversation-composer-model")
         .popover(isPresented: $isPresented) {
-            NavigationStack {
-                let provider = adapter.configuration.provider
-                ConversationModelPicker(search: $search, searchTitle: "搜索模型", refreshTitle: "刷新模型",
-                    refresh: { Task { await adapter.reload() } }) {
-                    ForEach(provider.choices) { choice in
-                        Button(choice.title) { browsed = choice.id; search = ""; failure = nil }
-                            .disabled(!choice.available && choice.id != provider.id)
-                            .foregroundStyle((browsed ?? provider.id) == choice.id ? Color.accentColor : .primary)
+            let provider = adapter.configuration.provider
+            let target = browsed ?? provider.id
+            let current = target == provider.id
+            ConversationModelPicker(search: $search, searchTitle: "搜索模型", refreshTitle: "刷新模型",
+                refresh: { refreshRevision += 1 }) {
+                ForEach(provider.choices) { choice in
+                    Button {
+                        browsed = choice.id
+                        search = ""
+                        failure = nil
+                    } label: {
+                        Text(choice.title).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(6).contentShape(Rectangle())
+                            .background(target == choice.id ? Color.accentColor.opacity(0.14) : .clear,
+                                        in: RoundedRectangle(cornerRadius: 5))
                     }
-                } models: {
-                    if let browsed, browsed != provider.id {
-                        Button("使用此 Provider") {
-                            Task {
-                                do {
-                                    try await adapter.select(.provider, browsed)
-                                    await adapter.reload()
-                                } catch { failure = error.localizedDescription }
-                            }
-                        }.disabled(!provider.canSelect)
-                    } else {
-                        ForEach(configuration?.models ?? []) { model in
-                            if search.isEmpty || model.name.localizedCaseInsensitiveContains(search)
-                                || model.id.localizedCaseInsensitiveContains(search) {
-                                option(model.name, icon: "cpu", selected: model.id == currentModelID) {
-                                    await workspace.configureComposer(connection, update: ["model": model.id])
-                                }.disabled(configuration?.switchModel.available != true)
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(target == choice.id ? .isSelected : [])
+                    .disabled(choice.id != provider.id && (!choice.available || !provider.canSelect))
+                }
+            } models: {
+                if current {
+                    let matches = (configuration?.models ?? []).filter { matchesSearch($0.name, $0.id) }
+                    ForEach(matches) { model in
+                        ConversationModelRow(model.name, selected: model.id == currentModelID) {
+                            apply(provider: target, model: model.id)
+                        }.disabled(configuration?.switchModel.available != true)
+                    }
+                    if matches.isEmpty { Text("没有匹配的模型").foregroundStyle(.secondary) }
+                } else {
+                    Button("使用此 Provider") { apply(provider: target, model: nil) }
+                    if loadedProvider == target {
+                        let matches = remoteModels.filter { matchesSearch($0.name, $0.id) }
+                        ForEach(matches) { model in
+                            ConversationModelRow(model.name, selected: false) { apply(provider: target, model: model.id) }
+                        }
+                        if matches.isEmpty && failure == nil { Text("没有匹配的模型").foregroundStyle(.secondary) }
+                    } else { ProgressView() }
+                }
+            } options: {
+                if current && !reasoningLevels.isEmpty {
+                    Divider()
+                    Menu("推理强度 · " + ComposerModelLabel.reasoningTitle(currentReasoningLevel)) {
+                        ForEach(reasoningLevels, id: \.self) { level in
+                            option(ComposerModelLabel.reasoningTitle(level), icon: "brain", selected: level == currentReasoningLevel) {
+                                do { try await adapter.select(.reasoning, level) }
+                                catch { failure = error.localizedDescription }
                             }
                         }
                     }
-                } options: {
-                    if (browsed ?? provider.id) == provider.id, !reasoningLevels.isEmpty {
-                        Menu("推理强度 · " + ComposerModelLabel.reasoningTitle(currentReasoningLevel)) {
-                            ForEach(reasoningLevels, id: \.self) { level in
-                                option(ComposerModelLabel.reasoningTitle(level), icon: "brain",
-                                       selected: level == currentReasoningLevel) {
-                                    await workspace.configureComposer(connection, update: ["reasoningLevel": level])
-                                }
-                            }
-                        }
-                    }
-                    if let note = failure ?? store.error { Text(note).font(.caption) }
                 }
-                .disabled(workspace.configuringComposer || store.busy)
-                .task {
-                    browsed = nil; search = ""; failure = nil
-                    await store.observe(sessionID: sessionID, connection: connection)
-                }
-                .navigationTitle("模型设置")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("完成") { isPresented = false }
+                if let note = failure ?? store.error { Text(note).font(.caption) }
+            }
+            .disabled(applying || workspace.configuringComposer || store.busy)
+            .task { await store.observe(sessionID: sessionID, connection: connection) }
+            .task(id: "\(target):\(refreshRevision):\(current)") {
+                if current {
+                    if refreshRevision > 0 || configuration == nil { await adapter.reload() }
+                } else {
+                    loadedProvider = nil
+                    remoteModels = []
+                    do {
+                        let api = ClientSessionAPI(transport: try await connection.transport())
+                        let result = try await api.taskCreationSettings(providerId: target)
+                        guard !Task.isCancelled else { return }
+                        remoteModels = result.models
+                        failure = nil
+                    } catch {
+                        guard !Task.isCancelled else { return }
+                        failure = PadConnection.explain(error)
                     }
+                    loadedProvider = target
                 }
             }
-            .frame(idealWidth: 360, idealHeight: 440)
-            .presentationCompactAdaptation(.sheet)
-            .presentationDetents([.medium, .large])
+            .frame(idealWidth: 363, maxWidth: 363, idealHeight: 285, maxHeight: 285)
+            .presentationCompactAdaptation(.popover)
         }
         .onChange(of: workspace.selection) { isPresented = false }
+    }
+
+    private func matchesSearch(_ name: String, _ id: String) -> Bool {
+        search.isEmpty || name.localizedCaseInsensitiveContains(search) || id.localizedCaseInsensitiveContains(search)
+    }
+
+    private func apply(provider: String, model: String?) {
+        guard workspace.selection == sessionID, !applying else { return }
+        applying = true
+        failure = nil
+        Task { @MainActor in
+            defer { applying = false }
+            do {
+                if adapter.configuration.provider.id != provider {
+                    try await adapter.select(.provider, provider)
+                    await adapter.reload()
+                    guard adapter.configuration.provider.id == provider else {
+                        failure = "Provider 切换尚未确认，请在切换完成后选择模型。"
+                        return
+                    }
+                }
+                if let model, currentModelID != model { try await adapter.select(.model, model) }
+            } catch { failure = error.localizedDescription }
+        }
     }
 
     private func option(_ title: String, icon: String, selected: Bool,

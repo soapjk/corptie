@@ -42,3 +42,27 @@ public struct ConversationModelPicker<Providers: View, Models: View, Options: Vi
         }
     }
 }
+
+public struct ConversationModelRow: View {
+    let title: String
+    let selected: Bool
+    let action: () -> Void
+
+    public init(_ title: String, selected: Bool, action: @escaping () -> Void) {
+        self.title = title
+        self.selected = selected
+        self.action = action
+    }
+
+    public var body: some View {
+        Button(action: action) {
+            HStack {
+                Text(title).lineLimit(2)
+                Spacer()
+                if selected { Image(systemName: "checkmark") }
+            }.padding(5).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}

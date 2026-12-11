@@ -84,13 +84,7 @@ struct ComposerProviderModelPicker<Options: View>: View {
                                 .buttonStyle(.link)
                         }
                         ForEach(choices) { model in
-                            Button { apply(model) } label: {
-                                HStack {
-                                    Text(model.name).lineLimit(2)
-                                    Spacer()
-                                    if current && model.id == activeModelID { Image(systemName: "checkmark") }
-                                }.padding(5).contentShape(Rectangle())
-                            }.buttonStyle(.plain)
+                            ConversationModelRow(model.name, selected: current && model.id == activeModelID) { apply(model) }
                             .disabled(context.session != nil && (current ? context.session?.canSwitchModelNow != true :
                                 providers.first(where: { $0.id == target })?.supports("configuration.model.switch") != true))
                         }

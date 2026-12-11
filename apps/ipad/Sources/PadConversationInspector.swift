@@ -204,7 +204,7 @@ struct PadConversationInspector: View {
                     detailDocument = .init(title: "记忆审计", resource: "memory-audit", value: memory, parameters: ["id": memory["id"]])
                 }
             case "task":
-                detailOpeningGeneration &+= 1
+                detailOpeningGeneration = UUID()
                 let generation = detailOpeningGeneration
                 Task {
                     do {

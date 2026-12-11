@@ -135,6 +135,15 @@ final class StandardTimelineFixtureTests: XCTestCase {
         XCTAssertTrue(app.buttons["conversation-jump-to-latest"].exists)
         app.buttons["conversation-jump-to-latest"].tap(); assertDocked(app)
     }
+    @MainActor func testDraggingWhileReplyStreamsKeepsHistoryPosition() throws {
+        let app = try open()
+        app.buttons["standard-fixture-stream"].tap()
+        app.scrollViews["conversation-timeline"].swipeDown()
+        let jump = app.buttons["conversation-jump-to-latest"]
+        XCTAssertTrue(jump.waitForExistence(timeout: 3))
+        Thread.sleep(forTimeInterval: 1.3)
+        XCTAssertTrue(jump.exists)
+    }
     @MainActor func testStreamingReplyAndLocalImageProcessCards() throws {
         let app = try open()
         app.buttons["standard-fixture-stream"].tap()

@@ -1107,7 +1107,7 @@ private struct PadPairedProjectTasks: View {
                 var ids = Set<String>()
                 var result: [ClientTask] = []
                 repeat {
-                    let page = try await api.page(projectID: project.id, cursor: cursor, includeCompleted: false)
+                    let page = try await api.page(projectID: project.id, parentLogicalSessionID: nil, cursor: cursor, includeCompleted: false)
                     try Task.checkCancellation()
                     for task in page.tasks where task.projectId == project.id && ids.insert(task.id).inserted {
                         result.append(task)
