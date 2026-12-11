@@ -20,6 +20,7 @@ struct ProjectCreateView: View {
     @State private var tagsText = ""
     @State private var showAdvanced = false
     @State private var workspaceId: String?
+    @State private var remoteHost: SSHConnectionResource?
     @State private var editedRoleIds: Set<String>?
     @State private var avatarSourcePath: String?
     @State private var creationId = "project:\(UUID().uuidString.lowercased())"
@@ -46,6 +47,15 @@ struct ProjectCreateView: View {
     }
 
     var body: some View {
+        if let remoteHost {
+            RemoteHostProjectsView(host: remoteHost, onBack: { self.remoteHost = nil })
+                .id(remoteHost.id)
+        } else {
+            projectForm
+        }
+    }
+
+    private var projectForm: some View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -54,7 +64,8 @@ struct ProjectCreateView: View {
 
                     ProjectResourcesEditor(
                         workspaceId: $workspaceId,
-                        contributorRoleIds: Binding(get: { contributorRoleIds }, set: { editedRoleIds = $0 })
+                        contributorRoleIds: Binding(get: { contributorRoleIds }, set: { editedRoleIds = $0 }),
+                        onSelectRemoteHost: { remoteHost = $0 }
                     )
                     if contributorRoleIds.isEmpty {
                         Text(L10n("请至少选择一个 Contributor 角色；创建项目时会由其中一个角色建立项目讨论。"))

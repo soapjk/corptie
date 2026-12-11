@@ -18,7 +18,9 @@ struct ProjectResourcesEditor: View {
     @State private var workspaceError: String?
     @State private var pendingWorkspaceRegistration: WorkspaceRegistrationEnvelope?
     @State private var showGitInitializationConfirmation = false
-    @State private var showSSHWorkspaceSetup = false
+    var onSelectRemoteHost: ((SSHConnectionResource) -> Void)? = nil
+    @State private var hosts: [SSHConnectionResource] = []
+    @State private var hostsError: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -28,8 +30,8 @@ struct ProjectResourcesEditor: View {
         .sheet(isPresented: $showAgentPicker) {
             RolePickerView(selectedIds: $contributorRoleIds)
         }
-        .sheet(isPresented: $showSSHWorkspaceSetup) {
-            SSHWorkspaceSetupView(workspaceId: $workspaceId)
+        .task {
+            if onSelectRemoteHost != nil { await loadHosts() }
         }
         .alert(L10n("无法添加 Workspace"), isPresented: Binding(
             get: { workspaceError != nil },
@@ -83,7 +85,21 @@ struct ProjectResourcesEditor: View {
                 } else {
                     Menu {
                         Button(L10n("本机文件夹"), action: chooseWorkspace)
-                        Button(L10n("通过 SSH 连接添加")) { showSSHWorkspaceSetup = true }
+                        if let onSelectRemoteHost {
+                            Divider()
+                            Section("SSH") {
+                                ForEach(hosts) { host in
+                                    Button(host.label) { onSelectRemoteHost(host) }
+                                }
+                                if hosts.isEmpty {
+                                    if hostsError != nil {
+                                        Button(L10n("重试")) { Task { await loadHosts() } }
+                                    } else {
+                                        Text(L10n("暂无已保存的 SSH 连接"))
+                                    }
+                                }
+                            }
+                        }
                     } label: {
                         Image(systemName: "plus.circle")
                     }
@@ -93,6 +109,7 @@ struct ProjectResourcesEditor: View {
                     .help(L10n("选择 Workspace"))
                 }
             }
+            if let hostsError { Text(hostsError).font(.caption).foregroundStyle(.red) }
             if selectedRepository == nil && workspaceId == nil {
                 Text(L10n("尚未选择文件空间"))
                     .font(.callout)
@@ -129,6 +146,15 @@ struct ProjectResourcesEditor: View {
                     }
                 }
             }
+        }
+    }
+
+    @MainActor private func loadHosts() async {
+        do {
+            hosts = try await SSHWorkspaceHTTPClient().listConnections().connections
+            hostsError = nil
+        } catch {
+            if !Task.isCancelled { hostsError = error.localizedDescription }
         }
     }
 
