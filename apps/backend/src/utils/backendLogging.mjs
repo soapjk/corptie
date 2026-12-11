@@ -26,11 +26,16 @@ export function configureBackendLogging(directory, options = {}) {
   backupCount = positiveInteger(options.backupCount, DEFAULT_BACKUP_COUNT);
 
   if (!installed) installConsoleWriters();
-  if (activeDirectory === nextDirectory && outputs) return logSettings();
+  if (activeDirectory === nextDirectory && outputs?.stdout && outputs?.stderr) return logSettings();
 
-  mkdirSync(nextDirectory, { recursive: true });
   closeOutputs();
   activeDirectory = nextDirectory;
+  try {
+    mkdirSync(nextDirectory, { recursive: true });
+  } catch (error) {
+    originalConsole.error("[backend-logging]", error.code, "Cannot open log directory; using standard output and error.");
+    return logSettings();
+  }
   outputs = {
     stdout: openOutput(join(nextDirectory, "backend.out.log")),
     stderr: openOutput(join(nextDirectory, "backend.err.log"))
@@ -51,7 +56,7 @@ export function logSettings() {
 }
 
 export async function suspendBackendLogging() {
-  const closing = Object.values(outputs ?? {});
+  const closing = Object.values(outputs ?? {}).filter(Boolean);
   outputs = null;
   await Promise.all(closing.map((output) => new Promise((resolvePromise) => {
     output.stream.end(resolvePromise);
@@ -77,6 +82,10 @@ function write(outputName, consoleMethod, args) {
 
   const bytes = Buffer.byteLength(line);
   if (output.size + bytes > maxBytes) rotateOutput(outputName);
+  if (!outputs[outputName]) {
+    if (!mirrorToOriginalConsole) originalConsole[consoleMethod](...args);
+    return;
+  }
   outputs[outputName].stream.write(line);
   outputs[outputName].size += bytes;
 }
@@ -84,12 +93,22 @@ function write(outputName, consoleMethod, args) {
 function openOutput(path) {
   rotateIfOversized(path);
   const size = fileSize(path);
+  let fd;
+  try {
+    fd = openSync(path, "a");
+  } catch (error) {
+    originalConsole.error("[backend-logging]", error.code, "Cannot open log file; using standard output or error.");
+    return null;
+  }
   const stream = createWriteStream(path, {
-    fd: openSync(path, "a"),
+    fd,
     autoClose: true,
     encoding: "utf8"
   });
   stream.on("error", (error) => {
+    for (const name of ["stdout", "stderr"]) {
+      if (outputs?.[name]?.stream === stream) outputs[name] = null;
+    }
     // Bypass the failed stream; never route its own error back through console.
     const safe = (value) => typeof value === "string"
       ? redactInlineSecrets(value).replace(/\/(?:Users|home)\/[^/\s:]+/g, "~") : value;
@@ -122,7 +141,7 @@ function rotateFiles(path) {
 }
 
 function closeOutputs() {
-  for (const output of Object.values(outputs ?? {})) output.stream.end();
+  for (const output of Object.values(outputs ?? {}).filter(Boolean)) output.stream.end();
   outputs = null;
 }
 

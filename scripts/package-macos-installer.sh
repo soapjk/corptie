@@ -226,6 +226,8 @@ cat > "${APP_DIR}/Contents/Info.plist" <<PLIST
     <string>com.corptie.mac</string>
     <key>CFBundleName</key>
     <string>Corptie</string>
+    <key>NSRemovableVolumesUsageDescription</key>
+    <string>Corptie accesses the data directory and project workspaces you select on removable volumes.</string>
     <key>CFBundleDisplayName</key>
     <string>Corptie</string>
     <key>CFBundleIconFile</key>
@@ -325,6 +327,8 @@ cat > "${APP_DIR}/Contents/Resources/com.corptie.backend.plist" <<PLIST
   <dict>
     <key>Label</key>
     <string>com.corptie.backend</string>
+    <key>AssociatedBundleIdentifiers</key>
+    <array><string>com.corptie.mac</string></array>
     <key>ProgramArguments</key>
     <array>
       <string>${APP_BUNDLE_PATH}/Contents/Resources/corptie-backend-launch.sh</string>

@@ -94,10 +94,13 @@ production_app_pids() {
   pgrep -f "^${APP_EXECUTABLE}([[:space:]]|$)" 2>/dev/null || true
 }
 
+production_backend_is_running() {
+  launchctl print "gui/$(id -u)/${LAUNCH_AGENT_LABEL}" 2>/dev/null | awk '$1 == "pid" && $2 == "=" && $3 ~ /^[1-9][0-9]*$/ { live = 1 } END { exit !live }' \
+    || lsof -tiTCP:"${BACKEND_PORT}" -sTCP:LISTEN >/dev/null 2>&1
+}
+
 production_is_running() {
-  launchctl print "gui/$(id -u)/${LAUNCH_AGENT_LABEL}" >/dev/null 2>&1 \
-    || lsof -tiTCP:"${BACKEND_PORT}" -sTCP:LISTEN >/dev/null 2>&1 \
-    || [[ -n "$(production_app_pids)" ]]
+  production_backend_is_running || [[ -n "$(production_app_pids)" ]]
 }
 
 unfinished_sessions() {
@@ -107,8 +110,9 @@ unfinished_sessions() {
       process.stdin.setEncoding("utf8");
       process.stdin.on("data", (chunk) => { input += chunk; });
       process.stdin.on("end", () => {
-        const payload = JSON.parse(input);
-        const sessions = Array.isArray(payload.sessions) ? payload.sessions : [];
+        let sessions;
+        try { sessions = JSON.parse(input).sessions; } catch { process.exitCode = 1; return; }
+        if (!Array.isArray(sessions)) { process.exitCode = 1; return; }
         const unfinished = sessions.filter((session) => {
           const status = String(session.status || "").toLowerCase();
           const activity = String(session.activityStatus || "").toLowerCase();
@@ -162,7 +166,7 @@ wait_for_production_sessions() {
 
   echo "Production build is ready; waiting for all unfinished sessions before installation..."
   while true; do
-    if ! production_is_running; then
+    if ! production_backend_is_running; then
       echo "Production stopped while the build was running; proceeding with installation."
       return 0
     fi
@@ -411,8 +415,8 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-if ! production_is_running; then
-  echo "Production is not running."
+if ! production_backend_is_running; then
+  echo "Production backend is not running."
   [[ "${CHECK_ONLY}" != true ]] || exit 0
 elif [[ "${RESET_PRODUCTION_DATABASE}" == true ]]; then
   echo "Production database reset was explicitly requested; skipping unfinished-session inspection."
