@@ -426,7 +426,7 @@ extension UnifiedConsoleView {
     var outlineWorkerRowsByProjectID: [String: [SessionRowModel]] {
         let taskProjectIDs = Dictionary(uniqueKeysWithValues: entityClient.tasks.map { ($0.id, $0.projectId) })
         return Dictionary(
-            grouping: searchFilteredRows.filter { $0.session.resolvedSessionKind == .worker && ($0.session.sessionPurpose ?? .ordinary) == .ordinary },
+            grouping: searchFilteredRows.filter { $0.session.resolvedSessionKind == .worker && $0.session.isVisibleInSessionList },
             by: { row in
                 row.session.projectId
                     ?? row.session.taskId.flatMap { taskProjectIDs[$0] }

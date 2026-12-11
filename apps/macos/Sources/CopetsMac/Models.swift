@@ -163,6 +163,15 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
         return projectId?.isEmpty == false ? .projectChat : .legacy
     }
 
+    var isVisibleInSessionList: Bool {
+        switch sessionPurpose ?? .ordinary {
+        case .ordinary: return true
+        case .temporaryProcessing:
+            return resolvedSessionKind == .worker && taskId?.hasPrefix("task:integration_conflicts:") == true
+        case .coordinationShadow: return false
+        }
+    }
+
     var isCoordinationShadow: Bool { sessionPurpose == .coordinationShadow || shadowOwnerSessionId != nil }
 
     var hasValidProductClassification: Bool {
