@@ -80,7 +80,8 @@ export class ClientDeviceAuthority {
       const next = structuredClone(this.state);
       const result = action(next);
       if (next.hostShares) {
-        next.hostShares = next.hostShares.filter(share => next.devices.some(d => d.id === share.deviceId && !d.revoked));
+        next.hostShares = next.hostShares.filter(share => share.deviceId === next.serverId
+          || next.devices.some(d => d.id === share.deviceId && !d.revoked));
       }
       const previous = this.state.hostShares ?? [];
       const outstanding = (next.pendingHostReleases ?? []).filter(s => s.expires > this.now());

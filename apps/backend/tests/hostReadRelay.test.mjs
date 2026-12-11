@@ -30,7 +30,8 @@ test("Cloud peer uses read and workspace grants through SSH, with target-side re
     async function call(path, body, peer) {
       const headers = { "content-type": "application/json" };
       if (peer || path.startsWith("/internal/")) headers.authorization = "Bearer " + authority.adminToken;
-      if (peer) headers["x-corptie-relay-cloud-device-id"] = peer;
+      if (peer === "desktop") headers["x-corptie-local-client"] = "desktop";
+      else if (peer) headers["x-corptie-relay-cloud-device-id"] = peer;
       const response = await fetch("http://127.0.0.1:" + port + path,
         { method: body === undefined ? "GET" : "POST", headers, body: JSON.stringify(body) });
       return { status: response.status, body: await response.json() };
@@ -125,6 +126,12 @@ test("Cloud peer uses read and workspace grants through SSH, with target-side re
   const created = await mac.call(path + "/create", { name: "on A" }, phone);
   assert.deepEqual(created, { status: 202, body: { project: "on A", principal: workspace.principalId } });
   assert.ok((await mac.call(path + "/create", { name: "other" }, other)).status >= 400);
+  const desktop = await mac.call("/internal/client-devices/open-desktop-host", { connectionId: "saved" });
+  assert.deepEqual(desktop, { status: 200, body: { hostId } });
+  const desktopHosts = (await mac.call("/client/v1/hosts", undefined, "desktop")).body.hosts;
+  assert.equal(desktopHosts[0].hostId, hostId);
+  assert.notEqual(desktopHosts[0].principalId, workspace.principalId);
+  assert.equal((await mac.call(path, undefined, "desktop")).status, 200);
   const ws = new WebSocket("ws://127.0.0.1:" + mac.port + "/client/v1/hosts/" + hostId + "/api/session-sync", "corptie.session.v1",
     { headers: { authorization: "Bearer " + mac.authority.adminToken, "x-corptie-relay-cloud-device-id": phone }, handshakeTimeout: 5000 });
   await once(ws, "open");
