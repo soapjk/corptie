@@ -177,11 +177,9 @@ struct ClientDevicesSettingsView: View {
                     }
                 }
                 ForEach(hosts) { host in
-                    ConnectedDeviceRow(host.label, status: "已保存", route: .ssh, state: .unknown) {
-                        Button("管理 SSH 连接…") {
-                            selectedSSHConnection = host.connectionId
-                            showHostSetup = true
-                        }
+                    SavedSSHDeviceRow(host: host) {
+                        selectedSSHConnection = host.connectionId
+                        showHostSetup = true
                     }
                 }
                 if let inventory, hosts.isEmpty, inventory.devices.allSatisfy(\.revoked) {
@@ -577,6 +575,50 @@ struct ClientDevicesSettingsView: View {
             _ = try await LocalDeviceAdminClient.request(dataRoot: root, action: "delete", body: ["deviceId": id])
             inventory = try JSONDecoder().decode(ClientDeviceInventory.self,
                 from: await LocalDeviceAdminClient.request(dataRoot: root))
+        }
+    }
+}
+
+private struct SavedSSHDeviceRow: View {
+    let host: SSHConnectionResource
+    let manage: () -> Void
+    @State private var operation: Task<Void, Never>?
+    @State private var status = L10n("已保存 · 未测试")
+    @State private var state = DeviceConnectionState.unknown
+
+    var body: some View {
+        HStack {
+            ConnectedDeviceRow(host.label, status: status, route: .ssh, state: state) {
+                Button("管理 SSH 连接…", action: manage)
+            }
+            Button("测试连接") {
+                guard operation == nil else { return }
+                state = .connecting
+                status = L10n("正在连接")
+                operation = Task { @MainActor in
+                    do {
+                        let result = try await SSHWorkspaceHTTPClient().checkHost(host.id)
+                        guard !Task.isCancelled else { return }
+                        status = L10n("上次测试") + " · " + result
+                        state = .online
+                    } catch {
+                        guard !Task.isCancelled else { return }
+                        status = error.localizedDescription
+                        state = .offline
+                    }
+                    operation = nil
+                }
+            }
+            .disabled(operation != nil)
+            .accessibilityLabel("测试与 \(host.label) 的连接")
+        }
+        .onDisappear {
+            if operation != nil {
+                operation?.cancel()
+                operation = nil
+                state = .unknown
+                status = L10n("已保存 · 未测试")
+            }
         }
     }
 }

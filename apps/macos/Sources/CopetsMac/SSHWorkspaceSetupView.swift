@@ -110,6 +110,17 @@ struct SSHWorkspaceHTTPClient: SSHWorkspaceAPI {
         try await request("ssh/workspaces/\(workspaceId)/probe", input: [:])
     }
 
+    func checkHost(_ connectionId: String) async throws -> String {
+        struct Health: Decodable {
+            let serviceDetected: Bool?
+            let ready: Bool
+            let version: String
+        }
+        let health: Health = try await request("ssh/connections/backend-health", input: ["connectionId": connectionId])
+        if health.serviceDetected == false { return L10n("SSH 已连通，未检测到 Corptie 服务") }
+        return health.ready ? "Corptie " + health.version + " · " + L10n("主机已就绪") : L10n("SSH 已连通，主机正在初始化")
+    }
+
     func request<T: Decodable>(_ path: String, input: [String: String]? = nil) async throws -> T {
         var request = URLRequest(url: baseURL.appending(path: path))
         request.timeoutInterval = 30
@@ -247,11 +258,8 @@ struct SSHWorkspaceSetupView: View {
     }
 
     @MainActor private func checkBackend() async throws {
-        struct Health: Decodable { let ready: Bool; let version: String }
         backendStatus = nil
-        let health: Health = try await SSHWorkspaceHTTPClient().request("ssh/connections/backend-health",
-            input: ["connectionId": selectedConnection])
-        backendStatus = health.ready ? "Corptie " + health.version + " · " + L10n("主机已就绪") : L10n("主机正在初始化")
+        backendStatus = try await SSHWorkspaceHTTPClient().checkHost(selectedConnection)
     }
 
     private var connectionForm: some View {
