@@ -53,7 +53,7 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
             .scrollPosition($position, anchor: .bottom)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(.bottom, for: .alignment)
-            .defaultScrollAnchor(policy.followsLatest ? .bottom : nil, for: .sizeChanges)
+            .defaultScrollAnchor(policy.followsLatest && !policy.interacting ? .bottom : nil, for: .sizeChanges)
             .contentMargins(.top, input.topOverlayHeight, for: .scrollContent)
             .scrollIndicators(.hidden)
             .scrollClipDisabled()

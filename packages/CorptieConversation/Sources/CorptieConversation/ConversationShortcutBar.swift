@@ -78,8 +78,11 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
                 if !badge.isEmpty { Text(badge).monospacedDigit() }
             }
             .fixedSize().padding(.horizontal, 9).frame(height: 26)
-            .foregroundStyle(selected == tool ? Color.accentColor : .black)
+            .foregroundStyle(selected == tool ? Color.accentColor : .primary)
             .shortcutCardBackground(Capsule())
+            #if os(macOS)
+            .environment(\.colorScheme, .light)
+            #endif
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected == tool ? .isSelected : [])
@@ -107,8 +110,10 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .shortcutCardBackground(shape)
+        #if os(macOS)
         .environment(\.colorScheme, .light)
         .environment(\.solidConversationChrome, true)
+        #endif
     }
 
     private var closeButton: some View {
@@ -120,10 +125,14 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
 }
 
 extension View {
-    public func shortcutCardBackground<S: Shape>(_ shape: S) -> some View {
+    @ViewBuilder public func shortcutCardBackground<S: Shape>(_ shape: S) -> some View {
+        #if os(iOS)
+        platformGlassSurface(in: shape, variant: .regular)
+        #else
         background {
             shape.fill(.white)
                 .shadow(color: .black.opacity(0.15), radius: 3, y: 1)
         }
+        #endif
     }
 }

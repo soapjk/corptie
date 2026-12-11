@@ -158,6 +158,7 @@ private final class MathCopyTextView: UITextView {
               !UIAccessibility.isReduceMotionEnabled, let storage = appendStorage, storage.length > 0,
               let manager = storage.layoutManagers.first as? ConversationAppendLayoutManager else { return }
         guard window != nil else { pendingInsertion = time; return }
+        guard !timelineMoving else { stopReveal(); return }
         manager.reset()
         manager.schedule(storage.string as NSString, from: 0, now: time)
         startReveal()
@@ -175,7 +176,7 @@ private final class MathCopyTextView: UITextView {
     func replaceText(_ next: NSAttributedString, canAnimate: Bool) {
         guard let storage = appendStorage, let manager = storage.layoutManagers.first as? ConversationAppendLayoutManager else { return }
         let length = storage.length
-        let appended = canAnimate && window != nil && !UIAccessibility.isReduceMotionEnabled
+        let appended = canAnimate && window != nil && !timelineMoving && !UIAccessibility.isReduceMotionEnabled
             && selectedRange.length == 0 && length > 0 && next.length > length
             && (next.string as NSString).compare(storage.string, options: .literal,
                 range: NSRange(location: 0, length: length)) == .orderedSame
@@ -186,13 +187,23 @@ private final class MathCopyTextView: UITextView {
         startReveal()
     }
 
+    private var timelineMoving: Bool {
+        if timeline == nil {
+            var ancestor = superview
+            while let view = ancestor {
+                if let scroll = view as? UIScrollView, scroll.isScrollEnabled {
+                    timeline = scroll
+                    break
+                }
+                ancestor = view.superview
+            }
+        }
+        guard let timeline else { return false }
+        return timeline.isTracking || timeline.isDragging || timeline.isDecelerating
+    }
+
     private func startReveal() {
         guard link == nil else { return }
-        var ancestor = superview
-        while let view = ancestor {
-            if let scroll = view as? UIScrollView { timeline = scroll; break }
-            ancestor = view.superview
-        }
         let clock = CADisplayLink(target: self, selector: #selector(advanceReveal(_:)))
         link = clock
         clock.add(to: .main, forMode: .common)
@@ -204,7 +215,7 @@ private final class MathCopyTextView: UITextView {
               !UIAccessibility.isReduceMotionEnabled, selectedRange.length == 0 else { stopReveal(); return }
         if let timeline {
             guard convert(bounds, to: timeline).intersects(timeline.bounds) else { stopReveal(); return }
-            if timeline.isDragging || timeline.isDecelerating { return }
+            if timelineMoving { stopReveal(); return }
         }
         manager.advance(to: clock.targetTimestamp)
         if manager.first == manager.fades.count { stopReveal() }
@@ -215,15 +226,16 @@ private final class MathCopyTextView: UITextView {
         link.invalidate()
         self.link = nil
         if let manager = appendStorage?.layoutManagers.first as? ConversationAppendLayoutManager {
-            let pending = manager.first < manager.fades.count
+            let range = manager.first < manager.fades.count
+                ? NSUnionRange(manager.fades[manager.first].characters, manager.fades[manager.fades.count - 1].characters) : nil
             manager.reset()
-            if pending { manager.invalidateDisplay(forCharacterRange: NSRange(location: 0, length: appendStorage?.length ?? 0)) }
+            if let range { manager.invalidateDisplay(forCharacterRange: range) }
         }
     }
 
     override func willMove(toWindow newWindow: UIWindow?) {
         if newWindow !== window { stopReveal() }
-        if newWindow == nil { pendingInsertion = nil }
+        if newWindow == nil { pendingInsertion = nil; timeline = nil }
         super.willMove(toWindow: newWindow)
     }
 

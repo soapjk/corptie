@@ -692,7 +692,6 @@ struct ConversationView: View {
     let onOpenDetail: (() -> Void)?
     let onOpenWorktrees: () -> Void
     var navigationGesturesEnabled = true
-    @State private var headerMetadata: ClientInspectorValue = .null
     // User-authorized iPhone trial. Keep Release and native baseline tests unchanged.
     var standardTimeline = false
     private var usesStandardTimeline: Bool {
@@ -707,8 +706,6 @@ struct ConversationView: View {
         return false
         #endif
     }
-    @State private var copiedHeaderItem: HeaderCopiedItem?
-    private enum HeaderCopiedItem: Hashable { case title, workspace }
     @State private var confirmForget = false
     @State private var nativeTimeline = PadNativeTimelineHandle()
     @State private var timelineScrollView: UIScrollView?
@@ -881,21 +878,7 @@ struct ConversationView: View {
         .sheet(item: $attachmentPreview) { preview in
             PadAttachmentViewer(connection: connection, preview: preview, images: messageImages)
         }
-        .task(id: "\(connection.serverID):\(connection.address):\(sessionID)") {
-            headerMetadata = .null
-            do {
-                let api = ClientInspectorAPI(transport: try await connection.transport())
-                let metadata = try await api.read(sessionID: sessionID, resource: "header")
-                if !Task.isCancelled, metadata["schemaVersion"].number == 1 {
-                    headerMetadata = metadata
-                }
-            } catch { /* Older hosts can still show the title and usage route. */ }
-        }
-        .task(id: copiedHeaderItem) {
-            guard copiedHeaderItem != nil else { return }
-            try? await Task.sleep(for: .seconds(1.5))
-            if !Task.isCancelled { copiedHeaderItem = nil }
-        }
+
     }
 
     private var timelineCoordinateSpace: String {
@@ -1155,17 +1138,6 @@ struct ConversationView: View {
         let task = workspace.tasks.first(where: { $0.id == session?.taskId })
         let rawTitle = session?.title ?? task?.title ?? "会话"
         let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "会话" : rawTitle
-        let inspector = workspace.inspectorStore(for: sessionID)
-        let snapshot = inspector.snapshot?.sessionId == sessionID ? inspector.snapshot : nil
-        let providerID = snapshot?.environment["provider"].text
-            ?? headerMetadata["provider"].text
-            ?? workspace.selectedSessionUsage?.route?.providerId
-        let providerName = snapshot?.sections["providers"]?.items.first {
-            $0["id"].text == providerID
-        }?["name"].text ?? Self.providerName(providerID)
-        let cwd = snapshot?.environment["cwd"].text ?? headerMetadata["cwd"].text
-        let branch = headerMetadata["branchName"].text
-
         return HStack(spacing: 8) {
             if let onBack {
                 Button(action: onBack) {
@@ -1178,98 +1150,21 @@ struct ConversationView: View {
                 .accessibilityLabel("返回项目")
                 .accessibilityIdentifier("conversation-back")
             }
-            VStack(spacing: 3) {
-                Button {
-                    UIPasteboard.general.string = title
-                    copiedHeaderItem = .title
-                    UIAccessibility.post(notification: .announcement, argument: "标题已复制")
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(title)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
-                            .truncationMode(.tail)
-                            .multilineTextAlignment(.center)
-                        if task?.hasPendingScheduledWake == true {
-                            ScheduledWakeIcon(isActive: scenePhase == .active)
-                                .accessibilityIdentifier("conversation-task-scheduled-wake")
-                        }
-                        if copiedHeaderItem == .title {
-                            Image(systemName: "checkmark")
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(.green)
-                        }
-                    }
-                    .font(.title3.weight(.semibold))
-                    .frame(maxWidth: .infinity)
+            Button {
+                UIPasteboard.general.string = title
+                UIAccessibility.post(notification: .announcement, argument: "标题已复制")
+            } label: {
+                Text(title)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, minHeight: 44)
                     .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("复制标题：\(title)")
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("conversation-task-title")
-
-                HStack(spacing: 6) {
-                    if let providerID, !providerID.isEmpty {
-                        HStack(spacing: 3) {
-                            providerIcon(for: providerID)
-                            Text(providerName).lineLimit(1)
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
-                        .accessibilityElement(children: .combine)
-                    }
-                    if let cwd, !cwd.isEmpty {
-                        Button {
-                            UIPasteboard.general.string = cwd
-                            copiedHeaderItem = .workspace
-                            UIAccessibility.post(notification: .announcement, argument: "工作空间路径已复制")
-                        } label: {
-                            HStack(spacing: 3) {
-                                Text(URL(fileURLWithPath: cwd).lastPathComponent)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                if copiedHeaderItem == .workspace {
-                                    Image(systemName: "checkmark").foregroundStyle(.green)
-                                }
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("复制工作空间路径：\(cwd)")
-                        .accessibilityIdentifier("conversation-copy-workspace")
-                    }
-                    if let branch, !branch.isEmpty {
-                        Button(action: onOpenWorktrees) {
-                            HStack(spacing: 3) {
-                                Image(systemName: "arrow.triangle.branch")
-                                if UIDevice.current.userInterfaceIdiom == .pad {
-                                    Text(branch).lineLimit(1)
-                                }
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("打开 Worktree：\(branch)")
-                        .accessibilityIdentifier("conversation-open-worktrees")
-                    }
-                    if headerMetadata["continuationState"].text == "failed" {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                            .accessibilityLabel("Worktree 续接失败")
-                    } else if headerMetadata["transitionStrategy"].text == "handoff" {
-                        Image(systemName: "arrow.triangle.branch")
-                            .accessibilityLabel("上下文移交")
-                    }
-                }
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
-                // Keep metadata compact regardless of which buttons are present.
-                // Per-button minimum heights otherwise add a gap below the title.
-                .frame(minHeight: 18)
-                .frame(maxWidth: .infinity)
             }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .frame(maxWidth: onBack == nil ? 360 : .infinity)
+            .buttonStyle(.plain)
+            .accessibilityLabel("复制标题：\(title)")
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("conversation-task-title")
             if let onOpenDetail {
                 Button(action: onOpenDetail) {
                     Image(systemName: "sidebar.right")
@@ -1284,34 +1179,8 @@ struct ConversationView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 16)
-        .padding(.top, UIDevice.current.userInterfaceIdiom == .phone ? 0 : 4)
-        .padding(.bottom, 4)
         .background(Color(uiColor: .systemBackground), ignoresSafeAreaEdges: .top)
         .overlay(alignment: .bottom) { Divider() }
-    }
-
-    @ViewBuilder private func providerIcon(for providerID: String) -> some View {
-        let asset: String? = switch providerID.lowercased() {
-        case "codex-app-server", "codex": "ProviderCodex"
-        case "claude-sdk", "claude", "claude-code", "claude_code": "ProviderClaudeCode"
-        case "openclacky", "clacky", "open-clacky": "ProviderOpenClacky"
-        default: nil
-        }
-        if let asset {
-            Image(asset).resizable().interpolation(.high).frame(width: 13, height: 13)
-                .accessibilityHidden(true)
-        } else {
-            Image(systemName: "cpu").accessibilityHidden(true)
-        }
-    }
-
-    private static func providerName(_ providerID: String?) -> String {
-        switch providerID?.lowercased() {
-        case "codex-app-server", "codex": "Codex"
-        case "claude-sdk", "claude", "claude-code", "claude_code": "Claude Code"
-        case "openclacky", "clacky", "open-clacky": "OpenClacky"
-        default: providerID ?? ""
-        }
     }
 
     private var conversationStatusRow: some View {
@@ -1390,8 +1259,7 @@ struct ConversationView: View {
                 conversationStatusRow
             }
         }
-        .padding(.horizontal, 12)
-        .background { ConversationChromeBackdrop(isBottom: true) }
+        .background(Color(uiColor: .systemBackground), ignoresSafeAreaEdges: .bottom)
     }
 
     @ViewBuilder private var jumpToLatestControl: some View {

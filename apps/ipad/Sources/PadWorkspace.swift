@@ -2148,7 +2148,8 @@ final class PadWorkspace {
             let api = ClientSessionAPI(transport: try await connection.transport())
             guard !Task.isCancelled, selection == id, generation == timelineGeneration,
                   presentationScope(connection) == scope else { return }
-            async let usage: Void = loadUsage(api, sessionID: id, routedID: detailSession(id)?.logicalSessionId ?? capabilities?.sessionId ?? id, generation: generation, connection: connection)
+            let routedID = detailSession(id)?.logicalSessionId ?? capabilities?.sessionId ?? id
+            async let usage: Void = loadUsage(api, sessionID: id, routedID: routedID, generation: generation, connection: connection)
             async let catalog: Void = loadMissingCommandCatalog(connection)
             async let composer: Void = loadComposerPresentation(connection)
             _ = await (usage, catalog, composer)
