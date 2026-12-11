@@ -32,13 +32,22 @@ struct ConversationChecklistDockProjection {
         }
     }
     private var timelineSourceIndices: [Int] = []
+    private(set) var changedOnlyStreamingTail = false
 
     /// Only structural inputs and committed checklist revisions invalidate indices.
     /// Refresh row values even when structure is reusable: text may have streamed.
     @discardableResult
     mutating func update(rows: [AppKitChatTimelineRow], previousRows: [AppKitChatTimelineRow]) -> Bool {
+        var onlyTail = rows.last?.nativeStyle == .agent && previousRows.last?.nativeStyle == .agent
+            && (rows.last?.isStreamingReply == true || previousRows.last?.isStreamingReply == true)
+            && timelineRows.last?.id == rows.last?.id && !rows.isEmpty
         let sameStructure = rows.count == previousRows.count && zip(previousRows, rows).allSatisfy { old, next in
-            old.failureOwnerID == next.failureOwnerID && old.id == next.id && old.coordinationEvent == next.coordinationEvent && old.expandableTurnId == next.expandableTurnId
+            if onlyTail, next.id != rows.last?.id {
+                onlyTail = old.contentRevision == next.contentRevision && old.isExpanded == next.isExpanded
+                    && old.phaseButtonTitle == next.phaseButtonTitle && old.replyIdentity == next.replyIdentity
+                    && old.isStreamingReply == next.isStreamingReply && old.showsReplyActions == next.showsReplyActions
+            }
+            return old.failureOwnerID == next.failureOwnerID && old.id == next.id && old.coordinationEvent == next.coordinationEvent && old.expandableTurnId == next.expandableTurnId
                 && old.executionPlan?.planId == next.executionPlan?.planId
                 && old.executionPlan?.revision == next.executionPlan?.revision
                 && old.executionPlan?.taskId == next.executionPlan?.taskId
@@ -48,6 +57,7 @@ struct ConversationChecklistDockProjection {
             self = Self(rows: rows)
             return true
         }
+        changedOnlyStreamingTail = onlyTail
         timelineRows = timelineSourceIndices.map { rows[$0] }
         attachFailures(from: rows)
         deliveries = deliverySourceIndices.map { ChecklistDelivery(row: rows[$0]) }

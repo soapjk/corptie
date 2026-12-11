@@ -5039,7 +5039,7 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
     
     open override func setFrameSize(_ newSize: NSSize) {
         guard frame.size != newSize else { return }
-        let visible = frame.width != newSize.width && !inLiveResize ? visibleItems() : []
+        let visible = automaticColumn == nil && frame.width != newSize.width && !inLiveResize ? visibleItems() : []
         let oldWidth = frame.width
         let oldHeight = frame.height
         super.setFrameSize(newSize)
@@ -5048,8 +5048,10 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
             if oldWidth != frame.width {
                 self.tile()
                 let width = max(1, clipView.bounds.width)
-                tableView.setFrameSize(NSSize(width: width, height: tableView.frame.height))
-                column.width = width
+                if tableView.frame.width != width {
+                    tableView.setFrameSize(NSSize(width: width, height: tableView.frame.height))
+                }
+                if column.width != width { column.width = width }
                 scheduleAutomaticHeightUpdate()
             }
             return

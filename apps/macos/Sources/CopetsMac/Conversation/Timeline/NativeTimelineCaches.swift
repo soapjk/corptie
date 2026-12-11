@@ -368,9 +368,8 @@ final class NativeTimelineLayoutCache {
         }
         let rich: [Layout.RichBlock] = reusable.map { old in
             old.richBlocks.map { block in
-                if case let .table(id, table, _) = block {
-                    return .table(id: id, table, .measured(table, width: textWidth,
-                        style: row.nativeStyle == .user ? .user : .agent, typography: typography))
+                if case let .table(id, table, layout) = block {
+                    return .table(id: id, table, layout.resized(to: textWidth))
                 }
                 return block
             }

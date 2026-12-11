@@ -356,7 +356,22 @@ struct TelegramTimeline: NSViewRepresentable {
             input.searchRowID != nil && state.searchRevision != input.searchRowRevision ||
             input.scrollToTurnID != nil && state.turnRevision != input.scrollToTurnRevision)
         let rowsChanged = disclosureRevision != state.disclosureRevision || newSession || presentationChanged || needsHistoryTarget || input.contentRevision == nil || state.revision != input.contentRevision
-        if rowsChanged {
+        var appliedTail = false
+        if rowsChanged, !newSession, !presentationChanged, !needsHistoryTarget,
+           disclosureRevision == state.disclosureRevision, let revision = input.contentRevision,
+           revision == input.streamingTailRevision, let previous = state.revision, previous &+ 1 == revision,
+           let tail = input.rows.last, tail.nativeStyle == .agent, tail.processCount == nil,
+           state.models.last?.id == tail.id, table.count > 1,
+           table.item(at: 1).stableId == AnyHashable(tail.id), let reading = state.readingSpace {
+            let item = TelegramTimelineItem(row: tail, width: max(1, table.bounds.width), input: input, skin: skin)
+            reading.performStreamingUpdate {
+                table.merge(with: TableUpdateTransition(deleted: [], inserted: [], updated: [(1, item)], state: .none(nil)))
+            }
+            state.models[state.models.count - 1] = tail
+            state.revision = revision
+            appliedTail = true
+        }
+        if rowsChanged && !appliedTail {
             let old = state.remainingPrefix == 0 ? state.models : Array(state.models.dropFirst(state.remainingPrefix))
             let preparingHistory = state.remainingPrefix > 0
             state.stopHistoryPreparation()
@@ -392,6 +407,7 @@ struct TelegramTimeline: NSViewRepresentable {
                     state.remainingPrefix = start
                     next = Array(next[start...])
                 }
+                ChatPerformanceRecorder.shared.increment(.timelineStructureDiffs)
                 let changes = next.difference(from: old, by: { $0.id == $1.id })
                 for change in changes.removals {
                     if case let .remove(index, _, _) = change { deleted.append(index) }
@@ -471,7 +487,7 @@ struct TelegramTimeline: NSViewRepresentable {
             state.skin = skin
             state.baseDirectory = input.baseDirectory
         }
-        state.updateProcessClock(in: table, rows: state.models, enabled: input.canAdvanceProcessClock, rowsChanged: rowsChanged)
+        state.updateProcessClock(in: table, rows: state.models, enabled: input.canAdvanceProcessClock, rowsChanged: rowsChanged && !appliedTail)
         // Apply explicit navigation after reading-space settlement. A merge
         // preserves the previous reading anchor, including for an empty diff.
         if (jump && !newSession) || submissionAnchor != nil {
