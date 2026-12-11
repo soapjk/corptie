@@ -381,6 +381,17 @@ struct SessionCollectionPatchTests {
     }
 
     @Test
+    func conflictProcessingSessionAppearsInProjectList() {
+        var conflict = makeSession(id: "conflict", sessionKind: .worker, taskId: "task:integration_conflicts:job",
+                                   projectId: "project:1")
+        conflict.sessionPurpose = .temporaryProcessing
+        var other = makeSession(id: "other", sessionKind: .worker, taskId: "task:other", projectId: "project:1")
+        other.sessionPurpose = .temporaryProcessing
+        #expect(conflict.isVisibleInSessionList)
+        #expect(!other.isVisibleInSessionList)
+    }
+
+    @Test
     func assistantChatGroupingDoesNotDependOnAgentCache() {
         let assistant = SessionRowModel(session: makeSession(
             id: "assistant-chat",

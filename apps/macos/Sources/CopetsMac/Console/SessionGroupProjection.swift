@@ -107,7 +107,7 @@ func makeSessionGroups(
     candidates.reserveCapacity(rows.count)
     for row in rows {
         let session = row.session
-        guard (session.sessionPurpose ?? .ordinary) == .ordinary, session.hasValidProductClassification,
+        guard session.isVisibleInSessionList, session.hasValidProductClassification,
               SessionCategory(session: session) == category else { continue }
         candidates.append((row, session, session.lastMessageAt ?? session.updatedAt))
     }
