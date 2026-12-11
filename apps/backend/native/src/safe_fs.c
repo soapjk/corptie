@@ -1,3 +1,4 @@
+#define _GNU_SOURCE 1
 #define _DARWIN_C_SOURCE 1
 #include <dirent.h>
 #include <errno.h>
@@ -8,6 +9,23 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+#ifdef __linux__
+#include <linux/fs.h>
+#include <sys/random.h>
+
+static unsigned int quarantine_nonce(void) {
+  unsigned int value;
+  ssize_t count;
+  do { count = getrandom(&value, sizeof(value), 0); } while (count < 0 && errno == EINTR);
+  // Exclusive creation and no-replace renames protect against collisions.
+  return count == sizeof(value) ? value : 0;
+}
+#define RENAME_EXCL RENAME_NOREPLACE
+#define renameatx_np renameat2
+#else
+#define quarantine_nonce arc4random
+#endif
 
 typedef struct {
   uint64_t root_device;
@@ -38,7 +56,7 @@ static int safe_component(const char *value) {
 
 static int publish_at(int parent, const char *name, const unsigned char *bytes, size_t length, CorptieSafeTreeResult *out) {
   char temporary[96];
-  snprintf(temporary, sizeof(temporary), ".corptie-write-%ld-%08x-%08x", (long)getpid(), arc4random(), arc4random());
+  snprintf(temporary, sizeof(temporary), ".corptie-write-%ld-%08x-%08x", (long)getpid(), quarantine_nonce(), quarantine_nonce());
   int fd = openat(parent, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
   if (fd < 0) return fail_errno(out, "ARTIFACT_WRITE_FAILED", "openat temporary");
   size_t offset = 0;
@@ -177,7 +195,7 @@ int corptie_local_state_rollback(const char *root, CorptieLocalStateResult *rece
   if (receipt->created_ignore) {
     char bytes[3] = {0};
     char quarantine[96];
-    snprintf(quarantine, sizeof(quarantine), ".corptie-rollback-%ld-%08x", (long)getpid(), arc4random());
+    snprintf(quarantine, sizeof(quarantine), ".corptie-rollback-%ld-%08x", (long)getpid(), quarantine_nonce());
     if (renameatx_np(dir, ".gitignore", dir, quarantine, RENAME_EXCL)) {
       close(dir); close(parent); return local_fail(receipt, "LOCAL_STATE_CLEANUP_FAILED");
     }
@@ -196,7 +214,7 @@ int corptie_local_state_rollback(const char *root, CorptieLocalStateResult *rece
   // Never unlink a replacement directory; rmdir refuses concurrent content.
   if (receipt->created_directory) {
     char quarantine[96];
-    snprintf(quarantine, sizeof(quarantine), ".corptie-rollback-dir-%ld-%08x", (long)getpid(), arc4random());
+    snprintf(quarantine, sizeof(quarantine), ".corptie-rollback-dir-%ld-%08x", (long)getpid(), quarantine_nonce());
     if (renameatx_np(parent, ".corptie", parent, quarantine, RENAME_EXCL)) {
       close(parent); return local_fail(receipt, "LOCAL_STATE_CLEANUP_FAILED");
     }

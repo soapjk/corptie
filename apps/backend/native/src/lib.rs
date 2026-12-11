@@ -4,6 +4,7 @@ extern crate napi_derive;
 use napi::{Error, Result, Status};
 use std::ffi::{c_char, CStr, CString};
 
+#[cfg(target_os = "macos")]
 #[napi]
 pub fn mcp_keychain_put(service: String, account: String, secret: napi::bindgen_prelude::Buffer) -> Result<()> {
     let service = c_string(service)?;
@@ -12,6 +13,7 @@ pub fn mcp_keychain_put(service: String, account: String, secret: napi::bindgen_
     if status == 0 { Ok(()) } else { Err(keychain_error(status)) }
 }
 
+#[cfg(target_os = "macos")]
 #[napi]
 pub fn mcp_keychain_get(service: String, account: String) -> Result<Option<napi::bindgen_prelude::Buffer>> {
     let service = c_string(service)?;
@@ -26,6 +28,7 @@ pub fn mcp_keychain_get(service: String, account: String) -> Result<Option<napi:
     Ok(Some(bytes.into()))
 }
 
+#[cfg(target_os = "macos")]
 #[napi]
 pub fn mcp_keychain_delete(service: String, account: String) -> Result<()> {
     let service = c_string(service)?;
@@ -34,6 +37,7 @@ pub fn mcp_keychain_delete(service: String, account: String) -> Result<()> {
     if status == 0 { Ok(()) } else { Err(keychain_error(status)) }
 }
 
+#[cfg(target_os = "macos")]
 fn keychain_error(status: i32) -> Error {
     Error::new(Status::GenericFailure, format!("MCP_KEYCHAIN_UNAVAILABLE: Keychain operation failed ({status})."))
 }
@@ -173,9 +177,13 @@ unsafe extern "C" {
     fn corptie_local_state_rollback(root:*const c_char, receipt:*mut NativeLocalStateResult) -> i32;
     fn corptie_write_local_file(root:*const c_char, relative:*const c_char, bytes:*const u8, length:usize,
         receipt:*mut NativeLocalStateResult, out:*mut NativeSafeTreeResult) -> i32;
+    #[cfg(target_os = "macos")]
     fn corptie_mcp_keychain_put(service: *const c_char, account: *const c_char, bytes: *const u8, length: usize) -> i32;
+    #[cfg(target_os = "macos")]
     fn corptie_mcp_keychain_get(service: *const c_char, account: *const c_char, bytes: *mut *mut u8, length: *mut usize) -> i32;
+    #[cfg(target_os = "macos")]
     fn corptie_mcp_keychain_delete(service: *const c_char, account: *const c_char) -> i32;
+    #[cfg(target_os = "macos")]
     fn corptie_mcp_keychain_free(bytes: *mut u8, length: usize);
     fn corptie_write_new_file(root: *const c_char, relative: *const c_char, bytes: *const u8, length: usize, out: *mut NativeSafeTreeResult) -> i32;
     fn corptie_inspect_tree(root: *const c_char, relative: *const c_char, out: *mut NativeSafeTreeResult) -> i32;
