@@ -358,13 +358,13 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         let initialDiffs = ChatPerformanceRecorder.shared.snapshot()[.timelineStructureDiffs]
         for reading in [false, true] {
             if reading {
-                clip.scroll(to: CGPoint(x: 0, y: max(0, (table.bounds.height - clip.bounds.height) / 2)))
+                clip.scroll(to: CGPoint(x: 0, y: max(1, table.rect(ofRow: try tailIndex()).maxY - clip.bounds.height - 120)))
                 table.enclosingScrollView?.reflectScrolledClipView(clip)
                 await settleMainQueue()
             }
             let visible = table.rows(in: table.visibleRect)
-            let anchor = visible.location + min(1, max(0, visible.length - 1))
-            let offset = table.rect(ofRow: anchor).minY - clip.bounds.minY
+            let anchor = table.isFlipped ? visible.location : NSMaxRange(visible) - 1
+            let offset = (table.isFlipped ? table.rect(ofRow: anchor).minY : table.rect(ofRow: anchor).maxY) - clip.bounds.minY
             for chunk in 1...50 {
                 let text = rows.last!.nativeText + " 连续追加 \(chunk) " + String(repeating: "固定宽度自然换行正文 ", count: 8)
                 var next = row(id: "stream-tail", revision: rows.last!.contentRevision + 1, text: text, showsHeader: false)
@@ -377,7 +377,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
                 window.layoutIfNeeded()
                 await settleMainQueue()
                 if reading {
-                    XCTAssertEqual(table.rect(ofRow: anchor).minY - clip.bounds.minY, offset, accuracy: 1)
+                    XCTAssertEqual((table.isFlipped ? table.rect(ofRow: anchor).minY : table.rect(ofRow: anchor).maxY) - clip.bounds.minY, offset, accuracy: 1)
                 } else {
                     let bottom = clip.isFlipped ? max(0, table.bounds.height - clip.bounds.height) : 0
                     XCTAssertEqual(clip.bounds.minY, bottom, accuracy: 1)
@@ -487,9 +487,9 @@ final class AppKitChatTimelineControlTests: XCTestCase {
     }
 
     func testTelegramPrototypeKeepsVisibleMarkdownStationaryAcrossPrepend() async throws {
-        func timeline(_ rows: [AppKitChatTimelineRow], jump: Int, clearance: CGFloat = 0) -> some View {
+        func timeline(_ rows: [AppKitChatTimelineRow], jump: Int, clearance: CGFloat = 0, navigationTarget: String? = nil) -> some View {
             AppKitChatTimelineView(sessionID: "telegram-prototype", rows: rows,
-                scrollToBottomRevision: jump, followsLatest: .constant(false), onToggleExpansion: { _ in }, bottomClearance: clearance)
+                scrollToBottomRevision: jump, followsLatest: .constant(false), onToggleExpansion: { _ in }, navigationRowID: navigationTarget, navigationRevision: navigationTarget == nil ? 0 : 1, bottomClearance: clearance)
 
                 .frame(width: 520, height: 360)
         }
@@ -512,10 +512,11 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         XCTAssertLessThan(table.numberOfRows, 61, "Cold open should prepare only the visible tail")
         window.orderBack(nil)
         defer { window.orderOut(nil) }
-        let deadline = ContinuousClock.now + .seconds(15)
-        while table.numberOfRows < 61 && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        // An occluded test window can receive no display-link frames. Navigate
+        // to an older message through the same path used when reading history.
+        host.rootView = timeline(Array(history.dropFirst(30)), jump: 0, navigationTarget: "message-40")
+        window.layoutIfNeeded()
+        await settleMainQueue()
         XCTAssertEqual(table.numberOfRows, 61)
         let anchor = 12
         let original = table.rect(ofRow: anchor)
