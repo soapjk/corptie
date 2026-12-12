@@ -1325,7 +1325,8 @@ struct PadHostProjectWorkspace: View {
     let connection: PadConnection
     let project: ClientProject?
     let hostName: String
-    @State private var workspace = PadWorkspace()
+    var initialSession: String? = nil
+    @State var workspace = PadWorkspace()
     @State private var controls = PadControlStore()
     @State private var controlTab: PadTab?
     @State private var openRequest = 0
@@ -1344,7 +1345,13 @@ struct PadHostProjectWorkspace: View {
             }.padding(.horizontal).padding(.vertical, 8)
             WorkspaceView(connection: connection, workspace: workspace, compactOpenSessionRequest: openRequest,
                 onCompactRootChange: { _ in }, onOpenWorktrees: { controlTab = .worktrees },
-                onOpenAutomation: { id in controlTab = controls.selectAutomation(id: id) }, focusedProject: project, startInCreation: project == nil)
+                onOpenAutomation: { id in controlTab = controls.selectAutomation(id: id) }, focusedProject: project, startInCreation: project == nil && initialSession == nil)
+                .onAppear {
+                    if let initialSession, openRequest == 0 {
+                        workspace.selection = initialSession
+                        openRequest += 1
+                    }
+                }
         }
         .sheet(isPresented: Binding(get: { controlTab != nil }, set: { if !$0 { controlTab = nil } })) {
             if let tab = controlTab {

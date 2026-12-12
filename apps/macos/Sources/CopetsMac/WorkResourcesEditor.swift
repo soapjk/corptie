@@ -18,12 +18,6 @@ struct ProjectResourcesEditor: View {
     @State private var workspaceError: String?
     @State private var pendingWorkspaceRegistration: WorkspaceRegistrationEnvelope?
     @State private var showGitInitializationConfirmation = false
-    var onSelectRemoteHost: ((ProjectDevice) -> Void)? = nil
-    @State private var hosts: [ProjectDevice] = []
-    @State private var selectingDevice = false
-    @State private var loadingDevices = false
-    @State private var hostsError: String?
-
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             workspaceSection
@@ -31,29 +25,6 @@ struct ProjectResourcesEditor: View {
         }
         .sheet(isPresented: $showAgentPicker) {
             RolePickerView(selectedIds: $contributorRoleIds)
-        }
-        .sheet(isPresented: $selectingDevice) {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(L10n("选择远端设备")).font(.headline)
-                if loadingDevices { ProgressView() }
-                else {
-                    List(hosts) { host in
-                        Button(host.label) {
-                            selectingDevice = false
-                            onSelectRemoteHost?(host)
-                        }
-                    }
-                    if let hostsError { Text(hostsError).foregroundStyle(.red) }
-                    else if hosts.isEmpty { Text(L10n("暂无可用的远端设备")) }
-                }
-                HStack {
-                    Button(L10n("刷新")) { Task { await loadHosts() } }.disabled(loadingDevices)
-                    Spacer()
-                    Button(L10n("取消")) { selectingDevice = false }
-                }
-            }
-            .padding().frame(width: 420, height: 300)
-            .task { await loadHosts() }
         }
         .alert(L10n("无法添加 Workspace"), isPresented: Binding(
             get: { workspaceError != nil },
@@ -105,18 +76,7 @@ struct ProjectResourcesEditor: View {
                 if editingProjectId != nil {
                     Button(L10n("更换文件夹"), action: chooseWorkspace)
                 } else {
-                    Menu {
-                        Button(L10n("本机文件夹"), action: chooseWorkspace)
-                        if onSelectRemoteHost != nil {
-                            Button(L10n("通过远端设备添加")) { selectingDevice = true }
-                        }
-                    } label: {
-                        Image(systemName: "plus.circle")
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                    .accessibilityLabel(L10n("选择 Workspace"))
-                    .help(L10n("选择 Workspace"))
+                    Button(L10n("本机文件夹"), action: chooseWorkspace)
                 }
             }
             if selectedRepository == nil && workspaceId == nil {
@@ -155,18 +115,6 @@ struct ProjectResourcesEditor: View {
                     }
                 }
             }
-        }
-    }
-
-    @MainActor private func loadHosts() async {
-        guard !loadingDevices else { return }
-        loadingDevices = true
-        defer { loadingDevices = false }
-        do {
-            hosts = try await ProjectDevice.available()
-            hostsError = nil
-        } catch {
-            if !Task.isCancelled { hostsError = error.localizedDescription }
         }
     }
 

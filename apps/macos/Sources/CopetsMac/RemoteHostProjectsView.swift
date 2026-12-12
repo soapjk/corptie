@@ -49,229 +49,361 @@ enum ProjectDevice: Identifiable {
     }
 }
 
-/// All project, directory and conversation requests use the selected host's scoped transport.
-struct RemoteHostProjectsView: View {
+struct RemoteProjectTarget {
     let host: ProjectDevice
-    let onBack: () -> Void
-    @State private var customName: String?
-    @State private var createID = UUID().uuidString
-    @State private var transport: BackendTransport?
-    @State private var projects: [ClientProject] = []
-    @State private var tasks: [ClientTask] = []
-    @State private var project: ClientProject?
-    @State private var directory: ClientProjectDirectory?
-    @State private var roles: [ClientTaskCreationOptions.Resource] = []
-    @State private var roleID = ""
-    @State private var sessionID: String?
-    @State private var sessionTitle = ""
-    @State private var messages: [ClientMessage] = []
-    @State private var draft = ""
-    @State private var taskTitle = ""
-    @State private var busy = false
-    @State private var errorText: String?
-    @State private var sendID = UUID().uuidString
+    let transport: BackendTransport
+    let id: String
+    let name: String
+
+    static func create(host: ProjectDevice, route: BackendTransport, input: ClientProjectCreation) async throws -> Self {
+        let receipt = try await ClientSessionAPI(transport: route).createProject(input)
+        guard receipt.requestId == input.requestId, receipt.kind == "project_create",
+              receipt.status == "completed", let id = receipt.entityResult?.projectId, !id.isEmpty else {
+            throw NSError(domain: "CorptieRemoteProject", code: 1,
+                userInfo: [NSLocalizedDescriptionKey: receipt.errorCode ?? receipt.status])
+        }
+        return .init(host: host, transport: route, id: id, name: receipt.entityResult?.name ?? input.name)
+    }
+}
+
+struct ProjectDeviceMenu: View {
+    let selection: ProjectDevice?
+    var allowsLocal = true
+    let choose: (ProjectDevice?) -> Void
+    @State private var hosts: [ProjectDevice] = []
+    @State private var attempt = 0
+    @State private var loading = true
+    @State private var failure: String?
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            HStack {
+                Text(L10n("所在设备"))
+                Menu {
+                    if allowsLocal { Button(L10n("本机")) { choose(nil) } }
+                    ForEach(hosts) { host in Button(host.label) { choose(host) } }
+                    Divider()
+                    Button(L10n("刷新")) { attempt += 1 }
+                } label: {
+                    Text(selection?.label ?? L10n(allowsLocal ? "本机" : "选择远端设备")).lineLimit(1)
+                }
+                if loading { ProgressView().controlSize(.small) }
+            }
+            if let failure { Text(failure).foregroundStyle(.red).font(.caption) }
+            else if !loading && hosts.isEmpty { Text(L10n("暂无可用的远端设备")).font(.caption) }
+        }
+        .task(id: attempt) {
+            loading = true
+            failure = nil
+            do {
+                let result = try await ProjectDevice.available()
+                try Task.checkCancellation()
+                hosts = result
+            } catch {
+                if !Task.isCancelled { failure = error.localizedDescription }
+            }
+            if !Task.isCancelled { loading = false }
+        }
+    }
+}
+
+struct RemoteDirectoryPicker: View {
+    let api: ClientSessionAPI
+    let roots: [String]
+    let initial: String?
+    let choose: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var listing: ClientProjectDirectory?
+    @State private var path = ""
+    @State private var attempt = 0
+    @State private var loading = true
+    @State private var failure: String?
+
+    private func browse(_ value: String) {
+        path = value
+        attempt += 1
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text([host.label, project?.name, sessionID == nil ? nil : sessionTitle].compactMap { $0 }.joined(separator: " / "))
-                    .font(.headline)
+                Button { if let parent = listing?.parent { browse(parent) } } label: {
+                    Label(L10n("上一级"), systemImage: "arrow.up")
+                }.disabled(listing?.parent == nil)
+                if roots.count > 1 {
+                    Menu(L10n("根目录")) {
+                        ForEach(roots, id: \.self) { root in Button(root) { browse(root) } }
+                    }.fixedSize()
+                }
+                TextField(L10n("远端路径"), text: $path).onSubmit { browse(path) }
+                Button(L10n("前往")) { browse(path) }
+            }.disabled(loading)
+            if loading { ProgressView(L10n("正在读取目录…")).controlSize(.small) }
+            if let failure { Text(failure).foregroundStyle(.red).textSelection(.enabled) }
+            if let listing { DirectoryPathLabel(listing.path) }
+            List(listing?.directories ?? [], id: \.self) { name in
+                Button {
+                    if let listing { browse((listing.path as NSString).appendingPathComponent(name)) }
+                } label: {
+                    Label(name, systemImage: "folder").lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }.disabled(loading)
+            HStack {
+                Button(L10n("取消")) { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
-                Button(L10n("返回")) { onBack() }.disabled(busy)
-            }
-            Group {
-                if let sessionID { conversation(sessionID) }
-                else if let project { taskList(project) }
-                else if let directory { directoryPicker(directory) }
-                else {
-                    if projects.isEmpty && !busy && transport != nil && errorText == nil { Text(L10n("暂无项目")).foregroundStyle(.secondary) }
-                    List(projects) { item in
-                        Button(item.name) { run { try await loadTasks(item) } }
-                    }
-                    Button("从远端目录创建项目") { run { try await beginCreation() } }
-                        .disabled(transport == nil)
-                }
-            }.disabled(busy)
-            if busy { ProgressView().controlSize(.small) }
-            if let errorText { Text(errorText).foregroundStyle(.red).textSelection(.enabled) }
-            if transport == nil && !busy { Button("重新连接") { run { try await connect() } } }
-        }
-        .padding().frame(minWidth: 460, minHeight: 450)
-        .task { await perform { try await connect() } }
-    }
-
-    private func directoryPicker(_ listing: ClientProjectDirectory) -> some View {
-        let directoryName = (listing.path as NSString).lastPathComponent
-        let projectName = customName ?? EntityTitlePolicy.generatedDefault(directoryName, fallback: "Project")
-        return VStack(alignment: .leading) {
-            DirectoryPathLabel(listing.path)
-            if let parent = listing.parent {
-                Button("上一级") { run { directory = try await api().browseProjectDirectory(parent) } }
-            }
-            List(listing.directories, id: \.self) { name in
-                Button(name) { run {
-                    directory = try await api().browseProjectDirectory((listing.path as NSString).appendingPathComponent(name))
-                } }
-            }
-            TextField(L10n("项目名称"), text: Binding(get: { projectName }, set: { customName = $0 }))
-            EntityNameValidationMessage(value: projectName)
-            Picker("项目角色", selection: $roleID) {
-                ForEach(roles) { Text($0.name).tag($0.id) }
-            }
-            HStack {
-                Button("返回项目列表") { directory = nil }
-                Button("使用此目录创建项目") { run {
-                    let result = try await api().createProject(.init(requestId: createID,
-                        name: projectName, description: "",
-                        contributorRoleIds: [roleID], directoryPath: listing.path))
-                    guard let id = result.entityResult?.projectId else { throw failure(result.errorCode ?? result.status) }
-                    try await loadProjects()
-                    guard let item = projects.first(where: { $0.id == id }) else { throw failure("找不到新建项目") }
-                    directory = nil
-                    try await loadTasks(item)
-                } }.disabled(roleID.isEmpty || !EntityNamePolicy.isValid(projectName))
+                Button(L10n("选择此目录")) {
+                    if let listing { choose(listing.path); dismiss() }
+                }.disabled(loading || listing == nil || path != listing?.path || failure != nil)
             }
         }
-    }
-
-    private func taskList(_ item: ClientProject) -> some View {
-        VStack(alignment: .leading) {
-            Button("返回项目列表") { project = nil }
-            List(tasks) { task in
-                Button(task.title) {
-                    if let id = task.logicalSessionId ?? task.currentSessionId { openSession(id, title: task.title) }
-                }.disabled(task.logicalSessionId == nil && task.currentSessionId == nil)
+        .padding().frame(width: 500, height: 420)
+        .task(id: attempt) {
+            loading = true
+            failure = nil
+            if attempt == 0 { path = initial ?? "" }
+            do {
+                let result = try await api.browseProjectDirectory(path.isEmpty ? nil : path)
+                try Task.checkCancellation()
+                listing = result
+                path = result.path
+            } catch {
+                if !Task.isCancelled { failure = error.localizedDescription }
             }
-            HStack {
-                TextField("任务名称", text: $taskTitle)
-                Button("打开新任务") { run { try await createTask(item) } }
-                    .disabled(taskTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
+            if !Task.isCancelled { loading = false }
         }
     }
+}
 
-    private func conversation(_ id: String) -> some View {
-        VStack(alignment: .leading) {
-            Button("返回任务列表") { sessionID = nil }
-            List(messages.filter { !$0.text.isEmpty }) { message in
-                VStack(alignment: .leading) {
-                    Text(message.type == "userMessage" ? "我" : (message.title ?? message.type)).font(.caption).foregroundStyle(.secondary)
-                    Text(message.text).textSelection(.enabled)
+struct RemoteProjectPicker: View {
+    let choose: (RemoteProjectTarget) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var host: ProjectDevice?
+    @State private var transport: BackendTransport?
+    @State private var items: [ClientProject] = []
+    @State private var cursor: String?
+    @State private var attempt = 0
+    @State private var loading = false
+    @State private var failure: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ProjectDeviceMenu(selection: host, allowsLocal: false) {
+                host = $0
+                transport = nil
+                items = []
+                cursor = nil
+                attempt += 1
+            }
+            if loading { ProgressView(L10n("正在读取项目…")) }
+            if let failure {
+                Text(failure).foregroundStyle(.red)
+                Button(L10n("重试")) { attempt += 1 }
+            } else if !loading && transport != nil && items.isEmpty { Text(L10n("暂无项目")) }
+            List(items) { item in
+                Button(item.name) {
+                    guard let host, let transport else { return }
+                    choose(.init(host: host, transport: transport, id: item.id, name: item.name))
+                    dismiss()
                 }
             }
             HStack {
-                TextField("给远端 Agent 发消息", text: $draft, axis: .vertical)
-                ComposerSendControl(disabled: busy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, busy: busy) {
-                    run {
-                        let receipt = try await api().send(sessionId: id, requestId: sendID, text: draft)
-                        guard ["accepted", "completed", "queued", "dispatched", "running"].contains(receipt.status) else {
-                            throw failure(receipt.errorCode ?? receipt.status)
-                        }
-                        draft = ""; sendID = UUID().uuidString
-                        try await refreshMessages(id)
-                    }
-                }
-            }
-        }.task(id: id) {
-            while !Task.isCancelled && sessionID == id {
-                do { try await refreshMessages(id); try await Task.sleep(for: .seconds(3)) }
-                catch { if !Task.isCancelled { errorText = error.localizedDescription }; break }
+                Button(L10n("取消")) { dismiss() }
+                Spacer()
+                if cursor != nil { Button(L10n("加载更多")) { attempt += 1 }.disabled(loading) }
             }
         }
-    }
-
-    @MainActor private func connect() async throws {
-        transport = try await host.connect()
-        try await loadProjects()
-    }
-
-    private func api() throws -> ClientSessionAPI {
-        guard let transport else { throw ClientConnectionError.invalidCredential }
-        return ClientSessionAPI(transport: transport)
-    }
-
-    private func loadProjects() async throws {
-        guard let transport else { throw ClientConnectionError.invalidCredential }
-        let inventory = ClientInventory(transport: transport)
-        var items: [ClientProject] = [], cursor: String?
-        repeat {
-            let page = try await inventory.projects(cursor: cursor)
-            items += page.items; cursor = page.nextCursor
-        } while cursor != nil
-        projects = items
-    }
-
-    private func loadTasks(_ item: ClientProject) async throws {
-        guard let transport else { throw ClientConnectionError.invalidCredential }
-        var items: [ClientTask] = [], cursor: String?
-        repeat {
-            let page = try await ClientInventory(transport: transport).tasks(cursor: cursor)
-            items += page.items.filter { $0.projectId == item.id && !$0.archived }; cursor = page.nextCursor
-        } while cursor != nil
-        tasks = items; project = item
-    }
-
-    private func beginCreation() async throws {
-        let options = try await api().projectCreationOptions()
-        roles = options.roles
-        roleID = roles.first(where: { $0.id == "assistant" })?.id ?? roles.first?.id ?? ""
-        customName = nil
-        createID = UUID().uuidString
-        directory = try await api().browseProjectDirectory(nil)
-    }
-
-    private func createTask(_ item: ClientProject) async throws {
-        guard let transport else { throw ClientConnectionError.invalidCredential }
-        let path = ["client", "v1", "projects", item.id, "discussion"]
-        var request = try transport.endpoint.request(path: path)
-        struct Options: Decodable {
-            struct Agent: Decodable { let id: String }
-            struct Provider: Decodable { let id: String; let available: Bool }
-            let agents: [Agent]; let providers: [Provider]; let defaultProviderId: String?
+        .padding().frame(width: 440, height: 380)
+        .task(id: attempt) {
+            guard let host else { return }
+            loading = true
+            failure = nil
+            do {
+                let route: BackendTransport
+                if let transport { route = transport } else { route = try await host.connect() }
+                try Task.checkCancellation()
+                let page = try await ClientInventory(transport: route).projects(cursor: cursor)
+                try Task.checkCancellation()
+                transport = route
+                items += page.items
+                cursor = page.nextCursor
+            } catch {
+                if !Task.isCancelled { failure = error.localizedDescription }
+            }
+            if !Task.isCancelled { loading = false }
         }
-        let options = try JSONDecoder().decode(Options.self, from: await transport.data(for: request).0)
-        guard let agent = options.agents.first?.id,
-              let provider = options.defaultProviderId ?? options.providers.first(where: { $0.available })?.id
-        else { throw failure("远端项目需要可用的 Agent 和 Provider") }
+    }
+}
+
+extension ClientProjectCreation {
+    static func retrying(_ previous: Self?, name: String, detail: String, roles: Set<String>, path: String) -> Self {
+        let ids = roles.sorted()
+        if let previous, previous.name == name, previous.description == detail,
+           previous.contributorRoleIds == ids, previous.directoryPath == path { return previous }
+        return .init(requestId: UUID().uuidString, name: name, description: detail,
+                     contributorRoleIds: ids, directoryPath: path)
+    }
+}
+
+struct RemoteDiscussionOptions: Decodable, Sendable {
+    struct Provider: Decodable, Identifiable, Sendable {
+        let id: String
+        let name: String
+        let available: Bool
+    }
+    let agents: [ClientTaskCreationOptions.Resource]
+    let providers: [Provider]
+    let defaultProviderId: String?
+    var preferredProvider: String? {
+        providers.first { $0.available && $0.id == defaultProviderId }?.id ?? providers.first(where: \.available)?.id
+    }
+}
+
+@MainActor
+final class RemoteConversation {
+    let target: RemoteProjectTarget
+    private var discussionID = UUID().uuidString
+    private var taskID = UUID().uuidString
+    private var requestedRole: String?
+    private var requestedProvider: String?
+    private var source: String?
+    private var creation: ClientTaskCreation?
+    private(set) var sessionID: String?
+    private var messageID = UUID().uuidString
+    private var previousText: String?
+    private var previousURLs: [URL] = []
+
+    init(_ target: RemoteProjectTarget) { self.target = target }
+
+    private func discussionRequest() throws -> URLRequest {
+        try target.transport.endpoint.request(path: ["client", "v1", "projects", target.id, "discussion"])
+    }
+
+    func options() async throws -> RemoteDiscussionOptions {
+        let data = try await target.transport.data(for: discussionRequest()).0
+        return try JSONDecoder().decode(RemoteDiscussionOptions.self, from: data)
+    }
+
+    private func openDiscussion(agent: String, provider: String) async throws -> String {
+        if let source { return source }
+        var request = try discussionRequest()
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(["requestId": UUID().uuidString, "agentId": agent, "providerId": provider])
+        request.httpBody = try JSONEncoder().encode(["requestId": discussionID, "agentId": agent, "providerId": provider])
         struct Discussion: Decodable {
-            struct Result: Decodable { let sessionId: String }
-            let discussionResult: Result?; let status: String; let errorCode: String?
+            struct Result: Decodable { let sessionId: String; let projectId: String }
+            let discussionResult: Result?
+            let requestId: String
+            let status: String
+            let errorCode: String?
         }
-        let discussion = try JSONDecoder().decode(Discussion.self, from: await transport.data(for: request).0)
-        guard let source = discussion.discussionResult?.sessionId else { throw failure(discussion.errorCode ?? discussion.status) }
-        let title = taskTitle
-        let receipt = try await api().createTask(sourceSessionId: source, input: .init(requestId: UUID().uuidString,
-            projectId: item.id, title: title, mainRoleId: agent, providerId: provider))
-        guard let task = receipt.taskResult else { throw failure(receipt.errorCode ?? receipt.status) }
-        taskTitle = ""
-        try await loadTasks(item)
-        openSession(task.logicalSessionId ?? task.sessionId, title: title)
+        let result = try JSONDecoder().decode(Discussion.self, from: await target.transport.data(for: request).0)
+        guard result.requestId == discussionID, result.status == "completed",
+              let value = result.discussionResult, value.projectId == target.id, !value.sessionId.isEmpty
+        else { throw failure(result.errorCode ?? result.status) }
+        source = value.sessionId
+        return value.sessionId
     }
 
-    private func openSession(_ id: String, title: String) {
-        sessionTitle = title; messages = []; draft = ""; sendID = UUID().uuidString; sessionID = id
-    }
-
-    private func refreshMessages(_ id: String) async throws {
-        let page = try await api().messages(sessionId: id)
-        if sessionID == id && !Task.isCancelled { messages = page.items }
+    func send(text: String, urls: [URL], agent: String, provider: String) async throws -> String {
+        let images = try await Task.detached(priority: .userInitiated) {
+            try urls.map { ClientDraftImage(fileName: $0.lastPathComponent, data: try Data(contentsOf: $0)) }
+        }.value
+        let api = ClientSessionAPI(transport: target.transport)
+        if sessionID == nil {
+            if requestedRole != agent || requestedProvider != provider {
+                requestedRole = agent
+                requestedProvider = provider
+                discussionID = UUID().uuidString
+                taskID = UUID().uuidString
+                source = nil
+                creation = nil
+            }
+            let source = try await openDiscussion(agent: agent, provider: provider)
+            let input = creation ?? ClientTaskCreation(requestId: taskID, projectId: target.id,
+                title: EntityTitlePolicy.generatedDefault(String(text.prefix(48))), mainRoleId: agent, providerId: provider)
+            creation = input
+            var receipt = try await api.createTask(sourceSessionId: source, input: input)
+            for _ in 0..<12 where receipt.status == "dispatching" && receipt.requestId == taskID {
+                try await Task.sleep(for: .seconds(1))
+                receipt = try await api.receipt(requestId: taskID)
+            }
+            guard receipt.requestId == taskID, receipt.sessionId == source, receipt.kind == "create_task",
+                  receipt.status == "completed", let task = receipt.taskResult, task.projectId == target.id,
+                  !task.sessionId.isEmpty else { throw failure(receipt.errorCode ?? receipt.status) }
+            sessionID = task.logicalSessionId ?? task.sessionId
+        }
+        guard let sessionID else { throw ClientConnectionError.invalidResponse }
+        if previousText != text || previousURLs != urls { messageID = UUID().uuidString }
+        previousText = text
+        previousURLs = urls
+        let sent = try await api.send(sessionId: sessionID, requestId: messageID, text: text, images: images)
+        guard sent.requestId == messageID, ["accepted", "completed", "queued", "dispatched", "running"].contains(sent.status)
+        else { throw failure(sent.errorCode ?? sent.status) }
+        previousText = nil
+        previousURLs = []
+        return sessionID
     }
 
     private func failure(_ reason: String) -> NSError {
         NSError(domain: "CorptieRemoteProject", code: 1, userInfo: [NSLocalizedDescriptionKey: reason])
     }
+}
 
-    private func run(_ action: @escaping @MainActor () async throws -> Void) {
-        Task { await perform(action) }
-    }
+struct RemoteSessionTimeline: View {
+    let target: RemoteProjectTarget
+    let sessionID: String
+    @State private var messages: [ClientMessage] = []
+    @State private var failure: String?
+    @State private var before: String?
+    @State private var earlier: [ClientMessage] = []
+    @State private var fetching = false
 
-    @MainActor private func perform(_ action: @MainActor () async throws -> Void) async {
-        guard !busy else { return }
-        busy = true; errorText = nil
-        defer { busy = false }
-        do { try await action() } catch { errorText = error.localizedDescription }
+    var body: some View {
+        VStack(alignment: .leading) {
+            Text(target.host.label + " / " + target.name).font(.headline).lineLimit(1)
+            if let failure { Text(failure).foregroundStyle(.red) }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    if let before {
+                        Button(L10n("加载更多")) {
+                            fetching = true
+                            Task {
+                                defer { fetching = false }
+                                do {
+                                    let page = try await ClientSessionAPI(transport: target.transport)
+                                        .messages(sessionId: sessionID, before: before)
+                                    guard self.before == before else { return }
+                                    earlier.insert(contentsOf: page.items, at: 0)
+                                    self.before = page.nextBefore
+                                } catch { failure = error.localizedDescription }
+                            }
+                        }.disabled(fetching)
+                    }
+                    ForEach(earlier + messages) { message in
+                        if !message.text.isEmpty {
+                            Text(message.type == "userMessage" ? L10n("我") : (message.title ?? message.type))
+                                .font(.caption).foregroundStyle(.secondary)
+                            Text(message.text).textSelection(.enabled)
+                        }
+                    }
+                }
+            }.defaultScrollAnchor(.bottom)
+        }
+        .task(id: sessionID) {
+            let handle = await target.transport.sessionSync.openSession(sessionID)
+            for await update in handle.updates {
+                if Task.isCancelled { break }
+                if update.status == .removed || update.status == .authenticationRequired {
+                    messages = []
+                    earlier = []
+                    before = nil
+                    failure = L10n("无法访问该会话")
+                    break
+                }
+                if earlier.isEmpty { before = update.before }
+                messages = update.messages
+            }
+            await handle.close()
+        }
     }
 }
