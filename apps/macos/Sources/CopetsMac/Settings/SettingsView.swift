@@ -8,6 +8,7 @@ import SwiftUI
 import UserNotifications
 
 enum SettingsPageLayout {
+    static let formMaximumWidth: CGFloat = 720
     static let sidebarMinimum: CGFloat = 180
     static let sidebarIdeal: CGFloat = 200
     static let sidebarMaximum: CGFloat = 240
@@ -401,8 +402,9 @@ struct SettingsView: View {
             }
             .frame(minHeight: 52)
         }
+        .frame(maxWidth: SettingsPageLayout.formMaximumWidth, alignment: .leading)
         .padding(inset)
-        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
     private var saveStatus: some View {

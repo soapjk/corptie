@@ -218,3 +218,17 @@ private final class EntityProtocol: URLProtocol, @unchecked Sendable {
     }
     override func stopLoading() {}
 }
+
+@Test func directorySuggestionFollowsSelectionWithoutOverwritingCustomTitle() {
+    var draft = PadProjectNameDraft()
+    draft.selectDirectory("/home/dev/one")
+    #expect(draft.value == "one")
+    draft.selectDirectory("/home/dev/two")
+    #expect(draft.value == "two")
+    draft.selectDirectory(nil)
+    #expect(draft.value.isEmpty)
+    draft.value = "手填项目"
+    draft.selectDirectory("/work/three")
+    draft.selectDirectory(nil)
+    #expect(draft.value == "手填项目")
+}

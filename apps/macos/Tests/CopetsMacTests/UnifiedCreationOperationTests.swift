@@ -136,11 +136,11 @@ final class UnifiedCreationOperationTests: XCTestCase {
                 return (200, "{\"session\":\(creationSessionJSON)}")
             case 1:
                 XCTAssertEqual(request.httpMethod, "GET")
-                XCTAssertTrue(request.url!.path.hasSuffix("/startup-recovery"))
-                return (200, #"{"status":"failed","canRetry":true,"startupOperationId":"startup:failed"}"#)
+                XCTAssertEqual(request.url?.path, "/desktop/creation-operations/task:stable-request")
+                return (200, #"{"logicalSessionId":"logical:created","status":"failed","canRetry":true,"startupOperationId":"startup:failed"}"#)
             case 2, 3:
                 XCTAssertEqual(request.httpMethod, "POST")
-                XCTAssertTrue(request.url!.path.hasSuffix("/startup-recovery"))
+                XCTAssertEqual(request.url?.path, "/sessions/logical:created/startup-recovery")
                 recoveryIDs.append(try XCTUnwrap(CreationURLProtocol.body(request)["startupOperationId"] as? String))
                 if step == 2 { throw URLError(.timedOut) }
                 return (200, #"{"status":"ready","canRetry":false,"startupOperationId":"startup:recovered"}"#)

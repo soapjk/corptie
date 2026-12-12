@@ -161,9 +161,17 @@ struct PadTaskCreationSheet: View {
 /// Portrait counterpart of the desktop welcome composer. The paired client owns
 /// creation receipts and the same outbox used by an existing conversation.
 struct PadConversationCreationPage: View {
-    let connection: PadConnection
-    let workspace: PadWorkspace
-    let commands: PadEntityCommandState
+    let primary: PadConnection
+    let primaryWorkspace: PadWorkspace
+    let primaryCommands: PadEntityCommandState
+    @State private var remote: PadConnection?
+    @State private var remoteWorkspace: PadWorkspace?
+    @State private var pickingHost: PadProjectHost?
+    @State private var selectedName: String?
+    @State private var showingRemote = false
+    private var connection: PadConnection { remote ?? primary }
+    private var workspace: PadWorkspace { remoteWorkspace ?? primaryWorkspace }
+    private var commands: PadEntityCommandState { remote?.projectCommands() ?? primaryCommands }
     @Binding var projectID: String?
     let close: () -> Void
     let open: (String) -> Void
@@ -236,11 +244,21 @@ struct PadConversationCreationPage: View {
                         } destination: {
                             HStack(spacing: 18) {
                                 Menu {
-                                    Button("聊天") { projectID = nil }
-                                    ForEach(workspace.projects) { p in Button(p.name) { projectID = p.id } }
+                                    Button("聊天") { select(primary, nil, nil) }
+                                    Section(primary.connectedCloudMacName ?? primary.address) {
+                                        ForEach(primaryWorkspace.projects) { p in
+                                            Button(p.name) { select(primary, p.id, p.name) }
+                                        }
+                                    }
+                                    ForEach(PadProjectHost.alternatives(to: primary)) { host in
+                                        Button(host.name) { pickingHost = host }
+                                    }
                                     Divider()
                                     Button("新建项目") { addingProject = true }
-                                } label: { Label(project?.name ?? "选择项目", systemImage: "folder").lineLimit(1) }
+                                } label: {
+                                    Label([remote?.address, project?.name ?? selectedName ?? "选择项目"]
+                                        .compactMap { $0 }.joined(separator: " · "), systemImage: "folder").lineLimit(1)
+                                }
                                 Menu {
                                     ForEach(roles) { role in
                                         Button(role.name) {
@@ -297,11 +315,21 @@ struct PadConversationCreationPage: View {
                 }
                 else { completed(outcome?.result?.sessionId) }
             }
-            if outcome?.pending.kind == "project_create", let id = outcome?.result?.projectId {
-                Task { await workspace.inventory(connection); projectID = id }
+        }
+        .sheet(isPresented: $addingProject) {
+            PadCreateProjectSheet(connection: primary, commands: primaryCommands) { device, id, name in
+                select(device, id, name)
             }
         }
-        .sheet(isPresented: $addingProject) { PadCreateProjectSheet(connection: connection, commands: commands) }
+        .sheet(item: $pickingHost) { host in
+            PadExistingProjectPicker(host: host) { device, item in select(device, item.id, item.name) }
+        }
+        .fullScreenCover(isPresented: $showingRemote, onDismiss: close) {
+            if let remote, let remoteWorkspace {
+                PadHostProjectWorkspace(connection: remote, project: nil, hostName: remote.address,
+                    initialSession: sendingTo, workspace: remoteWorkspace)
+            }
+        }
         .sheet(item: $recoveryTask) { target in
             if let state = taskState {
                 ConversationTaskStartupRecovery(taskId: target.id, api: {
@@ -384,16 +412,42 @@ struct PadConversationCreationPage: View {
         }
     }
 
+    private func select(_ device: PadConnection, _ id: String?, _ name: String?) {
+        taskState = nil
+        remote = device === primary ? nil : device
+        remoteWorkspace = remote == nil ? nil : PadWorkspace()
+        selectedName = name
+        projectID = id
+        loadRevision += 1
+    }
+
+    private func sourceSession(_ id: String, on device: PadConnection) async throws -> String? {
+        if let cached = workspace.discussionsByProject[id]?.first ?? workspace.sessions.first(where: { $0.projectId == id }) {
+            return cached.id
+        }
+        let api = ClientInventory(transport: try await device.transport())
+        var cursor: String?
+        var seen = Set<String>()
+        repeat {
+            let page = try await api.sessions(cursor: cursor)
+            try Task.checkCancellation()
+            if let source = page.items.first(where: { $0.projectId == id }) { return source.id }
+            cursor = page.nextCursor
+            if let cursor, !seen.insert(cursor).inserted { throw ClientConnectionError.invalidResponse }
+        } while cursor != nil
+        return nil
+    }
+
     private func load() async {
         guard !submitted else { return }
         issue = ""; taskState = nil; chat = nil
         do {
             if let projectID {
-                guard let source = workspace.discussionsByProject[projectID]?.first
-                        ?? workspace.sessions.first(where: { $0.projectId == projectID }) else {
+                guard let source = try await sourceSession(projectID, on: connection) else {
                     issue = "此项目还没有可用于创建任务的来源会话。"; return
                 }
-                let state = PadTaskCreationState(projectID: projectID, sourceSessionID: source.id, connection: connection)
+                try Task.checkCancellation()
+                let state = PadTaskCreationState(projectID: projectID, sourceSessionID: source, connection: connection)
                 if state.result != nil { state.startAnother() }
                 if state.pending == nil {
                     state.selectParent(nil)
@@ -468,7 +522,57 @@ struct PadConversationCreationPage: View {
         Task {
             await workspace.enqueueReliableMessage(connection, sessionID: id, displaySessionID: id, text: prompt,
                 images: images, mentions: [], clearsDraft: true)
-            open(id)
+            if remote != nil { showingRemote = true } else { open(id) }
+        }
+    }
+}
+
+private struct PadExistingProjectPicker: View {
+    let host: PadProjectHost
+    let choose: (PadConnection, ClientProject) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var device: PadConnection?
+    @State private var projects: [ClientProject] = []
+    @State private var cursor: String?
+    @State private var loading = true
+    @State private var error: String?
+    @State private var request = 0
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let device {
+                    ForEach(projects) { item in
+                        Button(item.name) { choose(device, item); dismiss() }
+                    }
+                }
+                if loading { ProgressView("正在读取项目…") }
+                else if let error {
+                    Text(error).foregroundStyle(.red)
+                    Button("重试") { request += 1 }
+                } else if cursor != nil {
+                    Button("加载更多") { request += 1 }
+                } else if projects.isEmpty { Text("此设备还没有项目。") }
+            }
+            .navigationTitle(host.name + " 的项目")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
+            .task(id: request) {
+                loading = true
+                defer { if !Task.isCancelled { loading = false } }
+                let target = device ?? host.resolve()
+                await target.connectIfNeeded()
+                guard !Task.isCancelled else { return }
+                guard target.connected else { error = "无法连接设备。" + target.lanConnectionNotice; return }
+                do {
+                    let page = try await ClientInventory(transport: target.transport()).projects(cursor: cursor)
+                    try Task.checkCancellation()
+                    device = target
+                    projects = PadWorkspace.merge(projects, page.items)
+                    cursor = page.nextCursor
+                    error = nil
+                } catch { if !Task.isCancelled { self.error = PadConnection.explain(error) } }
+            }
         }
     }
 }

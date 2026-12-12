@@ -2511,3 +2511,25 @@
 "选择远端设备" = "Choose Remote Device";
 
 "暂无可用的远端设备" = "No remote devices available";
+"所在设备" = "Device";
+"本机" = "This Mac";
+"上一级" = "Up";
+"根目录" = "Roots";
+"远端路径" = "Remote path";
+"前往" = "Go";
+"正在读取目录…" = "Loading folders…";
+"选择此目录" = "Choose This Folder";
+"正在读取项目…" = "Loading projects…";
+"此设备不支持目录浏览" = "This device does not support folder browsing.";
+"选择远端目录" = "Choose Remote Folder";
+"项目角色" = "Project roles";
+"此设备没有可用角色" = "No roles are available on this device.";
+"正在连接设备…" = "Connecting to device…";
+"正在读取远端配置…" = "Loading remote settings…";
+"远端项目需要可用的 Agent 和 Provider" = "This project needs an available agent and provider.";
+"打开远端项目" = "Open Remote Project";
+"无法访问该会话" = "Session unavailable";
+"执行引擎" = "Provider";
+"加载更多" = "Load More";
+"我" = "Me";
+"重试" = "Retry";

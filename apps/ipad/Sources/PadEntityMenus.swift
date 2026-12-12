@@ -132,119 +132,211 @@ struct PadCreateChatSheet: View {
 }
 
 struct PadCreateProjectSheet: View {
-    @State private var directory: ClientProjectDirectory?
-    @State private var pathInput = ""
-    @State private var browsing = false
     let connection: PadConnection
     let commands: PadEntityCommandState
+    var onCreated: ((PadConnection, String, String) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
-    @State private var name = ""
+    @State private var target: PadConnection?
+    @State private var name = PadProjectNameDraft()
     @State private var description = ""
     @State private var selectedRoles: Set<String> = []
+    @State private var directory: String?
+    @State private var browsing = false
     @State private var options: ClientProjectCreationOptions?
     @State private var error: String?
     @State private var loading = false
+    @State private var retry = 0
+    @State private var submitted = false
+
+    private var host: PadConnection { target ?? connection }
+    private var journal: PadEntityCommandState { target?.projectCommands() ?? commands }
+    private var hostName: String { host.connectedCloudMacName ?? host.address }
 
     var body: some View {
         NavigationStack {
             Form {
+                Section("所在设备") {
+                    Menu {
+                        Button(connection.connectedCloudMacName ?? connection.address) { switchHost(nil) }
+                        if onCreated != nil {
+                            ForEach(PadProjectHost.alternatives(to: connection)) { item in
+                                Button(item.name) { switchHost(item.resolve()) }
+                            }
+                        }
+                    } label: { Label(hostName, systemImage: "desktopcomputer").lineLimit(1) }
+                    .disabled(onCreated == nil || connection.additionalHost)
+                    if loading { ProgressView("正在加载创建选项…") }
+                    if let error {
+                        Text(error).foregroundStyle(.red)
+                        Button("重试") { retry += 1 }
+                    }
+                    if options?.directoryBrowsing == true {
+                        Button { browsing = true } label: {
+                            if let directory { DirectoryPathLabel(directory).lineLimit(1) }
+                            else { Label("选择项目目录", systemImage: "folder") }
+                        }
+                    }
+                }
                 Section("项目") {
-                    TextField("名称", text: $name)
-                    Text(EntityTitlePolicy.guidance)
-                        .font(.caption).foregroundStyle(.secondary)
+                    TextField("名称", text: $name.value)
+                    Text(EntityTitlePolicy.guidance).font(.caption).foregroundStyle(.secondary)
                     TextField("描述（可选）", text: $description, axis: .vertical)
                 }
-                if options?.directoryBrowsing == true {
-                    Section("项目目录") {
-                        if let roots = options?.directoryRoots, roots.count > 1 {
-                            Menu("选择起始目录") {
-                                ForEach(roots, id: \.self) { path in
-                                    Button(path) { Task { await browse(path) } }
-                                }
-                            }
-                        }
-                        TextField("目标主机上的绝对路径", text: $pathInput)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        Button("打开目录") { Task { await browse(pathInput.isEmpty ? nil : pathInput) } }
-                        if let directory {
-                            DirectoryPathLabel(directory.path).font(.caption).textSelection(.enabled)
-                            if let parent = directory.parent {
-                                Button("上一级") { Task { await browse(parent) } }
-                            }
-                            ForEach(directory.directories, id: \.self) { child in
-                                Button(child) { Task { await browse((directory.path as NSString).appendingPathComponent(child)) } }
-                            }
-                        }
-                    }.disabled(browsing)
-                }
-                Section("参与角色（至少选择一个）") {
-                    if let options {
-                        if options.roles.isEmpty { Text("暂无可用角色，请先在 Mac 上配置。").foregroundStyle(.secondary) }
+                if let options {
+                    Section("参与角色（至少选择一个）") {
+                        if options.roles.isEmpty { Text("请先在目标设备配置角色。").foregroundStyle(.secondary) }
                         ForEach(options.roles) { agent in
                             Toggle(agent.name, isOn: Binding(get: { selectedRoles.contains(agent.id) }, set: {
                                 if $0 { selectedRoles.insert(agent.id) } else { selectedRoles.remove(agent.id) }
                             }))
                         }
-                    } else if loading { ProgressView("加载创建选项…") }
-                }
-                if let error {
-                    Section {
-                        Text(error).foregroundStyle(.red)
-                        if options == nil { Button("重试") { Task { await loadOptions() } }.disabled(loading) }
                     }
                 }
-                if !commands.notice.isEmpty { Text(commands.notice).font(.footnote) }
+                if !journal.notice.isEmpty { Text(journal.notice).font(.footnote) }
             }
-            .disabled(commands.isBusy)
-            .navigationTitle("新增项目")
+            .disabled(journal.isBusy || submitted)
+            .navigationTitle("新建项目")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(journal.submitting) }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("创建") { create() }
+                        .disabled(options == nil || !EntityTitlePolicy.isValid(name.value) || !host.connected
+                            || selectedRoles.isEmpty || journal.isBusy || submitted
+                            || (options?.directoryBrowsing == true && directory == nil))
+                }
+            }
+            .sheet(isPresented: $browsing) {
+                PadProjectDirectoryPicker(connection: host, roots: options?.directoryRoots ?? [], initial: directory) { path in
+                    directory = path
+                    name.selectDirectory(path)
+                }
+            }
+            .task(id: [host.serverID, host.address, host.deviceID ?? "", String(retry)]) { await loadOptions(host) }
+            .task(id: journal.pending?.requestID) {
+                guard target != nil, journal.pending != nil else { return }
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                await journal.reconcile(host)
+            }
+            .onChange(of: journal.outcome) { _, outcome in
+                guard submitted, outcome?.pending.kind == "project_create" else { return }
+                submitted = false
+                guard outcome?.status == "completed", let id = outcome?.result?.projectId else { return }
+                if target != nil { PadPairedHosts.shared.refreshProjects(on: host.serverID) }
+                onCreated?(host, id, outcome?.result?.name ?? name.value)
+                dismiss()
+            }
+        }
+        .interactiveDismissDisabled(journal.submitting)
+    }
+
+    private func switchHost(_ next: PadConnection?) {
+        guard (next ?? connection).serverID != host.serverID, !submitted else { return }
+        target = next
+        resetOptions()
+    }
+
+    private func resetOptions() {
+        options = nil
+        directory = nil
+        name.selectDirectory(nil)
+        selectedRoles.removeAll()
+        error = nil
+    }
+
+    private func loadOptions(_ device: PadConnection) async {
+        resetOptions()
+        loading = true
+        defer { if !Task.isCancelled { loading = false } }
+        await device.connectIfNeeded()
+        guard !Task.isCancelled else { return }
+        guard device.connected else { error = "无法连接设备。" + device.lanConnectionNotice; return }
+        do {
+            let value = try await ClientSessionAPI(transport: device.transport()).projectCreationOptions()
+            guard !Task.isCancelled, device === host else { return }
+            options = value
+        } catch { if !Task.isCancelled { self.error = PadConnection.explain(error) } }
+    }
+
+    private func create() {
+        guard !submitted else { return }
+        let device = host, state = journal
+        let title = name.value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let previous = state.outcome
+        submitted = true
+        Task {
+            await state.run(device, target: .project("new"), kind: "project_create", label: "新增项目") { api, requestID in
+                try await api.createProject(ClientProjectCreation(requestId: requestID, name: title,
+                    description: description, contributorRoleIds: selectedRoles.sorted(), directoryPath: directory))
+            }
+            if state.pending == nil && state.outcome == previous { submitted = false }
+        }
+    }
+}
+
+private struct PadProjectDirectoryPicker: View {
+    let connection: PadConnection
+    let roots: [String]
+    let initial: String?
+    let choose: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var listing: ClientProjectDirectory?
+    @State private var input = ""
+    @State private var loading = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section(connection.connectedCloudMacName ?? connection.address) {
+                    if roots.count > 1 {
+                        Menu("选择起始目录") {
+                            ForEach(roots, id: \.self) { path in Button(path) { open(path) } }
+                        }
+                    }
+                    TextField("目标主机上的绝对路径", text: $input)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .onSubmit { open(input) }
+                    Button("打开目录") { open(input) }
+                    if let error { Text(error).foregroundStyle(.red) }
+                    if loading { ProgressView("正在读取目录…") }
+                }
+                if let listing {
+                    DirectoryPathLabel(listing.path).lineLimit(1)
+                    if let parent = listing.parent { Button("上一级") { open(parent) } }
+                    ForEach(listing.directories, id: \.self) { child in
+                        Button { open((listing.path as NSString).appendingPathComponent(child)) } label: {
+                            Label(child, systemImage: "folder").lineLimit(1)
+                        }
+                    }
+                }
+            }
+            .disabled(loading)
+            .navigationTitle("选择项目目录")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("创建") { Task { await create() } }
-                        .disabled(options == nil || !EntityTitlePolicy.isValid(name)
-                            || selectedRoles.isEmpty || commands.isBusy || browsing
-                            || (options?.directoryBrowsing == true && directory?.path != pathInput))
+                    Button("选择此目录") { if let listing { choose(listing.path); dismiss() } }
+                        .disabled(loading || listing?.path != input || error != nil)
                 }
             }
-            .task { await loadOptions() }
-            .onChange(of: commands.outcome) { _, outcome in
-                if outcome?.pending.kind == "project_create", outcome?.status == "completed" { dismiss() }
-            }
+            .task { await browse(initial) }
         }
-        .interactiveDismissDisabled(commands.submitting)
     }
 
-    private func loadOptions() async {
-        loading = true; error = nil
-        defer { loading = false }
-        do {
-            options = try await ClientSessionAPI(transport: connection.transport()).projectCreationOptions()
-            if options?.directoryBrowsing == true { await browse(nil) }
-        } catch let failure as ClientServiceFailure where ["CAPABILITY_UNSUPPORTED", "ROUTE_NOT_AVAILABLE"].contains(failure.code) {
-            error = "此 Mac 服务端尚未支持新增项目，请更新服务端后重试。"
-        } catch { self.error = PadConnection.explain(error) }
-    }
+    private func open(_ path: String) { Task { await browse(path.isEmpty ? nil : path) } }
 
     private func browse(_ path: String?) async {
-        guard !browsing else { return }
-        browsing = true
-        defer { browsing = false }
+        guard !loading else { return }
+        loading = true
+        defer { loading = false }
         do {
-            let listing = try await ClientSessionAPI(transport: connection.transport()).browseProjectDirectory(path)
-            directory = listing
-            pathInput = listing.path
+            let value = try await ClientSessionAPI(transport: connection.transport()).browseProjectDirectory(path)
+            listing = value
+            input = value.path
             error = nil
         } catch { self.error = PadConnection.explain(error) }
-    }
-
-    private func create() async {
-        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let receipt = await commands.run(connection, target: .project("new"), kind: "project_create", label: "新增项目") { api, requestID in
-            try await api.createProject(ClientProjectCreation(requestId: requestID, name: title,
-                description: description, contributorRoleIds: selectedRoles.sorted(), directoryPath: directory?.path))
-        }
-        if receipt?.status == "completed" { dismiss() }
     }
 }
 

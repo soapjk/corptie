@@ -388,7 +388,7 @@ struct WorkspaceView: View {
             // 312 Project + 440 conversation + 320 Detail. Narrower windows
             // present the same pages one at a time instead of squeezing cards.
             if creatingConversation {
-                PadConversationCreationPage(connection: connection, workspace: workspace, commands: commands,
+                PadConversationCreationPage(primary: connection, primaryWorkspace: workspace, primaryCommands: commands,
                     projectID: $creationProjectID, close: { creatingConversation = false },
                     open: { id in
                         creatingConversation = false
