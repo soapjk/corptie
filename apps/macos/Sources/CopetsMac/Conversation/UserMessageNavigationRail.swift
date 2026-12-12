@@ -1,3 +1,4 @@
+// import CorptieConversation
 // User message navigation is disabled for performance.
 // import Foundation
 // import SwiftUI
@@ -288,10 +289,9 @@
 //                             .contentShape(Rectangle())
 //                     }
 //                     .accessibilityLabel(group.items.first?.preview.isEmpty == false ? group.items[0].preview : "历史用户消息")
-//                     // macOS uses the source anchor edge; trailing presents right.
-//                     .popover(isPresented: Binding(get: { hover.preview?.id == group.id }, set: { shown in
+//                     .conversationCard(isPresented: Binding(get: { hover.preview?.id == group.id }, set: { shown in
 //                         if !shown && hover.preview?.id == group.id { hover.close() }
-//                     }), attachmentAnchor: .rect(.bounds), arrowEdge: .trailing) {
+//                     })) {
 //                         previewPanel
 //                     }
 //                 }

@@ -178,7 +178,7 @@ struct RoleDetailView: View {
                 .buttonStyle(.plain)
                 .help(L10n("设置头像"))
                 .accessibilityIdentifier("role-edit-avatar-picker")
-                .popover(isPresented: $showsAvatarPicker) {
+                .conversationCard(isPresented: $showsAvatarPicker) {
                     RoleAvatarPicker(selectedPath: currentRole.resolvedAvatarPath) { path in
                         Task {
                             if await client.setRoleAvatar(roleId: agent.roleId, sourcePath: path) != nil {

@@ -813,7 +813,7 @@ struct FlowTags: View {
                                 .quaternary, in: Capsule())
                     }
                     .buttonStyle(.plain).help(L10n("查看全部标签")).accessibilityLabel(L10n("查看全部标签"))
-                    .popover(isPresented: $isShowingAllTags, arrowEdge: .bottom) { allTagsPopover }
+                    .conversationCard(isPresented: $isShowingAllTags, above: true) { allTagsPopover }
                 }
             }
         }.frame(height: CappedFlowLayout.regionHeight, alignment: .topLeading).clipped()

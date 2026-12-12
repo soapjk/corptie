@@ -66,7 +66,7 @@ struct ComposerModelPickerButton<Picker: View>: View {
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: compact)
         }
         .buttonStyle(.plain)
-        .popover(isPresented: $showsPicker, arrowEdge: .bottom, content: picker)
+        .conversationCard(isPresented: $showsPicker, above: true, content: picker)
 
     }
 }
@@ -101,10 +101,11 @@ struct SessionModelMenuSurface: View {
             maxWidth: maxWidth, compact: compact) {
             if let session {
                 ComposerProviderModelPicker(context: .session(session), activeModels: models, activeModelID: currentModelId,
-                    catalog: backendClient.modelCatalog, backend: backendClient, canAct: { canAct }) {
+                    catalog: backendClient.modelCatalog, backend: backendClient, canAct: { canAct && !switchingModel && !switchingReasoning }) {
                     activeOptions
                 }
                 .id(session.id)
+                .disabled(switchingModel || switchingReasoning)
             }
         }
         .accessibilityLabel(currentModelHelp)
@@ -122,37 +123,6 @@ struct SessionModelMenuSurface: View {
     }
 
     @ViewBuilder private var activeOptions: some View {
-        if supportsReasoningSwitch {
-            Divider()
-
-            Menu {
-                if currentReasoningLevels.isEmpty {
-                    Text(L10n("No reasoning options"))
-                } else {
-                    ForEach(currentReasoningLevels, id: \.self) { reasoningLevel in
-                        Button {
-                            guard canAct else { return }
-                            backendClient.switchSelectedCodexReasoning(to: reasoningLevel)
-                        } label: {
-                            HStack {
-                                Text(reasoningLabel(reasoningLevel))
-                                if reasoningLevel == currentReasoningLevel {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                        .help(reasoningDescription(reasoningLevel))
-                    }
-                }
-            } label: {
-                Text(L10nFormat("Reasoning: %@", reasoningLabel(currentReasoningLevel)))
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.visible)
-            .fixedSize()
-            .disabled(currentReasoningLevels.isEmpty || switchingReasoning)
-        }
-
         if let fastID = ComposerServiceTier.fastID(models.first { $0.id == currentModelId }?.serviceTiers),
            let tierAction = session?.actions?.switchServiceTier, tierAction.reason != "CAPABILITY_UNSUPPORTED" {
             Divider()
@@ -203,16 +173,8 @@ struct SessionModelMenuSurface: View {
     private var currentReasoningLevel: String {
         SessionReasoningSelection.currentLevel(
             sessionLevel: session?.external?.currentReasoningLevel,
-            providerDefaultLevel: defaultReasoningLevel,
+            providerDefaultLevel: currentModelId == defaultModelID ? defaultReasoningLevel : nil,
             model: currentModel
-        )
-    }
-
-    private var currentReasoningLevels: [String] {
-        SessionReasoningSelection.availableLevels(
-            modelID: currentModelId,
-            models: models,
-            supportsSwitch: supportsReasoningSwitch
         )
     }
 
@@ -242,19 +204,7 @@ struct SessionModelMenuSurface: View {
         }
     }
 
-    private func reasoningShortLabel(_ value: String) -> String {
-        ComposerModelLabel.reasoningShort(value)
-    }
 
-    private func reasoningDescription(_ value: String) -> String {
-        switch value.lowercased() {
-        case "low": L10n("Fast responses with lighter reasoning")
-        case "medium": L10n("Balanced speed and reasoning")
-        case "high": L10n("Greater reasoning depth")
-        case "xhigh": L10n("Extra high reasoning depth")
-        default: value
-        }
-    }
 }
 
 enum SessionReasoningSelection {
@@ -272,7 +222,7 @@ enum SessionReasoningSelection {
         providerDefaultLevel: String?,
         model: CodexModel?
     ) -> String {
-        sessionLevel ?? providerDefaultLevel ?? model?.defaultReasoningLevel ?? "medium"
+        sessionLevel ?? model?.defaultReasoningLevel ?? providerDefaultLevel ?? ""
     }
 }
 

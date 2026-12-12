@@ -54,7 +54,7 @@ struct RoleCreateView: View {
                             .accessibilityIdentifier("role-create-avatar-preview")
                         Button(L10n("选择头像")) { showsAvatarPicker = true }
                             .accessibilityIdentifier("role-create-avatar-picker")
-                            .popover(isPresented: $showsAvatarPicker) {
+                            .conversationCard(isPresented: $showsAvatarPicker) {
                                 RoleAvatarPicker(selectedPath: avatarSelection.path) { path in
                                     avatarSelection.path = path
                                     showsAvatarPicker = false

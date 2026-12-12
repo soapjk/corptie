@@ -82,8 +82,8 @@ public struct CoordinationProgressCard: View {
             ForEach(progress.items.prefix(3)) { item in
                 Button { selection = item } label: { CoordinationProgressRow(item: item) }
                     #if os(macOS)
-                    .popover(isPresented: Binding(get: { selection?.id == item.id }, set: { if !$0 { selection = nil } })) {
-                        CoordinationProgressItemDetail(item: item, progress: progress, api: api, openSession: openSession, openArtifact: openArtifact)
+                    .conversationCard(isPresented: Binding(get: { selection?.id == item.id }, set: { if !$0 { selection = nil } })) {
+                        CoordinationProgressItemDetail(item: item, progress: progress, api: api, openSession: openSession, openArtifact: openArtifact, closeCard: { selection = nil })
                             .frame(width: 460)
                     }
                     #endif
@@ -191,7 +191,11 @@ private struct CoordinationProgressItemDetail: View {
     let api: (() async throws -> ClientDetailAPI)?
     let openSession: (String) -> Void
     let openArtifact: ((ClientResourceFocus) -> Void)?
-    @Environment(\.dismiss) private var dismiss
+    var closeCard: (() -> Void)? = nil
+    @Environment(\.dismiss) private var dismissSheet
+    private func dismiss() {
+        if let closeCard { closeCard() } else { dismissSheet() }
+    }
     @State private var report = ""
     @State private var nextOffset: Int? = 0
     @State private var request: Task<Void, Never>?
@@ -456,7 +460,7 @@ public struct MessageHandlerControl: View {
             }
             .buttonStyle(.plain).padding(.top, 4)
             .accessibilityHint("查看这条消息的处理方")
-            .popover(isPresented: $expanded) {
+            .conversationCard(isPresented: $expanded) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(handlers) { handler in

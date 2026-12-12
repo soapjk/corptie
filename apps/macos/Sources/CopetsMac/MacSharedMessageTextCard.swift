@@ -469,7 +469,7 @@ private struct MacOrdinaryMessageCardRegion: View {
                     .padding(.top, 4)
                 }
         }
-        .popover(isPresented: $showingFailure) { MacRequestFailureDetails(details: attachedFailures) }
+        .conversationCard(isPresented: $showingFailure) { MacRequestFailureDetails(details: attachedFailures) }
         .background { if style == .user { ConsoleOverlayScroller() } }
         .accessibilityActions {
             if canCopy {
@@ -1265,7 +1265,7 @@ private struct MacRequestFailureButton: View {
         .buttonStyle(.plain)
         .accessibilityLabel(L10n("请求未完成"))
         .help(L10n("请求未完成"))
-        .popover(isPresented: $showing) { MacRequestFailureDetails(details: details) }
+        .conversationCard(isPresented: $showing) { MacRequestFailureDetails(details: details) }
     }
 }
 

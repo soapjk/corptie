@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createProviderModelCatalogLoaders } from "../src/adapters/providerModelCatalogLoaders.mjs";
+import { acpModelCatalog, createProviderModelCatalogLoaders } from "../src/adapters/providerModelCatalogLoaders.mjs";
 
 test("ACP catalog discovery uses the selected account and releases each discovery session", async () => {
   const calls = [];
@@ -27,6 +27,7 @@ test("ACP catalog discovery uses the selected account and releases each discover
     }
   });
   const first = await loaders.loadCodexModels();
+  assert.equal(calls[0].clientCapabilities._meta.jetbrains.air.version, 1);
   assert.equal(first.currentModel, "alias");
   assert.deepEqual(first.models[0].reasoningLevels, ["medium"]);
   assert.equal(await loaders.loadCodexModels(), first);
@@ -50,4 +51,20 @@ test("paired catalog identities rotate on invalidation and server replacement", 
   assert.notEqual(loaders.modelCatalogScope("first"), first);
   assert.equal(loaders.modelCatalogScope("second"), second);
   assert.notEqual(createProviderModelCatalogLoaders({}).modelCatalogScope("second"), second);
+});
+
+test("Codex model metadata supplies only the matching model's supported strengths", () => {
+  const catalog = acpModelCatalog({ configOptions: [
+    { category: "model", currentValue: "default", options: [
+      { value: "default", name: "Default" },
+      { value: "other", name: "Other", _meta: { jetbrains: { air: { reasoningEfforts: {
+        values: ["low", "high", "high", "", { secret: "private" }], recommended: "high"
+      } } } } },
+      { value: "empty", name: "Empty" }
+    ] },
+    { category: "thought_level", currentValue: "medium", options: [{ value: "medium" }] }
+  ] });
+  assert.deepEqual(catalog.models.map(row => row.reasoningLevels), [["medium"], ["low", "high"], []]);
+  assert.deepEqual(catalog.models.map(row => row.defaultReasoningLevel), ["medium", "high", null]);
+  assert.ok(!JSON.stringify(catalog).includes("private"));
 });

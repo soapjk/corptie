@@ -95,7 +95,7 @@ struct ScenesView: View {
             HStack(spacing: 12) {
                 if !client.scenes.isEmpty && (!inline || !sidebarState.isVisible) {
                     Button { showsNavigation = true } label: { Label(SceneText("Scenes"), systemImage: "sidebar.left") }
-                        .popover(isPresented: $showsNavigation, arrowEdge: .bottom) {
+                        .conversationCard(isPresented: $showsNavigation, above: true) {
                             navigation.frame(width: 260, height: 400)
                         }
                         .accessibilityIdentifier("scenes.navigation.show")

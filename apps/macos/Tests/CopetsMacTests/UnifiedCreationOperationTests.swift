@@ -34,6 +34,23 @@ final class UnifiedCreationOperationTests: XCTestCase {
         }
     }
 
+    func testReasoningFailureStopsFirstSendAndRetryUsesFrozenLevel() async throws {
+        for project in [nil, "project:one"] as [String?] {
+            let draft = UnifiedCreationDraft(), service = try CreationServiceStub()
+            var intent = input(project: project)
+            intent.reasoningLevel = "high"
+            service.failOnce = "reasoning"
+            draft.start(intent, service: service)
+            await draft.operationTask?.value
+            XCTAssertEqual(service.calls, ["create", "permissions", "reasoning"])
+            XCTAssertNotNil(draft.error)
+            draft.start(input(), service: service)
+            await draft.operationTask?.value
+            XCTAssertEqual(service.calls, ["create", "permissions", "reasoning", "reasoning", "service-tier", "send"])
+            XCTAssertEqual(draft.createdSession?.external?.currentReasoningLevel, "high")
+        }
+    }
+
     func testConfigurationFailuresKeepOriginalPageAndResumeOnlyUnfinishedSteps() async throws {
         for route in ["permissions", "service-tier"] {
             let draft = UnifiedCreationDraft(), service = try CreationServiceStub()
@@ -237,7 +254,7 @@ final class UnifiedCreationOperationTests: XCTestCase {
     }
 }
 
-private let creationSessionJSON = #"{"id":"session:created","title":"Created","agent":"Fixture","status":"complete","progress":1,"summary":"","updatedAt":"2026-11-13","accent":"cyan"}"#
+private let creationSessionJSON = #"{"id":"session:created","title":"Created","agent":"Fixture","status":"complete","progress":1,"summary":"","updatedAt":"2026-11-13","accent":"cyan","external":{"provider":"provider:fixture","currentModel":"model:one"},"capabilities":{"canSwitchReasoning":true}}"#
 
 private final class CreationURLProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var handler: ((URLRequest) throws -> (Int, String))?
@@ -278,7 +295,7 @@ private final class CreationServiceStub: UnifiedCreationServing {
     var createDelay: Duration = .zero
     let session: TaskSession
     init() throws {
-        session = try JSONDecoder().decode(TaskSession.self, from: Data(#"{"id":"session:created","title":"Created","agent":"Fixture","status":"complete","progress":1,"summary":"","updatedAt":"2026-11-13","accent":"cyan"}"#.utf8))
+        session = try JSONDecoder().decode(TaskSession.self, from: Data(#"{"id":"session:created","title":"Created","agent":"Fixture","status":"complete","progress":1,"summary":"","updatedAt":"2026-11-13","accent":"cyan","external":{"provider":"provider:fixture","currentModel":"model:one"},"capabilities":{"canSwitchReasoning":true}}"#.utf8))
     }
     func check(_ stage: String) throws {
         calls.append(stage)
@@ -295,6 +312,11 @@ private final class CreationServiceStub: UnifiedCreationServing {
         case .permissions(let sandbox, _):
             try check("permissions")
             XCTAssertEqual(sandbox, "read-only")
+        case .reasoning(let value):
+            try check("reasoning")
+            var result = session
+            result.external?.currentReasoningLevel = value
+            return result
         case .serviceTier(let tier):
             try check("service-tier")
             XCTAssertEqual(tier, "priority")

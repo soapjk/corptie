@@ -77,16 +77,18 @@ export class SessionApplicationService {
     const reference = await this.referenceFor(sessionId);
     const catalog = await this.listModels(reference.providerId, context);
     const session = reference.metadata?.session ?? null;
+    const currentModel = session?.external?.currentModel ?? catalog?.currentModel ?? null;
+    const models = Array.isArray(catalog?.models) ? catalog.models : [];
+    const modelDefault = models.find(model => model.id === currentModel)?.defaultReasoningLevel;
     return {
       providerId: reference.providerId,
       providerName: this.registry.get(reference.providerId).descriptor.displayName,
-      models: Array.isArray(catalog?.models) ? catalog.models : [],
+      models,
       defaultModel: catalog?.currentModel ?? null,
       defaultReasoningLevel: catalog?.currentReasoningLevel ?? null,
-      currentModel: session?.external?.currentModel ?? catalog?.currentModel ?? null,
-      currentReasoningLevel: session?.external?.currentReasoningLevel
-        ?? catalog?.currentReasoningLevel
-        ?? null
+      currentModel,
+      currentReasoningLevel: session?.external?.currentReasoningLevel ?? modelDefault
+        ?? (currentModel === catalog?.currentModel ? catalog?.currentReasoningLevel ?? null : null)
     };
   }
 

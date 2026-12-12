@@ -79,9 +79,8 @@ private struct PadUsageBar: View {
                     default: break
                     }
                 })
-                .popover(isPresented: $isResetNoticePresented, arrowEdge: .bottom) {
+                .conversationCard(isPresented: $isResetNoticePresented, above: true) {
                     resetNoticePopover(window: quota.window)
-                        .presentationCompactAdaptation(.popover)
                 }
                 .task(id: isResetNoticePresented) {
                     guard isResetNoticePresented else {

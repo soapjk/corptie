@@ -1,0 +1,171 @@
+import SwiftUI
+
+private struct CardBody<Content: View>: View {
+    let content: Content
+
+    var body: some View {
+        content
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .modifier(ConversationContentSurface(cornerRadius: 14, isMessage: true))
+    }
+}
+
+public extension View {
+    func conversationCard<Content: View>(isPresented: Binding<Bool>, anchor: UnitPoint? = nil,
+                                         above: Bool = false, @ViewBuilder content: @escaping () -> Content) -> some View {
+        #if os(macOS)
+        background {
+            if isPresented.wrappedValue {
+                CardAnchor(presented: isPresented, point: anchor, above: above, content: content())
+            }
+        }
+        #else
+        fullScreenCover(isPresented: isPresented) {
+            ZStack {
+                Color.black.opacity(0.15).ignoresSafeArea()
+                    .onTapGesture { isPresented.wrappedValue = false }
+                    .accessibilityHidden(true)
+                CardBody(content: content())
+                    .contentShape(Rectangle())
+                    .shadow(color: .black.opacity(0.16), radius: 10, y: 3)
+                    .padding(10)
+                Button("Close", systemImage: "xmark") { isPresented.wrappedValue = false }
+                    .keyboardShortcut(.cancelAction)
+                    .frame(width: 0, height: 0).clipped().opacity(0).accessibilityHidden(true)
+            }
+            .accessibilityAction(.escape) { isPresented.wrappedValue = false }
+            .presentationBackground(.clear)
+        }
+        #endif
+    }
+}
+
+#if os(macOS)
+import AppKit
+
+enum CardPlacement {
+    static func frame(size: CGSize, anchor: CGRect, area: CGRect, above: Bool) -> CGRect {
+        let bounds = area.insetBy(dx: 6, dy: 6)
+        let width = min(size.width, bounds.width)
+        let height = min(size.height, bounds.height)
+        let top = bounds.maxY - anchor.maxY - 5
+        let bottom = anchor.minY - bounds.minY - 5
+        let useTop = above ? top >= height || top > bottom : bottom < height && top > bottom
+        let y = useTop ? anchor.maxY + 5 : anchor.minY - height - 5
+        return CGRect(x: min(max(bounds.minX, anchor.midX - width / 2), bounds.maxX - width),
+                      y: min(max(bounds.minY, y), bounds.maxY - height), width: width, height: height)
+    }
+}
+
+/// A child window keeps the card outside scroll clipping. Only live cards monitor events.
+@MainActor
+public final class ConversationCardPanel: NSPanel {
+    private var monitor: Any?
+    private var onClose: (() -> Void)?
+    public override var canBecomeKey: Bool { true }
+
+    public init() {
+        super.init(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
+        isReleasedWhenClosed = false
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        animationBehavior = .none
+    }
+
+    public func show<Content: View>(_ content: Content, at view: NSView, point: UnitPoint? = nil,
+                                    above: Bool = false, dismiss: (() -> Void)? = nil) {
+        guard let owner = view.window, let screen = owner.screen else { return }
+        onClose = dismiss
+        let root = CardBody(content: content)
+        if let host = contentView as? NSHostingView<CardBody<Content>> {
+            host.rootView = root
+        } else {
+            let host = NSHostingView(rootView: root)
+            host.sizingOptions = [.intrinsicContentSize]
+            contentView = host
+        }
+        var anchor = owner.convertToScreen(view.convert(view.bounds, to: nil))
+        if let point {
+            anchor = CGRect(x: anchor.minX + point.x * anchor.width,
+                            y: anchor.maxY - point.y * anchor.height, width: 0, height: 0)
+        }
+        let frame = CardPlacement.frame(size: contentView?.intrinsicContentSize ?? .zero, anchor: anchor,
+                                        area: screen.visibleFrame, above: above)
+        if self.frame != frame { setFrame(frame, display: true) }
+        guard monitor == nil else { return }
+        owner.addChildWindow(self, ordered: .above)
+        if point == nil { makeKeyAndOrderFront(nil) } else { orderFront(nil) }
+        NotificationCenter.default.addObserver(self, selector: #selector(deactivated),
+            name: NSApplication.didResignActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(deactivated),
+            name: NSWindow.willCloseNotification, object: owner)
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]) { [weak self, weak owner] event in
+            guard let self else { return event }
+            if event.type == .keyDown {
+                // Key-window promotion can lag behind delivery to the hosted search field.
+                if event.keyCode == 53, event.window === self || self.isKeyWindow
+                    || (point != nil && event.window === owner) {
+                    self.close()
+                    return nil
+                }
+            } else if event.window !== self && event.window?.parent !== self {
+                self.close()
+            }
+            return event
+        }
+    }
+
+    @objc private func deactivated(_ notification: Notification) { close() }
+
+    public override func close() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        NotificationCenter.default.removeObserver(self, name: NSApplication.didResignActiveNotification, object: nil)
+        NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: parent)
+        let owner = parent
+        let restoreFocus = isKeyWindow
+        owner?.removeChildWindow(self)
+        super.close()
+        contentView = nil
+        if restoreFocus && owner?.isVisible == true { owner?.makeKey() }
+        let callback = onClose
+        onClose = nil
+        callback?()
+    }
+
+    fileprivate func detach() {
+        onClose = nil
+        close()
+    }
+}
+
+private final class AnchorView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+private struct CardAnchor<Content: View>: NSViewRepresentable {
+    @Binding var presented: Bool
+    let point: UnitPoint?
+    let above: Bool
+    let content: Content
+
+    func makeCoordinator() -> ConversationCardPanel { ConversationCardPanel() }
+    func makeNSView(context: Context) -> NSView { AnchorView() }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        let panel = context.coordinator
+        let environment = context.environment
+        DispatchQueue.main.async { [weak view, weak panel] in
+            guard let view, presented else { return }
+            panel?.show(content.environment(\.self, environment), at: view, point: point, above: above) {
+                presented = false
+            }
+        }
+    }
+
+    static func dismantleNSView(_ view: NSView, coordinator: ConversationCardPanel) {
+        coordinator.detach()
+    }
+}
+#endif
