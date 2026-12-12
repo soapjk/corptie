@@ -8,13 +8,7 @@ final class SoftwareUpdater: NSObject {
     private var controller: SPUStandardUpdaterController?
 
     func start() {
-        guard !CorptieAppEnvironment.isDevelopment,
-              controller == nil,
-              Bundle.main.bundleIdentifier == "com.corptie.mac",
-              let feed = Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String,
-              URL(string: feed)?.scheme == "https",
-              let key = Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") as? String,
-              Data(base64Encoded: key)?.count == 32 else { return }
+        guard configurationStatus.isConfigured, controller == nil else { return }
         controller = SPUStandardUpdaterController(
             startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil
         )
