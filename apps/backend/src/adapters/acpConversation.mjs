@@ -60,6 +60,12 @@ export async function openAcpConversation(options, setup, connect = connectAcpAg
         if (option.currentValue === value) return;
         const result = await session.setConfig(option.id, value);
         config = result.configOptions ?? config;
+        if (category === "thought_level" && options.providerId === "codex-app-server"
+            && config.find(entry => entry.id === option.id && entry.category === category)?.currentValue !== value) {
+          throw Object.assign(new Error("Codex did not confirm the selected reasoning level."), {
+            code: "REASONING_CONFIGURATION_UNCONFIRMED"
+          });
+        }
       }
     };
   } catch (error) {

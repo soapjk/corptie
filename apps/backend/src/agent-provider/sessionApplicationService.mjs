@@ -1118,10 +1118,19 @@ export class SessionApplicationService {
     const reference = await this.referenceFor(sessionId);
     const normalizedLevel = requiredText(level, "reasoning level").toLowerCase();
     const currentModel = normalizedText(reference.metadata?.session?.external?.currentModel);
-    if (currentModel) {
+    if (currentModel || reference.providerId === "codex-app-server") {
       const catalog = await this.listModels(reference.providerId, context);
+      const modelId = currentModel ?? catalog?.currentModel;
+      // A detached or busy Codex session cannot validate until its next turn.
+      // Never persist a choice that the active account does not advertise.
+      if (reference.providerId === "codex-app-server"
+          && !catalog?.models?.find(model => model.id === modelId)?.reasoningLevels?.length) {
+        throw Object.assign(new Error("This model has no advertised reasoning levels."), {
+          code: "REASONING_OPTIONS_UNAVAILABLE", status: 409
+        });
+      }
       validateReasoningLevelForModel({
-        modelId: currentModel,
+        modelId,
         reasoningLevel: normalizedLevel,
         models: catalog?.models
       });

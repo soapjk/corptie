@@ -605,7 +605,12 @@ private struct PadModelMenu: View {
                     if workspace.configuringComposer {
                         Text("正在加载模型").font(.caption)
                     } else if configuration?.switchReasoning.available == false {
-                        Text("此会话不支持切换推理强度。").font(.caption)
+                        switch configuration?.switchReasoning.reason {
+                        case "SESSION_NOT_READY": Text("会话尚未就绪，请稍后重试。").font(.caption)
+                        case "SESSION_CONFIGURATION_LOCKED": Text("会话配置已锁定，暂时无法切换推理强度。").font(.caption)
+                        case "CAPABILITY_UNSUPPORTED": Text("当前 Provider 不支持切换推理强度。").font(.caption)
+                        default: Text("此会话不支持切换推理强度。").font(.caption)
+                        }
                     } else {
                         Button(configuration == nil ? "模型目录不可用 · 重试" : "没有可用的推理选项 · 刷新模型") {
                             failure = nil

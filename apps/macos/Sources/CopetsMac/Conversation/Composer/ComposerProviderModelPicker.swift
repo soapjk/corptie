@@ -75,7 +75,8 @@ struct ComposerProviderModelPicker<Options: View>: View {
             Text(L10n("Loading models")).font(.caption)
         } else if loadError == nil {
             if !supportsReasoning {
-                Text(L10n("Reasoning switching is not available for this session.")).font(.caption)
+                let reason = context.session?.actions?.switchReasoning.reason
+                Text(L10n(reasoningUnavailableMessage(reason))).font(.caption)
             } else if levels.isEmpty {
                 Button(L10n("No reasoning options") + " · " + L10n("Reload models")) { reload += 1 }
                     .buttonStyle(.link).font(.caption)
@@ -96,6 +97,15 @@ struct ComposerProviderModelPicker<Options: View>: View {
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.visible)
             }
+        }
+    }
+
+    private func reasoningUnavailableMessage(_ reason: String?) -> String {
+        switch reason {
+        case "SESSION_NOT_READY": "Session is not ready. Try again shortly."
+        case "SESSION_CONFIGURATION_LOCKED": "Session settings are locked. Reasoning cannot be changed."
+        case "CAPABILITY_UNSUPPORTED": "This provider does not support changing reasoning."
+        default: "Reasoning switching is not available for this session."
         }
     }
 

@@ -49,3 +49,35 @@ struct ClientComposerCatalogTests {
         #expect(await server.reads == 1)
     }
 }
+
+extension ClientComposerCatalogTests {
+    @Test func confirmedReasoningSurvivesSharedCatalogReadAndRejectsForeignSelection() async throws {
+        let server = Server()
+        let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1:4000")!)
+        let transport = BackendTransport(endpoint: endpoint, data: { try await server.respond($0) },
+                                         bytes: { _ in throw URLError(.unsupportedURL) })
+        let api = ClientSessionAPI(transport: transport)
+        let data = try JSONSerialization.data(withJSONObject: [
+            "sessionId": "s", "schemaVersion": 1, "readMessages": true, "composer": true,
+            "send": ["available": true], "stop": ["available": false],
+            "modelCatalogScope": "scope", "currentModel": "model", "currentReasoningLevel": "low",
+            "switchModel": ["available": true], "switchReasoning": ["available": true]
+        ])
+        var caps = try JSONDecoder().decode(ClientSessionCapabilities.self, from: data)
+        func reply(_ id: String, _ scope: String, _ level: String) throws -> ClientComposerConfiguration {
+            let body = try JSONSerialization.data(withJSONObject: [
+                "sessionId": id, "schemaVersion": 1, "modelCatalogScope": scope,
+                "currentModel": "model", "currentReasoningLevel": level, "models": [],
+                "switchModel": ["available": true], "switchReasoning": ["available": true]
+            ])
+            return try JSONDecoder().decode(ClientComposerConfiguration.self, from: body)
+        }
+        caps.acceptComposerSelection(try reply("s", "scope", "high"))
+        caps.acceptComposerSelection(try reply("other", "scope", "low"))
+        caps.acceptComposerSelection(try reply("s", "other", "medium"))
+        let result = try await api.presentationComposer(caps)
+        #expect(result.currentReasoningLevel == "high")
+        #expect(result.sessionId == "s")
+        #expect(await server.reads == 1)
+    }
+}

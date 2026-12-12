@@ -2321,6 +2321,14 @@ final class PadWorkspace {
                 result = try await api.composer(sessionId: routedID, update: update)
             }
             guard presentationScope(connection) == scope, selection == id, generation == composerGeneration, !Task.isCancelled else { return }
+            if let update {
+                guard capabilities?.sessionId == result.sessionId,
+                      update["reasoningLevel"].map({ $0 == result.currentReasoningLevel }) ?? true,
+                      update["model"].map({ $0 == result.currentModel }) ?? true else {
+                    throw ClientConnectionError.invalidResponse
+                }
+                capabilities?.acceptComposerSelection(result)
+            }
             composerConfiguration = result
             clearConversationReadNotice(update == nil ? .composer : .updateComposer)
         } catch {
