@@ -8,6 +8,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import Ajv from "ajv";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
+import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
 import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
 import { ProjectDiscussionApplicationService } from "../src/application/projectDiscussionApplicationService.mjs";
 import { createPlatformOperationComposition, createProjectInitializationComposition } from "../src/application/platformOperationComposition.mjs";
@@ -40,6 +41,7 @@ async function fixture(t, options = {}) {
     store.createSession({ id, title: `${project.name}_Chat`, agentId: agent.agentId,
       sessionKind: "projectChat", projectId: project.id, cwd: store.resolveWorkspaceRoot(project.workspaceId) });
     store.createLogicalSessionRoute({ logicalSessionId: `logical:${id}`, legacySessionId: id,
+      sessionKind: "projectChat", projectId: project.id,
       providerThreadId: id, providerSessionId: id, providerId,
       boundCwd: store.resolveWorkspaceRoot(project.workspaceId), sessionName: `${project.name}_Chat` });
     if (options.missingLogical) store.deleteLogicalSessionByLegacySessionId(id);
@@ -85,6 +87,30 @@ test("desktop/device creation allocates a real managed directory, Workspace and 
   assert.equal(replay.projectChat.logicalSessionId, created.projectChat.logicalSessionId);
   assert.equal(f.launches.length, 1);
   await assert.rejects(f.initialization.createForClient({ ...input, name: "Changed" }), { code: "ENTITY_CREATION_CONFLICT" });
+});
+
+test("SSH project creation binds a directory outside shared roots through the command and initialization layers", async t => {
+  const f = await fixture(t);
+  const shared = join(f.directory, "shared");
+  await mkdir(shared);
+  await mkdir(f.root);
+  f.store.setRuntimeState("client-project-directory-roots", { roots: [shared] });
+  const api = new ClientSessionAPI({ store: f.store, entityCommands: {
+    createProject: (input, options) => f.initialization.createForClient(input, options)
+  } });
+  const identity = { deviceId: "device:ssh", sshWorkspace: true };
+  const input = { requestId: "ssh_project_001", name: "RemoteProject", contributorAgentIds: [f.agent.agentId], directoryPath: f.root };
+  assert.deepEqual((await api.projectCreationOptions(identity)).directoryRoots, ["/"]);
+  assert.deepEqual((await api.projectCreationOptions()).directoryRoots, [shared]);
+  await assert.rejects(api.createProject({ deviceId: "device:ordinary" }, input), { code: "DIRECTORY_OUTSIDE_ROOT" });
+  await assert.rejects(api.createProject({ deviceId: "device:ordinary" }, { ...input, sshWorkspace: true }),
+    { code: "INVALID_PROJECT_COMMAND" });
+  const created = await api.createProject(identity, input, () => identity);
+  assert.equal(created.status, "completed");
+  const project = f.store.getProject(created.entityResult.projectId);
+  assert.equal(f.store.resolveWorkspaceRoot(project.workspaceId), f.root);
+  assert.deepEqual((await api.createProject(identity, input)).entityResult, created.entityResult);
+  assert.equal(f.launches.length, 1);
 });
 
 test("desktop/device creation failure rolls back metadata and the managed Project directory", async t => {

@@ -32,7 +32,7 @@ export class ProjectInitializationService {
 
   // Existing desktop/device contracts select a Workspace or ask Corptie to
   // allocate its managed directory. Neither exposes the persistence primitive.
-  createForClient(input, { commit = value => value } = {}) {
+  createForClient(input, { commit = value => value, identity } = {}) {
     const operation = this.tail.then(async () => {
       const { directoryPath, ...projectInput } = input;
       const normalized = validateProjectInput(projectInput, "create");
@@ -52,7 +52,7 @@ export class ProjectInitializationService {
       }
       let directory;
       if (directoryPath !== undefined) {
-        directory = { mode: "bind", path: (await resolveProjectDirectory(directoryPath, this.store)).path };
+        directory = { mode: "bind", path: (await resolveProjectDirectory(directoryPath, this.store, identity)).path };
       } else if (normalized.workspaceId) {
         const workspace = (await this.store.getWorkspace(normalized.workspaceId));
         if (!workspace || workspace.status !== "ready" || !workspace.canonicalRootPath

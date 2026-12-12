@@ -145,7 +145,8 @@ export class ClientDeviceGateway {
       if (!this.localGrantChannel(request) ||
           !(request.url === sessionSyncPath || workspacePath(request.method, request.url))) throw deviceError("HOST_ACCESS_DENIED", 403);
       const grant = this.hostRelay.delegatedGrant(request.headers);
-      return { deviceId: grant.principalId, serverId: this.authority.state.serverId, name: grant.deviceName };
+      // Workspace enrollment verifies that the SSH login owns the target service.
+      return { deviceId: grant.principalId, serverId: this.authority.state.serverId, name: grant.deviceName, sshWorkspace: true };
     }
     const value = bearer(request);
     if (isLocalAdmin(request, this.authority, value)) {
@@ -318,7 +319,7 @@ export class ClientDeviceGateway {
       }
       if (path === "/client/v1/settings/project-directories" && this.sessionAPI?.store) {
         const store = this.sessionAPI.store;
-        if (request.method === "GET") return reply(response, 200, { schemaVersion: 1, roots: await projectDirectoryRoots(store) });
+        if (request.method === "GET") return reply(response, 200, { schemaVersion: 1, roots: await projectDirectoryRoots(store, identity) });
         if (request.method !== "POST") throw deviceError("REQUEST_NOT_ALLOWED", 405);
         if (!this.resourceWritesAllowed) throw deviceError("CAPABILITY_UNAVAILABLE", 403);
         const input = await body(request, 32768);
@@ -327,7 +328,7 @@ export class ClientDeviceGateway {
       }
       if (path === "/client/v1/projects/browse-directory" && request.method === "POST" && this.sessionAPI) {
         const input = await body(request, 8192);
-        const listing = await browseProjectDirectory(input.path, this.sessionAPI.store);
+        const listing = await browseProjectDirectory(input.path, this.sessionAPI.store, identity);
         this.authenticateRequest(request);
         return reply(response, 200, listing);
       }
@@ -576,7 +577,7 @@ export class ClientDeviceGateway {
       }
       if (path === "/client/v1/projects/create" && this.sessionAPI) {
         if (request.method === "GET") {
-          const result = await this.sessionAPI.projectCreationOptions();
+          const result = await this.sessionAPI.projectCreationOptions(identity);
           this.authenticateRequest(request);
           return reply(response, 200, result);
         }

@@ -19,8 +19,8 @@ enum ProjectNavigationScrollStyle {
     static let trailingClearance: CGFloat = 4
 
     /// Appearance only. Each pane retains its content insets, background and scrolling policy.
-    static func configureIndicator(_ scroll: NSScrollView) {
-        if scroll.scrollerStyle != .overlay { scroll.scrollerStyle = .overlay }
+    static func configureIndicator(_ scroll: NSScrollView, forceOverlay: Bool) {
+        if forceOverlay, scroll.scrollerStyle != .overlay { scroll.scrollerStyle = .overlay }
         if !(scroll.verticalScroller is ProjectOutlineThinScroller) {
             scroll.verticalScroller = ProjectOutlineThinScroller()
         }
@@ -31,7 +31,7 @@ enum ProjectNavigationScrollStyle {
         // A transitioning container owns this gate. Never temporarily enable
         // the indicator while applying the shared drawing/fading policy.
         if !allowsVerticalIndicator, scroll.hasVerticalScroller { scroll.hasVerticalScroller = false }
-        configureIndicator(scroll)
+        configureIndicator(scroll, forceOverlay: true)
         if scroll.drawsBackground { scroll.drawsBackground = false }
         if scroll.contentView.drawsBackground { scroll.contentView.drawsBackground = false }
         if scroll.borderType != .noBorder { scroll.borderType = .noBorder }

@@ -327,7 +327,9 @@ enum MainTabScrollIndicators {
         guard !view.isHidden else { return }
         if let scroll = view as? NSScrollView {
             if scroll.hasVerticalScroller, !(scroll.documentView is NSTextView) {
-                ProjectNavigationScrollStyle.configureIndicator(scroll)
+                // SwiftUI owns the scroller style of its outline lists. Changing
+                // their viewport width here can re-enter layout during disclosure.
+                ProjectNavigationScrollStyle.configureIndicator(scroll, forceOverlay: !(scroll.documentView is NSOutlineView))
             }
             return
         }

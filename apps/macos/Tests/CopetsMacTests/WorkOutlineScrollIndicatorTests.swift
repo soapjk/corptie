@@ -29,6 +29,23 @@ import Testing
         #expect(!(nested.verticalScroller is ProjectOutlineThinScroller))
     }
 
+    @Test func outlineDisclosureKeepsItsScrollerStyleAcrossLayoutPasses() {
+        for style in [NSScroller.Style.legacy, .overlay] {
+            let scroll = NSScrollView()
+            scroll.documentView = NSOutlineView()
+            scroll.hasVerticalScroller = true
+            scroll.scrollerStyle = style
+
+            MainTabScrollIndicators.configure(in: scroll)
+            let installed = scroll.verticalScroller
+            #expect(scroll.scrollerStyle == style)
+            #expect(installed is ProjectOutlineThinScroller)
+            MainTabScrollIndicators.configure(in: scroll)
+            #expect(scroll.scrollerStyle == style)
+            #expect(scroll.verticalScroller === installed)
+        }
+    }
+
     @Test func swiftUIListAndScrollViewInstallTheSharedThumb() {
         let host = MainTabHostingView(rootView: HStack {
             List(0..<50, id: \.self) { Text(String($0)) }

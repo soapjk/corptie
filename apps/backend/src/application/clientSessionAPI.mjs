@@ -181,7 +181,7 @@ export class ClientSessionAPI {
     await this.schemaReady;
     return createClientChat(this, identity, input, revalidateIdentity);
   }
-  projectCreationOptions() { return clientProjectCreationOptions(this); }
+  projectCreationOptions(identity) { return clientProjectCreationOptions(this, identity); }
   async createProject(identity, input, revalidateIdentity = null) {
     await this.schemaReady;
     return createClientProject(this, identity, input, revalidateIdentity);

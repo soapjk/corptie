@@ -5,13 +5,14 @@ import net from "node:net";
 import { WebSocket } from "ws";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { ClientDeviceAuthority } from "../src/application/clientDeviceAuthority.mjs";
 import { SshWorkspaceTransport } from "../src/runtime/sshWorkspaceTransport.mjs";
 import { ClientDeviceGateway } from "../src/application/clientDeviceGateway.mjs";
+import { clientProjectCreationOptions } from "../src/application/clientEntityCommands.mjs";
 
 test("Cloud peer uses read and workspace grants through SSH, with target-side revocation", async t => {
   async function host(options) {
@@ -38,10 +39,13 @@ test("Cloud peer uses read and workspace grants through SSH, with target-side re
     }
     return { authority, port, call };
   }
-  const root = await mkdtemp(join(tmpdir(), "relay-projects-"));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "relay-projects-")));
   t.after(() => rm(root, { recursive: true, force: true }));
   const a = await host({ readAPI: { list: async (kind, params) => ({ items: ["A"], cursor: params.get("cursor") }) },
     sessionAPI: {
+      projectCreationOptions(identity) {
+        return clientProjectCreationOptions({ store: this.store, entityCommands: this }, identity);
+      },
       createProject: async (identity, input, authenticate) => ({ project: input.name, principal: authenticate().deviceId }),
       reliableMessage: async (identity, sessionId, input, authenticate) => {
         assert.equal(identity.deviceId, authenticate().deviceId);
@@ -49,7 +53,7 @@ test("Cloud peer uses read and workspace grants through SSH, with target-side re
         assert.equal(input.text, "hello A");
         return { messageId: "accepted-on-A" };
       },
-      store: { getRuntimeState: () => ({ roots: [root] }) }
+      store: { getRuntimeState: () => ({ roots: [root] }), listAgents: () => [] }
     } });
   const saved = { connectionId: "saved", hostIdentity: "pinned", label: "A" };
   const configPath = process.env.CORPTIE_TEST_RELAY_SSH_CONFIG;
@@ -132,6 +136,15 @@ test("Cloud peer uses read and workspace grants through SSH, with target-side re
   assert.equal(desktopHosts[0].hostId, hostId);
   assert.notEqual(desktopHosts[0].principalId, workspace.principalId);
   assert.equal((await mac.call(path, undefined, "desktop")).status, 200);
+  assert.deepEqual((await mac.call(path + "/create", undefined, "desktop")).body.directoryRoots, ["/"]);
+  assert.deepEqual((await mac.call(`/client/v1/hosts/${hostId}/api/client/v1/settings/project-directories`, undefined, "desktop")).body.roots, ["/"]);
+  const outside = await mac.call(path + "/browse-directory", { path: "/" }, "desktop");
+  assert.equal(outside.status, 200);
+  assert.equal(outside.body.path, "/");
+  assert.equal(outside.body.parent, null);
+  const ordinary = await a.call("/client/v1/projects/browse-directory", { path: "/", sshWorkspace: true }, "desktop");
+  assert.equal(ordinary.status, 403);
+  assert.equal(ordinary.body.code, "DIRECTORY_OUTSIDE_ROOT");
   const ws = new WebSocket("ws://127.0.0.1:" + mac.port + "/client/v1/hosts/" + hostId + "/api/session-sync", "corptie.session.v1",
     { headers: { authorization: "Bearer " + mac.authority.adminToken, "x-corptie-relay-cloud-device-id": phone }, handshakeTimeout: 5000 });
   await once(ws, "open");

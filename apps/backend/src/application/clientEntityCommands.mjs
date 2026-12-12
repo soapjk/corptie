@@ -153,10 +153,10 @@ export async function clientProjectLocalState(api, identity, projectId) {
   return { schemaVersion: 1, state: result.state, scope: result.scope, gitStatus: result.gitStatus ?? null, code: result.code ?? null };
 }
 
-export async function clientProjectCreationOptions(api) {
+export async function clientProjectCreationOptions(api, identity) {
   const commands = requireSupport(api);
   if (!commands.createProject) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
-  return { schemaVersion: 1, directoryBrowsing: true, directoryRoots: await projectDirectoryRoots(api.store),
+  return { schemaVersion: 1, directoryBrowsing: true, directoryRoots: await projectDirectoryRoots(api.store, identity),
     agents: (await api.store.listAgents()).map(agent => ({ id: agent.agentId, name: agent.name })) };
 }
 
@@ -170,12 +170,12 @@ export async function createClientProject(api, identity, input, revalidateIdenti
   if (!Array.isArray(input.contributorAgentIds) || !input.contributorAgentIds.length
       || input.contributorAgentIds.length > 100) throw deviceError(code, 400);
   fields.contributorAgentIds = [...new Set(input.contributorAgentIds.map(id => entityId(id, code)))].sort();
-  if (input.directoryPath !== undefined) fields.directoryPath = (await resolveProjectDirectory(input.directoryPath, api.store)).path;
+  if (input.directoryPath !== undefined) fields.directoryPath = (await resolveProjectDirectory(input.directoryPath, api.store, identity)).path;
   for (const id of fields.contributorAgentIds) if (!(await api.store.getAgent(id))) throw deviceError("AGENT_NOT_FOUND", 404);
   return execute(api, identity, revalidateIdentity, { kind: "project_create", entityId: "projects",
     requestId: input.requestId, fields, uncertainCode: "PROJECT_CREATE_OUTCOME_UNCERTAIN",
     run: async fingerprint => {
-      const project = await commands.createProject({ ...fields, id: `project:device:${fingerprint}` });
+      const project = await commands.createProject({ ...fields, id: `project:device:${fingerprint}` }, { identity });
       return { projectId: project.id, name: project.name };
     } });
 }
