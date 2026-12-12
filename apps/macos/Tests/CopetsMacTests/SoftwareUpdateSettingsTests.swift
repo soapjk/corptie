@@ -5,28 +5,30 @@ import Testing
 @MainActor
 struct SoftwareUpdateSettingsTests {
     @Test func versionUsesOnlyAvailableBundleValues() {
-        #expect(SoftwareUpdateSettingsSection.versionLabel(version: "2.1.0", build: "301") == "2.1.0 (301)")
-        #expect(SoftwareUpdateSettingsSection.versionLabel(version: "2.1.0", build: nil) == "2.1.0")
-        #expect(SoftwareUpdateSettingsSection.versionLabel(version: "301", build: "301") == "301")
-        #expect(SoftwareUpdateSettingsSection.versionLabel(version: " ", build: "301") == L10nFormat("Build %@", "301"))
-        #expect(SoftwareUpdateSettingsSection.versionLabel(version: nil, build: "") == L10n("Version unknown"))
+        @MainActor func label(_ version: String?, _ build: String?) -> String {
+            var info: [String: String] = [:]
+            info["CFBundleShortVersionString"] = version
+            info["CFBundleVersion"] = build
+            return SoftwareUpdater(info: info, isDevelopment: true).versionLabel
+        }
+        #expect(label(" 2.1.0", "301\n") == L10nFormat("Version %@ (build %@)", "2.1.0", "301"))
+        #expect(label("2.1.0", nil) == "2.1.0")
+        #expect(label("301", "301") == "301")
+        #expect(label(" ", "301") == L10nFormat("Build %@", "301"))
+        #expect(label(nil, "") == L10n("Version unknown"))
     }
 
     @Test func inactiveUpdaterCannotChangeAutomaticChecks() {
-        let updater = SoftwareUpdater()
-        #expect(!updater.canCheckForUpdates)
-        #expect(!updater.status.canChangeAutomaticChecks)
-        updater.setAutomaticallyChecksForUpdates(true)
-        #expect(!updater.automaticallyChecksForUpdates)
-    }
-
-    @Test func automaticCheckPreferenceDependsOnUpdaterAvailability() {
-        #expect(SoftwareUpdateStatus.configured.canChangeAutomaticChecks)
-        #expect(SoftwareUpdateStatus.inProgress.canChangeAutomaticChecks)
-        #expect(!SoftwareUpdateStatus.unavailable.canChangeAutomaticChecks)
-        #expect(!SoftwareUpdateStatus.development.canChangeAutomaticChecks)
-        #expect(!SoftwareUpdateStatus.missingConfiguration.canChangeAutomaticChecks)
-        #expect(SoftwareUpdateStatus.development.text != SoftwareUpdateStatus.missingConfiguration.text)
+        let info = ["CFBundleIdentifier": "com.corptie.mac"]
+        let development = SoftwareUpdater(info: info, isDevelopment: true)
+        let unconfigured = SoftwareUpdater(info: info, isDevelopment: false)
+        #expect(development.statusMessage != unconfigured.statusMessage)
+        for updater in [development, unconfigured] {
+            #expect(!updater.canCheckForUpdates)
+            #expect(!updater.canChangeAutomaticChecks)
+            updater.setAutomaticChecks(true)
+            #expect(!updater.automaticallyChecksForUpdates)
+        }
     }
 
     @Test func bothLanguagesCoverUpdateControlsAndStates() throws {
@@ -40,8 +42,13 @@ struct SoftwareUpdateSettingsTests {
             ) as? [String: String])
             for key in [
                 "Software Update", "Current version", "Version unknown", "Build %@", "Check for Updates…",
-                "Automatically check for updates", "Updates are configured.", "Updates are not configured for this build.",
-                "Update checks are disabled in development builds.", "Update in progress…", "The updater is unavailable."
+                "Version %@ (build %@)", "Check Now", "Official releases on GitHub", "Automatically check for updates",
+                "Takes effect immediately. This setting does not enable automatic installation.",
+                "Development builds do not check for production updates.", "This build has no update feed or verification key.",
+                "The update feed or verification key is invalid.", "The software updater could not start.",
+                "Ready to check for updates.", "Checking for updates…", "Update in progress…", "The updater is unavailable.",
+                "An update is available.", "No compatible updates found.", "Update cancelled.",
+                "Update failed. Try again or visit the official releases page."
             ] {
                 let value = try #require(values[key])
                 #expect(!value.isEmpty)

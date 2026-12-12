@@ -363,6 +363,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: L10n("Quit Corptie"), action: #selector(quit), keyEquivalent: "q"))
         menu.items.forEach { $0.target = self }
+        // With only an offscreen Settings scene, SwiftUI can retain the
+        // original app menu labels across language changes. Match the two
+        // existing commands by their previous localized titles, leaving
+        // SwiftUI in charge of the actions, shortcuts and validation.
+        if let previous = statusMenu, let appMenu = NSApp.mainMenu?.items.first?.submenu {
+            for action in [#selector(checkForUpdates), #selector(openSettings)] {
+                if let old = previous.items.first(where: { $0.action == action }),
+                   let current = menu.items.first(where: { $0.action == action }) {
+                    appMenu.item(withTitle: old.title)?.title = current.title
+                }
+            }
+        }
         statusMenu = menu
     }
 
@@ -550,11 +562,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         guard menuItem.action == #selector(checkForUpdates) else { return true }
-        menuItem.toolTip = softwareUpdater.status.text
-        return softwareUpdater.canCheckForUpdates
+        menuItem.toolTip = softwareUpdater.statusMessage
+        return softwareUpdater.menuEnabled
     }
 
-    @objc private func checkForUpdates() {
+    @objc func checkForUpdates() {
+        guard softwareUpdater.isAvailable else {
+            AppTabRouter.shared.pendingSettingsTab = .general
+            openSettings()
+            return
+        }
         softwareUpdater.checkForUpdates()
     }
 

@@ -59,10 +59,13 @@ struct CorptieMacApp: App {
 
 struct SettingsNavigationCommands: Commands {
     @ObservedObject private var appLanguage = AppLanguageController.shared
+    @ObservedObject private var updater = SoftwareUpdater.shared
 
     var body: some Commands {
         CommandGroup(after: .appInfo) {
-            CheckForUpdatesButton(updater: .shared)
+            CheckForUpdatesButton(
+                title: L10n("Check for Updates…"), isEnabled: updater.menuEnabled, status: updater.statusMessage
+            ) { AppDelegate.shared?.checkForUpdates() }
         }
 
         CommandGroup(replacing: .appSettings) {
