@@ -164,7 +164,67 @@ struct ProjectTitleFlowLayer: NSViewRepresentable {
     }
 }
 
-final class ProjectTitleFlowLayerView: NSView {
+/// Shared by the flowing title and the composer's transient activity band.
+/// The title pauses its layer clock. Short-lived controls remove their animation.
+class ProjectActivityFlowView: NSView {
+    static var palette: [NSColor] {
+        [.systemTeal, .systemBlue, .systemPurple, .systemPink, .systemOrange]
+    }
+
+    static func translation(by distance: CGFloat, duration: CFTimeInterval) -> CABasicAnimation {
+        let flow = CABasicAnimation(keyPath: "transform.translation.x")
+        flow.fromValue = 0
+        flow.toValue = distance
+        flow.duration = duration
+        flow.repeatCount = .infinity
+        flow.timingFunction = CAMediaTimingFunction(name: .linear)
+        flow.isRemovedOnCompletion = false
+        return flow
+    }
+
+    private weak var observedWindow: NSWindow?
+
+    var hasVisibleWindow: Bool {
+        window?.isVisible == true
+            && window?.isMiniaturized == false
+            && window?.occlusionState.contains(.visible) == true
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        stopObservingWindow()
+        if let window {
+            observedWindow = window
+            for name in [NSWindow.didChangeOcclusionStateNotification,
+                         NSWindow.didMiniaturizeNotification,
+                         NSWindow.didDeminiaturizeNotification] {
+                NotificationCenter.default.addObserver(
+                    self, selector: #selector(windowVisibilityChanged(_:)), name: name, object: window
+                )
+            }
+        }
+        updatePlaybackState()
+    }
+
+    func stopObservingWindow() {
+        if let observedWindow {
+            NotificationCenter.default.removeObserver(self, name: nil, object: observedWindow)
+            self.observedWindow = nil
+        }
+    }
+
+    @objc private func windowVisibilityChanged(_ notification: Notification) {
+        updatePlaybackState()
+    }
+
+    func updatePlaybackState() {}
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+}
+
+final class ProjectTitleFlowLayerView: ProjectActivityFlowView {
     private enum Key {
         static let flow = "corptie.project-title.flow"
     }
@@ -175,7 +235,6 @@ final class ProjectTitleFlowLayerView: NSView {
     private var title = ""
     private var font = NSFont.systemFont(ofSize: 13, weight: .regular)
     private var renderedWidth: CGFloat = 0
-    private weak var observedWindow: NSWindow?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -216,7 +275,7 @@ final class ProjectTitleFlowLayerView: NSView {
     /// gradient by exactly one cycle width reproduces the same image, so the
     /// repeating animation has no visible seam.
     private func applyPalette() {
-        let cycle: [NSColor] = [.systemTeal, .systemBlue, .systemPurple, .systemPink, .systemOrange]
+        let cycle = Self.palette
         let colors = (cycle + cycle + [cycle[0]]).map(\.cgColor)
         gradient.colors = colors
         gradient.locations = (0...10).map { NSNumber(value: Double($0) / 10.0) }
@@ -265,13 +324,7 @@ final class ProjectTitleFlowLayerView: NSView {
         gradient.removeAnimation(forKey: Key.flow)
         gradient.transform = CATransform3DIdentity
         guard bounds.width > 0 else { return }
-        let flow = CABasicAnimation(keyPath: "transform.translation.x")
-        flow.fromValue = 0
-        flow.toValue = bounds.width
-        flow.duration = ProjectActivityAnimation.duration
-        flow.repeatCount = .infinity
-        flow.timingFunction = CAMediaTimingFunction(name: .linear)
-        flow.isRemovedOnCompletion = false
+        let flow = Self.translation(by: bounds.width, duration: ProjectActivityAnimation.duration)
         gradient.add(flow, forKey: Key.flow)
         updatePlaybackState()
     }
@@ -279,8 +332,6 @@ final class ProjectTitleFlowLayerView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         updateTextMask()
-        observeCurrentWindow()
-        updatePlaybackState()
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -288,30 +339,8 @@ final class ProjectTitleFlowLayerView: NSView {
         applyPalette()
     }
 
-    private func observeCurrentWindow() {
-        if let observedWindow {
-            NotificationCenter.default.removeObserver(self, name: nil, object: observedWindow)
-        }
-        observedWindow = window
-        guard let window else { return }
-        for name in [NSWindow.didChangeOcclusionStateNotification,
-                     NSWindow.didMiniaturizeNotification,
-                     NSWindow.didDeminiaturizeNotification] {
-            NotificationCenter.default.addObserver(
-                self, selector: #selector(windowVisibilityChanged(_:)), name: name, object: window
-            )
-        }
-    }
-
-    @objc private func windowVisibilityChanged(_ notification: Notification) {
-        updatePlaybackState()
-    }
-
-    private func updatePlaybackState() {
-        let shouldRun = window?.isVisible == true
-            && window?.isMiniaturized == false
-            && window?.occlusionState.contains(.visible) == true
-        setPlaybackState(shouldRun: shouldRun)
+    override func updatePlaybackState() {
+        setPlaybackState(shouldRun: hasVisibleWindow)
     }
 
     /// Pause/resume on the layer clock instead of removing the animation, so
@@ -328,10 +357,6 @@ final class ProjectTitleFlowLayerView: NSView {
             masked.speed = 0
             masked.timeOffset = pausedTime
         }
-    }
-
-    deinit {
-        NotificationCenter.default.removeObserver(self)
     }
 }
 #endif
