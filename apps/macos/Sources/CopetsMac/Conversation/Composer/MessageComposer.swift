@@ -361,7 +361,9 @@ struct SessionMessageComposerSurface: View {
                     let ownerID = session.logicalSessionId ?? session.external?.logicalSessionId
                     ComposerSuperModeControl(ownerID: ownerID, enabled: session.superAgentEnabled ?? false,
                         compact: toolbarCompact, available: ownerID != nil && session.superAgentEnabled != nil
-                            && online && allowsActions && !viewsHistoricalThread && session.archived != true)
+                            && online && allowsActions && !viewsHistoricalThread && session.archived != true,
+                        isActive: renderInputs?.activity.isActive ?? true)
+                        .id(ownerID)
                         .id(session.id)
                 }
                 SessionComposerPermissionControl(session: session, backend: backendClient,
