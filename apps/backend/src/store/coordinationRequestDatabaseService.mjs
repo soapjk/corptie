@@ -115,12 +115,19 @@ export class CoordinationRequestDatabaseService {
       runtimeWorkspaceRoots:delegatedWorktreePaths(this.store,this.store.getTask(row.parent_task_id),cwd),
       model:JSON.parse(row.config_json).model,reasoningLevel:JSON.parse(row.config_json).reasoningLevel},context:{deferToolHostFinalization:true,source:'coordination-request',requestId:id,shadowOwnerSessionId:row.main_session_id,expectedOwnerBindingId:main.bindingId,actorId:session.agentId,projectId:session.projectId,taskId:session.taskId}};
   }
-  beginExecution(id) {
+  beginExecution(id, { includeConcurrent = false } = {}) {
     const row=this.get(id);if(!row||terminal.has(row.status))return null;
     const main=this.owner(row);if(!row.shadow_session_id)throw fault('REQUEST_BINDING_UNAVAILABLE');
     const reference=this.resolveReference(row.shadow_session_id);this.assertDelegate(row.shadow_session_id);
     this.update(id,{status:'running',phase:'reading',attempt:row.attempt+1});this.publishStatus(id);
-    return {row:this.get(id),main,reference};
+    const concurrentRequests = includeConcurrent ? this.store.selectAll(`
+      SELECT request_id AS requestId, message_id AS messageId, status, phase,
+        relation, related_request_id AS relatedRequestId
+      FROM coordination_requests
+      WHERE main_session_id=? AND parent_task_id=? AND request_id<>? AND created_at<=?
+        AND status IN ('accepted','preparing','running','waiting')
+      ORDER BY created_at DESC LIMIT 20`, [row.main_session_id, row.parent_task_id, id, row.created_at]) : [];
+    return {row:this.get(id),main,reference,concurrentRequests};
   }
   recordNativeReceipt(id, attempt, sessionId, bindingId, turnId) {
     const row = this.get(id);

@@ -60,8 +60,9 @@ test("Artifact directory changes do not affect context while Task updates remain
   assert.doesNotMatch(revised.context.prompt, /Artifact two/);
 });
 
-function workerContext() {
+function workerContext(coordination = null) {
   return buildProjectSessionContext({
+    coordination,
     session: {
       id: "session:strict",
       sessionKind: "worker",
@@ -86,6 +87,30 @@ function workerContext() {
     }
   });
 }
+
+test("request shadows delegate even with worktree access and a pending dispatch", () => {
+  const coordination = {
+    delegatedWorktrees: ["/parent", "/child"], children: [],
+    dispatches: [{ dispatchId: "dispatch:mobile", status: "preparing", messageId: "message:mobile", requestId: "request:mobile" }]
+  };
+  const baseContext = workerContext({ ...coordination, delegationKind: "request-shadow" });
+  const merged = mergeWorkerSessionContexts({ baseContext, workflowPrompt: "local development workflow" });
+  for (const context of [baseContext, merged]) {
+    assert.match(context.prompt, /request shadow in Super Agent Mode/);
+    assert.match(context.prompt, /interrupt_running=true/);
+    assert.match(context.prompt, /after_delivery_of/);
+    assert.match(context.prompt, /corptie_child_create or corptie_child_instruct/);
+    assert.match(context.prompt, /dispatch:mobile/);
+    assert.match(context.prompt, /message:mobile/);
+    assert.match(context.prompt, /request:mobile/);
+    assert.match(context.prompt, /completion may only mean handoff/);
+    assert.doesNotMatch(context.prompt, /Execute in this Session|Resolve an assigned conflict directly|local development workflow/);
+    assert.deepEqual(context.delegatedWorktrees, coordination.delegatedWorktrees);
+  }
+  const summary = workerContext({ ...coordination, delegationKind: "summary-shadow" });
+  assert.match(summary.prompt, /Execute in this Session/);
+  assert.doesNotMatch(summary.prompt, /request shadow in Super Agent Mode/);
+});
 
 test("Worker Session context preserves normal handling for in-scope requests", () => {
   const context = workerContext();

@@ -348,6 +348,7 @@ export class ChildTaskDeliveryDatabaseService {
     if(Object.keys(patch).some(key=>!['state','phase','snapshot','progress','errorCode','errorMessage'].includes(key)))throw failure('CHILD_DELIVERY_PATCH_INVALID','Invalid delivery transition.');
     if(!['blocked','waiting'].includes(patch.state)&&['running','waiting'].includes(current?.state))this.assertAuthority(operation.operationId);
     const next=this.repository.advanceOperation(operation,patch);
+    if (next.state === "completed") this.onDelivered?.(next.parentTaskId, next.taskId);
     if (next.state === "completed" && next.progress.purpose === "deliver_only") {
       const request = this.store.selectOne("SELECT * FROM child_reclamation_receipts WHERE operation_id=? AND completed_at IS NULL",[next.operationId]);
       if (request) {

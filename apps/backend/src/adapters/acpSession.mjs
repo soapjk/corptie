@@ -48,7 +48,7 @@ export async function openAcpSession(connection, { cwd, sessionId, mcpServers = 
   return {
     id, setup,
     prompt: (prompt, metadata) => agent.request("session/prompt", { sessionId: id, prompt, ...(metadata && { _meta: metadata }) }),
-    cancel: () => agent.notify("session/cancel", { sessionId: id }),
+    cancel: metadata => agent.notify("session/cancel", { sessionId: id, ...(metadata && { _meta: metadata }) }),
     steer(prompt) {
       if (!handshake._meta?.steering?.supported) throw unsupported("steering");
       return agent.request("_session/steering", {

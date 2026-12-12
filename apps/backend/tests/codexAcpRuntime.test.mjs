@@ -77,6 +77,26 @@ test("Codex prompt lifecycle carries final text, plan snapshots and exact approv
   await f.runtime.close();
 });
 
+test("child replacement cancels only commands still active on the exact native turn", async () => {
+  const prompt = Promise.withResolvers();
+  const f = fixture(method => method === "session/prompt" ? prompt.promise : undefined);
+  await f.runtime.startThread({ cwd: "/work" });
+  const pending = f.runtime.startTurn("session","work");
+  await new Promise(resolve => setImmediate(resolve));
+  const turn = f.runtime.sessions.get("session").turn;
+  const update = update => f.connections[0].options.onUpdate({sessionId:"session",update});
+  update({sessionUpdate:"session_info_update",_meta:{corptie:{turnStarted:{turnId:turn.id,nativeTurnId:"native"}}}});
+  await pending;
+  for (const [toolCallId,status] of [["old","completed"],["live","in_progress"]])
+    update({sessionUpdate:"tool_call",kind:"execute",toolCallId,status,title:"sleep"});
+  await f.runtime.interruptTurn("session",turn.id,{stopTurnCommands:true});
+  assert.deepEqual(f.calls.at(-1),["session/cancel",{sessionId:"session",_meta:{corptie:{
+    nativeTurnId:"native",commandIds:["live"]
+  }}}]);
+  prompt.resolve({stopReason:"cancelled"});
+  await turn.done;
+});
+
 test("missing prompt ACK times out only after submission and a late receipt keeps its turn", async t => {
   const prompt = Promise.withResolvers();
   const f = fixture(method => method === "session/prompt" ? prompt.promise : undefined);

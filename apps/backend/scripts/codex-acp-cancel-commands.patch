@@ -1,0 +1,23 @@
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -57913,5 +57913,20 @@
+     this.cancelQueuedV2Prompts(params.sessionId);
+     AcpV2Connection.of(this.connection)?.cancelForegroundActions(params.sessionId);
++    const replacement = params._meta?.corptie;
++    const stopCommands = replacement?.nativeTurnId === sessionState.currentTurnId &&
++      Array.isArray(replacement?.commandIds) && replacement.commandIds.length > 0;
+     await this.interruptSessionTurn(sessionState, "Cancel", false);
++    if (stopCommands) {
++      const client = this.codexAcpClient.codexClient;
++      const threadId = params.sessionId;
++      try {
++        for await (const page of client.backgroundTerminalPages(threadId)) {
++          for (const { itemId, processId } of page) {
++            if (replacement.commandIds.includes(itemId))
++              await client.threadBackgroundTerminalsTerminate({ threadId, processId });
++          }
++        }
++      } catch (error) { logger.error("Codex command cancellation failed", error); }
++    }
+   }
+ };

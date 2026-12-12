@@ -314,6 +314,18 @@ test('a suppressed report without a mailbox receipt is never reported as sent', 
 });
 
 
+test("shadow routing forwards explicit interruption and delivery dependency", async () => {
+  const client = {post: async (_,input) => input};
+  const creation = await callCollaborationDynamicTool(client,"corptie_child_create",{items:[{
+    title:"Next",text:"derive",idempotency_key:"next",after_delivery_of:"task:base"
+  }]});
+  assert.equal(creation.items[0].afterDeliveryOf,"task:base");
+  const amend = await callCollaborationDynamicTool(client,"corptie_child_instruct",{
+    task_id:"task:base",text:"replace",idempotency_key:"change",interrupt_running:true
+  });
+  assert.equal(amend.interruptRunning,true);
+});
+
 test("stale direct deletion calls are trapped by the user confirmation boundary, not advertised", async () => {
   assert.equal(collaborationDynamicTools.some(tool => tool.name === "corptie_collaboration_tasks_delete_child"), false);
   const calls = [];

@@ -1,11 +1,27 @@
 import { AsyncCoordinationPort, AsyncCoordinationProgressService, installCoordinationMethods } from "./asyncCoordinationServices.mjs";
 
 export class TaskCoordinationService extends AsyncCoordinationPort {
-  constructor({ store, collaboration, mailbox, deletion, shadow = null }) {
+  constructor({ store, collaboration, mailbox, deletion, interrupt = null, shadow = null }) {
     super({ store });
-    Object.assign(this, { collaboration, mailbox, deletion, shadow });
+    Object.assign(this, { collaboration, mailbox, deletion, interrupt, shadow });
     this.progress = new AsyncCoordinationProgressService({ store });
     this.running = new Map(); this.creationChains = new Map();
+  }
+  async acceptDispatch(...args) {
+    const result = await this.invoke({ kind: "write", method: "taskCoordinationAcceptDispatch" }, args);
+    const { interruptTarget, ...receipt } = result;
+    if (!interruptTarget) return receipt;
+    const { sessionId, turnId } = interruptTarget;
+    try {
+      await this.interrupt(sessionId, { type: "coordination" }, {
+        reason: "child_instruction_replaced", expectedTurnId: turnId, ackOnly: true
+      });
+      receipt.interruption = { status: "acknowledged", turnId };
+    } catch (error) {
+      // Mailbox admission already committed. Never resubmit the instruction.
+      receipt.interruption = { status: "not_confirmed", turnId, code: error.code ?? "CHILD_INTERRUPT_FAILED" };
+    }
+    return receipt;
   }
   async recover() {
     let cursor={},processed=0;
