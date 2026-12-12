@@ -1,6 +1,8 @@
 import Foundation
 import Observation
+#if canImport(UIKit)
 import UIKit
+#endif
 import Network
 import OSLog
 import CorptieClientCore
@@ -512,6 +514,7 @@ final class PadConnection {
         } catch { Self.recoveryLog.debug("Device identity registration deferred") }
     }
 
+    #if canImport(UIKit)
     func requestPairing() async {
         if additionalHost, PadPairedHosts.shared.addresses[serverID] != nil {
             notice = "这台主机已配对。"
@@ -532,6 +535,7 @@ final class PadConnection {
             notice = "请在 目标主机上批准，然后点击完成配对。"
         }
     }
+    #endif
 
     /// Validate atomically before replacing any manual pairing state or networking.
     func applyPairingCode(_ payload: String) throws {

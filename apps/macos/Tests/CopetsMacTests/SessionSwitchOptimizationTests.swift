@@ -120,10 +120,6 @@ final class SessionSwitchOptimizationTests: XCTestCase {
 
     func testNativeProjectHeaderSkipsEqualParentUpdatesAndRefreshesChangedInputs() throws {
         let trace = SessionSwitchTrace.shared
-        guard trace.begin(sessionID: "fixture:header-render") != nil else {
-            throw XCTSkip("Run with Development CORPTIE_SESSION_SWITCH_TRACE=1 for native body counts")
-        }
-        defer { trace.end(reason: "test") }
         _ = NSApplication.shared
         let owner = NSObject()
         let project = Project(id: "project:header-render", workspaceId: "workspace:test", name: "Project",
@@ -134,7 +130,7 @@ final class SessionSwitchOptimizationTests: XCTestCase {
             ConsoleProjectOutlineHeader(project: project, isExpanded: expanded, isSelected: selected,
                 isWorking: working, hasUnread: unread, toggleExpanded: {}, createTask: {}, actionOwner: owner)
         }
-        let host = NSHostingView(rootView: header().equatable())
+        let host = NSHostingView(rootView: header().equatable().id(project.id))
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 400, height: 40),
             styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -144,18 +140,33 @@ final class SessionSwitchOptimizationTests: XCTestCase {
             host.layoutSubtreeIfNeeded()
             RunLoop.main.run(until: Date().addingTimeInterval(0.1))
         }
+        // AppKit window setup and first focus delivery can outlast the four
+        // second trace. Measure each input change on an already mounted header.
+        pump()
+        pump()
+        guard trace.begin(sessionID: "fixture:header-render") != nil else {
+            throw XCTSkip("Run with Development CORPTIE_SESSION_SWITCH_TRACE=1 for native body counts")
+        }
+        defer { trace.end(reason: "test") }
+        host.rootView = header(working: true).equatable().id(project.id)
         pump()
         let before = try XCTUnwrap(trace.snapshot?.projectHeaders[project.id]?.count)
         XCTAssertGreaterThan(before, 0)
-        host.rootView = header().equatable(); pump()
+        XCTAssertEqual(trace.projectHeaderInputs[project.id]?.working, true)
+        host.rootView = header(working: true).equatable().id(project.id)
+        pump()
         XCTAssertEqual(trace.snapshot?.projectHeaders[project.id]?.count, before)
-        let changed = [header(expanded: true), header(selected: true), header(working: true),
-                       header(unread: true)]
+        let changed = [header(), header(expanded: true), header(selected: true),
+                       header(working: true), header(unread: true)]
         for value in changed {
-            let previous = trace.snapshot?.projectHeaders[project.id]?.count ?? 0
-            host.rootView = value.equatable(); pump()
-            XCTAssertGreaterThan(trace.snapshot?.projectHeaders[project.id]?.count ?? 0, previous,
+            let id = try XCTUnwrap(trace.begin(sessionID: "fixture:header-render"))
+            host.rootView = value.equatable().id(project.id)
+            pump()
+            let observation = try XCTUnwrap(trace.snapshot)
+            XCTAssertEqual(observation.id, id)
+            XCTAssertGreaterThan(observation.projectHeaders[project.id]?.changedInputs ?? 0, 0,
                 "A real display input change must reach the native hosted header")
+            XCTAssertEqual(trace.projectHeaderInputs[project.id]?.working, value.isWorking)
         }
     }
 
@@ -597,14 +608,16 @@ final class SessionSwitchOptimizationTests: XCTestCase {
         return value
     }
 
-    func testIndexedPoliciesMatchExistingBindingFallbackAndArchiveSemantics() {
+    func testAmbiguousLogicalOwnerCannotSelectOrAnimateALegacyRow() {
         let sessions = [session("old"), session("latest", updatedAt: "2026-09-03", status: .running),
             session("archived", archived: true), session("foreign", taskID: "task:other")]
         let lookup = TaskSessionLookup(sessions: sessions)
         for current in [nil, "old", "latest", "archived", "foreign", "missing", " latest ", ""] as [String?] {
-            let task = task(current: current)
+            var task = task(current: current)
+            task.executionStatus = "running"
             XCTAssertEqual(lookup.session(for: task), ConsoleTaskSelectionPolicy.session(for: task, in: sessions))
-            XCTAssertEqual(lookup.activity(for: task), TaskSessionActivity.resolve(task: task, sessions: sessions))
+            XCTAssertNil(lookup.session(for: task))
+            XCTAssertEqual(lookup.activity(for: task), .noSession)
         }
     }
 

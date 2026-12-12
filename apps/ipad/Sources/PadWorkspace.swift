@@ -1317,6 +1317,7 @@ final class PadWorkspace {
                 || sessionIDByTaskID[task.id] == sessionID
                 || normalizedSessionID(sessionIDByTaskID[task.id] ?? "") == normalized
                 || (task.logicalSessionId != nil && session?.logicalSessionId == task.logicalSessionId)
+                || (task.currentSessionId == sessionID && activitySession(for: task)?.id == sessionID)
             if matches {
                 latestSessionActivityByTask[task.id] = max(latestSessionActivityByTask[task.id] ?? "", timestamp)
                 latestSessionActivityByProject[task.projectId] = max(latestSessionActivityByProject[task.projectId] ?? "", timestamp)
@@ -1835,6 +1836,25 @@ final class PadWorkspace {
         }
     }
 
+    /// Use separate namespaces here. detailSession accepts either kind of
+    /// reference for navigation, which would let a row ID mask a logical ID.
+    private func activitySession(for task: ClientTask) -> ClientSession? {
+        guard let binding = TaskActivityBinding(taskID: task.id, projectID: task.projectId,
+            logicalSessionID: task.logicalSessionId, currentSessionID: task.currentSessionId,
+            archived: task.archived, lifecycleState: task.lifecycleState, purpose: task.sessionPurpose)
+        else { return nil }
+        let session: ClientSession?
+        switch binding.key {
+        case .logical(let id): session = logicalSessionAliases[id].flatMap { sessionsByID[$0] }
+        case .row(let id): session = sessionsByID[id]
+        }
+        guard let session,
+              binding.matches(taskID: session.taskId, projectID: session.projectId, kind: session.sessionKind,
+                              purpose: session.sessionPurpose, archived: session.archived,
+                              lifecycleState: session.lifecycleState) else { return nil }
+        return session
+    }
+
     func rebuildGroups() {
         // The desktop outline hides archived Tasks (`archived != true`) and completed Tasks (`lifecycleState != "done"`).
         // Also filter tasks whose bound currentSessionId is known unavailable (session was archived by effectiveSessionArchivedSQL).
@@ -1855,8 +1875,6 @@ final class PadWorkspace {
         var activity: [String: TaskSessionActivity] = [:]
         var resolvedSessionIDs: [String: String] = [:]
         var processing: Set<String> = []
-        // Device inventory contains only live Sessions. Index once, never scan per rendered row.
-        var latestByTask: [String: ClientSession] = [:]
         var latestByProject: [String: String] = [:]
         var latestActivityByTask: [String: String] = [:]
         for session in sessions {
@@ -1871,12 +1889,9 @@ final class PadWorkspace {
                     latestActivityByTask[taskID] = max(latestActivityByTask[taskID] ?? "", messageAt)
                 }
             }
-            guard let taskID = session.taskId else { continue }
-            if latestByTask[taskID].map({ $0.updatedAt < session.updatedAt }) ?? true {
-                latestByTask[taskID] = session
-            }
         }
         for task in tasks {
+            // A display-only row match must never populate navigation targets.
             let bindingID = task.logicalSessionId?.trimmingCharacters(in: .whitespacesAndNewlines)
             let bound = bindingID.flatMap { detailSession($0) }
             if let sessionID = bound?.id ?? bindingID, !sessionID.isEmpty {
@@ -1891,10 +1906,10 @@ final class PadWorkspace {
             if let taskActivity = latestActivityByTask[task.id], !taskActivity.isEmpty {
                 latestByProject[task.projectId] = max(latestByProject[task.projectId] ?? "", taskActivity)
             }
-            let status = bound?.executionStatus ?? task.executionStatus
-            execution[task.id] = status
-            let resolved = TaskSessionActivity.resolve(hasBinding: bindingID?.isEmpty == false || bound != nil,
-                sessionExecutionStatus: bound?.executionStatus, taskExecutionStatus: task.executionStatus)
+            let current = activitySession(for: task)
+            execution[task.id] = current?.executionStatus ?? task.executionStatus
+            let resolved = TaskSessionActivity.resolve(hasBinding: current != nil,
+                sessionExecutionStatus: current?.executionStatus, taskExecutionStatus: task.executionStatus)
             activity[task.id] = resolved
             if resolved == .processing {
                 processing.insert(task.projectId)
