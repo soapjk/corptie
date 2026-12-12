@@ -1,3 +1,4 @@
+import CorptieConversation
 import AppKit
 import SwiftUI
 
@@ -34,7 +35,7 @@ final class CompactWindowControlsView: NSView {
     private var observations: [NSObjectProtocol] = []
     private var tracking: NSTrackingArea?
     private var menuTimer: Timer?
-    private var popover: NSPopover?
+    private var popover: ConversationCardPanel?
     private var restoreFrame: NSRect?
 
     init() {
@@ -119,18 +120,15 @@ final class CompactWindowControlsView: NSView {
         cancelMenuRequest()
         guard let window = boundWindow, window.attachedSheet == nil, window.isKeyWindow,
               !window.styleMask.contains(.fullScreen), buttons[2].isEnabled else { return }
-        if popover?.isShown == true { return }
-        let panel = NSPopover()
-        panel.behavior = .transient
-        panel.animates = false
-        panel.contentViewController = NSHostingController(rootView: CompactWindowLayoutPanel(
+        if popover?.isVisible == true { return }
+        let panel = ConversationCardPanel()
+        panel.show(CompactWindowLayoutPanel(
             screens: NSScreen.screens.map(\.localizedName),
             place: { [weak self] in self?.place($0) },
             restore: { [weak self] in self?.restore() },
             fullscreen: { [weak self] in self?.toggleFullscreen() },
-            moveScreen: { [weak self] in self?.moveToScreen($0) }))
+            moveScreen: { [weak self] in self?.moveToScreen($0) }), at: buttons[2])
         popover = panel
-        panel.show(relativeTo: buttons[2].bounds, of: buttons[2], preferredEdge: .maxY)
     }
     @objc private func activate(_ sender: CompactWindowButton) {
         cancelMenuRequest()
@@ -139,7 +137,7 @@ final class CompactWindowControlsView: NSView {
         case 0: window.performClose(sender)
         case 1: window.performMiniaturize(sender)
         default:
-            if popover?.isShown != true { toggleFullscreen() }
+            if popover?.isVisible != true { toggleFullscreen() }
         }
     }
     private func toggleFullscreen() { popover?.close(); boundWindow?.toggleFullScreen(nil) }

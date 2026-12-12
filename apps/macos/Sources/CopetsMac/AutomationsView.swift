@@ -213,7 +213,7 @@ struct AutomationsView: View {
             Button { showsCreationHelp = true } label: {
                 Label(L10n("创建自动化"), systemImage: "plus")
             }
-                .popover(isPresented: $showsCreationHelp) {
+                .conversationCard(isPresented: $showsCreationHelp) {
                     creationHelpPopover
                 }
             if scheduling.isLoadingAutomations { ProgressView().controlSize(.small) }

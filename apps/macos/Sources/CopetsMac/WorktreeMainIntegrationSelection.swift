@@ -1,3 +1,4 @@
+import CorptieConversation
 import SwiftUI
 
 struct IntegrationBranchChoice: Identifiable {
@@ -196,7 +197,7 @@ struct WorktreeTargetPicker: View {
                 Button { expanded.toggle() } label: {
                     Label(target?.name ?? title, systemImage: "chevron.up.chevron.down")
                 }
-                .popover(isPresented: $expanded) {
+                .conversationCard(isPresented: $expanded) {
                     List(choices) { choice in
                         VStack(alignment: .leading, spacing: 2) {
                             Button {

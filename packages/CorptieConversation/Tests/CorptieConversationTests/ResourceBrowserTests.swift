@@ -69,7 +69,7 @@ import CorptieClientCore
         #expect(ResourceImagePreview.matches(mimeType: "image/jpeg", title: "全页截图"))
         #expect(ResourceImagePreview.matches(mimeType: "application/octet-stream", title: "全页截图.JPG"))
         let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 24, pixelsHigh: 96,
-            bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, colorSpaceName: .deviceRGB,
+            bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB,
             bytesPerRow: 0, bitsPerPixel: 0))
         let bytes = try #require(bitmap.representation(using: .jpeg, properties: [:]))
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

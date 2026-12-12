@@ -20,11 +20,12 @@ struct UnifiedCreationSubmission {
     let serviceTier: String
     let supportsPermissions: Bool
     let supportsServiceTier: Bool
+    var reasoningLevel: String? = nil
     var initialTitle: String { projectID == nil ? "新对话" : "新任务_\(requestID.prefix(6))" }
 }
 
 enum UnifiedCreationStage: String {
-    case idle, creatingTask, creatingChat, worktreePrepared, sessionBound, providerBound, permissions, serviceTier, images, sending, completed
+    case idle, creatingTask, creatingChat, worktreePrepared, sessionBound, providerBound, permissions, reasoning, serviceTier, images, sending, completed
 
     var title: String {
         switch self {
@@ -35,6 +36,7 @@ enum UnifiedCreationStage: String {
         case .sessionBound: "会话已创建，正在绑定执行引擎…"
         case .providerBound: "正在启用执行引擎…"
         case .permissions: "正在应用权限…"
+        case .reasoning: "正在应用推理强度…"
         case .serviceTier: "正在应用运行模式…"
         case .images: "正在添加图片…"
         case .sending: "正在确认首条消息…"
@@ -86,6 +88,18 @@ extension UnifiedCreationDraft {
                         createdSession = session
                     }
                     permissionsApplied = true
+                }
+                if !reasoningApplied, let level = submission.reasoningLevel {
+                    stage = .reasoning
+                    guard session.canSwitchReasoningNow else {
+                        throw BackendError.message(L10n("Reasoning switching is not available for this session."))
+                    }
+                    session = try await service.configure(session, setting: .reasoning(level))
+                    createdSession = session
+                    guard session.external?.currentReasoningLevel == level else {
+                        throw BackendError.message(L10n("The reasoning response did not match the current session."))
+                    }
+                    reasoningApplied = true
                 }
                 if !serviceTierApplied {
                     if submission.supportsServiceTier {

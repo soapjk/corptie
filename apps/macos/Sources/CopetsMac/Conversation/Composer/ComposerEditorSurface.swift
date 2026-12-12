@@ -53,8 +53,8 @@ struct ComposerEditorSurface: View {
             onSubmit: onSubmit
         )
         .frame(height: compact ? CompactComposerLayout.resolvedInputHeight(inputHeight) : max(44, inputHeight))
-        .popover(isPresented: $presentation.isPresented,
-                 attachmentAnchor: .point(mentions.anchorPoint), arrowEdge: .bottom) {
+        .conversationCard(isPresented: $presentation.isPresented,
+                 anchor: mentions.anchorPoint, above: true) {
             ComposerMentionMenu(search: mentionSearch, select: mentionSelection)
         }
         .task(id: mentionSearchRequest) {

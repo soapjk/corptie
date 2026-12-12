@@ -1340,7 +1340,7 @@ private struct ConflictDecisionInboxView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(Text("合并冲突待处理（\(inbox.pending.count)）"))
-            .popover(isPresented: $showing) {
+            .conversationCard(isPresented: $showing) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(inbox.pending, id: \.id) { notice in

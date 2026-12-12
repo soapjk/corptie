@@ -692,10 +692,13 @@ public struct ClientSessionAPI: Sendable {
             try await fetchComposer(sessionId: capabilities.sessionId)
         }
         guard let catalog else { return try await fetchComposer(sessionId: capabilities.sessionId) }
+        let model = capabilities.currentModel ?? catalog.defaultModel
+        let fallback = catalog.models.first { $0.id == model }?.defaultReasoningLevel
+            ?? (model == catalog.defaultModel ? catalog.defaultReasoningLevel : nil)
         return ClientComposerConfiguration(modelCatalogScope: scope, defaultModel: catalog.defaultModel,
             defaultReasoningLevel: catalog.defaultReasoningLevel, schemaVersion: 1, sessionId: capabilities.sessionId,
-            currentModel: capabilities.currentModel ?? catalog.defaultModel,
-            currentReasoningLevel: capabilities.currentReasoningLevel ?? catalog.defaultReasoningLevel,
+            currentModel: model,
+            currentReasoningLevel: capabilities.currentReasoningLevel ?? fallback,
             models: catalog.models, switchModel: switchModel, switchReasoning: switchReasoning)
     }
 

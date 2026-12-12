@@ -44,7 +44,7 @@ struct ConversationVerificationSection: View {
                             Button("+1") { extend(1, budget) }
                             Button { extend(3, budget) } label: { Text(budget.paused ? "增加 3 次并继续" : "+3", bundle: .module) }
                             Button { showingAmount = true } label: { Text("自定义", bundle: .module) }
-                                .popover(isPresented: $showingAmount) {
+                                .conversationCard(isPresented: $showingAmount) {
                                     VStack(alignment: .leading, spacing: 12) {
                                         Stepper(value: $customAmount, in: 1...100) { Text("增加 \(customAmount) 次", bundle: .module) }
                                         Button { showingAmount = false; extend(customAmount, budget) } label: { Text(budget.paused ? "增加预算并继续" : "增加预算", bundle: .module) }

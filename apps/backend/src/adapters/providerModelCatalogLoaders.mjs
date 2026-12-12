@@ -6,6 +6,17 @@ function choices(option) {
   return (option?.options ?? []).flatMap(entry => entry.options ?? [entry]);
 }
 
+function reasoningFor(model, selected, effort) {
+  // Codex ACP exposes per-model choices separately from the session's live selector.
+  const metadata = model._meta?.jetbrains?.air?.reasoningEfforts;
+  const live = model.value === selected && effort;
+  const values = live ? choices(effort).map(option => option.value) : metadata?.values;
+  const reasoningLevels = [...new Set((Array.isArray(values) ? values : [])
+    .filter(value => typeof value === "string" && value.trim()).map(value => value.trim()))];
+  const preferred = live ? effort.currentValue : metadata?.recommended;
+  return { reasoningLevels, defaultReasoningLevel: reasoningLevels.includes(preferred) ? preferred : null };
+}
+
 export function acpModelCatalog(setup) {
   const options = setup.configOptions ?? [];
   const selector = options.find(option => option.category === "model");
@@ -18,8 +29,7 @@ export function acpModelCatalog(setup) {
     currentReasoningLevel: effort?.currentValue ?? null,
     models: entries.map(model => ({
       id: model.value, name: model.name, description: model.description ?? "",
-      defaultReasoningLevel: model.value === selected ? effort?.currentValue ?? null : null,
-      reasoningLevels: model.value === selected ? choices(effort).map(option => option.value) : [],
+      ...reasoningFor(model, selected, effort),
       serviceTiers: model.value === selected && options.some(option => option.id === "fast-mode"
         && option.category === "speed") ? [{ id: "priority", name: "Fast" }] : []
     }))
@@ -44,7 +54,11 @@ export function createProviderModelCatalogLoaders({
     if (!options.refresh && saved?.accountDir === accountDir && saved?.executable === executable
         && Date.now() - saved.loadedAt < 300_000) return saved.payload;
     const cwd = defaultWorkspacePath();
-    const connection = await connect({ providerId, cwd, env, executable, ...(launchArgs && { launchArgs }), onUpdate() {} });
+    const connection = await connect({ providerId, cwd, env, executable,
+      ...(providerId === "codex-app-server" && {
+        clientCapabilities: { _meta: { jetbrains: { air: { version: 1, capabilities: [] } } } }
+      }),
+      ...(launchArgs && { launchArgs }), onUpdate() {} });
     try {
       const capabilities = connection.handshake.agentCapabilities?.sessionCapabilities;
       const session = capabilities?.options ? null : await openAcpSession(connection, { cwd });

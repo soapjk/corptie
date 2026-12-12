@@ -529,7 +529,7 @@ private struct PadModelMenu: View {
         currentModelID.isEmpty ? "Model" : (currentModel?.name ?? currentModelID)
     }
     private var currentReasoningLevel: String {
-        configuration?.currentReasoningLevel ?? currentModel?.defaultReasoningLevel ?? "medium"
+        configuration?.currentReasoningLevel ?? currentModel?.defaultReasoningLevel ?? ""
     }
     private var reasoningLevels: [String] {
         configuration?.switchReasoning.available == true ? (currentModel?.reasoningLevels ?? []) : []
@@ -556,12 +556,12 @@ private struct PadModelMenu: View {
         .accessibilityLabel(currentModelLabel)
         .accessibilityHint("打开模型与推理设置")
         .accessibilityIdentifier("conversation-composer-model")
-        .popover(isPresented: $isPresented) {
+        .conversationCard(isPresented: $isPresented) {
             let provider = adapter.configuration.provider
             let target = browsed ?? provider.id
             let current = target == provider.id
             ConversationModelPicker(search: $search, searchTitle: "搜索模型", refreshTitle: "刷新模型",
-                refresh: { refreshRevision += 1 }) {
+                refresh: { failure = nil; refreshRevision += 1 }) {
                 ForEach(provider.choices) { choice in
                     Button {
                         browsed = choice.id
@@ -597,11 +597,24 @@ private struct PadModelMenu: View {
                     } else { ProgressView() }
                 }
             } options: {
+                if current && reasoningLevels.isEmpty {
+                    if workspace.configuringComposer {
+                        Text("正在加载模型").font(.caption)
+                    } else if configuration?.switchReasoning.available == false {
+                        Text("此会话不支持切换推理强度。").font(.caption)
+                    } else {
+                        Button(configuration == nil ? "模型目录不可用 · 重试" : "没有可用的推理选项 · 刷新模型") {
+                            failure = nil
+                            refreshRevision += 1
+                        }.font(.caption)
+                    }
+                }
                 if current && !reasoningLevels.isEmpty {
                     Divider()
-                    Menu("推理强度 · " + ComposerModelLabel.reasoningTitle(currentReasoningLevel)) {
+                    Menu("推理强度 · " + (currentReasoningLevel.isEmpty ? "默认" : ComposerModelLabel.reasoningTitle(currentReasoningLevel))) {
                         ForEach(reasoningLevels, id: \.self) { level in
                             option(ComposerModelLabel.reasoningTitle(level), icon: "brain", selected: level == currentReasoningLevel) {
+                                failure = nil
                                 do { try await adapter.select(.reasoning, level) }
                                 catch { failure = error.localizedDescription }
                             }
@@ -632,7 +645,6 @@ private struct PadModelMenu: View {
                 }
             }
             .frame(idealWidth: 363, maxWidth: 363, idealHeight: 285, maxHeight: 285)
-            .presentationCompactAdaptation(.popover)
         }
         .onChange(of: workspace.selection) { isPresented = false }
     }

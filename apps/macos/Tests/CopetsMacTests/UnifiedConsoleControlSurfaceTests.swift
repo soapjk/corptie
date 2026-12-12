@@ -6,6 +6,98 @@ import Testing
 @testable import CorptieMac
 
 struct UnifiedConsoleControlSurfaceTests {
+    @Test func appOwnedPresentationsUseCards() throws {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { root.deleteLastPathComponent() }
+        for directory in ["apps/macos/Sources", "apps/ipad/Sources", "packages/CorptieConversation/Sources"] {
+            let files = try #require(FileManager.default.enumerator(at: root.appendingPathComponent(directory),
+                includingPropertiesForKeys: nil))
+            for case let file as URL in files where file.pathExtension == "swift" {
+                let source = try String(contentsOf: file, encoding: .utf8)
+                #expect(source.range(of: #"\.popover\b|\bNSPopover\b|popoverPresentationController"#,
+                    options: .regularExpression) == nil, "Unexpected bubble in \(file.lastPathComponent)")
+            }
+        }
+    }
+
+    @MainActor @Test func cardHostsSearchAndDismissesOnEscape() async throws {
+        _ = NSApplication.shared
+        var shown = true
+        var search = ""
+        var refreshes = 0
+        var selection: Int?
+        let rows = Array(0..<1000)
+        let host = NSHostingView(rootView: Text("Models")
+            .frame(width: 90, height: 30)
+            .conversationCard(isPresented: Binding(get: { shown }, set: { shown = $0 }), above: true) {
+                ConversationModelPicker(search: Binding(get: { search }, set: { search = $0 }),
+                    searchTitle: "Search", refreshTitle: "Reload", refresh: { refreshes += 1 }) {
+                    Text("Provider")
+                } models: {
+                    ForEach(rows, id: \.self) { index in
+                        ConversationModelRow("Model \(index)", selected: selection == index) { selection = index }
+                    }
+                } options: { EmptyView() }
+                .frame(width: 363, height: 285)
+            })
+        let owner = NSWindow(contentRect: NSRect(x: 10, y: 10, width: 90, height: 30),
+                             styleMask: [.titled], backing: .buffered, defer: false)
+        owner.isReleasedWhenClosed = false
+        owner.contentView = host
+        owner.makeKeyAndOrderFront(nil)
+        defer { owner.close() }
+        host.layoutSubtreeIfNeeded()
+        for _ in 0..<50 where owner.childWindows?.isEmpty != false {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let panel = try #require(owner.childWindows?.compactMap { $0 as? ConversationCardPanel }.first)
+        #expect(panel.frame.size == CGSize(width: 363, height: 285))
+        #expect(panel.frame.minY >= owner.frame.minY)
+        #expect(panel.screen?.visibleFrame.contains(panel.frame) == true)
+        let content = try #require(panel.contentView)
+        func findField(_ view: NSView) -> NSTextField? {
+            if let field = view as? NSTextField, field.isEditable { return field }
+            return view.subviews.lazy.compactMap(findField).first
+        }
+        let field = try #require(findField(content))
+        #expect(panel.makeFirstResponder(field))
+        panel.fieldEditor(false, for: field)?.insertText("42")
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(search == "42")
+        let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+            context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        NSApp.sendEvent(escape)
+        #expect(!shown && panel.parent == nil)
+        #expect(refreshes == 0 && selection == nil)
+    }
+
+    @MainActor @Test func cardFitsScreenAndPreservesEditorFocusForMentions() throws {
+        _ = NSApplication.shared
+        let owner = NSWindow(contentRect: NSRect(x: 40, y: 40, width: 300, height: 200),
+                             styleMask: [.titled], backing: .buffered, defer: false)
+        owner.isReleasedWhenClosed = false
+        defer { owner.close() }
+        let anchor = try #require(owner.contentView)
+        let panel = ConversationCardPanel()
+        var closed = false
+        panel.show(Text("Card").frame(width: 160, height: 80), at: anchor, point: .topLeading) { closed = true }
+        #expect(panel.parent === owner)
+        #expect(!panel.isKeyWindow)
+        #expect(panel.frame.width == 160)
+        #expect(panel.frame.height == 80)
+        #expect(owner.screen?.visibleFrame.contains(panel.frame) == true)
+        panel.close()
+        #expect(closed && panel.parent == nil)
+        panel.show(Text("Edge").frame(width: 180, height: 90), at: anchor, above: true)
+        #expect(owner.screen?.visibleFrame.contains(panel.frame) == true)
+        let outside = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: owner.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        NSApp.sendEvent(outside)
+        #expect(panel.parent == nil)
+        panel.close()
+    }
+
     @MainActor @Test
     func quickSessionTitleClicksInsideNativeOutlineAreNotLost() throws {
         struct Row: Identifiable { let id: String }
@@ -607,12 +699,12 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(source.contains("onMentionCommand?(.select)"))
         #expect(source.contains("onMentionCommand?(.dismiss)"))
         #expect(source.contains("LazyVStack(spacing: 2)"))
-        #expect(composer.contains(".popover("))
-        #expect(editor.contains("attachmentAnchor: .point(mentions.anchorPoint)"))
+        #expect(composer.contains(".conversationCard("))
+        #expect(editor.contains("anchor: mentions.anchorPoint"))
         #expect(editor.contains("mentions.anchorPoint = $0"))
         #expect(source.contains("layoutManager.boundingRect("))
-        #expect(editor.contains("arrowEdge: .bottom"))
-        #expect(editor.contains(".popover(isPresented: $presentation.isPresented"))
+        #expect(editor.contains("above: true"))
+        #expect(editor.contains(".conversationCard(isPresented: $presentation.isPresented"))
         #expect(source.contains("ScrollViewReader { proxy in"))
         #expect(source.contains("proxy.scrollTo(search.matches[index].id, anchor: .center)"))
         #expect(source.contains(".accessibilityAddTraits(isSelected ? .isSelected : [])"))
@@ -792,7 +884,7 @@ struct UnifiedConsoleControlSurfaceTests {
         let mobile = try source(named: "../../../ipad/Sources/PadComposer.swift")
         #expect(picker.contains("ConversationModelPicker(search:"))
         #expect(mobile.contains("ConversationModelPicker(search:"))
-        #expect(mobile.contains("adapter.select(.provider, browsed)"))
+        #expect(mobile.contains("adapter.select(.provider, provider)"))
     }
 
     @Test

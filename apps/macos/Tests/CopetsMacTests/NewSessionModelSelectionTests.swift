@@ -13,6 +13,22 @@ final class NewSessionModelSelectionTests: XCTestCase {
         )
     ]
 
+    func testCompletedSessionUsesItsOwnModelAcrossOrdinaryAndSuperModes() throws {
+        var session = try JSONDecoder().decode(TaskSession.self, from: Data(#"{"id":"session:1","title":"Test","agent":"Fixture","status":"complete","progress":1,"summary":"","updatedAt":"2026-11-13","accent":"cyan","external":{"provider":"codex-app-server","currentModel":"other"},"capabilities":{"canSwitchReasoning":true}}"#.utf8))
+        let model = CodexModel(id: "other", name: "Other", description: nil,
+                               defaultReasoningLevel: "high", reasoningLevels: ["high"], serviceTiers: nil)
+        for enabled in [false, true] {
+            session.superAgentEnabled = enabled
+            let id = try XCTUnwrap(session.external?.currentModel)
+            XCTAssertTrue(SessionReasoningSelection.availableLevels(modelID: id, models: models,
+                supportsSwitch: session.canSwitchReasoningNow).isEmpty)
+            XCTAssertEqual(SessionReasoningSelection.availableLevels(modelID: id, models: models + [model],
+                supportsSwitch: session.canSwitchReasoningNow), ["high"])
+            XCTAssertEqual(SessionReasoningSelection.currentLevel(sessionLevel: nil,
+                providerDefaultLevel: "medium", model: model), "high")
+        }
+    }
+
     func testSavedModelAndReasoningWinOverProviderDefaults() {
         XCTAssertEqual(
             NewSessionModelSelection.preferredModelId(

@@ -1,3 +1,4 @@
+import CorptieConversation
 import SwiftUI
 
 // Agent 辅助填写按钮：放在长文本输入框（描述/验收标准/系统提示词等）标签旁，
@@ -44,7 +45,7 @@ struct AgentAssistButton: View {
         }
         .buttonStyle(.borderless)
         .foregroundStyle(.tint)
-        .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+        .conversationCard(isPresented: $isPresented, above: true) {
             VStack(alignment: .leading, spacing: 12) {
                 Text(L10nFormat("Ask a Role to write “%@”", fieldLabel))
                     .font(.headline)

@@ -26,10 +26,12 @@ final class UnifiedCreationDraft: ObservableObject {
     @Published var providerID: String = ""
     @Published var modelID: String = ""
     @Published var permission = ComposerPermissionChoice(sandbox: "workspace-write", approval: "on-request")
+    @Published var reasoningLevel: String?
     @Published var serviceTier = "default"
     var permissionInitialized = false
     var configurationApplied = false
     var permissionsApplied = false
+    var reasoningApplied = false
     var serviceTierApplied = false
     var operationTask: Task<Void, Never>?
     var creationService: (any UnifiedCreationServing)?
@@ -92,6 +94,7 @@ final class UnifiedCreationDraft: ObservableObject {
         self.context = context; self.parentTaskID = parentTaskID
         projectID = context.projectID; roleID = context.roleID
         providerID = context.providerID ?? ""; modelID = context.modelID ?? ""
+        reasoningLevel = nil
     }
 }
 
@@ -103,7 +106,7 @@ struct UnifiedConversationCreateView: View {
     @ObservedObject private var draftState: UnifiedCreationDraft
     var onSent: (TaskSession, String) -> Void
     @State private var hasSendableText = false
-    @State private var choosingRemote = false
+    @State private var choosingProject = false
     @State private var choosingRole = false
     private var context: UnifiedCreationContext { draftState.context }
     private var parentTaskID: String? { draftState.parentTaskID }
@@ -216,9 +219,6 @@ struct UnifiedConversationCreateView: View {
         .frame(maxWidth: submissionStarted ? .infinity : 760)
         .padding(submissionStarted ? 0 : 28)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-        .sheet(isPresented: $choosingRemote) {
-            RemoteProjectPicker { draftState.selectRemote($0) }
-        }
         .task(id: draftState.remote.map { ObjectIdentifier($0) }) {
             if let remote = draftState.remote, draftState.remoteOptions == nil { await loadRemoteOptions(remote) }
         }
@@ -246,8 +246,8 @@ struct UnifiedConversationCreateView: View {
             if catalog.agentProviders.isEmpty { await backend.loadProviders() }
             reconcile()
         }
-        .onChange(of: providerID) { _, _ in if !submissionStarted { draftState.serviceTier = "default" } }
-        .onChange(of: modelID) { _, _ in if !submissionStarted { draftState.serviceTier = "default" } }
+        .onChange(of: providerID) { _, _ in if !submissionStarted { draftState.serviceTier = "default"; draftState.reasoningLevel = nil } }
+        .onChange(of: modelID) { _, _ in if !submissionStarted { draftState.serviceTier = "default"; draftState.reasoningLevel = nil } }
         .onChange(of: projectID) { _, _ in reconcile() }
         .onChange(of: client.roles) { _, _ in reconcile() }
         .onChange(of: client.projects) { _, _ in reconcile() }
@@ -298,6 +298,10 @@ struct UnifiedConversationCreateView: View {
                 .background(ComposerTransitionAnchor(sessionID: nil))
 
         } destination: {
+                if choosingProject {
+                    DesktopProjectChoices(draft: draftState, close: { choosingProject = false })
+                        .disabled(submissionStarted || busy)
+                }
                 creationDestination
                     .background(ComposerTransitionAnchor(sessionID: nil, decoration: "footer"))
         } notice: {
@@ -351,8 +355,9 @@ struct UnifiedConversationCreateView: View {
                 let modelLabel = catalog.models(for: providerID).first { $0.id == modelID }?.name
                     ?? (modelID.isEmpty ? L10n("默认模型") : modelID)
                 ComposerModelPickerButton(currentProvider: providerID, providers: providers, currentModelLabel: modelLabel,
+                    reasoning: draftState.reasoningLevel.map(ComposerModelLabel.reasoningShort) ?? "",
                     serviceTier: draftState.serviceTier, maxWidth: 194) {
-                    ComposerProviderModelPicker(context: .draft(provider: providerID, select: { provider, model in
+                    ComposerProviderModelPicker(context: .draft(provider: providerID, reasoning: $draftState.reasoningLevel, select: { provider, model in
                         providerID = provider
                         modelID = model
                     }), activeModels: catalog.models(for: providerID), activeModelID: modelID,
@@ -379,24 +384,11 @@ struct UnifiedConversationCreateView: View {
 
     private var creationDestination: some View {
         HStack(spacing: 18) {
-            Menu {
-                if draftState.remoteSessionID != nil {
-                    Button(L10n("新建会话")) { draftState.selectProject(nil) }
-                    Divider()
-                }
-                Button(L10n("聊天")) { draftState.selectProject(nil) }
-                Divider()
-                ForEach(client.projects) { value in
-                    Button(value.name) { draftState.selectProject(value.id) }
-                }
-                Divider()
-                Button(L10n("打开远端项目")) { choosingRemote = true }
-                Button(L10n("新建项目")) { editingProject = true }
-            } label: {
+            Button { choosingProject.toggle() } label: {
                 Label(draftState.remote.map { $0.target.host.label + " / " + $0.target.name } ?? project?.name ?? L10n("选择项目"), systemImage: "folder")
                     .lineLimit(1)
             }
-            .menuIndicator(.hidden)
+            .buttonStyle(.plain)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: 220, alignment: .leading)
             .fixedSize(horizontal: true, vertical: true)
@@ -423,7 +415,7 @@ struct UnifiedConversationCreateView: View {
                 .frame(maxWidth: 180, alignment: .leading)
                 .fixedSize(horizontal: true, vertical: true)
                 .accessibilityLabel(L10n("角色"))
-                .popover(isPresented: $choosingRole) {
+                .conversationCard(isPresented: $choosingRole) {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 4) {
                             ForEach(roles) { role in
@@ -532,7 +524,8 @@ struct UnifiedConversationCreateView: View {
             roleID: roleID, providerID: providerID, modelID: modelID,
             permission: draftState.permission, serviceTier: draftState.serviceTier,
             supportsPermissions: selectedProvider?.supports("configuration.permissions.update") == true,
-            supportsServiceTier: selectedProvider?.supports("configuration.serviceTier.switch") == true), service: service)
+            supportsServiceTier: selectedProvider?.supports("configuration.serviceTier.switch") == true,
+            reasoningLevel: draftState.reasoningLevel), service: service)
     }
 
     private func completeVisibleCreation() {
