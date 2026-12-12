@@ -272,11 +272,11 @@ struct ConsoleSessionListItem: View {
 
     private func chatRow(_ identity: SessionTitleIdentity) -> some View {
         HStack(spacing: 9) {
-            SessionRoleAvatar(identity: identity, roleID: identity.roleID ?? session?.id ?? title, size: 26)
             titleLabel
             Spacer(minLength: 0)
             statusIndicators
                 .font(.caption)
+            SessionRoleAvatar(identity: identity, roleID: identity.roleID ?? session?.id ?? title, size: 26)
         }
     }
 
