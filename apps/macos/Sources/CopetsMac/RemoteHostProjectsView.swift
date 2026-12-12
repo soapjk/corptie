@@ -174,62 +174,59 @@ struct RemoteDirectoryPicker: View {
     }
 }
 
-struct RemoteProjectPicker: View {
-    let choose: (RemoteProjectTarget) -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var host: ProjectDevice?
-    @State private var transport: BackendTransport?
-    @State private var items: [ClientProject] = []
-    @State private var cursor: String?
-    @State private var attempt = 0
-    @State private var loading = false
+struct DesktopProjectChoices: View {
+    let draft: UnifiedCreationDraft
+    let close: () -> Void
+    @ObservedObject private var client = EntityAPIClient.shared
+    @State private var hosts: [ProjectDevice] = []
     @State private var failure: String?
+    @State private var attempt = 0
+    @State private var limit = 50
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            ProjectDeviceMenu(selection: host, allowsLocal: false) {
-                host = $0
-                transport = nil
-                items = []
-                cursor = nil
-                attempt += 1
-            }
-            if loading { ProgressView(L10n("正在读取项目…")) }
-            if let failure {
-                Text(failure).foregroundStyle(.red)
-                Button(L10n("重试")) { attempt += 1 }
-            } else if !loading && transport != nil && items.isEmpty { Text(L10n("暂无项目")) }
-            List(items) { item in
-                Button(item.name) {
-                    guard let host, let transport else { return }
-                    choose(.init(host: host, transport: transport, id: item.id, name: item.name))
-                    dismiss()
+        List {
+            Button(L10n("聊天")) { close(); draft.selectProject(nil) }
+            Button(L10n("新建项目")) { close(); draft.editingProject = true }
+            Section(L10n("本机")) {
+                ForEach(client.projects.prefix(limit)) { value in
+                    Button(value.name) { close(); draft.selectProject(value.id) }
+                        .lineLimit(1).truncationMode(.middle)
+                }
+                if client.projects.count > limit {
+                    Button(L10n("加载更多")) { limit += 50 }
+                } else if let error = client.projectsLoadError {
+                    Text(error)
+                    Button(L10n("重试")) { Task { await client.refreshProjects() } }
+                } else if client.projects.isEmpty {
+                    Text(L10n("暂无项目")).foregroundStyle(.secondary)
                 }
             }
-            HStack {
-                Button(L10n("取消")) { dismiss() }
-                Spacer()
-                if cursor != nil { Button(L10n("加载更多")) { attempt += 1 }.disabled(loading) }
+            ForEach(hosts) { host in
+                DeviceProjectGroup<BackendTransport>(name: host.label, localize: L10n) { previous, cursor in
+                    let route: BackendTransport
+                    if let previous { route = previous } else { route = try await host.connect() }
+                    try Task.checkCancellation()
+                    return (route, try await ClientInventory(transport: route).projects(cursor: cursor))
+                } choose: { route, item in
+                    close()
+                    draft.selectRemote(.init(host: host, transport: route, id: item.id, name: item.name))
+                }
+            }
+            if let failure {
+                Text(failure)
+                Button(L10n("重试")) { attempt += 1 }
             }
         }
-        .padding().frame(width: 440, height: 380)
+        .listStyle(.plain)
+        .frame(height: 220)
         .task(id: attempt) {
-            guard let host else { return }
-            loading = true
             failure = nil
             do {
-                let route: BackendTransport
-                if let transport { route = transport } else { route = try await host.connect() }
-                try Task.checkCancellation()
-                let page = try await ClientInventory(transport: route).projects(cursor: cursor)
-                try Task.checkCancellation()
-                transport = route
-                items += page.items
-                cursor = page.nextCursor
+                let result = try await ProjectDevice.available()
+                if !Task.isCancelled { hosts = result }
             } catch {
                 if !Task.isCancelled { failure = error.localizedDescription }
             }
-            if !Task.isCancelled { loading = false }
         }
     }
 }

@@ -2527,7 +2527,7 @@
 "正在连接设备…" = "Connecting to device…";
 "正在读取远端配置…" = "Loading remote settings…";
 "远端项目需要可用的 Agent 和 Provider" = "This project needs an available agent and provider.";
-"打开远端项目" = "Open Remote Project";
+"暂无项目" = "No projects";
 "无法访问该会话" = "Session unavailable";
 "执行引擎" = "Provider";
 "加载更多" = "Load More";
