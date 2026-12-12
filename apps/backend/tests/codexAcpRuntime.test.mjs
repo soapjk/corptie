@@ -181,6 +181,13 @@ test("a throttled prompt starts and reports its own retry before the first respo
   await done;
 });
 
+test("selecting a model on a detached thread does not resume it", async () => {
+  const f = fixture();
+  await f.runtime.configureNextTurn("detached", { model: "next" }, "completed", () => assert.fail("unexpected reattach"));
+  assert.equal(f.connections.length, 0);
+  await f.runtime.close();
+});
+
 test("busy selection leaves the current prompt alone and the next prompt uses its saved configuration", async () => {
   const f = fixture();
   await f.runtime.startThread({ cwd: "/work" });
