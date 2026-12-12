@@ -2553,8 +2553,15 @@
 
 "推荐" = "推荐";
 
+"Software Update" = "软件更新";
+"Build %@" = "构建号 %@";
 "Check for Updates…" = "检查更新…";
-"Automatic updates are not configured for this build." = "此版本尚未配置自动更新。";
+"Automatically check for updates" = "自动检查更新";
+"Updates are configured." = "已配置软件更新。";
+"Updates are not configured for this build." = "此版本尚未配置软件更新。";
+"Update checks are disabled in development builds." = "开发包已停用更新检查。";
+"Update in progress…" = "正在处理更新…";
+"The updater is unavailable." = "更新器暂时不可用。";
 
 "请选择可用 Agent。" = "请选择可用 Agent。";
 

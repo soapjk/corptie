@@ -2206,8 +2206,16 @@
 
 "推荐" = "Recommended";
 
+"Software Update" = "Software Update";
+"Current version" = "Current version";
+"Build %@" = "Build %@";
 "Check for Updates…" = "Check for Updates…";
-"Automatic updates are not configured for this build." = "Automatic updates are not configured for this build.";
+"Automatically check for updates" = "Automatically check for updates";
+"Updates are configured." = "Updates are configured.";
+"Updates are not configured for this build." = "Updates are not configured for this build.";
+"Update checks are disabled in development builds." = "Update checks are disabled in development builds.";
+"Update in progress…" = "Update in progress…";
+"The updater is unavailable." = "The updater is unavailable.";
 
 "请选择可用 Agent。" = "Choose an available Agent.";
 
