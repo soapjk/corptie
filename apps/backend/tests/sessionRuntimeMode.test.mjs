@@ -4,6 +4,42 @@ import { CoordinationTurnService } from "../src/application/coordinationTurnServ
 import { CoordinationRequestService } from "../src/application/coordinationRequestService.mjs";
 import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
 
+test("native request shadow keeps prior instructions and excludes only the current message ID", async () => {
+  const message = { text: "同样的操作流程，我希望在移动端上去做一遍适配", images: [] };
+  const previous = { id: "desktop", text: "按更优的流程重新设计，然后给我开发完成" };
+  const repeated = { id: "earlier", text: message.text };
+  const row = {
+    attempt: 1, message_id: "mobile", message_json: JSON.stringify(message), source_json: "{}",
+    context_json: JSON.stringify({ messages: [previous, repeated, { id: "mobile", text: message.text }] })
+  };
+  let sent;
+  const concurrentRequests = [{ requestId: "request:desktop", messageId: previous.id, status: "running", phase: "native_turn" }];
+  class NativeRequestFixture extends CoordinationRequestService {
+    prepareRun() { return { row }; }
+    prepareSessionCreation() { return { exists: true }; }
+    beginExecution(id, options) {
+      assert.equal(options.includeConcurrent, true);
+      return { row, reference: { sessionId: "shadow" }, concurrentRequests };
+    }
+    recordNativeReceipt() {}
+    get() { return row; }
+  }
+  const requests = new NativeRequestFixture({
+    store: { query: assert.fail, command: assert.fail },
+    nativeSession: { async sendMessage(id, input) {
+      assert.equal(id, "shadow");
+      sent = input;
+      return { turnId: "turn", bindingId: "binding" };
+    } }
+  });
+  await requests.run("request:mobile");
+  assert.deepEqual(sent, { ...message,
+    text: `原会话历史（供参考）\n${JSON.stringify([previous, repeated])}\n\n此前仍在处理的请求（按 messageId 对照历史，仅供参考）\n${JSON.stringify(concurrentRequests)}\n\n当前请求\n${message.text}` });
+  concurrentRequests.length = 0;
+  await requests.run("request:mobile");
+  assert.doesNotMatch(sent.text, /此前仍在处理的请求/);
+});
+
 test("ready Sessions select their mode while saving; routing never queries the store", async () => {
   let finishSave;
   const store = {

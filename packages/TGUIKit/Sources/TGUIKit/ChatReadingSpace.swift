@@ -185,6 +185,7 @@ public final class ChatReadingSpace {
     private var resizes: [AnyHashable: Resize] = [:]
     private var applied: [AnyHashable: AppliedContent] = [:]
     private var tracked: [AnyHashable: Int] = [:]
+    private var viewportRevision: UInt64 = 0
     private var performing = 0
     private var glideDelay: CFTimeInterval = 0
     private var nextResizeKey = 0
@@ -459,6 +460,7 @@ public final class ChatReadingSpace {
     /// geometry and the clip origin must agree before presenting the next frame.
     public func positionChat(at submission: AnyHashable?) {
         guard let table else { return }
+        viewportRevision &+= 1
         performing += 1
         defer { performing -= 1 }
         CATransaction.begin()
@@ -512,6 +514,7 @@ public final class ChatReadingSpace {
     }
 
     public func reset() {
+        viewportRevision &+= 1
         anchor = nil
         slack = 0
         cancelGlides()
@@ -578,15 +581,24 @@ public final class ChatReadingSpace {
             change()
             return
         }
+        viewportRevision &+= 1
         performing += 1
         defer { performing -= 1 }
         let reference = capture(at: CACurrentMediaTime())
         let list = table.tableView
         let range = list.rows(in: list.visibleRect)
+        // Capture the physical top of the reading viewport. In a bottom-up
+        // table a growing reply moves its minY relative to the text being read.
+        func readingEdge(_ rect: CGRect, flipped: Bool) -> CGFloat {
+            flipped ? rect.minY : rect.maxY
+        }
+        let flipped = list.isFlipped
         var readingAnchor: (TableRowItem, CGFloat)?
-        if list.usesAutomaticRowHeights, !reference.atBottom, range.length > 0,
-           let item = table.optionalItem(at: min(range.location + 1, NSMaxRange(range) - 1)) {
-            readingAnchor = (item, table.rectOf(item: item).minY - table.clipView.bounds.minY)
+        if list.usesAutomaticRowHeights, !reference.atBottom, range.length > 0 {
+            let index = flipped ? range.location : NSMaxRange(range) - 1
+            if let item = table.optionalItem(at: index), item.stableId != spacerId {
+                readingAnchor = (item, readingEdge(table.rectOf(item: item), flipped: flipped) - table.clipView.bounds.minY)
+            }
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -599,7 +611,7 @@ public final class ChatReadingSpace {
                 scrollToBottom()
             } else if let (anchor, offset) = readingAnchor, let item = table.item(stableId: anchor.stableId) {
                 var bounds = table.clipView.bounds
-                bounds.origin.y = table.rectOf(item: item).minY - offset
+                bounds.origin.y = readingEdge(table.rectOf(item: item), flipped: flipped) - offset
                 table.clipView.updateBounds(to: table.clipView.constrainBoundsRect(bounds).origin)
                 table.reflectScrolledClipView(table.clipView)
             } else if let row = reference.rows.first(where: { $0.visible && modelTop($0.id) != nil }),
@@ -609,13 +621,14 @@ public final class ChatReadingSpace {
         }
         if let (anchor, offset) = readingAnchor {
             let origin = table.clipView.bounds.origin
-            DispatchQueue.main.async { [weak table, weak anchor] in
-                guard let table, let anchor, table.clipView.bounds.origin == origin,
-                      !table.liveScrolling, !table.clipView.isAnimateScrolling,
-                      table.item(stableId: anchor.stableId) === anchor else { return }
+            let anchorID = anchor.stableId
+            let revision = viewportRevision
+            DispatchQueue.main.async { [weak table, weak self] in
+                guard self?.viewportRevision == revision, let table, let currentAnchor = table.item(stableId: anchorID), table.clipView.bounds.origin == origin,
+                      !table.liveScrolling, !table.clipView.isAnimateScrolling else { return }
                 table.tableView.layoutSubtreeIfNeeded()
                 var bounds = table.clipView.bounds
-                bounds.origin.y = table.rectOf(item: anchor).minY - offset
+                bounds.origin.y = readingEdge(table.rectOf(item: currentAnchor), flipped: flipped) - offset
                 table.clipView.updateBounds(to: table.clipView.constrainBoundsRect(bounds).origin)
                 table.reflectScrolledClipView(table.clipView)
             }
@@ -629,6 +642,7 @@ public final class ChatReadingSpace {
             change()
             return
         }
+        viewportRevision &+= 1
         performing += 1
         defer {
             performing -= 1
@@ -1219,6 +1233,7 @@ public final class ChatReadingSpace {
         guard let spacer = table.item(stableId: spacerId), let index = table.index(of: spacer) else {
             return
         }
+        viewportRevision &+= 1
         performing += 1
         CATransaction.begin()
         CATransaction.setDisableActions(true)

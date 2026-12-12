@@ -128,6 +128,7 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
   Object.assign(collaboration, { taskCoordinationService: dispatch });
   dispatch.verificationBudget = budget;
   dispatch.childDelivery = childDelivery;
+  childDelivery.onDelivered = (parentId, childId) => dispatch.resumeAfterDelivery(parentId, childId);
   childReclamation.onPurged = taskId => progress.scheduleTask(taskId);
   mailbox.onDispatchFailure = operation => {
     const id = operation.source?.coordinationDispatchId;

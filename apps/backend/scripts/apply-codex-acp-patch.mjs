@@ -22,6 +22,7 @@ if (!readFileSync(join(cwd, "dist/index.js"), "utf8").includes('"corptie-read-qu
   applyPatch("./codex-acp-quota.patch");
 }
 applyPatch("./codex-acp-turn-start.patch");
+applyPatch("./codex-acp-cancel-commands.patch");
 applyPatch("./codex-acp-read-thread.patch");
 applyPatch("./codex-acp-async-question.patch");
 

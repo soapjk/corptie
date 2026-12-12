@@ -115,11 +115,18 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       const assignedConflicts = assignedConflictTargets(store, task);
       baseContext = buildProjectSessionContext({ session, task, project,
         coordination: task ? {
+          delegationKind: delegation?.kind,
           assignedConflicts,
           delegatedWorktrees: delegation
             ? delegatedWorktreePaths(store,task,session.external?.cwd ?? session.cwd) : undefined,
           children: store.selectAll(`SELECT ${childCreationSource} AS createdBySessionId,id,substr(title,1,120) AS title,current_session_id AS sessionId,lifecycle_state AS state,execution_status AS executionStatus FROM task_presentation AS tasks WHERE parent_task_id=? AND COALESCE(deletion_status,'')<>'deleted' ORDER BY updated_at DESC LIMIT 20`, [task.id]),
-          dispatches: store.selectAll("SELECT dispatch_id AS dispatchId,target_task_id AS taskId,status,error_code AS errorCode FROM task_coordination_dispatches WHERE parent_task_id=? ORDER BY created_at DESC LIMIT 20", [task.id])
+          dispatches: delegation?.kind === "request-shadow"
+            ? store.selectAll(`SELECT d.dispatch_id AS dispatchId, d.target_task_id AS taskId,
+                d.status, d.error_code AS errorCode, r.message_id AS messageId, r.request_id AS requestId
+              FROM task_coordination_dispatches d LEFT JOIN coordination_requests r
+                ON r.shadow_session_id=d.executor_session_id AND r.main_session_id=? AND r.parent_task_id=d.parent_task_id
+              WHERE d.parent_task_id=? ORDER BY d.created_at DESC LIMIT 20`, [delegation.mainSessionId, task.id])
+            : store.selectAll("SELECT dispatch_id AS dispatchId,target_task_id AS taskId,status,error_code AS errorCode FROM task_coordination_dispatches WHERE parent_task_id=? ORDER BY created_at DESC LIMIT 20", [task.id])
         } : null,
         artifactReferences: [...store.listArtifactReferences({ taskId: task.id, requiredOnly: true }),
           ...store.listArtifactReferences({ sessionId: session.id, requiredOnly: true })]

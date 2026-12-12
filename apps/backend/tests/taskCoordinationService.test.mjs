@@ -369,6 +369,78 @@ async function fixture(t, providerId = "codex-app-server", durable = false) {
     hold(promise, started) { unblock = promise; onStart = started; }, fail(code) { failure = code; } };
 }
 
+test("replacement interrupts only the original child turn after admission and never on replay", async t => {
+  const f = await fixture(t);
+  const [first] = (await f.coordinator.acceptDispatch(f.source, {items:[f.item("base")]})).dispatches;
+  await f.coordinator.runDispatch(first.dispatchId);
+  const row = await f.coordinator.get(first.dispatchId);
+  const taskId = row.target_task_id;
+  const work = f.store.updateAgentTask(row.operation_id,{status:"running",targetTurnId:"turn:old"});
+  const calls = [];
+  f.coordinator.interrupt = async (sessionId, source, options) => {
+    calls.push([sessionId,options.expectedTurnId,options.reason]);
+  };
+  const send = (key,interruptRunning) => f.coordinator.acceptDispatch(f.source,
+    {items:[{action:"send",taskId,text:"replace",idempotencyKey:key,interruptRunning}]});
+  await send("ordinary",false);
+  assert.deepEqual(calls,[]);
+  const sent = await send("replacement",true);
+  assert.ok(sent.dispatches[0].mailboxMessageId);
+  assert.equal(sent.interruption.status,"acknowledged");
+  await send("replacement",true);
+  assert.deepEqual(calls,[[work.sessionId,"turn:old","child_instruction_replaced"]]);
+  f.coordinator.interrupt = async () => { throw Object.assign(new Error(),{code:"SESSION_INTERRUPT_TARGET_CHANGED"}); };
+  const changed = await send("changed",true);
+  assert.equal(changed.interruption.status,"not_confirmed");
+  assert.ok(changed.dispatches[0].mailboxMessageId);
+});
+
+test("dependent creation survives recovery and starts once only on matching parent delivery", async t => {
+  const f = await fixture(t);
+  const child = f.child("BaseProbe");
+  const input = {items:[{...f.item("dependent"),afterDeliveryOf:child.id}]};
+  const [wait] = (await f.coordinator.acceptDispatch(f.source,input)).dispatches;
+  assert.equal(wait.errorCode,"WAITING_CHILD_DELIVERY");
+  assert.equal(wait.targetTaskId,null);
+  await f.coordinator.recover();
+  await f.coordinator.retryDispatch(f.source,wait.dispatchId);
+  await f.coordinator.runDispatch(wait.dispatchId);
+  assert.equal((await f.coordinator.get(wait.dispatchId)).status,"waiting_dispatch");
+  const port = projectWorkspaceTestStore(f.store);
+  const deliver = async taskId => {
+    const op = await f.coordinator.deliverChild(f.source,{taskId,requestKey:"deliver"});
+    const claimed = await port.command("childDeliveryClaimOperation",[await port.query("childDeliveryGetOperation",[op.operationId])]);
+    await port.command("childDeliveryAdvance",[claimed,{state:"completed",phase:"completed"}]);
+  };
+  await deliver(f.child("Unrelated").id);
+  assert.equal((await f.coordinator.get(wait.dispatchId)).status,"waiting_dispatch");
+  await deliver(child.id);
+  assert.equal((await f.coordinator.get(wait.dispatchId)).status,"accepted");
+  await f.coordinator.runDispatch(wait.dispatchId);
+  const created = await f.coordinator.get(wait.dispatchId);
+  assert.ok(created.target_task_id);
+  assert.equal((await f.coordinator.acceptDispatch(f.source,input)).dispatches[0].targetTaskId,created.target_task_id);
+  assert.equal(f.starts.length,1);
+  await assert.rejects(f.coordinator.acceptDispatch(f.source,{items:[{...f.item("bad"),afterDeliveryOf:f.parent.id}]}),{code:"TASK_PARENT_OUTSIDE_SCOPE"});
+});
+
+test("blocked child checklist prevents automatic reclamation on a final reply", async t => {
+  const f = await fixture(t);
+  const [first] = (await f.coordinator.acceptDispatch(f.source,{items:[{...f.item("waiting"),closeoutMode:"host_on_result"}]})).dispatches;
+  await f.coordinator.runDispatch(first.dispatchId);
+  const row = await f.coordinator.get(first.dispatchId);
+  const work = f.store.updateAgentTask(row.operation_id,{status:"completed",targetTurnId:"turn:waiting"});
+  const logical = f.store.getLogicalSessionByLegacySessionId(work.sessionId);
+  const checklists = new ExecutionChecklistService({store:f.store});
+  const context = {logicalSessionId:logical.logicalSessionId,turnId:"turn:waiting",bindingId:logical.activeBinding.bindingId};
+  const plan = checklists.mutate(row.target_task_id,{action:"create",operationId:"plan",expectedRevision:0,steps:[{text:"Wait for input"}]},context).checklist;
+  checklists.mutate(row.target_task_id,{action:"status",operationId:"wait",expectedRevision:plan.revision,planId:plan.planId,itemId:plan.steps[0].stepId,status:"blocked",reason:"Waiting for delivery"},context);
+  historyItem(f,work.sessionId,"waiting","Waiting for delivery");
+  await f.coordinator.update(first.dispatchId,{status:"completed"});
+  await f.coordinator.flushReports();
+  assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM child_reclamation_receipts").n,0);
+});
+
 test("standalone delivery replays the operation without authorizing child cleanup", async t => {
   const f = await fixture(t);
   const child = f.child("Keep_working");

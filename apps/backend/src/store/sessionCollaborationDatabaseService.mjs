@@ -439,7 +439,7 @@ export class SessionCollaborationDatabaseService {
 
   prepareCoordinationDispatch(scope, item, { replay = false, partialBatch = false } = {}) {
     if (!item || typeof item !== "object" || Array.isArray(item)) throw coded("INVALID_DISPATCH", "Invalid dispatch.", 400);
-    assertKnown(item, ["action", "taskId", "text", "idempotencyKey", "creation", "conflictJobId","closeoutMode","reviewCriteria"]);
+    assertKnown(item, ["action", "taskId", "text", "idempotencyKey", "creation", "conflictJobId","closeoutMode","reviewCriteria","afterDeliveryOf"]);
     const request = { action: item.action, taskId: item.taskId ?? null, text: required(item.text, "text"),
       idempotencyKey: required(item.idempotencyKey, "idempotencyKey"), creation: null };
     if (item.conflictJobId != null) {
@@ -447,6 +447,11 @@ export class SessionCollaborationDatabaseService {
       if (!replay && !ownedPausedConflictTarget(this.store, scope.parent.id, this.store.getWorktreeIntegrationJob(request.conflictJobId))) {
         throw coded("CONFLICT_TARGET_UNAVAILABLE", "此任务当前没有这条等待处理的合并冲突。", 409);
       }
+    }
+    if (item.afterDeliveryOf != null) {
+      if (request.action !== "create") throw coded("INVALID_DISPATCH", "只有新建子任务可以等待前置交付。", 400);
+      request.afterDeliveryOf = required(item.afterDeliveryOf, "afterDeliveryOf");
+      if (!replay) this.assertDirectChild(scope, this.store.getTask(request.afterDeliveryOf));
     }
     if (item.closeoutMode!=null || item.reviewCriteria!=null) {
       if((request.action==="send" && !replay) || request.action==="request_reclamation" || !["host_on_result","model_review","user_signoff"].includes(item.closeoutMode))
