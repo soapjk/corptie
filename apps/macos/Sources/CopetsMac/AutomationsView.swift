@@ -133,6 +133,7 @@ struct AutomationsView: View {
                         }
                         TextField(L10n("搜索自动化名称、消息或会话"), text: $searchText)
                             .textFieldStyle(.roundedBorder)
+                            .accessibilityIdentifier("automations.search")
                         Picker(L10n("视图"), selection: $showsCards) {
                             Text(L10n("列表")).tag(false)
                             Text(L10n("卡片")).tag(true)
@@ -216,6 +217,7 @@ struct AutomationsView: View {
                 .conversationCard(isPresented: $showsCreationHelp) {
                     creationHelpPopover
                 }
+                .accessibilityIdentifier("automations.create")
             if scheduling.isLoadingAutomations { ProgressView().controlSize(.small) }
             Button {
                 Task { await scheduling.loadAutomations() }
@@ -226,6 +228,7 @@ struct AutomationsView: View {
             }
             .buttonStyle(.plain)
             .help(L10n("Refresh"))
+            .accessibilityIdentifier("automations.refresh")
         }
     }
 

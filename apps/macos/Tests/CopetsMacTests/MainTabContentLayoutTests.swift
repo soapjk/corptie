@@ -169,16 +169,32 @@ struct MainTabContentLayoutTests {
     func warmSwiftUIPageKeepsWindowBindingAndStateAcrossSwitchAndResize() async throws {
         _ = NSApplication.shared
         let probe = TabWindowBindingProbe()
+        // Drive only the native host. Keep data activation off for the four
+        // management views, even when their page is visible in this window.
+        let offline = AppTabRouter()
+        let resizeState = MainWindowResizeState()
         let container = MainTabPageContainer(animationDuration: 0) { tab in
-            let host = NSHostingView(rootView: TabStateProbe(probe: tab == .console ? probe : TabWindowBindingProbe()))
+            let root: AnyView
+            switch tab {
+            case .console: root = AnyView(TabStateProbe(probe: probe))
+            case .automations: root = AnyView(AutomationsView())
+            case .worktrees: root = AnyView(WorktreeManagementView(client: WorktreeManagementClient()))
+            case .resources: root = AnyView(MacResourcePage(router: offline))
+            case .settings: root = AnyView(SettingsView(loadsSettings: false))
+            }
+            let host = MainTabHostingView(rootView: root
+                .ignoresSafeArea(.container, edges: tab.extendsUnderTransparentTitlebar ? .top : [])
+                .environmentObject(offline)
+                .environmentObject(resizeState)
+                .environmentObject(offline.sidebarState(for: tab)))
             host.sizingOptions = []
             return host
         }
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700),
-                              styleMask: [.borderless], backing: .buffered, defer: false)
+                              styleMask: [.borderless, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = container
-        defer { window.contentView = nil }
+        defer { window.contentView = nil; window.close() }
         container.select(.console, animated: false)
         window.layoutIfNeeded()
         try await Task.sleep(for: .milliseconds(50))
@@ -188,20 +204,88 @@ struct MainTabContentLayoutTests {
         let attachments = probe.attachments
         let original = try #require(container.cachedPage(for: .console))
         let originalFrame = original.frame
-        container.select(.worktrees, animated: false)
-        for width in [1100, 1200, 1300] {
-            container.setFrameSize(NSSize(width: width, height: 750))
-            window.layoutIfNeeded()
+        let tabs: [AppTab] = [.automations, .worktrees, .resources, .settings]
+        // Page widths exclude the rail. Leave each hidden host at a different
+        // size from the one it must adopt when selected again.
+        let sizes = [NSSize(width: 1200, height: 760), NSSize(width: 860, height: 620),
+                     NSSize(width: 657, height: 480)]
+        var pages: [AppTab: NSView] = [:]
+        for (index, tab) in (tabs + tabs).enumerated() {
+            container.select(tab, animated: false)
+            let page = try #require(container.cachedPage(for: tab))
+            if let previous = pages[tab] { #expect(page === previous) }
+            pages[tab] = page
+            #expect(page.frame == container.bounds)
+            let frozen = pages.filter { $0.key != tab }.mapValues { $0.frame }
+            let steps = index.isMultiple(of: 2) ? sizes : Array(sizes.reversed())
+            for size in steps {
+                window.setContentSize(size)
+                window.layoutIfNeeded()
+                container.layoutSubtreeIfNeeded()
+                #expect(container.bounds.size == size)
+                #expect(container.visibleTabs == [tab])
+                #expect(page.frame == container.bounds)
+                #expect(page.window === window)
+                for (hidden, frame) in frozen {
+                    #expect(pages[hidden]?.frame == frame, "Inactive pages must not reflow on resize")
+                }
+            }
         }
+        #expect(container.cachedPageCount == 5)
         #expect(original.frame == originalFrame)
         #expect(original.window === window)
         container.select(.console, animated: false)
         window.layoutIfNeeded()
         try await Task.sleep(for: .milliseconds(50))
+        #expect(container.visibleTabs == [.console])
+        #expect(container.cachedPage(for: .console) === original)
+        #expect(!window.isVisible)
         #expect(probe.value == 1)
         #expect(probe.attachments == attachments)
         #expect(probe.detachments == 0)
         #expect(original.frame == container.bounds)
+    }
+
+    @MainActor
+    @Test
+    func managementHeaderKeepsItsActionAndBodyClearOfWindowChrome() throws {
+        _ = NSApplication.shared
+        let action = NSView(), content = NSView()
+        let host = NSHostingView(rootView: LayoutMarker(view: content)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .mainWindowPageHeader {
+                MainWindowPageHeader(title: AppTab.automations.title, systemImage: AppTab.automations.systemImage) {
+                    LayoutMarker(view: action).frame(width: 28, height: 28)
+                }
+            })
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 720),
+                              styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.contentView = host
+        defer { window.contentView = nil; window.close() }
+
+        for width: CGFloat in [1200, 860, 657, 1200] {
+            window.setContentSize(NSSize(width: width, height: 600))
+            window.layoutIfNeeded()
+            host.layoutSubtreeIfNeeded()
+            let button = action.convert(action.bounds, to: host)
+            let body = content.convert(content.bounds, to: host)
+            let center = host.isFlipped ? button.midY : host.bounds.maxY - button.midY
+            let top = host.isFlipped ? body.minY : host.bounds.maxY - body.maxY
+            let inset = MainWindowPageLayoutMetrics.outerPadding
+            let row = MainWindowPageLayoutMetrics.headerPrimaryRowHeight
+            #expect(action.window === window && content.window === window)
+            #expect(abs(center - inset - row / 2) <= 1)
+            #expect(abs(top - inset - row) <= 1)
+            #expect(abs(body.width - width) <= 1)
+            #expect(abs(body.height + top - host.bounds.height) <= 1)
+            #expect(button.size == NSSize(width: 28, height: 28))
+            #expect(button.maxX <= width - MainWindowLayoutMetrics.taskSurfaceWidth - MainWindowLayoutMetrics.titlebarTrailingInset)
+            #expect(!button.intersects(body.insetBy(dx: 1, dy: 1)))
+        }
     }
 
     @MainActor
@@ -271,6 +355,15 @@ struct MainTabContentLayoutTests {
         #expect(!contentView.contains("Color.clear"))
         #expect(!contentView.contains("contentTopInset"))
         #expect(!contentView.contains("LinearGradient("))
+    }
+}
+
+private struct LayoutMarker: NSViewRepresentable {
+    let view: NSView
+    func makeNSView(context: Context) -> NSView { view }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
     }
 }
 

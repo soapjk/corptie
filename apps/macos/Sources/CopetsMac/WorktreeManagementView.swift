@@ -1910,6 +1910,7 @@ struct WorktreeManagementView: View {
             if client.isLoading { ProgressView().controlSize(.small) }
             Button(action: refresh) { Image(systemName: "arrow.clockwise") }
                 .buttonStyle(.plain).help(L10n("Refresh")).accessibilityLabel(L10n("Refresh"))
+                .accessibilityIdentifier(showsSelection ? "worktree.list.refresh" : "worktree.repository.refresh")
         }
         .padding(.horizontal, 16)
         .frame(minHeight: MainWindowPageLayoutMetrics.headerPrimaryRowHeight)

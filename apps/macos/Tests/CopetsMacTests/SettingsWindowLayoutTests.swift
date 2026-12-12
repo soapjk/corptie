@@ -15,7 +15,8 @@ struct SettingsWindowLayoutTests {
 
     @Test
     func columnsFillTheViewportAndSidebarStaysBoundedWhenTheWindowGrows() throws {
-        let host = NSHostingView(rootView: SettingsView())
+        let host = NSHostingView(rootView: SettingsView(loadsSettings: false))
+        host.sizingOptions = []
         func split(in view: NSView) -> NSSplitView? {
             if let view = view as? NSSplitView { return view }
             return view.subviews.lazy.compactMap { split(in: $0) }.first
@@ -30,13 +31,17 @@ struct SettingsWindowLayoutTests {
             #expect(sidebar.frame.width >= SettingsPageLayout.sidebarMinimum - 1)
             #expect(sidebar.frame.width <= SettingsPageLayout.sidebarMaximum + 1)
             #expect(detail.frame.width > sidebar.frame.width)
-            // The shared page header occupies the top row. Both panes must
-            // fill the remaining viewport without an outer card gutter.
-            let headerHeight = MainWindowPageLayoutMetrics.headerPrimaryRowHeight + MainWindowPageLayoutMetrics.outerPadding
-            let content = host.bounds.divided(atDistance: headerHeight, from: host.isFlipped ? .minYEdge : .maxYEdge).remainder
+            // Reserve the shared header once. Both edges must meet the
+            // remaining viewport even when the host flips its Y axis.
+            let headerHeight = MainWindowPageLayoutMetrics.outerPadding
+                + MainWindowPageLayoutMetrics.headerPrimaryRowHeight
+            let content = host.bounds.divided(
+                atDistance: headerHeight, from: host.isFlipped ? .minYEdge : .maxYEdge
+            ).remainder
             let viewport = splitView.convert(splitView.bounds, to: host)
             #expect(abs(viewport.minX - content.minX) <= 1)
             #expect(abs(viewport.minY - content.minY) <= 1)
+            #expect(abs(viewport.maxY - content.maxY) <= 1)
             #expect(abs(viewport.width - content.width) <= 1)
             #expect(abs(viewport.height - content.height) <= 1)
             for pane in [sidebar, detail] {
