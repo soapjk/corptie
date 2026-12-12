@@ -264,6 +264,9 @@
 "No Codex detail is available for this task." = "此任务没有可用的 Codex 详情。";
 "No terminal choice is active." = "当前没有待处理的终端选项。";
 "OK" = "好";
+"Session is not ready. Try again shortly." = "会话尚未就绪，请稍后重试。";
+"Session settings are locked. Reasoning cannot be changed." = "会话配置已锁定，暂时无法切换推理强度。";
+"This provider does not support changing reasoning." = "当前 Provider 不支持切换推理强度。";
 "Reasoning switching is not available for this session." = "此会话不支持切换推理强度。";
 "Reconnected" = "已重新连接";
 "Reconnecting..." = "正在重新连接…";

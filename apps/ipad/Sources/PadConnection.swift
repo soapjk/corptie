@@ -292,6 +292,21 @@ final class PadConnection {
         if additionalHost { address = ""; serverID = "" }
     }
 
+    #if DEBUG && os(iOS)
+    /// Give the in-process UI fixture its own Detail scope, without pairing or opening a socket.
+    convenience init(fixtureData: @escaping BackendTransport.DataHandler,
+                     fixtureBytes: @escaping BackendTransport.ByteHandler) {
+        let endpoint = try! BackendEndpoint(URL(string: "http://127.0.0.1")!)
+        let transport = BackendTransport(endpoint: endpoint, data: fixtureData, bytes: fixtureBytes)
+        let identity = DeviceCredentials(serverId: UUID().uuidString, deviceId: "composer-fixture",
+            accessToken: "", refreshToken: "", accessExpiresAt: 0, refreshExpiresAt: 0)
+        self.init(additionalHost: true, transportOverride: transport, credentials: identity)
+        self.endpoint = endpoint
+        serverID = identity.serverId
+        connected = true
+    }
+    #endif
+
     /// One monitor for the shell lifetime. No timer, inventory polling, or message observation.
     func monitorNetwork() async {
         let monitor = NWPathMonitor()

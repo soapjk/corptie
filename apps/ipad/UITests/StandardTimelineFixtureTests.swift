@@ -182,3 +182,108 @@ final class StandardTimelineFixtureTests: XCTestCase {
         }
     }
 }
+
+extension StandardTimelineFixtureTests {
+    @MainActor func testComposerReasoningFailureRetryAndReopen() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["CORPTIE_STANDARD_TIMELINE_FIXTURE"] = "1"
+        app.launchEnvironment["CORPTIE_REASONING_FIXTURE"] = "1"
+        app.launch()
+
+        let open = app.buttons["conversation-composer-model"]
+        let state = app.staticTexts["fixture-effort-state"]
+        let provider = app.buttons["Fixture Provider"]
+        let refresh = app.buttons["刷新模型"]
+        let low = app.buttons["推理强度 · Low"]
+        let high = app.buttons["推理强度 · High"]
+        let failure = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "配置更新尚未确认")).firstMatch
+        let option = app.buttons.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", "High", "High,")).firstMatch
+
+        func openCard(_ menu: XCUIElement) {
+            XCTAssertTrue(open.waitForExistence(timeout: 10))
+            XCTAssertEqual(open.label, "Local model")
+            open.tap()
+            XCTAssertTrue(provider.waitForExistence(timeout: 5))
+            XCTAssertTrue(provider.isSelected)
+            XCTAssertTrue(menu.waitForExistence(timeout: 3))
+            let bounds = app.frame
+            let controls = provider.frame.union(refresh.frame).union(menu.frame)
+            XCTAssertLessThanOrEqual(controls.width, min(363, bounds.width - 20) + 1)
+            XCTAssertLessThanOrEqual(controls.height, 286)
+            XCTAssertTrue(bounds.contains(controls), "\(controls) in \(bounds)")
+            for control in [provider, refresh, menu] {
+                XCTAssertTrue(control.isHittable, control.label)
+            }
+            XCTAssertLessThanOrEqual(provider.frame.maxX, menu.frame.minX)
+        }
+        func chooseHigh() {
+            XCTAssertTrue(low.isEnabled)
+            low.tap()
+            XCTAssertTrue(option.waitForExistence(timeout: 3))
+            option.tap()
+        }
+        func dismissAndCheck(_ expected: String) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
+            XCTAssertTrue(provider.waitForNonExistence(timeout: 3))
+            XCTAssertTrue(state.waitForExistence(timeout: 3))
+            // POST count / local service / session capabilities / composer configuration
+            XCTAssertEqual(state.label, expected)
+        }
+
+        openCard(low)
+        chooseHigh()
+        XCTAssertTrue(failure.waitForExistence(timeout: 3))
+        XCTAssertTrue(low.isHittable)
+        dismissAndCheck("1/low/low/low")
+
+        openCard(low)
+        chooseHigh()
+        XCTAssertTrue(high.waitForExistence(timeout: 3))
+        XCTAssertFalse(failure.exists)
+        dismissAndCheck("2/high/high/high")
+
+        openCard(high)
+        // Collect semantic audit issues without suppressing the locked-session checks.
+        continueAfterFailure = true
+        XCTAssertNoThrow(try app.performAccessibilityAudit(for: [.sufficientElementDescription, .trait]))
+        continueAfterFailure = false
+        refresh.tap()
+        let locked = app.staticTexts["会话配置已锁定，暂时无法切换推理强度。"]
+        XCTAssertTrue(locked.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.frame.contains(locked.frame))
+        XCTAssertFalse(high.exists)
+        dismissAndCheck("2/high/high/high")
+    }
+
+    @MainActor func testModelCardTouchScrollSelectionAndDismissal() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["CORPTIE_STANDARD_TIMELINE_FIXTURE"] = "1"
+        app.launch()
+        let open = app.buttons["fixture-model"]
+        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        open.tap()
+        let first = app.buttons["Model 0"]
+        XCTAssertTrue(first.waitForExistence(timeout: 3))
+        XCTAssertTrue(first.isSelected)
+        XCTAssertTrue(app.buttons["Refresh"].isHittable)
+        XCTAssertTrue(app.frame.contains(first.frame))
+        let list = app.scrollViews.containing(.button, identifier: "Model 0").firstMatch
+        XCTAssertTrue(list.isHittable)
+        let start = ContinuousClock.now
+        list.swipeUp()
+        XCTAssertFalse(first.exists && first.isHittable, "The swipe must move the first model out of view")
+        let rows = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Model '"))
+        let row = try XCTUnwrap(rows.allElementsBoundByIndex.first { $0.isHittable && $0.label != "Model 0" })
+        print("500 models, swipe and accessible row lookup (includes XCTest overhead): \(start.duration(to: .now))")
+        let selected = row.label
+        row.tap()
+        XCTAssertTrue(open.waitForExistence(timeout: 3))
+        XCTAssertEqual(open.label, selected)
+        open.tap()
+        XCTAssertTrue(app.buttons["Refresh"].waitForExistence(timeout: 3))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
+        XCTAssertTrue(open.waitForExistence(timeout: 3))
+        XCTAssertEqual(open.label, selected)
+    }
+}

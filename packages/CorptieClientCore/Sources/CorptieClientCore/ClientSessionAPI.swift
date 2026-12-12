@@ -374,8 +374,16 @@ public struct ClientSessionCapabilities: Decodable, Sendable {
     public let createTask: Action?
     public let taskStartupRecovery: Action?
     public let collaborationConfirmation: Action?
-    public let currentModel: String?
-    public let currentReasoningLevel: String?
+    public private(set) var currentModel: String?
+    public private(set) var currentReasoningLevel: String?
+
+    /// Shared catalog reads combine this session snapshot with reusable model metadata.
+    public mutating func acceptComposerSelection(_ result: ClientComposerConfiguration) {
+        guard result.sessionId == sessionId, result.modelCatalogScope == modelCatalogScope else { return }
+        currentModel = result.currentModel
+        currentReasoningLevel = result.currentReasoningLevel
+    }
+
     /// Host readiness of the Session ("ready" / "not_ready"); absent on older hosts.
     public let readiness: String?
     /// Present only while `readiness == "not_ready"`.
@@ -1019,6 +1027,41 @@ public struct ClientSessionAPI: Sendable {
     public func projectCreationOptions() async throws -> ClientProjectCreationOptions {
         try await read(transport.endpoint.request(path: ["client", "v1", "projects", "create"]))
     }
+    public func projectDiscussionOptions(projectId: String) async throws -> ClientChatCreationOptions {
+        struct Catalog: Decodable {
+            let project: ClientTaskCreationOptions.Resource
+            let options: ClientChatCreationOptions
+            init(from decoder: Decoder) throws {
+                enum Key: CodingKey { case project }
+                project = try decoder.container(keyedBy: Key.self).decode(ClientTaskCreationOptions.Resource.self, forKey: .project)
+                options = try ClientChatCreationOptions(from: decoder)
+            }
+        }
+        let catalog: Catalog = try await read(transport.endpoint.request(path: ["client", "v1", "projects", projectId, "discussion"]))
+        guard catalog.project.id == projectId else { throw ClientConnectionError.invalidResponse }
+        return catalog.options
+    }
+
+    public func openProjectDiscussion(projectId: String, requestId: String, roleId: String, providerId: String) async throws -> String {
+        struct Receipt: Decodable {
+            struct Result: Decodable { let projectId: String; let sessionId: String }
+            let requestId: String
+            let kind: String
+            let status: String
+            let discussionResult: Result?
+        }
+        var request = try transport.endpoint.request(path: ["client", "v1", "projects", projectId, "discussion"])
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(["requestId": requestId, "agentId": roleId, "providerId": providerId])
+        let receipt: Receipt = try await read(request)
+        guard receipt.requestId == requestId, receipt.kind == "open_project_discussion", receipt.status == "completed",
+              let result = receipt.discussionResult, result.projectId == projectId, !result.sessionId.isEmpty else {
+            throw ClientConnectionError.invalidResponse
+        }
+        return result.sessionId
+    }
+
     public func chatCreationOptions() async throws -> ClientChatCreationOptions {
         let value: ClientChatCreationOptions = try await read(transport.endpoint.request(path: ["client", "v1", "chats", "create"]))
         guard value.schemaVersion == 1 else { throw ClientConnectionError.invalidResponse }

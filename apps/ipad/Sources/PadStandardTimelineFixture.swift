@@ -1,11 +1,23 @@
 #if DEBUG
+import Observation
 import SwiftUI
 import UIKit
 import CorptieClientCore
+import CorptieConversation
 
 /// UI automation uses actual product cards and actual touch/keyboard handling.
 /// No account restore, relay, LAN requests, sends or attachment uploads occur.
 struct PadStandardTimelineFixture: View {
+    var body: some View {
+        if ProcessInfo.processInfo.environment["CORPTIE_REASONING_FIXTURE"] == "1" {
+            ComposerReasoningFixture()
+        } else {
+            StandardTimelineContent()
+        }
+    }
+}
+
+private struct StandardTimelineContent: View {
     @State private var model = StandardTimelineFixtureModel()
     @State private var opened = false
     @State private var keyboard = PadKeyboardViewport()
@@ -17,8 +29,11 @@ struct PadStandardTimelineFixture: View {
                     onBack: { opened = false }, onOpenDetail: {}, onOpenWorktrees: {}, standardTimeline: true)
                     .environment(\.padKeyboardViewport, keyboard)
             } else {
-                Button("Open local fixture") { opened = true }
-                    .accessibilityIdentifier("standard-fixture-open")
+                VStack(spacing: 32) {
+                    PickerTouchFixture()
+                    Button("Open local fixture") { opened = true }
+                        .accessibilityIdentifier("standard-fixture-open")
+                }
             }
         }
         .overlay(alignment: .trailing) {
@@ -53,6 +68,132 @@ struct PadStandardTimelineFixture: View {
         keyboard.revision &+= 1
     }
 }
+
+/// Exercise the production composer, inspector subscription and configuration adapter.
+/// The first explicit high selection fails. Only a second submission commits it.
+@MainActor @Observable private final class ComposerFixtureBackend {
+    private(set) var submissions = 0
+    private(set) var level = "low"
+
+    func configuration(locked: Bool = false) -> Data {
+        let access = locked ? #"{"available":false,"reason":"SESSION_CONFIGURATION_LOCKED"}"# : #"{"available":true}"#
+        return Data("""
+            {"schemaVersion":1,"sessionId":"effort-fixture","modelCatalogScope":"fixture-options",
+             "readMessages":true,"send":{"available":false},"stop":{"available":false},"composer":true,
+             "currentModel":"local","currentReasoningLevel":"\(level)",
+             "models":[{"id":"local","name":"Local model","reasoningLevels":["low","medium","high","xhigh","max","ultra"]}],
+             "switchModel":{"available":true},"switchReasoning":\(access)}
+            """.utf8)
+    }
+
+    func respond(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
+        guard let url = request.url, url.path == "/client/v1/sessions/effort-fixture/composer" else {
+            throw ClientConnectionError.invalidResponse
+        }
+        let body: Data, status: Int
+        switch request.httpMethod {
+        case "POST":
+            let fields = try JSONDecoder().decode([String: String].self, from: request.httpBody ?? Data())
+            guard fields == ["reasoningLevel": "high"] else {
+                throw ClientConnectionError.invalidResponse
+            }
+            submissions += 1
+            guard submissions <= 2 else { throw ClientConnectionError.invalidResponse }
+            if submissions == 1 {
+                status = 503
+                body = Data(#"{"code":"FIXTURE_RETRY"}"#.utf8)
+            } else {
+                level = "high"
+                status = 200
+                body = configuration()
+            }
+        case "GET":
+            // A manual refresh after the retry simulates losing permission to change effort.
+            status = 200
+            body = configuration(locked: level == "high")
+        default:
+            throw ClientConnectionError.invalidResponse
+        }
+        return (body, HTTPURLResponse(url: url, statusCode: status, httpVersion: nil,
+            headerFields: ["Content-Type": "application/json"])!)
+    }
+}
+
+@MainActor private final class ComposerFixtureModel {
+    let backend: ComposerFixtureBackend
+    let connection: PadConnection
+    let workspace: PadWorkspace
+
+    init() {
+        let service = ComposerFixtureBackend()
+        backend = service
+        connection = PadConnection(fixtureData: { request in
+            try await service.respond(request)
+        }, fixtureBytes: { request in
+            guard let url = request.url, request.httpMethod == "GET",
+                  url.path == "/client/v1/sessions/effort-fixture/inspector/events" else {
+                throw ClientConnectionError.invalidResponse
+            }
+            let snapshot = """
+                {"schemaVersion":1,"sessionId":"effort-fixture","resolvedSessionId":"effort-fixture",\
+                "environment":{"provider":"local"},"sections":{"providers":[\
+                {"id":"local","name":"Fixture Provider","available":true}]},"errors":{}}
+                """
+            let bytes = BackendByteStream(chunks: AsyncThrowingStream { stream in
+                // Keep the subscription open until the card's observation task is cancelled.
+                stream.yield(Data("event: inspector-snapshot\ndata: \(snapshot)\n\n".utf8))
+            })
+            return (bytes, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                headerFields: ["Content-Type": "text/event-stream"])!)
+        })
+        workspace = PadWorkspace(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        workspace.selection = "effort-fixture"
+        let initial = service.configuration()
+        workspace.capabilities = try! JSONDecoder().decode(ClientSessionCapabilities.self, from: initial)
+        workspace.composerConfiguration = try! JSONDecoder().decode(ClientComposerConfiguration.self, from: initial)
+    }
+}
+
+private struct ComposerReasoningFixture: View {
+    @State private var model = ComposerFixtureModel()
+
+    var body: some View {
+        VStack {
+            let capability = model.workspace.capabilities?.currentReasoningLevel ?? "missing"
+            let configuration = model.workspace.composerConfiguration?.currentReasoningLevel ?? "missing"
+            Text(verbatim: "\(model.backend.submissions)/\(model.backend.level)/\(capability)/\(configuration)")
+                .accessibilityIdentifier("fixture-effort-state")
+            PadComposer(connection: model.connection, workspace: model.workspace, sessionID: "effort-fixture",
+                        scheduleMessage: {}, canStop: false, stop: {}) { EmptyView() }
+        }
+    }
+}
+
+private struct PickerTouchFixture: View {
+    @State private var shown = false
+    @State private var search = ""
+    @State private var selected = 0
+
+    var body: some View {
+        Button("Model \(selected)") { search = ""; shown = true }
+            .accessibilityIdentifier("fixture-model")
+            .conversationCard(isPresented: $shown) {
+                ConversationModelPicker(search: $search, searchTitle: "Search", refreshTitle: "Refresh",
+                                        refresh: { search = "" }) {
+                    Text("Provider")
+                } models: {
+                    ForEach((0..<500).filter { search.isEmpty || String($0).contains(search) }, id: \.self) { index in
+                        ConversationModelRow("Model \(index)", selected: selected == index) {
+                            selected = index
+                            shown = false
+                        }
+                    }
+                } options: { Text("Reasoning") }
+                .frame(idealWidth: 363, maxWidth: 363, idealHeight: 285, maxHeight: 285)
+            }
+    }
+}
+
 @MainActor private final class StandardTimelineFixtureModel {
     let connection: PadConnection
     let workspace: PadWorkspace
