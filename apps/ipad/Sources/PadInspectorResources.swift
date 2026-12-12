@@ -441,7 +441,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                 onAutoTitleChange: { enabled in
                     Task { await store.command("task.update", fields: ["autoTitleEnabled": .bool(enabled)],
                         sessionID: sessionID, connection: connection) }
-                }, coordinationEnabled: (definition?["parentTaskId"].text ?? task?.parentTaskId) == nil
+                }, coordinationEnabled: (definition?["parentLogicalSessionId"].text ?? task?.parentLogicalSessionId) == nil
                     ? (definition?["coordinationEnabled"].flag ?? false) : nil,
                 coordinationUpdating: locked,
                 coordinationDispatches: task?.coordinationDispatches ?? [],
@@ -454,8 +454,8 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                 deliveryRefreshID:String(task?.resourceVersion ?? 0),deliveryAPI:{
                     ClientTaskHierarchyAPI(transport:try await connection.transport(),surface:.pairedDevice)
                 }, openDeliveryArtifact: { NotificationCenter.default.post(name: .corptieOpenResource, object: $0) }) {
-                if let parentID=definition?["parentTaskId"].text ?? task?.parentTaskId,
-                   let parentSession=workspace.sessionIDByTaskID[parentID] {
+                if let parentID=definition?["parentLogicalSessionId"].text ?? task?.parentLogicalSessionId,
+                   let parentSession=workspace.detailSession(parentID)?.id {
                     Button { workspace.selection=parentSession } label: {
                         ConversationDetailHeaderIcon(systemName:"arrow.up.backward")
                     }.accessibilityLabel("打开父任务").disabled(locked)
@@ -472,6 +472,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                         editor?.fields.removeValue(forKey: "lifecycleState")
                         editor?.fields.removeValue(forKey: "autoTitleEnabled")
                         editor?.fields.removeValue(forKey: "parentTaskId")
+                        editor?.fields.removeValue(forKey: "parentLogicalSessionId")
                         editor?.fields.removeValue(forKey: "hierarchy")
                     } label: { ConversationDetailHeaderIcon(systemName: "pencil") }
                         .accessibilityLabel("编辑 Task")

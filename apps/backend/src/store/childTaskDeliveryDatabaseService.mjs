@@ -1,3 +1,4 @@
+import { readTaskResource } from "./repositories/sessionOwnershipRepository.mjs";
 import { acceptsChildDeliveryEvent } from "../domain/coordinationEventInterests.mjs";
 import { isDescendant } from "../domain/sessionAuthorization.mjs";
 import { cleanupSessionBlocker } from "./taskWorktreeInspectionDomain.mjs";
@@ -106,7 +107,7 @@ export class ChildTaskDeliveryDatabaseService {
       Boolean(unboundStartupId(this.store,child)));
   }
   admitReclamation({taskId,parentId,actor,dispatchId=null}) {
-    const child = this.store.selectOne('SELECT * FROM task_presentation WHERE id=?',[taskId]);
+    const child = readTaskResource(this.store.selectOne.bind(this.store), taskId, { includeDeleted: true });
     const parent = this.store.getTask(parentId);
     if (!parent || !child || child.parent_task_id !== parent.id || child.project_id !== parent.project_id)
       throw failure('TASK_PARENT_OUTSIDE_SCOPE','回收目标已离开父任务。');

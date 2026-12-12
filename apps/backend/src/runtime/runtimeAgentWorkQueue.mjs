@@ -517,7 +517,11 @@ export function createRuntimeAgentWorkQueue({
       const knownUnsent = ['not_dispatched', 'not_sent'].includes(error.dispatchState)
         || ['SESSION_BUSY', 'WORKSPACE_INSPECTION_TRANSIENT'].includes(error.code);
       const pause = error.code === 'PROVIDER_DISABLED' && knownUnsent;
-      const shouldRetry = !isInteractiveClientMessage(claimed) && !error.dispatchAttempted && knownUnsent && (pause || retry.shouldRetry);
+      const source = claimed.source;
+      const waitForIdle = error.code === 'SESSION_BUSY' && error.dispatchState === 'not_sent' && !claimed.targetTurnId
+        && source?.type === 'mailbox_event' && (source.checklistContinuation || source.coordinationContinuation
+          || ['shadow_report', 'shadow_delivery_blocked'].includes(source.coordinationPurpose));
+      const shouldRetry = !isInteractiveClientMessage(claimed) && !error.dispatchAttempted && knownUnsent && (pause || waitForIdle || retry.shouldRetry);
       const message = error.stage === 'context_assembly' ? '准备消息上下文失败：' + error.message : error.message;
       const outcome = { state: shouldRetry ? 'not_dispatched' : knownUnsent ? 'failed' : 'unknown',
         code: error.code, message, kind: pause ? 'paused' : 'waiting', unsentDeliveryId: error.unsentDeliveryId ?? (knownUnsent && activeAdmission ? activeAdmission.delivery.deliveryId : undefined) };

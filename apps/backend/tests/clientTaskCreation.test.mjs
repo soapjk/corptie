@@ -148,7 +148,14 @@ test('device child requests omit parent version and replay once',async()=>{
  try{
   const parent=f.store.createTask({projectId:input.projectId,title:'Parent',mainAgentId:input.mainAgentId});
   f.store.updateTask(parent.id,{});
-  const request={...input,parentTaskId:parent.id,requestId:'child_no_version'};
+  f.store.createSession({id:'session:parent',title:'Parent',sessionKind:'worker',projectId:input.projectId,
+    agentId:input.mainAgentId,taskId:parent.id,status:'idle'});
+  f.store.createLogicalSessionRoute({logicalSessionId:'logical:parent',legacySessionId:'session:parent',
+    providerThreadId:'parent',boundCwd:'/tmp',sessionKind:'worker',projectId:input.projectId});
+  const request={...input,parentLogicalSessionId:'logical:parent',requestId:'child_no_version'};
+  await assert.rejects(f.make().createTask(identity,'session:test',{...request,parentTaskId:parent.id}),{code:'INVALID_TASK_CREATION'});
+  await assert.rejects(f.make().createTask(identity,'session:test',{...request,projectId:'work:another'}),{code:'SESSION_PARENT_SCOPE_MISMATCH'});
+  f.taskCreation.validate = async (_, { taskInput }) => assert.equal(taskInput.parentTaskId, parent.id);
   const created=await f.make().createTask(identity,'session:test',request);assert.equal(created.status,'completed');
   assert.equal((await f.make().createTask(identity,'session:test',request)).status,'completed');assert.equal(f.calls(),1);
  }finally{await f.close();}

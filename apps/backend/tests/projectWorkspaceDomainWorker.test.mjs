@@ -199,7 +199,7 @@ test('a conflict question survives a worker restart and its resolution clears th
  }finally{await f.close();}
 });
 
-test('session projection identifies only the bound session of a child task', async () => {
+test('session projection uses the explicit parent route and excludes unrelated history', async () => {
  const f = await fixture(null, 'task:parent', seed => {
    seed.createTask({id:'task:child',parentTaskId:'task:parent',projectId:'project:one',title:'Child',mainAgentId:'agent:worker'});
    for (const id of ['child-current','child-history']) {
@@ -207,10 +207,15 @@ test('session projection identifies only the bound session of a child task', asy
        projectId:'project:one',taskId:'task:child',deferTaskProjection:true});
    }
    seed.db.run("UPDATE tasks SET current_session_id='child-current' WHERE id='task:child'");
+   seed.createLogicalSessionRoute({logicalSessionId:'logical:child',legacySessionId:'child-current',
+     providerThreadId:'native:child',providerId:'provider:test',boundCwd:process.cwd(),
+     parentLogicalSessionId:'session:worker'});
  });
  try {
-   assert.equal((await f.store.getSession('child-current')).boundParentTaskId, 'task:parent');
-   assert.equal((await f.store.getSession('child-history')).boundParentTaskId, null);
+   const child = await f.store.getSession('child-current');
+   assert.equal(child.parentLogicalSessionId, 'session:worker');
+   assert.equal('boundParentTaskId' in child, false);
+   assert.equal((await f.store.getSession('child-history')).parentLogicalSessionId, null);
  } finally { await f.close(); }
 });
 

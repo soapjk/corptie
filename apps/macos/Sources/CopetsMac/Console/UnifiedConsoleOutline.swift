@@ -38,13 +38,14 @@ extension UnifiedConsoleView {
         var selectedAncestors = Set<String>()
         if !isShowingWorkerArchive, let selected = selectionController.presentationSessionID {
             selectedAncestors.insert("session:" + selected)
-            var taskID = sessionIndexStore.row(id: selected)?.session.taskId
+            var current = sessionIndexStore.row(id: selected)?.session
             let searching = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            while let id = taskID, let parentID = entityClient.task(id)?.parentTaskId,
-                  searching || expandedParentTaskIDs.contains(parentID),
-                  let parentSession = entityClient.task(parentID)?.logicalSessionId,
-                  selectedAncestors.insert("session:" + parentSession).inserted {
-                taskID = parentID
+            while let child = current, let parentID = child.parentLogicalSessionId,
+                  let parent = sessionIndexStore.taskSessionLookup.activeSession(logicalID: parentID),
+                  parent.projectId == child.projectId,
+                  searching || expandedParentTaskIDs.contains(parent.taskId ?? parent.id),
+                  selectedAncestors.insert("session:" + parent.id).inserted {
+                current = parent
             }
         }
         return ConsoleNativeOutline(groups: { navigationOutlineGroups }, presentation: ConsoleOutlinePresentationStamp(
@@ -107,7 +108,7 @@ extension UnifiedConsoleView {
         case .session(let row):
             let task = row.session.isCoordinationShadow ? nil : row.session.taskId.flatMap { entityClient.task($0) }
             ConsoleSidebarSessionRow(row: row, runningChildren: sessionIndexStore.runningChildCount(
-                parentID: task?.id, hierarchyCount: task?.hierarchy?.runningChildCount), task: task,
+                parentID: row.session.logicalSessionId ?? row.session.external?.logicalSessionId, hierarchyCount: task?.hierarchy?.runningChildCount), task: task,
                 projectName: navigationMode == .sessionList ? row.session.projectId.flatMap { id in entityClient.projects.first { $0.id == id }?.name } : nil,
                 isActive: sidebarState.isSelected,
                 isSelected: selectionController.presentationSessionID == row.id,
@@ -197,9 +198,7 @@ extension UnifiedConsoleView {
                 (row.session.logicalSessionId ?? row.session.external?.logicalSessionId ?? row.id, row.id)
             }, uniquingKeysWith: { first, _ in first })
             func parentSessionID(_ row: SessionRowModel) -> String? {
-                guard !isShowingWorkerArchive, let id = row.session.taskId,
-                      let parentID = entityClient.task(id)?.parentTaskId,
-                      let parent = entityClient.task(parentID)?.logicalSessionId,
+                guard !isShowingWorkerArchive, let parent = row.session.parentLogicalSessionId,
                       let parentRowID = rowIDs[parent], parentRowID != row.id else { return nil }
                 return parentRowID
             }

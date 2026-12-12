@@ -135,6 +135,10 @@ struct TaskSessionLookup {
     /// Task restart targets only the authoritative current binding, never a fallback/history row.
     func currentSession(for task: CorptieTask) -> TaskSession? {
         guard let id = task.logicalSessionId else { return nil }
+        return activeSession(logicalID: id)
+    }
+
+    func activeSession(logicalID id: String) -> TaskSession? {
         let active = (logicalMembers[id] ?? []).compactMap { byID[$0] }.filter { $0.archived != true }
         // Multiple active projections cannot select a writable binding.
         return active.count == 1 ? active.first : nil
@@ -265,7 +269,7 @@ final class SessionIndexStore: ObservableObject {
             + patch.removedIDs.map { (rowsByID[$0]?.session, Optional<TaskSession>.none) }
         func runningParent(_ session: TaskSession?) -> String? {
             guard let session, session.archived != true, session.executionTaskStatus == .running else { return nil }
-            return session.boundParentTaskId
+            return session.isCoordinationShadow ? nil : session.parentLogicalSessionId
         }
         var childCounts = runningChildrenByParent
         for (old, new) in changes {

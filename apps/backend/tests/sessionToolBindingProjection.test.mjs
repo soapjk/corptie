@@ -40,8 +40,10 @@ function fixture() {
 test("current binding identity is read afresh and stale binding IDs are rejected", () => {
   const f = fixture();
   assert.equal(f.projection.resolveToolHostBinding("logical:1", "stale"), null);
+  f.logical.parentLogicalSessionId = "logical:parent";
   const current = f.projection.resolveToolHostBinding("logical:1", "binding:1");
   assert.equal(current.taskSessionAuthorization, "current");
+  assert.equal(current.parentLogicalSessionId, "logical:parent");
   assert.equal(current.authorizationRevision, 4);
   assert.equal(current.isCurrent, true);
   assert.equal(f.queries.length, 0);

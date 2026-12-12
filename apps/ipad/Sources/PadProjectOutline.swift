@@ -220,7 +220,7 @@ struct PadProjectOutline: View {
         .sheet(item: $startupRecoveryTask) { task in
             ConversationTaskStartupRecovery(taskId: task.id, api: {
                 guard let source = workspace.sessions.first(where: { $0.projectId == task.projectId && $0.sessionKind == "projectChat" })
-                    ?? workspace.sessions.first(where: { $0.projectId == task.projectId && $0.taskId == (task.parentTaskId ?? task.id) }) else {
+                    ?? workspace.sessions.first(where: { $0.projectId == task.projectId && $0.taskId == (workspace.parentTask(of: task)?.id ?? task.id) }) else {
                     throw ClientConnectionError.invalidResponse
                 }
                 return ClientTaskStartupAPI(transport: try await connection.transport(), route: .paired, sourceSessionId: source.logicalSessionId ?? source.id, logicalSessionID: task.logicalSessionId)
@@ -287,12 +287,13 @@ struct PadProjectOutline: View {
         }
         let sorted = sort.ordered(matching, id: { $0.id }, title: { $0.title },
                                   updatedAt: { $0.updatedAt }, activityAt: { $0.lastMessageAt })
-        let visibleIDs = Set(sorted.map(\.id))
+        let visibleByLogicalID = Dictionary(sorted.map { ($0.logicalSessionId ?? $0.id, $0) },
+                                            uniquingKeysWith: { first, _ in first })
         let children = Dictionary(grouping: sorted) { session -> String? in
-            guard !showingArchived, let taskID = session.taskId, let parentTaskID = taskMetadata[taskID]?.parentTaskId,
-                  let parent = taskMetadata[parentTaskID]?.logicalSessionId, parent != session.id,
-                  visibleIDs.contains(parent) else { return nil }
-            return parent
+            guard !showingArchived, let owner = session.parentLogicalSessionId,
+                  let parent = visibleByLogicalID[owner], parent.projectId == session.projectId,
+                  parent.id != session.id else { return nil }
+            return parent.id
         }
         let roots = children[nil] ?? []
         rootWorkerIDs = Set(roots.map(\.id))
@@ -326,7 +327,7 @@ struct PadProjectOutline: View {
               let taskID = workspace.sessionsByID[selected]?.taskId,
               let child = workspace.tasks.first(where: { $0.id == taskID }) else { return }
         revealedSelection = selected
-        guard let parent = child.parentTaskId else { return }
+        guard let parent = workspace.parentTask(of: child)?.id else { return }
         expandedProjectIDs.insert(child.projectId)
         fullyExpandedProjectIDs.insert(child.projectId)
         expandedParentIDs.insert(parent)
@@ -838,7 +839,7 @@ struct PadProjectOutline: View {
             if task.hierarchy?.canCreateChild == true {
                 Button("新建子任务",systemImage:"plus") {createChild(task)}
             }
-            if let parentID=task.parentTaskId,let sessionID=workspace.sessionIDByTaskID[parentID] {
+            if let parentID = task.parentLogicalSessionId, let sessionID = workspace.detailSession(parentID)?.id {
                 Button("打开父任务",systemImage:"arrow.turn.up.left") {onOpenSession(sessionID)}
             }
             Button {

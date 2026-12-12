@@ -1,3 +1,4 @@
+import { ordinarySessionFilter } from './sessionOwnershipMigration.mjs';
 // Explicit maintenance-window boundary. Runtime integration must drain producers
 // and close every worker connection before opening this administrative connection.
 export function inspectSessionOwnershipCutover(db) {
@@ -8,7 +9,8 @@ export function inspectSessionOwnershipCutover(db) {
     count: db.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE logical_session_id IS NULL`).get().count }));
   const pendingParents = db.prepare(`SELECT l.logical_session_id FROM logical_sessions l
     JOIN sessions s ON s.id=l.legacy_session_id JOIN tasks t ON t.id=s.task_id
-    WHERE t.parent_task_id IS NOT NULL AND l.parent_logical_session_id IS NULL`).all();
+    WHERE t.parent_task_id IS NOT NULL AND l.parent_logical_session_id IS NULL
+      AND l.deleted_at IS NULL AND l.session_kind='worker' ${ordinarySessionFilter(db)}`).all();
   const missingOwnership = db.prepare(`SELECT logical_session_id FROM logical_sessions
     WHERE lifecycle_state IS NULL OR session_kind IS NULL OR title IS NULL OR resource_id IS NULL`).all();
   const pendingArtifacts = [];

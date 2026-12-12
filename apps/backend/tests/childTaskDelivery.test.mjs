@@ -186,7 +186,7 @@ test("shadow reclamation cleans working files without a user completion approval
   f.store.createSession({ id: "session:main", title: "Main", provider: "codex-app-server", agentId: f.agent.agentId,
     sessionKind: "worker", projectId: f.project.id, taskId: f.parent.id });
   f.store.createLogicalSessionRoute({ logicalSessionId: "logical:main", legacySessionId: "session:main", providerId: "codex-app-server",
-    providerThreadId: "main", providerSessionId: "session:main", boundCwd: "/tmp" });
+    providerThreadId: "main", providerSessionId: "session:main", boundCwd: "/tmp", projectId:f.project.id, sessionKind:"worker" });
   f.store.db.run(`INSERT INTO coordination_shadow_sessions(main_session_id,parent_task_id,shadow_session_id,state,scope_json,created_at,updated_at)
     VALUES(?,?,?,'ready','[]',?,?)`, ["logical:main", f.parent.id, "logical:shadow", now, now]);
   f.store.db.run(`INSERT INTO coordination_shadow_reports(report_id,main_session_id,shadow_session_id,source_turn_id,requirement_revision,body,created_at)
@@ -195,6 +195,10 @@ test("shadow reclamation cleans working files without a user completion approval
     VALUES(?,?,?,?,'delivery','{"evidence":["final"]}',?,?)`, [f.child.id, "logical:main", "logical:shadow", "review:one", now, now]);
   f.store.createSession({id:'session:shadow',title:'Summary',provider:'codex-app-server',agentId:f.agent.agentId,sessionKind:'worker',projectId:f.project.id,taskId:f.parent.id,deferTaskProjection:true});
   f.store.createLogicalSessionRoute({logicalSessionId:'logical:shadow',legacySessionId:'session:shadow',providerId:'codex-app-server',providerThreadId:'shadow',providerSessionId:'session:shadow',boundCwd:'/tmp'});
+  const route = f.store.createLogicalSessionRoute({logicalSessionId:'logical:delivery-child',legacySessionId:'session:child',
+    providerThreadId:'delivery-child',providerId:'codex-app-server',sessionKind:'worker',projectId:f.project.id,boundCwd:'/tmp'});
+  assert.equal(route.parentLogicalSessionId, 'logical:main');
+  assert.equal(f.store.getSessionOwnership(route.logicalSessionId).parentTaskId, f.parent.id);
   const operation = await f.service.requestShadowDelivery(f.child.id);
   const result = await settled(f, operation.operationId);
   assert.equal(result.actor.id, "logical:shadow");

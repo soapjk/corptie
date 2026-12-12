@@ -55,6 +55,7 @@ public struct ClientTaskCoordinationDispatch: Codable, Sendable, Identifiable, E
 }
 
 public struct ClientTask: Decodable, Sendable, Identifiable, Equatable {
+    public let parentLogicalSessionId: String?
     public let parentTaskId: String?
     public let hierarchy: TaskHierarchySummary?
     public let resourceVersion: Int?
@@ -80,13 +81,14 @@ public struct ClientTask: Decodable, Sendable, Identifiable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case sessionPurpose
-        case parentTaskId, hierarchy, resourceVersion, coordinationEnabled, coordinationDispatches
+        case parentLogicalSessionId, parentTaskId, hierarchy, resourceVersion, coordinationEnabled, coordinationDispatches
         case logicalSessionId
         case id, title, autoTitleEnabled, projectId, lifecycleState, executionStatus, currentSessionId, hasPendingScheduledWake, deletionStatus, archived, updatedAt
     }
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         sessionPurpose = try container.decodeIfPresent(SessionPurpose.self, forKey: .sessionPurpose)
+        parentLogicalSessionId = try container.decodeIfPresent(String.self, forKey: .parentLogicalSessionId)
         parentTaskId = try container.decodeIfPresent(String.self, forKey: .parentTaskId)
         hierarchy = try container.decodeIfPresent(TaskHierarchySummary.self, forKey: .hierarchy)
         resourceVersion = try container.decodeIfPresent(Int.self, forKey: .resourceVersion)

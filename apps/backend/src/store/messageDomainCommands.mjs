@@ -7,6 +7,13 @@ import { parseJson } from "./storedJson.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 import { isUserConversation } from "../application/conversationMessage.mjs";
 
+export function sessionDispatchBusy(store, session, sessionId, deliveryId) {
+  return sessionHasActiveRun(session) || store.hasUnsettledSessionTurn(sessionId)
+    || Boolean(store.selectOne(`SELECT delivery_id FROM message_deliveries
+      WHERE session_id = ? AND delivery_id IS NOT ?
+        AND status IN ('dispatching', 'accepted', 'processing') LIMIT 1`, [sessionId, deliveryId]));
+}
+
 const provenTurns = new Set(["running", "blocked", "completed", "failed", "cancelled"]);
 const fail = (code, message = code, statusCode = 409) => { throw Object.assign(new Error(message), { code, statusCode }); };
 
@@ -166,13 +173,9 @@ export const messageDomainHandlers = Object.freeze({
         || reference.routingVersion != null && route.activeBinding.routingVersion !== reference.routingVersion)) {
       return { allowed: false, code: "STALE_WORKSPACE_ROUTE" };
     }
-    if (sessionHasActiveRun(session) || store.hasUnsettledSessionTurn(sessionId)) {
+    if (sessionDispatchBusy(store, session, sessionId, deliveryId)) {
       return { allowed: false, code: "SESSION_BUSY" };
     }
-    const competingDispatch = store.selectOne(`SELECT delivery_id FROM message_deliveries
-      WHERE session_id = ? AND delivery_id IS NOT ?
-        AND status IN ('dispatching', 'accepted', 'processing') LIMIT 1`, [sessionId, deliveryId]);
-    if (competingDispatch) return { allowed: false, code: "SESSION_BUSY" };
     let delivery = deliveryId ? store.getMessageDelivery(deliveryId) : null;
     if (rerouteUnsent && delivery?.bindingId && reference.bindingId && delivery.bindingId !== reference.bindingId) {
       if (delivery.sessionId !== sessionId || delivery.status !== "queued" || delivery.attemptCount !== 0

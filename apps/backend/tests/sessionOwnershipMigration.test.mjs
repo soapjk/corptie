@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { migrateSessionOwnership, migrateSessionTimelineOwnership, resolveLegacySession } from '../src/store/sessionOwnershipMigration.mjs';
+import { migrateSessionOwnership, migrateSessionParentOwnership, migrateSessionTimelineOwnership, resolveLegacySession } from '../src/store/sessionOwnershipMigration.mjs';
 
 function fixture() {
   const db = new DatabaseSync(':memory:');
@@ -38,6 +38,46 @@ test('multiple historical Task routes stay ambiguous; migration resumes without 
     assert.equal(event.sequence, 42);
     assert.equal(event.logical_session_id, 'l2');
     assert.equal(event.payload_json, '{"replyTo":"m1","attachmentHash":"unchanged"}');
+  } finally { db.close(); }
+});
+
+test('parent migration links only unique routes and resumes without guessing ambiguous parents', () => {
+  const db = fixture();
+  try {
+    db.exec(`ALTER TABLE tasks ADD COLUMN parent_task_id TEXT;
+      INSERT INTO tasks VALUES ('root','p','in_progress',NULL),
+        ('child','p','in_progress','root'),('ambiguous','p','in_progress','t');
+      INSERT INTO sessions(id,task_id,project_id,title,session_kind) VALUES
+        ('sr','root','p','Root','worker'),('sc','child','p','Child','worker'),
+        ('sa','ambiguous','p','Ambiguous','worker');
+      INSERT INTO logical_sessions(logical_session_id,legacy_session_id) VALUES
+        ('lr','sr'),('lc','sc'),('la','sa');`);
+    migrateSessionOwnership(db);
+    assert.deepEqual(migrateSessionParentOwnership(db), { applied: 1, ambiguous: 1 });
+    const parent = db.prepare('SELECT parent_logical_session_id AS id FROM logical_sessions WHERE logical_session_id=?');
+    assert.equal(parent.get('lc').id, 'lr');
+    assert.equal(parent.get('la').id, null);
+    assert.deepEqual(migrateSessionParentOwnership(db), { applied: 0, ambiguous: 0 });
+    assert.equal(parent.get('lc').id, 'lr');
+  } finally { db.close(); }
+});
+
+test('request and summary shadows neither become parents nor acquire the ordinary parent edge', () => {
+  const db = fixture();
+  try {
+    db.exec(`ALTER TABLE tasks ADD COLUMN parent_task_id TEXT;
+      INSERT INTO tasks VALUES ('child','p','in_progress','t');
+      INSERT INTO sessions(id,task_id,project_id,title,session_kind) VALUES
+        ('sc','child','p','Child','worker'),('ss','child','p','Summary','worker');
+      INSERT INTO logical_sessions(logical_session_id,legacy_session_id) VALUES ('lc','sc'),('ls','ss');
+      CREATE TABLE coordination_requests(shadow_session_id TEXT);
+      CREATE TABLE coordination_shadow_sessions(shadow_session_id TEXT);
+      INSERT INTO coordination_requests VALUES ('l2');
+      INSERT INTO coordination_shadow_sessions VALUES ('ls');`);
+    migrateSessionOwnership(db);
+    assert.deepEqual(migrateSessionParentOwnership(db), { applied: 1, ambiguous: 0 });
+    assert.deepEqual(db.prepare('SELECT logical_session_id, parent_logical_session_id FROM logical_sessions WHERE parent_logical_session_id IS NOT NULL').all()
+      .map(row => [row.logical_session_id, row.parent_logical_session_id]), [['lc','l1']]);
   } finally { db.close(); }
 });
 

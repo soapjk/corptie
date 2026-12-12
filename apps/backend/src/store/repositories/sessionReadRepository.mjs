@@ -252,7 +252,7 @@ export class SessionReadRepository {
         title: row.projection_owner_title ?? row.title, session_kind: row.projection_owner_kind,
         super_agent_enabled: row.projection_owner_coordination, mode_owner_session_id: row.id,
         agent_id: row.projection_owner_role_id ?? row.agent_id,
-        bound_parent_task_id: row.projection_historical_parent_task_id ?? row.bound_parent_task_id, projection_task_status: null, projection_task_archived: 0 };
+        projection_task_status: null, projection_task_archived: 0 };
     }
     const rawStatus = parseJson(row.raw_json, {});
     const args = parseJson(row.args_json, []);
@@ -331,7 +331,6 @@ export class SessionReadRepository {
       agent: row.agent,
       agentId: row.agent_id ?? agentIdentity?.agent_id ?? null,
       sessionKind,
-      boundParentTaskId: row.bound_parent_task_id ?? null,
       superAgentEnabled: sessionKind === "worker" && row.super_agent_enabled === 1,
       modeOwnerSessionId: row.mode_owner_session_id ?? null,
       hasRunningRequestShadow: Boolean(row.running_request_shadow_count),

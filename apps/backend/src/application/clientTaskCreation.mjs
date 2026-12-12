@@ -1,14 +1,27 @@
 import { createHash } from "node:crypto";
+import { requireSessionOwner } from "./clientSessionOwnershipCommands.mjs";
 import { deviceError } from "./clientDeviceAuthority.mjs";
 import { validateEntityName, validateTaskInput } from "../domain/projectTaskValidation.mjs";
 import { TASK_PRIORITIES } from "../domain/taskToolSchema.mjs";
 import { taskHierarchyCapabilities } from "./taskHierarchyService.mjs";
 
 const legacyTaskFields = ["projectId", "title", "priority", "mainAgentId"];
-const taskFields = [...legacyTaskFields, "parentTaskId"];
+const taskFields = [...legacyTaskFields, "parentLogicalSessionId"];
 const providerFields = ["providerId", "model", "reasoningLevel"];
 const legacyFields = ["requestId", ...legacyTaskFields, ...providerFields];
-const fields = [...legacyFields, "parentTaskId"];
+const fields = [...legacyFields, "parentLogicalSessionId"];
+
+// Resource allocation precedes the worker route. Never accept a second
+// independently supplied parent resource from a desktop or paired client.
+export async function resolveCreationParent(store, input) {
+  const { parentLogicalSessionId, ...task } = input;
+  if (Object.hasOwn(task, "parentTaskId")) throw deviceError("INVALID_TASK_CREATION", 400);
+  if (parentLogicalSessionId == null) return task;
+  const parent = await requireSessionOwner(store, parentLogicalSessionId, { creationParent: true });
+  if (!parent.taskId || parent.projectId !== task.projectId || !parent.isCurrentWorker)
+    throw deviceError("SESSION_PARENT_SCOPE_MISMATCH", 403);
+  return { ...task, parentTaskId: parent.taskId };
+}
 
 /** Read-only, Project-scoped choices; never expose configuration, paths, or Provider envelopes. */
 export async function clientTaskCreationCatalog(api, identity, sourceID, query) {
@@ -58,7 +71,7 @@ export async function createClientTask(api, identity, sourceID, input, revalidat
       || Object.keys(input).some(key => !fields.includes(key))
       || !/^[A-Za-z0-9_-]{8,128}$/.test(input.requestId ?? "")) throw deviceError("INVALID_TASK_CREATION", 400);
   for (const key of [...taskFields, ...providerFields]) {
-    if (key === "parentTaskId" && input[key] === null) continue;
+    if (key === "parentLogicalSessionId" && input[key] === null) continue;
     if (input[key] !== undefined && (typeof input[key] !== "string"
         || input[key].length > 512)) {
       throw deviceError("INVALID_TASK_CREATION", 400);
@@ -67,18 +80,18 @@ export async function createClientTask(api, identity, sourceID, input, revalidat
   for (const key of ["mainAgentId", "providerId"]) {
     if (!input[key]?.trim()) throw deviceError("INVALID_TASK_CREATION", 400);
   }
-  const taskInput = validateTaskInput(Object.fromEntries(taskFields.filter(key => input[key] !== undefined)
-    .map(key => [key, input[key]])));
-  validateEntityName(taskInput.title, "title", "Task");
   // Keep the positional receipt format for requests that already omitted the
   // retired fields. Retired keys are rejected above, never persisted again.
   const fingerprint = createHash("sha256").update(JSON.stringify([sourceID, "create_task",
-    ...(input.parentTaskId ? fields : legacyFields).flatMap(key => key === "title" ? [input[key] ?? null, null, null, null] : [input[key] ?? null])])).digest("hex");
+    ...(input.parentLogicalSessionId ? fields : legacyFields).flatMap(key => key === "title" ? [input[key] ?? null, null, null, null] : [input[key] ?? null])])).digest("hex");
   const existing = await api.messageStore.readClientCommandReceipt(identity.deviceId, input.requestId);
   if (existing) {
     if (existing.payload_hash !== fingerprint) throw deviceError("IDEMPOTENCY_CONFLICT", 409);
     return api.receipt(identity, input.requestId);
   }
+  const taskInput = validateTaskInput(await resolveCreationParent(api.store, Object.fromEntries(taskFields.filter(key => input[key] !== undefined)
+    .map(key => [key, input[key]]))));
+  validateEntityName(taskInput.title, "title", "Task");
   if (!api.taskCreation) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
   const { sessionId, session } = await api.session(sourceID);
   if (!session.projectId || session.projectId !== taskInput.projectId) throw deviceError("TASK_OUTSIDE_PROJECT", 403);
