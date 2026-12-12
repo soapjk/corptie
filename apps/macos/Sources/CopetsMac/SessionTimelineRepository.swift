@@ -8,6 +8,7 @@ import Foundation
 @MainActor
 final class SessionTimelineState: ObservableObject {
     let sessionID: String
+    let messageQueue: ClientMessageQueueState
     @Published private(set) var detail: SessionTimelineSnapshot?
     private(set) var presentationDetail: SessionTimelineSnapshot?
     private var retainedTurnContext: [CodexThreadItem] = []
@@ -55,7 +56,16 @@ final class SessionTimelineState: ObservableObject {
         return true
     }
 
+    func receiveQueue(_ update: SessionViewUpdate) -> Bool {
+        guard update.sessionID == sessionID else { return false }
+        messageQueue.receive(update)
+        guard update.onlyQueueChanged(after: syncRevision), update.before == syncBefore else { return false }
+        syncRevision = update.revision
+        return true
+    }
+
     func clearSyncPage() {
+        messageQueue.clear()
         syncRevision = nil
         syncStatus = nil
         syncTurn = nil
@@ -77,6 +87,7 @@ final class SessionTimelineState: ObservableObject {
 
     init(sessionID: String, detail: SessionTimelineSnapshot? = nil, timelineRevision: Int = 0) {
         self.sessionID = sessionID
+        self.messageQueue = ClientMessageQueueState(sessionID: sessionID)
         self.detail = detail
         self.presentationDetail = detail
         self.timelineRevision = max(0, timelineRevision)

@@ -1,3 +1,5 @@
+import { sessionInterruptTarget } from "../src/store/sessionInteractionDomain.mjs";
+import { readMessageQueue, startQueueMessage } from "../src/store/messageQueue.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import Ajv2020 from "ajv/dist/2020.js";
@@ -304,6 +306,66 @@ test("lost interrupt receipt can be requested again without stopping a newer tur
   } finally { connection.close(); }
 });
 
+test("stop receipt retains a confirmed pause on timeout and never repeats native work on replay", async () => {
+  const rows = new Map(), messageQueue = {schemaVersion:1, paused:true, count:2, generation:1, revision:3};
+  let calls = 0, held = 0, available = true;
+  const connection = commandConnection({
+    messageStore:{
+      async claimClientCommandReceipt({requestId}) {
+        if (rows.has(requestId)) return {inserted:false};
+        rows.set(requestId, {status:"dispatching"});
+        return {inserted:true};
+      },
+      readClientCommandReceipt: async (_,requestId) => rows.get(requestId)
+    },
+    session: async () => ({sessionId,session:{}}),
+    actions: async () => ({interrupt:{available}}),
+    holdLiveInterrupt: () => { held++; return {release:()=>held--}; },
+    stop: async (id, source, options) => {
+      calls++;
+      assert.equal(held, 1);
+      assert.equal(options.expectedBindingId, "binding");
+      throw Object.assign(new Error("private"), {code:"SESSION_INTERRUPT_TIMEOUT",messageQueue});
+    },
+    store:{readSessionSyncTerminal:async()=>null},
+    update: async (_, requestId, status, error_code, result) =>
+      Object.assign(rows.get(requestId), {status,error_code,result_json:JSON.stringify(result)})
+  });
+  try {
+    const params = {turnId:"A",bindingId:"binding"};
+    const first = await connection.request("cmd-timeout","interrupt",params);
+    assert.equal(first.status,"rejected");
+    assert.deepEqual(first.messageQueue,messageQueue);
+    assert.equal(first.error.code,"SESSION_INTERRUPT_TIMEOUT");
+    assert.doesNotMatch(JSON.stringify(first),/private/);
+    assert.deepEqual(await connection.request("cmd-timeout","interrupt",params),first);
+    available = false;
+    const denied = await connection.request("denied","interrupt",params);
+    assert.equal(denied.status,"rejected");
+    assert.equal(denied.error.code,"SESSION_INTERRUPT_TARGET_CHANGED");
+    assert.equal(denied.messageQueue,undefined);
+    assert.equal(held,0);
+    assert.equal(calls,1);
+  } finally { connection.close(); }
+});
+
+test("stop validates the bound turn in one query independent of queue length", async t => {
+  const store = await database(t);
+  store.createLogicalSessionRoute({logicalSessionId:"logical",legacySessionId:sessionId,bindingId:"b",
+    providerThreadId:"thread",providerId:"test",providerSessionId:"native",boundCwd:"/tmp"});
+  turn(store, "A", "running");
+  let queries = 0;
+  const measured = {selectOne(sql,params) {
+    queries++;
+    const plan = store.selectAll("EXPLAIN QUERY PLAN " + sql, params).map(row=>row.detail);
+    assert.ok(plan.every(row=>!/^SCAN (a|t|s|l|b)\b/.test(row)),plan.join(", "));
+    t.diagnostic(plan.filter(row=>/^SEARCH (a|t)\b/.test(row)).join(", "));
+    return store.selectOne(sql,params);
+  }};
+  assert.equal(sessionInterruptTarget(measured,"logical",{includeRunningWork:true}).turnId,"A");
+  assert.equal(queries,1);
+});
+
 test("send maps its command and draft to the authenticated durable message receipt", async () => {
   const connection = commandConnection({
     session: async () => ({sessionId}),
@@ -422,4 +484,69 @@ test('loopback WebSocket opens real stored history and resumes from a disconnect
   const resumed = await subscribe(initial.at(-1).revision);
   assert.deepEqual(resumed.map(frame => frame.type), ['ready','delta','caughtUp']);
   assert.equal(resumed[1].changes.at(-1).ops[0].messageId, 'second');
+});
+
+test("ordered queue pages are bounded, private and independent of the history window", async t => {
+  const store = await database(t);
+  store.createAgent({id:"agent",name:"Agent",role:"independentContributor"});
+  const statuses = ["completed","failed","unknown","paused","queued","pending"];
+  for (const [i,status] of statuses.entries()) {
+    store.upsertTimelineItemProjection(sessionId,{id:"keep-"+i,type:i===5?"system":"userMessage",
+      text:"old "+i,status,turnStatus:status,createdAt:new Date(1000+i).toISOString()});
+  }
+  const initial = readSessionSync(store,sessionId,null);
+  assert.equal(initial.page.messageQueue.count,0);
+  const trace = [], plans = [];
+  const measured = Object.fromEntries(["selectAll","selectOne"].map(method=>[method,(sql,params)=>{
+    trace.push(sql);
+    plans.push(...store.selectAll("EXPLAIN QUERY PLAN "+sql,params).map(row=>row.detail));
+    return store[method](sql,params);
+  }]));
+  const read = after=>{
+    trace.length=0;
+    const page = readMessageQueue(measured,sessionId,after);
+    assert.equal(trace.length,page.count?2:1);
+    return page;
+  };
+  assert.equal(read().items.length,0);
+  const revision = store.sessionTimelineRevision(sessionId);
+  store.runInTransaction(()=>{
+    for(let i=0;i<85;i++) {
+      const taskId="pending:"+i,createdAt=new Date(60000+i).toISOString();
+      const text=i===0?"":i===1?"secret=fixtureSecret":i===2?"L".repeat(10000):"identical";
+      const images=i===0?[{path:"/private/image.png"}]:[];
+      store.enqueueAgentTask({taskId,sessionId,agentId:"agent",kind:"user",priority:i===84?101:100,
+        createdAt,text,source:{type:"desktop",messageContent:{images,text},privateToken:"fixtureToken"}});
+      store.upsertTimelineItemProjection(sessionId,{id:taskId,turnId:taskId,type:"userMessage",
+        status:"queued",turnStatus:"queued",text,queuePending:true,createdAt});
+    }
+  });
+  const first=read(),second=read(first.next),third=read(second.next);
+  assert.equal(first.count,85);
+  assert.deepEqual([first.items.length,second.items.length,third.items.length,third.next],[40,40,5,null]);
+  const all = [...first.items,...second.items,...third.items];
+  assert.deepEqual(all.map(item=>item.taskId),["pending:84",...Array.from({length:84},(_,i)=>"pending:"+i)]);
+  assert.equal(all[1].imageCount,1);
+  assert.equal(all[1].text,"");
+  assert.ok(all[3].text.length<=513);
+  assert.doesNotMatch(JSON.stringify(all), /fixtureSecret|fixtureToken|private|source_json/);
+  assert.ok(plans.some(p=>p.includes("pending_user_messages_order")));
+  assert.ok(plans.every(p=>!/(SCAN (a|q|session_message_queues)\b|USE TEMP B-TREE)/.test(p)),plans.join(","));
+  const onlyQueue = readSessionSync({...measured,getSession:assert.fail},sessionId,initial.revision);
+  assert.equal(trace.length,4); // previous queue page + head + bounded change journal
+  assert.ok(onlyQueue.changes.flatMap(row=>row.ops).every(op=>op.op==="queue.update"));
+  assert.doesNotMatch(JSON.stringify(onlyQueue),/identical|fixtureToken|fixtureSecret/);
+  const legacy = store.sessionTimelineChangesAfter(sessionId,revision);
+  assert.ok(legacy.changes.every(c=>c.operation==="delete" && !c.item));
+  assert.equal(store.getTimelineItemWindow(sessionId,{anchorId:"pending:40"}),null);
+  assert.deepEqual(readSessionSync(store,sessionId,null).page.items.map(i=>i.id),initial.page.items.map(i=>i.id));
+  assert.equal(store.getLatestTimelineItemWindow(sessionId,{limit:2}).items.length,2);
+  for(const status of statuses.slice(0,5)) assert.ok(initial.page.items.some(i=>i.id==="keep-"+statuses.indexOf(status)));
+  startQueueMessage(store,store.getAgentTask("pending:84"),new Date().toISOString());
+  assert.equal(read().count,84);
+  const after=readSessionSync(store,sessionId,onlyQueue.revision);
+  assert.ok(after.changes.some(row=>row.ops.some(op=>op.op==="message.upsert"&&op.messageId==="pending:84")));
+  assert.equal(readSessionSync(store,sessionId,null).page.items.at(-1).id,"pending:84");
+  t.diagnostic("85 messages, queue page 1/2/3 = 2 SELECTs each, empty = 1, queue-only delta = 2. "+
+    [...new Set(plans)].filter(plan=>plan.includes("pending_user_messages_order")).join("; "));
 });

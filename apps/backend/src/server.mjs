@@ -1571,6 +1571,8 @@ const { interruptUnifiedSession, respondUnifiedSessionApproval, respondUnifiedSe
   store: domainStore, requireSessionReference: requireAsyncSessionReference, sessionApplicationService, providerEventIngestion,
   handleCommittedProviderTerminalLifecycle, sendUnifiedSessionMessage, emitEvent, now,
   mcpInteractions, childTaskDiscard: () => projectService.childTaskDiscardService,coordinationDecisions:()=>coordinationDecisionService,
+  holdLiveInterrupt: (...args) => holdLiveInterrupt(...args),
+  pauseForUserInterrupt: (...args) => pauseForUserInterrupt(...args),
   liveInterruptTarget: (...args) => providerTurnResponseWatchdog?.interruptTarget(...args),
   onInterruptRequested: async (entry) => {
     const pause = ["user_interrupt", "parent_user_interrupt"].includes(entry.reason)
@@ -2045,7 +2047,7 @@ function makeCoordinationEffectDispatcher() {
     onCapacity: () => setImmediate(() => drainCoordinationEffects().catch(error => logError("coordination.effect.drain",error))),
     onError: (error, effect) => logError("coordination.effect", error, { kind: effect.kind, effectId: effect.effectId }),
     handlers: {
-      "queue.wake": ({ sessionId, operationId }) => operationId
+      "queue.wake": ({ sessionId, operationId, drainOnly }) => operationId || drainOnly
         ? scheduleAgentWorkDrain(sessionId, null, operationId) : tickAgentWorkQueue(),
       "queue.move": ({ args }) => moveRuntimeQueuedWork(...args),
       "queue.forget": ({ sessionId, operationId }) => forgetRuntimeQueuedWork(sessionId, operationId),
@@ -2166,7 +2168,7 @@ const feishuGateway = new FeishuGatewayManager({
 
 const {
   registerRuntimeQueuedWork, forgetRuntimeQueuedWork, moveRuntimeQueuedWork, contextPublished,
-  admitActiveUserMessage, receiveLiveProviderEvent, withLiveQueueRemoval, releaseLiveReceiptWait, closeLiveWrites, runtimeQueuePosition, drainAgentWork, tickAgentWorkQueue
+  admitActiveUserMessage, holdLiveInterrupt, pauseForUserInterrupt, setMessageQueuePaused, receiveLiveProviderEvent, withLiveQueueRemoval, releaseLiveReceiptWait, closeLiveWrites, runtimeQueuePosition, drainAgentWork, tickAgentWorkQueue
 } = createRuntimeAgentWorkQueue({
   hasDispatchContext: ref => Boolean(publishedContexts.current(ref)),
   store: domainStore, collaborationCore, sessionChannelService, channelMailbox, sessionMailbox,
@@ -2189,7 +2191,11 @@ async function cancelQueuedUserMessage(sessionId, taskId, endReceiptWait = false
 async function cancelStoredUserMessage(sessionId, taskId, endReceiptWait) {
   const reference = await requireAsyncSessionReference(sessionId);
   const request = !endReceiptWait && await domainStore.getCoordinationRequestForUserOperation(taskId);
-  if (request) return coordinationRequestService.cancel(reference.logicalSessionId, request.request_id);
+  if (request) {
+    if (request.main_session_id !== reference.logicalSessionId)
+      throw Object.assign(new Error("Message is no longer queued."), {code:"SESSION_BUSY"});
+    return coordinationRequestService.cancel(reference.logicalSessionId, request.request_id, true);
+  }
   const routedSessionId = reference.sessionId;
   const command = { sessionId: routedSessionId, taskId };
   const task = endReceiptWait ? await domainStore.endMessageReceiptWait(command) : await domainStore.cancelQueuedUserMessage(command);
@@ -3243,7 +3249,7 @@ function startBackendRuntime() {
     setWorktreeAutoFollow: (id, input) => worktreeAutoFollowService.set(id, input),
     admitReliableMessage: sessionMessageOperation.admitReliableMessage,
     captureActiveMessageBinding: sessionMessageOperation.captureActiveMessageBinding,
-    interruptUnifiedSession, cancelQueuedUserMessage, deleteUserMessage, respondUnifiedSessionApproval, respondUnifiedSessionUserInput,
+    interruptUnifiedSession, holdLiveInterrupt, cancelQueuedUserMessage, setMessageQueuePaused, deleteUserMessage, respondUnifiedSessionApproval, respondUnifiedSessionUserInput,
     resolveSessionChannelRequest,
     publishStateChangesIfNeeded, projectDiscussionService, sessionApplicationService,
     projectSessionStartApplicationService, chatResourceService, launchAgentSession, decorateSessionForClient,

@@ -136,7 +136,9 @@ struct PadTimelineProjectionTests {
         #expect(workspace.visibleMessages.map(\.id) == ["earlier", "failed", "stopped", "later"])
         #expect(workspace.displayEntries.last?.id == "message:later")
         workspace.acknowledgeOutgoing(localID: "failed", messageID: "accepted", sessionID: "session:ordering")
-        #expect(workspace.visibleMessages.map(\.id) == ["earlier", "accepted", "stopped", "later"])
+        #expect(workspace.visibleMessages.map(\.id) == ["earlier", "stopped", "later"])
+        workspace.messages.append(ClientMessage(id: "accepted", text: "second", createdAt: "2026-12-01T09:00:02Z"))
+        #expect(workspace.visibleMessages.map(\.id) == ["earlier", "stopped", "later", "accepted"])
     }
 
     @Test func planRevisionsUpdateOneProcessCardAndOlderWindowsCannotRollItBack() throws {

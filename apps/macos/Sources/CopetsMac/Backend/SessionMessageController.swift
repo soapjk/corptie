@@ -5,7 +5,6 @@ import Foundation
 /// Submission feedback is immediate and memory-only; server echoes remain authoritative.
 @MainActor
 final class SessionMessageController {
-    private static let iso8601Formatter = ISO8601DateFormatter()
     private let baseURL: URL
     private let messageSender: LoopbackMessageSender
     private let commands: SessionCommandController
@@ -91,7 +90,7 @@ final class SessionMessageController {
         let resolvesCollaborationConfirmation = cachedDetail(session.id)?.items.contains(where: {
             $0.type == "collaborationConfirmation" && $0.collaborationConfirmationStatus == "pending"
         }) == true && Self.isCollaborationConfirmationReply(trimmed)
-        let presentsAcknowledgedUserMessage = !isClearCommand
+        let ordinaryMessage = !isClearCommand
             && !resolvesCollaborationConfirmation
 
         isSendingMessage = true
@@ -100,25 +99,12 @@ final class SessionMessageController {
 
         // Capture viewport intent before the composer shrinks or the server
         // acknowledgement changes the row set. A later user scroll wins.
-        if presentsAcknowledgedUserMessage {
+        if ordinaryMessage {
             NotificationCenter.default.post(name: .sessionTimelineSubmissionAccepted, object: session.id)
-            let detail = timelineLocalOverlay.acknowledge(trimmed, images: images, localImages: localImages, messageID: messageID,
-                deliveryID: deliveryID, to: session, residentDetail: cachedDetail(session.id),
-                now: Self.iso8601Formatter.string(from: Date()), submitting: true)
-            storeDetail(detail, session.id)
         }
 
         Task {
             defer { isSendingMessage = false }
-            var submissionSettled = false
-            defer {
-                if presentsAcknowledgedUserMessage && !submissionSettled,
-                   let detail = timelineLocalOverlay.removeSubmission(messageID: messageID,
-                       sessionID: session.id, from: cachedDetail(session.id)) {
-                    storeDetail(detail, session.id)
-                }
-            }
-
             do {
                 let outgoingImages = try await ComposerDraftImageStore.shared.outgoingImages(localImages)
                 let requestStartedAtMs = SessionMessageLatencyTrace.nowMs
@@ -129,7 +115,8 @@ final class SessionMessageController {
                     managedImages: images.map { ($0.managedPath, $0.originalPath) }, images: outgoingImages, managedReferences: images,
                     mentions: mentions.map { ClientDraftMention(targetType: $0.targetType.rawValue,
                         targetId: $0.targetId, displayName: $0.displayName) },
-                    choice: isChoiceSelection, ordinary: presentsAcknowledgedUserMessage, freshlyAllocated: true,
+                    choice: isChoiceSelection, ordinary: ordinaryMessage,
+                    freshlyAllocated: !DesktopSessionSync.stopPending(in: session.id),
                     trace: (latencyTrace.traceId, latencyTrace.clickedAtMs, requestStartedAtMs),
                     onPersisted: { await onPersisted() })
                 latencyTrace.log(stage: "response_received", requestStartedAtMs: requestStartedAtMs)
@@ -143,27 +130,8 @@ final class SessionMessageController {
                     throw BackendError.message("\(message)\(hint)\nHTTP \(httpResponse.statusCode) · \(latencyTrace.traceId)")
                 }
 
-                // Only a successful receipt acknowledges the local submission.
-                // The backend creates the MessageDelivery and its session_items
-                // projection atomically; a server echo replaces the local row.
-                if presentsAcknowledgedUserMessage,
-                   !["session-command", "collaboration-confirmation", "session-channel-authorization"].contains(decoded?.mode ?? "") {
-                    let acknowledgedID = decoded?.messageId ?? messageID
-                    if acknowledgedID != messageID,
-                       let detail = timelineLocalOverlay.removeSubmission(messageID: messageID, sessionID: session.id,
-                                                                          from: cachedDetail(session.id)) {
-                        storeDetail(detail, session.id)
-                    }
-                    appendAcknowledgedUserMessage(
-                        trimmed,
-                        images: images,
-                        localImages: localImages,
-                        messageID: acknowledgedID,
-                        deliveryID: deliveryID,
-                        to: session
-                    )
-                    submissionSettled = true
-                }
+                // Admission can leave the message queued. Only the Session
+                // projection may insert it after dispatch has started.
                 onSuccess()
                 if decoded?.mode == "session-command" {
                     sendStatusMessage = decoded?.warning
@@ -193,9 +161,8 @@ final class SessionMessageController {
                 }
             } catch {
                 ClientFailureDiagnostics.log(error, operation: "SessionMessageController.sendText", sessionID: session.id)
-                if presentsAcknowledgedUserMessage,
+                if ordinaryMessage,
                    let failure = try? await messageSender.failedSubmission(baseURL: baseURL, sessionID: session.id, messageID: messageID) {
-                    submissionSettled = true
                     storeDetail(timelineLocalOverlay.acknowledge(trimmed, images: images, localImages: localImages,
                         messageID: messageID, deliveryID: deliveryID, to: session, residentDetail: cachedDetail(session.id),
                         now: failure.createdAt, failed: true, outcomeUnknown: failure.outcomeUnknown,
@@ -205,12 +172,6 @@ final class SessionMessageController {
                     onFailure()
                     return
                 }
-                if presentsAcknowledgedUserMessage,
-                   let detail = timelineLocalOverlay.removeSubmission(messageID: messageID,
-                       sessionID: session.id, from: cachedDetail(session.id)) {
-                    storeDetail(detail, session.id)
-                }
-                submissionSettled = true
                 lastError = error.localizedDescription
                 sendStatusMessage = L10nFormat("Send failed: %@", error.localizedDescription)
                 latencyTrace.log(stage: "send_failed")
@@ -236,19 +197,21 @@ final class SessionMessageController {
             let failed = try await messageSender.failedSubmissions(baseURL: baseURL, sessionID: session.id)
             guard !Task.isCancelled else { return }
             for message in failed {
+                guard !Task.isCancelled else { return }
+                if message.outcomeUnknown,
+                   (try? await messageSender.confirmedAfterRestart(baseURL: baseURL, sessionID: session.id,
+                    messageID: message.messageID)) == true {
+                    if let detail = timelineLocalOverlay.removeSubmission(messageID: message.messageID,
+                        sessionID: session.id, from: cachedDetail(session.id)) {
+                        storeDetail(detail, session.id)
+                    }
+                    continue
+                }
+                guard !Task.isCancelled else { return }
                 let detail = timelineLocalOverlay.acknowledge(message.text, messageID: message.messageID,
                     deliveryID: message.messageID, to: session, residentDetail: cachedDetail(session.id),
                     now: message.createdAt, failed: true, outcomeUnknown: message.outcomeUnknown, failureReason: message.errorCode)
                 storeDetail(detail, session.id)
-            }
-            for message in failed where message.outcomeUnknown {
-                guard !Task.isCancelled else { return }
-                if (try? await messageSender.confirmedAfterRestart(baseURL: baseURL, sessionID: session.id,
-                    messageID: message.messageID)) == true,
-                   let detail = timelineLocalOverlay.removeSubmission(messageID: message.messageID,
-                    sessionID: session.id, from: cachedDetail(session.id)) {
-                    storeDetail(detail, session.id)
-                }
             }
         } catch { ClientFailureDiagnostics.log(error, operation: "restoreFailedMessages", sessionID: session.id) }
     }
@@ -272,21 +235,5 @@ final class SessionMessageController {
         let normalized = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return ["确认", "确认发送", "发送", "同意", "yes", "y", "confirm", "approve",
                 "取消", "拒绝", "不发送", "否", "no", "n", "reject", "cancel"].contains(normalized)
-    }
-
-    private func appendAcknowledgedUserMessage(
-        _ text: String,
-        images: [ChatImageReference] = [],
-        localImages: [ComposerDraftImage] = [],
-        messageID: String,
-        deliveryID: String,
-        to session: TaskSession
-    ) {
-        let detail = timelineLocalOverlay.acknowledge(
-            text, images: images, localImages: localImages, messageID: messageID, deliveryID: deliveryID,
-            to: session, residentDetail: cachedDetail(session.id),
-            now: Self.iso8601Formatter.string(from: Date())
-        )
-        storeDetail(detail, session.id)
     }
 }

@@ -157,7 +157,8 @@ export function handleSessionInteractionHttpRequest({
         }] : [])
       ))
       .then((session) => sendJson(response, 200, { session }))
-      .catch((error) => sendJson(response, unifiedErrorStatus(error), { error: error.message, code: error.code }));
+      .catch((error) => sendJson(response, unifiedErrorStatus(error), { error: error.message, code: error.code,
+        ...(error.messageQueue && { messageQueue: error.messageQueue }) }));
     return true;
   }
 

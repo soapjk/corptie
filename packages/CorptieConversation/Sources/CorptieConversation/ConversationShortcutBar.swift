@@ -12,10 +12,11 @@ public struct ConversationQuickPanel {
 }
 
 public enum ConversationShortcut: String {
-    case checklist = "清单", children = "子任务", quick = "快捷消息", notices = "通知"
+    case queue = "消息队列", checklist = "清单", children = "子任务", quick = "快捷消息", notices = "通知"
 
     var symbol: String {
         switch self {
+        case .queue: "text.line.first.and.arrowtriangle.forward"
         case .checklist: "checklist"
         case .children: "list.bullet.indent"
         case .quick: "text.bubble"
@@ -30,11 +31,13 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
     let running: Bool
     let noticeCount: Int
     let showsQuickMessages: Bool
+    let messageQueue: ConversationMessageQueue?
     @ViewBuilder let quickMessages: (ConversationQuickPanel) -> Quick
     @ViewBuilder let panel: (ConversationShortcut, @escaping () -> Void) -> Panel
     @State private var selected: ConversationShortcut?
 
     public init(checklistBadge: String?, childCount: Int, runningChildren: Bool, noticeCount: Int, showsQuickMessages: Bool,
+                messageQueue: ConversationMessageQueue? = nil,
                 @ViewBuilder quickMessages: @escaping (ConversationQuickPanel) -> Quick,
                 @ViewBuilder panel: @escaping (ConversationShortcut, @escaping () -> Void) -> Panel) {
         self.checklistBadge = checklistBadge
@@ -42,40 +45,52 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
         self.running = runningChildren
         self.noticeCount = noticeCount
         self.showsQuickMessages = showsQuickMessages
+        self.messageQueue = messageQueue
         self.quickMessages = quickMessages
         self.panel = panel
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let selected { card(selected) }
-            HStack(spacing: 6) {
-                if let checklistBadge {
-                    pill(.checklist, checklistBadge)
+            let queue = messageQueue?.state.summary
+            if let selected, selected != .queue || queue?.isVisible == true { card(selected) }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    if let queue, queue.isVisible {
+                        pill(.queue, "\(queue.count)", paused: queue.paused)
+                            .accessibilityIdentifier("message-queue-shortcut")
+                    }
+                    if let checklistBadge { pill(.checklist, checklistBadge) }
+                    if count > 0 { pill(.children, "\(count)", running: running) }
+                    if showsQuickMessages { pill(.quick) }
+                    if noticeCount > 0 { pill(.notices, "\(noticeCount)") }
                 }
-                if count > 0 {
-                    pill(.children, "\(count)", running: running)
-                }
-                if showsQuickMessages { pill(.quick) }
-                if noticeCount > 0 { pill(.notices, "\(noticeCount)") }
-                Spacer(minLength: 0)
+            }
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .fixedSize(horizontal: false, vertical: true)
+            .onChange(of: queue?.isVisible) { _, visible in
+                if selected == .queue && visible != true { selected = nil }
             }
             .font(.caption.weight(.medium))
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("快捷按钮")
+            .accessibilityLabel(Text("快捷按钮", bundle: .module))
         }
         .padding(.bottom, 4)
     }
 
-    private func pill(_ tool: ConversationShortcut, _ badge: String = "", running: Bool = false) -> some View {
+    private func pill(_ tool: ConversationShortcut, _ badge: String = "", running: Bool = false, paused: Bool = false) -> some View {
         Button { selected = selected == tool ? nil : tool } label: {
             HStack(spacing: 4) {
                 if running { ProgressView().controlSize(.mini) }
                 Image(systemName: tool.symbol)
                     .imageScale(.small)
                     .accessibilityHidden(true)
-                Text(tool.rawValue)
+                Text(LocalizedStringKey(tool.rawValue), bundle: .module)
                 if !badge.isEmpty { Text(badge).monospacedDigit() }
+                if paused {
+                    Image(systemName: "pause.fill").imageScale(.small)
+                        .accessibilityLabel(Text("已暂停", bundle: .module))
+                }
             }
             .fixedSize().padding(.horizontal, 9).frame(height: 26)
             .foregroundStyle(selected == tool ? Color.accentColor : .primary)
@@ -100,11 +115,12 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
                 }
             } else {
                 HStack {
-                    Text(tool.rawValue).font(.headline)
+                    Text(LocalizedStringKey(tool.rawValue), bundle: .module).font(.headline)
                     Spacer()
                     closeButton
                 }
-                panel(tool, { selected = nil })
+                if tool == .queue, let messageQueue { messageQueue.id(ObjectIdentifier(messageQueue.state)) }
+                else { panel(tool, { selected = nil }) }
             }
         }
         .padding(14)
@@ -118,7 +134,7 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
 
     private var closeButton: some View {
         Button { selected = nil } label: { Image(systemName: "xmark") }
-            .buttonStyle(.plain).accessibilityLabel("关闭")
+            .buttonStyle(.plain).accessibilityLabel(Text("关闭", bundle: .module))
             .keyboardShortcut(.cancelAction)
     }
 

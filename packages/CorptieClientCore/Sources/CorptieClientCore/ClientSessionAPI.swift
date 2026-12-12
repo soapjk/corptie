@@ -338,6 +338,7 @@ public struct ClientSessionCapabilities: Decodable, Sendable {
     }
     public let executionWait: ExecutionWait?
     public let cancelQueuedMessage: Bool?
+    public let messageQueue: Bool?
     public let deleteUnreceivedMessage: Bool?
     public struct ImageUploads: Decodable, Sendable {
         public let version: Int
@@ -640,6 +641,25 @@ public struct ClientSessionAPI: Sendable {
     public func capabilities(sessionId: String) async throws -> ClientSessionCapabilities {
         try await read(transport.endpoint.request(path: ["client", "v1", "sessions", sessionId, "capabilities"]))
     }
+    public func messageQueue(sessionId: String, after: String? = nil) async throws -> ClientMessageQueuePage {
+        let query = after.map { [URLQueryItem(name: "after", value: $0)] } ?? []
+        let request = try transport.endpoint.request(path: ["client", "v1", "sessions", sessionId, "message-queue"], query: query)
+        let page: ClientMessageQueuePage = try await read(request)
+        if let after, page.next == after { throw ClientConnectionError.invalidResponse }
+        return page
+    }
+
+    public func setMessageQueuePaused(sessionId: String, paused: Bool, generation: Int) async throws -> ClientMessageQueueSummary {
+        struct Control: Encodable { let paused: Bool; let generation: Int }
+        var request = try transport.endpoint.request(path: ["client", "v1", "sessions", sessionId, "message-queue"])
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(Control(paused: paused, generation: generation))
+        let result: ClientMessageQueueSummary = try await read(request)
+        guard result.paused == paused else { throw ClientConnectionError.invalidResponse }
+        return try result.validated()
+    }
+
     public func cancelQueuedMessage(sessionId: String, taskId: String, endReceiptWait: Bool = false) async throws {
         struct Result: Decodable { let schemaVersion: Int; let status: String }
         var request = try transport.endpoint.request(path: ["client", "v1", "sessions", sessionId, "cancel-queued-message"])

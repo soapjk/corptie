@@ -627,6 +627,9 @@ export class TimelineReadRepository {
          FROM session_events
          WHERE session_id = ?
            ${hasBefore ? "AND sequence < ?" : ""}
+           AND (type<>'SessionUserMessageCreated' OR NOT EXISTS (
+             SELECT 1 FROM session_items i WHERE i.session_id=session_events.session_id
+               AND i.id=json_extract(session_events.payload_json,'$.message.id') AND i.queue_visibility>0))
            AND type IN (
              'user/message', 'assistant/message', 'SessionUserMessageCreated',
              'CodexThreadCompleted', 'TaskCompleted', 'AgentTurnCompleted'
@@ -638,17 +641,18 @@ export class TimelineReadRepository {
     ).map(sessionEventFromRow);
   }
 
-  getSessionItem(sessionId, itemId) {
-    return this.getSessionItems(sessionId, [itemId])[0] ?? null;
+  getSessionItem(sessionId, itemId, includePending = true) {
+    // Internal delivery, withdrawal and deletion commands need the stored row.
+    return this.getSessionItems(sessionId, [itemId], undefined, new Map(), includePending)[0] ?? null;
   }
 
-  getSessionItems(sessionId, ids, provider, turns = new Map()) {
+  getSessionItems(sessionId, ids, provider, turns = new Map(), includePending = false) {
     if (!ids.length) return [];
     const rows = this.selectAll(
       `SELECT id, turn_id, ${TURN_STATUS_COLUMN}, type, title, text, options_json,
               raw_metadata_json, binding_id, presentation_role, presentation_text,
               status, created_at
-       FROM session_items WHERE session_id = ? ${historyVisibility(this.getDatabase())} AND id IN (SELECT value FROM json_each(?))`,
+       FROM session_items WHERE session_id = ? ${historyVisibility(this.getDatabase(), "session_items", includePending)} AND id IN (SELECT value FROM json_each(?))`,
       [sessionId, JSON.stringify(ids)]
     );
     if (!rows.length) return [];

@@ -105,16 +105,17 @@ final class SessionLifecycleController {
 
     func interrupt(session: TaskSession, surface: SessionInterruptSurface) {
         guard stopRequests.begin(session) else { return }
-        let source = SessionInterruptSource.userAction(surface: surface)
+        guard let request = DesktopSessionSync.beginStop(session, surface: surface) else {
+            stopRequests.clear(session)
+            if session.executionTurn == nil { lastError = L10n("No active turn") }
+            return
+        }
         Task {
             do {
-                guard let turn = session.executionTurn?.turnId else {
-                    throw BackendError.message(L10n("No active turn"))
-                }
-                try await DesktopSessionSync.client().stop(turnID: turn, in: session.id, commandID: source.interactionId)
+                let receipt = try await DesktopSessionSync.client().stop(request)
                 guard stopRequests.contains(session) else { return }
                 stopRequests.acknowledge(session)
-                sendStatusMessage = L10n("Stop request acknowledged")
+                sendStatusMessage = L10n(receipt.alreadyEnded ? "Run ended and queue paused" : "Stop acknowledged and queue paused")
             } catch {
                 guard stopRequests.contains(session) else { return }
                 stopRequests.clear(session)

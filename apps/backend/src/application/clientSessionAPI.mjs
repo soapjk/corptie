@@ -40,7 +40,7 @@ export function approvalRequestIsCurrent(item, bindingId, input, source) {
 
 /** v1 text messaging + stop commands. Provider-neutral callbacks, durable at-most-once dispatch. */
 export class ClientSessionAPI {
-  constructor({ warmMessageSession = null, fork = null, preparations = null, providerSettings = null, chatManagement = null, chatCreation = null, searchPage = null, deleteUserMessage = null, cancelQueuedMessage = null, quickMessages = null, /* userMessageNavigation = null, */ messageStore, imageUploads = null, store, readWindow, send, stop, actions, resolveSession = id => id, readSession = null, composer = null, images = null, schedule = null, conversationCommands = null, taskCreation = null, projectDiscussion = null, markRead = null, readiness = null, usage = null, cachedAccountUsage = null, accountScope = null, entityCommands = null, respondToApproval = null, respondToUserInput = null, respondToSessionChannelRequest = null, onReceiptChanged = null, inspector = null, captureActiveMessageBinding = () => null, admitReliableMessage = null }) {
+  constructor({ holdLiveInterrupt = null, warmMessageSession = null, fork = null, preparations = null, providerSettings = null, chatManagement = null, chatCreation = null, searchPage = null, deleteUserMessage = null, cancelQueuedMessage = null, setMessageQueuePaused = null, quickMessages = null, /* userMessageNavigation = null, */ messageStore, imageUploads = null, store, readWindow, send, stop, actions, resolveSession = id => id, readSession = null, composer = null, images = null, schedule = null, conversationCommands = null, taskCreation = null, projectDiscussion = null, markRead = null, readiness = null, usage = null, cachedAccountUsage = null, accountScope = null, entityCommands = null, respondToApproval = null, respondToUserInput = null, respondToSessionChannelRequest = null, onReceiptChanged = null, inspector = null, captureActiveMessageBinding = () => null, admitReliableMessage = null }) {
     this.fork = fork;
     this.providerSettings = providerSettings;
     this.preparations = preparations;
@@ -48,6 +48,7 @@ export class ClientSessionAPI {
     this.chatCreation = chatCreation;
     this.deleteUserMessage = deleteUserMessage;
     this.cancelQueuedMessageHandler = cancelQueuedMessage;
+    this.setMessageQueuePausedHandler = setMessageQueuePaused;
     this.admitReliableMessage = admitReliableMessage;
     this.reliableMessagesInFlight = new Map();
     this.reliableAdmissions = new Map();
@@ -55,6 +56,7 @@ export class ClientSessionAPI {
     this.intentKeys = new Map();
     this.loadingIntentKeys = new Map();
     this.warmMessageSession = warmMessageSession;
+    this.holdLiveInterrupt = holdLiveInterrupt;
     this.captureActiveMessageBinding = captureActiveMessageBinding;
     if (!messageStore) throw new TypeError("ClientSessionAPI requires an asynchronous message Store.");
     this.messageStore = messageStore ?? store;
@@ -122,13 +124,33 @@ export class ClientSessionAPI {
     return { sessionId, session };
   }
 
-  async cancelQueuedMessage(identity, id, input) {
+  async messageQueue(identity, id, after) {
+    const { sessionId } = await this.session(id);
+    if (!this.messageStore.readMessageQueue) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
+    if (after != null && (typeof after !== "string" || !after.trim() || after.length > 512))
+      throw deviceError("INVALID_TASK_ID", 400);
+    return this.messageStore.readMessageQueue(sessionId, after);
+  }
+
+  async setMessageQueuePaused(identity, id, input, revalidate) {
+    const { sessionId } = await this.session(id);
+    if (!this.setMessageQueuePausedHandler) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
+    if (typeof input?.paused !== "boolean" || !Number.isSafeInteger(input.generation) || input.generation < 0)
+      throw deviceError("INVALID_REQUEST", 400);
+    revalidate?.();
+    const state = await this.setMessageQueuePausedHandler(sessionId, input.paused, input.generation);
+    if (state.paused !== input.paused) throw deviceError("MESSAGE_QUEUE_CHANGED", 409);
+    return state;
+  }
+
+  async cancelQueuedMessage(identity, id, input, revalidate) {
     const { sessionId } = await this.session(id);
     if (!this.cancelQueuedMessageHandler) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
     if (typeof input?.taskId !== "string" || !input.taskId.trim() || input.taskId.length > 512) {
       throw deviceError("INVALID_TASK_ID", 400);
     }
     try {
+      revalidate?.();
       await this.cancelQueuedMessageHandler(sessionId, input.taskId, input.action === "end-receipt-wait");
     } catch (error) {
       if (error?.code === "SESSION_BUSY") throw deviceError("MESSAGE_NOT_QUEUED", 409);
@@ -526,6 +548,7 @@ export class ClientSessionAPI {
       switchModel: actions.switchModel ?? { available: false },
       switchReasoning: actions.switchReasoning ?? { available: false },
       cancelQueuedMessage: Boolean(this.cancelQueuedMessageHandler),
+      messageQueue: Boolean(this.setMessageQueuePausedHandler && this.cancelQueuedMessageHandler),
       deleteUnreceivedMessage: Boolean(this.deleteUserMessage),
       sendImages: sendImages,
       imageUploads: this.admitReliableMessage && sendImages ? imageUploadPolicy : null,
@@ -834,7 +857,10 @@ export class ClientSessionAPI {
         await this.send(sessionId, { text: input.text, ...(attachments.length ? { images: attachments } : {}),
           ...(mentions.length ? { mentions } : {}) }, commandSource);
       }
-      else await this.stop(sessionId, commandSource);
+      else await this.stop(sessionId, commandSource, {
+        expectedTurnId: resolved.session.executionTurn?.turnId ?? resolved.session.external?.activeTurnId,
+        expectedBindingId: resolved.session.executionTurn?.bindingId
+      });
       await this.update(identity.deviceId, input.requestId, kind === "send" ? "accepted" : "stop_requested", null);
     } catch {
       // Failure can occur after side effects. Never auto-replay an uncertain command.

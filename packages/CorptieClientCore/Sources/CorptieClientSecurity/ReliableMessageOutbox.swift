@@ -118,6 +118,18 @@ public actor ReliableMessageOutbox {
         return deliveryRecords
     }
 
+    /// A stop without a confirmed pause must not release a later local
+    /// submission on foreground/reconnect. Only the encrypted status changes.
+    public func requireConfirmationForUnsent(serverID: String, deviceID: String, displaySessionID: String) throws {
+        for var record in try pendingRecords(serverID: serverID, deviceID: deviceID)
+        where record.displaySessionID == displaySessionID && record.state == .waiting
+            && record.authoritativeMessageID == nil && record.submissionStartedAt == nil {
+            record.state = .rejected
+            record.errorCode = "QUEUE_PAUSE_UNCONFIRMED"
+            try save(record)
+        }
+    }
+
     public func resumeFailedMessage(serverID: String, deviceID: String, sessionID: String,
                                     messageID: String) throws -> ReliableOutgoingMessage? {
         guard var message = try pendingRecords(serverID: serverID, deviceID: deviceID).first(where: {

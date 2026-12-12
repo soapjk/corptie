@@ -51,7 +51,7 @@ export class TimelineMutationRepository {
     const rawMetadataJSON = typeof item.rawMetadataJSON === "string" ? item.rawMetadataJSON : null;
     // Indexed reads only for user-message writes, never model streaming tokens.
     const previousUserItem = item.type === "userMessage"
-      ? this.selectOne("SELECT type, text, status, presentation_role, raw_metadata_json FROM session_items WHERE session_id=? AND id=?", [sessionId, item.id]) : null;
+      ? this.selectOne("SELECT type, text, status, queue_visibility, presentation_role, raw_metadata_json FROM session_items WHERE session_id=? AND id=?", [sessionId, item.id]) : null;
     // A withdrawn placeholder cannot be resurrected by stale status/echo writes.
     if (parseJson(previousUserItem?.raw_metadata_json, null)?.withdrawnMessage) return false;
     // Provider status/echo projections are not authority to remove durable
@@ -71,8 +71,8 @@ export class TimelineMutationRepository {
     this.db.run(
       `INSERT INTO session_items (
         id, session_id, turn_id, turn_status, type, title, text, options_json, raw_metadata_json,
-        binding_id, presentation_role, presentation_text, status, created_at, logical_session_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        binding_id, presentation_role, presentation_text, status, created_at, logical_session_id, queue_visibility
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(session_id, id) DO UPDATE SET
         logical_session_id=COALESCE(session_items.logical_session_id,excluded.logical_session_id),
         created_at=CASE WHEN excluded.type='coordinationProgress' THEN excluded.created_at ELSE session_items.created_at END,
@@ -114,7 +114,8 @@ export class TimelineMutationRepository {
         item.presentationText || null,
         item.status || null,
         createdAt,
-        item.logicalSessionId ?? null
+        item.logicalSessionId ?? null,
+        item.queuePending === true ? 1 : 0
       ]
     );
     const changed = this.db.getRowsModified() > 0;
@@ -123,7 +124,7 @@ export class TimelineMutationRepository {
       this.scheduleSave();
       this.onProjectionChanged?.(sessionId, item);
       const nextUserItem = item.type === "userMessage"
-        ? this.selectOne("SELECT type, text, status, presentation_role, raw_metadata_json FROM session_items WHERE session_id=? AND id=?", [sessionId, item.id]) : null;
+        ? this.selectOne("SELECT type, text, status, queue_visibility, presentation_role, raw_metadata_json FROM session_items WHERE session_id=? AND id=?", [sessionId, item.id]) : null;
       this.notifyTimelineDirty(sessionId, { quickMessagesChanged:
         quickMessageContribution(previousUserItem) !== quickMessageContribution(nextUserItem) });
     }
@@ -247,10 +248,10 @@ export class TimelineMutationRepository {
     }
     const pageLimit = Math.max(1, Math.min(500, Number(limit) || 200));
     const rows = this.selectAll(
-      `SELECT revision, item_id, operation, changed_at
-       FROM session_timeline_change_log
-       WHERE session_id = ? AND revision > ?
-       ORDER BY revision ASC LIMIT ?`,
+      `SELECT c.revision, c.item_id, CASE WHEN i.queue_visibility>0 THEN 'delete' ELSE c.operation END AS operation, c.changed_at
+       FROM session_timeline_change_log c LEFT JOIN session_items i ON i.id=c.item_id AND i.session_id=c.session_id
+       WHERE c.session_id = ? AND c.revision > ?
+       ORDER BY c.revision ASC LIMIT ?`,
       [sessionId, after, pageLimit]
     );
     if (rows.length === 0) {
@@ -268,7 +269,7 @@ export class TimelineMutationRepository {
         itemId: row.item_id,
         operation: row.operation,
         item: row.operation === "upsert"
-          ? this.getSessionItem(sessionId, row.item_id)
+          ? this.getSessionItem(sessionId, row.item_id, false)
           : null,
         changedAt: row.changed_at
       }))

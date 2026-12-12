@@ -34,7 +34,7 @@ public struct SessionSyncCache: Sendable {
             let box = try AES.GCM.SealedBox(combined: Data(contentsOf: url))
             let data = try AES.GCM.open(box, using: key, authenticating: Data(url.lastPathComponent.utf8))
             let checkpoint = try JSONDecoder().decode(SessionSyncCheckpoint.self, from: data)
-            guard checkpoint.sessionID == id else { return nil }
+            guard checkpoint.sessionID == id, checkpoint.queueFormat == 1 else { return nil }
             return try SessionSyncProjection(checkpoint: checkpoint)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return nil }
     }
@@ -82,4 +82,6 @@ struct SessionSyncCheckpoint: Codable, Sendable {
     let latestFinishedTurnID: String?
     let before: String?
     let deleted: Set<String>
+    var messageQueue: ClientMessageQueueSummary? = nil
+    var queueFormat: Int? = nil
 }

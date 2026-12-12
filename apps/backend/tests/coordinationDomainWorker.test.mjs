@@ -177,3 +177,54 @@ test("startup mailbox discovery consumes recovery and dispatch pages without ano
   assert.deepEqual(cursors, [[0,0],[0,100],[101,0]]);
   assert.deepEqual(ids, ["first","last"]);
 });
+
+test("paused task requests survive restart, respect budget and start in order without affecting mailbox work",async t=>{
+  const f=await fixture(t);
+  const sessionId="provider:one",logical="logical:one";
+  const ref=await f.port.readCoordinationRequestReference(logical);
+  const binding=f.seed.getLogicalSession(logical).activeBinding;
+  const admit=async name=>{
+    const messageId="operation:"+name,source={type:"desktop",messageId};
+    const message={text:name,images:[]};
+    const result=await f.port.admitUserMessage({sessionId,agentId:"agent:one",binding,
+      messageId,deliveryId:"delivery:"+name,text:name,source,content:message,createdAt:new Date().toISOString()});
+    return (await f.port.command("coordinationRequestAdmit",[ref,message,source,result.delivery,result.task])).request_id;
+  };
+  const prepare=id=>f.port.command("coordinationRequestPrepareRun",[id]);
+  const cancel=id=>f.port.command("coordinationRequestCancel",[logical,id,true]);
+  await f.port.setMessageQueuePaused(sessionId,true,0);
+  const b=await admit("B"), c=await admit("C");
+  const ordinary=await f.port.admitUserMessage({sessionId,agentId:"agent:one",binding,
+    messageId:"operation:C2",deliveryId:"delivery:C2",text:"C2",source:{type:"desktop"},
+    content:{text:"C2",images:[]},createdAt:new Date().toISOString()});
+  const d=await admit("D");
+  assert.equal((await f.port.readMessageQueue(sessionId)).count,4);
+  assert.equal(await prepare(c),null);
+  assert.equal((await cancel(b)).status,"cancelled");
+  await assert.rejects(cancel(b),{code:"SESSION_BUSY"});
+  const queued=await f.port.readMessageQueue(sessionId);
+  assert.deepEqual(queued.items.map(item=>item.text),["C","C2","D"]);
+  assert.equal((await f.port.getCoordinationRequestForUserOperation("operation:C")).request_id,c);
+  await f.restart();
+  assert.deepEqual(await f.port.readMessageQueue(sessionId),queued);
+  await f.port.command("sessionMailboxEnqueueExternalOperation",mailInput("operation:mail"));
+  assert.equal(f.seed.claimAgentTask("operation:mail").status,"running");
+  f.seed.updateAgentTask("operation:mail",{status:"completed"});
+  f.seed.db.run(`INSERT INTO verification_budgets(instruction_id,task_id,session_id,limit_count,created_at,enabled,pause_reason)
+    VALUES('budget',?,?,1,?,1,'budget')`,[f.task.id,logical,new Date().toISOString()]);
+  await f.port.setMessageQueuePaused(sessionId,false,1);
+  assert.equal(await prepare(c),null);
+  f.seed.db.run("UPDATE verification_budgets SET pause_reason=NULL WHERE instruction_id='budget'");
+  assert.equal(await prepare(d),null);
+  assert.equal((await f.port.decideRuntimeQueueOperation(ordinary.task)).decision.code,"MESSAGE_QUEUE_PREDECESSOR");
+  assert.equal((await prepare(c)).row.message_id,"operation:C");
+  assert.equal(await prepare(d),null);
+  assert.equal((await f.port.cancelQueuedUserMessage({sessionId,taskId:ordinary.task.taskId})).status,"cancelled");
+  const effects=await f.port.readPendingCoordinationEffects({kinds:["coordination.request"]});
+  assert.ok(effects.some(row=>row.input.requestId===d));
+  await assert.rejects(cancel(c),{code:"SESSION_BUSY"});
+  assert.equal((await prepare(d)).row.message_id,"operation:D");
+  assert.equal((await f.port.readMessageQueue(sessionId)).count,0);
+  assert.deepEqual((await f.port.readSessionSync(sessionId,null)).page.items
+    .filter(i=>i.type==="userMessage").map(i=>i.id),["operation:C","operation:D"]);
+});

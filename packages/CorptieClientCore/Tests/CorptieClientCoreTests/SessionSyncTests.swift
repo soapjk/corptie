@@ -175,6 +175,92 @@ struct SessionSyncTests {
         await client.shutdown()
     }
 
+    @Test func stopPrecedesPendingSendsAcrossAliasesAndReconnect() async throws {
+        let first = TestSessionSocket(), second = TestSessionSocket()
+        let pool = SocketPool([first, second])
+        let client = SessionSyncClient(connect: { try await pool.open() }, history: { _, _ in throw CancellationError() })
+        let page = await client.openSession("s")
+        _ = try await first.handshake()
+        let gate = client.stopGate
+        let request = try #require(gate.begin(sessionID: "s", logicalID: "logical", turnID: "A",
+                                              bindingID: "binding", commandID: "stop-A"))
+        #expect(gate.holds("s") && gate.holds("logical"))
+        #expect(gate.begin(sessionID: "logical", turnID: "A") == nil)
+        let held = Task { try await client.send(.init(text: "B", clientMessageID: "id-B"),
+                                               to: "logical", commandID: "cmd-B") }
+        let unrelated = Task { try await client.send(.init(text: "other", clientMessageID: "id-other"),
+                                                    to: "other", commandID: "cmd-other") }
+        var outgoing = first.outgoing.stream.makeAsyncIterator()
+        #expect(await outgoing.next()?["commandId"].text == "cmd-other")
+        first.push(["type": .string("receipt"), "commandId": .string("cmd-other"), "status": .string("accepted")])
+        #expect(try await unrelated.value.status == "accepted")
+        let stop = Task { try await client.stop(request) }
+        let original = try #require(await outgoing.next())
+        #expect(original["operation"].text == "interrupt")
+        #expect(original["params"]["bindingId"].text == "binding")
+        #expect(original["params"]["turnId"].text == "A")
+        first.close()
+        _ = try await second.handshake()
+        var reconnected = second.outgoing.stream.makeAsyncIterator()
+        #expect(await reconnected.next()?["commandId"].text == "stop-A")
+        let queue = try json(#"{"schemaVersion":1,"generation":1,"revision":3,"paused":true,"count":2}"#)
+        second.push(["type": .string("receipt"), "commandId": .string("stop-A"), "sessionId": .string("s"),
+                     "turnId": .string("A"), "status": .string("accepted"), "messageQueue": queue])
+        #expect(try await stop.value.messageQueue?.paused == true)
+        #expect(!gate.holds("logical"))
+        var updates = page.updates.makeAsyncIterator()
+        while let update = await updates.next() {
+            if update.messageQueue?.paused == true {
+                #expect(update.messageQueue?.count == 2)
+                #expect(update.revision == nil)
+                #expect(update.messages.isEmpty)
+                break
+            }
+        }
+        let sent = try #require(await reconnected.next())
+        #expect(sent["commandId"].text == "cmd-B")
+        #expect(sent["params"]["clientMessageId"].text == "id-B")
+        second.push(["type": .string("receipt"), "commandId": .string("cmd-B"), "status": .string("accepted")])
+        #expect(try await held.value.status == "accepted")
+        await page.close()
+        await client.shutdown()
+    }
+
+    @Test(arguments: [false, true])
+    func rejectedStopReportsQueueOutcomeAndGuardsUnsubmittedFrames(paused: Bool) async throws {
+        let socket = TestSessionSocket()
+        let client = SessionSyncClient(connect: { socket }, history: { _, _ in throw CancellationError() })
+        let page = await client.openSession("s")
+        _ = try await socket.handshake()
+        let request = try #require(client.stopGate.begin(sessionID: "s", turnID: "A", commandID: "stop"))
+        let held = Task { try await client.send(.init(text: "C", clientMessageID: "id-C"), to: "s", commandID: "C") }
+        var outgoing = socket.outgoing.stream.makeAsyncIterator()
+        let stop = Task { try await client.stop(request) }
+        #expect(await outgoing.next()?["commandId"].text == "stop")
+        var reply: [String: SyncValue] = ["type": .string("receipt"), "commandId": .string("stop"),
+            "status": .string("rejected"), "error": .object(["code": .string("SESSION_INTERRUPT_TIMEOUT"),
+                "message": .string("停止超时"), "retryable": .bool(false)])]
+        if paused {
+            reply["messageQueue"] = try json(#"{"schemaVersion":1,"generation":1,"revision":1,"paused":true,"count":0}"#)
+        }
+        socket.push(reply)
+        do { _ = try await stop.value; Issue.record("Timeout is not a successful interruption") }
+        catch let failure as SessionStopFailure {
+            #expect(failure.code == "SESSION_INTERRUPT_TIMEOUT")
+            #expect((failure.messageQueue?.paused == true) == paused)
+        }
+        if paused {
+            #expect(await outgoing.next()?["commandId"].text == "C")
+            socket.push(["type": .string("receipt"), "commandId": .string("C"), "status": .string("accepted")])
+            #expect(try await held.value.status == "accepted")
+        } else {
+            do { _ = try await held.value; Issue.record("No pause acknowledgement") }
+            catch let failure as ClientServiceFailure { #expect(failure.code == "QUEUE_PAUSE_UNCONFIRMED") }
+        }
+        await page.close()
+        await client.shutdown()
+    }
+
     @Test func lostReceiptEndsTheSendWithoutReplayingOnReconnect() async throws {
         let first = TestSessionSocket(), second = TestSessionSocket()
         let pool = SocketPool([first, second])

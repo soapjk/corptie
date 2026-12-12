@@ -1,3 +1,4 @@
+import { isUserConversation } from "../application/conversationMessage.mjs";
 import { directUserMessageEvidenceForEvent } from "../application/directUserMessageEvidence.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { isDirectUserMessageSource } from "../application/directUserTaskCreationAuthorization.mjs";
@@ -62,7 +63,9 @@ export function createUserMessageDelivery(store, {
       kind: "user",
       priority,
       text,
-      source: { ...source, messageId, deliveryId, ...(dispatchStartedAt && { runtimeDispatchAttempted: true }) },
+      source: { ...source, messageId, deliveryId,
+        ...(content?.images?.length && !source.messageContent ? {messageContent:content} : {}),
+        ...(dispatchStartedAt && { runtimeDispatchAttempted: true }) },
       localVisibility: "normal",
       createdAt
     }, dispatchStartedAt).task;
@@ -105,6 +108,7 @@ export function createUserMessageDelivery(store, {
             commandId: source.syncCommandId, clientMessageId: source.syncClientMessageId
           })
         }) : null,
+        queuePending: !dispatchStartedAt && isUserConversation(work),
         status: dispatchStartedAt ? "dispatching" : "queued",
         createdAt
       });

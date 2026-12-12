@@ -23,8 +23,28 @@
         }
       }
     },
+    "messageQueue": {
+      "type": "object",
+      "required": ["schemaVersion", "count", "paused", "revision", "generation"],
+      "properties": {
+        "schemaVersion": {"const": 1},
+        "count": {"type":"integer", "minimum":0},
+        "revision": {"type":"integer", "minimum":0},
+        "generation": {"type":"integer", "minimum":0},
+        "paused": {"type":"boolean"}
+      }
+    },
     "operation": {
       "oneOf": [
+        {
+          "type": "object",
+          "required": ["op","messageQueue"],
+          "properties": {
+            "op": {"const": "queue.update"},
+            "messageQueue": {"$ref": "#/$defs/messageQueue"},
+            "hiddenItemId": {"type":"string", "minLength":1}
+          }
+        },
         {
           "type": "object",
           "required": [
@@ -331,6 +351,7 @@
         "type": {
           "const": "subscribe"
         },
+        "messageQueue": {"type": "boolean"},
         "subscriptionId": {
           "type": "string",
           "minLength": 1
@@ -529,6 +550,8 @@
             "rejected"
           ]
         },
+        "messageQueue": {"$ref": "#/$defs/messageQueue"},
+        "alreadyEnded": {"type": "boolean"},
         "error": {
           "$ref": "#/$defs/error"
         }
@@ -686,7 +709,8 @@
           "pattern": "^(0|[1-9][0-9]*)$"
         },
         "page": {
-          "type": "object"
+          "type": "object",
+          "properties": {"messageQueue": {"$ref": "#/$defs/messageQueue"}}
         }
       }
     }

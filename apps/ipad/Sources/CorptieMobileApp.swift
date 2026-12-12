@@ -1211,7 +1211,7 @@ struct ConversationView: View {
 
     private func stopCurrentSession() {
         guard let turn = workspace.syncActiveTurnID else { return }
-        Task { await workspace.interruptPage(connection, sessionID: sessionID, turnID: turn) }
+        workspace.interruptPage(connection, sessionID: sessionID, turnID: turn)
     }
 
     private var composer: some View {

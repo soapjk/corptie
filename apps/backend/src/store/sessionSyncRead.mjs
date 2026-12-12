@@ -1,3 +1,4 @@
+import { queueSummary } from "./messageQueue.mjs";
 import { DEFAULT_SESSION_HISTORY_WINDOW } from "../application/sessionHistoryWindow.mjs";
 import { supportsMessageAppend } from "../contracts/sessionSyncWire.mjs";
 import { publicClientMessage } from "../application/publicClientMessage.mjs";
@@ -73,22 +74,27 @@ function legacyFinish(item) {
 
 export function readSessionSync(store, sessionId, after) {
   const head = store.selectOne(`SELECT CAST(COALESCE((SELECT MAX(revision) FROM session_sync_changes
-    WHERE session_id=s.id),0) AS TEXT) AS revision FROM sessions s
+    WHERE session_id=s.id),0) AS TEXT) AS revision, q.revision AS queue_revision, q.pending_count, q.paused, q.generation
+    FROM sessions s LEFT JOIN session_message_queues q ON q.session_id=s.id
     WHERE s.id=? AND s.deleted_at IS NULL AND s.archived=0`, [sessionId]);
   if (!head) throw Object.assign(new Error("Session unavailable"), {code: "SESSION_NOT_AVAILABLE"});
   const {revision} = head;
   if (revision === after) return { revision };
+  const messageQueue = queueSummary({ ...head, revision:head.queue_revision });
   if (after != null && BigInt(after) < BigInt(revision) && BigInt(revision) - BigInt(after) <= 512n) {
-    const rows = store.selectAll(`SELECT CAST(revision AS TEXT) AS cursor,kind,object_id,binding_id FROM session_sync_changes
-      WHERE session_id=? AND revision>CAST(? AS INTEGER) ORDER BY revision`, [sessionId, after]);
+    const rows = store.selectAll(`SELECT CAST(c.revision AS TEXT) AS cursor,
+      CASE WHEN i.queue_visibility>0 THEN 'queue' ELSE c.kind END AS kind,c.object_id,c.binding_id
+      FROM session_sync_changes c LEFT JOIN session_items i
+        ON c.kind='item' AND i.session_id=c.session_id AND i.id=c.object_id
+      WHERE c.session_id=? AND c.revision>CAST(? AS INTEGER) ORDER BY c.revision`, [sessionId, after]);
     if (rows.length && BigInt(rows[0].cursor) === BigInt(after) + 1n) {
       const changes = [];
-      const turnIds = [...new Set(rows.filter(row => row.kind !== "item").map(row => row.object_id))];
+      const turnIds = [...new Set(rows.filter(row => row.kind === "turn").map(row => row.object_id))];
       const turns = turnIds.length ? store.selectAll(`SELECT * FROM session_turns WHERE session_id=?
         AND turn_id IN (SELECT value FROM json_each(?))`, [sessionId, JSON.stringify(turnIds)]) : [];
       const turnKey = (binding, id) => JSON.stringify([binding, id]);
       const byTurn = new Map(turns.map(turn => [turnKey(turn.binding_id, turn.turn_id), turn]));
-      const provider = store.getSession(sessionId)?.external?.provider ?? "";
+      const provider = rows.some(row => row.kind !== "queue") ? store.getSession(sessionId)?.external?.provider ?? "" : "";
       const items = new Map();
       let bytes = 0;
       const baseline = {};
@@ -101,12 +107,14 @@ export function readSessionSync(store, sessionId, after) {
           ids.delete(null);
           const missing = [...ids].filter(id => !items.has(id));
           for (const id of missing) items.set(id, null);
-          const fetched = store.timelineReadRepository.getSessionItems(sessionId, missing, provider, byTurn);
+          const fetched = missing.length ? store.timelineReadRepository.getSessionItems(sessionId, missing, provider, byTurn) : [];
           for (const item of fetched) items.set(item.id, item);
         }
         const ops = [];
         const id = row.object_id;
-        if (row.kind === "item") {
+        if (row.kind === "queue") {
+          ops.push({ op:"queue.update", messageQueue, ...(id && { hiddenItemId:id }) });
+        } else if (row.kind === "item") {
           const item = items.get(id);
           ops.push(item ? itemOperation(item) : { op: "timeline.delete", itemId: id });
           const legacy = item && legacyFinish(item);
@@ -151,7 +159,7 @@ export function readSessionSync(store, sessionId, after) {
     items.push(item);
   }
   items.reverse();
-  return { revision, page: { items,
+  return { revision, page: { items, messageQueue,
     nextBefore: items.length < window.items.length ? items[0].id : window.hasEarlier ? window.authoritativeItemIds?.[0] ?? window.items[0]?.id : null,
     execution: { activeTurnId: active ?? null, turns: [...legacy.map(op => ({...op, status: op.outcome})), ...snapshots] } } };
 }

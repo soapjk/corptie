@@ -37,7 +37,10 @@ export function getSessionReferenceData(store, requestedSessionId, { includeRead
 
 export function getCoordinationRequestForUserOperation(store, taskId) {
   if (isMainThread) throw new Error("Message coordination reads require a database Worker.");
-  return store.selectOne("SELECT request_id,main_session_id FROM coordination_requests WHERE operation_id=?", [taskId]);
+  return store.selectOne("SELECT r.request_id,r.main_session_id FROM agent_operations o " +
+    "JOIN logical_sessions l ON l.legacy_session_id=o.session_id " +
+    "JOIN coordination_requests r ON r.main_session_id=l.logical_session_id AND r.message_id=o.task_id " +
+    "WHERE o.task_id=? AND r.operation_id=o.task_id", [taskId]);
 }
 
 export function getHistoricalSessionReferenceData(store, sessionId, bindingId) {

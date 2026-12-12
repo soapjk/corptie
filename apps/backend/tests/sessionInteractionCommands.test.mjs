@@ -37,6 +37,7 @@ function fixture(options = {}) {
       sessionId: "stored", logicalSessionId: "logical", bindingId: "binding",
       providerId: "test", providerSessionId: "native", routingVersion: 1, metadata: { session }
     }),
+    pauseForUserInterrupt: async () => ({schemaVersion: 1, paused: true, count: 0, generation: 1, revision: 1}),
     sessionApplicationService: service,
     providerEventIngestion: { ingestObservation: (_, event) => {
       calls.push(["ingest", event]);
@@ -117,7 +118,8 @@ test("stop timeout is bounded and late acknowledgement cannot fabricate cancella
   const f = fixture({ interruptTimeoutMs: 10 });
   let finish;
   f.service.interrupt = () => new Promise(resolve => { finish = resolve; });
-  await assert.rejects(f.commands.interruptUnifiedSession("public"), { code: "SESSION_INTERRUPT_TIMEOUT" });
+  await assert.rejects(f.commands.interruptUnifiedSession("public"), error =>
+    error.code === "SESSION_INTERRUPT_TIMEOUT" && error.messageQueue?.paused === true);
   finish(f.session);
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(f.calls, []);
@@ -221,20 +223,49 @@ test("desktop and paired child discard decisions bypass Provider approval and pr
   assert.equal(calls[1].source.deviceId, "phone");
 });
 
-test("50 concurrent stops share the native request while persistence is blocked", async () => {
+test("failed pause and stale targets never issue a stop, internal interrupts never pause the user queue", async () => {
+  const calls = [];
+  const f = fixture({
+    pauseForUserInterrupt: async () => { calls.push("pause"); throw new Error("write failed"); },
+    onInterruptRequested: ({reason}) => calls.push(reason),
+    sessionApplicationService: {interrupt: async () => { calls.push("interrupt"); return {}; }}
+  });
+  const stop = options => f.commands.interruptUnifiedSession("public", {type:"desktop"}, options);
+  await assert.rejects(stop({expectedBindingId:"stale"}), {code:"SESSION_INTERRUPT_TARGET_CHANGED"});
+  await assert.rejects(stop({expectedTurnId:"stale"}), {code:"SESSION_INTERRUPT_TARGET_CHANGED"});
+  assert.deepEqual(calls, []);
+  await assert.rejects(stop({expectedTurnId:"turn"}), {code:"QUEUE_PAUSE_UNCONFIRMED"});
+  assert.deepEqual(calls, ["pause"]);
+  for (const reason of ["child_instruction_replaced", "verification_budget_exhausted", "user_input_answer", "parent_user_interrupt"]) {
+    calls.length = 0;
+    await stop({reason});
+    assert.deepEqual(calls.sort(), [reason,"interrupt"].sort());
+  }
+  f.session.external.activeTurnId = null;
+  await assert.rejects(stop({}), {code:"NO_ACTIVE_RUN"});
+});
+
+test("50 concurrent stops share one durable pause and one native interrupt without awaiting unrelated cleanup", async () => {
   const target = { sessionId: "stored", logicalSessionId: "logical", providerSessionId: "native",
     providerId: "test", bindingId: "b", turnId: "t", routingVersion: 1 };
-  let sent = 0, release;
+  let sent = 0, pauses = 0, release;
+  const pause = Promise.withResolvers(), entered = Promise.withResolvers();
   const f = fixture({
+    pauseForUserInterrupt: async observed => { assert.equal(observed,target); pauses++; return pause.promise; },
     liveInterruptTarget: () => target, store: {}, onInterruptRequested: () => new Promise(() => {}),
     sessionApplicationService: { interrupt: async (_id, context) => {
       assert.equal(context.expectedExecution, target);
       sent++;
+      entered.resolve();
       return new Promise(resolve => { release = resolve; });
     } }
   });
   const options = { expectedBindingId: "b", expectedTurnId: "t", ackOnly: true };
   const stops = Array.from({length: 50}, () => f.commands.interruptUnifiedSession("logical", {}, options));
+  assert.equal(pauses, 1);
+  assert.equal(sent, 0);
+  pause.resolve({paused:true});
+  await entered.promise;
   assert.equal(sent, 1);
   release(null);
   await Promise.all(stops);
