@@ -30,27 +30,13 @@ final class SoftwareUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
             }
         }
 
-        static func initial(info: [String: Any], isDevelopment: Bool) -> Self {
-            guard !isDevelopment, info["CFBundleIdentifier"] as? String == "com.corptie.mac" else {
-                return .development
+        static func initial(_ configuration: SoftwareUpdateConfiguration) -> Self {
+            switch configuration {
+            case .configured: .ready
+            case .development, .unsupportedBundle: .development
+            case .notConfigured: .unconfigured
+            case .missingFeedURL, .invalidFeedURL, .missingPublicKey, .invalidPublicKey: .invalidConfiguration
             }
-            if info["SUFeedURL"] == nil && info["SUPublicEDKey"] == nil { return .unconfigured }
-            guard let feed = info["SUFeedURL"] as? String,
-                  let url = URL(string: feed, encodingInvalidCharacters: false),
-                  url.scheme?.lowercased() == "https", url.host?.isEmpty == false,
-                  url.user == nil, url.password == nil, url.fragment == nil,
-                  let key = info["SUPublicEDKey"] as? String, validKeyEncoding(key)
-            else { return .invalidConfiguration }
-            return .ready
-        }
-
-        private static func validKeyEncoding(_ key: String) -> Bool {
-            guard var bytes = Data(base64Encoded: key), bytes.count == 32,
-                  bytes.base64EncodedString() == key else { return false }
-            // The top bit is the sign of x. Reject noncanonical y and 0, ±1.
-            bytes[31] &= 0x7f
-            if bytes[0] <= 1 && bytes.dropFirst().allSatisfy({ $0 == 0 }) { return false }
-            return bytes[31] != 0x7f || bytes[0] < 0xec || bytes[1..<31].contains(where: { $0 != 0xff })
         }
 
         func finishing(with error: Error?) -> Self {
@@ -99,6 +85,7 @@ final class SoftwareUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
     private let feed: String?
     private let version: String
     private let build: String
+    let configurationStatus: SoftwareUpdateConfiguration
     @Published private(set) var state: State
     @Published private(set) var canCheckForUpdates = false
     @Published private(set) var automaticallyChecksForUpdates = false
@@ -108,7 +95,11 @@ final class SoftwareUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
         feed = info["SUFeedURL"] as? String
         version = (info["CFBundleShortVersionString"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         build = (info["CFBundleVersion"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        state = State.initial(info: info, isDevelopment: isDevelopment)
+        configurationStatus = .resolve(
+            isDevelopment: isDevelopment, bundleIdentifier: info["CFBundleIdentifier"] as? String,
+            feedURL: info["SUFeedURL"], publicKey: info["SUPublicEDKey"]
+        )
+        state = .initial(configurationStatus)
     }
 
     var versionLabel: String {
