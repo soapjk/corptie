@@ -54,15 +54,8 @@ struct ConsoleSessionCardSurface: ViewModifier {
     let open: () -> Void
     @State private var isHovering = false
 
-    private var shadowColor: Color {
-        Self.shadowColor(selected: isSelected || position.rootID.map(selectedAncestors.contains) == true,
-                         hovered: position.hover.map { $0.rowID != nil } ?? isHovering)
-    }
-
     static func shadowColor(selected: Bool, hovered: Bool) -> Color {
-        if selected { return Color(red: 0.04, green: 0.42, blue: 0.20).opacity(0.95) }
-        if hovered { return Color(red: 0.32, green: 0.77, blue: 0.43).opacity(0.85) }
-        return .black.opacity(0.16)
+        ProjectOutlineSessionCard.shadowColor(selected: selected, hovered: hovered)
     }
 
     private func setHover(_ hovered: Bool) {
@@ -76,27 +69,13 @@ struct ConsoleSessionCardSurface: ViewModifier {
     @Environment(\.consoleCardPosition) private var position
 
     func body(content: Content) -> some View {
-        let top: CGFloat = position.depth == 0 ? 6 : 0
-        let bottom: CGFloat = position.endsGroup ? 6 : 0
-        let shape = UnevenRoundedRectangle(topLeadingRadius: top, bottomLeadingRadius: bottom,
-                                           bottomTrailingRadius: bottom, topTrailingRadius: top)
         content
             .padding(.leading, CGFloat(min(position.depth, 4)) * 12)
             .environment(\.consoleSessionCardHandlesFeedback, true)
-            .background {
-                shape.fill(.white)
-                    .shadow(color: shadowColor, radius: 2, y: 1)
-                    .contentShape(shape)
-                    .onTapGesture(perform: open)
-                    .accessibilityHidden(true)
-            }
-            .contentShape(shape)
             .onHover(perform: setHover)
-            .padding(.top, top > 0 ? ConsoleSessionItemLayout.cardVerticalInset : 0)
-            .padding(.bottom, bottom > 0 ? ConsoleSessionItemLayout.cardVerticalInset : 0)
-            .padding(.horizontal, 3)
-            .clipped()
-            .padding(.horizontal, -3)
+            .modifier(ProjectOutlineSessionCard(startsGroup: position.depth == 0, endsGroup: position.endsGroup,
+                selected: isSelected || position.rootID.map(selectedAncestors.contains) == true,
+                hovered: position.hover.map { $0.rowID != nil } ?? isHovering, open: open))
             .onDisappear { setHover(false) }
     }
 }

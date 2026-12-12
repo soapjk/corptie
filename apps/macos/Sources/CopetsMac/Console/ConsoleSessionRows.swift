@@ -250,13 +250,6 @@ struct ConsoleSessionListItem: View {
                  showsProject: projectName != nil, discussionBranch: session?.external?.workspace?.branchName)
     }
 
-    private var titleLabel: some View {
-        Text(title)
-            .font(WorkbenchTypography.font(for: .navigation))
-            .fontWeight(.semibold)
-            .truncationMode(.tail)
-    }
-
     private var identity: SessionTitleIdentity? {
         session.map {
             SessionTitleIdentity.resolve(.init(session: $0), roles: AppStateStore.shared.state.roles,
@@ -267,16 +260,6 @@ struct ConsoleSessionListItem: View {
     @ViewBuilder private var roleAvatar: some View {
         if let identity, let roleID = identity.roleID {
             SessionRoleAvatar(identity: identity, roleID: roleID, size: 14)
-        }
-    }
-
-    private func chatRow(_ identity: SessionTitleIdentity) -> some View {
-        HStack(spacing: 9) {
-            SessionRoleAvatar(identity: identity, roleID: identity.roleID ?? session?.id ?? title, size: 26)
-            titleLabel
-            Spacer(minLength: 0)
-            statusIndicators
-                .font(.caption)
         }
     }
 
@@ -305,14 +288,11 @@ struct ConsoleSessionListItem: View {
         } else if let outlineActivity {
             if outlineActivity.sessionId == nil { OutlineActivityLabel(activity: outlineActivity) }
         } else if sessionActivity == .processing && !liveState.liveStateSyncPending {
-            activityIndicator
             Text(sessionActivity.label).foregroundStyle(Color.accentColor)
             if let turn = session?.executionTurn, turn.processState == .running, turn.endedAt == nil,
                let start = turn.startedAt.flatMap(ISO8601DateFormatter.corptieThreadItemDate(from:)), start <= Date.now {
                 Text(start, style: .timer).monospacedDigit().fixedSize().foregroundStyle(Color.accentColor)
             }
-        } else if sessionActivity != .processing && (task?.parentTaskId != nil || [.waitingForInput, .paused, .failed].contains(sessionActivity)) {
-            activityIndicator
         }
         if let count = session?.runningRequestShadowCount, count > 0 {
             activityCapsule(String(count), color: Color(red: 0.02, green: 0.43, blue: 0.45),
@@ -323,10 +303,7 @@ struct ConsoleSessionListItem: View {
                             description: L10nFormat("%lld subtasks running", runningChildren))
         }
         if isUnread {
-            Circle()
-                .fill(Color.green)
-                .frame(width: 8, height: 8)
-                .accessibilityLabel(L10n("Unread Session"))
+            UnreadSessionDot(label: L10n("Unread Session"))
                 .help(L10n("Unread Session"))
         }
     }
@@ -343,17 +320,6 @@ struct ConsoleSessionListItem: View {
             .accessibilityLabel(description)
     }
 
-    private func line<Leading: View, Trailing: View>(
-        @ViewBuilder leading: () -> Leading, @ViewBuilder trailing: () -> Trailing
-    ) -> some View {
-        HStack(spacing: 4) {
-            leading()
-            Spacer(minLength: 0)
-            trailing()
-        }
-        .font(.caption)
-    }
-
     private var trailingAction: ChildOutlineActivity? {
         guard task?.deletionStatus != "deleting", let activity = outlineActivity,
               activity.sessionId != nil else { return nil }
@@ -363,26 +329,24 @@ struct ConsoleSessionListItem: View {
     var body: some View {
         HStack(spacing: 0) {
             Button(action: onOpen) {
-                Group {
-                    if layout == .chat, let identity {
-                        chatRow(identity)
-                    } else {
-                        VStack(alignment: .leading, spacing: layout == .listedTask ? 2 : 3) {
-                            if let projectName, layout == .listedTask || layout == .projectDiscussion {
-                                line { Text(projectName).foregroundStyle(.secondary) } trailing: { statusIndicators }
-                            }
-                            line { titleLabel } trailing: {
-                                if layout == .compact || layout == .projectDiscussion { roleAvatar }
-                                if layout == .compact || layout == .groupedTask { statusIndicators }
-                            }
-                            if layout == .listedTask || layout == .groupedTask {
-                                line {
-                                    SessionBranchLabel(path: session?.external?.workspace?.path ?? session?.external?.cwd,
-                                                       snapshot: session?.external?.workspace?.branchName)
-                                } trailing: { roleAvatar }
-                                .frame(minHeight: 14)
-                            }
+                VStack(alignment: .leading, spacing: 2) {
+                    if let projectName, layout == .listedTask || layout == .projectDiscussion {
+                        Text(projectName).font(.caption).foregroundStyle(.secondary)
+                    }
+                    ProjectOutlineSessionRow(title) {
+                        activityIndicator
+                    } trailing: {
+                        if layout == .chat, let identity {
+                            SessionRoleAvatar(identity: identity, roleID: identity.roleID ?? session?.id ?? title, size: 14)
+                        } else {
+                            roleAvatar
                         }
+                        statusIndicators.font(.caption)
+                    }
+                    if layout == .listedTask || layout == .groupedTask {
+                        SessionBranchLabel(path: session?.external?.workspace?.path ?? session?.external?.cwd,
+                                           snapshot: session?.external?.workspace?.branchName)
+                            .font(.caption).frame(minHeight: 14)
                     }
                 }
                 .lineLimit(1)

@@ -86,7 +86,6 @@ struct PadProjectOutline: View {
     private var hasSearch: Bool { !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var isPhone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
     private var headerFont: Font { .system(size: isPhone ? phoneHeaderFontSize : tabletHeaderFontSize, weight: .semibold) }
-    private var rowFont: Font { isPhone ? .system(size: 15, weight: .semibold) : ProjectOutlineMetrics.rowTitleFont }
     private var rowPadding: CGFloat { isPhone ? 8 : ProjectOutlineMetrics.rowPadding }
     private var headerPadding: CGFloat { isPhone ? 8 : ProjectOutlineMetrics.headerPadding }
 
@@ -124,10 +123,14 @@ struct PadProjectOutline: View {
                         .frame(maxWidth: .infinity).padding()
                 }
                 if viewMode == "tasks" {
-                    ForEach(workerSessions) { session in
-                        workerRow(session)
-                        Text(session.projectId.flatMap { projectNames[$0] } ?? "项目")
-                            .font(.caption2).foregroundStyle(.secondary)
+                    ForEach(workerSessions.enumerated(), id: \.element.id) { index, session in
+                        VStack(alignment: .leading, spacing: 2) {
+                            workerRow(session)
+                            Text(session.projectId.flatMap { projectNames[$0] } ?? "项目")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 9)
+                        .modifier(sessionCard(session, next: index + 1 < workerSessions.count ? workerSessions[index + 1] : nil))
                     }
                 } else {
                     if groupByHost, !otherHosts.isEmpty || !relayHosts.isEmpty {
@@ -478,9 +481,9 @@ struct PadProjectOutline: View {
                                 } label: { Label("删除", systemImage: "trash") }
                                 .disabled(!connection.connected || modifyingChat)
                             }
+                            .padding(.horizontal, 9)
+                            .modifier(sessionCard(session))
                             .padding(.leading, ConsoleProjectOutlineMetrics.childIndent)
-                            .background(ProjectOutlineSelectionBackground(
-                                isSelected: showsPersistentSelection && workspace.selection == session.id))
                     }
                 }
             }
@@ -512,16 +515,20 @@ struct PadProjectOutline: View {
         withAnimation(ConsoleProjectOutlineMetrics.disclosureAnimation) { isChatExpanded.toggle() }
     }
 
+    private func sessionCard(_ session: ClientSession, next: ClientSession? = nil) -> ProjectOutlineSessionCard {
+        let depth = session.taskId.flatMap { hierarchyProjection.depthByTaskID[$0] } ?? 0
+        let nextDepth = next?.taskId.flatMap { hierarchyProjection.depthByTaskID[$0] } ?? 0
+        return ProjectOutlineSessionCard(startsGroup: depth == 0, endsGroup: nextDepth == 0,
+            selected: showsPersistentSelection && workspace.selection == session.id)
+    }
+
     private func sessionRow(_ session: ClientSession) -> some View {
         Button {
             onOpenSession(session.id)
         } label: {
-            HStack(spacing: ProjectOutlineMetrics.rowSpacing) {
+            ProjectOutlineSessionRow(session.title) {
                 SessionExecutionDot(state: SessionExecutionState(executionStatus: session.executionStatus))
-                Text(session.title)
-                    .font(rowFont)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
+            } trailing: {
                 if workspace.unreadSessionIDs.contains(session.id) {
                     UnreadSessionDot()
                 }
@@ -554,10 +561,11 @@ struct PadProjectOutline: View {
                 let roots = workers.indices.filter { rootWorkerIDs.contains(workers[$0].id) }
                 let limit = ProjectOutlineTaskDisclosurePolicy.defaultVisibleCount
                 let visible = showsAll || roots.count <= limit ? workers.count : roots[limit]
-                ForEach(workers.prefix(visible)) { session in
+                ForEach(workers.prefix(visible).enumerated(), id: \.element.id) { index, session in
                     workerRow(session)
+                        .padding(.horizontal, 9)
+                        .modifier(sessionCard(session, next: index + 1 < visible ? workers[index + 1] : nil))
                         .padding(.leading, ConsoleProjectOutlineMetrics.childIndent)
-                        .background(ProjectOutlineSelectionBackground(isSelected: showsPersistentSelection && workspace.selection == session.id))
                 }
                 if workers.count > visible { showAllTasksButton(projectID: project.id, hiddenCount: roots.count - limit) }
             }
@@ -802,18 +810,15 @@ struct PadProjectOutline: View {
                 onOpenSession(sessionID)
             }
         } label: {
-            HStack(spacing: ProjectOutlineMetrics.rowSpacing) {
+            ProjectOutlineSessionRow(session.title) {
                 if let sessionID, workspace.sessionsByID[sessionID]?.verificationPause != nil { Label("验证预算耗尽", systemImage: "pause.circle").font(.caption2).foregroundStyle(.orange) }
                 if !isDeleting && reclamation == nil {
                     TaskActivityIndicator(activity: activity, lifecycleState: task.lifecycleState, isActive: isActive)
                 }
-                Text(session.title)
-                    .font(rowFont)
-                    .lineLimit(1)
+            } trailing: {
                 if task.hasPendingScheduledWake {
                     ScheduledWakeIcon(isActive: isActive)
                 }
-                Spacer(minLength: 0)
                 if isDeleting {
                     TaskReclaimingLabel()
                 } else if let reclamation {

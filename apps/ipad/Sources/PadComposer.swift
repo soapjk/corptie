@@ -184,7 +184,8 @@ struct PadComposer<Header: View>: View {
             .padding(.horizontal, 8)
         }
         .padding(.horizontal, 6)
-        .padding(.vertical, 10)
+        .padding(.top, 10)
+        .padding(.bottom, 2)
         .environment(\.padComposerFocus, { editor.focus() })
         .background {
             // Content-owned buttons/text editing sit above this fallback.
