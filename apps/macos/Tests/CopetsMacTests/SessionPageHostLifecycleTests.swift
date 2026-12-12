@@ -88,11 +88,11 @@ import class TGUIKit.TableView
 
     func dockStrip(above chrome: NSView) -> NSScrollView? {
         let frame = chrome.dockFrame
-        return dockViews(NSScrollView.self).first {
+        return dockViews(NSScrollView.self).filter {
             let candidate = $0.dockFrame
-            return !$0.isHiddenOrHasHiddenAncestor && candidate.minY >= frame.maxY - 0.5
-                && abs(candidate.width - frame.width) < 1 && abs(candidate.height - 26) < 1
-        }
+            return !$0.isHiddenOrHasHiddenAncestor && !($0.documentView is NSTableView)
+                && candidate.minY >= frame.maxY - 0.5 && abs(candidate.midX - frame.midX) < 1
+        }.min { $0.dockFrame.minY < $1.dockFrame.minY }
     }
 }
 
@@ -485,14 +485,15 @@ import class TGUIKit.TableView
                     "updatedAt": "2026-11-12", "steps": [["stepId": "one", "ordinal": 0, "text": "Completed", "status": "completed"]]]
                 let plan = try JSONDecoder().decode(ConversationExecutionPlan.self, from: JSONSerialization.data(withJSONObject: fields))
                 NotificationCenter.default.post(name: .executionChecklistChanged, object: inputs.session.taskId, userInfo: ["checklist": plan])
-                for notice in [nil, "   ", "Send failed", "Preparing"] as [String?] {
-                    let preparing = notice == "Preparing"
+                for notice in [nil, "   ", "Send failed", "Unavailable"] as [String?] {
+                    let unavailable = notice == "Unavailable"
                     var session = inputs.session
-                    session.readiness = preparing ? .notReady : .ready
-                    session.notReadyReason = preparing
-                        ? .init(code: "PROVIDER_INITIALIZING", message: "Provider is preparing.", retryable: true) : nil
+                    session.readiness = unavailable ? .notReady : .ready
+                    // The local recovery notice needs no preparation API or restart action.
+                    session.notReadyReason = unavailable
+                        ? .init(code: "PROVIDER_SESSION_UNAVAILABLE", message: "Unavailable", retryable: false) : nil
                     source.acceptCreatedSession(session)
-                    client.sessionCommandController.setSendFailure(preparing ? nil : notice, sessionID: inputs.scope.sessionID)
+                    client.sessionCommandController.setSendFailure(unavailable ? nil : notice, sessionID: inputs.scope.sessionID)
                     var shortHeight: CGFloat = 0
                     for longDraft in [false, true] {
                         let text = longDraft ? Array(repeating: "A longer draft line", count: 12).joined(separator: "\n") : "Draft"
@@ -507,13 +508,12 @@ import class TGUIKit.TableView
                         XCTAssertEqual(chrome.minY - host.dockFrame.minY, 6, accuracy: 0.5)
                         XCTAssertEqual(chrome.maxY - ef.maxY, 10, accuracy: 0.5)
                         XCTAssertTrue(chrome.insetBy(dx: -0.5, dy: -0.5).contains(ef))
-                        // The compact status and the regular toolbar both reserve a
-                        // 32 pt control row, 8 pt spacing and 10 pt on each edge.
                         if width == 1233 { XCTAssertEqual(chrome.height, ef.height + 60, accuracy: 0.5) }
-                        else { XCTAssertGreaterThanOrEqual(chrome.height, ef.height + 60 - 0.5) }
+                        else { XCTAssertGreaterThan(chrome.height, ef.height + 60) }
                         let noticeHeight = strip.minY - 4 - chrome.maxY
                         XCTAssertEqual(inputs.session.readiness, session.readiness)
-                        if preparing { XCTAssertGreaterThan(noticeHeight, 6) }
+                        XCTAssertEqual(inputs.sendFailure, unavailable ? nil : notice)
+                        if unavailable { XCTAssertGreaterThan(noticeHeight, 6) }
                         else { XCTAssertEqual(noticeHeight, 0, accuracy: 0.5, "No empty notice row") }
                         XCTAssertEqual(probe.viewport.minY, strip.maxY, accuracy: 0.5)
                         XCTAssertGreaterThan(probe.viewport.height, 0)
@@ -720,7 +720,7 @@ import class TGUIKit.TableView
         // shortcut shares this row. Never open the network-backed queue panel.
         for welcome in [true, false] {
             if !welcome { timeline.apply(detail(15)); await settle(); host.layoutSubtreeIfNeeded(); await settle() }
-            let probe = welcome ? nil : try transcript(in: host)
+            let probe: TranscriptProbe? = welcome ? nil : try transcript(in: host)
             let height = probe?.viewport.height
             for (count, paused, visible) in [(0, false, false), (2, false, true), (0, true, true), (0, false, false)] {
                 revision += 1
@@ -732,7 +732,11 @@ import class TGUIKit.TableView
                 XCTAssertEqual(queue.summary?.isVisible, visible)
                 let strip = host.dockStrip(above: chrome)
                 XCTAssertEqual(strip != nil, !welcome || visible)
-                if let strip { XCTAssertEqual(strip.dockFrame.minY - fixed.maxY, 4, accuracy: 0.5) }
+                if let strip {
+                    XCTAssertGreaterThanOrEqual(strip.dockFrame.height, 26 - 0.5)
+                    XCTAssertEqual(strip.dockFrame.width, fixed.width, accuracy: 1)
+                    XCTAssertEqual(strip.dockFrame.minY - fixed.maxY, 4, accuracy: 0.5)
+                }
                 if let probe, let height {
                     try probe.assertLatestGlyphBoundary()
                     XCTAssertEqual(probe.viewport.height, height, accuracy: 0.5)
@@ -747,7 +751,7 @@ import class TGUIKit.TableView
         }
     }
 
-    private enum ReadingMode: String, CaseIterable {
+    private enum ReadingMode: String {
         case following, readingEarlier, insertingProcess
     }
 
@@ -815,19 +819,27 @@ import class TGUIKit.TableView
         XCTAssertFalse(probe.scroll.isAtBottom)
     }
 
-    func testNativeReadingPositionAcrossStreamingAndProcessInsertion() async throws {
+    // Run the scoped native tests with CORPTIE_CHAT_PERFORMANCE_FIXTURE=standard
+    // so observeSessionPage does not subscribe to a real Session.
+    func testNativeReadingPositionFollowingTheTail() async throws {
+        try await exerciseReading(.following)
+    }
+
+    func testNativeReadingPositionWhileScrolledUp() async throws {
+        try await exerciseReading(.readingEarlier)
+    }
+
+    func testNativeReadingPositionWithProcessInsertion() async throws {
+        try await exerciseReading(.insertingProcess)
+    }
+
+    private func exerciseReading(_ mode: ReadingMode) async throws {
         _ = NSApplication.shared
         let sentence = "这句话是固定的阅读位置。"
         let body = (1...16).map { number in
             let prefix = number == 7 ? sentence : "第\(number)句。"
             return prefix + "同一段正文持续显示，窗口宽度与输入区保持固定，便于比较换行时的阅读位置。"
         }.joined(separator: "  \n")
-        for mode in ReadingMode.allCases {
-            try await exerciseReading(mode, body: body, sentence: sentence)
-        }
-    }
-
-    private func exerciseReading(_ mode: ReadingMode, body: String, sentence: String) async throws {
         let id = "reading-" + UUID().uuidString
         let (inputs, _, client, timeline) = makeInputs(richToolbar: true, sessionID: id)
         client.markBackendConnectedFromSessionStream()
@@ -881,6 +893,7 @@ import class TGUIKit.TableView
         var tail = "第16句。"
         let reference = try readingSample(probe, sentence: sentence, tail: tail)
         var previous = reference
+        var highestPosition = reference.sentenceY
         var maximumRebound: CGFloat = 0
         let clock = ProcessInfo.processInfo
         let start = clock.systemUptime
@@ -894,14 +907,16 @@ import class TGUIKit.TableView
                 timeline.apply(snapshot(text, process: process))
             }
             var renderedSamples = 0
+            let required = step == 0 || step == 4 ? 24 : 6
             for frame in 0..<60 {
                 try await Task.sleep(for: .milliseconds(12))
                 host.layoutSubtreeIfNeeded()
                 let current = try readingSample(probe, sentence: sentence, tail: tail)
-                if current.renderedTail { renderedSamples += 1 }
+                renderedSamples = current.renderedTail ? renderedSamples + 1 : 0
                 let change = current.sentenceY - previous.sentenceY
-                maximumRebound = max(maximumRebound, change)
-                if frame == 0 || abs(change) > 0.1 || renderedSamples == 6 {
+                highestPosition = min(highestPosition, current.sentenceY)
+                maximumRebound = max(maximumRebound, current.sentenceY - highestPosition)
+                if frame == 0 || abs(change) > 0.1 || renderedSamples == required {
                     print("READING_POSITION mode=\(mode.rawValue) step=\(step) frame=\(frame) ms=\((clock.systemUptime - start) * 1000) sentence=\(current.sentenceY) cardTop=\(current.cardTop) relative=\(current.insideCard) previousRowTop=\(current.previousRowTop) clipY=\(current.clipY) height=\(current.rowHeight) rendered=\(current.renderedTail)")
                 }
                 XCTAssertEqual(current.insideCard, reference.insideCard, accuracy: 1, "Existing text reflowed within the card")
@@ -910,14 +925,14 @@ import class TGUIKit.TableView
                     XCTAssertEqual(current.cardTop, reference.cardTop, accuracy: 1)
                     XCTAssertEqual(current.previousRowTop, reference.previousRowTop, accuracy: 1)
                 } else {
-                    XCTAssertLessThanOrEqual(change, 1, "Old text moved down after following the tail")
+                    XCTAssertLessThanOrEqual(current.sentenceY - highestPosition, 1, "Old text moved down after following the tail")
                 }
                 if mode == .readingEarlier { XCTAssertFalse(probe.scroll.isAtBottom) }
                 else { probe.assertBottom() }
                 previous = current
-                if renderedSamples >= 6 { break }
+                if renderedSamples >= required { break }
             }
-            XCTAssertGreaterThanOrEqual(renderedSamples, 6, "The mounted text must catch up with step \(step)")
+            XCTAssertEqual(renderedSamples, required, "The mounted text must catch up with step \(step)")
             XCTAssertEqual(probe.table.numberOfRows, count + (process ? 1 : 0))
             if process {
                 XCTAssertEqual(probe.rowID(2), "process:reading")
@@ -939,7 +954,7 @@ import class TGUIKit.TableView
                 XCTAssertEqual(reference.previousRowTop - previous.previousRowTop, growth, accuracy: 1)
             }
         }
-        print("READING_RESULT mode=\(mode.rawValue) maxDownwardStep=\(maximumRebound) growth=\(growth) deltaY=\(previous.sentenceY - reference.sentenceY)")
+        print("READING_RESULT mode=\(mode.rawValue) maxRebound=\(maximumRebound) growth=\(growth) deltaY=\(previous.sentenceY - reference.sentenceY)")
     }
 
     func testShortHistoryGlyphsStayAboveActualCompletedChecklistAndInsideClip() async throws {
