@@ -453,9 +453,11 @@ struct TelegramTimeline: NSViewRepresentable {
                     && removals.isEmpty && additions.isEmpty && updated.allSatisfy { index, _ in
                         next[index].isStreamingReply || old[index].isStreamingReply
                     }
-                if streamingOnly, let reading = state.readingSpace {
+                let preservingHistory = !newSession && !atBottom && !jump && !needsHistoryTarget
+                    && disclosureRevision == state.disclosureRevision && !presentationChanged
+                if streamingOnly || preservingHistory, let reading = state.readingSpace {
                     reading.performStreamingUpdate {
-                        table.merge(with: TableUpdateTransition(deleted: [], inserted: [], updated: replacements, state: .none(nil)))
+                        table.merge(with: TableUpdateTransition(deleted: removals, inserted: additions, updated: replacements, state: .none(nil)))
                     }
                 } else {
                     table.merge(with: TableUpdateTransition(deleted: removals, inserted: additions, updated: replacements,
