@@ -517,11 +517,11 @@ struct PadProjectOutline: View {
             onOpenSession(session.id)
         } label: {
             HStack(spacing: ProjectOutlineMetrics.rowSpacing) {
-                SessionExecutionDot(state: SessionExecutionState(executionStatus: session.executionStatus))
                 Text(session.title)
                     .font(rowFont)
                     .lineLimit(1)
                 Spacer(minLength: 0)
+                SessionExecutionDot(state: SessionExecutionState(executionStatus: session.executionStatus))
                 if workspace.unreadSessionIDs.contains(session.id) {
                     UnreadSessionDot()
                 }
@@ -803,22 +803,21 @@ struct PadProjectOutline: View {
             }
         } label: {
             HStack(spacing: ProjectOutlineMetrics.rowSpacing) {
-                if let sessionID, workspace.sessionsByID[sessionID]?.verificationPause != nil { Label("验证预算耗尽", systemImage: "pause.circle").font(.caption2).foregroundStyle(.orange) }
-                if !isDeleting && reclamation == nil {
-                    TaskActivityIndicator(activity: activity, lifecycleState: task.lifecycleState, isActive: isActive)
-                }
                 Text(session.title)
                     .font(rowFont)
                     .lineLimit(1)
+                Spacer(minLength: 0)
+                if let sessionID, workspace.sessionsByID[sessionID]?.verificationPause != nil { Label("验证预算耗尽", systemImage: "pause.circle").font(.caption2).foregroundStyle(.orange) }
                 if task.hasPendingScheduledWake {
                     ScheduledWakeIcon(isActive: isActive)
                 }
-                Spacer(minLength: 0)
                 if isDeleting {
                     TaskReclaimingLabel()
                 } else if let reclamation {
                     Label(LocalizedStringKey(reclamation.title), systemImage: reclamation.symbol)
                         .font(.caption2).fixedSize()
+                } else {
+                    TaskActivityIndicator(activity: activity, lifecycleState: task.lifecycleState, isActive: isActive)
                 }
                 if let sessionID, workspace.unreadSessionIDs.contains(sessionID) {
                     UnreadSessionDot()
