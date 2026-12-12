@@ -7,7 +7,7 @@ import SwiftUI
 import UserNotifications
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate, NSMenuItemValidation {
     static weak var shared: AppDelegate?
 
     private let backendClient = BackendClient.shared
@@ -16,7 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var completionSoundManager: SessionCompletionSoundManager?
     private var automationNotificationManager: AutomationNotificationManager?
     private var resetNotificationManager: CodexResetSystemNotificationManager?
-    private let softwareUpdater = SoftwareUpdater()
+    private let softwareUpdater = SoftwareUpdater.shared
     private var statusItem: NSStatusItem?
     private var statusMenu: NSMenu?
     private var collaborationWindow: NSWindow?
@@ -188,6 +188,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             .store(in: &cancellables)
         appLanguage.$selection
             .dropFirst()
+            // @Published emits before the L10n bundle switches to the new selection.
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.refreshLocalizedChrome()
             }
@@ -544,6 +546,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         window.contentView = NSHostingView(rootView: AssistantConversationView())
         window.makeKeyAndOrderFront(nil)
         assistantWindow = window
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        guard menuItem.action == #selector(checkForUpdates) else { return true }
+        menuItem.toolTip = softwareUpdater.status.text
+        return softwareUpdater.canCheckForUpdates
     }
 
     @objc private func checkForUpdates() {

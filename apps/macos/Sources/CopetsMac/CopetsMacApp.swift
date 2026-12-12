@@ -58,7 +58,13 @@ struct CorptieMacApp: App {
 }
 
 struct SettingsNavigationCommands: Commands {
+    @ObservedObject private var appLanguage = AppLanguageController.shared
+
     var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            CheckForUpdatesButton(updater: .shared)
+        }
+
         CommandGroup(replacing: .appSettings) {
             Button(L10n("Settings...")) { AppDelegate.shared?.openSettings() }
                 .keyboardShortcut(",", modifiers: .command)
