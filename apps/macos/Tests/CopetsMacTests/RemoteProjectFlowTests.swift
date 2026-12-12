@@ -67,6 +67,8 @@ final class RemoteProjectFlowTests: XCTestCase {
         let route = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
             data: { try await log.reply($0) }, bytes: { _ in throw ClientConnectionError.invalidResponse })
         let draft = UnifiedCreationDraft()
+        let image = URL(fileURLWithPath: "/tmp/draft.png")
+        draft.imageURLs = [image]
         draft.projectID = "p"
         draft.parentTaskID = "local-only"
         draft.prompt = "hello"
@@ -74,7 +76,15 @@ final class RemoteProjectFlowTests: XCTestCase {
         XCTAssertNil(draft.projectID)
         XCTAssertNil(draft.parentTaskID)
         XCTAssertEqual(draft.prompt, "hello")
+        XCTAssertEqual(draft.imageURLs, [image])
+        draft.selectProject("p")
+        XCTAssertNil(draft.remote)
+        XCTAssertEqual(draft.imageURLs, [image])
+        draft.selectRemote(.init(host: .shared(.init(hostId: UUID(), name: "brotao")), transport: route, id: "p", name: "Demo"))
         let remote = try XCTUnwrap(draft.remote)
+        XCTAssertEqual(remote.target.host.label, "brotao")
+        XCTAssertEqual(draft.imageURLs, [image])
+        draft.imageURLs = []
         do {
             _ = try await remote.send(text: draft.prompt, urls: [], agent: "remote-agent", provider: "engine")
             XCTFail("Expected the first delivery to time out")
