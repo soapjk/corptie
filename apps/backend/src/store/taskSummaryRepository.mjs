@@ -193,7 +193,7 @@ export class TaskSummaryRepository {
       ...(errorCode ? { errorCode } : {}) });
     if (task.user_summary_json === json) return;
     // Do not update updated_at: summary maintenance must not reorder Tasks.
-    this.store.db.run("UPDATE tasks SET user_summary_json=?, resource_version=resource_version+1 WHERE id=?", [json, taskID]);
+    this.store.db.run(`UPDATE ${this.store.db.sessionWorkTable ?? "tasks"} SET user_summary_json=?, resource_version=resource_version+1 WHERE id=?`, [json, taskID]);
     this.store.scheduleSave();
   }
 }

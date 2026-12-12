@@ -62,12 +62,16 @@ export function canManageArtifact(context, artifact, store, assertActiveWorkerBi
     if (context.kind !== "worker") return false;
     assertActiveWorkerBinding(context);
     return artifact.scope === "project"
-      || (artifact.scope === "task" && artifact.boundTaskId === context.taskId);
+      || (context.canonicalOwnership && artifact.scope === 'session' && artifact.boundSessionId === context.sessionId)
+      || (!context.canonicalOwnership && context.taskId != null && artifact.scope === "task" && artifact.boundTaskId === context.taskId);
 }
 
 export function canReadArtifact(context, artifact, store) {
     if (context.kind === "child_delivery") return canManageArtifact(context, artifact, store) ||
       (artifact.projectId === context.projectId && artifact.status === "active" && context.readOnlyOutputIds.includes(artifact.artifactId));
     return artifact.status !== "revoked"
-      && ["assistantChat", "projectChat", "worker", "local_user", "platform_admin"].includes(context.kind);
+      && (context.kind === 'assistantChat'
+        ? artifact.scope === 'session' && artifact.boundSessionId === context.sessionId
+        : ["projectChat", "worker", "local_user", "platform_admin"].includes(context.kind)
+          && (artifact.projectId === context.projectId || context.kind === 'local_user' && context.projectId == null));
 }

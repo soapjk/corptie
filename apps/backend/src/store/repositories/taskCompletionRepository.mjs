@@ -165,7 +165,7 @@ export class TaskCompletionRepository {
         [input.operationId, input.taskId, input.projectId, input.sourceType, input.nonce, input.createdAt]
       );
       this.db.run(
-        `UPDATE tasks SET lifecycle_state='done', completion_operation_id=?, completion_source_type=?,
+        `UPDATE ${this.db.sessionWorkTable ?? "tasks"} SET lifecycle_state='done', completion_operation_id=?, completion_source_type=?,
          resource_version=resource_version+1, updated_at=? WHERE id=?`,
         [input.operationId, input.sourceType, input.createdAt, input.taskId]
       );

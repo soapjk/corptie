@@ -50,7 +50,7 @@ export class SessionAssociationRepository {
       // 1:1 语义：task 记录当前活跃 session（换 Agent/重来时覆盖为新的）
       if (taskId) {
         this.db.run(
-          `UPDATE tasks SET current_session_id = ?, updated_at = ? WHERE id = ?`,
+          `UPDATE ${this.db.sessionWorkTable ?? "tasks"} SET current_session_id = ?, updated_at = ? WHERE id = ?`,
           [sessionId, timestamp, taskId]
         );
       }
@@ -201,7 +201,7 @@ export class SessionAssociationRepository {
         [projectId, taskId, agentId, timestamp, sessionId]
       );
       this.db.run(
-        `UPDATE tasks SET current_session_id=?, lifecycle_state='in_progress', execution_status='running',
+        `UPDATE ${this.db.sessionWorkTable ?? "tasks"} SET current_session_id=?, lifecycle_state='in_progress', execution_status='running',
          main_agent_id=?, acceptance_assessment_json='{}', updated_at=? WHERE id=?`,
         [sessionId, agentId, timestamp, taskId]
       );

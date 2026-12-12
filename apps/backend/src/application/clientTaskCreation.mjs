@@ -1,3 +1,4 @@
+import { withSessionParent } from './clientSessionOwnershipCommands.mjs';
 import { createHash } from "node:crypto";
 import { deviceError } from "./clientDeviceAuthority.mjs";
 import { validateEntityName, validateTaskInput } from "../domain/projectTaskValidation.mjs";
@@ -54,6 +55,7 @@ export async function clientTaskCreationCatalog(api, identity, sourceID, query) 
 
 /** Device boundary only; creation and Provider operations remain in the shared application service. */
 export async function createClientTask(api, identity, sourceID, input, revalidateIdentity = null) {
+  input = await withSessionParent(api.store,input);
   if (!input || typeof input !== "object" || Array.isArray(input)
       || Object.keys(input).some(key => !fields.includes(key))
       || !/^[A-Za-z0-9_-]{8,128}$/.test(input.requestId ?? "")) throw deviceError("INVALID_TASK_CREATION", 400);
@@ -115,14 +117,15 @@ export async function createClientTask(api, identity, sourceID, input, revalidat
       throw new Error("Creation result is not a complete Task/Session binding");
     }
     await api.update(identity.deviceId, input.requestId, "completed", null,
-      { taskId: result.task.id, sessionId: result.session.id, projectId: taskInput.projectId });
+      { taskId: result.task.id, sessionId: result.session.id, projectId: taskInput.projectId,
+        logicalSessionId: result.task.owner_logical_session_id ?? result.session.logicalSessionId });
   } catch (error) {
     // The Task may already exist even if companion Session startup failed.
     // Never represent a partial write as a pre-dispatch rejection or auto-replay it.
     const saved = error.taskId ? await api.store.getTask(error.taskId) : null;
     if (saved?.project_id === taskInput.projectId && error.startupOperationId && !error.creationPending) {
       await api.update(identity.deviceId, input.requestId, "failed", error.code,
-        { taskId: saved.id, projectId: saved.project_id, sessionId: "", startupOperationId: error.startupOperationId });
+        { taskId: saved.id, logicalSessionId:saved.owner_logical_session_id, projectId: saved.project_id, sessionId: "", startupOperationId: error.startupOperationId });
     } else if (error.taskCreationRejectedBeforePersistence === true || error.creationRecovery?.status === "failed") {
       await api.update(identity.deviceId, input.requestId, "rejected", error.code ?? "TASK_CREATION_REJECTED");
     } else await api.update(identity.deviceId, input.requestId, "unknown", "TASK_CREATION_OUTCOME_UNCERTAIN");

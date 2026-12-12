@@ -44,7 +44,7 @@ export class ChildTaskDeliveryRepository {
     [next.state,next.phase,JSON.stringify(next.snapshot),JSON.stringify(next.progress),next.errorCode ?? null,next.errorMessage ?? null,
       Number(sourceChanged),new Date().toISOString(),operation.operationId]);
     // Make the bounded parent record visible through the existing state stream.
-    this.store.db.run("UPDATE tasks SET resource_version=resource_version+1 WHERE id IN (?,?)",[operation.parentTaskId,operation.taskId]);
+    this.store.db.run(`UPDATE ${this.store.db.sessionWorkTable ?? "tasks"} SET resource_version=resource_version+1 WHERE id IN (?,?)`,[operation.parentTaskId,operation.taskId]);
     });
     this.store.scheduleSave(); return this.getOperation(operation.operationId);
   }

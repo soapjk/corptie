@@ -187,7 +187,7 @@ export class SessionCollaborationDatabaseService {
       providerId:runtime.providerId,
       ...(runtime.model!=null?{model:runtime.model}:{}),...(runtime.reasoningLevel!=null?{reasoningLevel:runtime.reasoningLevel}:{}),
       title:task.title,idempotencyKey:`task-create:${input.idempotencyKey}`,sourceSessionId:scope.logicalSessionId,dispatchInitialTurn:false};
-    if(saved)this.store.db.run('UPDATE tasks SET creation_intent_json=? WHERE id=?',[JSON.stringify({...saved,startupCommand:command}),task.id]);
+    if(saved)this.store.db.run(`UPDATE ${this.store.db.sessionWorkTable ?? "tasks"} SET creation_intent_json=? WHERE id=?`,[JSON.stringify({...saved,startupCommand:command}),task.id]);
     const session=task.current_session_id&&this.#resolveSession(task.current_session_id);
     if(session)this.#verifyCreationBinding(task,session);
     return {taskId:task.id,sourceSessionId:scope.logicalSessionId,sourceBindingId:scope.logical.activeBinding.bindingId,
@@ -285,7 +285,7 @@ export class SessionCollaborationDatabaseService {
         creationPending: Boolean(prepared)
       });
       this.store.db.run(
-        `UPDATE tasks SET created_by_session_id=?, idempotency_key=?,
+        `UPDATE ${this.store.db.sessionWorkTable ?? "tasks"} SET created_by_session_id=?, idempotency_key=?,
          creation_reference_fingerprint=?, creation_intent_json=?, creation_intent_fingerprint=?, resource_version=1 WHERE id=?`,
         [scope.logicalSessionId, idempotencyKey, creationReferenceFingerprint,
           prepared ? JSON.stringify({ version: 1, request: prepared.request, runtime: prepared.runtime }) : null,

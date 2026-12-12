@@ -67,6 +67,10 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     if (metadata.taskId && metadata.taskId !== session.taskId) fail("TASK_SESSION_MISMATCH");
     const task = store.getTask(session.taskId);
     if (!task) fail("TASK_NOT_FOUND");
+    if (task.owner_logical_session_id && (task.owner_logical_session_id!==logical.logicalSessionId
+      || task.owner_product_session_id!==session.id || task.project_id!==logical.projectId
+      || task.deletion_status || task.archived || logical.archived || logical.routingVersion!==binding.routingVersion))
+      fail('SESSION_BINDING_CHANGED');
     return { sessionId: session.id, task, expectedExecution: { sessionId: session.id,
       logicalSessionId: logical.logicalSessionId, bindingId: binding.bindingId,
       routingVersion: binding.routingVersion, agentId } };
@@ -438,7 +442,20 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
         const {sessionId} = reference;
         if (!store.selectOne("SELECT 1 FROM task_start_sessions WHERE session_id=?", [sessionId])) fail("SESSION_BINDING_CHANGED");
         const logical = currentRoute(reference, {allowMissing:true});
-        if (logical) {
+        if (logical && store.db.sessionWorkTable === 'session_work') {
+          // Compensation releases the failed execution, not the work owner.
+          // A late callback must no longer match the replacement route.
+          const now = new Date().toISOString();
+          store.db.run(`UPDATE logical_sessions SET active_thread_id=NULL,active_workspace_id=NULL,
+            transition_state=NULL,routing_version=routing_version+1,updated_at=?
+            WHERE logical_session_id=? AND legacy_session_id=? AND routing_version=? AND deleted_at IS NULL
+              AND EXISTS(SELECT 1 FROM session_work WHERE owner_logical_session_id=logical_sessions.logical_session_id
+                AND owner_product_session_id=? AND current_session_id IS NULL)`,
+            [now,logical.logicalSessionId,sessionId,logical.routingVersion,sessionId]);
+          if (store.db.getRowsModified()!==1) fail('SESSION_BINDING_CHANGED');
+          store.db.run("UPDATE provider_thread_bindings SET state='invalid',updated_at=? WHERE logical_session_id=? AND state='active'",
+            [now,logical.logicalSessionId]);
+        } else if (logical) {
           store.deleteLogicalSessionByLegacySessionId(sessionId);
           store.db.run("UPDATE logical_sessions SET legacy_session_id=NULL WHERE logical_session_id=? AND deleted_at IS NOT NULL", [logical.logicalSessionId]);
         }

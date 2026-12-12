@@ -37,7 +37,7 @@ export function createCoordinationDispatchExecution(store, dispatch) {
         if (!targetTaskId) fail("COORDINATION_CREATED_TASK_REQUIRED");
         dispatch.collaboration.assertDirectChild(scope, store.getTask(targetTaskId));
         if (request.closeoutMode === "host_on_result") {
-          store.db.run("UPDATE tasks SET auto_reclaim_on_completion=1 WHERE id=? AND NOT EXISTS (SELECT 1 FROM child_reclaim_setting_changes WHERE task_id=?)", [targetTaskId,targetTaskId]);
+          store.db.run(`UPDATE ${store.db.sessionWorkTable ?? "tasks"} SET auto_reclaim_on_completion=1 WHERE id=? AND NOT EXISTS (SELECT 1 FROM child_reclaim_setting_changes WHERE task_id=?)`, [targetTaskId,targetTaskId]);
         }
         dispatch.update(id, { target_task_id: targetTaskId });
         row = dispatch.get(id);

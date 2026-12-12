@@ -29,17 +29,23 @@ export function installSessionOwnershipSchema(db) {
       ON session_ownership_migration(state,source_table,source_id);
     CREATE INDEX IF NOT EXISTS idx_logical_session_project
       ON logical_sessions(project_id,archived,updated_at,logical_session_id);
+    CREATE INDEX IF NOT EXISTS idx_logical_session_resource
+      ON logical_sessions(resource_id,project_id,session_kind);
+    CREATE INDEX IF NOT EXISTS idx_logical_session_hierarchy
+      ON logical_sessions(project_id,parent_logical_session_id,logical_session_id) WHERE deleted_at IS NULL;
     CREATE INDEX IF NOT EXISTS idx_logical_session_parent
       ON logical_sessions(parent_logical_session_id);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_logical_project_discussion
-      ON logical_sessions(project_id) WHERE session_kind='projectChat' AND deleted_at IS NULL;
+      ON logical_sessions(project_id) WHERE session_kind='projectChat' AND deleted_at IS NULL AND resource_id IS NOT NULL;
   `);
   for (const event of ['INSERT', 'UPDATE']) {
-    db.exec(`CREATE TRIGGER IF NOT EXISTS logical_session_parent_${event.toLowerCase()}
+    db.exec(`DROP TRIGGER IF EXISTS logical_session_parent_${event.toLowerCase()};
+      CREATE TRIGGER logical_session_parent_${event.toLowerCase()}
       BEFORE ${event} ON logical_sessions BEGIN
       SELECT CASE WHEN NEW.parent_logical_session_id IS NOT NULL AND NOT EXISTS (
         SELECT 1 FROM logical_sessions p WHERE p.logical_session_id=NEW.parent_logical_session_id
-        AND p.project_id IS NEW.project_id AND p.deleted_at IS NULL
+        AND NEW.session_kind='worker' AND p.session_kind='worker' AND NEW.project_id IS NOT NULL
+        AND p.project_id=NEW.project_id AND p.deleted_at IS NULL
       ) THEN RAISE(ABORT,'SESSION_PARENT_PROJECT_MISMATCH') END;
       SELECT CASE WHEN EXISTS (
         WITH RECURSIVE ancestors(id) AS (

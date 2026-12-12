@@ -177,6 +177,7 @@ export function presentTaskAcceptance(task, options = {}) {
   const completed = task.lifecycle_state === "done";
   return {
     id: task.id,
+    ...(task.owner_logical_session_id ? {logicalSessionId:task.owner_logical_session_id} : {}),
     projectId: task.project_id,
     sessionPurpose: task.processing_source ? "temporaryProcessing" : "ordinary",
     processingSource: task.processing_source ?? null,

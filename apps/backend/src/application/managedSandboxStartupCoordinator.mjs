@@ -186,6 +186,7 @@ export class ManagedSandboxStartupCoordinator {
         await this.#effect(operationId,'compensate-session',()=>this.providerProjectSessionPort.compensateSession({reservedSessionId:row.reserved_session_id,sessionId:session.id,startupOperationId:operationId,errorCode:error.code??'START_MANAGED_SANDBOX_FAILED'}),async (_,claim)=>(await this.#database('settleManagedSandboxEffect',claim,{compensated:true})));
       }
       await this.#database('recordManagedSandboxFailure',operationId,{code:error.code??'START_MANAGED_SANDBOX_FAILED',message:safeMessage(error)});
+      error.startup={status:'failed',startupOperationId:operationId};
       throw error;
     }
   }

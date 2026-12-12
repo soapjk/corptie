@@ -3,8 +3,9 @@ import { defaultSessionTitleForTask, resolveAvailableSessionTitle } from '../uti
 // Allocate the product identity in the same writer transaction as its startup.
 // Provider creation later supplies a thread and working directory for this row.
 export function reserveStartupSession(store, { task, projectId, agentId, providerId, title }) {
-  const prior = store.selectOne(`SELECT id FROM sessions WHERE task_id=? AND deleted_at IS NULL
-    AND json_extract(raw_json,'$.awaitingStartupBinding')=1 ORDER BY created_at DESC LIMIT 1`, [task.id]);
+  const prior = store.selectOne(`SELECT s.id FROM task_start_sessions r
+    JOIN sessions s ON s.id=r.session_id AND s.task_id=r.task_id
+    WHERE r.task_id=? AND s.deleted_at IS NULL AND json_extract(s.raw_json,'$.awaitingStartupBinding')=1`, [task.id]);
   if (prior) {
     store.db.run("UPDATE sessions SET status='blocked',summary='',raw_json=json_set(raw_json,'$.sendUnavailableReason',?) WHERE id=?",
       ['Session 正在准备工作环境。',prior.id]);

@@ -51,8 +51,8 @@ export class SessionRouteRepository {
         `INSERT INTO logical_sessions (
           logical_session_id, legacy_session_id, active_thread_id, active_workspace_id,
           repository_id, routing_version, transition_state, pinned,
-          archived, created_at, updated_at, project_id,title,lifecycle_state,parent_logical_session_id,session_kind
-        ) VALUES (?, ?, NULL, ?, ?, 1, NULL, ?, ?, ?, ?, ?, ?, 'in_progress', ?, ?)
+          archived, created_at, updated_at, project_id,title,lifecycle_state,parent_logical_session_id,session_kind,resource_id
+        ) VALUES (?, ?, NULL, ?, ?, 1, NULL, ?, ?, ?, ?, ?, ?, 'in_progress', ?, ?, ?)
         ON CONFLICT(logical_session_id) DO UPDATE SET
           active_workspace_id=excluded.active_workspace_id,
           repository_id=excluded.repository_id,updated_at=excluded.updated_at
@@ -71,7 +71,8 @@ export class SessionRouteRepository {
           input.projectId ?? null,
           input.title ?? logicalSessionId,
           input.parentLogicalSessionId ?? null,
-          input.sessionKind ?? 'assistantChat'
+          input.sessionKind ?? 'assistantChat',
+          this.db.sessionWorkTable === 'session_work' ? input.legacySessionId ?? logicalSessionId : null
         ]
       );
       if (this.db.getRowsModified() !== 1) {
@@ -84,7 +85,7 @@ export class SessionRouteRepository {
           parent_thread_id, parent_binding_id, forked_at_turn_id, instruction_sources_json,
           permission_snapshot_json, provider_metadata_json,
           routing_version, state, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?, 1, 'active', ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?, (SELECT routing_version FROM logical_sessions WHERE logical_session_id=?), 'active', ?, ?)`,
         [
           providerThreadId,
           bindingId,
@@ -96,6 +97,7 @@ export class SessionRouteRepository {
           JSON.stringify(input.instructionSources ?? []),
           JSON.stringify(input.permissionSnapshot ?? {}),
           JSON.stringify(input.providerMetadata ?? {}),
+          logicalSessionId,
           timestamp,
           timestamp
         ]
@@ -111,14 +113,21 @@ export class SessionRouteRepository {
   }
 
   getLogicalSession(logicalSessionId) {
+    return this.#readLogicalIdentity(logicalSessionId,false);
+  }
+
+  #readLogicalIdentity(logicalSessionId,byProduct) {
+    const owned = this.db.sessionWorkTable === 'session_work';
     const row = this.selectOne(
       `SELECT b.*,l.*, ${sessionOwnerLifecycleSQL("l", "s")} AS owner_lifecycle,s.title AS legacy_title,s.agent_id AS owner_agent_id,
         b.created_at AS binding_created_at,b.updated_at AS binding_updated_at,
         b.routing_version AS binding_routing_version
+        ${owned ? ',w.id AS work_id,w.current_session_id AS work_current,w.parent_task_id AS work_parent,w.deletion_status AS work_deletion' : ''}
        FROM logical_sessions l LEFT JOIN sessions s ON s.id=l.legacy_session_id
+       ${owned ? 'LEFT JOIN session_work w ON w.owner_logical_session_id=l.logical_session_id AND w.owner_product_session_id=s.id AND w.project_id=l.project_id AND w.id=s.task_id' : ''}
        LEFT JOIN provider_thread_bindings b ON b.provider_thread_id=l.active_thread_id
          AND b.logical_session_id=l.logical_session_id AND b.state='active'
-       WHERE l.logical_session_id = ? AND l.deleted_at IS NULL`,
+       WHERE ${byProduct?'l.legacy_session_id':'l.logical_session_id'} = ? AND l.deleted_at IS NULL`,
       [logicalSessionId]
     );
     if (!row) return null;
@@ -126,6 +135,10 @@ export class SessionRouteRepository {
     return {
       logicalSessionId: row.logical_session_id,
       projectId: row.project_id ?? null,
+      resourceId: row.resource_id ?? null,
+      ...(owned && row.session_kind==='worker' ? {workResourceId:row.work_id ?? null,
+        currentSessionId:row.work_current ?? null,parentResourceId:row.work_parent ?? null,
+        deletionStatus:row.work_deletion ?? null} : {}),
       parentLogicalSessionId: row.parent_logical_session_id ?? null,
       lifecycleState: row.owner_lifecycle ?? null,
       sessionKind: row.session_kind ?? null,
@@ -151,11 +164,7 @@ export class SessionRouteRepository {
   }
 
   getLogicalSessionByLegacySessionId(legacySessionId) {
-    const row = this.selectOne(
-      "SELECT logical_session_id FROM logical_sessions WHERE legacy_session_id = ?",
-      [legacySessionId]
-    );
-    return row ? this.getLogicalSession(row.logical_session_id) : null;
+    return this.#readLogicalIdentity(legacySessionId,true);
   }
 
   getLogicalSessionByName(sessionName) {
@@ -553,11 +562,11 @@ export class SessionRouteRepository {
   assertLogicalProjectSessionBinding(logicalSessionId) {
     const logical = this.getLogicalSession(logicalSessionId);
     if (logical?.lifecycleState != null) {
-      if (logical.sessionKind === SESSION_KIND.worker && !logical.projectId) {
+      if (logical.sessionKind === SESSION_KIND.worker && (!logical.projectId || Object.hasOwn(logical,'workResourceId') && (!logical.workResourceId || logical.deletionStatus))) {
         throw Object.assign(new Error('Worker Session has no Project.'), { code: 'PROJECT_SESSION_BINDING_INVALID' });
       }
       return { logicalSessionId, sessionId: logical.legacySessionId,
-        projectId: logical.projectId, agentId: logical.agentId, taskId: null,
+        projectId: logical.projectId, agentId: logical.agentId, taskId: logical.workResourceId ?? null,
         parentLogicalSessionId: logical.parentLogicalSessionId, routingVersion: logical.routingVersion };
     }
     if (!logical?.legacySessionId) {

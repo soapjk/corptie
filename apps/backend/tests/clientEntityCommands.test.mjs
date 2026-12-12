@@ -116,6 +116,7 @@ test("management projections are available to every paired device and mirror the
     const management = await api.taskManagement(tasks, f.task.id);
     assert.equal(management.schemaVersion, 1);
     assert.deepEqual(management.task, { id: f.task.id, projectId: "work:test", title: "Worker",
+       updatedAt: f.store.getTask(f.task.id).updated_at, executionStatus: "idle",
        priority: "medium", lifecycleState: "todo", archived: false,
       autoTitleEnabled: true, coordinationEnabled: false, mainAgentId: "agent:test", deletionStatus: null });
     assert.deepEqual(management.agents, [{ id: "agent:test", name: "Test" }]);

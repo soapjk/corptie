@@ -37,10 +37,12 @@ export class ArtifactRepository {
     return this.getArtifact(input.artifactId);
   }
 
-  getArtifact(artifactId, logicalSessionId = null) {
+  getArtifact(artifactId, logicalSessionId = null, expectedOwnership = null) {
     const row = logicalSessionId ? this.selectOne(`SELECT a.* FROM artifacts a
       JOIN logical_sessions l ON l.legacy_session_id=a.bound_session_id AND l.project_id=a.project_id
-      WHERE a.artifact_id=? AND l.logical_session_id=? AND l.deleted_at IS NULL`, [artifactId,logicalSessionId])
+      WHERE a.artifact_id=? AND l.logical_session_id=? AND l.deleted_at IS NULL
+      ${expectedOwnership ? 'AND l.routing_version=? AND l.ownership_revision=?' : ''}`,
+      [artifactId,logicalSessionId,...(expectedOwnership ? [expectedOwnership.routingVersion,expectedOwnership.ownershipRevision] : [])])
       : this.selectOne(`SELECT * FROM artifacts WHERE artifact_id = ?`, [artifactId]);
     return row ? artifactFromRow(row) : null;
   }
@@ -375,8 +377,8 @@ export class ArtifactRepository {
   getArtifactWorkerPublishOperation(actorScopeId, idempotencyKey, logicalSessionId = null) {
     return this.selectOne(
       `SELECT * FROM ${logicalSessionId ? 'artifact_session_publish_operations' : 'artifact_worker_publish_operations'}
-       WHERE actor_scope_id = ? AND idempotency_key = ?`,
-      [actorScopeId, idempotencyKey]
+       WHERE actor_scope_id = ? AND idempotency_key = ?${logicalSessionId ? ' AND logical_session_id = ?' : ''}`,
+      [actorScopeId, idempotencyKey, ...(logicalSessionId ? [logicalSessionId] : [])]
     );
   }
 

@@ -178,7 +178,7 @@ export class TaskCoordinationDatabaseService {
         return;
       }
       this.store.db.run("INSERT INTO child_reclaim_setting_changes VALUES(?,?,?,?,?)",[taskId,requestKey,executorSessionId,Number(enabled),new Date().toISOString()]);
-      this.store.db.run("UPDATE tasks SET auto_reclaim_on_completion=? WHERE id=?",[Number(enabled),taskId]);
+      this.store.db.run(`UPDATE ${this.store.db.sessionWorkTable ?? "tasks"} SET auto_reclaim_on_completion=? WHERE id=?`,[Number(enabled),taskId]);
     });
     this.scheduleReports();
     this.changed(scope.parent.id);

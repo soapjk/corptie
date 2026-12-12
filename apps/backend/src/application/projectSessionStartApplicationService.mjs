@@ -49,7 +49,8 @@ export class ProjectSessionStartApplicationService {
   }
 
   async taskStartup({ taskId, sourceSessionId }) {
-    const { task, operation, cleanupFailure } = await this.#recoveryScope(taskId, sourceSessionId);
+    const { task, operation, cleanupFailure, managed } = await this.#recoveryScope(taskId, sourceSessionId);
+    if (managed) return managedRecovery(task,managed);
     if (!operation) return { taskId, projectId: task.project_id, parentTaskId: task.parent_task_id ?? null,
       status: "unavailable", startupOperationId: null, sessionId: task.current_session_id ?? null, canRetry: false, error: null };
     const deletion = task.parent_task_id && task.creation_state === "failed"
@@ -70,9 +71,23 @@ export class ProjectSessionStartApplicationService {
   }
 
   async retryTaskStartup({ taskId, sourceSessionId, startupOperationId }) {
-    const { task, operation } = await this.#recoveryScope(taskId, sourceSessionId);
+    const { task, operation, managed } = await this.#recoveryScope(taskId, sourceSessionId);
     if (typeof startupOperationId !== "string" || !startupOperationId || startupOperationId.length > 200) {
       throw startContractError("START_REFERENCE_INVALID", "An exact failed startup operation is required.");
+    }
+    if (managed) {
+      const view=managedRecovery(task,managed);
+      if (view.startupOperationId!==startupOperationId) return view;
+      if (!view.canRetry) throw startContractError('START_RETRY_UNAVAILABLE','Sandbox startup cannot be retried safely.');
+      const {providerId,assigneeAgentId,model,reasoningLevel}=JSON.parse(managed.session_retry_json);
+      const command={taskId,sourceSessionId,providerId,assigneeAgentId,title:task.title,
+        ...(model!=null?{model}:{}),...(reasoningLevel!=null?{reasoningLevel}:{}),
+        idempotencyKey:`retry:${startupOperationId}`,dispatchInitialTurn:false};
+      const authorized=await this.authorize(command);
+      if (authorized.executionStrategy!=='managedSandbox' || !this.managedSandboxCoordinator)
+        throw startContractError('START_RETRY_UNAVAILABLE','Workspace strategy changed.');
+      await this.managedSandboxCoordinator.start(command,authorized);
+      return this.taskStartup({taskId,sourceSessionId});
     }
     // A lost response or a concurrent click only reads the successor. It must
     // never advance a second attempt without a new authorized retry request.
@@ -152,4 +167,16 @@ export class ProjectSessionStartApplicationService {
     }
     return Object.freeze({...authorized,providerId});
   }
+}
+
+function managedRecovery(task,row) {
+  const failed=row.status==='prepareFailed';
+  const ready=row.status==='ready';
+  const retry=row.session_retry_json && JSON.parse(row.session_retry_json);
+  const canRetry=Boolean(failed && !row.unsettled && retry?.providerId && retry.assigneeAgentId===task.main_agent_id
+    && !task.archived && task.lifecycle_state==='todo' && !task.deletion_status && !task.current_session_id);
+  return {taskId:task.id,projectId:task.project_id,parentTaskId:task.parent_task_id ?? null,
+    logicalSessionId:task.owner_logical_session_id,startupOperationId:row.execution_space_id,phase:row.status,
+    status:ready?'ready':failed?'failed':'pending',sessionId:ready?row.session_id:null,canRetry,
+    error:row.error_code?{code:row.error_code,retryable:canRetry}:null};
 }

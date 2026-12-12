@@ -68,7 +68,8 @@ function rejection(error) {
 
 function projectTask(task) {
   return { id: task.id, projectId: task.project_id, title: task.title,
-
+    ...(task.updated_at ? {updatedAt:task.updated_at,executionStatus:task.execution_status ?? 'idle'} : {}),
+    ...(task.owner_logical_session_id ? {logicalSessionId:task.owner_logical_session_id} : {}),
     priority: task.priority, lifecycleState: task.lifecycle_state, archived: Boolean(task.archived),
     autoTitleEnabled: task.auto_title_enabled !== 0,
     coordinationEnabled: task.coordination_enabled === 1,
@@ -108,9 +109,9 @@ export async function clientTaskManagement(api, identity, taskId) {
 }
 
 /** Deletion confirmation: process paths are explicitly disclosed for an informed stop decision. */
-export async function clientTaskDeletionPlan(api, identity, taskId) {
+export async function clientTaskDeletionPlan(api, identity, taskId, owner = null) {
   const commands = requireSupport(api);
-  const task = await requireTask(api, taskId);
+  const task = owner?.workResourceId === taskId ? {id:taskId} : await requireTask(api, taskId);
   let plan;
   try { plan = await commands.inspectTaskDeletion(task.id, pairedDeviceActor(identity)); }
   catch (error) {
@@ -180,15 +181,21 @@ export async function createClientProject(api, identity, input, revalidateIdenti
     } });
 }
 
-export async function clientTaskCommand(api, identity, taskId, command, input, revalidateIdentity) {
+export async function clientTaskCommand(api, identity, taskId, command, input, revalidateIdentity, owner = null) {
   if (!TASK_COMMANDS.includes(command)) throw deviceError("ROUTE_NOT_AVAILABLE", 404);
   const commands = requireSupport(api);
-  const task = await requireTask(api, taskId);
+  // Validate deletion fields before claiming the original receipt. A replay
+  // can outlive erasure of the Session. Fresh commands re-read the resource.
+  const task = owner?.workResourceId === taskId && ['delete','restart','archive'].includes(command)
+    ? {id:taskId} : await requireTask(api, taskId);
   const fields = await validateTaskCommand(api, task, command, input);
   return execute(api, identity, revalidateIdentity, { kind: `task_${command}`,
     entityId: task.id, requestId: input.requestId, fields, uncertainCode: `TASK_${command.toUpperCase()}_OUTCOME_UNCERTAIN`,
     run: async fingerprint => {
       const current = await requireTask(api, task.id);
+      if (owner && (current.owner_logical_session_id && current.owner_logical_session_id !== owner.logicalSessionId
+          || owner.projectId && current.project_id !== owner.projectId)) throw deviceError('SESSION_RESOURCE_SCOPE_MISMATCH',403);
+      if (!owner && current.owner_logical_session_id) throw deviceError('LOGICAL_SESSION_ID_REQUIRED',409);
       if (current.deletion_status === "deleting") throw Object.assign(new Error("TASK_DELETING"), { code: "TASK_DELETING", status: 409 });
       switch (command) {
         case "update": {

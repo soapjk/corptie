@@ -14,6 +14,10 @@ test('publication identity join rejects another owner, project drift and deletio
     const repo=new ArtifactRepository({selectOne:(sql,args)=>{reads.push(sql);return db.prepare(sql).get(...args);}});
     assert.equal(repo.getArtifact('a','logical:one').artifactId,'a');
     assert.equal(reads.length,1);
+    db.exec('ALTER TABLE logical_sessions ADD COLUMN routing_version INTEGER DEFAULT 2; ALTER TABLE logical_sessions ADD COLUMN ownership_revision INTEGER DEFAULT 3');
+    assert.equal(repo.getArtifact('a','logical:one',{routingVersion:2,ownershipRevision:3}).artifactId,'a');
+    assert.equal(repo.getArtifact('a','logical:one',{routingVersion:1,ownershipRevision:3}),null);
+    assert.equal(repo.getArtifact('a','logical:one',{routingVersion:2,ownershipRevision:2}),null);
     assert.equal(repo.getArtifact('a','logical:other'),null);
     db.exec("UPDATE logical_sessions SET project_id='other' WHERE logical_session_id='logical:one'");
     assert.equal(repo.getArtifact('a','logical:one'),null);
@@ -36,6 +40,10 @@ test('canonical publish receipt survives without any Task row and replays its im
     const receipt=repo.createArtifactWorkerPublishOperation(input);
     assert.equal(receipt.logical_session_id,'logical:one'); assert.equal(receipt.content_hash,'hash');
     assert.deepEqual(repo.getArtifactWorkerPublishOperation('local-user','key','logical:one'),receipt);
+    assert.equal(repo.getArtifactWorkerPublishOperation('local-user','key','logical:other'), undefined);
+    const plan=db.prepare(`EXPLAIN QUERY PLAN SELECT * FROM artifact_session_publish_operations
+      WHERE actor_scope_id=? AND idempotency_key=? AND logical_session_id=?`).all('local-user','key','logical:one');
+    assert.match(plan.map(row=>row.detail).join('\n'), /SEARCH.*INDEX/);
     assert.throws(()=>repo.createArtifactWorkerPublishOperation(input),/UNIQUE/);
   } finally { db.close(); }
 });

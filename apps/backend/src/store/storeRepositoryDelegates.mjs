@@ -2,7 +2,7 @@
 // methods while keeping repository-owned operations beside their repositories.
 const foundationalDelegates = Object.freeze({
   sessionOwnershipRepository: [
-    "createOwnedSession", "getSessionOwnership", "updateSessionOwnership", "listOwnedSessionEventsAfter",
+    "createOwnedSession", "getSessionOwnership", "getDesktopSessionCreation", "updateSessionOwnership", "listOwnedSessionEventsAfter",
     "resolveHistoricalSessionOwner", "listOwnedSessionChildren", "tombstoneOwnedSession", "readOwnedSessionHierarchyPage", "patchOwnedSessionMetadata"
   ],
   skillRegistryRepository: [

@@ -90,9 +90,16 @@ export function replayRecoveryAdditions({ baseline, current, destination, tables
   const quote = name => '"' + name.replaceAll('"', '""') + '"';
   const serialize = value => JSON.stringify(value, (_, item) => typeof item === 'bigint' ? String(item) : item);
   const plans = [];
-  const tableNames = db => db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(r => r.name);
-  if (serialize(tableNames(baseline)) !== serialize(tableNames(current))) throw new Error('RECOVERY_SCHEMA_ADAPTER_REQUIRED');
-  for (const table of tableNames(current)) {
+  // Column metadata alone misses CHECK constraints, indexes, triggers and views.
+  // Compare the complete user schema before preparing any replay writes.
+  const schemaDefinition = db => db.prepare(
+    "SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name"
+  ).all();
+  const baselineSchema = schemaDefinition(baseline);
+  if (serialize(baselineSchema) !== serialize(schemaDefinition(current)) ||
+      serialize(baselineSchema) !== serialize(schemaDefinition(destination)))
+    throw new Error('RECOVERY_SCHEMA_ADAPTER_REQUIRED');
+  for (const { name: table } of baselineSchema.filter(row => row.type === 'table')) {
     if (tables.includes(table)) continue;
     const rows = db => db.prepare(`SELECT * FROM ${quote(table)}`).all().map(serialize).sort();
     if (serialize(rows(baseline)) !== serialize(rows(current))) throw new Error(`RECOVERY_UNLISTED_TABLE_CHANGED:${table}`);

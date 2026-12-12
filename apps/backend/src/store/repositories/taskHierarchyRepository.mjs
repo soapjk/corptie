@@ -51,7 +51,7 @@ export class TaskHierarchyRepository {
   }
 
   bumpHierarchyRevision(rootTaskId) {
-    this.db.run("UPDATE tasks SET hierarchy_revision=hierarchy_revision+1 WHERE id=?", [rootTaskId]);
+    this.db.run(`UPDATE ${this.db.sessionWorkTable ?? "tasks"} SET hierarchy_revision=hierarchy_revision+1 WHERE id=?`, [rootTaskId]);
   }
 
   hasTaskChildren(taskId) {
