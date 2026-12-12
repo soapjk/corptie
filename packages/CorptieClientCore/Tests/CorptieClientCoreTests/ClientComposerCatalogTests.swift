@@ -11,7 +11,9 @@ struct ClientComposerCatalogTests {
             reads += 1
             let data = try JSONSerialization.data(withJSONObject: [
                 "schemaVersion": 1, "sessionId": session, "modelCatalogScope": "scope",
-                "models": [["id": "shared", "name": "Shared", "reasoningLevels": []]],
+                "defaultModel": "shared", "defaultReasoningLevel": "medium",
+                "models": [["id": "shared", "name": "Shared", "reasoningLevels": []],
+                           ["id": "session-1", "name": "Other", "reasoningLevels": ["high"], "defaultReasoningLevel": "high"]],
                 "switchModel": ["available": true], "switchReasoning": ["available": true]
             ])
             return (data, try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
@@ -38,7 +40,8 @@ struct ClientComposerCatalogTests {
                     let result = try await api.presentationComposer(caps)
                     #expect(result.sessionId == session && result.currentModel == session)
                     #expect(result.switchModel.available == i.isMultiple(of: 2))
-                    #expect(result.models.map(\.id) == ["shared"])
+                    #expect(result.models.map(\.id) == ["shared", "session-1"])
+                    #expect(result.currentReasoningLevel == (i == 1 ? "high" : nil))
                 }
             }
             try await group.waitForAll()

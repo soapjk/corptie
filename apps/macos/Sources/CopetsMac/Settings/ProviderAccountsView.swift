@@ -1,3 +1,4 @@
+import CorptieConversation
 import CorptieClientCore
 import AppKit
 import SwiftUI
@@ -97,7 +98,7 @@ struct ProviderSelectionDropdown<Rows: View>: View {
         .buttonStyle(.plain)
         .accessibilityLabel(title)
         .accessibilityValue(value)
-        .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+        .conversationCard(isPresented: $isPresented, above: true) {
             ViewThatFits(in: .vertical) {
                 VStack(alignment: .leading, spacing: 0) { rows() }.fixedSize(horizontal: false, vertical: true)
                 ScrollView { LazyVStack(alignment: .leading, spacing: 0) { rows() } }

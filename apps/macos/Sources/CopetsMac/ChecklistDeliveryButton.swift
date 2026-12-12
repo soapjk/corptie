@@ -43,7 +43,7 @@ struct ChecklistDeliveryButton: View {
         }
         .buttonStyle(.bordered).controlSize(.small)
         .onAppear { seen = Set(CorptieAppEnvironment.userDefaults.stringArray(forKey: key) ?? []) }
-        .popover(isPresented: $open) {
+        .conversationCard(isPresented: $open) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     ForEach(records.reversed()) { record in

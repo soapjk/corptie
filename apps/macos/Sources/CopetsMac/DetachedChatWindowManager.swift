@@ -1,3 +1,4 @@
+import CorptieConversation
 import AppKit
 import SwiftUI
 
@@ -420,7 +421,7 @@ private struct DetachedChatWindowView: View {
                         help: L10n("Window size and position"),
                         action: { showsWindowPresets.toggle() }
                     )
-                    .popover(isPresented: $showsWindowPresets, arrowEdge: .bottom) {
+                    .conversationCard(isPresented: $showsWindowPresets, above: true) {
                         VStack(alignment: .leading, spacing: 2) {
                             ForEach(DetachedChatWindowPreset.allCases, id: \.self) { preset in
                                 Button {

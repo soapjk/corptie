@@ -576,7 +576,7 @@ private struct FailedMessageResendButton: View {
         .buttonStyle(.plain)
         .accessibilityLabel(resend == nil ? Text("请求未完成") : Text("发送失败，重发消息"))
         #if os(macOS)
-        .popover(isPresented: $confirming) {
+        .conversationCard(isPresented: $confirming) {
             VStack(alignment: .leading, spacing: 10) {
                 Text(resend == nil ? "请求未完成" : "确认重发这条消息？").font(.headline)
                 if let reason { Text(reason).font(.caption).textSelection(.enabled) }

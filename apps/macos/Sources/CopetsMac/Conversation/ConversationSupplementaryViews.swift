@@ -187,7 +187,7 @@ struct ChatUsageBar: View {
             .help(isDraft ? L10n("最近记录的额度") : "\(L10n(SessionUsagePolicy.quotaLabel(provider: usage.account.provider))): \(SessionUsagePolicy.percent(remainingPercent, maximumFractionDigits: 2))% remaining")
             .accessibilityLabel("\(L10n(SessionUsagePolicy.quotaLabel(provider: usage.account.provider))): \(SessionUsagePolicy.percent(remainingPercent, maximumFractionDigits: 2))% remaining")
             .accessibilityIdentifier("conversation-usage-quota")
-            .popover(isPresented: $isResetNoticePresented, arrowEdge: .bottom) {
+            .conversationCard(isPresented: $isResetNoticePresented, above: true) {
                 resetNoticePopover(usage: usage, window: window)
             }
         } else if !UsagePlaceholderPolicy.isNoData(supported: accountSupported,

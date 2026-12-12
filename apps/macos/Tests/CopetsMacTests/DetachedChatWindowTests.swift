@@ -37,7 +37,7 @@ struct DetachedChatWindowTests {
         #expect(source.contains("func windowDidEndLiveResize(_ notification: Notification)"))
         #expect(source.contains("panel.setFrame(frame, display: true, animate: false)"))
         #expect(!source.contains("animate: true"))
-        #expect(source.contains(".popover(isPresented: $showsWindowPresets"))
+        #expect(source.contains(".conversationCard(isPresented: $showsWindowPresets"))
         #expect(source.contains("DetachedWindowTrafficLightButton("))
         #expect(source.contains("panel.setFrameUsingName(frameName)"))
         #expect(source.contains("panel.setFrameAutosaveName(frameName)"))

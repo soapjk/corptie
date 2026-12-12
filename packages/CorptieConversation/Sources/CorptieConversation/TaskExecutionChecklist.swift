@@ -238,7 +238,7 @@ public struct TaskExecutionChecklist: View {
                         .font(.caption2)
                     }
                     .buttonStyle(.plain)
-                    .popover(isPresented: Binding(
+                    .conversationCard(isPresented: Binding(
                         get: { verificationItemID == item.stepId },
                         set: { if !$0 && verificationItemID == item.stepId { verificationItemID = nil } }
                     )) {

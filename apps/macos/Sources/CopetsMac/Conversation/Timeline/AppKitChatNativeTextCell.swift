@@ -980,28 +980,10 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
 
     @objc private func showMessageStatusDetail() {
         guard !messageStatusDetail.isEmpty else { return }
-        let popover = NSPopover()
-        popover.behavior = .transient
-        let controller = NSViewController()
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 90))
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.drawsBackground = false
-        let detail = NSTextView(frame: scroll.bounds)
-        detail.string = messageStatusDetail
-        detail.font = .systemFont(ofSize: 12)
-        detail.isEditable = false
-        detail.isSelectable = true
-        detail.drawsBackground = false
-        detail.textContainerInset = NSSize(width: 10, height: 10)
-        detail.isHorizontallyResizable = false
-        detail.autoresizingMask = [.width]
-        detail.textContainer?.widthTracksTextView = true
-        scroll.documentView = detail
-        controller.view = scroll
-        popover.contentViewController = controller
-        popover.contentSize = NSSize(width: 300, height: 90)
-        popover.show(relativeTo: messageStatusButton.bounds, of: messageStatusButton, preferredEdge: .maxY)
+        ConversationCardPanel().show(ScrollView {
+            Text(messageStatusDetail).font(.system(size: 12)).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+        }.frame(width: 300, height: 90), at: messageStatusButton, above: true)
     }
 
     @objc private func forkMessage() {

@@ -1,9 +1,10 @@
 import SwiftUI
+import CorptieClientCore
 import CorptieConversation
 
 enum ComposerModelPickerContext {
     case session(TaskSession)
-    case draft(provider: String, select: (String, String) -> Void)
+    case draft(provider: String, reasoning: Binding<String?>, select: (String, String) -> Void)
 
     var session: TaskSession? {
         if case .session(let value) = self { return value }
@@ -13,12 +14,12 @@ enum ComposerModelPickerContext {
     var provider: String? {
         switch self {
         case .session(let session): session.external?.provider
-        case .draft(let provider, _): provider
+        case .draft(let provider, _, _): provider
         }
     }
 }
 
-/// Browsing is local to the open popover. Only choosing a model changes the session.
+/// Browsing is local to the open card. Only choosing a model changes the session.
 struct ComposerProviderModelPicker<Options: View>: View {
     let context: ComposerModelPickerContext
     let activeModels: [CodexModel]
@@ -44,16 +45,90 @@ struct ComposerProviderModelPicker<Options: View>: View {
     }
     private var target: String { browsed ?? active }
     private var current: Bool { target == active }
+    private var list: [CodexModel] {
+        loadedID == target ? downloaded?.models ?? [] : (current ? activeModels : [])
+    }
     private var choices: [CodexModel] {
-        let list = loadedID == target ? downloaded?.models ?? [] : (current ? activeModels : [])
         return search.isEmpty ? list : list.filter {
             $0.name.localizedCaseInsensitiveContains(search) || $0.id.localizedCaseInsensitiveContains(search)
         }
     }
 
+    @State private var loading = false
+
+    private var selectedID: String {
+        if !activeModelID.isEmpty { return activeModelID }
+        return (loadedID == target ? downloaded?.currentModel : nil) ?? catalog.defaultModel(for: target) ?? ""
+    }
+
+    private var supportsReasoning: Bool {
+        context.session?.canSwitchReasoningNow
+            ?? (providers.first { $0.id == target }?.supports("configuration.reasoning.switch") == true)
+    }
+
+    @ViewBuilder private var reasoning: some View {
+        let model = list.first { $0.id == selectedID }
+        let levels = SessionReasoningSelection.availableLevels(modelID: selectedID, models: list, supportsSwitch: supportsReasoning)
+        let chosen = context.session?.external?.currentReasoningLevel ?? draftLevel
+        let level = chosen ?? model?.defaultReasoningLevel ?? ""
+        if loading {
+            Text(L10n("Loading models")).font(.caption)
+        } else if loadError == nil {
+            if !supportsReasoning {
+                Text(L10n("Reasoning switching is not available for this session.")).font(.caption)
+            } else if levels.isEmpty {
+                Button(L10n("No reasoning options") + " · " + L10n("Reload models")) { reload += 1 }
+                    .buttonStyle(.link).font(.caption)
+            } else {
+                Menu {
+                    if case .draft(_, let binding, _) = context {
+                        Button(L10n("Default")) { binding.wrappedValue = nil }
+                    }
+                    ForEach(levels, id: \.self) { value in
+                        Button { selectReasoning(value) } label: {
+                            Text(L10n(ComposerModelLabel.reasoningTitle(value)))
+                            if level == value { Image(systemName: "checkmark") }
+                        }
+                    }
+                } label: {
+                    Text(L10nFormat("Reasoning: %@", level.isEmpty ? L10n("Default") : L10n(ComposerModelLabel.reasoningTitle(level))))
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.visible)
+            }
+        }
+    }
+
+    private var draftLevel: String? {
+        if case .draft(_, let binding, _) = context { return binding.wrappedValue }
+        return nil
+    }
+
+    private func selectReasoning(_ value: String) {
+        guard canAct(), current, !applying, !loading, supportsReasoning,
+              list.first(where: { $0.id == selectedID })?.reasoningLevels?.contains(value) == true else { return }
+        if case .draft(_, let binding, _) = context {
+            binding.wrappedValue = value
+            return
+        }
+        guard let session = context.session, session.external?.currentReasoningLevel != value else { return }
+        applying = true
+        note = nil
+        Task { @MainActor in
+            defer { applying = false }
+            do {
+                let result = try await backend.configureComposer(session: session, setting: .reasoning(value))
+                guard result.external?.currentReasoningLevel == value else {
+                    note = L10n("The reasoning response did not match the current session.")
+                    return
+                }
+            } catch { note = error.localizedDescription }
+        }
+    }
+
     var body: some View {
         ConversationModelPicker(search: $search, searchTitle: L10n("Search models"), refreshTitle: L10n("Reload models"),
-            refresh: { reload += 1 }) {
+            refresh: { note = nil; reload += 1 }) {
                     ForEach(providers) { provider in
                         Button {
                             browsed = provider.id
@@ -93,12 +168,12 @@ struct ComposerProviderModelPicker<Options: View>: View {
                             else if loadError == nil { Text(L10n("No matching models")).foregroundStyle(.secondary) }
                         }
         } options: {
-                if current { options() }
+                if current { reasoning; options() }
                 if current, let session = context.session, session.status == .running || session.status == .blocked {
                     Text(L10n("Model and reasoning changes apply next turn."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                if let message = note ?? loadError { Text(message).font(.caption).textSelection(.enabled) }
+                if let message = note ?? loadError { Text(message).font(.caption).lineLimit(3).help(message).textSelection(.enabled) }
         }
         .frame(width: 363, height: 285)
         .disabled(applying || context.session?.external?.providerSwitchInFlight == true)
@@ -111,17 +186,21 @@ struct ComposerProviderModelPicker<Options: View>: View {
         .task(id: "\(target):\(reload)") {
             let id = target
             loadError = nil
-            if current && !activeModels.isEmpty && reload == 0 { return }
+            loading = false
+            if current && reload == 0 && !activeModels.isEmpty,
+               !supportsReasoning || activeModels.first(where: { $0.id == selectedID })?.reasoningLevels?.isEmpty == false { return }
             if providers.first(where: { $0.id == id })?.supports("configuration.model.list") == false {
                 loadedID = id
                 downloaded = nil
                 return
             }
+            loading = true
+            defer { if !Task.isCancelled { loading = false } }
             do {
                 let response = try await catalog.api.models(for: id, forceRefresh: reload > 0)
                 guard !Task.isCancelled else { return }
                 downloaded = response
-                if case .draft = context, current { catalog.acceptModels(response, for: id) }
+                if current && canAct() { catalog.acceptModels(response, for: id) }
                 loadedID = id
             } catch { if !Task.isCancelled { loadError = error.localizedDescription } }
         }
@@ -130,7 +209,7 @@ struct ComposerProviderModelPicker<Options: View>: View {
     private func apply(_ model: CodexModel?) {
         guard canAct(), !applying else { return }
         let provider = target
-        if case .draft(_, let select) = context {
+        if case .draft(_, _, let select) = context {
             if loadedID == provider, let downloaded { catalog.acceptModels(downloaded, for: provider) }
             select(provider, model?.id ?? "")
             return

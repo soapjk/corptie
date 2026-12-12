@@ -129,7 +129,7 @@ struct ComposerSuperModeControl: View {
         .accessibilityIdentifier("composer.superMode")
         .accessibilityLabel("Super Agent Mode")
         .help(active ? L10n("关闭 Super Agent 模式") : L10n("开启 Super Agent 模式"))
-        .popover(isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+        .conversationCard(isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Text(failure ?? "").padding(8)
         }
     }

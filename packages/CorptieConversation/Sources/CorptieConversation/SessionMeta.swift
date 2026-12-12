@@ -441,9 +441,8 @@ public struct ConversationComposerStatusRow<Usage: View>: View {
                     .disabled(isReady)
                     .accessibilityLabel(isReady ? "Session Ready" : "Session Not Ready")
                     .accessibilityIdentifier("conversation-readiness")
-                    .popover(isPresented: $showingNotReadyReason, arrowEdge: .top) {
+                    .conversationCard(isPresented: $showingNotReadyReason) {
                         SessionNotReadyDetail(title: readinessTitle, message: readinessMessage, code: readinessCode)
-                            .presentationCompactAdaptation(.popover)
                     }
                 }
                 Button { showingActivity = true } label: {
@@ -468,7 +467,7 @@ public struct ConversationComposerStatusRow<Usage: View>: View {
                 .accessibilityLabel(Self.compactStatus(for: executionState))
                 .accessibilityValue(activity ?? "")
                 .accessibilityHint("查看执行详情")
-                .popover(isPresented: $showingActivity) {
+                .conversationCard(isPresented: $showingActivity) {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(Self.compactStatus(for: executionState)).font(.headline)
                         if let activity, !activity.isEmpty {
@@ -477,7 +476,6 @@ public struct ConversationComposerStatusRow<Usage: View>: View {
                     }
                     .padding(16)
                     .frame(idealWidth: 280, maxWidth: 320, alignment: .leading)
-                    .presentationCompactAdaptation(.popover)
                 }
             }
             .padding(.leading, 2)
