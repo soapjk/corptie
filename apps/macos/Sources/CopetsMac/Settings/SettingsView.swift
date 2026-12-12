@@ -552,16 +552,20 @@ struct SettingsView: View {
     }
 
     private var generalSettingsTab: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                // Local updates remain available even when backend settings cannot load.
-                SoftwareUpdateSettingsSection(updater: .shared)
-
-                Divider()
-
-                generalPreferences
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    // Local updates remain available even when backend settings cannot load.
+                    SoftwareUpdateSettingsSection(updater: .shared)
+                        .id("softwareUpdate")
+                    Divider()
+                    generalPreferences
+                }
+                .padding(.trailing, 8)
             }
-            .padding(.trailing, 8)
+            .onChange(of: router.pendingSettingsTab) { _, tab in
+                if tab == .general { proxy.scrollTo("softwareUpdate", anchor: .top) }
+            }
         }
     }
 

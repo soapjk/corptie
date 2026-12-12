@@ -2,6 +2,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
+# Ordinary installations only need the public feed and verification key.
+# Only the release publisher explicitly requests a signed ZIP and appcast.
+node "${ROOT}/scripts/macos-update.mjs" preflight "$@"
 PRODUCT_NAME="Corptie"
 APP_NAME="${PRODUCT_NAME}.app"
 BUILD_CFG="release"
@@ -436,7 +439,7 @@ fi
   "${APP_DIR}/Contents/Helpers/node" "${ROOT}/scripts/verify-bundled-node.mjs" "${APP_DIR}"
 echo "Bundled Node binary size (bytes): $(stat -f %z "${APP_DIR}/Contents/Helpers/node")"
 
-if [[ -n "${CORPTIE_UPDATE_FEED_URL:-}" ]]; then
+if [[ "${1:-}" == "--signed-update" ]]; then
   node "${ROOT}/scripts/macos-update.mjs" archive "${APP_DIR}" "${ARCHIVE_DIR}"
 fi
 
