@@ -1321,6 +1321,7 @@ final class PadConnection {
     }
 
     @ObservationIgnored private let pageBinding = SessionSyncBinding()
+    var sessionStopGate: SessionStopGate { pageBinding.stopGate }
 
     private func pageTransport(scope: String) async throws -> BackendTransport {
         guard connected, automationNotificationScope + "|" + address == scope else { throw CancellationError() }

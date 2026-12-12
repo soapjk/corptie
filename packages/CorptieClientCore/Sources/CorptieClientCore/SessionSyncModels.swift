@@ -26,6 +26,17 @@ public struct SessionSyncReceipt: Sendable {
     public let turnID: String?
     public let error: SessionSyncFailure?
     public var confirmation: SessionChannelConfirmationReceipt? = nil
+    public var messageQueue: ClientMessageQueueSummary? = nil
+    public var alreadyEnded = false
+}
+
+public struct SessionStopFailure: LocalizedError, Sendable {
+    public let code: String
+    public let messageQueue: ClientMessageQueueSummary?
+    public let reason: String
+    public var errorDescription: String? {
+        reason + (messageQueue?.paused == true ? " 消息队列已暂停。" : " 未确认消息队列已暂停。")
+    }
 }
 
 public enum SessionSyncStatus: Sendable, Equatable {
@@ -45,6 +56,13 @@ public struct SessionViewUpdate: Sendable {
     public let sessionID: String
     public internal(set) var revision: String?
     public internal(set) var messages: [ClientMessage] = []
+    public internal(set) var messageQueue: ClientMessageQueueSummary?
+    var queueChangeBase: String?
+
+    public func onlyQueueChanged(after appliedRevision: String?) -> Bool {
+        status == .live && appliedRevision != nil && queueChangeBase == appliedRevision
+    }
+
     public internal(set) var turns: [String: SessionSyncTurn] = [:]
     public internal(set) var activeTurnID: String?
     public internal(set) var latestFinishedTurnID: String?

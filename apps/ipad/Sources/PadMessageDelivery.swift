@@ -10,6 +10,7 @@ import UIKit
 /// All retries use the same immutable message identity/content. No ordinary
 /// command, approval, stop or scheduled operation passes through this sender.
 extension PadWorkspace {
+    private struct StopDeferred: Error {}
     private static let deliveryLog = Logger(subsystem: "com.corptie.mobile", category: "MessageDelivery")
 
     func deliveryKey(_ connection: PadConnection) -> String {
@@ -44,10 +45,6 @@ extension PadWorkspace {
         var message = ReliableOutgoingMessage(serverID: connection.serverID, deviceID: deviceID,
             sessionID: sessionID, displaySessionID: displaySessionID, text: text, images: images, mentions: mentions)
         message.sessionSyncVersion = 1
-        if images.isEmpty {
-            projectReliableMessage(message, title: "发送中")
-            scrollRequest += 1
-        }
         do {
             try await messageOutbox.save(message)
             #if canImport(UIKit)
@@ -64,7 +61,6 @@ extension PadWorkspace {
                 drafts[displaySessionID] = ""; draftImages[displaySessionID] = []; draftMentions[displaySessionID] = []
             }
             projectReliableMessage(message, title: "已保存，等待发送")
-            if !images.isEmpty { scrollRequest += 1 }
             recordFormalMessageActivity(sessionID: displaySessionID, timestamp: message.createdAt)
             status = ""
             deliveryRevision += 1
@@ -81,11 +77,21 @@ extension PadWorkspace {
     private func projectReliableMessage(_ message: ReliableOutgoingMessage, title: String) {
         let id = message.authoritativeMessageID ?? message.messageID
         let sessionID = message.displaySessionID
+        // Local persistence or an ACK establishes transport ownership only.
+        // Display failures and ambiguous receipts, never a speculative row.
+        if message.state == .waiting || (message.state == .accepted && message.authoritativeMessageID != nil) {
+            if outgoingMessages[sessionID]?.contains(where: { $0.id == id }) == true {
+                outgoingMessages[sessionID]?.removeAll { $0.id == id }
+            }
+            if message.state == .waiting { outgoingStates[id] = title }
+            else { outgoingStates.removeValue(forKey: id) }
+            return
+        }
         // Do not reinsert authoritative messages on every retry/foreground resume.
         let authoritative = hasAuthoritativeMessage(id, sessionID: sessionID)
         if !authoritative {
             let state: ConversationProcessState = switch message.state {
-            case .accepted: .waiting
+            case .accepted: .confirmingDelivery
             case .rejected, .blocked: .failed
             case .cancelled: .cancelled
             case .waiting: .sending
@@ -135,6 +141,41 @@ extension PadWorkspace {
         guard let failure = error as? ClientServiceFailure else { return false }
         if ["SESSION_BUSY", "SESSION_NOT_READY", "COMMAND_JOURNAL_FULL", "LOCAL_BACKEND_UNAVAILABLE"].contains(failure.code) { return false }
         return [400, 404, 409, 410, 413, 422].contains(failure.statusCode)
+    }
+
+    // Do not stall a different conversation while this one awaits a stop
+    // receipt. The encrypted outbox remains the only owner of unsent content.
+    private func deferForStop(_ message: ReliableOutgoingMessage) -> Bool {
+        guard stoppingSessions.contains(message.displaySessionID) else { return false }
+        deferredStopDeliveries.insert(message.displaySessionID)
+        return true
+    }
+
+    func finishStopDelivery(_ connection: PadConnection, sessionID: String, scope: String, paused: Bool) async {
+        defer { stoppingSessions.remove(sessionID) }
+        // An in-flight receipt may still be ahead of another local record.
+        // Finish that pass before changing status so its snapshot cannot
+        // overwrite the manual confirmation requirement.
+        if !paused { await messageDeliveryLifetime.waitForCurrentWorker() }
+        let deferred = deferredStopDeliveries.remove(sessionID) != nil
+        guard (deferred || !paused), scope == connection.automationNotificationScope,
+              let deviceID = connection.deviceID else { return }
+        if !paused {
+            do {
+                try await messageOutbox.requireConfirmationForUnsent(serverID: connection.serverID,
+                    deviceID: deviceID, displaySessionID: sessionID)
+            } catch {
+                if selection == sessionID { status = "停止后未能保存待发送状态，请核对本地消息。" }
+                return
+            }
+        }
+        // Let the current pass finish its other Sessions before waking a
+        // fresh pass. Reuse delivery identity and the normal receipt check.
+        Task {
+            await messageDeliveryLifetime.waitForCurrentWorker()
+            guard scope == connection.automationNotificationScope else { return }
+            scheduleMessageDelivery(connection)
+        }
     }
 
     func runMessageDelivery(_ connection: PadConnection) async {
@@ -189,6 +230,7 @@ extension PadWorkspace {
                 projectReliableMessage(message, title: "发送失败")
                 continue
             }
+            if deferForStop(message) { continue }
             if blockedSessions.contains(message.sessionID) {
                 projectReliableMessage(message, title: "等待前一条消息处理")
                 continue
@@ -221,12 +263,14 @@ extension PadWorkspace {
                 }
                 let receipt: ClientCommandReceipt
                 if let existingReceipt { receipt = existingReceipt } else {
+                    if deferForStop(message) { continue }
                     let client = await connection.sessionSyncClient()
                     receipt = try await api.sendSynchronized(using: client, sessionID: message.sessionID,
                         commandID: message.id, messageID: message.messageID, createdAt: message.createdAt,
                         text: message.text, images: message.images, mentions: message.mentions) { @MainActor in
                         try Task.checkCancellation()
                         guard self.deliveryKey(connection) == generation else { throw CancellationError() }
+                        if self.deferForStop(message) { throw StopDeferred() }
                         message.submissionStartedAt = Date()
                         try await self.messageOutbox.save(message)
                     }
@@ -253,7 +297,8 @@ extension PadWorkspace {
                 inventoryDirty = true
                 if messageDeliveryLifetime.isActive { scheduleRefresh(connection) }
                 Self.deliveryLog.info("Message accepted: request=\(message.id, privacy: .public)")
-            } catch is CancellationError { return }
+            } catch is StopDeferred { continue }
+            catch is CancellationError { return }
             catch {
                 guard !Task.isCancelled, deliveryKey(connection) == generation else { return }
                 if (error as? ClientServiceFailure)?.code == "MESSAGE_DELETED" {

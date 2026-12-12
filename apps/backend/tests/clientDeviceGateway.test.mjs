@@ -257,6 +257,13 @@ test("real TLS route boundary and authenticated local approval", async () => {
         return { schemaVersion: 1, value: input };
       }
     },
+    messageQueue(identity, sessionId, after) {
+      return {sessionId, after};
+    },
+    setMessageQueuePaused(identity, sessionId, input, revalidate) {
+      revalidate();
+      return {sessionId, paused:input.paused};
+    },
     cancelQueuedMessage(identity, sessionId, input) {
       assert.ok(identity.deviceId);
       assert.equal(sessionId, "session:test");
@@ -620,6 +627,14 @@ test("real TLS route boundary and authenticated local approval", async () => {
     assert.equal((await call(`${newProjectPath}?x=1`, { token: creds.accessToken })).status, 403);
     assert.equal((await call(newProjectPath, { token: creds.accessToken, method: "DELETE" })).status, 404);
     const createInput = { requestId: "create_123", title: "Task" };
+    const queuePath = "/client/v1/sessions/session%3Atest/message-queue";
+    assert.equal((await call(queuePath)).status, 401);
+    assert.equal((await call(queuePath, {method:"POST",value:{paused:true}})).status, 401);
+    assert.equal((await call(queuePath + "?raw=true", { token:creds.accessToken })).status, 403);
+    assert.deepEqual((await call(queuePath + "?after=task%3A40", { token:creds.accessToken })).body,
+      {sessionId:"session:test",after:"task:40"});
+    assert.deepEqual((await call(queuePath, { method:"POST", token:creds.accessToken, value:{paused:true,generation:0} })).body,
+      {sessionId:"session:test",paused:true});
     const cancelPath = "/client/v1/sessions/session%3Atest/cancel-queued-message";
     // Route coverage is independent of the production burst-limit test.
     assert.equal((await call(cancelPath, { method: "POST", value: {} })).status, 401);

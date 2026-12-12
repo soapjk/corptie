@@ -270,8 +270,10 @@ export class ClientDeviceGateway {
       if(progressRead && [...url.searchParams.keys()].some(key=>!["offset","assignment"].includes(key))) throw deviceError("REQUEST_NOT_ALLOWED",403);
       const verificationRead = /^\/client\/v1\/tasks\/[^/]+\/verification-budgets$/.test(path) && request.method === 'GET';
       if (verificationRead && [...url.searchParams.keys()].some(key => !['instructionId','before'].includes(key))) throw deviceError('REQUEST_NOT_ALLOWED',403);
+      const queue = /^\/client\/v1\/sessions\/([^/]+)\/message-queue$/.exec(path);
+      const queueCursor = queue && request.method === "GET" && [...url.searchParams.keys()].length === 1 && url.searchParams.has("after");
       const syncReceipt = commandReceipt && request.method === "GET" && url.search === "?protocol=session-sync-v1";
-      if (url.search && !(hostRead && !hostRead[2] && request.method === "GET") && !syncReceipt && !verificationRead && !checklistRead && !progressRead && !resource && !search && !inventory && !taskHierarchy && !sessionHierarchy && !sessionArtifacts && !control && !eventV2 && !worktreeRepository
+      if (url.search && !(hostRead && !hostRead[2] && request.method === "GET") && !queueCursor && !syncReceipt && !verificationRead && !checklistRead && !progressRead && !resource && !search && !inventory && !taskHierarchy && !sessionHierarchy && !sessionArtifacts && !control && !eventV2 && !worktreeRepository
           && !/^\/client\/v1\/tasks\/[^/]+\/child-deliver(?:y|ies)$/.test(path)
           && !(path === "/client/v1/provider-settings/task-creation" && request.method === "GET")
           && !(["fork", "messages", "tasks", "task-startup", "images", "resources", "usage"].includes(conversation?.[2]) && request.method === "GET")) {
@@ -503,11 +505,26 @@ export class ClientDeviceGateway {
         return reply(response, 200, await this.sessionAPI.deleteMessage(identity,
           decode(deleteMessage[1], "INVALID_SESSION_ID"), decode(deleteMessage[2], "INVALID_MESSAGE_ID")));
       }
+      if (queue && this.sessionAPI) {
+        const id = decode(queue[1], "INVALID_SESSION_ID");
+        const revalidate = () => {
+          if (this.authenticateRequest(request).deviceId !== identity.deviceId) throw deviceError("DEVICE_AUTH_CHANGED", 403);
+        };
+        if (request.method === "GET") {
+          const result = await this.sessionAPI.messageQueue(identity, id, url.searchParams.get("after"));
+          revalidate();
+          return reply(response, 200, result);
+        }
+        if (request.method === "POST")
+          return reply(response, 200, await this.sessionAPI.setMessageQueuePaused(identity, id, await body(request,4096), revalidate));
+      }
       const cancelQueued = /^\/client\/v1\/sessions\/([^/]+)\/cancel-queued-message$/.exec(path);
       if (cancelQueued && request.method === "POST" && this.sessionAPI) {
         const input = await body(request, 4096);
         return reply(response, 200, await this.sessionAPI.cancelQueuedMessage(
-          this.authenticateRequest(request), decode(cancelQueued[1], "INVALID_SESSION_ID"), input));
+          identity, decode(cancelQueued[1], "INVALID_SESSION_ID"), input, () => {
+            if (this.authenticateRequest(request).deviceId !== identity.deviceId) throw deviceError("DEVICE_AUTH_CHANGED", 403);
+          }));
       }
       const imageUpload = /^\/client\/v1\/sessions\/([^/]+)\/image-uploads(?:\/([A-Za-z0-9_-]{8,128}))?$/.exec(path);
       if (imageUpload && this.sessionAPI?.imageUploads) {

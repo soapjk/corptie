@@ -419,7 +419,7 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
   return counts;
 
   function projectRecoveryState(operation, source, status, error, block) {
-    db.run(`UPDATE session_items SET status=?, turn_status=?, raw_metadata_json=json_set(
+    db.run(`UPDATE session_items SET queue_visibility=0, status=?, turn_status=?, raw_metadata_json=json_set(
         CASE WHEN json_valid(raw_metadata_json) THEN raw_metadata_json ELSE '{}' END,
         '$.userMessageStatus', ?, '$.queuePosition', NULL, '$.processingError', ?, '$.executionBlock', json(?))
       WHERE session_id=? AND id=? AND type='userMessage'`,

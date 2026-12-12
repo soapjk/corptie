@@ -57,15 +57,28 @@ extension PadWorkspace {
         }
     }
 
-    func interruptPage(_ connection: PadConnection, sessionID: String, turnID: String) async {
+    func interruptPage(_ connection: PadConnection, sessionID: String, turnID: String) {
         guard selection == sessionID, syncActiveTurnID == turnID, stopControlEnabled(connection) else { return }
-        stopSubmissionInFlight = true
-        defer { stopSubmissionInFlight = false }
-        do {
-            try await connection.sessionSyncClient().stop(turnID: turnID, in: sessionID)
-        } catch {
-            ClientFailureDiagnostics.log(error, operation: "PadRealtime." + #function)
-            if selection == sessionID { status = error.localizedDescription }
+        let session = detailSession(sessionID)
+        let observed = session?.executionTurn
+        let binding = observed?.turnId == turnID ? observed?.bindingId : nil
+        let scope = connection.automationNotificationScope
+        guard let request = connection.sessionStopGate.begin(sessionID: sessionID,
+            logicalID: session?.logicalSessionId, turnID: turnID, bindingID: binding) else { return }
+        stoppingSessions.insert(sessionID)
+        Task {
+            var paused = false
+            do {
+                let receipt = try await connection.sessionSyncClient().stop(request)
+                paused = receipt.messageQueue?.paused == true
+            } catch {
+                paused = (error as? SessionStopFailure)?.messageQueue?.paused == true
+                ClientFailureDiagnostics.log(error, operation: "PadRealtime." + #function)
+                if selection == sessionID, scope == connection.automationNotificationScope {
+                    status = error.localizedDescription
+                }
+            }
+            await finishStopDelivery(connection, sessionID: sessionID, scope: scope, paused: paused)
         }
     }
 

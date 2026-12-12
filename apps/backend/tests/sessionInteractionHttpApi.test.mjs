@@ -61,7 +61,9 @@ test("queued message cancellation targets the exact Session and work item", asyn
   const f = fixture();
   assert.deepEqual(await f.dispatch("/sessions/public%2Fid/queued-messages/work%3Aone/cancel").result,
     { status: 200, body: { task: { taskId: "work:one", status: "cancelled" } } });
-  assert.deepEqual(f.calls, [["cancel", "public/id", "work:one"]]);
+  assert.deepEqual(f.calls, [["cancel", "public/id", "work:one", false]]);
+  await f.dispatch("/sessions/public%2Fid/queued-messages/work%3Aone/end-receipt-wait").result;
+  assert.deepEqual(f.calls[1], ["cancel", "public/id", "work:one", true]);
 });
 
 test("message deletion decodes exact identities and preserves refusal status", async () => {

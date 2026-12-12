@@ -59,6 +59,29 @@ test("deletion capability is explicit and session resolution precedes mutation",
   } finally { await f.close(); }
 });
 
+test("queue controls revalidate the paired device and reject stale or invalid writes", async () => {
+  const f = await fixture();
+  try {
+    const calls = [];
+    const api = new ClientSessionAPI({store:f.store, ...callbacks,
+      messageStore:{readMessageQueue:(id, after) => ({id,after})},
+      setMessageQueuePaused:(...args) => { calls.push(args); return {paused:true,generation:1}; },
+      cancelQueuedMessage:assert.fail});
+    const id = "session:test";
+    assert.equal((await api.capabilities(identity,id)).messageQueue,true);
+    assert.deepEqual(await api.messageQueue(identity,id,"B"),{id,after:"B"});
+    await assert.rejects(api.messageQueue(identity,id," "),{code:"INVALID_TASK_ID"});
+    const pause = {paused:true,generation:0};
+    await assert.rejects(api.setMessageQueuePaused(identity,"missing",pause), {code:"SESSION_NOT_AVAILABLE"});
+    await assert.rejects(api.setMessageQueuePaused(identity,id,{paused:1,generation:0}), {code:"INVALID_REQUEST"});
+    await assert.rejects(api.setMessageQueuePaused(identity,id,pause,()=>{throw new Error("revoked");}),/revoked/);
+    assert.deepEqual(calls,[]);
+    assert.equal((await api.setMessageQueuePaused(identity,id,pause)).generation,1);
+    await assert.rejects(api.setMessageQueuePaused(identity,id,{paused:false,generation:0}),{code:"MESSAGE_QUEUE_CHANGED"});
+    assert.deepEqual(calls,[[id,true,0],[id,false,0]]);
+  } finally { await f.close(); }
+});
+
 test("queued cancellation is capability gated, scoped, and never interrupts execution", async () => {
   const f = await fixture();
   try {

@@ -165,6 +165,10 @@ test("legacy global item primary key migrates without losing rows", async () => 
     for (const suffix of ["insert", "update", "delete"]) {
       store.db.run(`DROP TRIGGER IF EXISTS session_timeline_${suffix}`);
     }
+    // Reconstruct the old global-key schema, before ownership and queue
+    // columns existed. No modern trigger can point at the discarded table.
+    store.db.run("DROP TRIGGER IF EXISTS queue_operation_settled");
+    store.db.run("DROP TRIGGER IF EXISTS integration_answer_registration");
     store.db.run("PRAGMA foreign_keys = OFF");
     store.db.run("BEGIN IMMEDIATE");
     store.db.run("ALTER TABLE session_items RENAME TO session_items_composite_test");
@@ -189,9 +193,12 @@ test("legacy global item primary key migrates without losing rows", async () => 
     `);
     store.db.run(`
       INSERT INTO session_items
-      SELECT * FROM session_items_composite_test
+      SELECT id, session_id, turn_id, turn_status, type, title, text, options_json,
+        raw_metadata_json, binding_id, presentation_role, presentation_text, status, created_at
+      FROM session_items_composite_test
     `);
     store.db.run("DROP TABLE session_items_composite_test");
+    store.db.run("PRAGMA user_version=16");
     store.db.run("COMMIT");
     store.db.run("PRAGMA foreign_keys = ON");
     await store.close();
@@ -199,6 +206,12 @@ test("legacy global item primary key migrates without losing rows", async () => 
     store = new CorptieStore({ dbPath, configPath });
     await store.initialize();
     assert.equal(store.getSessionItem("session:legacy", "item-1").text, "preserved");
+    assert.equal(store.selectOne(
+      "SELECT queue_visibility FROM session_items WHERE session_id='session:legacy' AND id='item-1'"
+    ).queue_visibility, 0);
+    assert.equal(store.selectOne(
+      "SELECT COUNT(*) AS n FROM sqlite_schema WHERE type='trigger' AND name IN ('queue_operation_settled','integration_answer_registration')"
+    ).n, 2);
     assert.deepEqual(
       store.selectAll("PRAGMA table_info(session_items)")
         .filter((column) => column.pk > 0)

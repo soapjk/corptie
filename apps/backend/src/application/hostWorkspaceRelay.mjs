@@ -63,13 +63,13 @@ const reads = [
   /^\/client\/v1\/(projects|chats)\/create$/,
   /^\/client\/v1\/projects\/[^/]+\/(avatar|discussion|management|task-hierarchy)$/,
   /^\/client\/v1\/tasks\/[^/]+\/management$/,
-  /^\/client\/v1\/sessions\/[^/]+\/(messages|capabilities|composer|tasks|task-startup|images|quick-messages|conversation-commands|usage|detail|detail\/(events|capabilities)|preparation)$/,
+  /^\/client\/v1\/sessions\/[^/]+\/(messages|capabilities|composer|tasks|task-startup|images|quick-messages|message-queue|conversation-commands|usage|detail|detail\/(events|capabilities)|preparation)$/,
   /^\/client\/v1\/commands\/[a-zA-Z0-9_-]{8,128}$/
 ];
 const writes = [
   /^\/client\/v1\/(projects\/(create|browse-directory)|chats\/create)$/,
   /^\/client\/v1\/projects\/[^/]+\/discussion$/,
-  /^\/client\/v1\/sessions\/[^/]+\/(messages|message-deliveries|stop|tasks|read-receipt|image-uploads)$/
+  /^\/client\/v1\/sessions\/[^/]+\/(messages|message-deliveries|message-queue|cancel-queued-message|stop|tasks|read-receipt|image-uploads)$/
 ];
 
 export function workspacePath(method, raw) {

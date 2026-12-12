@@ -21,8 +21,13 @@ export class CoordinationRequestService extends AsyncCoordinationPort {
       && (selectedMode ?? this.turns.enabled(reference, source))
       && !["mailbox_event", "session_channel", "automation", "background"].includes(source.type);
   }
-  executeRequestEffect({requestId}) {
-    if(this.running.has(requestId))return this.running.get(requestId);
+  async executeRequestEffect({requestId}) {
+    if(this.running.has(requestId)) {
+      const current = await this.running.get(requestId);
+      // A resume can race a parked effect's final microtask.
+      if (current || (await this.get(requestId))?.status !== "accepted") return current;
+      if (this.running.has(requestId)) return this.running.get(requestId);
+    }
     const controller=new AbortController();this.preparing.set(requestId,controller);
     const flight=(async()=>{
       const row=await this.get(requestId);if(!row||terminal.has(row.status))return row;
@@ -95,8 +100,8 @@ export class CoordinationRequestService extends AsyncCoordinationPort {
       return await this.completeReclaim(input);
     }catch(error){await this.failReclaim(input,error.code??error.message).catch(()=>{});throw error;}
   }
-  async cancel(mainId,id){
-    const result=await this.store.command("coordinationRequestCancel",[mainId,id]);
+  async cancel(mainId,id,queuedOnly=false){
+    const result=await this.store.command("coordinationRequestCancel",[mainId,id,queuedOnly]);
     this.preparing.get(id)?.abort(fault("REQUEST_CANCELLED"));return result;
   }
   finish(id,status,error=null){return this.store.command("coordinationRequestFinish",[id,status,error?{code:error.code??"REQUEST_FAILED",message:error.message}:null]);}

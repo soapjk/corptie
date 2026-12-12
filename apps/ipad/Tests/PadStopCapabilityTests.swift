@@ -89,7 +89,7 @@ import CorptieClientCore
             #expect(!workspace.stopControlEnabled(connection))
             #expect(!workspace.refreshingCapabilities)
             workspace.syncActiveTurnID = "turn"
-            await workspace.interruptPage(connection, sessionID: try #require(workspace.selection), turnID: "turn")
+            workspace.interruptPage(connection, sessionID: try #require(workspace.selection), turnID: "turn")
             #expect(await probe.paths.count == 1)
         }
     }
@@ -97,7 +97,7 @@ import CorptieClientCore
     @Test func taskFallbackNeverEnablesStopForAnotherSession() throws {
         let workspace = PadWorkspace()
         workspace.selection = "history"
-        let data = Data(#"{"id":"task","title":"task","projectId":"project","lifecycleState":"active","executionStatus":"running","currentSessionId":"current","updatedAt":"now"}"#.utf8)
+        let data = Data(#"{"id":"task","title":"task","projectId":"project","lifecycleState":"active","executionStatus":"running","logicalSessionId":"current","currentSessionId":"history","updatedAt":"now"}"#.utf8)
         workspace.tasks = [try JSONDecoder().decode(ClientTask.self, from: data)]
         #expect(!workspace.selectedSessionIsRunning)
         workspace.selection = "current"
@@ -117,7 +117,7 @@ import CorptieClientCore
         await connection.perform(independent: true) { executed = true }
         #expect(executed)
         #expect(connection.busy)
-        workspace.stopSubmissionInFlight = true
+        workspace.stoppingSessions.insert("selected")
         #expect(!workspace.stopControlEnabled(connection))
     }
 

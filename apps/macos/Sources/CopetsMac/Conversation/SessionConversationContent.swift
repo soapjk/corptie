@@ -703,8 +703,9 @@ struct SessionConversationSurface: View {
 
     private var floatingDock: some View {
         VStack(spacing: 0) {
-            if !showsWelcome {
+            if !showsWelcome || timelineState.messageQueue.summary?.isVisible == true {
                 ConversationToolStrip(sessionID: sessionId, taskID: selectedSession?.taskId,
+                    messageQueue: timelineState.messageQueue,
                     plan: currentChecklist, hasDeliveries: hasPinnedChecklist && !deliveries.isEmpty,
                     showsQuickMessages: showsDockQuickMessages, delivery: deliveryControl) { panel in
                         dockQuickMessages(panel)

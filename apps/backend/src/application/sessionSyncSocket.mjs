@@ -24,6 +24,9 @@ function publicError(error) {
     return { code, message: timedOut ? "本地数据库查询发送回执超时，送达状态待确认。" : "本地数据库无法读取发送回执，送达状态待确认。", retryable: false };
   }
   const messages = {
+    QUEUE_PAUSE_UNCONFIRMED: "未能确认消息队列已暂停，尚未发送停止请求。",
+    SESSION_INTERRUPT_TIMEOUT: "停止回执超时，当前执行是否停止尚未确认。",
+    NO_ACTIVE_RUN: "目标轮次已结束。",
     SESSION_NOT_AVAILABLE: "会话已删除或不可访问。", PROTOCOL_UNSUPPORTED: "请升级客户端。",
     IDEMPOTENCY_CONFLICT: "此命令 ID 已用于另一项操作。", SESSION_INTERRUPT_TARGET_CHANGED: "目标轮次已结束。",
     CAPABILITY_UNSUPPORTED: "当前会话不支持此操作。", INVALID_COMMAND: "命令参数无效。",
@@ -51,10 +54,21 @@ async function runCommand(gateway, identity, frame, authenticate, stopping) {
     }, authenticate, { clientMessageId, createdAt, commandId, retryRejectedAt:params.retryRejectedAt });
     return { messageId: result.messageId, clientMessageId, ...(result.confirmation && { confirmation: result.confirmation }) };
   }
-  if (operation !== "interrupt" || !isId(params.turnId) || Object.keys(params).length !== 1) fail("INVALID_COMMAND");
+  if (operation !== "interrupt" || !isId(params.turnId) || (params.bindingId !== undefined && !isId(params.bindingId))
+      || Object.keys(params).some(key => key !== "turnId" && key !== "bindingId")) fail("INVALID_COMMAND");
+  const hold = api.holdLiveInterrupt?.(sessionId, params.turnId, params.bindingId);
+  try {
+    return await runStop(api, identity, sessionId, params, requestId, authenticate, stopping, hold);
+  } finally {
+    hold?.release();
+  }
+}
+
+async function runStop(api, identity, sessionId, {turnId, bindingId}, requestId, authenticate, stopping, hold) {
   const resolved = await api.session(sessionId);
-  const turnId = params.turnId;
-  const fingerprint = createHash("sha256").update(JSON.stringify([resolved.sessionId, turnId])).digest("hex");
+  const target = [resolved.sessionId, turnId];
+  if (bindingId) target.push(bindingId);
+  const fingerprint = createHash("sha256").update(JSON.stringify(target)).digest("hex");
   const principal = identity.deviceId;
   await api.schemaReady;
   api.intentKeys?.get(principal)?.add(requestId);
@@ -64,27 +78,39 @@ async function runCommand(gateway, identity, frame, authenticate, stopping) {
     const dispatch = async () => {
       try {
         const action = (await api.actions(resolved.session)).interrupt;
-        if (!action?.available) fail("SESSION_INTERRUPT_TARGET_CHANGED");
+        // A matching lane can finish while the command receipt is being
+        // claimed. No native interrupt remains in that case, only the same
+        // authorized queue pause. Capability/permission denial still wins.
+        const endedInFlight = action?.reason === "NO_ACTIVE_TURN" && hold?.finished()
+          && api.setMessageQueuePausedHandler;
+        if (!action?.available && !endedInFlight) fail("SESSION_INTERRUPT_TARGET_CHANGED");
         authenticate();
-        await api.stop(resolved.sessionId, {type: "remote-client", deviceId: principal}, {expectedTurnId: turnId, ackOnly: true});
-        await api.update(principal, requestId, "stop_requested", null);
+        const result = await api.stop(resolved.sessionId, {type: "remote-client", deviceId: principal},
+          {expectedTurnId: turnId, expectedBindingId: bindingId, ackOnly: true, returnQueueState: true, liveHold: hold});
+        await api.update(principal, requestId, result?.alreadyEnded ? "completed" : "stop_requested", null,
+          result?.messageQueue ? {messageQueue: result.messageQueue, alreadyEnded: result.alreadyEnded === true} : null);
       } catch (error) {
-        if (["SESSION_INTERRUPT_TARGET_CHANGED", "NO_ACTIVE_RUN"].includes(error.code)) {
+        if (!error.messageQueue && ["SESSION_INTERRUPT_TARGET_CHANGED", "NO_ACTIVE_RUN"].includes(error.code)) {
           const terminal = await api.store.readSessionSyncTerminal(resolved.sessionId, turnId);
           if (terminal) {
             await api.update(principal, requestId, "completed", null, {turn: terminal});
             return;
           }
         }
-        await api.update(principal, requestId, "rejected", publicError(error).code);
+        await api.update(principal, requestId, "rejected", publicError(error).code,
+          error.messageQueue ? {messageQueue: error.messageQueue} : null);
       }
     };
     stopping.set(key, dispatch().finally(() => stopping.delete(key)));
   }
   await stopping.get(key);
   const result = await api.messageStore.readClientCommandReceipt(principal, requestId);
-  if (!["completed", "stop_requested"].includes(result?.status)) fail(result?.error_code ?? "COMMAND_OUTCOME_UNCERTAIN");
-  return { turnId, ...(result.result_json ? JSON.parse(result.result_json) : {}) };
+  const details = result?.result_json ? (JSON.parse(result.result_json) ?? {}) : {};
+  if (!["completed", "stop_requested"].includes(result?.status)) {
+    const code = result?.error_code ?? "COMMAND_OUTCOME_UNCERTAIN";
+    throw Object.assign(new Error(code), {code, messageQueue: details.messageQueue});
+  }
+  return { turnId, ...details };
 }
 
 export class SessionSyncSocketServer {
@@ -213,7 +239,10 @@ export class SessionSyncSocketServer {
             send({type: "resyncRequired", ...address, reason: "CURSOR_AHEAD"});
             return;
           }
-          if (result.cursorExpired) {
+          // Older clients do not recognize queue operations. Rebase them
+          // on a bounded page rather than rejecting their whole subscription.
+          if (result.cursorExpired || (!sub.messageQueue && result.changes?.some(change =>
+            change.ops.some(op => op.op === "queue.update")))) {
             subscriptions.delete(sub.subscriptionId);
             send({type: "resyncRequired", ...address, reason: "CURSOR_EXPIRED"});
             return;
@@ -356,7 +385,7 @@ export class SessionSyncSocketServer {
         if (frame.scope === "session" ? !isId(frame.sessionId) : frame.scope !== "summaries" || !isId(frame.projectId)) fail("INVALID_SUBSCRIPTION");
         if (frame.afterRevision != null && !validRevision(frame.afterRevision)) fail("INVALID_REVISION");
         clearTimeout(subscriptions.get(id)?.timer);
-        const sub = {subscriptionId: id, sessionId: frame.sessionId, projectId: frame.projectId, scope: frame.scope, live: frame.live === true && frame.scope === "session", revision: frame.afterRevision ?? null};
+        const sub = {subscriptionId: id, sessionId: frame.sessionId, projectId: frame.projectId, scope: frame.scope, messageQueue: frame.messageQueue === true, live: frame.live === true && frame.scope === "session", revision: frame.afterRevision ?? null};
         subscriptions.set(id, sub);
         if (sub.live && gateway.resourceWritesAllowed && gateway.sessionAPI.warmMessageSession) {
           void gateway.sessionAPI.warmMessageSession(sub.sessionId).catch(error =>
@@ -366,7 +395,8 @@ export class SessionSyncSocketServer {
       } catch (error) {
         logError("session-sync.frame", error, { operationId: connectionId });
         send(frame?.type === "command" && isId(frame.commandId)
-          ? {type: "receipt", commandId: frame.commandId, sessionId: frame.sessionId, status: "rejected", error: publicError(error)}
+          ? {type: "receipt", commandId: frame.commandId, sessionId: frame.sessionId, status: "rejected", error: publicError(error),
+              ...(frame.operation === "interrupt" && error.messageQueue && {messageQueue: error.messageQueue})}
           : {type: "error", ...(isId(frame?.subscriptionId) && {subscriptionId: frame.subscriptionId}), error: publicError(error)});
         if (!ready) ws.close(1002, "PROTOCOL_UNSUPPORTED");
       }

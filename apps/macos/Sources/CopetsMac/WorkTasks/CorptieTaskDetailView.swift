@@ -637,7 +637,7 @@ struct CorptieTaskDetailView: View {
             .help(L10n("Resume"))
         } else if isRunning {
             Button {
-                Task { await interruptExecution() }
+                interruptExecution()
             } label: {
                 Image(systemName: "stop.fill")
                     .font(.system(size: 11, weight: .semibold))
@@ -646,7 +646,7 @@ struct CorptieTaskDetailView: View {
                     .background(Color.red, in: Circle())
             }
             .buttonStyle(.plain)
-            .help(L10n("终止执行"))
+            .help(L10n("Stop run and pause message queue"))
         }
     }
 
@@ -699,16 +699,24 @@ struct CorptieTaskDetailView: View {
     }
 
     // 终止当前运行中的会话。
-    private func interruptExecution() async {
-        guard let session = currentSession else { return }
-        if await client.interruptSession(
-            sessionId: session.id,
-            surface: .taskDetailExecutionControl
-        ) {
-            await refreshExecution()
-            onRequestReload()
-        } else {
-            executionError = EntityLaunchError(message: client.errorMessage ?? "终止失败", code: nil)
+    private func interruptExecution() {
+        guard let id = currentSession?.id, let session = backendClient.sessions.first(where: {
+            $0.id == id || $0.logicalSessionId == id
+        }), session.executionTurn != nil else {
+            executionError = EntityLaunchError(message: L10n("No active turn"), code: nil)
+            return
+        }
+        guard let request = DesktopSessionSync.beginStop(session, surface: .taskDetailExecutionControl) else { return }
+        Task {
+            do {
+                try await DesktopSessionSync.client().stop(request)
+                guard currentSession?.id == id else { return }
+                await refreshExecution()
+                onRequestReload()
+            } catch {
+                guard currentSession?.id == id else { return }
+                executionError = EntityLaunchError(message: error.localizedDescription, code: nil)
+            }
         }
     }
 

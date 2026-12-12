@@ -77,14 +77,19 @@ struct PadConversationShortcuts: View {
         return ConversationShortcutBar(checklistBadge: plan.map { "\($0.completedCount ?? 0)/\($0.steps.count)" },
             childCount: max(parent?.hierarchy?.childCount ?? 0, children.count),
             runningChildren: (parent?.hierarchy?.runningChildCount ?? 0) > 0,
-            noticeCount: workspace.conversationNotice.isEmpty ? 0 : 1, showsQuickMessages: true) { panel in
+            noticeCount: workspace.conversationNotice.isEmpty ? 0 : 1, showsQuickMessages: true,
+            messageQueue: ConversationMessageQueue(state: workspace.messageQueue,
+                enabled: connection.connected && workspace.capabilities?.messageQueue != false) {
+                guard workspace.selection == sessionID else { throw CancellationError() }
+                return ClientSessionAPI(transport: try await connection.transport())
+            }) { panel in
             panel.messages(items: quickMessages,
                 enabled: workspace.sendControlEnabled(connection, sessionID: sessionID)
                     && workspace.importingImagesForSession != sessionID,
                 interaction: .touch(scope: quickMessageDragScope, hint: quickMessageSingleTap), send: sendQuickMessage)
         } panel: { tool, close in
             switch tool {
-            case .quick: EmptyView()
+            case .quick, .queue: EmptyView()
             case .checklist:
                 if let plan, let taskID = plan.taskId {
                     ScrollView {
@@ -287,7 +292,6 @@ struct PadComposer<Header: View>: View {
         ComposerStopControl(disabled: !workspace.stopControlEnabled(connection),
                             stopping: workspace.syncStoppingTurnID != nil || workspace.stopSubmissionInFlight,
                             action: stop)
-            .accessibilityHint("停止当前运行")
     }
 
     private var sendButton: some View {
