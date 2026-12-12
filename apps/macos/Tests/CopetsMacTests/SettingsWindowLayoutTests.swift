@@ -15,7 +15,8 @@ struct SettingsWindowLayoutTests {
 
     @Test
     func columnsFillTheViewportAndSidebarStaysBoundedWhenTheWindowGrows() throws {
-        let host = NSHostingView(rootView: SettingsView())
+        let host = NSHostingView(rootView: SettingsView(loadsSettings: false))
+        host.sizingOptions = []
         func split(in view: NSView) -> NSSplitView? {
             if let view = view as? NSSplitView { return view }
             return view.subviews.lazy.compactMap { split(in: $0) }.first
@@ -30,13 +31,17 @@ struct SettingsWindowLayoutTests {
             #expect(sidebar.frame.width >= SettingsPageLayout.sidebarMinimum - 1)
             #expect(sidebar.frame.width <= SettingsPageLayout.sidebarMaximum + 1)
             #expect(detail.frame.width > sidebar.frame.width)
-            // Regresses the previous 6pt outer card gutter: both panes must
-            // reach the top and bottom, regardless of their form content.
+            // The header occupies the first row. Neither pane gets a second
+            // titlebar inset or an outer card gutter below that row.
             let viewport = splitView.convert(splitView.bounds, to: host)
+            let headerHeight = MainWindowPageLayoutMetrics.outerPadding
+                + MainWindowPageLayoutMetrics.headerPrimaryRowHeight
+            let top = host.isFlipped ? viewport.minY : host.bounds.maxY - viewport.maxY
+            let bottom = host.isFlipped ? host.bounds.maxY - viewport.maxY : viewport.minY
             #expect(abs(viewport.minX) <= 1)
-            #expect(abs(viewport.minY) <= 1)
+            #expect(abs(top - headerHeight) <= 1)
+            #expect(abs(bottom) <= 1)
             #expect(abs(viewport.width - host.bounds.width) <= 1)
-            #expect(abs(viewport.height - host.bounds.height) <= 1)
             for pane in [sidebar, detail] {
                 #expect(abs(pane.frame.minY) <= 1)
                 #expect(abs(pane.frame.height - splitView.bounds.height) <= 1)

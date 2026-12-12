@@ -262,7 +262,6 @@ struct SessionConversationHeaderSurface: View {
                             .truncationMode(.tail)
                             .multilineTextAlignment(.leading)
                             .accessibilityAddTraits(.isHeader)
-                            .accessibilityIdentifier("conversation-task-title")
                         if hasPendingScheduledWake {
                             ConsoleScheduledWakeIcon(isActive: scenePhase == .active && isPresentationActive)
                                 .accessibilityIdentifier("conversation-task-scheduled-wake")
@@ -288,6 +287,7 @@ struct SessionConversationHeaderSurface: View {
                 .help(L10n("Click to copy Session title"))
                 .accessibilityLabel(L10n("Copy Session title"))
                 .accessibilityValue(selectedTitle)
+                .accessibilityIdentifier("conversation-task-title")
                 // Match the sidebar's primary row; metadata stays on its own second row.
                 .frame(height: MainWindowPageLayoutMetrics.headerPrimaryRowHeight)
             }
