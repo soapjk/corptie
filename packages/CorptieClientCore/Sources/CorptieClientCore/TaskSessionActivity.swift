@@ -1,5 +1,45 @@
 import Foundation
 
+/// Read-only join for the Work outline. A list's currentSessionId addresses a
+/// Session row, never a logical owner. This projection grants no command route.
+public struct TaskActivityBinding: Sendable {
+    public enum Key: Hashable, Sendable {
+        case logical(String)
+        case row(String)
+    }
+
+    public let key: Key
+    private let taskID: String
+    private let projectID: String
+
+    public init?(taskID: String, projectID: String, logicalSessionID: String?, currentSessionID: String?,
+                 archived: Bool, lifecycleState: String, purpose: SessionPurpose?) {
+        guard !archived, lifecycleState != "done", (purpose ?? .ordinary) == .ordinary,
+              !taskID.isEmpty, !projectID.isEmpty else { return nil }
+        self.taskID = taskID
+        self.projectID = projectID
+        if let logicalSessionID, !logicalSessionID.isEmpty {
+            key = .logical(logicalSessionID)
+        } else if let currentSessionID, !currentSessionID.isEmpty {
+            key = .row(currentSessionID)
+        } else {
+            return nil
+        }
+    }
+
+    /// Call only with the exact row or unique logical projection selected by
+    /// `key`. Matching taskId alone could select a previous run of the Task.
+    public func matches(taskID: String?, projectID: String?, kind: String?, purpose: SessionPurpose?,
+                        archived: Bool, lifecycleState: String?) -> Bool {
+        guard !archived, lifecycleState != "done", projectID == self.projectID,
+              (purpose ?? .ordinary) == .ordinary, kind == nil || kind == "worker" else { return false }
+        if let taskID { return taskID == self.taskID }
+        // Session-owned workers may no longer have a historical Task link.
+        if case .logical = key { return kind == "worker" }
+        return false
+    }
+}
+
 /// Execution of the Session bound to a Task; distinct from the Task lifecycle.
 public enum TaskSessionActivity: String, Equatable, Sendable, CaseIterable {
     case noSession, processing, waitingForInput, idle, paused, interrupted, failed, unknown

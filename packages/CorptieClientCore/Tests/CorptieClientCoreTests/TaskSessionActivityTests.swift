@@ -2,6 +2,40 @@ import Testing
 @testable import CorptieClientCore
 
 struct TaskSessionActivityTests {
+    @Test func workActivityRequiresALiveWorkerInTheBoundProject() throws {
+        func binding(owner: String? = nil, row: String? = "session:one", archived: Bool = false,
+                     state: String = "in_progress", purpose: SessionPurpose? = nil) -> TaskActivityBinding? {
+            TaskActivityBinding(taskID: "t", projectID: "p", logicalSessionID: owner, currentSessionID: row,
+                                archived: archived, lifecycleState: state, purpose: purpose)
+        }
+        let legacy = try #require(binding())
+        let logical = try #require(binding(owner: "session:one", row: "old"))
+        #expect(legacy.key == .row("session:one"))
+        #expect(logical.key == .logical("session:one"))
+        #expect(legacy.key != logical.key)
+        #expect(binding(row: nil) == nil)
+        #expect(binding(archived: true) == nil)
+        #expect(binding(state: "done") == nil)
+        #expect(binding(purpose: .coordinationShadow) == nil)
+
+        for candidate in [legacy, logical] {
+            func matches(task: String? = "t", project: String? = "p", kind: String? = "worker",
+                         purpose: SessionPurpose? = nil, archived: Bool = false, state: String? = nil) -> Bool {
+                candidate.matches(taskID: task, projectID: project, kind: kind, purpose: purpose,
+                                  archived: archived, lifecycleState: state)
+            }
+            #expect(matches())
+            #expect(matches(kind: nil))
+            #expect(!matches(project: "other"))
+            #expect(!matches(task: "history"))
+            #expect(!matches(kind: "projectChat"))
+            #expect(!matches(kind: "assistantChat"))
+            #expect(!matches(purpose: .coordinationShadow))
+            #expect(!matches(archived: true))
+            #expect(!matches(state: "done"))
+        }
+    }
+
     @Test func executionMappingAndBindingAreIndependentOfTaskLifecycle() {
         for (raw, expected) in [("running", TaskSessionActivity.processing), ("blocked", .waitingForInput),
             ("completed", .idle), ("cancelled", .interrupted), ("failed", .failed), ("paused", .paused)] {

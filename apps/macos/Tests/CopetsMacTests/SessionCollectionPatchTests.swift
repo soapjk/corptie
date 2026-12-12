@@ -5,6 +5,97 @@ import Testing
 
 @MainActor
 struct SessionCollectionPatchTests {
+    @Test func workTitleFollowsControlPlaneSnapshotAndSessionOnlyChanges() async throws {
+        let decoder = StateStreamDecoder()
+        let state = AppStateStore()
+        let backend = BackendClient(appState: state)
+        defer { withExtendedLifetime(backend) {} }
+        let index = backend.sessionIndexStore
+        // The Session projection carries both identities. presentTaskAcceptance
+        // carries the current row ID and a potentially older execution status.
+        let task = """
+        {"id":"task:a","projectId":"work:a","title":"Task","priority":"medium","lifecycleState":"in_progress",
+         "currentSessionId":"session:a","executionStatus":"idle","resourceVersion":1,"revision":1,
+         "createdAt":"now","updatedAt":"now"}
+        """
+        func row(_ status: String) -> String {
+            """
+            {"id":"session:a","logicalSessionId":"logical:owner","title":"Run","agent":"Agent","progress":1,
+             "summary":"","accent":"cyan","sessionKind":"worker","projectId":"work:a","taskId":"task:a",
+             "status":"complete","executionStatus":"\(status)","updatedAt":"now"}
+            """
+        }
+        let empty = #""projects":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[]"#
+        let snapshot = try await decoder.decodeSnapshot(Data("""
+        {"revision":1,"state":{"sessions":[\(row("running"))],"tasks":[\(task)],\(empty)}}
+        """.utf8))
+        // BackendClient receives session commits on DispatchQueue.main.
+        func afterCommit() async {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+        }
+        #expect(state.apply(snapshot: snapshot) == .applied)
+        index.updateProjectTasks(state.tasks)
+        await afterCommit()
+        let current = try #require(state.tasks.first)
+        #expect(current.logicalSessionId == nil)
+        #expect(index.taskSessionLookup.currentSession(for: current) == nil)
+        #expect(index.processingProjectIDs == ["work:a"])
+        let original = try #require(index.row(id: "session:a"))
+        let grouping = index.groupingRevision
+        let tasksCommit = state.commitToken.tasks
+        for (step, status) in ["completed", "running", "failed", "running", "cancelled", "running"].enumerated() {
+            let json = """
+            {"snapshotRequired":false,"baseRevision":\(step + 1),"revision":\(step + 2),
+             "upserts":{"sessions":[\(row(status))],"tasks":[],\(empty)},
+             "deletes":{"sessions":[],"tasks":[],\(empty)}}
+            """
+            guard case .changes(let delta) = try await decoder.decodeFrame(name: "state-change-set", data: json)
+            else { Issue.record("Missing state change"); return }
+            #expect(state.apply(changeSet: delta) == .applied)
+            await afterCommit()
+            #expect(state.commitToken.tasks == tasksCommit)
+            let expected: Set<String> = status == "running" ? ["work:a"] : []
+            #expect(index.processingProjectIDs == expected)
+            #expect(index.row(id: original.id) === original)
+            #expect(index.groupingRevision == grouping)
+        }
+        index.updateProjectTasks(state.tasks) // Work re-entry
+        #expect(index.processingProjectIDs == ["work:a"])
+        index.replaceAll(with: [])
+        #expect(index.processingProjectIDs.isEmpty)
+    }
+
+    @Test func workTitlePublishesOnlyChangesToProcessingProjects() {
+        let index = SessionIndexStore()
+        var tasks = ["a", "b", "c"].map { makeCorptieTask(id: $0, lifecycleState: "in_progress") }
+        tasks[0].logicalSessionId = nil
+        tasks[0].currentSessionId = "row:a"
+        tasks[2].projectId = "project:2"
+        var rows = tasks.map { task in
+            makeSession(id: "row:" + task.id, sessionKind: .worker, taskId: task.id,
+                        projectId: task.projectId, status: .running)
+        }
+        rows[0].logicalSessionId = nil // older inventories have no ownership fields
+        index.replaceAll(with: rows)
+        var publications: [Set<String>] = []
+        let subscription = index.$processingProjectIDs.dropFirst().sink { publications.append($0) }
+        defer { subscription.cancel() }
+        index.updateProjectTasks(tasks)
+        #expect(index.processingProjectIDs == ["project:1", "project:2"])
+        rows[0].executionStatus = "completed"
+        index.replaceAll(with: rows)
+        #expect(publications.count == 1)
+        rows[1].executionStatus = "blocked"
+        index.replaceAll(with: rows)
+        #expect(index.processingProjectIDs == ["project:2"])
+        rows[2].executionStatus = "cancelled"
+        index.replaceAll(with: rows)
+        #expect(index.processingProjectIDs.isEmpty)
+        #expect(publications.count == 3)
+    }
+
     @Test func runningChildrenCountTracksExecutionIndependentlyOfParentAndDisclosure() {
         let store = SessionIndexStore()
         var parent = makeSession(id: "parent")
@@ -28,13 +119,21 @@ struct SessionCollectionPatchTests {
     @Test func taskRestartNeverFallsBackToAnUnrelatedOrHistoricalSession() {
         var task = makeCorptieTask(id: "task:restart", lifecycleState: "in_progress")
         task.currentSessionId = "current"
+        task.logicalSessionId = nil
         let history = makeSession(id: "history", sessionKind: .worker, taskId: task.id, archived: true)
-        let fallback = makeSession(id: "fallback", sessionKind: .worker, taskId: task.id)
-        var current = makeSession(id: "current", sessionKind: .worker, taskId: task.id)
+        var fallback = makeSession(id: "fallback", sessionKind: .worker, taskId: task.id,
+                                   projectId: task.projectId, status: .running)
+        fallback.logicalSessionId = "logical:older"
+        var current = makeSession(id: "current", sessionKind: .worker, taskId: task.id,
+                                  projectId: task.projectId, status: .running)
         var lookup = TaskSessionLookup(sessions: [history, fallback])
-        #expect(lookup.session(for: task)?.id == "fallback")
+        #expect(lookup.session(for: task) == nil)
+        #expect(lookup.activity(for: task) == .noSession)
         #expect(lookup.currentSession(for: task) == nil)
         lookup = TaskSessionLookup(sessions: [history, fallback, current])
+        #expect(lookup.activity(for: task) == .processing)
+        #expect(lookup.currentSession(for: task) == nil)
+        task.logicalSessionId = current.logicalSessionId
         #expect(lookup.currentSession(for: task)?.id == "current")
         current = makeSession(id: "current", sessionKind: .worker, taskId: task.id, archived: true)
         lookup = TaskSessionLookup(sessions: [history, fallback, current])
