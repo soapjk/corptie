@@ -2207,7 +2207,22 @@
 "推荐" = "Recommended";
 
 "Check for Updates…" = "Check for Updates…";
-"Automatic updates are not configured for this build." = "Automatic updates are not configured for this build.";
+"Software Update" = "Software Update";
+"Version %@ (build %@)" = "Version %@ (build %@)";
+"Check Now" = "Check Now";
+"Official releases on GitHub" = "Official releases on GitHub";
+"Automatically check for updates" = "Automatically check for updates";
+"Takes effect immediately. This setting does not enable automatic installation." = "Takes effect immediately. This setting does not enable automatic installation.";
+"Development builds do not check for production updates." = "Development builds do not check for production updates.";
+"This build has no update feed or verification key." = "This build has no update feed or verification key.";
+"The update feed or verification key is invalid." = "The update feed or verification key is invalid.";
+"The software updater could not start." = "The software updater could not start.";
+"Ready to check for updates." = "Ready to check for updates.";
+"Checking for updates…" = "Checking for updates…";
+"An update is available." = "An update is available.";
+"No compatible updates found." = "No compatible updates found.";
+"Update cancelled." = "Update cancelled.";
+"Update failed. Try again or visit the official releases page." = "Update failed. Try again or visit the official releases page.";
 
 "请选择可用 Agent。" = "Choose an available Agent.";
 

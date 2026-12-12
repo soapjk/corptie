@@ -31,20 +31,28 @@ export CORPTIE_PACKAGE_OUTPUT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/corptie-release.
 echo "Release files: $CORPTIE_PACKAGE_OUTPUT_DIR"
 export CORPTIE_PACKAGE_APP_ONLY=0
 # Verify the local build counter advances past the last public feed (also on fresh checkouts).
+next_build="$(node scripts/release-version.mjs next-build "$PWD")"
 if gh release view "$latest" -R "$repo" --json assets --jq '.assets[].name' > "$CORPTIE_PACKAGE_OUTPUT_DIR/previous-assets"; then
   if grep -Fxq appcast.xml "$CORPTIE_PACKAGE_OUTPUT_DIR/previous-assets"; then
     gh release download "$latest" -R "$repo" -p appcast.xml -O "$CORPTIE_PACKAGE_OUTPUT_DIR/previous.xml"
-    previous_build="$(/usr/bin/xmllint --xpath 'string(//*[local-name()="version"][1])' "$CORPTIE_PACKAGE_OUTPUT_DIR/previous.xml")"
-    next_build="$(node scripts/release-version.mjs next-build "$PWD")"
+    previous_build="$(/usr/bin/xmllint --nonet --xpath 'string(//*[local-name()="version"][1])' "$CORPTIE_PACKAGE_OUTPUT_DIR/previous.xml")"
     [[ "$previous_build" =~ ^[0-9]+$ && "$next_build" -gt "$previous_build" ]] || { echo "Release build counter must advance" >&2; exit 1; }
   fi
 else
   exit 1
 fi
-bash scripts/package-macos-installer.sh
+bash scripts/package-macos-installer.sh --signed-update
+node scripts/macos-update.mjs verify "$CORPTIE_PACKAGE_OUTPUT_DIR" "$version" "$next_build"
 cd "$CORPTIE_PACKAGE_OUTPUT_DIR"
-assets=(Corptie-*.zip Corptie-*.dmg Corptie-*.pkg appcast.xml)
-for asset in "${assets[@]}"; do [[ -s "$asset" ]] || exit 1; done
+assets=("Corptie-$version-$next_build.zip" Corptie-*.dmg Corptie-*.pkg appcast.xml)
+for asset in "${assets[@]}"; do
+  [[ -s "$asset" ]] || { echo "Missing release asset: $asset" >&2; exit 1; }
+done
 gh release create "$tag" -R "$repo" --draft --target "$commit" --title "Corptie $tag" --generate-notes "${assets[@]}"
+# Keep the release in draft if any upload is missing or incomplete.
+gh release view "$tag" -R "$repo" --json assets --jq '.assets[] | [.name, .size] | @tsv' > draft-assets
+for asset in "${assets[@]}"; do
+  grep -Fxq "$asset"$'\t'"$(stat -f %z "$asset")" draft-assets || { echo "Incomplete draft asset: $asset" >&2; exit 1; }
+done
 [[ "$(gh release view -R "$repo" --json tagName --jq .tagName)" == "$latest" ]] || { echo "Latest release changed; review the draft" >&2; exit 1; }
 gh release edit "$tag" -R "$repo" --draft=false --latest

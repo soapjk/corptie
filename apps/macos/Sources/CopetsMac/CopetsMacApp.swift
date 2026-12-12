@@ -58,7 +58,13 @@ struct CorptieMacApp: App {
 }
 
 struct SettingsNavigationCommands: Commands {
+    @ObservedObject private var updater = SoftwareUpdater.shared
+
     var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            Button(L10n("Check for Updates…")) { AppDelegate.shared?.checkForUpdates() }
+                .disabled(!updater.menuEnabled)
+        }
         CommandGroup(replacing: .appSettings) {
             Button(L10n("Settings...")) { AppDelegate.shared?.openSettings() }
                 .keyboardShortcut(",", modifiers: .command)

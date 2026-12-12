@@ -371,16 +371,8 @@ struct SettingsView: View {
                 Text(selectedTab.saveExplanation).font(WorkbenchTypography.font(for: .help)).foregroundStyle(.secondary)
             }
             Divider()
-            if !draft.isLoaded && selectedTab.hasSharedSettings {
-                if let error = draft.loadError {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Label(error, systemImage: "exclamationmark.triangle")
-                        Button(L10n("Retry")) { Task { await loadSettings() } }
-                    }
-                    .font(WorkbenchTypography.font(for: .help))
-                } else {
-                    ProgressView(L10n("Loading settings…"))
-                }
+            if !draft.isLoaded && selectedTab.hasSharedSettings && selectedTab != .general {
+                sharedSettingsLoadState
                 Spacer(minLength: 0)
             } else {
                 selectedSettingsTab
@@ -546,9 +538,40 @@ struct SettingsView: View {
         }
     }
 
+    @ViewBuilder private var sharedSettingsLoadState: some View {
+        if let error = draft.loadError {
+            VStack(alignment: .leading, spacing: 8) {
+                Label(error, systemImage: "exclamationmark.triangle")
+                Button(L10n("Retry")) { Task { await loadSettings() } }
+            }
+            .font(WorkbenchTypography.font(for: .help))
+        } else {
+            ProgressView(L10n("Loading settings…"))
+        }
+    }
+
     private var generalSettingsTab: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
+        ScrollViewReader { proxy in
+            ScrollView {
+                generalSettingsContent
+                    .padding(.trailing, 8)
+            }
+            .onChange(of: router.pendingSettingsTab) { _, tab in
+                if tab == .general { proxy.scrollTo("softwareUpdate", anchor: .top) }
+            }
+        }
+    }
+
+    private var generalSettingsContent: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            SoftwareUpdateSettingsSection(updater: .shared)
+                .id(appLanguage.selection)
+                .id("softwareUpdate")
+            Divider()
+
+            if !draft.isLoaded {
+                sharedSettingsLoadState
+            } else {
                 SettingsSectionHeading(title: L10n("Language and tools"), mode: L10n("Language changes immediately; code diff requires Save Settings."))
                 SettingsOptionRow(title: L10n("Language")) {
                     Picker(L10n("Language"), selection: $appLanguage.selection) {
@@ -650,10 +673,7 @@ struct SettingsView: View {
                             .accessibilityIdentifier("settings.archivedSessions.open")
                     }
                 }
-
-
             }
-            .padding(.trailing, 8)
         }
     }
 

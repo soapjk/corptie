@@ -7,7 +7,7 @@ import SwiftUI
 import UserNotifications
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate, NSMenuItemValidation {
     static weak var shared: AppDelegate?
 
     private let backendClient = BackendClient.shared
@@ -16,7 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var completionSoundManager: SessionCompletionSoundManager?
     private var automationNotificationManager: AutomationNotificationManager?
     private var resetNotificationManager: CodexResetSystemNotificationManager?
-    private let softwareUpdater = SoftwareUpdater()
+    private let softwareUpdater = SoftwareUpdater.shared
     private var statusItem: NSStatusItem?
     private var statusMenu: NSMenu?
     private var collaborationWindow: NSWindow?
@@ -188,6 +188,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             .store(in: &cancellables)
         appLanguage.$selection
             .dropFirst()
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.refreshLocalizedChrome()
             }
@@ -361,6 +362,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: L10n("Quit Corptie"), action: #selector(quit), keyEquivalent: "q"))
         menu.items.forEach { $0.target = self }
+        // With only an offscreen Settings scene, SwiftUI can retain the
+        // original app menu labels across language changes. Match the two
+        // existing commands by their previous localized titles, leaving
+        // SwiftUI in charge of the actions, shortcuts and validation.
+        if let previous = statusMenu, let appMenu = NSApp.mainMenu?.items.first?.submenu {
+            for action in [#selector(checkForUpdates), #selector(openSettings)] {
+                if let old = previous.items.first(where: { $0.action == action }),
+                   let current = menu.items.first(where: { $0.action == action }) {
+                    appMenu.item(withTitle: old.title)?.title = current.title
+                }
+            }
+        }
         statusMenu = menu
     }
 
@@ -546,7 +559,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         assistantWindow = window
     }
 
-    @objc private func checkForUpdates() {
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        menuItem.action != #selector(checkForUpdates) || softwareUpdater.menuEnabled
+    }
+
+    @objc func checkForUpdates() {
+        guard softwareUpdater.isAvailable else {
+            AppTabRouter.shared.pendingSettingsTab = .general
+            openSettings()
+            return
+        }
         softwareUpdater.checkForUpdates()
     }
 
