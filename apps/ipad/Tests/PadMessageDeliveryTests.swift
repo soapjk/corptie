@@ -268,9 +268,15 @@ struct PadMessageDeliveryTests {
         let workspace = PadWorkspace(messageOutbox: outbox)
         let first = ReliableOutgoingMessage(serverID: "server", deviceID: "device", sessionID: "logical",
             displaySessionID: "current", text: "B-private")
+        var unknown = ReliableOutgoingMessage(serverID: "server", deviceID: "device", sessionID: "logical",
+            displaySessionID: "current", text: "C-private")
+        unknown.sessionSyncVersion = 1
         let other = ReliableOutgoingMessage(serverID: "server", deviceID: "device", sessionID: "another",
             displaySessionID: "another", text: "B-private")
         try await outbox.save(first)
+        try await outbox.save(unknown)
+        unknown.submissionStartedAt = Date(timeIntervalSince1970: 123456789)
+        try await outbox.save(unknown)
         try await outbox.save(other)
         let payload = directory.appendingPathComponent(first.id + ".sealed")
         let original = try Data(contentsOf: payload)
@@ -288,6 +294,7 @@ struct PadMessageDeliveryTests {
             scope: connection.automationNotificationScope, paused: false)
         let records = try await outbox.all()
         #expect(records.first(where: { $0.id == first.id })?.state == .rejected)
+        #expect(records.first(where: { $0.id == unknown.id })?.state == .rejected)
         #expect(records.first(where: { $0.id == other.id })?.state == .waiting)
         #expect(try Data(contentsOf: payload) == original)
         #expect(original.range(of: Data(first.text.utf8)) == nil)
@@ -296,6 +303,59 @@ struct PadMessageDeliveryTests {
         #expect(held?.state == .rejected)
         #expect(held?.errorCode == "QUEUE_PAUSE_UNCONFIRMED")
         #expect(held?.messageID == first.messageID)
+        #expect(held?.submissionStartedAt == nil)
+        let ambiguous = try await restored.all().first(where: { $0.id == unknown.id })
+        #expect(ambiguous?.errorCode == "COMMAND_OUTCOME_UNCERTAIN")
+        #expect(ambiguous?.submissionStartedAt == unknown.submissionStartedAt)
+    }
+
+    @Test func confirmedStopReconcilesLostReceiptBeforeTransferringUnsentMessagesToPausedHost() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let harness = DeliveryHarness(loseAcknowledgement: true)
+        let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1:4311")!)
+        let transport = BackendTransport(endpoint: endpoint, data: { request in try await harness.handle(request) },
+            bytes: { _ in throw URLError(.notConnectedToInternet) },
+            sessionSyncSocket: { DeliverySocket(harness: harness) })
+        let connection = PadConnection(transportOverride: transport, credentials: .init(serverId: "server", deviceId: "device",
+            accessToken: "test", refreshToken: "test", accessExpiresAt: .greatestFiniteMagnitude, refreshExpiresAt: .greatestFiniteMagnitude))
+        connection.serverID = "server"
+        connection.connected = true
+        let outbox = ReliableMessageOutbox(directory: directory, key: SymmetricKey(size: .bits256))
+        let name = "delivery-tests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let workspace = PadWorkspace(defaults: defaults, messageOutbox: outbox)
+        workspace.selection = "session"
+        workspace.messageDeliveryLifetime.setActive(false)
+        var b = ReliableOutgoingMessage(serverID: "server", deviceID: "device", sessionID: "session",
+            displaySessionID: "session", text: "B")
+        b.sessionSyncVersion = 1
+        try await outbox.save(b)
+        b.submissionStartedAt = Date()
+        try await outbox.save(b)
+        #expect(await harness.synchronizedSend(id: b.id, text: b.text) == false)
+        var c = ReliableOutgoingMessage(serverID: "server", deviceID: "device", sessionID: "session",
+            displaySessionID: "session", text: "C")
+        c.sessionSyncVersion = 1
+        try await outbox.save(c)
+        workspace.stoppingSessions.insert("session")
+        await workspace.runMessageDelivery(connection)
+        #expect(await harness.requestIDs == [b.id])
+        #expect(await harness.receiptReads.isEmpty)
+        #expect(workspace.visibleMessages.isEmpty)
+        await workspace.finishStopDelivery(connection, sessionID: "session",
+            scope: connection.automationNotificationScope, paused: true)
+        await workspace.runMessageDelivery(connection)
+        connection.connected = false
+        await workspace.runMessageDelivery(connection)
+        connection.connected = true
+        await workspace.runMessageDelivery(connection)
+        #expect(await harness.receiptReads == [b.id])
+        #expect(await harness.requestIDs == [b.id, c.id])
+        #expect(try await outbox.all().isEmpty)
+        #expect(try await Set(outbox.acceptedIdentities().map(\.requestID)) == Set([b.id, c.id]))
+        #expect(workspace.visibleMessages.isEmpty)
     }
 
     @Test func offlineDeliveryWaitsWithoutConsumingAnyAttempt() async throws {

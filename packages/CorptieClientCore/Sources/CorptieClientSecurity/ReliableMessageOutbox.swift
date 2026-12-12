@@ -63,11 +63,13 @@ public enum ReliableOutboxError: Error { case full, corrupt, keychain(OSStatus),
 public actor ReliableMessageOutbox {
     private struct Status: Codable {
         let state: ReliableOutgoingMessage.State
+        let submissionStartedAt: Date?
         let nextAttemptAt: Date
         let errorCode: String?
         let authoritativeMessageID: String?
         init(_ message: ReliableOutgoingMessage) {
             state = message.state
+            submissionStartedAt = message.submissionStartedAt
             nextAttemptAt = message.nextAttemptAt; errorCode = message.errorCode
             authoritativeMessageID = message.authoritativeMessageID
         }
@@ -123,9 +125,11 @@ public actor ReliableMessageOutbox {
     public func requireConfirmationForUnsent(serverID: String, deviceID: String, displaySessionID: String) throws {
         for var record in try pendingRecords(serverID: serverID, deviceID: deviceID)
         where record.displaySessionID == displaySessionID && record.state == .waiting
-            && record.authoritativeMessageID == nil && record.submissionStartedAt == nil {
+            && record.authoritativeMessageID == nil {
+            // A cancelled worker may have saved its submission marker but
+            // never received the ACK. Reconnect must not submit it on a 404.
             record.state = .rejected
-            record.errorCode = "QUEUE_PAUSE_UNCONFIRMED"
+            record.errorCode = record.submissionStartedAt == nil ? "QUEUE_PAUSE_UNCONFIRMED" : "COMMAND_OUTCOME_UNCERTAIN"
             try save(record)
         }
     }
@@ -318,6 +322,7 @@ public actor ReliableMessageOutbox {
                     authenticating: Data((id + ":state").utf8))
                 let status = try JSONDecoder().decode(Status.self, from: stateClear)
                 record.state = status.state
+                record.submissionStartedAt = status.submissionStartedAt ?? record.submissionStartedAt
                 record.nextAttemptAt = status.nextAttemptAt; record.errorCode = status.errorCode
                 record.authoritativeMessageID = status.authoritativeMessageID
             }
@@ -329,7 +334,9 @@ public actor ReliableMessageOutbox {
                 }
                 record.state = .rejected
             }
-            if record.state == .rejected {
+            if record.errorCode == "QUEUE_PAUSE_UNCONFIRMED" {
+                record.submissionStartedAt = nil
+            } else if record.state == .rejected {
                 // An older status sidecar cannot establish that nothing reached the server.
                 record.submissionStartedAt = record.submissionStartedAt ?? record.enqueuedAt
             }

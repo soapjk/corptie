@@ -5,6 +5,32 @@ import CorptieClientCore
 @testable import CorptieClientSecurity
 
 struct ReliableMessageOutboxTests {
+    @Test func interruptedSubmissionPersistsOnlyAnEncryptedMarkerAndCannotReplayOnRestart() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let key = SymmetricKey(size: .bits256)
+        let store = ReliableMessageOutbox(directory: directory, key: key)
+        var record = ReliableOutgoingMessage(serverID: "server", deviceID: "device", sessionID: "session",
+            displaySessionID: "logical", text: "private B", images: [.init(fileName: "image", data: Data([1, 2, 3]))])
+        record.sessionSyncVersion = 1
+        try await store.save(record)
+        let payload = directory.appendingPathComponent(record.id + ".sealed")
+        let original = try Data(contentsOf: payload)
+        record.submissionStartedAt = Date(timeIntervalSince1970: 123456789)
+        try await store.save(record)
+        let restored = ReliableMessageOutbox(directory: directory, key: key)
+        let attempted = try #require(await restored.record(id: record.id))
+        #expect(attempted.state == .rejected && attempted.errorCode == "COMMAND_OUTCOME_UNCERTAIN")
+        #expect(attempted.submissionStartedAt == record.submissionStartedAt)
+        let confirmed = try await restored.resumeFailedMessage(serverID: "server", deviceID: "device",
+            sessionID: "logical", messageID: record.messageID)
+        #expect(confirmed?.id == record.id && confirmed?.submissionStartedAt == record.submissionStartedAt)
+        #expect(try Data(contentsOf: payload) == original)
+        let state = try Data(contentsOf: directory.appendingPathComponent(record.id + ".state"))
+        #expect(state.range(of: Data("submissionStartedAt".utf8)) == nil)
+        #expect(state.range(of: Data(record.text.utf8)) == nil)
+    }
+
     @Test func pendingRecordsFollowDeviceOrderAndStateChanges() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

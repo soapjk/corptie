@@ -8,6 +8,75 @@ import CorptieConversation
 
 @MainActor
 final class AppKitChatTimelineControlTests: XCTestCase {
+    func testCollapsedQueueUpdatesDoNotRebuildTheScrollingTimeline() async throws {
+        let state = ClientMessageQueueState(sessionID: "queue-scroll")
+        let summaries = try (1...32).map { i in
+            try JSONDecoder().decode(ClientMessageQueueSummary.self, from: Data(
+                #"{"schemaVersion":1,"count":\#(i),"paused":\#(i.isMultiple(of: 2)),"generation":\#(i),"revision":\#(i)}"#.utf8))
+        }
+        state.accept(summaries[0])
+        let rows = (0..<500).map { row(id: "history-\($0)", text: "历史消息 \($0)", nativeStyle: .user) }
+        let host = NSHostingView(rootView: VStack(spacing: 0) {
+            AppKitChatTimelineView(sessionID: state.sessionID, rows: rows,
+                scrollToBottomRevision: 0, followsLatest: .constant(false), onToggleExpansion: { _ in })
+            ConversationShortcutBar(checklistBadge: nil, childCount: 0, runningChildren: false,
+                noticeCount: 0, showsQuickMessages: false, messageQueue: ConversationMessageQueue(state: state) {
+                    XCTFail("A collapsed queue fetched previews")
+                    throw CancellationError()
+                }, quickMessages: { _ in EmptyView() }, panel: { _, _ in EmptyView() })
+        }.frame(width: 320, height: 460))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 460),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        window.layoutIfNeeded()
+        await settleMainQueue()
+        func table(in view: NSView) -> NSTableView? {
+            if let table = view as? NSTableView { return table }
+            return view.subviews.lazy.compactMap { table(in: $0) }.first
+        }
+        let list = try XCTUnwrap(table(in: host))
+        // The initial paint contains only the tail. Compare the same
+        // complete, warmed list in both passes, including its top spacer.
+        let count = rows.count + 1
+        for _ in 0..<180 where list.numberOfRows < count {
+            try await Task.sleep(for: .milliseconds(16))
+        }
+        XCTAssertEqual(list.numberOfRows, count)
+        for target in stride(from: 1, through: rows.count, by: 17) {
+            list.scrollRowToVisible(target)
+            window.layoutIfNeeded()
+            await settleMainQueue()
+        }
+        let initialDiffs = ChatPerformanceRecorder.shared.snapshot()[.timelineStructureDiffs]
+        let clock = ContinuousClock()
+        for changing in [false, true] {
+            var peak = 0
+            var visited = Set<Int>()
+            let start = clock.now
+            for (step, target) in stride(from: 1, through: rows.count, by: 17).enumerated() {
+                if changing { state.accept(summaries[step + 1]) }
+                list.scrollRowToVisible(target)
+                window.layoutIfNeeded()
+                await settleMainQueue()
+                var mounted = 0
+                list.enumerateAvailableRowViews { _, index in
+                    visited.insert(index)
+                    mounted += 1
+                }
+                peak = max(peak, mounted)
+            }
+            let elapsed = start.duration(to: clock.now)
+            XCTAssertTrue(table(in: host) === list)
+            XCTAssertEqual(list.numberOfRows, count)
+            XCTAssertGreaterThan(visited.count, peak)
+            XCTAssertLessThan(peak, 40)
+            XCTAssertEqual(ChatPerformanceRecorder.shared.snapshot()[.timelineStructureDiffs], initialDiffs)
+            print("QUEUE_SCROLL changing=\(changing) rows=500 visited=\(visited.count) peak=\(peak) elapsed=\(elapsed)")
+        }
+    }
+
     func testFirstSubmissionStaysAtTopAcrossCreationHandoff() async throws {
         let first = row(id: "submission", text: "第一条消息", nativeStyle: .user)
         let reply = row(id: "reply", text: "正在处理")

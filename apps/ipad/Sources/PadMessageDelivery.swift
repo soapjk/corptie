@@ -314,6 +314,12 @@ extension PadWorkspace {
                 }
                 if connection.stopRecoveryIfUnauthorized(error) {
                     message.state = .blocked; message.errorCode = "等待恢复连接授权"
+                } else if (error as? ClientServiceFailure)?.code == "QUEUE_PAUSE_UNCONFIRMED" {
+                    // Session Sync only releases this failure for a frame
+                    // that was held before the socket write.
+                    message.state = .rejected
+                    message.submissionStartedAt = nil
+                    message.errorCode = "QUEUE_PAUSE_UNCONFIRMED"
                 } else if ["MESSAGE_IDENTITY_UNAVAILABLE", "LEGACY_MESSAGE_REQUIRES_RECONCILIATION"].contains((error as? ClientServiceFailure)?.code ?? "") {
                     message.state = .blocked
                     message.errorCode = (error as? ClientServiceFailure)?.code == "MESSAGE_IDENTITY_UNAVAILABLE"
@@ -336,6 +342,7 @@ extension PadWorkspace {
                         : (error as? ClientServiceFailure)?.message ?? (error as? ClientServiceFailure)?.code ?? "请求被拒绝"
                 } else {
                     message.state = .rejected
+                    message.errorCode = (error as? ClientServiceFailure)?.code
                 }
                 if message.state != .waiting { blockedSessions.remove(message.sessionID) }
                 do { try await messageOutbox.save(message) } catch {

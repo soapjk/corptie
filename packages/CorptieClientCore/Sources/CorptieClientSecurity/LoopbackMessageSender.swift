@@ -141,6 +141,7 @@ public actor LoopbackMessageSender {
                 var rejected = record
                 rejected.state = .rejected
                 rejected.errorCode = (error as? ClientServiceFailure)?.code
+                if rejected.errorCode == "QUEUE_PAUSE_UNCONFIRMED" { rejected.submissionStartedAt = nil }
                 let failure = rejected
                 liveFailures[id] = (failure, false)
                 failureWrites[id] = Task {
@@ -223,7 +224,7 @@ public actor LoopbackMessageSender {
         try await ensureFailureSaved(id: id, server: baseURL, sessionID: sessionID)
         guard let record = try await outbox.record(id: id), record.serverID == baseURL.absoluteString,
               record.displaySessionID == sessionID, record.deviceID == identity,
-              var resumed = try await outbox.resumeFailedMessage(serverID: record.serverID, deviceID: record.deviceID,
+              let resumed = try await outbox.resumeFailedMessage(serverID: record.serverID, deviceID: record.deviceID,
                   sessionID: sessionID, messageID: record.messageID) else { throw ReliableOutboxError.invalidIdentity }
         var request = URLRequest(url: baseURL.appending(path: "sessions/\(record.sessionID)/messages"))
         request.httpMethod = "POST"
@@ -238,8 +239,12 @@ public actor LoopbackMessageSender {
             struct Result: Decodable { let messageId: String? }
             return try JSONDecoder().decode(Result.self, from: data).messageId ?? messageID
         } catch {
-            resumed.state = .rejected
-            try await outbox.save(resumed)
+            // The attempt may already have stored a newer submission marker
+            // and an unknown outcome. Never overwrite it with the retry draft.
+            if var latest = try await outbox.record(id: id), latest.state == .waiting {
+                latest.state = .rejected
+                try await outbox.save(latest)
+            }
             throw error
         }
     }
@@ -305,6 +310,8 @@ public actor LoopbackMessageSender {
             } catch {
                 var rejected = try await outbox.record(id: record.id) ?? record
                 rejected.state = .rejected
+                rejected.errorCode = (error as? ClientServiceFailure)?.code
+                if rejected.errorCode == "QUEUE_PAUSE_UNCONFIRMED" { rejected.submissionStartedAt = nil }
                 try await outbox.save(rejected)
                 throw error
             }

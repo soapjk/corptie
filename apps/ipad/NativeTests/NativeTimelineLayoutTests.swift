@@ -152,7 +152,7 @@ import CorptieConversation
 
     private func input(count: Int = 180, first: Int = 0, tailHeight: CGFloat = 120,
                        saved: PadTimelineReadingPosition? = nil, composerHeight: CGFloat = 70,
-                       heightAdjustment: CGFloat = 0) -> PadNativeTimeline<AnyView, AnyView> {
+                       heightAdjustment: CGFloat = 0, composer: AnyView? = nil) -> PadNativeTimeline<AnyView, AnyView> {
         let ids = (first..<count).map { "row:\($0)" }
         let versions = Dictionary(uniqueKeysWithValues: ids.map {
             ($0, PadNativeTimelineRowVersion(decoration: $0 == ids.last ? "\(tailHeight)" : "fixed:\(heightAdjustment)"))
@@ -163,7 +163,7 @@ import CorptieConversation
             row: { id, width in
                 let index = Int(id.split(separator: ":").last!)!
                 return AnyView(Text(id).frame(width: width, height: index == count - 1 ? tailHeight : CGFloat(40 + index % 7 * 35) + heightAdjustment))
-            }, composer: AnyView(TextField("Native test input", text: .constant(""))
+            }, composer: composer ?? AnyView(TextField("Native test input", text: .constant(""))
                 .accessibilityIdentifier("native-layout-input").frame(height: composerHeight)),
             onScrollView: { self.scroll = $0 as? UICollectionView }, onNearTop: { _, _, _ in },
             onSave: { _ in }, onUserInteraction: {}, onVisibleFrames: { _, _ in })
@@ -186,6 +186,46 @@ import CorptieConversation
             try? await Task.sleep(for: .milliseconds(25))
         }
     }
+    func testQueueSummaryKeepsPhoneAndTabletHistoryAnchorsDuringScroll() async throws {
+        try await start()
+        let queue = ClientMessageQueueState(sessionID: "fixture")
+        let bar = ConversationShortcutBar(checklistBadge: nil, childCount: 0, runningChildren: false,
+            noticeCount: 0, showsQuickMessages: true, messageQueue: ConversationMessageQueue(state: queue) {
+                XCTFail("Collapsed queue fetched previews")
+                throw CancellationError()
+            }, quickMessages: { _ in EmptyView() }, panel: { _, _ in EmptyView() })
+        let summaries = try (1...32).map { i in
+            try JSONDecoder().decode(ClientMessageQueueSummary.self, from: Data(
+                #"{"schemaVersion":1,"count":\#(i),"paused":\#(i.isMultiple(of: 2)),"generation":\#(i),"revision":\#(i)}"#.utf8))
+        }
+        queue.accept(summaries[0])
+        controller.update(input(composer: AnyView(bar)))
+        for (page, width) in [CGFloat(393), 820].enumerated() {
+            window.frame.size.width = width
+            await settle()
+            handle.scrollToEntry?("row:80")
+            await settle()
+            let anchor = try XCTUnwrap(handle.currentPosition?())
+            let start = page * 16
+            queue.accept(summaries[start + 1])
+            await settle()
+            let after = try XCTUnwrap(handle.currentPosition?())
+            XCTAssertEqual(after.entryID, anchor.entryID)
+            XCTAssertEqual(after.minY, anchor.minY, accuracy: 2)
+            controller.scrollViewWillBeginDragging(scroll)
+            for step in 2..<16 {
+                let offset = scroll.contentOffset.y + 20
+                queue.accept(summaries[start + step])
+                scroll.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
+                window.layoutIfNeeded()
+                await Task.yield()
+                XCTAssertEqual(scroll.contentOffset.y, offset, accuracy: 2)
+            }
+            controller.scrollViewDidEndDragging(scroll, willDecelerate: false)
+            XCTAssertEqual(scroll.numberOfItems(inSection: 0), 180)
+        }
+    }
+
     func testImageGeometryPublicationWaitsForNativeScrollbarInteractionToEnd() async throws {
         try await start()
         var commits = 0

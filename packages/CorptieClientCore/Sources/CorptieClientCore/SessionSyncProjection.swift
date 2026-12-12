@@ -46,6 +46,10 @@ struct SessionSyncProjection {
     private var contentBaseline: (id: String, revision: String)?
     private var index: [String: Int] = [:]
     private(set) var deleted: Set<String> = []
+    // An older history response may still contain a failed message which
+    // has since been retried or cancelled. Keep these IDs only during I/O,
+    // never in the checkpoint or a second copy of the timeline.
+    var hiddenWhilePaging: Set<String>?
 
     init(id: String) { view = SessionViewUpdate(sessionID: id) }
 
@@ -81,10 +85,18 @@ struct SessionSyncProjection {
 
     mutating func prepend(_ page: ClientMessagePage) {
         var seen = Set<String>()
-        let prefix = page.items.filter { index[$0.id] == nil && !deleted.contains($0.id) && seen.insert($0.id).inserted }
+        let prefix = page.items.filter {
+            index[$0.id] == nil && !deleted.contains($0.id) && hiddenWhilePaging?.contains($0.id) != true
+                && seen.insert($0.id).inserted
+        }
         view.messages.insert(contentsOf: prefix, at: 0)
         rebuildIndex()
         view.before = page.nextBefore
+        if let cursor = view.before, hiddenWhilePaging?.contains(cursor) == true {
+            view.before = view.messages.first?.id
+        }
+        view.queueChangeBase = nil
+        view.textChangeBase = nil
     }
 
     private mutating func rebuildIndex() {
@@ -194,11 +206,14 @@ struct SessionSyncProjection {
             let summary = try op["messageQueue"].decode(ClientMessageQueueSummary.self).validated()
             guard summary.revision >= (view.messageQueue?.revision ?? 0) else { throw SyncMergeError.gap }
             view.messageQueue = summary
-            if let id = op["hiddenItemId"].text, let i = index[id] {
+            if let id = op["hiddenItemId"].text {
+                hiddenWhilePaging?.insert(id)
+                guard let i = index[id] else { return }
                 guard view.messages[i].type == "userMessage" else { throw SyncMergeError.invalid }
                 deleted.insert(id)
                 view.messages.remove(at: i)
                 rebuildIndex()
+                if view.before == id { view.before = view.messages.first?.id }
             }
         case "turn.start": try installTurn(op, status: "running")
         case "turn.wait": try installTurn(op, status: "waiting")

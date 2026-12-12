@@ -24,6 +24,116 @@ struct SessionSyncPageTests {
     }
     #endif
 
+    @Test(.timeLimit(.minutes(1)))
+    func cancellationOvertakesHistoryAndOnlyStartedMessagesRefreshThePage() async throws {
+        let id = "queue-\(UUID().uuidString)"
+        let socket = PageSocket(fixture: .object([
+            "initial": .object(["sessionId": .string(id), "revision": .string("1"),
+                                "activeTurnId": .string("t7"), "nextBefore": .string("prompt-t7")]),
+            "expect": .object(["revision": .string("1")])
+        ]))
+        let loading = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        defer { release.continuation.finish() }
+        let client = SessionSyncClient(connect: { socket }, history: { session, cursor in
+            #expect(session == id && cursor == "prompt-t7")
+            loading.continuation.finish()
+            for await _ in release.stream {}
+            let data = Data(#"""
+            {"schemaVersion":1,"sessionId":"\#(id)","hasEarlier":false,"items":[
+              {"id":"older","type":"userMessage","text":"old"},
+              {"id":"B","type":"userMessage","text":"retry","status":"failed"}]}
+            """#.utf8)
+            return try JSONDecoder().decode(ClientMessagePage.self, from: data)
+        })
+        #if canImport(CorptieMac)
+        let store = AppStateStore()
+        let backend = BackendClient(appState: store)
+        let session = TaskSession(id: id, title: "Queue", agent: "Fixture", roleId: nil, status: .running,
+            progress: 0, summary: "", suggestedOptions: nil, suggestedPrompt: nil, activityStatus: nil,
+            updatedAt: "2026-11-30T00:00:00Z", accent: .cyan, archived: false, pinned: false,
+            sortOrder: nil, capabilities: nil, external: nil)
+        store.acceptCreatedSession(session)
+        let state = SessionTimelineRepository.shared.state(for: id)
+        defer { SessionTimelineRepository.shared.remove(id) }
+        let observation = Task { await backend.observeSessionPage(session, client: client) }
+        let queue = state.messageQueue
+        let revision = { state.syncRevision }
+        let listRevision = { state.presentationRevision }
+        let rows = { state.detail?.items.map(\.id) ?? [] }
+        #else
+        let name = "page-tests-\(id)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let workspace = PadWorkspace(defaults: defaults)
+        workspace.selection = id
+        let connection = PadConnection()
+        connection.connected = true
+        let observation = Task { await workspace.observeSessionPage(connection, id: id, client: client) }
+        let queue = workspace.messageQueue
+        let revision = { workspace.syncPageRevision }
+        let listRevision = { workspace.messageRevision }
+        let rows = { workspace.visibleMessages.map(\.id) }
+        #endif
+        defer { observation.cancel() }
+        func waitForPage(_ expected: String, _ ids: [String]) async throws {
+            for _ in 0..<200 where !queue.live || revision() != expected || rows() != ids {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(queue.live && revision() == expected)
+            #expect(rows() == ids)
+        }
+        try await waitForPage("1", ["prompt-t7"])
+        var subscriptions = socket.subscriptions.stream.makeAsyncIterator()
+        let subscription = try #require(await subscriptions.next())
+        #if canImport(CorptieMac)
+        let handle = try #require(state.historyHandles.values.first)
+        #else
+        let handle = try #require(workspace.syncHandle)
+        let tail = workspace.tailDisplayRevision
+        #endif
+        let history = Task { try await handle.loadEarlier(before: "prompt-t7") }
+        for await _ in loading.stream {}
+        let original = listRevision()
+        for (r, count, paused) in [(2, 2, false), (3, 2, true), (4, 1, true)] {
+            try socket.delta(subscription, revision: r, ops: #"""
+            {"op":"queue.update","hiddenItemId":"B","messageQueue":{"schemaVersion":1,
+             "revision":\#(r),"generation":\#(paused ? 1 : 0),"count":\#(count),"paused":\#(paused)}}
+            """#)
+            try await waitForPage(String(r), ["prompt-t7"])
+            #expect(queue.summary?.count == count && queue.summary?.paused == paused)
+            #expect(listRevision() == original)
+        }
+        #if !canImport(CorptieMac)
+        #expect(workspace.tailDisplayRevision == tail)
+        #endif
+        release.continuation.finish()
+        _ = try await history.value
+        try await waitForPage("4", ["older", "prompt-t7"])
+        let start = #"{"op":"message.upsert","messageId":"C","turnId":"t8","role":"user","phase":"final","text":"retry"}"#
+        try socket.delta(subscription, revision: 5, ops: #"""
+        {"op":"turn.finish","turnId":"t7","outcome":"stopped","finalMessageIds":[]},
+        {"op":"queue.update","messageQueue":{"schemaVersion":1,"revision":5,"generation":2,"count":0,"paused":false}},
+        \#(start)
+        """#)
+        try await waitForPage("5", ["older", "prompt-t7", "C"])
+        try socket.delta(subscription, revision: 6, ops: start)
+        try await waitForPage("6", ["older", "prompt-t7", "C"])
+        #expect(queue.summary?.isVisible == false)
+        #if canImport(CorptieMac)
+        let other = SessionTimelineRepository.shared.state(for: id + "-other")
+        defer { SessionTimelineRepository.shared.remove(id + "-other") }
+        #expect(other.messageQueue.summary == nil && other.detail == nil)
+        #else
+        #expect(workspace.displayEntries.filter { $0.id == "message:C" }.count == 1)
+        workspace.selection = id + "-other"
+        #expect(workspace.messageQueue.summary == nil && workspace.visibleMessages.isEmpty)
+        #endif
+        observation.cancel()
+        await observation.value
+        await client.shutdown()
+    }
+
     @Test(arguments: ["final-body-and-terminal", "old-terminal-preserves-active-turn", "quota-error-without-text"])
     func pageCommitsBodyAndExecutionTogether(name: String) async throws {
         let fixture = try PageSocket.fixture(name)
@@ -95,6 +205,7 @@ struct SessionSyncPageTests {
 
 private final class PageSocket: SessionSyncSocket {
     let fixture: ClientInspectorValue
+    let subscriptions = AsyncStream<String>.makeStream()
     private let input = AsyncStream<Data>.makeStream()
     init(fixture: ClientInspectorValue) { self.fixture = fixture }
 
@@ -118,11 +229,14 @@ private final class PageSocket: SessionSyncSocket {
             try push(["type": .string("ready"), "connectionId": .string("page-test"),
                       "heartbeatMs": .number(15000), "maxFrameBytes": .number(262144)])
         case "subscribe":
+            #expect(frame["messageQueue"].flag)
+            subscriptions.continuation.yield(try #require(frame["subscriptionId"].text))
             let initial = fixture["initial"]
             let active = initial["activeTurnId"]
             try push(["type": .string("snapshot"), "sessionId": initial["sessionId"],
                       "subscriptionId": frame["subscriptionId"], "revision": initial["revision"],
-                      "snapshot": .object(["items": .array([.object(["id": .string("prompt-t7"),
+                      "snapshot": .object(["nextBefore": initial["nextBefore"],
+                          "items": .array([.object(["id": .string("prompt-t7"),
                           "type": .string("userMessage"), "text": .string("开始"), "turnId": .string("t7")])]),
                           "execution": .object(["activeTurnId": active, "turns": .array([
                               .object(["turnId": active, "status": .string("running")])
@@ -136,6 +250,14 @@ private final class PageSocket: SessionSyncSocket {
                       "revision": fixture["expect"]["revision"]])
         default: break
         }
+    }
+
+    func delta(_ subscription: String, revision: Int, ops: String) throws {
+        let operations = try JSONDecoder().decode([ClientInspectorValue].self, from: Data("[\(ops)]".utf8))
+        let current = ClientInspectorValue.string(String(revision))
+        try push(["type": .string("delta"), "sessionId": fixture["initial"]["sessionId"],
+                  "subscriptionId": .string(subscription), "baseRevision": .string(String(revision - 1)),
+                  "revision": current, "changes": .array([.object(["revision": current, "ops": .array(operations)])])])
     }
 
     private func push(_ frame: [String: ClientInspectorValue]) throws {

@@ -53,6 +53,7 @@ public actor SessionSyncClient {
     private final class Subscription {
         var id = UUID().uuidString
         var projection: SessionSyncProjection
+        var historyLoads = 0
         var observers: [UUID: AsyncStream<SessionViewUpdate>.Continuation] = [:]
         var retiredAt = ContinuousClock.now
         var hintTask: Task<Void, Never>?
@@ -284,6 +285,12 @@ public actor SessionSyncClient {
         guard key.scope == "session", let slot = slots[key], slot.observers[observer] != nil,
               slot.projection.view.before == cursor else { throw CancellationError() }
         let subscription = slot.id
+        if slot.historyLoads == 0 { slot.projection.hiddenWhilePaging = [] }
+        slot.historyLoads += 1
+        defer {
+            slot.historyLoads -= 1
+            if slot.historyLoads == 0 { slot.projection.hiddenWhilePaging = nil }
+        }
         let page = try await history(key.id, cursor)
         guard page.sessionId == key.id, slots[key] === slot, slot.id == subscription,
               slot.observers[observer] != nil, slot.projection.view.before == cursor else { throw CancellationError() }
