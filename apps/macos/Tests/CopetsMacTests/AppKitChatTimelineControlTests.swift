@@ -451,6 +451,53 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         XCTAssertGreaterThan(list.rect(ofRow: 1).height, firstHeight)
     }
 
+    func testMessageHandlersStayVirtualizedDuringNarrowTimelineScrolling() async throws {
+        let shadow = try JSONDecoder().decode(MessageHandler.self, from: Data(
+            #"{"id":"shadow","title":"影子会话","state":"running"}"#.utf8))
+        let child = try JSONDecoder().decode(MessageHandler.self, from: Data(
+            #"{"id":"child","title":"一个在窄屏下需要截断的子任务标题","state":"running","sessionId":"child"}"#.utf8))
+        let variants = [[shadow], [child], [shadow, child]]
+        let rows = (0..<500).map { index in
+            var message = row(id: "handler-\(index)", text: "消息 \(index)", nativeStyle: .user, showsHeader: false)
+            message.messageHandlers = variants[index % variants.count]
+            return message
+        }
+        let host = NSHostingView(rootView: AppKitChatTimelineView(sessionID: "handlers", rows: rows,
+            scrollToBottomRevision: 0, followsLatest: .constant(false), onToggleExpansion: { _ in })
+            .frame(width: 320, height: 420))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 420),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        window.layoutIfNeeded()
+        await settleMainQueue()
+        func table(in view: NSView) -> NSTableView? {
+            if let table = view as? NSTableView { return table }
+            return view.subviews.lazy.compactMap { table(in: $0) }.first
+        }
+        let list = try XCTUnwrap(table(in: host))
+        let initialDiffs = ChatPerformanceRecorder.shared.snapshot()[.timelineStructureDiffs]
+        var peakMounted = 0
+        var visited = Set<Int>()
+        for target in stride(from: 1, through: rows.count, by: 17) {
+            list.scrollRowToVisible(target)
+            window.layoutIfNeeded()
+            await settleMainQueue()
+            var mounted = 0
+            list.enumerateAvailableRowViews { _, index in
+                visited.insert(index)
+                mounted += 1
+            }
+            peakMounted = max(peakMounted, mounted)
+        }
+        XCTAssertGreaterThan(visited.count, peakMounted)
+        XCTAssertLessThan(peakMounted, 40, "Scrolling should only mount the viewport and nearby rows")
+        XCTAssertEqual(ChatPerformanceRecorder.shared.snapshot()[.timelineStructureDiffs], initialDiffs)
+        XCTAssertTrue(window.childWindows?.isEmpty != false)
+        print("MESSAGE_HANDLERS rows=\(rows.count) visited=\(visited.count) peak_mounted=\(peakMounted)")
+    }
+
     func testTelegramPrototypeRebindsMovedRowsAndRepeatedIDsAcrossSessions() async throws {
         func timeline(_ session: String, _ rows: [AppKitChatTimelineRow]) -> some View {
             AppKitChatTimelineView(sessionID: session, rows: rows, scrollToBottomRevision: 0,

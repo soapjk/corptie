@@ -1,0 +1,244 @@
+import CorptieClientCore
+import SwiftUI
+import Testing
+#if os(macOS)
+import AppKit
+#endif
+@testable import CorptieConversation
+
+@MainActor @Suite(.serialized)
+struct ConversationStatusInteractionTests {
+    private func status(_ state: SessionExecutionState?, _ activity: String?, compact: Bool = false,
+                        ready: Bool = true) -> ConversationComposerStatusRow<EmptyView> {
+        ConversationComposerStatusRow(isReady: ready, readinessTitle: "未就绪", readinessMessage: "请重新连接",
+            readinessCode: nil, executionState: state, activity: activity, compact: compact) { EmptyView() }
+    }
+
+    @Test func onlyFailuresAndBlockedTurnsOfferAdditionalInformation() {
+        for state: SessionExecutionState? in [nil, .running, .complete, .cancelled] {
+            #expect(status(state, "正在同步").executionDetail == nil)
+        }
+        for state in [SessionExecutionState.failed, .blocked] {
+            let title = ConversationComposerStatusRow<EmptyView>.compactStatus(for: state)
+            for activity: String? in [nil, "", " \n\t", " \(title) ", title + "。", state.label, state.rawValue] {
+                #expect(status(state, activity).executionDetail == nil)
+            }
+        }
+        #expect(status(.blocked, "\n 等待用户输入 ").executionDetail == "等待用户输入")
+        #expect(status(.failed, "已失败：连接超时", compact: true).executionDetail == "已失败：连接超时")
+    }
+
+    private func handler(_ title: String = "影子会话", session: String? = nil,
+                         reason: String? = nil, decision: Bool = false) throws -> MessageHandler {
+        var fields = ["id": title == "影子会话" ? "shadow" : title, "title": title, "state": "running"]
+        fields["sessionId"] = session
+        fields["reason"] = reason
+        if decision {
+            fields["phase"] = "conflict_resolution"
+            fields["state"] = "waiting_input"
+            fields["decisionMessageId"] = "message:1"
+            fields["decisionJobId"] = "job:1"
+        }
+        return try JSONDecoder().decode(MessageHandler.self, from: JSONSerialization.data(withJSONObject: fields))
+    }
+
+    @Test func handlersRejectBlankDestinationsAndDuplicateReasons() throws {
+        for id: String? in [nil, "", " \t\n", "　"] {
+            #expect(try !handler(session: id).canOpenSession)
+        }
+        for reason: String? in [nil, "", "\n ", " 影子会话", "协调中\n", "影子会话 · 协调中", "影子会话\n协调中", "running"] {
+            #expect(try handler(reason: reason).detailReason == nil)
+        }
+        #expect(try handler("子任务", reason: "执行中").detailReason == nil)
+        #expect(try handler("子任务", reason: "子任务：执行中").detailReason == nil)
+        #expect(try handler(reason: " 协调中，等待工作区 \n").detailReason == "协调中，等待工作区")
+    }
+
+    #if os(macOS)
+    // SwiftPM's host has no assistive technology client requesting the tree.
+    private func accessibleStatus(_ state: SessionExecutionState?, _ activity: String?,
+                                  compact: Bool = false, ready: Bool = true) -> some View {
+        status(state, activity, compact: compact, ready: ready)
+            .environment(\.accessibilityEnabled, true)
+    }
+
+    private func mount(_ view: NSView) -> NSWindow {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: .init(x: 100, y: 200, width: 200, height: 36),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        window.makeKeyAndOrderFront(nil)
+        return window
+    }
+
+    // SwiftUI can vend elements that implement AppKit's selectors without
+    // declaring conformance to the full NSAccessibilityProtocol.
+    @MainActor private struct Control {
+        let element: NSObject
+
+        func attribute(_ selector: Selector) -> AnyObject? {
+            guard element.responds(to: selector) else { return nil }
+            return element.perform(selector)?.takeUnretainedValue()
+        }
+
+        var role: NSAccessibility.Role? {
+            (attribute(#selector(NSAccessibilityProtocol.accessibilityRole)) as? String)
+                .map(NSAccessibility.Role.init(rawValue:))
+        }
+
+        var text: String {
+            [#selector(NSAccessibilityProtocol.accessibilityLabel), #selector(NSAccessibilityProtocol.accessibilityTitle),
+             #selector(NSAccessibilityProtocol.accessibilityValue)].compactMap { attribute($0) as? String }.joined(separator: " ")
+        }
+
+        var help: String? { attribute(#selector(NSAccessibilityProtocol.accessibilityHelp)) as? String }
+        var identifier: String? { attribute(#selector(NSAccessibilityProtocol.accessibilityIdentifier)) as? String }
+    }
+
+    private func controls(_ node: NSObject) -> [Control] {
+        let control = Control(element: node)
+        if control.role == .button || control.role == .staticText { return [control] }
+        let children = control.attribute(#selector(NSAccessibilityProtocol.accessibilityChildren)) as? [NSObject] ?? []
+        return children.flatMap { controls($0) }
+    }
+
+    private func settle(_ view: NSView) async throws {
+        view.layoutSubtreeIfNeeded()
+        _ = view.accessibilityChildrenInNavigationOrder()
+        try await Task.sleep(for: .milliseconds(60))
+        view.layoutSubtreeIfNeeded()
+    }
+
+    private func card(_ owner: NSWindow) -> ConversationCardPanel? {
+        owner.childWindows?.compactMap { $0 as? ConversationCardPanel }.first
+    }
+
+    private func handlerDocument(in owner: NSWindow) async throws -> NSView {
+        let root = try #require(card(owner)?.contentView)
+        try await settle(root)
+        let scroll = try #require(root.accessibilityChildren()?.compactMap { $0 as? NSScrollView }.first)
+        let document = try #require(scroll.documentView)
+        // The multiline reason must occupy real, scrollable space in both cards.
+        #expect(document.bounds.height > scroll.contentView.bounds.height)
+        return document
+    }
+
+    private func click(_ view: NSView, in window: NSWindow, point: NSPoint? = nil) throws {
+        let location = view.convert(point ?? NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try #require(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
+            window.sendEvent(event)
+        }
+    }
+
+    @Test func compactStatusStaysReadableAndDropsItsCardOnRecovery() async throws {
+        let host = NSHostingView(rootView: accessibleStatus(.running, "正在同步", compact: true))
+        let window = mount(host)
+        defer { window.contentView = nil; window.close() }
+        try await settle(host)
+        let compactWidth = host.fittingSize.width
+        #expect(host.fittingSize.height == 32)
+        let label = controls(host).first
+        #expect(label?.role == .staticText, "Status elements: \(String(describing: host.accessibilityChildren()))")
+        #expect(label?.text.contains("执行中") == true)
+        #expect(label?.help?.isEmpty != false)
+        #expect(controls(host).allSatisfy { $0.role != .button })
+        try click(host, in: window)
+        try await settle(host)
+        #expect(card(window) == nil)
+
+        host.rootView = accessibleStatus(.blocked, "请确认工作区", compact: true)
+        try await settle(host)
+        #expect(controls(host).first?.role == .button)
+        try click(host, in: window)
+        try await settle(host)
+        #expect(card(window) != nil)
+        host.rootView = accessibleStatus(.blocked, "待处理", compact: true)
+        try await settle(host)
+        #expect(card(window) == nil)
+        #expect(controls(host).first?.role == .staticText)
+        host.rootView = accessibleStatus(.failed, "连接失败")
+        try await settle(host)
+        #expect(card(window) == nil)
+        #expect(host.fittingSize.width > compactWidth)
+        try click(host, in: window)
+        try await settle(host)
+        #expect(card(window) != nil)
+        host.rootView = accessibleStatus(.running, nil, ready: false)
+        try await settle(host)
+        #expect(card(window) == nil)
+        let readiness = controls(host).filter { $0.role == .button }
+        #expect(readiness.count == 1)
+        #expect(readiness.first?.identifier == "conversation-readiness")
+    }
+
+    @Test func handlerCardClosesWhenOnlyStatusRemainsAndDirectActionsBypassIt() async throws {
+        var opened: [MessageHandler] = []
+        func row(_ handlers: [MessageHandler]) -> some View {
+            MessageHandlerControl(handlers: handlers) { opened.append($0) }
+                .environment(\.accessibilityEnabled, true)
+        }
+        let shadow = try handler(session: "\t", reason: "影子会话 · 协调中")
+        let reason = (1...14).map { "工作区 \($0) 正忙" }.joined(separator: "\n")
+        let detail = try handler(reason: reason)
+        let child = try handler("子任务", session: "child", reason: reason)
+        let decision = try handler("冲突处理", session: "decision", reason: "请选择合并结果", decision: true)
+        let host = NSHostingView(rootView: row([]))
+        let window = mount(host)
+        defer { window.contentView = nil; window.close() }
+        try await settle(host)
+        #expect(controls(host).isEmpty)
+
+        func press(_ handlers: [MessageHandler]) async throws {
+            host.rootView = row(handlers)
+            try await settle(host)
+            #expect(controls(host).first?.role == .button, "Handler elements: \(String(describing: host.accessibilityChildren()))")
+            try click(host, in: window)
+            try await settle(host)
+        }
+        try await press([detail])
+        _ = try await handlerDocument(in: window)
+        host.rootView = row([shadow])
+        try await settle(host)
+        #expect(card(window) == nil)
+        let label = controls(host).first
+        #expect(label?.role == .staticText)
+        #expect(label?.text.contains("影子会话") == true)
+        #expect(label?.text.contains("协调中") == true)
+        #expect(label?.help?.isEmpty != false)
+        #expect(controls(host).allSatisfy { $0.role != .button })
+        try click(host, in: window)
+        try await settle(host)
+        #expect(card(window) == nil)
+        let height = host.fittingSize.height
+        try await press([child])
+        #expect(host.fittingSize.height == height)
+        try await press([decision])
+        #expect(card(window) == nil)
+        #expect(opened == [child, decision])
+
+        func clickFirstTitle() async throws {
+            let document = try await handlerDocument(in: window)
+            let panel = try #require(document.window)
+            let y = document.isFlipped ? document.bounds.minY + 26 : document.bounds.maxY - 26
+            try click(document, in: panel, point: NSPoint(x: 32, y: y))
+            try await settle(host)
+        }
+
+        try await press([shadow, child, decision])
+        try await clickFirstTitle()
+        #expect(card(window) != nil)
+        #expect(opened == [child, decision])
+        host.rootView = row([shadow])
+        try await settle(host)
+        #expect(card(window) == nil)
+        try await press([decision, shadow, child])
+        try await clickFirstTitle()
+        #expect(card(window) == nil)
+        #expect(opened == [child, decision, decision])
+    }
+    #endif
+}
