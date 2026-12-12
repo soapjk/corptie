@@ -1259,7 +1259,11 @@ struct ConversationView: View {
                 conversationStatusRow
             }
         }
-        .background(Color(uiColor: .systemBackground), ignoresSafeAreaEdges: .bottom)
+        .background {
+            Color(uiColor: .systemBackground)
+                .ignoresSafeArea(.container, edges: .bottom)
+                .shadow(color: .black.opacity(0.10), radius: 3, y: -2)
+        }
     }
 
     @ViewBuilder private var jumpToLatestControl: some View {

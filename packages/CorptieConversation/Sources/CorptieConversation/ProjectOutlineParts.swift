@@ -22,6 +22,77 @@ public enum ProjectOutlineMetrics {
     public static let chatGroupTint = Color(red: 0.36, green: 0.32, blue: 0.86)
 }
 
+/// Common session title line. Each host supplies its live indicators and actions.
+public struct ProjectOutlineSessionRow<Leading: View, Trailing: View>: View {
+    private let title: String
+    private let leading: Leading
+    private let trailing: Trailing
+
+    public init(_ title: String, @ViewBuilder leading: () -> Leading,
+                @ViewBuilder trailing: () -> Trailing) {
+        self.title = title
+        self.leading = leading()
+        self.trailing = trailing()
+    }
+
+    public var body: some View {
+        HStack(spacing: ProjectOutlineMetrics.rowSpacing) {
+            leading
+            Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
+            Spacer(minLength: 0)
+            trailing
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+}
+
+public struct ProjectOutlineSessionCard: ViewModifier {
+    public static let verticalInset: CGFloat = 4
+    let startsGroup: Bool
+    let endsGroup: Bool
+    let shadow: Color
+    let open: (() -> Void)?
+    @Environment(\.colorScheme) private var scheme
+
+    public init(startsGroup: Bool = true, endsGroup: Bool = true, selected: Bool,
+                hovered: Bool = false, open: (() -> Void)? = nil) {
+        self.startsGroup = startsGroup
+        self.endsGroup = endsGroup
+        self.shadow = Self.shadowColor(selected: selected, hovered: hovered)
+        self.open = open
+    }
+
+    public static func shadowColor(selected: Bool, hovered: Bool) -> Color {
+        if selected { return Color(red: 0.04, green: 0.42, blue: 0.20).opacity(0.95) }
+        if hovered { return Color(red: 0.32, green: 0.77, blue: 0.43).opacity(0.85) }
+        return .black.opacity(0.16)
+    }
+
+    public func body(content: Content) -> some View {
+        let top: CGFloat = startsGroup ? 6 : 0
+        let bottom: CGFloat = endsGroup ? 6 : 0
+        let shape = UnevenRoundedRectangle(topLeadingRadius: top, bottomLeadingRadius: bottom,
+                                           bottomTrailingRadius: bottom, topTrailingRadius: top)
+        let surface = shape.fill(scheme == .dark ? Color(white: 0.15) : .white)
+            .shadow(color: shadow, radius: 2, y: 1)
+        content
+            .background {
+                if let open {
+                    surface.contentShape(shape).onTapGesture(perform: open).accessibilityHidden(true)
+                } else {
+                    surface.allowsHitTesting(false)
+                }
+            }
+            .contentShape(shape)
+            .padding(.top, startsGroup ? Self.verticalInset : 0)
+            .padding(.bottom, endsGroup ? Self.verticalInset : 0)
+            .padding(.horizontal, 3)
+            .clipped()
+            .padding(.horizontal, -3)
+    }
+}
+
 public struct TaskReclaimingLabel: View {
     public init() {}
 
