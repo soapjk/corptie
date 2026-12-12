@@ -313,3 +313,18 @@ test("deletion inspection uses only an already attached thread environment", asy
   assert.equal(f.calls.at(-1).storage, "/old");
   assert.equal(f.clients.length, 1);
 });
+
+test("next-turn settings are forwarded through the account runtime proxy", async t => {
+  const profile = { profileId: "shared", mode: "native" };
+  let received;
+  const runtime = createCodexEnvironmentRuntime({
+    registry: { current: profile, forThread: () => profile },
+    environment: () => ({}), prepare: async () => {}, instructions: async () => "",
+    createRuntime: () => ({ configureNextTurn: (...args) => { received = args; }, close: async () => {} })
+  });
+  t.after(() => runtime.close());
+  const settings = { model: "selected-model" };
+  const prepare = async () => {};
+  await runtime.configureNextTurn("thread", settings, "idle", prepare);
+  assert.deepEqual(received, ["thread", settings, "idle", prepare]);
+});

@@ -9,12 +9,12 @@ const threadMethods = new Set([
   "interruptTurn", "probeTurnExecution", "inspectEmptyThreadForRouteCommit", "liveItemsForThread", "liveItemForThread", "readMissingFinalItems",
   "attachManagedImagesToLiveItem", "readThreadForLegacyHistoryRepair", "respondToApproval",
   "respondToUserInput", "resumeThread", "setThreadName", "stabilizeRecoveryThread", "startTurn",
-  "tokenUsageForThread", "updateThreadSettings", "unarchiveThread"
+  "tokenUsageForThread", "updateThreadSettings", "configureNextTurn", "unarchiveThread"
 ]);
 // Only a running turn's controls and process-local projections may continue
 // using its original runtime after the default execution account changes.
 const executionMethods = new Set(["archiveThread", "deleteThread", "execResumeThread", "clearThreadGoal",
-  "readLastThreadTurn", "setThreadName", "updateThreadSettings", "unarchiveThread", "readThreadForLegacyHistoryRepair"]);
+  "readLastThreadTurn", "setThreadName", "updateThreadSettings", "configureNextTurn", "unarchiveThread", "readThreadForLegacyHistoryRepair"]);
 const attachmentMethods = new Set(["resumeThread", "ensureThreadResumed", "inspectEmptyThreadForRouteCommit", "stabilizeRecoveryThread"]);
 
 // The per-profile transition chain is shared by every Session on the default

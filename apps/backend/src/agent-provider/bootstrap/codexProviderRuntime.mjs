@@ -230,9 +230,10 @@ export class CodexProviderRuntime {
     return record;
   }
   async configureNextTurn(id, settings, status, prepare) {
-    // The dispatcher supplies the saved selection to startTurn. Idle sessions
-    // can validate it immediately, without touching an in-flight prompt.
-    if (this.sessions.get(id)?.turn || status === "running" || status === "blocked") return;
+    // startTurn applies saved settings after attachment. Only validate immediately
+    // when this runtime already owns an idle conversation.
+    const record = this.sessions.get(id);
+    if (!record || record.turn || status === "running" || status === "blocked") return;
     try {
       await prepare();
       if (!this.sessions.get(id)?.turn) await this.updateThreadSettings(id, settings);
