@@ -254,17 +254,28 @@ export class CoordinationRequestDatabaseService {
       this.store.updateMessageDelivery(row.delivery_id, { status: "processing", lastError: null });
       this.emitEvent("MessageDeliveryChanged", { delivery: this.store.getMessageDelivery(row.delivery_id) }, { sessionId: this.owner(row).sessionId });
     }
-    const main=this.owner(row),item={id:`${id}:reply`,turnId:id,type:"agentMessage",text:"重试请求已受理。",status:"inProgress",turnStatus:"running",createdAt:now(),
-      rawMetadataJSON:JSON.stringify({requestId:id,replyToMessageId:row.message_id,coordinationEvent:{kind:"receipt",requestId:id,sessionId:row.main_session_id}})};
-    this.store.upsertTimelineItemProjection(main.sessionId,item);
-    this.emitEvent("SessionCoordinationMilestone",{turnId:id,item},{sessionId:main.sessionId});
+    const main=this.owner(row);
+    if (isUserConversation(operation)) {
+      // The card owns the retry until prepareRun. Retire the synthetic
+      // failure it replaces without creating an orphaned running reply.
+      if (row.response_item_id === `${id}:reply`) this.store.removeItem(main.sessionId,row.response_item_id);
+    } else {
+      const item={id:`${id}:reply`,turnId:id,type:"agentMessage",text:"重试请求已受理。",status:"inProgress",turnStatus:"running",createdAt:now(),
+        rawMetadataJSON:JSON.stringify({requestId:id,replyToMessageId:row.message_id,coordinationEvent:{kind:"receipt",requestId:id,sessionId:row.main_session_id}})};
+      this.store.upsertTimelineItemProjection(main.sessionId,item);
+      this.emitEvent("SessionCoordinationMilestone",{turnId:id,item},{sessionId:main.sessionId});
+    }
     this.publishStatus(id); this.schedule(id); return this.get(id);
   }
   cancel(mainId,id,queuedOnly=false) {
     const row=this.get(id);if(!row||row.main_session_id!==mainId)throw fault('REQUEST_NOT_FOUND');
     const main = this.owner(row);
-    if (queuedOnly) {
-      if (row.status !== "accepted" || row.shadow_session_id || !row.operation_id) throw fault("SESSION_BUSY");
+    // The request inspector can cancel the same unstarted input as the
+    // shortcut card. Keep it hidden on both paths, including after recovery.
+    const pending = row.status === "accepted" && !row.shadow_session_id && row.operation_id;
+    if (queuedOnly || (pending && this.store.selectOne(
+      "SELECT 1 FROM pending_user_messages WHERE session_id=? AND task_id=?", [main.sessionId,row.operation_id]))) {
+      if (!pending) throw fault("SESSION_BUSY");
       this.store.db.run(`UPDATE session_items SET queue_visibility=2 WHERE session_id=? AND id=? AND queue_visibility=1`,
         [main.sessionId,row.operation_id]);
       if (!this.store.db.getRowsModified()) throw fault("SESSION_BUSY");

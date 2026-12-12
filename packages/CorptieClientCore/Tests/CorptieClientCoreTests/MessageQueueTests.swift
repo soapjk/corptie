@@ -7,6 +7,49 @@ struct MessageQueueTests {
         try JSONDecoder().decode(SyncValue.self, from: Data(json.utf8))
     }
 
+    @Test func sharedQueueRequestsPageByIdentityAndResumeAnEmptyQueue() async throws {
+        let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1:4311")!)
+        let api = ClientSessionAPI(transport: BackendTransport(endpoint: endpoint, data: { request in
+            let url = try #require(request.url)
+            #expect(url.path.hasPrefix("/client/v1/sessions/session/"))
+            let result: String
+            switch (request.httpMethod, url.lastPathComponent) {
+            case ("GET", "message-queue"):
+                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                if query.isEmpty {
+                    result = #"{"schemaVersion":1,"revision":2,"generation":0,"count":2,"paused":false,"items":[{"taskId":"b:1","text":"B","createdAt":"now","imageCount":0}],"next":"b:1"}"#
+                } else {
+                    #expect(query == [URLQueryItem(name: "after", value: "b:1")])
+                    result = #"{"schemaVersion":1,"revision":2,"generation":0,"count":2,"paused":false,"items":[{"taskId":"c:2","text":"C","createdAt":"now","imageCount":1}]}"#
+                }
+            case ("POST", "cancel-queued-message"):
+                let body = try JSONDecoder().decode([String: String].self, from: #require(request.httpBody))
+                #expect(body == ["taskId": "b:1"])
+                result = #"{"schemaVersion":1,"status":"cancelled"}"#
+            case ("POST", "message-queue"):
+                let body = try JSONDecoder().decode(SyncValue.self, from: #require(request.httpBody))
+                let pause = body["paused"].flag
+                #expect(body.fields == ["paused": .bool(pause), "generation": .number(pause ? 0 : 1)])
+                result = pause
+                    ? #"{"schemaVersion":1,"revision":3,"generation":1,"count":2,"paused":true}"#
+                    : #"{"schemaVersion":1,"revision":6,"generation":2,"count":0,"paused":false}"#
+            default: throw ClientConnectionError.invalidResponse
+            }
+            let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                headerFields: ["Content-Type": "application/json"]))
+            return (Data(result.utf8), response)
+        }, bytes: { _ in throw CancellationError() }))
+        let first = try await api.messageQueue(sessionId: "session")
+        let rest = try await api.messageQueue(sessionId: "session", after: first.next)
+        #expect((first.items + rest.items).map(\.id) == ["b:1", "c:2"])
+        #expect(rest.next == nil)
+        let paused = try await api.setMessageQueuePaused(sessionId: "session", paused: true, generation: first.summary.generation)
+        try await api.cancelQueuedMessage(sessionId: "session", taskId: "b:1")
+        // The peer cancels C while we still hold the same pause generation.
+        let resumed = try await api.setMessageQueuePaused(sessionId: "session", paused: false, generation: paused.generation)
+        #expect(!resumed.isVisible && resumed.generation == 2)
+    }
+
     @MainActor @Test func revisionsSurviveReplayAndOnlyStartedRowsReachBothClients() throws {
         let initial = try value(#"""
         {"type":"page","revision":"1","page":{"nextBefore":"old","items":[
@@ -65,7 +108,7 @@ struct MessageQueueTests {
         var projection = SessionSyncProjection(id: "session")
         projection.view.status = .live
         let frame = try value(#"""
-        {"type":"page","revision":"1","page":{"items":[
+        {"type":"page","revision":"1","page":{"nextBefore":"failed","items":[
           {"id":"failed","type":"userMessage","text":"a","status":"failed"},
           {"id":"other","type":"userMessage","text":"a","status":"paused"}]}}
         """#)
@@ -78,6 +121,7 @@ struct MessageQueueTests {
         _ = try projection.apply(retry, scope: "session")
         #expect(!projection.view.onlyQueueChanged(after: "1"))
         #expect(projection.view.messages.map(\.id) == ["other"])
+        #expect(projection.view.before == "other")
     }
 
     @Test func queueOnlyChangesKeepTheHistoryBufferAndPaginationCursor() throws {
@@ -87,13 +131,17 @@ struct MessageQueueTests {
         let page = try value(#"{"type":"page","revision":"0","page":{"nextBefore":"first","items":[\#(rows)]}}"#)
         _ = try projection.apply(page, scope: "session")
         let prior = projection.view.messages
+        let clock = ContinuousClock()
+        var queueTime = Duration.zero
         for i in 1...200 {
             let delta = try value(#"""
             {"type":"delta","baseRevision":"\#(i-1)","revision":"\#(i)","changes":[{"revision":"\#(i)","ops":[
               {"op":"queue.update","messageQueue":{"schemaVersion":1,"revision":\#(i),"generation":1,"count":\#(i),"paused":true}}
             ]}]}
             """#)
+            let started = clock.now
             _ = try projection.apply(delta, scope: "session")
+            queueTime += started.duration(to: clock.now)
             #expect(projection.view.onlyQueueChanged(after: String(i-1)))
         }
         #expect(projection.view.before == "first")
@@ -101,6 +149,20 @@ struct MessageQueueTests {
             projection.view.messages.withUnsafeBufferPointer { $0.baseAddress == old.baseAddress }
         }
         #expect(reused)
+        var messageTime = Duration.zero
+        for i in 201...400 {
+            let delta = try value(#"""
+            {"type":"delta","baseRevision":"\#(i-1)","revision":"\#(i)","changes":[{"revision":"\#(i)","ops":[
+              {"op":"message.upsert","messageId":"999","turnId":"t","text":"\#(i)","role":"user","phase":"final"}
+            ]}]}
+            """#)
+            let started = clock.now
+            _ = try projection.apply(delta, scope: "session")
+            messageTime += started.duration(to: clock.now)
+            #expect(!projection.view.onlyQueueChanged(after: String(i-1)))
+        }
+        #expect(projection.view.messages.count == 1000 && projection.view.messages.last?.text == "400")
+        print("Projection 1000 rows, 200 updates each, excluding frame parsing: queue \(queueTime), upsert \(messageTime)")
     }
 
     @Test func previewPageValidatesIdentityVersionAndImageOnlyMessages() throws {

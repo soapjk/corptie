@@ -194,19 +194,25 @@ test("paused task requests survive restart, respect budget and start in order wi
   const cancel=id=>f.port.command("coordinationRequestCancel",[logical,id,true]);
   await f.port.setMessageQueuePaused(sessionId,true,0);
   const b=await admit("B"), c=await admit("C");
+  const fromInspector=await admit("inspector");
   const ordinary=await f.port.admitUserMessage({sessionId,agentId:"agent:one",binding,
     messageId:"operation:C2",deliveryId:"delivery:C2",text:"C2",source:{type:"desktop"},
     content:{text:"C2",images:[]},createdAt:new Date().toISOString()});
   const d=await admit("D");
-  assert.equal((await f.port.readMessageQueue(sessionId)).count,4);
+  assert.equal((await f.port.readMessageQueue(sessionId)).count,5);
   assert.equal(await prepare(c),null);
   assert.equal((await cancel(b)).status,"cancelled");
   await assert.rejects(cancel(b),{code:"SESSION_BUSY"});
+  const removed=await f.port.command("coordinationRequestCancel",[logical,fromInspector]);
+  assert.equal(removed.phase,"queue_cancelled");
+  assert.equal(await prepare(fromInspector),null);
   const queued=await f.port.readMessageQueue(sessionId);
   assert.deepEqual(queued.items.map(item=>item.text),["C","C2","D"]);
   assert.equal((await f.port.getCoordinationRequestForUserOperation("operation:C")).request_id,c);
   await f.restart();
+  await f.port.command("coordinationRequestRecover",[]);
   assert.deepEqual(await f.port.readMessageQueue(sessionId),queued);
+  assert.deepEqual((await f.port.readSessionSync(sessionId,null)).page.items,[]);
   await f.port.command("sessionMailboxEnqueueExternalOperation",mailInput("operation:mail"));
   assert.equal(f.seed.claimAgentTask("operation:mail").status,"running");
   f.seed.updateAgentTask("operation:mail",{status:"completed"});
@@ -227,4 +233,38 @@ test("paused task requests survive restart, respect budget and start in order wi
   assert.equal((await f.port.readMessageQueue(sessionId)).count,0);
   assert.deepEqual((await f.port.readSessionSync(sessionId,null)).page.items
     .filter(i=>i.type==="userMessage").map(i=>i.id),["operation:C","operation:D"]);
+});
+
+test("Super Mode cannot replay a failed request through a Stop or recover a cancelled retry", async t=>{
+  const f=await fixture(t);
+  const sessionId="provider:one", logical="logical:one";
+  const ref=await f.port.readCoordinationRequestReference(logical);
+  const binding=f.seed.getLogicalSession(logical).activeBinding;
+  const messageId="operation:retry", message={text:"retry",images:[]};
+  const source={type:"remote-client",messageId,messageContent:message};
+  const result=await f.port.admitUserMessage({sessionId,agentId:"agent:one",binding,
+    messageId,deliveryId:"delivery:retry",text:message.text,source,content:message});
+  const {request_id:id}=await f.port.command("coordinationRequestAdmit",[ref,message,source,result.delivery,result.task]);
+  const prepare=()=>f.port.command("coordinationRequestPrepareRun",[id]);
+  assert.equal((await prepare()).row.message_id,messageId);
+  await f.port.command("coordinationRequestFinish",[id,"failed",{code:"TEST",message:"fixture"}]);
+  f.seed.upsertSessionTurn({sessionId,bindingId:binding.bindingId,routingVersion:binding.routingVersion,
+    turnId:"A",executionStatus:"running"});
+  const target=await f.port.readSessionInterruptTarget(sessionId);
+  assert.equal(target.turnId,"A");
+  const stopped=await f.port.setMessageQueuePaused(sessionId,true,null,target);
+  assert.ok(stopped.paused);
+  await f.port.command("coordinationRequestRetry",[logical,id]);
+  assert.deepEqual((await f.port.readMessageQueue(sessionId)).items.map(i=>i.taskId),[messageId]);
+  assert.equal(await prepare(),null);
+  await f.restart();
+  await f.port.command("coordinationRequestRecover",[]);
+  assert.equal(await prepare(),null);
+  assert.equal((await f.port.command("coordinationRequestCancel",[logical,id,true])).phase,"queue_cancelled");
+  const empty=await f.port.readMessageQueue(sessionId);
+  assert.equal(empty.count,0);
+  assert.ok(empty.paused);
+  assert.equal((await f.port.setMessageQueuePaused(sessionId,false,empty.generation)).paused,false);
+  assert.equal(await prepare(),null);
+  assert.deepEqual((await f.port.readSessionSync(sessionId,null)).page.items,[]);
 });

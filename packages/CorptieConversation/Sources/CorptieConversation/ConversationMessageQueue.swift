@@ -82,6 +82,12 @@ public struct ConversationMessageQueue: View {
             .font(.callout)
             .task(id: connected ? summary.revision : nil) {
                 guard connected, loadedRevision != summary.revision else { return }
+                if summary.count == 0 {
+                    rows.removeAll()
+                    next = nil
+                    loadedRevision = summary.revision
+                    return
+                }
                 await load()
             }
         }
@@ -127,11 +133,12 @@ public struct ConversationMessageQueue: View {
             defer { action = nil }
             do {
                 let client = try await api()
+                guard connected else { return }
                 switch operation {
                 case .toggle:
                     let updated = try await client.setMessageQueuePaused(sessionId: state.sessionID,
                         paused: !summary.paused, generation: summary.generation)
-                    state.accept(updated)
+                    if connected { state.accept(updated) }
                 case .cancel(let id):
                     try await client.cancelQueuedMessage(sessionId: state.sessionID, taskId: id)
                     if state.summary?.revision == summary.revision { await load() }
@@ -152,7 +159,8 @@ public struct ConversationMessageQueue: View {
         defer { if loadID == id { loadID = nil } }
         do {
             let page = try await api().messageQueue(sessionId: state.sessionID, after: after)
-            guard !Task.isCancelled, loadID == id, page.summary.revision >= (state.summary?.revision ?? 0) else { return }
+            guard !Task.isCancelled, connected, loadID == id,
+                  page.summary.revision >= (state.summary?.revision ?? 0) else { return }
             state.accept(page.summary)
             if after != nil {
                 guard loadedRevision == page.summary.revision, next == after else { return }
