@@ -55,9 +55,20 @@ export class TaskRepository {
     const origin = normalizeTaskCreationOrigin(creationOrigin);
     this.runInTransaction(() => {
       this.hierarchy.assertParentForCreate({ ...normalized, ...constraints });
+      const owner = this.db.sessionWorkTable === 'session_work' ? `logical:${randomUUID()}` : null;
+      if (owner) {
+        // Allocate the route before any startup effect, in the original
+        // idempotent resource transaction. No Task alias is registered.
+        this.db.run(`INSERT INTO logical_sessions(logical_session_id,resource_id,project_id,title,
+          session_kind,lifecycle_state,role_id,priority,auto_title_enabled,parent_logical_session_id,created_at,updated_at)
+          VALUES(?,?,?,?,'worker',?,?,?,?,(SELECT owner_logical_session_id FROM session_work WHERE id=?),?,?)`,
+          [owner,id,normalized.projectId,normalized.title,normalized.lifecycleState ?? 'todo',
+            normalized.mainAgentId ?? null,normalized.priority ?? 'medium',normalized.autoTitleEnabled === false ? 0 : 1,
+            normalized.parentTaskId ?? null,now,now]);
+      }
       this.db.run(
-        `INSERT INTO tasks (id, project_id, priority, lifecycle_state, main_agent_id, auto_title_enabled, created_at, updated_at, parent_task_id, creation_state, processing_source, processing_job_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO ${this.db.sessionWorkTable ?? "tasks"} (id, project_id, priority, lifecycle_state, main_agent_id, auto_title_enabled, created_at, updated_at, parent_task_id, creation_state, processing_source, processing_job_id${owner ? ', owner_logical_session_id' : ''})
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${owner ? ', ?' : ''})`,
         [
           id,
           normalized.projectId,
@@ -70,6 +81,7 @@ export class TaskRepository {
           normalized.parentTaskId ?? null,
           constraints.creationPending ? "pending" : "ready",
           constraints.processingSource ?? null, constraints.processingJobId ?? null,
+          ...(owner ? [owner] : []),
         ]
       );
       this.db.run(
@@ -116,7 +128,7 @@ export class TaskRepository {
         }
       }
       if (task.creation_state !== state || task.creation_error_code !== errorCode) {
-        this.db.run("UPDATE tasks SET creation_state=?, creation_error_code=? WHERE id=?", [state, errorCode, id]);
+        this.db.run(`UPDATE ${this.db.sessionWorkTable ?? "tasks"} SET creation_state=?, creation_error_code=? WHERE id=?`, [state, errorCode, id]);
       }
     });
     this.scheduleSave();
@@ -246,7 +258,7 @@ export class TaskRepository {
         reject("TASK_ARCHIVE_PENDING_WAKE", "请先取消等待执行的计划任务，再归档。");
       }
     }
-    this.db.run("UPDATE tasks SET archived=?, resource_version=resource_version+1, updated_at=? WHERE id=?",
+    this.db.run(`UPDATE ${this.db.sessionWorkTable ?? "tasks"} SET archived=?, resource_version=resource_version+1, updated_at=? WHERE id=?`,
       [archived ? 1 : 0, createdAtFromOrNow(), id]);
     this.scheduleSave();
     return this.getTask(id);
@@ -308,7 +320,7 @@ export class TaskRepository {
         }
       }
       this.db.run(
-        `UPDATE tasks SET priority=?, lifecycle_state=?, main_agent_id=?, auto_title_enabled=?, coordination_enabled=?,
+        `UPDATE ${this.db.sessionWorkTable ?? "tasks"} SET priority=?, lifecycle_state=?, main_agent_id=?, auto_title_enabled=?, coordination_enabled=?,
           execution_status=?, acceptance_assessment_json=?, resource_version=resource_version+1,
           updated_at=? WHERE id=?`,
         [
@@ -430,7 +442,7 @@ export class TaskRepository {
       );
       this.updateTask(id, { ...patch, lifecycleState: patch.lifecycleState ?? "in_progress" });
       this.db.run(
-        `UPDATE tasks SET current_snapshot_id=?, revision=revision+1,
+        `UPDATE ${this.db.sessionWorkTable ?? "tasks"} SET current_snapshot_id=?, revision=revision+1,
           acceptance_assessment_json='{}', updated_at=?
          WHERE id=? AND revision=?`,
         [snapshot.id, snapshot.createdAt, id, expectedRevision]

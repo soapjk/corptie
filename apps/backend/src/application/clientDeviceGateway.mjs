@@ -1,7 +1,7 @@
 import { workspacePath } from "./hostWorkspaceRelay.mjs";
 import { HostReadRelay, issueHostReadInvite } from "./hostReadRelay.mjs";
 import { browseProjectDirectory, projectDirectoryRoots, saveProjectDirectoryRoots } from "./clientProjectDirectories.mjs";
-import { clientTaskDeletionPlan } from './clientEntityCommands.mjs';
+import { clientTaskDeletionPlan, taskActions } from './clientEntityCommands.mjs';
 import { sessionSyncRequestId, sessionSyncPath, SessionSyncSocketServer } from "./sessionSyncSocket.mjs";
 import { handleSessionArtifactHttp } from './sessionArtifactHttp.mjs';
 import { hasSessionRequestHeaders } from "../utils/sessionRequestHeaders.mjs";
@@ -197,10 +197,10 @@ export class ClientDeviceGateway {
     const body = async (request,maxBytes) => {
       const input = await readClientBody(request,maxBytes);
       if (routeOwner && input?.parentLogicalSessionId !== undefined) {
-        if (input.parentLogicalSessionId !== routeOwner.parentLogicalSessionId || !routeOwner.parentTaskId)
+        if (input.parentLogicalSessionId !== routeOwner.parentLogicalSessionId || !routeOwner.parentResourceId)
           throw deviceError('SESSION_PARENT_SCOPE_MISMATCH',403);
         const {parentLogicalSessionId,...rest} = input;
-        return {...rest,parentTaskId:routeOwner.parentTaskId};
+        return {...rest,parentTaskId:routeOwner.parentResourceId};
       }
       return input;
     };
@@ -212,9 +212,10 @@ export class ClientDeviceGateway {
       const ownerResourceRoute = /^\/client\/v1\/sessions\/([^/]+)\/(integration-(?:acceptance(?:-intents|-confirmations)?|snapshots)|child-deliver(?:y|ies)|completion-intents|confirm-completion|execution-checklist|verification-budgets(?:\/[^/]+\/(?:extend|stop))?)$/.exec(url.pathname);
       if (ownerResourceRoute) {
         this.authenticateRequest(request);
-        routeOwner = await requireSessionOwner(this.readAPI?.store ?? this.sessionAPI.store,decode(ownerResourceRoute[1],'INVALID_SESSION_ID'));
-        if (!routeOwner.taskId) throw deviceError('SESSION_RESOURCE_FLOW_REQUIRED',409);
-        url.pathname = `/client/v1/tasks/${encodeURIComponent(routeOwner.taskId)}/${ownerResourceRoute[2]}`;
+        const ownerStore = this.sessionAPI?.store?.getSessionOwnership ? this.sessionAPI.store : this.readAPI.store;
+        routeOwner = await requireSessionOwner(ownerStore,decode(ownerResourceRoute[1],'INVALID_SESSION_ID'));
+        if (!routeOwner.workResourceId) throw deviceError('SESSION_RESOURCE_FLOW_REQUIRED',409);
+        url.pathname = `/client/v1/tasks/${encodeURIComponent(routeOwner.workResourceId)}/${ownerResourceRoute[2]}`;
       }
       const path = url.pathname;
       if (request.headers["x-corptie-host-key"] !== undefined) this.trackDelegated(request, response);
@@ -338,20 +339,44 @@ export class ClientDeviceGateway {
         writesAllowed: this.resourceWritesAllowed, readJson: body, sendJson: reply,
         revalidate: () => { if (this.authenticateRequest(request).deviceId !== identity.deviceId) throw deviceError('DEVICE_AUTH_CHANGED', 403); }
       })) return;
-      const ownerCommand = /^\/client\/v1\/sessions\/([^/]+)\/(management|deletion|update|archive|delete)$/.exec(path);
+      const ownerCommand = /^\/client\/v1\/sessions\/([^/]+)\/(management|deletion|update|archive|delete|restart|startup-recovery)$/.exec(path);
       if (ownerCommand && this.sessionAPI) {
         const id = decode(ownerCommand[1], 'INVALID_SESSION_ID');
+        if (ownerCommand[2] === 'startup-recovery') {
+          if (!['GET','POST'].includes(request.method)) throw deviceError('REQUEST_NOT_ALLOWED',405);
+          const retry = request.method === 'POST';
+          if (retry && !this.resourceWritesAllowed) throw deviceError('CAPABILITY_UNAVAILABLE',403);
+          const input = retry ? await body(request,2048) : {};
+          if (retry && (!input || Object.keys(input).length !== 1 || typeof input.startupOperationId !== 'string'
+            || !input.startupOperationId.trim() || input.startupOperationId.length>200)) throw deviceError('INVALID_INPUT',400);
+          const owner = await requireSessionOwner(this.sessionAPI.store,id,{recoveryDeviceId:identity.deviceId});
+          // Recovery reuses the authenticated principal's creation receipt and
+          // the original live source. A body field cannot select an actor.
+          if (!owner.workResourceId || !owner.recoverySourceId) throw deviceError('SESSION_RECOVERY_FORBIDDEN',403);
+          if (!this.sessionAPI.taskCreation?.startup) throw deviceError('CAPABILITY_UNSUPPORTED',409);
+          if (this.authenticateRequest(request).deviceId !== identity.deviceId) throw deviceError('DEVICE_AUTH_CHANGED',403);
+          const result = await this.sessionAPI.taskCreation.startup(owner.recoverySourceId,owner.workResourceId,
+            retry ? input.startupOperationId : null);
+          if (this.authenticateRequest(request).deviceId !== identity.deviceId) throw deviceError('DEVICE_AUTH_CHANGED',403);
+          return reply(response,200,{...result,logicalSessionId:id,parentLogicalSessionId:owner.parentLogicalSessionId});
+        }
         if (request.method === 'GET' && ownerCommand[2] === 'deletion') {
           const owner = await requireSessionOwner(this.sessionAPI.store,id);
-          if (!owner.taskId) throw deviceError('SESSION_DELETION_FLOW_REQUIRED',409);
-          const plan = await clientTaskDeletionPlan(this.sessionAPI,identity,owner.taskId);
+          if (!owner.workResourceId) throw deviceError('SESSION_DELETION_FLOW_REQUIRED',409);
+          const plan = await clientTaskDeletionPlan(this.sessionAPI,identity,owner.workResourceId,owner);
           if (this.authenticateRequest(request).deviceId !== identity.deviceId) throw deviceError('DEVICE_AUTH_CHANGED',403);
           return reply(response,200,{...plan,logicalSessionId:id});
         }
         if (request.method === 'GET' && ownerCommand[2] === 'management') {
           const owner = await requireSessionOwner(this.sessionAPI.store,id,{management:true});
           if (this.authenticateRequest(request).deviceId !== identity.deviceId) throw deviceError('DEVICE_AUTH_CHANGED',403);
-          return reply(response,200,presentSessionManagement(owner));
+          const result=presentSessionManagement(owner);
+          if (owner.workResourceId && owner.currentSessionId) {
+            result.actions=await taskActions(this.sessionAPI,{deletion_status:owner.deletionStatus,
+              current_session_id:owner.currentSessionId,archived:owner.archived,lifecycle_state:owner.lifecycleState});
+            if (this.authenticateRequest(request).deviceId!==identity.deviceId) throw deviceError('DEVICE_AUTH_CHANGED',403);
+          }
+          return reply(response,200,result);
         }
         if (request.method !== 'POST' || ownerCommand[2] === 'management') throw deviceError('REQUEST_NOT_ALLOWED',405);
         if (!this.resourceWritesAllowed) throw deviceError('CAPABILITY_UNAVAILABLE',403);
@@ -363,6 +388,7 @@ export class ClientDeviceGateway {
         if (request.method !== 'GET') throw deviceError('HISTORY_READ_ONLY', 405);
         const taskId = decode(historicalOwner[1], 'INVALID_TASK_ID');
         const result = historicalTaskSessionResponse(taskId, await this.readAPI.store.resolveHistoricalSessionOwner('task', taskId));
+        if (this.authenticateRequest(request).deviceId!==identity.deviceId) throw deviceError('DEVICE_AUTH_CHANGED',403);
         return reply(response, result.status, result.body);
       }
       const verification = /^\/client\/v1\/tasks\/([^/]+)\/verification-budgets(?:\/([^/]+)\/(extend|stop))?$/.exec(path);
@@ -456,7 +482,7 @@ export class ClientDeviceGateway {
       }
       const checklist=/^\/client\/v1\/tasks\/([^/]+)\/execution-checklist$/.exec(path);
       if(checklist&&this.executionChecklists){
-        const taskId=decode(checklist[1],'INVALID_TASK_ID');await this.sessionAPI.taskManagement(identity,taskId);
+        const taskId=decode(checklist[1],'INVALID_TASK_ID');if(!routeOwner)await this.sessionAPI.taskManagement(identity,taskId);
         if(request.method==='GET')return reply(response,200,{checklist:await this.executionChecklists.display(await this.executionChecklists.read(taskId,url.searchParams.has('planId')?{planId:url.searchParams.get('planId')}:{})),writesAllowed:this.resourceWritesAllowed});
         if(request.method!=='POST'||!this.resourceWritesAllowed)throw deviceError('CAPABILITY_UNAVAILABLE',403);
         const input=await body(request);if(this.authenticateRequest(request).deviceId!==identity.deviceId)throw deviceError('DEVICE_AUTH_CHANGED',403);
@@ -634,6 +660,7 @@ export class ClientDeviceGateway {
           return reply(response, 200, result);
         }
         if (request.method === "POST" && !isRead) {
+          if (!this.resourceWritesAllowed) throw deviceError('CAPABILITY_UNAVAILABLE',403);
           const input = await body(request, 64 * 1024);
           const current = this.authenticateRequest(request);
           const revalidate = () => this.authenticateRequest(request);

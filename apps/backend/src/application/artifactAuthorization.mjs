@@ -21,6 +21,13 @@ export class SessionAuthorizationResolver {
     const productSessionId = logical?.legacySessionId ?? claimedProductSessionId;
     const session = productSessionId ? this.store.getSession(productSessionId) : null;
     if (!session) throw bindingError("Artifact access requires an authenticated active Session.");
+    const canonicalOwnership = logical?.lifecycleState != null;
+    // Source-level read budget: logical + Session projection + Role + Project
+    // stay at four calls for a Worker. Canonical ownership removes the fifth
+    // Task read; routing/ownership checks reuse the logical row. Runtime timing
+    // and query plans are verified separately on an isolated final snapshot.
+    if (canonicalOwnership && (logical.projectId !== session.projectId || logical.sessionKind !== session.sessionKind
+      || logical.agentId !== session.agentId || logical.deletedAt)) throw bindingError('Session ownership projection changed.');
     const agent = session.agentId ? this.store.getAgent(session.agentId) : null;
     if (!agent) throw bindingError("Session Agent binding is invalid.");
     if (!invocation && input.actorId && input.actorId !== session.agentId) throw bindingError("Authenticated Agent does not match the Session binding.");
@@ -30,7 +37,7 @@ export class SessionAuthorizationResolver {
     const project = session.projectId ? this.store.getProject(session.projectId) : null;
     if (sessionKind !== "assistantChat" && !project) throw bindingError("Session Project binding is invalid.");
     let task = null;
-    if (sessionKind === "worker") {
+    if (sessionKind === "worker" && !canonicalOwnership) {
       task = session.taskId ? this.store.getTask(session.taskId) : null;
       // Only the host's read port opts in. Ordinary Artifact tools and every
       // write still require the exact current Session; a shadow is not its owner.
@@ -45,6 +52,12 @@ export class SessionAuthorizationResolver {
     const logicalSessionId = logical?.logicalSessionId ?? session.external?.logicalSessionId ?? session.id;
     const claimedProviderBindingId = normalized(input.providerBindingId);
     const activeProviderBindingId = logical?.activeBinding?.bindingId ?? null;
+    if (canonicalOwnership && sessionKind === 'worker' && (!activeProviderBindingId
+      || logical.archived || session.archived || session.deletedAt
+      || (Object.hasOwn(logical,'workResourceId') && (!logical.workResourceId || logical.deletionStatus
+        || logical.currentSessionId !== session.id || logical.workResourceId !== session.taskId))
+      || logical.activeBinding.routingVersion !== logical.routingVersion))
+      throw bindingError('Worker Session has no current execution route.');
     if (!invocation && claimedProviderBindingId && activeProviderBindingId
       && claimedProviderBindingId !== activeProviderBindingId) {
       throw bindingError("Provider binding is not the logical Session's active route.");
@@ -56,7 +69,7 @@ export class SessionAuthorizationResolver {
       logicalSessionId, logical?.routingVersion ?? 0, providerBindingId,
       session.id, session.updatedAt ?? "", sessionKind, session.agentId,
       project?.id, task?.id ?? "", task?.resource_version ?? 0,
-      task?.updated_at ?? ""
+      task?.updated_at ?? "", logical?.ownershipRevision ?? 0
     ]);
     return Object.freeze({
       logicalSessionId,
@@ -67,6 +80,9 @@ export class SessionAuthorizationResolver {
       taskId: task?.id ?? null,
       providerBindingId,
       authorizationRevision,
+      canonicalOwnership,
+      ownershipRevision: logical?.ownershipRevision ?? null,
+      routingVersion: logical?.routingVersion ?? null,
       session,
       task
     });

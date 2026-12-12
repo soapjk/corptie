@@ -167,7 +167,7 @@ class ProjectSessionStartupDatabase {
     const manualRequired=result.status==='manual_required';
     this.store.db.run(`UPDATE project_session_startup_operations SET state=?,error_code=?,compensation_state=?,compensation_result_json=?,failed_at=?,resource_version=?,lease_owner=NULL,lease_expires_at=NULL,updated_at=? WHERE startup_operation_id=? AND state='compensating' AND resource_version=?`,[manualRequired?'failed_manual_cleanup':'failed_compensated',errorCode,result.status,canonicalJson(result),now,nextVersion,now,operation.startup_operation_id,latest.resource_version]);
     requireSingleRowChange(this.store,"Startup compensation result lost its claim.");
-    this.store.db.run(`UPDATE tasks SET creation_error_code=CASE WHEN creation_state='pending' THEN ? ELSE creation_error_code END,creation_state=CASE WHEN creation_state='pending' THEN 'failed' ELSE creation_state END,execution_status=CASE WHEN current_session_id=? THEN 'idle' ELSE execution_status END,lifecycle_state=CASE WHEN current_session_id=? THEN 'todo' ELSE lifecycle_state END,updated_at=?,current_session_id=CASE WHEN current_session_id=? THEN NULL ELSE current_session_id END,main_agent_id=CASE WHEN current_session_id=? THEN NULL ELSE main_agent_id END WHERE id=?`,[errorCode,operation.legacy_session_id,operation.legacy_session_id,now,operation.legacy_session_id,operation.legacy_session_id,operation.task_id]);
+    this.store.db.run(`UPDATE ${this.store.db.sessionWorkTable ?? "tasks"} SET creation_error_code=CASE WHEN creation_state='pending' THEN ? ELSE creation_error_code END,creation_state=CASE WHEN creation_state='pending' THEN 'failed' ELSE creation_state END,execution_status=CASE WHEN current_session_id=? THEN 'idle' ELSE execution_status END,lifecycle_state=CASE WHEN current_session_id=? THEN 'todo' ELSE lifecycle_state END,updated_at=?,current_session_id=CASE WHEN current_session_id=? THEN NULL ELSE current_session_id END,main_agent_id=CASE WHEN current_session_id=? THEN NULL ELSE main_agent_id END WHERE id=?`,[errorCode,operation.legacy_session_id,operation.legacy_session_id,now,operation.legacy_session_id,operation.legacy_session_id,operation.task_id]);
     failReservedSession(this.store, latest.reserved_session_id, errorCode);
     this.#insertAudit(latest,manualRequired?'startup.compensation_failed':'startup.compensation_completed',latest.resource_version,nextVersion,result);
     return this.#operation(operation.startup_operation_id);
@@ -574,7 +574,7 @@ class ProjectSessionStartupDatabase {
       );
       requireSingleRowChange(this.store, "Startup operation changed before ready commit.");
       this.store.db.run(
-        `UPDATE tasks SET current_session_id=?, lifecycle_state='in_progress', execution_status=?, creation_state='ready', creation_error_code=NULL,
+        `UPDATE ${this.store.db.sessionWorkTable ?? "tasks"} SET current_session_id=?, lifecycle_state='in_progress', execution_status=?, creation_state='ready', creation_error_code=NULL,
          main_agent_id=?, acceptance_assessment_json='{}',
          resource_version=resource_version+1, updated_at=?
          WHERE id=? AND archived=0 AND lifecycle_state='todo'
@@ -1061,6 +1061,13 @@ function readRecoveryScope(store, taskId, sourceSessionId) {
     authorizeTaskSource(store, task, sourceSessionId);
     const operation = store.selectOne(`SELECT * FROM project_session_startup_operations
       WHERE task_id=? ORDER BY rowid DESC LIMIT 1`, [taskId]);
+    if (!operation && task.owner_logical_session_id) {
+      const managed=store.selectOne(`SELECT execution_space_id,status,error_code,session_id,session_retry_json,
+        EXISTS(SELECT 1 FROM host_effect_outbox WHERE topic='sandbox-startup-effects'
+          AND json_extract(payload_json,'$.owner')=e.execution_space_id AND status='pending') AS unsettled
+        FROM execution_spaces e WHERE task_id=? AND strategy='managedSandbox' ORDER BY rowid DESC LIMIT 1`,[task.id]);
+      if (managed) return {task,managed,operation:null};
+    }
     let cleanupFailure = null;
     if (operation?.state === "failed_manual_cleanup") {
       const result = jsonObject(operation.compensation_result_json);

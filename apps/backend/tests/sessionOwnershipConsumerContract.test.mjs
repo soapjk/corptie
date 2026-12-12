@@ -50,3 +50,34 @@ test('titleSessionId preserves same-resource title targeting and rolls back cros
     assert.equal(repo.getSessionOwnership('logical:foreign').title,'foreign');
   } finally {db.close();}
 });
+
+test('worker with no historical Task uses the original safe deletion receipt after erasure',async()=>{
+  const identity={deviceId:'device:one'}, receipts=new Map(),calls=[];
+  const input={requestId:'delete_1234',idempotencyKey:'safe-original',mode:'safe',deleteWorktree:false,
+    artifactDisposition:'retain',stopRunning:true,cancelStartup:true,deleteAssociatedTasks:false,
+    cancelIntegration:false,acknowledgeDataLoss:false};
+  const api={store:{
+    getSessionOwnership:()=>({logicalSessionId:'logical:owner',workResourceId:'task:key',id:'task:key',
+      sessionKind:'worker',projectId:'work:p',deletedAt:calls.length?'retired':null,taskId:null}),
+    getTask:()=>calls.length?null:{id:'task:key',project_id:'work:p',owner_logical_session_id:'logical:owner'}
+  },inFlight:new Set(),entityCommands:{deleteTask(id,fields,actor){
+    calls.push({id,fields,actor});return {operation:{operationId:'delete:original',state:'queued',diagnostics:'secret'}};
+  }},messageStore:{claimClientCommandReceipt({principal,requestId,fingerprint}){
+    const key=principal+requestId,prior=receipts.get(key);
+    if (prior && prior.fingerprint!==fingerprint) throw Object.assign(new Error('conflict'),{code:'IDEMPOTENCY_CONFLICT'});
+    if (!prior) receipts.set(key,{fingerprint});
+    return {inserted:!prior};
+  }},update(principal,requestId,status,error,entityResult){Object.assign(receipts.get(principal+requestId),{status,entityResult});},
+    receipt(principal,requestId){return receipts.get(principal.deviceId+requestId);}};
+  const send=(fields,auth=()=>identity)=>clientSessionOwnershipCommand(api,identity,'logical:owner','delete',fields,auth);
+  const first=await send(input);
+  assert.equal(first.entityResult.operationId,'delete:original');
+  assert.doesNotMatch(JSON.stringify(first),/secret/);
+  assert.deepEqual(await send(input),first);
+  assert.equal(calls.length,1);
+  const {requestId,...fields}=input;
+  assert.deepEqual(calls[0],{id:'task:key',fields,actor:{type:'user',id:'user:paired-device:device:one'}});
+  await assert.rejects(send({...input,deleteWorktree:true}),{code:'IDEMPOTENCY_CONFLICT'});
+  await assert.rejects(send(input,()=>({deviceId:'another'})),{code:'INVALID_CREDENTIAL'});
+  assert.equal(calls.length,1);
+});

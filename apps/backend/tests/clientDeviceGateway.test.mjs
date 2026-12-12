@@ -248,7 +248,15 @@ test("real TLS route boundary and authenticated local approval", async () => {
     developmentServiceAction: async (repositoryId, action, input) => ({ repositoryId, action, input }),
     jobAction: async (jobId, action, input) => ({ job: { id: jobId, action, input } })
   }, sessionAPI: {
-    store: { getRuntimeState: key => f.state?.[key], setRuntimeState: (key, value) => { (f.state ??= {})[key] = value; } },
+    store: {
+      getSessionOwnership(id,options) {
+        if (id!=='logical:failed') return null;
+        return {id:'task:failed',workResourceId:'task:failed',resourceKind:'session',taskId:null,
+          logicalSessionId:id,projectId:'work:test',sessionKind:'worker',title:'Preparing',
+          executionStatus:'failed',updatedAt:'2026-12-12',routingVersion:1,permissionSnapshotJson:'not-for-client',
+          providerSessionId:'native-private',recoverySourceId:options.recoveryDeviceId?'session:test':null};
+      },
+      getRuntimeState: key => f.state?.[key], setRuntimeState: (key, value) => { (f.state ??= {})[key] = value; } },
     providerSettings: {
       read: async providerId => ({ schemaVersion: 1, selectedProviderId: providerId ?? "provider:default" }),
       save: async (input, revalidate) => {
@@ -660,6 +668,22 @@ test("real TLS route boundary and authenticated local approval", async () => {
     assert.equal((await call(operationPath, { token: creds.accessToken })).body.notification.id, "operation:one");
     assert.equal((await call(operationPath, { token: creds.accessToken, method: "POST", value: {} })).status, 404);
     assert.equal((await call(operationPath + "?unsafe=1", { token: creds.accessToken })).status, 403);
+    const ownerPath='/client/v1/sessions/logical%3Afailed';
+    const manage=await call(ownerPath+'/management',{token:creds.accessToken});
+    assert.equal(manage.status,200);
+    assert.equal(manage.body.task.id,'task:failed');
+    assert.equal(manage.body.task.logicalSessionId,'logical:failed');
+    assert.equal(manage.body.task.taskId,null);
+    assert.equal(manage.body.task.executionStatus,'failed');
+    assert.doesNotMatch(JSON.stringify(manage.body),/native-private|not-for-client/);
+    assert.equal((await call(ownerPath+'/startup-recovery')).status,401);
+    assert.equal((await call(ownerPath+'/startup-recovery',{token:creds.accessToken})).body.startupOperationId,'startup:failed');
+    assert.equal((await call(ownerPath+'/startup-recovery',{token:creds.accessToken,method:'POST',
+      value:{startupOperationId:'startup:failed',sourceSessionId:'session:other'}})).status,400);
+    const retry=await call(ownerPath+'/startup-recovery',{token:creds.accessToken,method:'POST',
+      value:{startupOperationId:'startup:failed'}});
+    assert.equal(retry.status,200);
+    assert.equal(retry.body.logicalSessionId,'logical:failed');
     const taskPath = "/client/v1/tasks/task%3Aone";
     const projectPath = "/client/v1/projects/work%3Aone";
     const capabilities = (await call("/client/v1/capabilities", { token: creds.accessToken })).body;

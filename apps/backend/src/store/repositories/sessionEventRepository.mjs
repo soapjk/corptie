@@ -59,7 +59,7 @@ export class SessionEventRepository {
           event_id, session_id, log_id, sequence, type, producer, surface,
           source_event_seqs_json, call_id, source_json, payload_json, storage_version,
           has_agent_message, created_at, logical_session_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?,(SELECT logical_session_id FROM logical_sessions WHERE legacy_session_id=?)))`,
         [
           event.eventId,
           sessionId,
@@ -75,7 +75,7 @@ export class SessionEventRepository {
           Math.max(1, Number(event.storageVersion) || 1),
           eventHasAgentMessage(event) ? 1 : 0,
           event.createdAt || new Date().toISOString(),
-          event.logicalSessionId ?? null
+          event.logicalSessionId ?? null, sessionId
         ]
       );
       this.scheduleSave();

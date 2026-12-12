@@ -31,6 +31,26 @@ export function createSessionToolBindingProjection({ store, prepareDesiredReplac
     if (!logical || !active || active.bindingId !== providerBindingId) return null;
     const session = logical.legacySessionId ? store.getSession(logical.legacySessionId) : null;
     if (logical.lifecycleState != null) {
+      if (Object.hasOwn(logical,'workResourceId')) {
+        if (!session || !logical.workResourceId || logical.deletionStatus || logical.archived || session.archived
+          || session.deletedAt || logical.projectId !== session.projectId || logical.workResourceId !== session.taskId
+          || logical.agentId !== session.agentId || active.routingVersion !== logical.routingVersion) return null;
+        const current = logical.currentSessionId === session.id;
+        const startup = !current && (store.records.sessionToolBindingProjection.startupByToolset(
+          session.taskId,session.id,logicalSessionId,active.providerId,active.providerSessionId)
+          ?? store.records.sessionToolBindingProjection.executionByToolset(session.taskId,session.id,logicalSessionId));
+        const delegation = !current && !startup ? coordinationDelegation(store,logicalSessionId) : null;
+        if (!current && !startup && !delegation) return null;
+        return {delegation,logicalSessionId,providerBindingId:active.bindingId,providerId:active.providerId,
+          providerSessionId:active.providerSessionId,routingVersion:logical.routingVersion,state:active.state,
+          isCurrent:logical.activeThreadId===active.providerThreadId,tombstoned:false,sessionId:session.id,
+          sessionKind:logical.sessionKind,projectId:logical.projectId,taskId:logical.workResourceId,
+          parentTaskId:logical.parentResourceId,parentLogicalSessionId:logical.parentLogicalSessionId,
+          currentTaskSessionId:logical.currentSessionId,taskSessionAuthorization:current?'current':startup?'startup':delegation.kind,
+          sessionOwnershipAuthorization:true,startupOperationId:startup?.startup_operation_id ?? null,
+          agentId:logical.agentId,platformAdmin:isPlatformSession(store,session),ownershipRevision:logical.ownershipRevision,
+          authorizationRevision:Math.max(logical.routingVersion,logical.ownershipRevision,Number(startup?.resource_version ?? 1))};
+      }
       if (!session || session.deletedAt || logical.archived || logical.lifecycleState === 'canceled') return null;
       const delegation = coordinationDelegation(store,logicalSessionId);
       return { delegation,logicalSessionId,providerBindingId:active.bindingId,providerId:active.providerId,

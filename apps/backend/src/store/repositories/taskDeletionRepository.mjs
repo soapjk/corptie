@@ -18,13 +18,19 @@ export class TaskDeletionRepository {
   }
 
   deleteTask(id) {
-    this.db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
+    // Legacy platform/chat commands cannot select a disposition or supply
+    // a lifecycle receipt. Never cascade through an owned work resource.
+    if (this.db.sessionWorkTable === 'session_work') {
+      throw Object.assign(new Error('Use the Session deletion plan and lifecycle command.'),
+        { code: 'SESSION_SAFE_DELETION_REQUIRED', statusCode: 409 });
+    }
+    this.db.run("DELETE FROM tasks WHERE id = ?", [id]);
     this.scheduleSave();
   }
 
   markTaskDeletion(id, status, error = null) {
     this.db.run(
-      `UPDATE tasks SET deletion_status=?, deletion_error=?, updated_at=? WHERE id=?`,
+      `UPDATE ${this.db.sessionWorkTable ?? "tasks"} SET deletion_status=?, deletion_error=?, updated_at=? WHERE id=?`,
       [status, error, createdAtFromOrNow(), id]
     );
     this.scheduleSave();
@@ -62,7 +68,7 @@ export class TaskDeletionRepository {
       const timestamp = createdAtFromOrNow();
       const operationId = `task-deletion:${randomUUID()}`;
       this.db.run(
-        `UPDATE tasks SET deletion_status='deleting', deletion_error=NULL,
+        `UPDATE ${this.db.sessionWorkTable ?? "tasks"} SET deletion_status='deleting', deletion_error=NULL,
          resource_version=resource_version+1, updated_at=?
          WHERE id=? AND COALESCE(deletion_status, '') IN ('','delete_failed')`,
         [timestamp, id]
@@ -77,7 +83,7 @@ export class TaskDeletionRepository {
       // the deletion claim so cleanup never tries to delete a nonexistent thread.
       this.db.run(`UPDATE sessions SET deleted_at=?,updated_at=? WHERE task_id=? AND deleted_at IS NULL
         AND json_extract(raw_json,'$.awaitingStartupBinding')=1 AND NOT EXISTS
-        (SELECT 1 FROM logical_sessions l WHERE l.legacy_session_id=sessions.id)`, [timestamp,timestamp,id]);
+        (SELECT 1 FROM logical_sessions l WHERE l.legacy_session_id=sessions.id AND l.active_thread_id IS NOT NULL)`, [timestamp,timestamp,id]);
       if (existing) {
         this.db.run(
           `UPDATE task_deletion_operations SET state='queued', stage='freezing',
@@ -149,7 +155,7 @@ export class TaskDeletionRepository {
   markTaskWorktreeRemoved(id) {
     const timestamp = createdAtFromOrNow();
     this.db.run(
-      `UPDATE tasks SET deletion_status='deleting', deletion_error=NULL,
+      `UPDATE ${this.db.sessionWorkTable ?? "tasks"} SET deletion_status='deleting', deletion_error=NULL,
        deletion_worktree_removed_at=COALESCE(deletion_worktree_removed_at, ?), updated_at=? WHERE id=?`,
       [timestamp, timestamp, id]
     );
@@ -163,8 +169,12 @@ export class TaskDeletionRepository {
       // user explicitly re-scopes the Artifact instead of silently losing it.
       artifacts: this.selectAll(
         `SELECT artifact_id, title, visibility, status
-         FROM artifacts WHERE bound_task_id=? ORDER BY created_at, artifact_id`,
-        [id]
+         FROM artifacts WHERE ${this.db.sessionWorkTable === "session_work"
+           ? `bound_session_id IN (SELECT owner_product_session_id FROM session_work WHERE id=?
+             UNION ALL SELECT owner_logical_session_id FROM session_work WHERE id=?)
+             AND project_id=(SELECT project_id FROM session_work WHERE id=?)`
+           : 'bound_task_id=?'} ORDER BY created_at, artifact_id`,
+        this.db.sessionWorkTable === 'session_work' ? [id,id,id] : [id]
       ).map((row) => ({
         artifactId: row.artifact_id,
         title: row.title,
@@ -191,14 +201,14 @@ export class TaskDeletionRepository {
       // A retained Worktree remains in the project inventory, but no longer
       // participates as a live Task delivery. Historical receipts stay intact.
       this.db.run("DELETE FROM task_delivery_worktrees WHERE task_id=?", [id]);
-      if (item.parent_task_id) this.db.run("UPDATE tasks SET hierarchy_revision=hierarchy_revision+1 WHERE id=?", [item.parent_task_id]);
+      if (item.parent_task_id) this.db.run(`UPDATE ${this.db.sessionWorkTable ?? "tasks"} SET hierarchy_revision=hierarchy_revision+1 WHERE id=?`, [item.parent_task_id]);
       // Completion, cancellation, startup, and repair records are immutable
       // audit evidence with RESTRICT references to the Task identity. A
       // user-visible deletion therefore retires the live resource while
       // preserving the minimum parent identity required by those receipts.
       retireArtifactReferenceTarget(this.db, "task", id);
       this.db.run(
-        `UPDATE tasks SET deletion_status='deleted', deletion_error=NULL,
+        `UPDATE ${this.db.sessionWorkTable ?? "tasks"} SET deletion_status='deleted', deletion_error=NULL,
            current_session_id=NULL, main_agent_id=NULL,
            resource_version=resource_version+1, updated_at=? WHERE id=?`,
         [createdAtFromOrNow(), id]

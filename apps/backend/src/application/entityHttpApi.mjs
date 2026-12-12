@@ -1,4 +1,5 @@
-import { requireSessionOwner } from './clientSessionOwnershipCommands.mjs';
+import { launchSessionDTO, launchReceiptDTO } from './sessionOwnershipDTO.mjs';
+import { requireSessionOwner, withSessionParent } from './clientSessionOwnershipCommands.mjs';
 import { logError, logHttpFailure } from "../utils/errorDiagnostics.mjs";
 import { hasSessionRequestHeaders } from "../utils/sessionRequestHeaders.mjs";
 import { desktopUserIdentity } from "./desktopChatCreationHttp.mjs";
@@ -143,23 +144,24 @@ export function handleEntityHttpRequest({
   auditLog = (entry) => console.log(`[agent-create] ${JSON.stringify(entry)}`)
 }) {
   let path = url.pathname;
-  const ownerRoute = /^\/sessions\/([^/]+)\/(deletion|actions\/(?:delete|restore)|worktree(?:\/reclaim)?|reject-acceptance|acceptance-assessment|revisions|completion-intents|confirm-completion|startup-recovery|integration-(?:acceptance(?:-intents|-confirmations)?|snapshots)|child-deliver(?:y|ies))$/.exec(path);
+  const ownerRoute = /^\/sessions\/([^/]+)\/(deletion|archive|restart|actions\/(?:delete|restore)|worktree(?:\/reclaim)?|reject-acceptance|acceptance-assessment|revisions|completion-intents|confirm-completion|start|startup-recovery|integration-(?:acceptance(?:-intents|-confirmations)?|snapshots)|child-deliver(?:y|ies))$/.exec(path);
   const historyRoute = /^\/history\/tasks\/([^/]+)(\/snapshots)?$/.exec(path);
   let routeOwner = null;
+  let scopedStartSource = null;
   const readJson = async request => {
     const input = await readEntityJson(request);
     if (routeOwner && input?.parentLogicalSessionId !== undefined) {
-      if (input.parentLogicalSessionId !== routeOwner.parentLogicalSessionId || !routeOwner.parentTaskId)
+      if (input.parentLogicalSessionId !== routeOwner.parentLogicalSessionId || !routeOwner.parentResourceId)
         throw apiError('SESSION_PARENT_SCOPE_MISMATCH','Parent does not match this Session.',403);
       const {parentLogicalSessionId,...rest} = input;
-      return {...rest,parentTaskId:routeOwner.parentTaskId};
+      return {...rest,parentTaskId:routeOwner.parentResourceId};
     }
     return input;
   };
   const sendJson = (response,status,value,extraHeaders) => sendEntityJson(response,status,
     routeOwner && value && typeof value === 'object' && !Array.isArray(value)
       ? {...value,logicalSessionId:routeOwner.logicalSessionId,parentLogicalSessionId:routeOwner.parentLogicalSessionId,
-        ...(value.task?.id === routeOwner.taskId ? {task:{...value.task,logicalSessionId:routeOwner.logicalSessionId}} : {})} : value,extraHeaders);
+        ...(value.task?.id === routeOwner.workResourceId ? {task:{...value.task,logicalSessionId:routeOwner.logicalSessionId}} : {})} : value,extraHeaders);
   const presentRole = async (role) => {
     const agent = roleToLegacyAgentWire(role);
     if (!agent) return null;
@@ -196,9 +198,10 @@ export function handleEntityHttpRequest({
     return skillIds;
   };
 
+  const creationOperation = path.match(/^\/desktop\/creation-operations\/([^/]+)$/);
   const desktopCreate = path === "/desktop/tasks/create";
   const desktopRecovery = path.match(/^\/desktop\/tasks\/([^/]+)\/startup-recovery$/);
-  const isEntityApi = ownerRoute || historyRoute || desktopCreate || desktopRecovery ||
+  const isEntityApi = creationOperation || ownerRoute || historyRoute || desktopCreate || desktopRecovery ||
     path === "/projects" || path.startsWith("/projects/") ||
     path === "/tasks" || path.startsWith("/tasks/") ||
     path === "/child-progress/notices" || path.startsWith("/child-deliveries/") ||
@@ -271,18 +274,40 @@ export function handleEntityHttpRequest({
 
   Promise.resolve()
     .then(async () => {
-      if (ownerRoute) {
+      if (creationOperation) {
         desktopUserIdentity(request);
-        routeOwner = await requireSessionOwner(projectService.store,decodeURIComponent(ownerRoute[1]));
-        if (!routeOwner.taskId) throw apiError('SESSION_RESOURCE_FLOW_REQUIRED','This Session requires the canonical lifecycle service.',409);
+        if (request.method !== 'GET') throw apiError('METHOD_NOT_ALLOWED','Read only.',405);
+        const operationId=decodeURIComponent(creationOperation[1]);
+        if (!operationId.trim() || operationId.length>512) throw apiError('INVALID_OPERATION_ID','Invalid creation operation.',400);
+        const owner=await projectService.store.getDesktopSessionCreation(operationId);
+        if (!owner) throw apiError('CREATION_OPERATION_NOT_FOUND','Creation operation unavailable.',404);
+        if (!taskStartupRecovery) throw apiError('CAPABILITY_UNAVAILABLE','Startup recovery is unavailable.',503);
+        const result=await taskStartupRecovery({taskId:owner.id,sourceSessionId:DESKTOP_TASK_CREATOR},false);
+        return sendJson(response,200,{...result,operationId,logicalSessionId:owner.logicalSessionId});
+      }
+      if (ownerRoute) {
+        // EntityAPIClient supplies a source header for start. Keep that
+        // request on the scoped authorization path, never elevate it to user.
+        if (ownerRoute[2]==='start' && hasSessionRequestHeaders(request)) {
+          scopedStartSource=boundedHeaderText(request,'x-corptie-logical-session-id');
+          if (!/^(logical|session):.+/.test(scopedStartSource ?? '') || request.headers.origin ||
+            !['127.0.0.1','::1','::ffff:127.0.0.1'].includes(request.socket?.remoteAddress))
+            throw apiError('SOURCE_SESSION_ACTOR_MISMATCH','Invalid scoped startup source.',403);
+        } else desktopUserIdentity(request);
+        routeOwner = await requireSessionOwner(projectService.store,decodeURIComponent(ownerRoute[1]),{deletion:ownerRoute[2]==='actions/delete'});
+        if (!routeOwner.workResourceId) throw apiError('SESSION_RESOURCE_FLOW_REQUIRED','This Session requires the canonical lifecycle service.',409);
         // This is a command on an existing resource, not an old-ID ownership
         // resolver. Preserve every option and receipt in the existing service.
-        path = `/tasks/${encodeURIComponent(routeOwner.taskId)}/${ownerRoute[2]}`;
+        path = `/tasks/${encodeURIComponent(routeOwner.workResourceId)}/${ownerRoute[2]}`;
         url = new URL(url); url.pathname = path;
       }
       if (historyRoute) {
         desktopUserIdentity(request);
         if (request.method !== 'GET') throw apiError('HISTORY_READ_ONLY','Historical resources are read-only.',405);
+        const reference=await projectService.store.resolveHistoricalSessionOwner('task',decodeURIComponent(historyRoute[1]));
+        if (reference.status==='forbidden') throw apiError('HISTORICAL_SESSION_FORBIDDEN','Historical Session inaccessible.',403);
+        if (reference.status==='ambiguous') throw apiError('HISTORICAL_SESSION_AMBIGUOUS','Multiple historical Sessions.',409);
+        if (reference.status!=='resolved') throw apiError('HISTORICAL_SESSION_NOT_FOUND','Historical Session not found.',404);
         path = `/tasks/${historyRoute[1]}${historyRoute[2] ?? ''}`;
       }
       // ---- Assistant ----
@@ -897,6 +922,7 @@ export function handleEntityHttpRequest({
       const hierarchyMatch = path.match(/^\/projects\/([^/]+)\/task-hierarchy$/);
       const sessionHierarchyMatch = path.match(/^\/projects\/([^/]+)\/session-hierarchy$/);
       if (request.method === 'GET' && sessionHierarchyMatch) {
+        desktopUserIdentity(request);
         return sendJson(response, 200, await projectService.store.readOwnedSessionHierarchyPage(
           decodeURIComponent(sessionHierarchyMatch[1]), [...url.searchParams]));
       }
@@ -924,7 +950,7 @@ export function handleEntityHttpRequest({
         if (desktopCreate) desktopUserIdentity(request);
         const timing = beginTaskTiming("task.create");
         let phaseStartedAt = performance.now();
-        const input = await readJson(request);
+        const input = await withSessionParent(projectService.store,await readJson(request));
         validateEntityName(input.title, "title", "Task");
         timing.taskId = typeof input.id === "string" && input.id.trim() ? input.id.trim() : null;
         timing.phases.requestParseMs = roundedMilliseconds(performance.now() - phaseStartedAt);
@@ -962,8 +988,9 @@ export function handleEntityHttpRequest({
         timing.phases.validateAndPersistMs = roundedMilliseconds(performance.now() - phaseStartedAt);
         const result = sendJson(response, created.idempotentReplay ? 200 : 201, {
           ...presented,
-          session: created.session,
-          start: created.start,
+          logicalSessionId:created.task.owner_logical_session_id ?? created.session.logicalSessionId,
+          session: launchSessionDTO(created.session,created.task.owner_logical_session_id ?? created.session.logicalSessionId),
+          start: launchReceiptDTO(created.start),
           idempotentReplay: created.idempotentReplay
         });
         finishTaskTiming("succeeded");
@@ -1187,7 +1214,7 @@ export function handleEntityHttpRequest({
       if (taskRecoveryMatch && ["GET", "POST"].includes(request.method)) {
         if (!taskStartupRecovery) throw apiError("CAPABILITY_UNAVAILABLE", "Startup recovery is unavailable.", 503);
         if (desktopRecovery) desktopUserIdentity(request);
-        const sourceSessionId = desktopRecovery ? DESKTOP_TASK_CREATOR : boundedHeaderText(request, "x-corptie-logical-session-id");
+        const sourceSessionId = desktopRecovery || routeOwner ? DESKTOP_TASK_CREATOR : boundedHeaderText(request, "x-corptie-logical-session-id");
         const input = request.method === "POST" ? await readJson(request) : {};
         rejectUnknownFields(input, new Set(["startupOperationId"]));
         return sendJson(response, 200, await taskStartupRecovery({ taskId: decodeURIComponent(taskRecoveryMatch[1]),
@@ -1207,23 +1234,24 @@ export function handleEntityHttpRequest({
         if (unknown.length > 0) {
           throw apiError("UNKNOWN_START_FIELD", `Unknown Project Session start field: ${unknown.sort().join(", ")}.`, 400);
         }
-        const authenticatedSourceSessionId = boundedHeaderText(request, "x-corptie-logical-session-id") || null;
+        const authenticatedSourceSessionId = scopedStartSource ?? (routeOwner ? DESKTOP_TASK_CREATOR
+          : boundedHeaderText(request, "x-corptie-logical-session-id") || null);
         if (input.taskId !== taskId) {
           throw apiError("TASK_REFERENCE_MISMATCH", "Project Session command Task does not match the HTTP resource.", 409);
         }
-        if (input.sourceSessionId !== authenticatedSourceSessionId) {
+        if ((!routeOwner || scopedStartSource) && input.sourceSessionId !== authenticatedSourceSessionId) {
           throw apiError("SOURCE_SESSION_ACTOR_MISMATCH", "Project Session command source does not match the authenticated Session.", 403);
         }
-        const startup = await startProjectSession(input);
+        const startup = await startProjectSession({ ...input, sourceSessionId: authenticatedSourceSessionId });
         if (startup.status !== "ready" || !startup.session || !startup.receipt) {
           throw apiError("START_NOT_READY", "Project Session startup did not produce a ready receipt.", 409);
         }
         return sendJson(response, startup.idempotentReplay ? 200 : 201, {
-          session: startup.session,
+          session: routeOwner ? launchSessionDTO(startup.session,routeOwner.logicalSessionId) : startup.session,
           start: {
             status: startup.status,
             idempotentReplay: startup.idempotentReplay,
-            receipt: startup.receipt
+            receipt: routeOwner ? launchReceiptDTO(startup.receipt) : startup.receipt
           }
         });
       }

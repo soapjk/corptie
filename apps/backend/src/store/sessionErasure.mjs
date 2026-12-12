@@ -81,7 +81,7 @@ export function eraseSessionRowsPage(store, job) {
     (recipient_session_id IN (?,?) OR (sender_session_id IN (?,?) AND NOT EXISTS
     (SELECT 1 FROM session_collaboration_deliveries d WHERE d.message_id=session_collaboration_messages.message_id AND d.status='delivered')))`,
     [...ids,...ids], "body='',resource_context_json='{}'");
-  for (const table of ["tasks","agents"]) add(table, "current_session_id IN (?,?)", ids, "current_session_id=NULL");
+  for (const table of [store.db.sessionWorkTable ?? "tasks","agents"]) add(table, "current_session_id IN (?,?)", ids, "current_session_id=NULL");
   add("memories","source_session_id IN (?,?)",ids,"source_session_id=NULL,source_event_sequence=NULL,source_event_seqs_json='[]'");
   for (const table of ["project_session_startup_receipts","project_session_startup_audit","project_session_startup_bindings","project_session_startup_operations"])
     add(table,`startup_operation_id IN (${startups})`,[...ids,...ids]);
@@ -96,7 +96,13 @@ export function eraseSessionRowsPage(store, job) {
   for (const [table,column] of [["memory_message_sources","session_id"],["quarantined_task_memories","source_session_id"],["session_mailbox_settings","recipient_session_id"],["session_fork_operations","source_session_id"],["scene_command_previews","session_id"],["artifact_read_receipts","logical_session_id"],["artifact_turn_read_usage","logical_session_id"]]) add(table,`${column} ${owned}`);
   for (const table of ["client_command_receipts","client_message_receipts","client_image_uploads"]) add(table,"session_id IN (?,?)",ids,null,true);
   for (const table of ["platform_admin_operations","platform_admin_confirmations"]) add(table,"actor_session_id IN (?,?)");
-  add("logical_sessions","logical_session_id IN (?,?)");
+  if (store.db.sessionWorkTable === 'session_work') {
+    // Publish receipts have RESTRICT references. Erase payload and Provider
+    // metadata while retaining only the identifier required by those receipts.
+    add('provider_thread_bindings','logical_session_id IN (?,?)');
+    add('logical_sessions','logical_session_id IN (?,?)',ids,
+      "active_thread_id=NULL,active_workspace_id=NULL,repository_id=NULL,title='',role_id=NULL,pinned=0,archived=1,transition_state=NULL,deleted_at=COALESCE(deleted_at,datetime('now'))");
+  } else add("logical_sessions","logical_session_id IN (?,?)");
   add("sessions","id=?",[job.sessionId]);
   add("history_tool_candidates","session_id IN (?,?)",ids,null,true);
   const index = job.cleanupStage ?? 0;

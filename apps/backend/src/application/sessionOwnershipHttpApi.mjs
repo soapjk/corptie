@@ -37,7 +37,7 @@ export function handleSessionOwnershipHttpRequest({ request, response, url, stor
       const segments = url.pathname.slice(root.length).split('/').filter(Boolean).map(decodeURIComponent);
       if (request.method === 'GET' && segments[0] === 'resolve' && segments.length === 3) {
         const result = await store.resolveHistoricalSessionOwner(segments[1], segments[2]);
-        sendJson(response, result.status === 'missing' ? 404 : result.status === 'ambiguous' ? 409 : 200, result);
+        sendJson(response, result.status==='forbidden' ? 403 : result.status === 'missing' ? 404 : result.status === 'ambiguous' ? 409 : 200, result);
         return;
       }
       const id = segments[0];
@@ -77,8 +77,9 @@ export function handleSessionOwnershipHttpRequest({ request, response, url, stor
 }
 
 export function historicalTaskSessionResponse(taskId, result) {
+  if (result.status==='forbidden') return {status:403,body:{schemaVersion:1,taskId,code:'HISTORICAL_SESSION_FORBIDDEN'}};
   if (result.status !== 'resolved') return { status: result.status === 'ambiguous' ? 409 : 404,
-    body: { schemaVersion: 1, taskId, code: result.status === 'ambiguous' ? 'HISTORICAL_SESSION_AMBIGUOUS' : 'HISTORICAL_SESSION_NOT_FOUND', candidates: result.candidates } };
+    body: { schemaVersion: 1, taskId, code: result.status === 'ambiguous' ? 'HISTORICAL_SESSION_AMBIGUOUS' : 'HISTORICAL_SESSION_NOT_FOUND', candidates: result.candidates.map(({logicalSessionId})=>({logicalSessionId})) } };
   return { status: 200, body: { schemaVersion: 1, taskId, logicalSessionId: result.logicalSessionId,
     historicalSessionId: result.candidates[0].historicalSessionId, deletedAt: result.candidates[0].deletedAt } };
 }

@@ -61,7 +61,7 @@ const reads = [
   "getLatestTimelineItemWindow", "getTimelineItemWindow", "getSessionTimelineHistoryPage",
   "sessionTimelineRevision", "sessionTimelineChangesAfter", "listSessionTimelineRevisions",
   "getLogicalSession", "getLogicalSessionByLegacySessionId", "getProviderThreadBinding",
-  "getSessionOwnership", "listOwnedSessionEventsAfter",
+  "getSessionOwnership", "getDesktopSessionCreation", "listOwnedSessionEventsAfter",
   "listArtifactsReferencedBySession", "countArtifactsReferencedBySession",
   "resolveHistoricalSessionOwner", "listOwnedSessionChildren", "readOwnedSessionHierarchyPage",
   "getMessageDelivery", "getMessageDeliveryForMessage", "getMessageDeliveryForProviderTurn",

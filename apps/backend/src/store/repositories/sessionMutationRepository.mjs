@@ -208,7 +208,7 @@ export class SessionMutationRepository {
     );
     if (input.taskId && input.deferTaskProjection !== true) {
       this.db.run(
-        `UPDATE tasks SET current_session_id = ?, updated_at = ? WHERE id = ?`,
+        `UPDATE ${this.db.sessionWorkTable ?? "tasks"} SET current_session_id = ?, updated_at = ? WHERE id = ?`,
         [id, now, input.taskId]
       );
     }
@@ -329,7 +329,7 @@ export class SessionMutationRepository {
         [timestamp, timestamp, id]
       );
       this.db.run(
-        `UPDATE tasks SET current_session_id = NULL, updated_at = ?
+        `UPDATE ${this.db.sessionWorkTable ?? "tasks"} SET current_session_id = NULL, updated_at = ?
          WHERE current_session_id = ? AND COALESCE(deletion_status, '') <> 'deleting'`,
         [timestamp, id]
       );

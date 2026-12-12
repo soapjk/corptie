@@ -173,7 +173,10 @@ export class ArtifactService {
       kind: resolved.sessionKind, actorId, projectId, sessionId, productSessionId: sessionId, taskId,
       logicalSessionId: resolved.logicalSessionId,
       providerBindingId: resolved.providerBindingId,
-      authorizationRevision: resolved.authorizationRevision
+      authorizationRevision: resolved.authorizationRevision,
+      canonicalOwnership: resolved.canonicalOwnership === true,
+      ownershipRevision: resolved.ownershipRevision,
+      routingVersion: resolved.routingVersion
     };
   }
 
@@ -1202,7 +1205,15 @@ export class ArtifactService {
       referenceId: optionalText(input.referenceId), ...(input.attachments?.length ? { attachments: input.attachments } : {})
     }), "utf8"));
     const replay = this.store.getArtifactWorkerPublishOperation(actorScopeId, idempotencyKey, logicalSessionId);
-    if (replay) return this.#publishAndRepinReplay(context, replay, requestFingerprint);
+    // The offline migration preserves legacy fingerprints. Reconstruct only
+    // their original request shape; never resolve a Task or write its model.
+    const replayFingerprint = operation => operation.legacy_task_id && logicalSessionId && input.expectedPinnedHash == null
+      ? sha256(Buffer.from(JSON.stringify({
+        artifactId: artifact.artifactId, taskId: operation.legacy_task_id, expectedResourceVersion,
+        expectedPinnedVersion, contentHash, mimeType, summary, approvalStatus,
+        referenceId: optionalText(input.referenceId), ...(input.attachments?.length ? { attachments: input.attachments } : {})
+      }), 'utf8')) : requestFingerprint;
+    if (replay) return this.#publishAndRepinReplay(context, replay, replayFingerprint(replay));
 
     if (artifact.resourceVersion !== expectedResourceVersion) {
       throw artifactError("ARTIFACT_RESOURCE_VERSION_CONFLICT", "Artifact resource version changed before publish.", 409);
@@ -1233,7 +1244,8 @@ export class ArtifactService {
     try {
       this.store.runInTransaction(() => {
         context.revalidateUser?.();
-        const currentArtifact = this.store.getArtifact(artifact.artifactId, logicalSessionId);
+        const currentArtifact = this.store.getArtifact(artifact.artifactId, logicalSessionId,
+          context.canonicalOwnership ? { routingVersion:context.routingVersion,ownershipRevision:context.ownershipRevision } : null);
         const currentReference = this.store.getArtifactReference(reference.referenceId);
         if (!currentArtifact || currentArtifact.resourceVersion !== expectedResourceVersion
           || currentArtifact.currentVersion !== artifact.currentVersion) {
@@ -1287,7 +1299,7 @@ export class ArtifactService {
     } catch (error) {
       yield { kind: "rollback", prepared, error };
       const raced = this.store.getArtifactWorkerPublishOperation(actorScopeId, idempotencyKey, logicalSessionId);
-      if (raced) return this.#publishAndRepinReplay(context, raced, requestFingerprint);
+      if (raced) return this.#publishAndRepinReplay(context, raced, replayFingerprint(raced));
       throw error;
     }
   }
@@ -2739,6 +2751,9 @@ export class ArtifactService {
 
   #assertActiveWorkerBinding(context) {
     if (context.kind !== "worker") return;
+    // context() already authenticated the canonical route and its revision.
+    // Do not reintroduce Task lookup as a second authority after cutover.
+    if (context.canonicalOwnership) return;
     const task = this.store.getTask(context.taskId);
     if (!task || task.project_id !== context.projectId
       || task.current_session_id !== context.sessionId

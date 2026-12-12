@@ -12,6 +12,26 @@ function fixture() {
   return db;
 }
 
+for (const target of ['current', 'destination']) {
+  for (const sql of [
+    'CREATE INDEX messages_body ON messages(body)',
+    "CREATE TRIGGER rewrite_reply AFTER INSERT ON messages BEGIN UPDATE messages SET body='rewritten' WHERE id=new.id; END",
+    'CREATE VIEW message_bodies AS SELECT body FROM messages',
+  ]) {
+    test(`additive recovery rejects ${target} schema drift: ${sql.split(' ')[1]}`, () => {
+      const baseline = fixture(), current = fixture(), destination = fixture();
+      try {
+        current.exec("INSERT INTO messages VALUES('new','must survive unchanged')");
+        (target === 'current' ? current : destination).exec(sql);
+        assert.throws(() => replayRecoveryAdditions({ baseline, current, destination, tables: ['messages'] }),
+          /RECOVERY_SCHEMA_ADAPTER_REQUIRED/);
+        assert.deepEqual(destination.prepare('SELECT id,body FROM messages').all().map(row => ({ ...row })),
+          [{ id: 'old', body: 'original' }]);
+      } finally { baseline.close(); current.close(); destination.close(); }
+    });
+  }
+}
+
 test('additive rehearsal preserves new IDs and bytes and is repeatable', () => {
   const baseline = fixture(), current = fixture(), destination = fixture();
   try {

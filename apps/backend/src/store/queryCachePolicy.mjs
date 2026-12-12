@@ -1,7 +1,7 @@
 // Actual SQLite dependencies cover all named commands. These families refine
 // Session-scoped timelines and support Workers without dependency metadata.
 const families = {
-  sessionOwnership: ["getSessionOwnership", "resolveHistoricalSessionOwner", "listOwnedSessionChildren"],
+  sessionOwnership: ["getSessionOwnership", "getDesktopSessionCreation", "resolveHistoricalSessionOwner", "listOwnedSessionChildren"],
   runtime: ["getRuntimeState"],
   projects: ["getProject", "listProjects", "listClientProjectPage"],
   tasks: ["getTask", "listTasks", "listTasksByProject"],

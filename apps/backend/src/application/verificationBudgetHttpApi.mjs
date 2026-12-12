@@ -11,8 +11,8 @@ export function handleVerificationBudgetHttp({ request, response, url, service, 
     }
     const owner = match && url.pathname.startsWith('/sessions/')
       ? await requireSessionOwner(service.store,decodeURIComponent(match[1])) : null;
-    if (owner && !owner.taskId) throw Object.assign(new Error('SESSION_RESOURCE_FLOW_REQUIRED'),{statusCode:409});
-    if (owner) match[1] = encodeURIComponent(owner.taskId);
+    if (owner && !owner.workResourceId) throw Object.assign(new Error('SESSION_RESOURCE_FLOW_REQUIRED'),{statusCode:409});
+    if (owner) match[1] = encodeURIComponent(owner.workResourceId);
     if (request.method === "GET" && match && url.searchParams.has('instructionId')) return sendJson(response,200,(await service.records(decodeURIComponent(match[1]),url.searchParams.get('instructionId'),url.searchParams.get('before'))));
     if (request.method === "GET") return sendJson(response, 200, defaults
       ? { limit: (await service.defaultLimit()), enabled:(await service.defaultEnabled()), enforcement: "entry_only", notices:(await service.pendingNotices()) } : { budgets: (await service.list(decodeURIComponent(match[1]))) });

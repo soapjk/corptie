@@ -238,3 +238,28 @@ test("desktop create retries the same failed root Task without a Session header"
     assert.equal(f.store.listSessionsByTask(id).length, 1);
   } finally { await cleanup(f); }
 });
+
+test('sandbox recovery binds the exact failure, waits for unsettled effects and never resends a prompt',async()=>{
+  let starts=0;
+  const task={id:'task:f',project_id:'p',owner_logical_session_id:'logical:f',main_agent_id:'agent:f',
+    title:'Worker',lifecycle_state:'todo'};
+  const managed={execution_space_id:'execution-space:failed',status:'prepareFailed',error_code:'FAIL',
+    session_retry_json:JSON.stringify({assigneeAgentId:'agent:f',providerId:'test'}),unsettled:1};
+  const service=new ProjectSessionStartApplicationService({coordinator:{},providerRegistry:{supports:()=>true},
+    store:{readTaskStartupRecoveryScope:()=>({task,managed}),authorizeProjectSessionStartup:()=>({executionStrategy:'managedSandbox'})},
+    managedSandboxCoordinator:{start(input){
+      starts++;
+      assert.equal(input.idempotencyKey,'retry:execution-space:failed');
+      assert.equal(input.dispatchInitialTurn,false);
+      assert.equal(input.initialPrompt,undefined);
+      managed.execution_space_id='execution-space:next';
+      managed.status='preparing';
+    }}});
+  const input={taskId:task.id,sourceSessionId:'logical:source',startupOperationId:managed.execution_space_id};
+  assert.equal((await service.taskStartup(input)).canRetry,false);
+  await assert.rejects(service.retryTaskStartup(input),{code:'START_RETRY_UNAVAILABLE'});
+  managed.unsettled=0;
+  assert.equal((await service.retryTaskStartup(input)).startupOperationId,'execution-space:next');
+  assert.equal((await service.retryTaskStartup(input)).status,'pending');
+  assert.equal(starts,1);
+});

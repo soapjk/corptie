@@ -15,6 +15,7 @@ const projectors = {
     const executionStatus = boundSession?.executionStatus ?? row.execution_status;
     return {
       id: row.id,
+      ...(row.owner_logical_session_id ? {logicalSessionId:row.owner_logical_session_id} : {}),
       title: row.title,
       projectId: row.project_id,
       sessionPurpose: row.processing_source ? "temporaryProcessing" : "ordinary",
@@ -34,8 +35,9 @@ const projectors = {
     };
   },
   sessions: (row, _store, context) => ({ id: row.id, title: row.title, projectId: row.projectId ?? null,
-    ...(typeof row.external?.logicalSessionId === "string" && row.external.logicalSessionId.length <= 512
-      && row.external.logicalSessionId.length > 0 ? { logicalSessionId: row.external.logicalSessionId } : {}),
+    ...(typeof (row.logicalSessionId ?? row.external?.logicalSessionId) === 'string'
+      && (row.logicalSessionId ?? row.external.logicalSessionId).length<=512 && (row.logicalSessionId ?? row.external.logicalSessionId).length>0
+      ? {logicalSessionId:row.logicalSessionId ?? row.external.logicalSessionId} : {}),
     sessionPurpose: row.sessionPurpose, processingSource: row.processingSource ?? null, taskId: row.taskId ?? null, sessionKind: row.sessionKind, executionStatus: row.executionStatus ?? row.status, executionTurn: row.executionTurn ?? null, verificationPause: context.readVerificationPause?.(row.logicalSessionId ?? row.external?.logicalSessionId ?? row.id) ?? context.readVerificationPause?.(row.id) ?? null,
     runningRequestShadowCount: row.runningRequestShadowCount,
     hasRunningRequestShadow: row.hasRunningRequestShadow === true,
