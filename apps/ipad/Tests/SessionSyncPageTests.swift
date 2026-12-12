@@ -45,6 +45,7 @@ struct SessionSyncPageTests {
         defer { SessionTimelineRepository.shared.remove(id) }
         let observation = Task { await backend.observeSessionPage(session, client: client) }
         let revision = { state.syncRevision }
+        let activity = { state.syncActivity }
         #else
         let workspace = PadWorkspace()
         workspace.selection = id
@@ -52,10 +53,13 @@ struct SessionSyncPageTests {
         connection.connected = true
         let observation = Task { await workspace.observeSessionPage(connection, id: id, client: client) }
         let revision = { workspace.syncPageRevision }
+        let activity = { workspace.syncActivity }
         #endif
         defer { observation.cancel() }
 
-        for _ in 0..<200 where revision() != fixture["expect"]["revision"].text {
+        let visibleError = fixture["expect"]["visibleError"]["message"].text
+        for _ in 0..<200 where revision() != fixture["expect"]["revision"].text
+            || (visibleError != nil && activity() != visibleError) {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(revision() == fixture["expect"]["revision"].text)
@@ -73,8 +77,12 @@ struct SessionSyncPageTests {
         for id in fixture["expect"]["finalMessageIds"].items.compactMap(\.text) {
             #expect(rows.filter { $0.id == id && $0.text == "完成" }.count == 1)
         }
-        if let reason = fixture["expect"]["visibleError"]["message"].text {
-            #expect(rows.contains { $0.turnId == "t7" && $0.text == reason })
+        if let reason = visibleError {
+            // The composer and original prompt both receive the failure.
+            // A failed turn with no reply must not append a synthetic message.
+            #expect(activity() == reason)
+            #expect(rows.first { $0.id == "prompt-t7" }?.processingError == reason)
+            #expect(rows.filter { $0.turnId == "t7" }.map(\.id) == ["prompt-t7"])
         }
         let expected = ["succeeded": "completed", "failed": "failed", "stopped": "cancelled"]
         #expect(rows.first { $0.id == "prompt-t7" }?.executionTurn?.status

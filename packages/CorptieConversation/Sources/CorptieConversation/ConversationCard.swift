@@ -10,6 +10,22 @@ private struct CardBody<Content: View>: View {
     }
 }
 
+/// Only mount this button while there is a detail to present. Losing the
+/// action removes both the card anchor and its local presentation state.
+struct ConversationCardButton<Label: View, Detail: View>: View {
+    @ViewBuilder let label: () -> Label
+    @ViewBuilder let detail: (_ dismiss: @escaping () -> Void) -> Detail
+    @State private var presented = false
+
+    var body: some View {
+        Button { presented = true } label: { label() }
+            .buttonStyle(.plain)
+            .conversationCard(isPresented: $presented) {
+                detail { presented = false }
+            }
+    }
+}
+
 public extension View {
     func conversationCard<Content: View>(isPresented: Binding<Bool>, anchor: UnitPoint? = nil,
                                          above: Bool = false, @ViewBuilder content: @escaping () -> Content) -> some View {

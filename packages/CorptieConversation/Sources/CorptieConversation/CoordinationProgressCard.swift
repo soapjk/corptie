@@ -430,10 +430,20 @@ public struct CoordinationSummaryCard: View {
     }
 }
 
+extension MessageHandler {
+    var canOpenSession: Bool {
+        sessionId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    }
+
+    var detailReason: String? {
+        guard let reason else { return nil }
+        return ConversationStatusDetail.reason(reason, status: statusTitle, rawStatus: state, title: title)
+    }
+}
+
 public struct MessageHandlerControl: View {
     public let handlers: [MessageHandler]
     public let open: (MessageHandler) -> Void
-    @State private var expanded = false
 
     public init(handlers: [MessageHandler], open: @escaping (MessageHandler) -> Void) {
         self.handlers = handlers
@@ -442,39 +452,63 @@ public struct MessageHandlerControl: View {
 
     public var body: some View {
         if let first = handlers.first {
-            Button {
-                if handlers.count == 1, first.sessionId != nil { open(first) }
-                else { expanded.toggle() }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "arrow.triangle.branch")
-                    Text(first.title).lineLimit(1)
-                    if handlers.count > 1 { Text("+\(handlers.count - 1)") }
-                    Spacer(minLength: 0)
-                    Text(first.statusTitle).fixedSize()
-                    Image(systemName: "chevron.right").font(.caption2)
+            Group {
+                if handlers.count == 1, first.canOpenSession {
+                    Button { open(first) } label: { actionLabel(first) }
+                        .buttonStyle(.plain)
+                        .accessibilityHint(first.decisionJobId == nil ? "打开子会话" : "查看待处理决策")
+                } else if handlers.count > 1 || first.detailReason != nil {
+                    ConversationCardButton {
+                        actionLabel(first)
+                    } detail: { dismiss in
+                        handlerList(dismiss: dismiss)
+                    }
+                    .accessibilityHint("查看这条消息的处理方")
+                } else {
+                    summary(first, interactive: false)
+                        .foregroundStyle(.secondary)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text("\(first.title) · \(first.statusTitle)"))
+                        .accessibilityAddTraits(.isStaticText)
                 }
-                .font(.caption.weight(.medium)).foregroundStyle(.tint)
-                .padding(.horizontal, 8).padding(.vertical, 5)
-                .background(.tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
             }
-            .buttonStyle(.plain).padding(.top, 4)
-            .accessibilityHint("查看这条消息的处理方")
-            .conversationCard(isPresented: $expanded) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        ForEach(handlers) { handler in
-                            VStack(alignment: .leading) {
-                                if handler.sessionId != nil {
-                                    Button(handler.title) { expanded = false; open(handler) }
-                                } else { Text(handler.title) }
-                                Text(handler.statusTitle).font(.caption)
-                                if let reason = handler.reason, !reason.isEmpty { Text(reason).font(.caption) }
-                            }
-                        }
-                    }.padding()
-                }.frame(idealWidth: 300, idealHeight: min(320, CGFloat(handlers.count) * 82 + 24))
-            }
+            .padding(.top, 4)
         }
+    }
+
+    private func summary(_ first: MessageHandler, interactive: Bool) -> some View {
+        HStack(spacing: 5) {
+            if interactive { Image(systemName: "arrow.triangle.branch") }
+            Text(first.title).lineLimit(1)
+            if handlers.count > 1 { Text("+\(handlers.count - 1)") }
+            Spacer(minLength: 0)
+            Text(first.statusTitle).fixedSize()
+            if interactive { Image(systemName: "chevron.right").font(.caption2) }
+        }
+        .font(.caption.weight(.medium))
+        .padding(.vertical, 5)
+    }
+
+    private func actionLabel(_ first: MessageHandler) -> some View {
+        summary(first, interactive: true)
+            .foregroundStyle(.tint)
+            .padding(.horizontal, 8)
+            .background(.tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    private func handlerList(dismiss: @escaping () -> Void) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(handlers) { handler in
+                    VStack(alignment: .leading) {
+                        if handler.canOpenSession {
+                            Button(handler.title) { dismiss(); open(handler) }
+                        } else { Text(handler.title) }
+                        Text(handler.statusTitle).font(.caption)
+                        if let reason = handler.detailReason { Text(reason).font(.caption) }
+                    }
+                }
+            }.padding()
+        }.frame(idealWidth: 300, idealHeight: min(320, CGFloat(handlers.count) * 82 + 24))
     }
 }
