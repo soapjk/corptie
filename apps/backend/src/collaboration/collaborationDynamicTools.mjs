@@ -83,13 +83,14 @@ export const collaborationDynamicTools = Object.freeze([
         priority: taskFieldsSchema.priority, provider_id: { type: "string", minLength: 1 },
         artifact_reference: artifactReferenceSchema, file_reference: fileReferenceSchema,
         conflict_job_id: conflictJobSchema,
+        after_delivery_of: { ...taskIdSchema, description: "Direct sibling Task ID whose result must reach this parent before creating the child worktree. A final reply alone does not release it." },
         closeout_mode: { type: "string", enum: ["host_on_result","model_review","user_signoff"] },
         review_criteria: { type: "string", maxLength: 2000 }
       }, required: ["title","text","idempotency_key"]
     } }
   }, ["items"]),
-  coordinationTool("corptie_child_instruct", "Submit one follow-up instruction for an existing child Task through its scoped mailbox. Admission does not indicate execution has finished.", {
-    task_id: taskIdSchema, text: instructionSchema, idempotency_key: requestKeySchema, conflict_job_id: conflictJobSchema
+  coordinationTool("corptie_child_instruct", "Submit one follow-up instruction for an existing child Task through its scoped mailbox. Use interrupt_running only when this instruction supersedes the ongoing work. Admission does not indicate execution has finished.", {
+    task_id: taskIdSchema, text: instructionSchema, idempotency_key: requestKeySchema, conflict_job_id: conflictJobSchema, interrupt_running: { type: "boolean" }
   }, ["task_id","text","idempotency_key"]),
   coordinationTool("corptie_child_deliver", "Deliver the current code and requested Artifact versions to the parent. Keep the child Task, Session and worktree available for subsequent work.", {
     task_id: taskIdSchema, request_key: requestKeySchema
@@ -197,11 +198,11 @@ export async function callCollaborationDynamicTool(client, name, input = {}) {
       return compact({
         text: item.text, idempotencyKey: item.idempotency_key,
         creation: { ...taskCreationBody({ title, priority, provider_id, artifact_reference, file_reference }), roleId: item.role_id },
-        closeoutMode: item.closeout_mode, reviewCriteria: item.review_criteria, conflictJobId: item.conflict_job_id
+        afterDeliveryOf: item.after_delivery_of, closeoutMode: item.closeout_mode, reviewCriteria: item.review_criteria, conflictJobId: item.conflict_job_id
       });
     }) }),
     corptie_child_instruct: () => client.post("/internal/collaboration/tasks/children/instruct", compact({
-      taskId: input.task_id, text: input.text, conflictJobId: input.conflict_job_id, idempotencyKey: input.idempotency_key
+      taskId: input.task_id, text: input.text, interruptRunning: input.interrupt_running, conflictJobId: input.conflict_job_id, idempotencyKey: input.idempotency_key
     })),
     corptie_child_deliver: () => client.post("/internal/collaboration/tasks/children/deliver", { taskId: input.task_id, requestKey: input.request_key }),
     corptie_child_reclaim: () => client.post("/internal/collaboration/tasks/reclaim", compact({

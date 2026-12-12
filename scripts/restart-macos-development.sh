@@ -159,6 +159,8 @@ if [[ "${LINKED_SDK_VERSION}" != "${MACOS_SDK_VERSION}" ]]; then
   echo "CorptieMac linked against SDK ${LINKED_SDK_VERSION:-unknown}, expected ${MACOS_SDK_VERSION}." >&2
   exit 1
 fi
+# Existing node_modules may predate the ACP turn-start receipt patch.
+node "${ROOT_DIR}/apps/backend/scripts/apply-codex-acp-patch.mjs"
 echo "Building Corptie backend native safety module..."
 npm --prefix "${ROOT_DIR}/apps/backend" run build:native
 

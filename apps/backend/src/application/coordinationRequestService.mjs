@@ -51,14 +51,20 @@ export class CoordinationRequestService extends AsyncCoordinationPort {
       signal?.throwIfAborted();await this.createSession(creation.providerId,creation.input,{...creation.context,signal});
     }
     if (this.nativeSession) {
-      const execution = await this.beginExecution(id);
+      const execution = await this.beginExecution(id, { includeConcurrent: true });
       if (!execution) return null;
       signal?.throwIfAborted();
       const { row, main, reference } = execution;
       const message = await this.resolveMessage(main, JSON.parse(row.message_json));
-      const history = JSON.parse(row.context_json ?? "{}").messages ?? [];
-      const contextualMessage = history.length ? { ...message,
-        text: `原会话历史（供参考）\n${JSON.stringify(history)}\n\n当前请求\n${message.text}` } : message;
+      const history = (JSON.parse(row.context_json ?? "{}").messages ?? [])
+        .filter(item => item.id !== row.message_id);
+      const sections = [];
+      if (history.length) sections.push(`原会话历史（供参考）\n${JSON.stringify(history)}`);
+      if (execution.concurrentRequests?.length) {
+        sections.push(`此前仍在处理的请求（按 messageId 对照历史，仅供参考）\n${JSON.stringify(execution.concurrentRequests)}`);
+      }
+      const contextualMessage = sections.length ? { ...message,
+        text: [...sections, `当前请求\n${message.text}`].join("\n\n") } : message;
       signal?.throwIfAborted();
       const receipt = await this.nativeSession.sendMessage(reference.sessionId, contextualMessage, {
         source: JSON.parse(row.source_json), idempotencyKey: `${id}:${row.attempt}`,

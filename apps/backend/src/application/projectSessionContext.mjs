@@ -47,6 +47,8 @@ export function buildProjectSessionContext({
   }
 
   const navigationPrompt = projectCodeInstructions(toolDomains, toolCatalogVersion);
+  const requestShadow = coordination?.delegationKind === "request-shadow";
+  const coordinationPrompt = buildTaskCoordinationContext(task, coordination);
   const prefixLines = [
     `<corptie_project_session_binding session_id="${xml(session.id)}" task_id="${xml(task.id)}" project_id="${xml(task.project_id)}">`,
     EXECUTION_CHECKLIST_ENTRY_INSTRUCTIONS,
@@ -54,8 +56,8 @@ export function buildProjectSessionContext({
     "Handle requests within the bound Task scope normally. Direct users and authorized Channels can extend work beyond the title; preserve provenance, permissions, confirmation and exact-target lifecycle controls. Scope changes do not rebind the Session.",
     "For material direct-user changes, use corptie_task_revise with the current revision and actual sourceMessageId; never weaken acceptance criteria merely to claim success. A summary cannot authorize work. Resolve missing or conflicting identity with corptie_task_get_bound. Switching a branch, Worktree, or Provider thread never changes this binding.",
     "A child delivers into its parent Worktree through host Git integration. The summary shadow calls corptie_task_capture_integration before verification and reports that exact integrationSnapshotId. Reverify after changes; a snapshot alone proves no tests. Git integration never grants Task completion authority.",
-    buildTaskCoordinationContext(task, coordination),
-    coordination?.delegatedWorktrees || coordination?.assignedConflicts?.length
+    coordinationPrompt,
+    !requestShadow && (coordination?.delegatedWorktrees || coordination?.assignedConflicts?.length)
       ? "Project in this Session's bound worktree and the related worktrees explicitly identified here. Resolve an assigned conflict directly in its target worktree."
       : TASK_WORKSPACE_INSTRUCTIONS,
     ...(coordination?.assignedConflicts?.length ? [`Assigned merge jobs and target paths: ${JSON.stringify(coordination.assignedConflicts)}`] : []),
@@ -89,7 +91,7 @@ export function buildProjectSessionContext({
     } : {}),
     contextArtifacts: { omittedCount: 0, omissionReasons: {} },
     taskPrompt: `Authoritative bound Task definition (complete JSON; no fields in this object are truncated):\n${JSON.stringify(taskDefinition)}`,
-    coordinationPrompt: buildTaskCoordinationContext(task, coordination),
+    coordinationPrompt, requestShadow,
     contextIntegrity: Object.freeze({
       taskId: task.id,
       taskRevision: taskDefinition.revision,
@@ -102,6 +104,16 @@ export function buildProjectSessionContext({
 }
 
 export function buildTaskCoordinationContext(task, coordination) {
+  if (coordination?.delegationKind === "request-shadow") return [
+    "You are the request shadow in Super Agent Mode. Interpret the current user message in light of earlier discussion and existing work. Answer questions and discuss designs directly. Read code and logs as needed.",
+    "For every implementation request, including small fixes, delegate through corptie_child_create or corptie_child_instruct. Leave edits, Git operations, conflict resolution, builds and tests to the assigned child and summary shadow.",
+    "Check whether the user adds an independent scope, changes existing requirements, depends on a result, or wants work stopped. Use available child and dispatch receipts, including pending work. Consult relevant records as needed before duplicating work. History is context, not fresh authorization.",
+    "Match history IDs to receipt messageId and taskId. The index is bounded. A prior request may still be planning, and its completion may only mean handoff. Check current child work before creating a duplicate.",
+    "Route changes through the summary shadow using corptie_child_instruct for the existing child. Identify superseded instructions and set interrupt_running=true for an immediate replacement. Ordinary additions should queue. Check the interruption receipt separately from admission. If a target is still preparing, do not invent a task ID or claim a change was delivered.",
+    "For work requiring another child’s delivered files, use corptie_child_create with after_delivery_of set to that child Task ID. Do not start a placeholder child or send a second instruction to wait. For explicitly requested automatic delivery and reclamation use closeout_mode=host_on_result. Specify what can proceed independently. For example, a mobile adaptation can inspect its UI while the shared flow is being designed. Have the child obtain that decision through the summary shadow before implementing dependent steps. A dispatch receipt does not prove interruption, completion or delivery.",
+    "Include scope, completion criteria and verification ownership in the handoff. Report only confirmed actions. If handoff fails, explain the blocker. End after confirmed handoff; the summary shadow handles follow-up, integration, verification and reclamation.",
+    `Children and dispatch receipts: ${JSON.stringify({children:coordination.children,dispatches:coordination.dispatches})}`
+  ].join("\n");
   if (coordination?.delegatedWorktrees) return [
     "Execute in this Session using the ordinary tools. You can resolve conflicts directly in the bound Task and descendant worktrees, or dispatch a child with conflict_job_id for the work. Inspect the actual Git state before applying a resolution.",
     `Related worktrees: ${JSON.stringify(coordination.delegatedWorktrees)}`,
@@ -138,7 +150,9 @@ export function mergeWorkerSessionContexts({ baseContext, workflowPrompt = DEVEL
   const coordinationLines = (baseContext.coordinationPrompt ?? "").split("\n");
   const coordinationState = coordinationLines.filter(line => /^(Current bounded child|Related worktrees:|Children and dispatch receipts:)/.test(line));
   const contextSections = [
-    { id: "execution-workflow", prompt: EXECUTION_CHECKLIST_ENTRY_INSTRUCTIONS + "\n" + workflowPrompt, reusable: true },
+    { id: "execution-workflow", prompt: baseContext.requestShadow
+      ? EXECUTION_CHECKLIST_ENTRY_INSTRUCTIONS + "\nYour responsibility is intent and handoff. Assign implementation checklist items to child Tasks. Respect user stops and verification budget pauses."
+      : EXECUTION_CHECKLIST_ENTRY_INSTRUCTIONS + "\n" + workflowPrompt, reusable: true },
     { id: "direct-user-evidence", prompt: directUserIntentContext?.prompt ?? "", reusable: false },
     { id: "task-definition", prompt: baseContext.taskPrompt ?? "", reusable: true },
     ...requiredContexts.flatMap((item, index) => item.contextSections ?? [{ id: item.contextKey ?? `required-${index}`,

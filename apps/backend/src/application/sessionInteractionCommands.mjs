@@ -38,7 +38,8 @@ export function createSessionInteractionCommands({
     console.info(`[session-interrupt] requested session=${reference.sessionId} binding=${reference.bindingId} turn=${activeTurnId}`);
     try {
       session = await Promise.race([
-        sessionApplicationService.interrupt(reference.sessionId, { source, expectedExecution: reference, interruptTarget: reference }),
+        sessionApplicationService.interrupt(reference.sessionId, { source, expectedExecution: reference, interruptTarget: reference,
+          ...(options.reason === "child_instruction_replaced" && { stopTurnCommands: true }) }),
         new Promise((_, reject) => {
           timeout = setTimeout(() => reject(Object.assign(
             new Error("Stop acknowledgement timed out; Provider execution state is unknown. No cancellation has been confirmed."),

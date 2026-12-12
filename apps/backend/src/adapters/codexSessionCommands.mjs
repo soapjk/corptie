@@ -14,7 +14,7 @@ export function createCodexSessionCommands({
       error.code = "NO_ACTIVE_RUN";
       throw error;
     }
-    await codexRuntime.interruptTurn(reference.providerSessionId, activeTurnId);
+    await codexRuntime.interruptTurn(reference.providerSessionId, activeTurnId, ...(context.stopTurnCommands ? [{ stopTurnCommands: true }] : []));
     // Command acknowledgement is not an execution-state event. The persisted
     // turn.cancelled Provider event owns the terminal Session projection.
     return context.interruptTarget ? null : await store.getSession(reference.sessionId) ?? summary;

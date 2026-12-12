@@ -1926,7 +1926,7 @@ scheduledSessionTaskService.resolveRoute = async (id, task) => {
   const delegation = await shadowSessionService.forMain(ownerId);
   return resolveScheduledSessionRoute(delegation?.shadow_session_id ?? ownerId);
 };
-taskCoordinationService = new TaskCoordinationService({ store: domainStore,
+taskCoordinationService = new TaskCoordinationService({ store: domainStore, interrupt: interruptUnifiedSession,
   collaboration: sessionCollaborationService, shadow: shadowSessionService,
   mailbox: sessionMailbox, deletion: taskDeletionService });
 sessionCollaborationService.taskCoordinationService = taskCoordinationService;

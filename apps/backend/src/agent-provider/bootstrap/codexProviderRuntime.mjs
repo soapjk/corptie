@@ -516,12 +516,20 @@ export class CodexProviderRuntime {
     request.finish({ outcome: { outcome: "selected", optionId: option.id } });
   }
   expirePermissions(id) { for (const request of this.serverRequestsByThread.get(id)?.values() ?? []) request.abort(); }
-  interruptTurn(id, turnId) {
+  interruptTurn(id, turnId, { stopTurnCommands = false } = {}) {
     const record = this.requireRecord(id);
     if (record.lastTurn?.id === turnId && record.turn?.id !== turnId) {
       throw Object.assign(new Error("ACP prompt already settled"), { code: "PROVIDER_TURN_NOT_ACTIVE", turnId, providerSessionId: id });
     }
     if (record.turn?.id !== turnId) throw new Error("Active ACP turn changed");
+    if (stopTurnCommands && record.turn.nativeTurnId) {
+      const commandIds = [...record.turn.items.values()]
+        .filter(item => item.type === "commandExecution" && item.status === "in_progress")
+        .map(item => item.id);
+      if (commandIds.length) return record.conversation.cancel({ corptie: {
+        nativeTurnId: record.turn.nativeTurnId, commandIds
+      } });
+    }
     return record.conversation.cancel();
   }
   async request(id, method, params = {}) {
