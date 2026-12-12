@@ -1,3 +1,4 @@
+import { readTaskResource } from "./repositories/sessionOwnershipRepository.mjs";
 import { requireAccess } from "../domain/sessionAuthorization.mjs";
 import { readDispatchRequest } from "./storedDispatchRequest.mjs";
 
@@ -11,7 +12,7 @@ export function createCoordinationDispatchExecution(store, dispatch) {
     const canonical = !row.target_task_id && dispatch.pendingCreation(row.parent_task_id, row.source_role_id, request, runtime);
     if (canonical && canonical.dispatch_id !== id) { dispatch.retireDuplicateCreation(row, canonical, request); return null; }
     if (request.action === "request_reclamation") {
-      const child = store.selectOne("SELECT id,parent_task_id,project_id,deletion_status FROM tasks WHERE id=?", [row.target_task_id]);
+      const child = readTaskResource(store.selectOne.bind(store), row.target_task_id, { includeDeleted: true });
       requireAccess(scope,"manage_descendant",child,store);
       if (child.deletion_status === "deleted") {
         dispatch.update(id, {status:"completed", error_code:null, error_message:null});

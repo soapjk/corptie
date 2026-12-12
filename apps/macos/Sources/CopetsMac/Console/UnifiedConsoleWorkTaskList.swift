@@ -165,7 +165,7 @@ extension UnifiedConsoleView {
     }
 
     func runningChildCount(for task: CorptieTask) -> Int {
-        sessionIndexStore.runningChildCount(parentID: task.id, hierarchyCount: task.hierarchy?.runningChildCount)
+        sessionIndexStore.runningChildCount(parentID: task.logicalSessionId, hierarchyCount: task.hierarchy?.runningChildCount)
     }
 
     @ViewBuilder
@@ -242,8 +242,10 @@ extension UnifiedConsoleView {
         if task.hierarchy?.canCreateChild == true {
             Button(L10n("新建子任务"),systemImage:"plus") { taskCreationTarget=TaskCreationTarget(projectID:task.projectId,parentTaskId:task.id) }
         }
-        if let id = task.parentTaskId, let parent = entityClient.task(id) {
-            Button(L10n("打开父任务"),systemImage:"arrow.turn.up.left") {openTask(parent,session:workerSession(for:parent))}
+        if let id = currentSession?.parentLogicalSessionId,
+           let parent = sessionIndexStore.taskSessionLookup.activeSession(logicalID: id),
+           parent.projectId == task.projectId {
+            Button(L10n("打开父任务"), systemImage: "arrow.turn.up.left") { openSessionFromUserSelection(parent) }
         }
         Divider()
         Button(L10n("Rename Task"), systemImage: "pencil") {

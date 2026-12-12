@@ -18,7 +18,8 @@ export function projectWorkspaceTestStore(seed){
  const port=new Proxy(store,{get(target,key){
   const value=Reflect.get(target,key,target);
   if(typeof value!=='function')return value;
-  if(key==='close')return target.close.bind(target);
+  // Subscription registration must return its disposer synchronously.
+  if(key==='close'||key==='onArtifactIndexChanged')return value.bind(target);
   return async(...args)=>{await ready();return value.apply(target,args);};
  }});
  ports.set(seed,port);return port;

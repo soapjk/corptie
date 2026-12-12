@@ -40,6 +40,61 @@ export function readLiveOperationIds(store) {
     .map(row => row.task_id);
 }
 
+// A coordination read can hand off to a successor after its operation has
+// left the live set. Only an exact terminal Turn can release that receipt.
+function settleOrphanedCoordinationDeliveries(store) {
+  const rows = store.selectAll(`SELECT d.delivery_id FROM message_deliveries d
+    JOIN session_turns t ON t.session_id=d.session_id AND t.binding_id=d.binding_id AND t.turn_id=d.provider_turn_id
+    WHERE d.status IN ('dispatching','accepted','processing') AND d.provider_turn_id GLOB 'coordination:*'
+      AND t.execution_status IN ('completed','failed','cancelled')`);
+  for (const row of rows) store.settleMessageDeliveryFromTurn(row.delivery_id);
+  return rows.length;
+}
+
+function restoreBusyShadowMail(store, turns, continuations, queued) {
+  const rows = store.selectAll(`SELECT m.message_id FROM coordination_shadow_sessions sh
+    CROSS JOIN session_mailbox_messages m ON m.recipient_session_id=sh.shadow_session_id
+    CROSS JOIN agent_operations op ON op.task_id=m.operation_id
+    WHERE sh.state='ready' AND m.disposition='pending' AND m.adopted_turn_id IS NULL
+      AND op.status IN ('failed','queued') AND op.target_turn_id IS NULL
+      AND json_extract(op.source_json,'$.dispatchBlock.code')='SESSION_BUSY'`);
+  for (const row of rows) store.runInTransaction(() => {
+    const mail = store.records.sessionMailbox.byId(row.message_id);
+    if (mail?.disposition !== "pending" || mail.adopted_turn_id) return;
+    const op = store.getAgentTask(mail.operation_id);
+    const source = op?.source;
+    if (!["failed","queued"].includes(op?.status) || op.targetTurnId || op.executionEvidence?.cancellation
+        || awaitingDispatchReceipt(op) || source?.dispatchBlock?.code !== "SESSION_BUSY"
+        || source.type !== "mailbox_event" || source.mailboxMessageId !== mail.message_id
+        || source.deleted || source.withdrawnMessage || source.runtimeDispatchAttempted
+        || source.mailboxDispatchAttempted || source.liveDispatchReserved || !source.deliveryId) return;
+    const delivery = store.getMessageDelivery(source.deliveryId);
+    if (!delivery || delivery.status !== op.status || delivery.sessionId !== op.sessionId
+        || delivery.messageId !== op.taskId || delivery.attemptCount || delivery.lastAttemptAt
+        || delivery.providerTurnId || delivery.providerAcknowledgedAt) return;
+    const logical = store.getLogicalSessionByLegacySessionId(op.sessionId);
+    if (logical?.logicalSessionId !== mail.recipient_session_id || logical.archived
+        || logical.activeBinding?.state !== "active" || logical.activeBinding.bindingId !== delivery.bindingId) return;
+    const auth = parseJson(mail.authorization_json, {});
+    if (source.checklistContinuation && auth.purpose === "checklist_continuation") {
+      try { continuations.validate(mail, auth); }
+      catch (error) {
+        if (["CHECKLIST_CONTINUATION_RETIRED","CHECKLIST_OWNER_UNAVAILABLE"].includes(error.code)) return;
+        throw error;
+      }
+    } else if (!["shadow_report","shadow_delivery_blocked"].includes(source.coordinationPurpose)
+        || source.coordinationPurpose !== auth.purpose
+        || !turns.dispatch.pendingShadowReview(mail.recipient_session_id, mail.message_id)) return;
+    // Keep the waiting reason until claim, including across a second restart.
+    if (delivery.status === "failed") {
+      store.updateMessageDelivery(delivery.deliveryId, { status:"queued", lastError:null }, { manualBindingRetry:true });
+      store.updateAgentTask(op.taskId, { status:"queued", startedAt:null, lastError:null,
+        source:{ ...source, dispatchBlock:{ ...source.dispatchBlock, kind:"waiting" } } });
+    }
+    queued.set(op.taskId, op.sessionId);
+  });
+}
+
 export function reconcileStartupExecution(store, coordinationTurns) {
   if (isMainThread) throw Object.assign(new Error("Startup execution recovery must run in its database Worker."), {
     code: "DATABASE_WORKER_REQUIRED"
@@ -87,7 +142,9 @@ export function reconcileStartupExecution(store, coordinationTurns) {
   // failed by an older sweep), which is exactly the case the live set cannot
   // see. Its own operations probe now uses the live partial index, so an idle
   // database pays one empty index scan, not a table scan.
+  const repaired = settleOrphanedCoordinationDeliveries(store);
   coordinationTurns.recover((sessionId, operationId) => queued.set(operationId, sessionId));
+  restoreBusyShadowMail(store, coordinationTurns, continuations, queued);
 
   // Only bounded decisions are written, in batches, and only for operations
   // whose durable state proves that Provider dispatch never started. The
@@ -102,6 +159,7 @@ export function reconcileStartupExecution(store, coordinationTurns) {
     sessions: pendingSessions,
     onQueued: (operationId, sessionId) => queued.set(operationId, sessionId)
   });
+  counts.deliveries += repaired;
   // Mailbox consumers attach recovery operations after the outer write commits.
   for (const [operationId] of queued) {
     const operation = store.getAgentTask(operationId);

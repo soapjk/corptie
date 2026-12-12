@@ -1,3 +1,4 @@
+import { readTaskResource } from "./sessionOwnershipRepository.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { associationError, validateTaskInput } from "../../domain/projectTaskValidation.mjs";
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
@@ -198,10 +199,7 @@ export class TaskRepository {
   }
 
   getTask(id) {
-    return this.selectOne(
-      `SELECT * FROM task_presentation WHERE id = ? AND COALESCE(deletion_status, '') <> 'deleted'`,
-      [id]
-    );
+    return readTaskResource(this.selectOne, id);
   }
 
   getTaskWorkspaceContext(taskOrId) {

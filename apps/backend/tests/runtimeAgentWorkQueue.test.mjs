@@ -274,6 +274,22 @@ test("same Session cannot drain concurrently while another Session may progress"
   assert.equal(f.tasks.get("second").targetTurnId, "other");
 });
 
+test("a busy shadow keeps its unsent review queued until the session becomes idle", async () => {
+  let calls = 0;
+  const f = fixture({ sendUnifiedSessionMessage: async () => {
+    if (++calls <= 5) throw Object.assign(new Error("busy"), { code: "SESSION_BUSY", dispatchState: "not_sent" });
+    return { result: { turnId: "review-turn" } };
+  } });
+  f.add("review", {source:{type:"mailbox_event", coordinationPurpose:"shadow_report"}});
+  for (let i = 0; i < 5; i++) {
+    await f.queue.drainAgentWork("session");
+    assert.equal(f.tasks.get("review").status, "queued");
+  }
+  await f.queue.drainAgentWork("session");
+  assert.equal(f.tasks.get("review").targetTurnId, "review-turn");
+  assert.equal(f.events.filter(([type]) => type === "AgentWorkFailed").length, 0);
+});
+
 test("pre-delivery failures retry three times, then fail and release the drain lock", async () => {
   const error = Object.assign(new Error("busy"), { code: "SESSION_BUSY" });
   const f = fixture({ sendUnifiedSessionMessage: async () => { throw error; } });

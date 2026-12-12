@@ -10,8 +10,6 @@ export function sessionOwnerLifecycleSQL(logical, session) {
 export function sessionProjectionSelectSQL() {
   return `SELECT sessions.*,
     projection_task.processing_source AS processing_source,
-    CASE WHEN projection_task.current_session_id=sessions.id AND projection_task.archived=0
-      THEN projection_task.parent_task_id END AS bound_parent_task_id,
     projection_task.coordination_enabled AS super_agent_enabled,
     projection_task.current_session_id AS mode_owner_session_id,
     (SELECT sh.main_session_id FROM coordination_shadow_sessions sh WHERE sh.shadow_session_id=projection_logical.logical_session_id) AS projection_summary_owner,
@@ -21,7 +19,6 @@ export function sessionProjectionSelectSQL() {
     projection_logical.logical_session_id AS projection_logical_session_id,
     projection_logical.project_id AS projection_owner_project_id,
     projection_logical.historical_task_id AS projection_historical_task_id,
-    projection_logical.historical_parent_task_id AS projection_historical_parent_task_id,
     projection_logical.title AS projection_owner_title,
     ${sessionOwnerLifecycleSQL("projection_logical", "sessions")} AS projection_owner_lifecycle,
     projection_logical.parent_logical_session_id AS projection_owner_parent_id,

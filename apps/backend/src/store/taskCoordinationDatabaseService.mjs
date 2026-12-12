@@ -1,3 +1,4 @@
+import { readTaskResource } from "./repositories/sessionOwnershipRepository.mjs";
 import { requireAccess } from "../domain/sessionAuthorization.mjs";
 import { childReclamationActive } from "./childReclamationActive.mjs";
 import { readDispatchRequest } from "./storedDispatchRequest.mjs";
@@ -376,7 +377,7 @@ export class TaskCoordinationDatabaseService {
     return true;
   }
   handoffReclamation(row) {
-    const target=this.store.selectOne("SELECT id,parent_task_id,project_id FROM tasks WHERE id=?",[row.target_task_id]);
+    const target=readTaskResource(this.store.selectOne.bind(this.store), row.target_task_id, { includeDeleted: true });
     requireAccess({session:{id:row.source_session_id},parent:this.store.getTask(row.parent_task_id)},"manage_descendant",target,this.store);
     this.childDelivery.admitReclamation({taskId:row.target_task_id,parentId:target.parent_task_id,
       dispatchId:row.dispatch_id,actor:{type:'parent_session',id:row.source_session_id}});

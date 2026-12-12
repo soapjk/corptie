@@ -541,16 +541,16 @@ struct PadTaskOutlineHierarchy {
     init() {}
 
     init(filtered: [ClientTask], inventory: [ClientTask], expanded: Set<String>, searching: Bool) {
-        let inventoryByID = Dictionary(inventory.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        let inventoryByID = Dictionary(inventory.compactMap { task in task.logicalSessionId.map { ($0, task) } }, uniquingKeysWith: { _, last in last })
         var candidates = filtered
         var seen = Set(filtered.map(\.id))
         var offset = 0
         while offset < candidates.count {
-            if let id = candidates[offset].parentTaskId, seen.insert(id).inserted, let parent = inventoryByID[id], (parent.sessionPurpose ?? .ordinary) == .ordinary { candidates.append(parent) }
+            if let id = candidates[offset].parentLogicalSessionId, let parent = inventoryByID[id], seen.insert(parent.id).inserted, (parent.sessionPurpose ?? .ordinary) == .ordinary { candidates.append(parent) }
             offset += 1
         }
         taskByID = Dictionary(candidates.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        let nodes = candidates.map { TaskHierarchyIndex.Node(id: $0.id, projectId: $0.projectId, parentTaskId: $0.parentTaskId) }
+        let nodes = candidates.map { TaskHierarchyIndex.Node(id: $0.id, projectId: $0.projectId, parentTaskId: $0.parentLogicalSessionId.flatMap { inventoryByID[$0]?.id }) }
         let index = TaskHierarchyIndex(nodes: nodes)
         let visibleExpansion = searching ? Set(candidates.map(\.id)) : expanded
         tasks = TaskHierarchyIndex.visibleOrder(nodes: nodes, expanded: visibleExpansion).compactMap { taskByID[$0] }
@@ -574,8 +574,19 @@ final class PadWorkspace {
     var tasks: [ClientTask] = [] {
         didSet {
             shortcutTaskByID = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-            shortcutChildren = Dictionary(grouping: tasks.filter { $0.parentTaskId != nil }, by: { $0.parentTaskId! })
+            taskByLogicalID = Dictionary(tasks.compactMap { task in task.logicalSessionId.map { ($0, task) } }, uniquingKeysWith: { _, last in last })
+            var children: [String: [ClientTask]] = [:]
+            for task in tasks {
+                if let parent = parentTask(of: task) { children[parent.id, default: []].append(task) }
+            }
+            shortcutChildren = children
         }
+    }
+    private var taskByLogicalID: [String: ClientTask] = [:]
+    func parentTask(of task: ClientTask) -> ClientTask? {
+        guard let id = task.parentLogicalSessionId, let parent = taskByLogicalID[id],
+              parent.projectId == task.projectId, parent.id != task.id else { return nil }
+        return parent
     }
     private(set) var shortcutTaskByID: [String: ClientTask] = [:]
     private(set) var shortcutChildren: [String: [ClientTask]] = [:]

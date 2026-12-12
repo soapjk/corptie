@@ -24,12 +24,12 @@ export function migrateSessionOwnership(db, { limit = 500 } = {}) {
       if (!mismatch) {
         db.prepare(`UPDATE logical_sessions SET project_id=?,title=?,lifecycle_state=?,session_kind=?,
           priority=?,role_id=?,auto_title_enabled=?,coordination_enabled=?,
-          resource_id=COALESCE(resource_id,?),historical_task_id=?,historical_parent_task_id=?
+          resource_id=COALESCE(resource_id,?),historical_task_id=?
           WHERE logical_session_id=?`).run(row.project_id, row.title,
           task?.lifecycle_state ?? 'in_progress', row.session_kind,
           task?.priority ?? 'medium', row.agent_id ?? task?.main_agent_id ?? null,
           task?.auto_title_enabled ?? 1, row.super_agent_enabled ?? 0,
-          row.task_id ?? row.id, row.task_id ?? null, task?.parent_task_id ?? null, row.logical_session_id);
+          row.task_id ?? row.id, row.task_id ?? null, row.logical_session_id);
         const insert = db.prepare(`INSERT OR IGNORE INTO legacy_session_resolution
           (source_kind,source_id,logical_session_id,rule) VALUES (?,?,?,?)`);
         insert.run('session', row.id, row.logical_session_id, rule);
@@ -107,20 +107,36 @@ export function migrateSessionTimelineOwnership(db, { limit = 500 } = {}) {
 
 // Run only after all session-edge batches finish. Parentage is never inferred
 // from a Task's most recently registered/current Session.
+export function ordinarySessionFilter(db) {
+  const tables = db.prepare(`SELECT name FROM sqlite_master WHERE type='table'
+    AND name IN ('coordination_shadow_sessions','coordination_requests')`).all();
+  return tables.map(({name}) => ` AND NOT EXISTS (SELECT 1 FROM ${name} shadow
+    WHERE shadow.shadow_session_id=l.logical_session_id)`).join('');
+}
+
 export function migrateSessionParentOwnership(db, { limit = 500 } = {}) {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 10000) throw new Error('INVALID_BATCH_LIMIT');
-  const rows = db.prepare(`SELECT l.logical_session_id,s.task_id,t.parent_task_id
+  const ordinary = ordinarySessionFilter(db);
+  const candidates = db.prepare(`SELECT l.logical_session_id FROM legacy_session_resolution r
+    JOIN logical_sessions l ON l.logical_session_id=r.logical_session_id
+    JOIN sessions s ON s.id=l.legacy_session_id AND s.task_id=r.source_id
+    WHERE r.source_kind='task' AND r.source_id=? AND l.project_id=? AND l.deleted_at IS NULL
+      AND l.session_kind='worker' ${ordinary} ORDER BY l.logical_session_id`);
+  const rows = db.prepare(`SELECT l.logical_session_id,l.project_id,s.task_id,t.parent_task_id
     FROM logical_sessions l JOIN sessions s ON s.id=l.legacy_session_id
     JOIN tasks t ON t.id=s.task_id
     LEFT JOIN session_ownership_migration m ON m.source_table='session_parent' AND m.source_id=l.logical_session_id
-    WHERE t.parent_task_id IS NOT NULL AND (m.source_id IS NULL OR m.state='pending')
+    WHERE t.parent_task_id IS NOT NULL AND l.parent_logical_session_id IS NULL
+      AND l.session_kind='worker' AND l.deleted_at IS NULL ${ordinary}
+      AND (m.source_id IS NULL OR m.state='pending')
     ORDER BY l.logical_session_id LIMIT ?`).all(limit);
   const result = { applied: 0, ambiguous: 0 };
   for (const row of rows) {
     db.exec('BEGIN IMMEDIATE');
     try {
-      const parent = resolveLegacySession(db, 'task', row.parent_task_id);
-      let state = parent.status === 'resolved' ? 'applied' : 'ambiguous';
+      const ids = candidates.all(row.parent_task_id, row.project_id).map(candidate => candidate.logical_session_id);
+      const parent = { candidates: ids, logicalSessionId: ids.length === 1 ? ids[0] : null };
+      let state = parent.logicalSessionId ? 'applied' : 'ambiguous';
       let rule = state === 'applied' ? 'unique-explicit-parent-task-edge-v1' : 'ambiguous-parent-task-edge';
       if (state === 'applied') {
         try {
@@ -156,9 +172,9 @@ export function migrateSessionResourceIdentity(db, { limit = 500 } = {}) {
   for (const row of rows) {
     db.exec('BEGIN IMMEDIATE');
     try {
-      db.prepare(`UPDATE logical_sessions SET resource_id=?,historical_task_id=?,historical_parent_task_id=?
+      db.prepare(`UPDATE logical_sessions SET resource_id=?,historical_task_id=?
         WHERE logical_session_id=? AND resource_id IS NULL`)
-        .run(row.task_id ?? row.id,row.task_id ?? null,row.parent_task_id ?? null,row.logical_session_id);
+        .run(row.task_id ?? row.id,row.task_id ?? null,row.logical_session_id);
       db.prepare(`INSERT OR IGNORE INTO session_ownership_migration
         (source_table,source_id,target_logical_session_id,rule,evidence_json,state,updated_at)
         VALUES('session_resource_identity',?,?,? ,?,'applied',?)`)

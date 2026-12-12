@@ -27,7 +27,7 @@ import CorptieClientCore
         try JSONDecoder().decode(ClientTask.self, from: Data("""
         {"id":"\(id)","title":"\(id)","projectId":"project","lifecycleState":"in_progress",
          "sessionPurpose":\(temporary ? "\"temporaryProcessing\"" : "null"),"archived":\(archived),"executionStatus":"completed","updatedAt":"now","resourceVersion":1,
-         "parentTaskId":\(parent.map { "\"\($0)\"" } ?? "null")}
+         "logicalSessionId":"logical:\(id)","parentLogicalSessionId":\(parent.map { "\"logical:\($0)\"" } ?? "null")}
         """.utf8))
     }
 
@@ -163,8 +163,8 @@ private actor HierarchyOutlineProbe {
         let child = more ? "child2" : "child1"
         let cursor = more ? "null" : "\"next\""
         let body = """
-        {"schemaVersion":1,"scope":{"projectId":"project","mode":"children","parentTaskId":"parent","queryHash":"q"},
-        "tasks":[{"id":"\(child)","title":"\(child)","parentTaskId":"parent","projectId":"project",
+        {"schemaVersion":1,"scope":{"projectId":"project","mode":"children","parentLogicalSessionId":"logical:parent","queryHash":"q"},
+        "tasks":[{"id":"\(child)","title":"\(child)","parentLogicalSessionId":"logical:parent","logicalSessionId":"logical:\(child)","projectId":"project",
         "lifecycleState":"in_progress","executionStatus":"completed","updatedAt":"now"}],
         "ancestors":[],"hasMore":\(!more),"nextCursor":\(cursor)}
         """

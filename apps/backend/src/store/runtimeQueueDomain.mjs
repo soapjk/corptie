@@ -1,6 +1,7 @@
 import { messageDomainHandlers } from "./messageDomainCommands.mjs";
 import { runtimeQueueRunIdentity } from "../utils/agentWorkQueue.mjs";
 import { isInteractiveClientMessage } from "../application/conversationMessage.mjs";
+import { sessionDispatchBusy } from './messageDomainCommands.mjs';
 import { awaitingDispatchReceipt } from '../utils/dispatchDecision.mjs';
 import { isDirectUserMessageSource } from "../application/directUserTaskCreationAuthorization.mjs";
 import { childReclamationActive } from "./childReclamationActive.mjs";
@@ -74,6 +75,9 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
       return dispatchBlocked('CHILD_RECLAMATION_IN_PROGRESS','rejected','宿主已接管该子任务并正在回收。');
     if (logical?.transitionState) return dispatchBlocked('WORKSPACE_TRANSITION_IN_PROGRESS');
     if (logical && logical.activeBinding?.state !== 'active') return dispatchBlocked('MAILBOX_ROUTE_UNAVAILABLE', 'blocked');
+    if (task.source?.type === 'mailbox_event' && task.source.dispatchBlock?.code === 'SESSION_BUSY'
+        && sessionDispatchBusy(store, session, task.sessionId, task.source.deliveryId ?? null))
+      return dispatchBlocked('SESSION_BUSY', 'waiting', task.source.dispatchBlock.message);
     const bound = boundRole ?? core.getAgentForSession(task.sessionId);
     if (!bound) return dispatchBlocked('SESSION_ROLE_UNBOUND', 'blocked');
     if (bound.agentId !== task.agentId) return dispatchBlocked('AGENT_WORK_BINDING_CHANGED', 'rejected');

@@ -1,6 +1,34 @@
 import { createHash } from 'node:crypto';
 // Canonical ownership API for the coordinated cutover. Uses the store's existing
 // database adapter; no legacy Task lookup or second identity query is required.
+// Task operations still address resources by ID. Resolve that ID from the
+// actual parent route, never from an independently stored historical edge.
+const parentResourceSQL = `(SELECT COALESCE(parent.historical_task_id, owner.task_id)
+  FROM logical_sessions parent LEFT JOIN sessions owner ON owner.id=parent.legacy_session_id
+  WHERE parent.logical_session_id=l.parent_logical_session_id
+    AND COALESCE(parent.project_id,owner.project_id)=l.project_id AND parent.deleted_at IS NULL)`;
+
+// Use the same resource lookup for dispatch, delivery and reclamation. A
+// reservation or a retired resource can exist without a live session. Keep
+// the immutable allocation receipt for those stages and for cleanup.
+export function readTaskResource(selectOne, id, { includeDeleted = false } = {}) {
+  const row = selectOne(`SELECT t.*, l.parent_logical_session_id AS session_parent,
+      CASE WHEN l.parent_logical_session_id IS NOT NULL THEN ${parentResourceSQL} END AS resolved_parent
+    FROM task_presentation t LEFT JOIN logical_sessions l ON l.legacy_session_id=t.current_session_id
+      AND l.deleted_at IS NULL AND l.project_id=t.project_id
+    WHERE t.id=? ${includeDeleted ? '' : "AND t.deletion_status IS NOT 'deleted'"}`, [id]);
+  if (!row) return row;
+  const { session_parent, resolved_parent, ...task } = row;
+  if (session_parent != null && !task.deletion_status) {
+    if (!resolved_parent || resolved_parent !== task.parent_task_id)
+      throw Object.assign(new Error('Session parent does not match the allocated resource.'), {
+        code: 'SESSION_PARENT_SCOPE_MISMATCH', statusCode: 409
+      });
+    task.parent_task_id = resolved_parent;
+  }
+  return task;
+}
+
 export class SessionOwnershipRepository {
   constructor({ selectOne, selectAll, getDatabase, runInTransaction, scheduleSave }) {
     Object.assign(this, { selectOne, selectAll, getDatabase, runInTransaction, scheduleSave });
@@ -30,13 +58,16 @@ export class SessionOwnershipRepository {
     return this.getSessionOwnership(logicalSessionId);
   }
 
-  getSessionOwnership(logicalSessionId, { management = false } = {}) {
+  getSessionOwnership(logicalSessionId, { management = false, creationParent = false } = {}) {
     return this.selectOne(`SELECT l.logical_session_id AS logicalSessionId,l.legacy_session_id AS historicalSessionId,
       COALESCE(l.resource_id,s.task_id,s.id) AS id,COALESCE(l.historical_task_id,s.task_id) AS taskId,
       CASE WHEN COALESCE(l.historical_task_id,s.task_id) IS NULL THEN 'session' ELSE 'task' END AS resourceKind,
-      l.project_id AS projectId,l.title,l.lifecycle_state AS lifecycleState,
+      COALESCE(l.project_id,s.project_id) AS projectId,l.title,l.lifecycle_state AS lifecycleState,
+      ${creationParent ? `EXISTS(SELECT 1 FROM tasks t WHERE t.id=s.task_id AND t.current_session_id=s.id
+        AND t.project_id=s.project_id AND s.session_kind='worker' AND s.deleted_at IS NULL
+        AND t.archived=0 AND t.deletion_status IS NULL) AS isCurrentWorker,` : ''}
       l.parent_logical_session_id AS parentLogicalSessionId,
-      l.historical_parent_task_id AS parentTaskId,l.session_kind AS sessionKind,
+      ${parentResourceSQL} AS parentTaskId,l.session_kind AS sessionKind,
       l.priority,l.role_id AS mainAgentId,l.auto_title_enabled AS autoTitleEnabled,
       l.ownership_revision AS resourceVersion,
       l.coordination_enabled AS coordinationEnabled,l.updated_at AS updatedAt,
@@ -63,9 +94,11 @@ export class SessionOwnershipRepository {
         lifecycle_state=?,routing_version=routing_version+1,ownership_revision=ownership_revision+1,updated_at=?
         WHERE logical_session_id=? AND routing_version=? AND deleted_at IS NULL
         AND (? <> 'done' OR lifecycle_state='done')
+        AND (parent_logical_session_id IS ? OR NOT EXISTS (
+          SELECT 1 FROM sessions s WHERE s.id=logical_sessions.legacy_session_id AND s.task_id IS NOT NULL))
         AND NOT EXISTS(SELECT 1 FROM agent_operations op WHERE op.session_id=logical_sessions.legacy_session_id AND op.status IN ('queued','running'))`,
       [title.trim(), projectId ?? null, parentLogicalSessionId ?? null, lifecycleState,
-        new Date().toISOString(), logicalSessionId, expectedRoutingVersion, lifecycleState]);
+        new Date().toISOString(), logicalSessionId, expectedRoutingVersion, lifecycleState, parentLogicalSessionId ?? null]);
       if (db.getRowsModified() !== 1) throw new Error('SESSION_REVISION_CONFLICT');
       db.run(`UPDATE provider_thread_bindings SET routing_version=?,updated_at=?
         WHERE logical_session_id=? AND state='active'`,
@@ -139,6 +172,7 @@ export class SessionOwnershipRepository {
       COALESCE(l.resource_id,s.task_id,s.id) AS id,COALESCE(l.historical_task_id,s.task_id) AS taskId,
       CASE WHEN COALESCE(l.historical_task_id,s.task_id) IS NULL THEN 'session' ELSE 'task' END AS resourceKind,l.deleted_at AS deletedAt FROM legacy_session_resolution r
       JOIN logical_sessions l ON l.logical_session_id=r.logical_session_id
+      LEFT JOIN sessions s ON s.id=l.legacy_session_id
       WHERE r.source_kind=? AND r.source_id=? ORDER BY r.logical_session_id`, [sourceKind, sourceId]);
     return { status: rows.length === 1 ? 'resolved' : rows.length ? 'ambiguous' : 'missing',
       logicalSessionId: rows.length === 1 ? rows[0].logicalSessionId : null, candidates: rows };
@@ -195,7 +229,7 @@ export class SessionOwnershipRepository {
       CASE WHEN COALESCE(l.historical_task_id,s.task_id) IS NULL THEN 'session' ELSE 'task' END AS resourceKind,
       l.logical_session_id AS logicalSessionId,l.legacy_session_id AS currentSessionId,
       l.project_id AS projectId,l.title,l.lifecycle_state AS lifecycleState,l.parent_logical_session_id AS parentLogicalSessionId,
-      l.historical_parent_task_id AS parentTaskId,l.auto_title_enabled AS autoTitleEnabled,
+      ${parentResourceSQL} AS parentTaskId,l.auto_title_enabled AS autoTitleEnabled,
       l.coordination_enabled AS coordinationEnabled,
       l.updated_at AS updatedAt,l.ownership_revision AS resourceVersion,l.archived,COALESCE(s.status,'idle') AS executionStatus`;
     const rows = this.selectAll(`SELECT ${fields} FROM logical_sessions l LEFT JOIN sessions s ON s.id=l.legacy_session_id

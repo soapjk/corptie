@@ -244,6 +244,12 @@ export class CoordinationTurnDatabaseService {
     }
     return count;
   }
+  settleTurnDelivery(sessionId, bindingId, turnId) {
+    const delivery = this.store.getMessageDeliveryForProviderTurn(sessionId, bindingId, turnId);
+    if (delivery && ["processing", "accepted", "dispatching"].includes(delivery.status)) {
+      this.store.settleMessageDeliveryFromTurn(delivery.deliveryId);
+    }
+  }
   recover(onQueued = null) {
     const register=(sessionId,operationId)=>{this.effect("queue.wake",{sessionId,operationId});onQueued?.(sessionId,operationId);};
     const rows = this.store.selectAll(`SELECT task_id FROM agent_operations WHERE status IN ('queued','running')
@@ -278,6 +284,7 @@ export class CoordinationTurnDatabaseService {
           turnId: operation.targetTurnId, executionStatus: "cancelled", startedAt: turn.started_at,
           endedAt: new Date().toISOString(), failure: { code: "COORDINATION_READ_INTERRUPTED", message: "读取进度已交给续作恢复。" }
         });
+        if (turn) this.settleTurnDelivery(reference.sessionId, reference.bindingId, operation.targetTurnId);
         const session = this.store.getSession(reference.sessionId);
         if (session.external?.activeTurnId === operation.targetTurnId) this.store.upsertSession({ ...session,
           status: "complete", progress: 1, activityStatus: null,
@@ -386,6 +393,7 @@ export class CoordinationTurnDatabaseService {
       turnId, executionStatus: status, startedAt, endedAt: status === "running" ? null : new Date().toISOString(),
       finalItemId: itemId, failure: error ? { code: error.code ?? "COORDINATION_FAILED", message: error.message } : null
       });
+      if (status !== "running") this.settleTurnDelivery(reference.sessionId, reference.bindingId, turnId);
       const current = this.store.getSession(reference.sessionId);
       const route = this.store.getLogicalSession(reference.logicalSessionId);
       if (current && route?.activeBinding?.bindingId === reference.bindingId) this.store.upsertSession({ ...current,

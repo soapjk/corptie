@@ -1,3 +1,4 @@
+import { resolveCreationParent } from "./clientTaskCreation.mjs";
 import { requireSessionOwner } from './clientSessionOwnershipCommands.mjs';
 import { logError, logHttpFailure } from "../utils/errorDiagnostics.mjs";
 import { hasSessionRequestHeaders } from "../utils/sessionRequestHeaders.mjs";
@@ -945,7 +946,7 @@ export function handleEntityHttpRequest({
           settings: readSettings,
           projectService,
           startProjectSession,
-          taskInput,
+          taskInput: desktopCreate ? await resolveCreationParent(projectService.store, taskInput) : taskInput,
           creationOrigin: desktopCreate ? { originType: "direct_user", operationId: idempotencyKey } : {
             originType: "session",
             creatorSessionId: sourceSessionId,

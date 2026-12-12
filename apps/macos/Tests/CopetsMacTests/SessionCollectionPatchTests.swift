@@ -10,19 +10,36 @@ struct SessionCollectionPatchTests {
         var parent = makeSession(id: "parent")
         var first = makeSession(id: "child-one", status: .running)
         var second = makeSession(id: "child-two", status: .running)
-        first.boundParentTaskId = "task:parent"
-        second.boundParentTaskId = "task:parent"
+        first.parentLogicalSessionId = "logical:parent"
+        second.parentLogicalSessionId = "logical:parent"
         store.replaceAll(with: [parent, first, second])
-        #expect(store.runningChildrenByParent == ["task:parent": 2])
-        #expect(store.runningChildCount(parentID: "task:parent", hierarchyCount: 0) == 2)
-        #expect(store.runningChildCount(parentID: "task:parent", hierarchyCount: 3) == 3)
+        #expect(store.runningChildrenByParent == ["logical:parent": 2])
+        #expect(store.runningChildCount(parentID: "logical:parent", hierarchyCount: 0) == 2)
+        #expect(store.runningChildCount(parentID: "logical:parent", hierarchyCount: 3) == 3)
         parent.executionStatus = "running"
         first.executionStatus = "blocked"
         store.replaceAll(with: [parent, first, second])
-        #expect(store.runningChildrenByParent == ["task:parent": 1])
+        #expect(store.runningChildrenByParent == ["logical:parent": 1])
         store.replaceAll(with: [parent, first])
         #expect(store.runningChildrenByParent.isEmpty)
-        #expect(store.runningChildCount(parentID: "task:parent", hierarchyCount: 0) == 0)
+        #expect(store.runningChildCount(parentID: "logical:parent", hierarchyCount: 0) == 0)
+    }
+
+    @Test func sessionParentChangeMovesRunningCountWithoutTaskInventory() {
+        let store = SessionIndexStore()
+        var parent = makeSession(id: "parent-row")
+        parent.logicalSessionId = "logical:parent"
+        var child = makeSession(id: "child-row", status: .running)
+        child.parentLogicalSessionId = "logical:parent"
+        store.replaceAll(with: [parent, child])
+        #expect(store.taskSessionLookup.activeSession(logicalID: "logical:parent")?.id == parent.id)
+        #expect(store.runningChildrenByParent == ["logical:parent": 1])
+        child.parentLogicalSessionId = "logical:other"
+        store.replaceAll(with: [parent, child])
+        #expect(store.runningChildrenByParent == ["logical:other": 1])
+        child.parentLogicalSessionId = nil
+        store.replaceAll(with: [parent, child])
+        #expect(store.runningChildrenByParent.isEmpty)
     }
 
     @Test func taskRestartNeverFallsBackToAnUnrelatedOrHistoricalSession() {

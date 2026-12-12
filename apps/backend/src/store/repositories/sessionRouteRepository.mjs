@@ -46,13 +46,26 @@ export class SessionRouteRepository {
     const bindingId = requiredText(input?.bindingId ?? `binding:${randomUUID()}`, "bindingId");
     const boundCwd = requiredText(input?.boundCwd, "boundCwd");
     const timestamp = input.createdAt || new Date().toISOString();
+    // Only the reserved startup row (or its restored current binding) owns
+    // the child. Request and summary shadows share task_id, never this edge.
+    const startupParent = input.parentLogicalSessionId == null && input.sessionKind === SESSION_KIND.worker && input.legacySessionId && input.projectId
+      ? `(SELECT route.logical_session_id
+          FROM sessions child JOIN tasks t ON t.id=child.task_id
+          LEFT JOIN task_start_sessions start ON start.task_id=t.id
+          JOIN tasks parent ON parent.id=t.parent_task_id AND parent.project_id=t.project_id
+          JOIN sessions owner ON owner.id=parent.current_session_id AND owner.task_id=parent.id
+          JOIN logical_sessions route ON route.legacy_session_id=owner.id
+          WHERE child.id=? AND child.project_id=t.project_id AND t.project_id=?
+            AND (start.session_id=child.id OR t.current_session_id=child.id)
+            AND owner.project_id=t.project_id AND owner.deleted_at IS NULL AND route.deleted_at IS NULL)`
+      : null;
     this.runInTransaction(() => {
       this.db.run(
         `INSERT INTO logical_sessions (
           logical_session_id, legacy_session_id, active_thread_id, active_workspace_id,
           repository_id, routing_version, transition_state, pinned,
           archived, created_at, updated_at, project_id,title,lifecycle_state,parent_logical_session_id,session_kind
-        ) VALUES (?, ?, NULL, ?, ?, 1, NULL, ?, ?, ?, ?, ?, ?, 'in_progress', ?, ?)
+        ) VALUES (?, ?, NULL, ?, ?, 1, NULL, ?, ?, ?, ?, ?, ?, 'in_progress', ${startupParent ?? '?'}, ?)
         ON CONFLICT(logical_session_id) DO UPDATE SET
           active_workspace_id=excluded.active_workspace_id,
           repository_id=excluded.repository_id,updated_at=excluded.updated_at
@@ -70,7 +83,7 @@ export class SessionRouteRepository {
           timestamp,
           input.projectId ?? null,
           input.title ?? logicalSessionId,
-          input.parentLogicalSessionId ?? null,
+          ...(startupParent ? [input.legacySessionId, input.projectId] : [input.parentLogicalSessionId ?? null]),
           input.sessionKind ?? 'assistantChat'
         ]
       );

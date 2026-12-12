@@ -50,3 +50,24 @@ test('titleSessionId preserves same-resource title targeting and rolls back cros
     assert.equal(repo.getSessionOwnership('logical:foreign').title,'foreign');
   } finally {db.close();}
 });
+
+test('hierarchy derives the parent resource from the logical edge even with stale historical metadata', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY, task_id TEXT, status TEXT, project_id TEXT);
+      CREATE TABLE logical_sessions(logical_session_id TEXT PRIMARY KEY, legacy_session_id TEXT,
+        project_id TEXT DEFAULT 'p', title TEXT, resource_id TEXT, historical_task_id TEXT,
+        historical_parent_task_id TEXT DEFAULT 'task:stale', parent_logical_session_id TEXT,
+        lifecycle_state TEXT DEFAULT 'in_progress', archived INTEGER DEFAULT 0, deleted_at TEXT,
+        auto_title_enabled INTEGER, coordination_enabled INTEGER, updated_at TEXT, ownership_revision INTEGER);
+      INSERT INTO sessions VALUES ('s1','task:real','idle','p'),('s2','task:child','running','p');
+      INSERT INTO logical_sessions(logical_session_id,legacy_session_id,parent_logical_session_id)
+        VALUES ('logical:parent','s1',NULL),('logical:child','s2','logical:parent');`);
+    const repo = new SessionOwnershipRepository({selectAll: (sql, args) => db.prepare(sql).all(...args)});
+    const page = repo.readOwnedSessionHierarchyPage('p', [['parentLogicalSessionId', 'logical:parent']]);
+    assert.deepEqual(page.tasks.map(row => row.id), ['task:child']);
+    assert.equal(page.tasks[0].parentTaskId, 'task:real');
+    assert.equal(page.ancestors[0].parentTaskId, null);
+    assert.deepEqual(repo.readOwnedSessionHierarchyPage('p').tasks.map(row => row.id), ['task:real']);
+  } finally { db.close(); }
+});

@@ -17,6 +17,7 @@ export function createSessionToolBindingProjection({ store, prepareDesiredReplac
       projectId: session?.projectId ?? null,
       taskId: session?.taskId ?? null,
       parentTaskId: task?.parent_task_id ?? null,
+      parentLogicalSessionId: logical?.parentLogicalSessionId ?? null,
       sessionId: session?.id ?? null,
       logicalSessionId: logical?.logicalSessionId ?? session?.external?.logicalSessionId ?? null,
       providerBindingId: logical?.activeBinding?.bindingId ?? null,
@@ -62,6 +63,7 @@ export function createSessionToolBindingProjection({ store, prepareDesiredReplac
       projectId: session?.projectId ?? null,
       taskId: session?.taskId ?? null,
       parentTaskId: task?.parent_task_id ?? null,
+      parentLogicalSessionId: logical?.parentLogicalSessionId ?? null,
       currentTaskSessionId: task?.current_session_id ?? null,
       taskSessionAuthorization: task?.current_session_id === session?.id
         ? "current"
@@ -96,6 +98,7 @@ export function createSessionToolBindingProjection({ store, prepareDesiredReplac
       projectId: session?.projectId ?? null,
       taskId: session?.taskId ?? null,
       parentTaskId: task?.parent_task_id ?? null,
+      parentLogicalSessionId: session?.parentLogicalSessionId ?? null,
       currentTaskSessionId: task?.current_session_id ?? null,
       agentId: session?.agentId ?? null,
       platformAdmin: isPlatformSession(store,session),

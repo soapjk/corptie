@@ -24,11 +24,12 @@ const TREE = "b".repeat(40);
 
 for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) {
   test(`${providerId}: child startup uses prepared directory directly without inventory inspection`, async () => {
-    const f = await fixture({ child: true });
+    const f = await fixture({ child: true, parentRoute: true });
     try {
       f.service.inspectWorktree = async () => assert.fail("Child startup must never inspect or compare inventory");
       const result = await f.service.start({ ...input(), providerId, dispatchInitialTurn: false });
       assert.equal(result.status, "ready");
+      assert.equal(f.store.getLogicalSession("session:worker:1").parentLogicalSessionId, "logical:startup-parent");
       assert.equal(f.calls.prepare, 1);
       assert.equal(f.calls.inspectWorktree, 0);
       assert.equal(f.calls.create, 1);
@@ -83,6 +84,12 @@ async function fixture(overrides = {}) {
     workspaceId: "workspace:one"
   }));
   const parent = overrides.child ? (await projectService.createTask({ projectId: project.id, title: "Parent", mainAgentId: agent.agentId })) : null;
+  if (overrides.parentRoute) {
+    store.createSession({ id:"provider:parent", agentId:agent.agentId, title:"Parent", provider:"codex-app-server",
+      sessionKind:"worker", projectId:project.id, taskId:parent.id, cwd:directory });
+    store.createLogicalSessionRoute({ logicalSessionId:"logical:startup-parent", legacySessionId:"provider:parent",
+      providerThreadId:"thread:parent", providerId:"codex-app-server", sessionKind:"worker", projectId:project.id, boundCwd:directory });
+  }
   const task = (await projectService.createTask({
     ...(parent ? { parentTaskId: parent.id } : {}),
     id: "task:one", projectId: project.id, title: "Authoritative_startup",
@@ -95,6 +102,7 @@ async function fixture(overrides = {}) {
   });
   store.createLogicalSessionRoute({
     logicalSessionId: "session:source", legacySessionId: "provider:source",
+    sessionKind: "projectChat", projectId: project.id,
     providerThreadId: "thread:source", providerSessionId: "provider:source",
     providerId: "codex-app-server", boundCwd: directory, sessionName: "Source"
   });
@@ -121,7 +129,8 @@ async function fixture(overrides = {}) {
     store.createLogicalSessionRoute({
       logicalSessionId: `session:worker:${calls.create}`, legacySessionId: id,
       providerThreadId: `thread:${calls.create}`, providerSessionId: nativeID,
-      providerId, boundCwd: workspace.canonicalWorktreePath, sessionName: task.title
+      providerId, boundCwd: workspace.canonicalWorktreePath, sessionName: task.title,
+      sessionKind: "worker", projectId: project.id
     });
     core.bindSession({ agentId: agent.agentId, sessionId: id });
     return store.getSession(id);

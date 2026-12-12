@@ -72,6 +72,8 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) test(`o
   assert.equal((await f.shadow.resolveRecipient("logical:parent")).role, "summary-shadow");
   const child = f.store.getTask((await f.coordinator.get(id)).target_task_id);
   const childId = f.store.getLogicalSessionByLegacySessionId(child.current_session_id).logicalSessionId;
+  assert.equal(f.store.getLogicalSession(childId).parentLogicalSessionId, "logical:parent");
+  assert.equal(f.store.getSessionOwnership(childId).parentTaskId, f.parent.id);
   for (const [senderSessionId, recipientSessionId] of [["logical:parent", childId], [childId, "logical:parent"]]) {
     const envelope = { message: { senderSessionId, recipientSessionId } };
     assert.equal((await f.shadow.channelRecipient(envelope)), (await f.shadow.forMain("logical:parent")).shadow_session_id);
@@ -319,7 +321,8 @@ async function fixture(t, providerId = "codex-app-server", durable = false) {
     const id = `provider:${name}`;
     store.createSession({ id, agentId: role.agentId, title: name, provider: providerId, projectId: project.id, taskId, sessionKind: "worker", ...options });
     store.createLogicalSessionRoute({ logicalSessionId: `logical:${name}`, legacySessionId: id,
-      providerThreadId: name, providerSessionId: id, providerId, boundCwd: "/tmp", sessionName: name });
+      providerThreadId: name, providerSessionId: id, providerId, boundCwd: "/tmp", sessionName: name,
+      sessionKind: "worker", projectId: project.id });
     core.bindSession({ agentId: role.agentId, sessionId: id });
     return { sessionId: id, providerBindingId: store.getLogicalSessionByLegacySessionId(id).activeBinding.bindingId };
   };
@@ -1044,7 +1047,8 @@ test("coordination publishes processing before its planner returns on both suppo
       assert.equal(delivery.providerTurnId, `coordination:${admitted.delivery.deliveryId}`);
       assert.equal(f.store.getSessionTurn(reference.sessionId, reference.bindingId, delivery.providerTurnId).execution_status, "running");
       const message = f.store.getSessionItem(reference.sessionId, admitted.delivery.messageId);
-      assert.equal(message.status, "processing");
+      assert.equal(message.status, "running");
+      assert.equal(JSON.parse(message.rawMetadataJSON).userMessageStatus, "processing");
       assert.equal(message.turnId, delivery.providerTurnId);
       assert.ok(f.store.sessionTimelineRevision(reference.sessionId) > revision);
       assert.equal(f.store.getMessageDelivery("delivery:still-queued").status, "queued");
@@ -1054,7 +1058,7 @@ test("coordination publishes processing before its planner returns on both suppo
       release();
       await operation;
     }
-    assert.equal(f.store.settleMessageDeliveryFromTurn(admitted.delivery.deliveryId).status, "completed");
+    assert.equal(f.store.getMessageDelivery(admitted.delivery.deliveryId).status, "completed");
   });
 });
 
@@ -1088,7 +1092,9 @@ test("queued coordination publishes processing before the planner finishes on ev
     const publications = [];
     const noop = () => {};
     const publisher = createProductEventPublisher({
-      store: eventStore, afterCommit: callback => f.store.afterCommit(callback), eventLog: { append: event => ({ id: 1, ...event }) }, sseClients: new Set(),
+      store: eventStore, afterCommit: callback => f.store.afterCommit(callback), eventLog: {
+        append(event) { publications.push(event); return { id: publications.length, ...event }; }
+      }, sseClients: new Set(),
       now: () => new Date().toISOString(), getClientDeviceGateway: () => null,
       scheduleStateSyncPublish: noop, requestTaskSummary: noop, notifySessionEventListeners: noop,
       publishDshSessionEvent: noop, handleScheduledWorkEvent: noop,
@@ -1112,19 +1118,19 @@ test("queued coordination publishes processing before the planner finishes on ev
     try {
       await publisher.replayPending();
       assert.equal(messageState(), "processing");
-      const event = f.events.find(event => event.type === "AgentWorkStarted");
+      const event = publications.find(event => event.type === "AgentWorkStarted");
       assert.equal(event.payload.task.targetTurnId, "coordination:progress");
       assert.equal(event.payload.task.source.messageId, messageId);
       assert.equal(f.store.getSessionTurn(f.source.sessionId, f.source.providerBindingId, "coordination:progress").execution_status, "running");
-      assert.equal(f.events.some(event => event.type === "SessionCoordinationCompleted"), false);
+      assert.equal(publications.some(event => event.type === "SessionCoordinationCompleted"), false);
     } finally {
       release();
       await pending;
     }
     assert.equal(f.terminals[0].status, "completed");
     await f.application.sendMessage(f.source.sessionId, "retry", { idempotencyKey: "progress" });
-    assert.equal(f.events.filter(event => event.type === "AgentWorkStarted").length, 1);
     await publisher.replayPending();
+    assert.equal(publications.filter(event => event.type === "AgentWorkStarted").length, 1);
 
   });
 });
@@ -2123,6 +2129,39 @@ for (const scenario of ["before admission", "uncertain admission", "cancelled", 
  });
 }
 
+test("startup releases a cancelled coordination receipt and restores only the original unsent shadow review", async t => {
+  const f = await shadowReviewTimeoutFixture(t);
+  const { sessionId, bindingId, routingVersion } = f.reference;
+  const turnId = "coordination:interrupted-read";
+  const deliveryId = "delivery:interrupted-read";
+  f.store.upsertSessionTurn({sessionId,bindingId,routingVersion,turnId,executionStatus:"cancelled",
+    failure:{code:"COORDINATION_READ_INTERRUPTED"}});
+  f.store.messageDeliveryRepository.insertUserMessageDelivery({sessionId,deliveryId,messageId:"old-read",
+    binding:f.store.getAgentSessionBinding(bindingId),source:{type:"mailbox_event"},createdAt:new Date().toISOString()});
+  f.store.updateMessageDelivery(deliveryId,{status:"processing",providerTurnId:turnId});
+  const { taskId, source } = f.root;
+  f.store.updateAgentTask(taskId,{status:"failed",startedAt:new Date().toISOString(),
+    source:{...source,dispatchBlock:{code:"SESSION_BUSY",kind:"rejected",message:"busy"}}});
+  f.store.updateMessageDelivery(source.deliveryId,{status:"failed",lastError:"busy"});
+  for (let i = 0; i < 2; i++) {
+    const ids = [];
+    await reconcileStartupQueue(f.store, (_,id) => ids.push(id));
+    assert.equal(f.store.getMessageDelivery(deliveryId).status,"cancelled");
+    assert.deepEqual(ids,[taskId]);
+    assert.equal(f.store.getMessageDelivery(source.deliveryId).status,"queued");
+    assert.equal(f.store.getAgentTask(taskId).startedAt,null);
+  }
+});
+
+test("startup never replays a busy shadow review with dispatch evidence", async t => {
+  const f = await shadowReviewTimeoutFixture(t);
+  const { taskId, source } = f.root;
+  f.store.updateAgentTask(taskId,{status:"failed",source:{...source,dispatchBlock:{code:"SESSION_BUSY"}}});
+  f.store.updateMessageDelivery(source.deliveryId,{status:"failed",attemptCount:1});
+  await reconcileStartupQueue(f.store, () => assert.fail("attempted delivery must not be replayed"));
+  assert.equal(f.store.getMessageDelivery(source.deliveryId).status,"failed");
+});
+
 test('restart restores only interrupted read checkpoints, never an uncertain write admission',async t=>{
  const f=await restrictedFixture(t);const ref=f.reference();
  f.store.upsertSessionTurn({sessionId:ref.sessionId,bindingId:ref.bindingId,routingVersion:ref.routingVersion,turnId:'coordination:root',executionStatus:'completed'});
@@ -2130,12 +2169,14 @@ test('restart restores only interrupted read checkpoints, never an uncertain wri
   logicalSessionId:ref.logicalSessionId,message:'查询',originalSource:{type:'desktop'},readResults:[],pendingQueries:[],successfulReads:0,phase:'reading'};
  const old=(await f.turns.queueContinuation(ref,checkpoint));
  const hostTurn=`coordination:${old.taskId}`;
+ f.store.updateMessageDelivery(old.source.deliveryId,{status:"processing",providerTurnId:hostTurn});
  f.store.upsertSessionTurn({sessionId:ref.sessionId,bindingId:ref.bindingId,routingVersion:ref.routingVersion,turnId:hostTurn,executionStatus:'running'});
  f.store.updateAgentTask(old.taskId,{status:'running',targetTurnId:hostTurn});
  const registered=[];(await f.turns.recover((_session,id)=>registered.push(id)));
  assert.equal(f.store.getAgentTask(old.taskId).status,'cancelled');assert.equal(registered.length,1);
  const next=f.store.getAgentTask(registered[0]);assert.equal(next.source.coordinationContinuation.segment,2);
  assert.equal(f.store.getSessionTurn(ref.sessionId,ref.bindingId,hostTurn).execution_status,'cancelled');
+ assert.equal(f.store.getMessageDelivery(old.source.deliveryId).status,'cancelled');
  f.store.updateAgentTask(next.taskId,{status:'running',source:{...next.source,coordinationContinuation:{...next.source.coordinationContinuation,phase:'admitting'}}});
  registered.length=0;(await f.turns.recover((_session,id)=>registered.push(id)));assert.equal(registered.length,0);
  assert.equal(f.store.getAgentTask(next.taskId).status,'running');
