@@ -55,7 +55,7 @@ export class MarkdownCommitPolicyService {
     this.reviews=new Map();this.inFlight=new Map();
     this.artifactDecision=createMarkdownArtifactDecision({store,gitWorkspaces,artifactService,resolveOwner:input=>input.owner});
   }
-  async owners(repositoryId) { return this.store.readMarkdownCommitOwners(repositoryId); }
+  async owners(repositoryId,worktreeId) { return this.store.readMarkdownCommitOwners(repositoryId,worktreeId); }
   async inspect(context) {
     return this.gitWorkspaces.inspectWorktreeCommitPolicy({path:context.workspace.path,repositoryId:context.repository.id,
       verifyPromotion:fixed=>this.artifactService.verifyRepositoryPromotion(fixed)});
@@ -70,7 +70,7 @@ export class MarkdownCommitPolicyService {
   async inspectCommitPolicy(context) {
     for(const [id,review] of this.reviews) if(review.expiresAt<this.now() && !this.inFlight.has(id)) this.reviews.delete(id);
     if(this.reviews.size>=100) throw fail("COMMIT_REVIEW_CAPACITY","Too many pending commit reviews. Close or expire previous reviews.");
-    const inspection=await this.inspect(context),owners=await this.owners(context.repository.id);
+    const inspection=await this.inspect(context),owners=await this.owners(context.repository.id,context.workspace.worktreeId);
     if(inspection.violations.length) throw Object.assign(fail("INTEGRATION_STAGED_TREE_REJECTED","The commit contains paths that cannot be authorized through Markdown decisions."),{violations:inspection.violations});
     const review={id:`commit_review:${randomUUID()}`,version:1,repositoryId:context.repository.id,worktreeId:context.workspace.worktreeId,
       branchName:context.workspace.branchName??null,path:inspection.repositoryRoot,inspection,
@@ -104,7 +104,7 @@ export class MarkdownCommitPolicyService {
     if(action==="ignore") return this.gitWorkspaces.ignoreIntegrationMarkdownFile({...common,expectedIgnoreContentHash:review.inspection.ignoreContentHash});
     if(action==="delete") return this.gitWorkspaces.deleteIntegrationMarkdownFile(common);
     if(review.authority!=="local_user") throw fail("COMMIT_POLICY_AUTHORITY_REQUIRED","Artifact decisions require direct local-user authorization.");
-    const owners=await this.owners(review.repositoryId);
+    const owners=await this.owners(review.repositoryId,review.worktreeId);
     const ownerId=input.artifactProjectId ?? (owners.length===1?owners[0].projectId:null);
     if(!owners.some(owner=>owner.projectId===ownerId)) throw fail("COMMIT_POLICY_ARTIFACT_OWNER_AMBIGUOUS","Choose an available Project to own the Artifact.");
     return this.artifactDecision({...common,owner:{projectId:ownerId,taskId:null}},{removeSource:action==="artifact",allowTracking:action==="track"});
@@ -142,7 +142,7 @@ export class MarkdownCommitPolicyService {
         const decisions=validateDecisions(review.files,input.decisions);
         // Validate ownership for the entire batch before any destructive step.
         if(review.files.some(file=>!file.appliedAction && ["artifact","track"].includes(decisions.get(file.path)))) {
-          const owners=await this.owners(review.repositoryId),id=input.artifactProjectId??(owners.length===1?owners[0].projectId:null);
+          const owners=await this.owners(review.repositoryId,review.worktreeId),id=input.artifactProjectId??(owners.length===1?owners[0].projectId:null);
           if(!owners.some(owner=>owner.projectId===id)) throw fail("COMMIT_POLICY_ARTIFACT_OWNER_AMBIGUOUS","Choose an available Project to own the Artifact.");
         }
         review.requestKey=review.inFlightKey;

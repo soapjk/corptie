@@ -1,13 +1,15 @@
 import { PlatformOperationService } from "./platformOperationService.mjs";
 import { createTaskAndSession } from "./taskCreationApplicationService.mjs";
+import { ProjectBranchService } from "./projectBranchService.mjs";
+import { ProjectBranchPortService } from "./projectBranchPortService.mjs";
 import { ProjectInitializationService } from "./projectInitializationService.mjs";
 import { AGENT_PROVIDER_CAPABILITIES } from "../agent-provider/contracts.mjs";
 
 export function createProjectInitializationComposition({
-  store, projectService, sessionApplicationService, projectDiscussionService, agentProviderRegistry, getDefaultProviderId
+  store, projectService, sessionApplicationService, projectDiscussionService, agentProviderRegistry, getDefaultProviderId, worktreesRoot, transitionRuntime
 }) {
-  return new ProjectInitializationService({
-    store, projectService, discussionService: projectDiscussionService,
+  const initialization = new ProjectInitializationService({
+    store, worktreesRoot, projectService, discussionService: projectDiscussionService,
     resolveProviderId: requested => {
       const providerId = requested ?? getDefaultProviderId();
       return agentProviderRegistry.supports(providerId, AGENT_PROVIDER_CAPABILITIES.SESSION_CREATE)
@@ -21,6 +23,8 @@ export function createProjectInitializationComposition({
       return sessionApplicationService.deleteUnusableSession(sessionId, { source: "project-initialization-rollback" });
     }
   });
+  initialization.git = new ProjectBranchService({initialization,transitionRuntime,portService:new ProjectBranchPortService({store})});
+  return initialization;
 }
 
 export function createPlatformOperationComposition({

@@ -67,6 +67,7 @@ const reads = [
   /^\/client\/v1\/commands\/[a-zA-Z0-9_-]{8,128}$/
 ];
 const writes = [
+  /^\/client\/v1\/projects\/git\/(options|refresh|switch-preview|switch|port-preview|port)$/,
   /^\/client\/v1\/(projects\/(create|browse-directory)|chats\/create)$/,
   /^\/client\/v1\/projects\/[^/]+\/discussion$/,
   /^\/client\/v1\/sessions\/[^/]+\/(messages|message-deliveries|message-queue|cancel-queued-message|stop|tasks|read-receipt|image-uploads)$/

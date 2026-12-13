@@ -21,6 +21,7 @@ import { dropCallbackTriggers, installExplicitWriteIndexes, installRuntimeSessio
 import { disableNavigationMessages } from "./migrations/navigationMessages.mjs";
 import { migrateMessageQueue } from "./migrations/messageQueue.mjs";
 import { migrateDispatchReceipts } from "./migrations/dispatchReadIndexes.mjs";
+import { projectGitBindingSchemaSql } from "./migrations/projectTaskSchemaSql.mjs";
 import { EXPECTED_SCHEMA_VERSION, readSchemaVersion, writeSchemaVersion } from "./schemaVersion.mjs";
 import { StoreSettings } from "./storeSettings.mjs";
 import { StoreDataLocation, environmentName } from "./storeDataLocation.mjs";
@@ -421,7 +422,7 @@ export class CorptieStore {
     // succeeds, so a failed upgrade is retried in full on the next start.
     const version = readSchemaVersion(this.db);
     if (version >= EXPECTED_SCHEMA_VERSION) return false;
-    if (version >= 31 && EXPECTED_SCHEMA_VERSION === 42) {
+    if (version >= 31 && EXPECTED_SCHEMA_VERSION === 43) {
       this.runInTransaction(() => {
         if (version === 31) this.db.run(artifactAuditPageIndexSql);
         if (version < 33) {
@@ -445,6 +446,7 @@ export class CorptieStore {
           retireAssistantRoleType({ db: this.db, selectAll: this.selectAll.bind(this),
             selectOne: this.selectOne.bind(this), dropColumnIfExists: this.dropColumnIfExists.bind(this) }));
         migrateDispatchReceipts(this.db, this.ensureColumn.bind(this));
+        if (version < 43) this.db.run(projectGitBindingSchemaSql);
         writeSchemaVersion(this.db);
       });
       return true;

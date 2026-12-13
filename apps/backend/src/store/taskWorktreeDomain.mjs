@@ -81,6 +81,7 @@ class TaskWorktreeDatabase {
       JOIN project_session_startup_receipts r ON r.startup_operation_id=o.startup_operation_id
       WHERE o.startup_operation_id=? AND o.state='ready'`, [binding.startup_operation_id]);
     if (!inventory || inventory.availability !== "available" || inventory.isMain
+      || this.store.selectOne("SELECT 1 FROM project_git_bindings WHERE worktree_id=?", [inventory.worktreeId])
       || inventory.repositoryId !== binding.repository_id || !proof || proof.task_id !== taskId
       || proof.worktree_id !== inventory.worktreeId || proof.repository_id !== binding.repository_id
       || this.store.getTaskWorkspaceContext(task)?.repository?.id !== binding.repository_id) {

@@ -1,3 +1,4 @@
+import { projectGitHandlers } from "./projectGitDomain.mjs";
 import {CollaborationCore} from "../collaboration/collaborationCore.mjs";
 // 实体层应用服务：Project / Task / 依赖 DAG（15 Phase 1，净新增）
 //
@@ -34,8 +35,8 @@ class ProjectTaskDatabaseService {
 
   // Internal metadata primitive for legacy fixtures/domain setup. Transports
   // must use ProjectInitializationService; this is not a product create command.
-  createProject(input = {}) {
-    const normalized = validateProjectInput(input, "create");
+  createProject(input = {}, options = {}) {
+    const normalized = validateProjectInput(input, "create", options);
     const workspace = normalized.workspaceId ? this.store.getWorkspace(normalized.workspaceId) : null;
     if (workspace?.location?.transport === "ssh" && workspace.location.executionSupported !== true) {
       const error = new Error("SSH Workspace execution has not been verified. Its configuration is saved, but a Project cannot execute in it yet.");
@@ -52,7 +53,7 @@ class ProjectTaskDatabaseService {
         return existing;
       }
     }
-    const project = this.store.runInTransaction(() => this.store.createProject(normalized));
+    const project = this.store.runInTransaction(() => this.store.createProject(normalized, options));
     return this.emit("ProjectChanged", project, "created");
   }
 
@@ -335,7 +336,12 @@ export const projectTaskDomainHandlers=Object.freeze({
   projectTaskCreateProject(store, input, options = {}) {
     let notify = false;
     const service = new ProjectTaskDatabaseService({ store, onEntityChanged: () => { notify = true; } });
-    const entity = service.createProject(input);
+    const entity = store.runInTransaction(() => {
+      const created = service.createProject(input, options);
+      if (!options.gitBinding || !notify) return created;
+      projectGitHandlers.registerProjectGitBinding(store, { ...options.gitBinding, projectId: created.id });
+      return store.getProject(created.id);
+    });
     return options.includeCreationStatus ? { entity, notify } : entity;
   },
   projectTaskListProjects(store,...args) { return new ProjectTaskDatabaseService({store}).listProjects(...args); },

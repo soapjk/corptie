@@ -405,3 +405,226 @@ test("rollback failure is explicit and records recovery identities instead of is
   assert.equal(f.store.selectAll("SELECT * FROM platform_admin_operations").length, 0);
   assert.ok((await stat(f.root)).isDirectory());
 });
+
+const sshOwner = { deviceId: "device:branch", sshWorkspace: true };
+const desktopOwner = { kind: "local_user", principalId: "principal" };
+
+async function maintenanceFixture(t, options) {
+  const f = await fixture(t, options);
+  const root = join(f.directory, "2.product-core");
+  await mkdir(root);
+  const git = async (...args) => (await run("git", ["-C", root, "-c", "user.name=Corptie tests",
+    "-c", "user.email=tests@localhost", ...args])).stdout.trim();
+  await git("init", "-b", "main");
+  await git("commit", "--allow-empty", "-m", "base");
+  await git("branch", "develop");
+  await git("branch", "release/2.0");
+  const head = await git("rev-parse", "HEAD");
+  const create = (id, maintenance, extra={}) => f.initialization.createForClient({
+    id, directoryPath:root, contributorAgentIds:[f.agent.agentId], maintenance, ...extra
+  }, { identity:sshOwner });
+  const api = (action, body, who=desktopOwner) => f.initialization.git.handle(action,body,who);
+  return { ...f, root, head, git, create, api, port:f.initialization.store };
+}
+
+test("project names use the Git repository, a plain directory or the user's override, with exclusive branch ownership", async t => {
+  const f = await maintenanceFixture(t);
+  const options = await f.api("options",{directoryPath:f.root},sshOwner);
+  assert.equal(options.currentBranch,"main");
+  assert.equal(options.defaultName,"2.product-core");
+  assert.ok(options.branches.some(row=>row.name==="develop" && row.headOid===f.head));
+  assert.equal(f.store.listWorkspaces().length,0);
+  const selection = {mode:"local",branch:"develop",expectedHead:f.head};
+  const first = await f.create("work:develop",selection,{name:"   "});
+  const second = await f.create("work:stable",{mode:"local",branch:"release/2.0"});
+  assert.equal(first.name,options.defaultName);
+  assert.equal(second.name,first.name);
+  assert.equal(first.maintenanceBranch,"develop");
+  assert.equal(second.maintenanceBranch,"release/2.0");
+  assert.equal(first.repository.id,second.repository.id);
+  assert.notEqual(first.directory,second.directory);
+  const target = await f.port.getProjectGitBinding(second.id);
+  assert.deepEqual(await f.port.otherProjectWorktrees(first.id,first.repository.id),[target.worktreeId]);
+  assert.throws(()=>f.store.beginWorkspaceTransition({logicalSessionId:first.projectChat.logicalSessionId,
+    transitionId:"transition:outside",targetWorktreeId:target.worktreeId,
+    sourceRoutingVersion:f.store.getLogicalSession(first.projectChat.logicalSessionId).routingVersion}),
+    error=>["PROJECT_BINDING_CHANGED","WORKSPACE_OUTSIDE_PROJECT"].includes(error.code));
+  assert.notEqual(first.projectChat.sessionId,second.projectChat.sessionId);
+  assert.equal((await f.port.getGitRepositoryForWorkspace(first.workspaceId)).id,first.repository.id);
+  assert.equal((await f.api("options",{projectId:first.id})).branches.find(row=>row.name==="release/2.0").owner,second.id);
+  assert.equal((await f.create(first.id,selection)).id,first.id);
+  await assert.rejects(f.create("work:duplicate",selection),{code:"PROJECT_BRANCH_IN_USE"});
+  await assert.rejects(f.create(first.id,{...selection,branch:"main"}),{code:"ENTITY_CREATION_CONFLICT"});
+  await assert.rejects(f.create("work:reserved",{mode:"create",base:"main",branch:"task/x"}),{code:"INVALID_BRANCH"});
+  const named = await f.create("work:main",{mode:"local",branch:"main"},{name:"Product"});
+  assert.equal(named.directory,f.root);
+  assert.equal(named.name,"Product");
+  assert.equal(await f.git("branch","--show-current"),"main");
+  const plain = join(f.directory,"Plain.folder");
+  await mkdir(plain);
+  const plainProject = await f.create("work:plain",undefined,{directoryPath:plain});
+  assert.equal(plainProject.name,"Plain.folder");
+  assert.equal(plainProject.repository,null);
+  assert.equal(f.launches.length,4);
+});
+
+test("switch previews are read-only, principal-bound and invalidate stale plans without changing other projects or task files", async t => {
+  const f = await maintenanceFixture(t);
+  const first = await f.create("work:develop",{mode:"local",branch:"develop"});
+  const stable = await f.create("work:stable",{mode:"local",branch:"release/2.0"});
+  const before = await f.port.getProjectGitBinding(first.id);
+  const other = await f.port.getProjectGitBinding(stable.id);
+  const command = {projectId:first.id,maintenance:{mode:"create",branch:"next",base:"develop",expectedHead:f.head}};
+  const transitions = [];
+  f.initialization.git.transitionRuntime = async () => ({ manager:{
+    async switchWorkspace({logicalSessionId,targetWorktreeId}) {
+      transitions.push(logicalSessionId);
+      const path = f.store.getGitWorktree(targetWorktreeId).canonicalPath;
+      f.store.db.run("UPDATE provider_thread_bindings SET bound_cwd=?,worktree_id=? WHERE logical_session_id=? AND state='active'",
+        [path,targetWorktreeId,logicalSessionId]);
+      f.store.db.run("UPDATE logical_sessions SET active_workspace_id=?,routing_version=routing_version+1 WHERE logical_session_id=?",
+        [targetWorktreeId,logicalSessionId]);
+    }
+  }});
+  await writeFile(join(first.directory,"uncommitted.txt"),"keep me");
+  const stale = await f.api("switch-preview",command);
+  assert.equal(stale.from,"develop");
+  assert.equal(stale.to,"next");
+  assert.equal(stale.sessionCount,1);
+  assert.equal(await f.git("branch","--list","next"),"");
+  assert.deepEqual(await f.port.getProjectGitBinding(first.id),before);
+  await assert.rejects(f.api("switch",{...command,previewId:stale.previewId,requestId:"wrong-user"},sshOwner),
+    {code:"PREVIEW_EXPIRED"});
+  const timestamp = new Date().toISOString();
+  f.store.db.run("INSERT INTO worktree_integration_jobs(id,repository_id,status,phase,plan_fingerprint,details_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+    ["job:pending",before.repositoryId,"awaiting_confirmation","preview","old",
+      JSON.stringify({plan:{targetWorktreeId:before.worktreeId}}),timestamp,timestamp]);
+  await assert.rejects(f.api("switch",{...command,previewId:stale.previewId,requestId:"stale"}),
+    {code:"PROJECT_BINDING_CHANGED"});
+  const preview = await f.api("switch-preview",command);
+  assert.equal(preview.planCount,1);
+  const confirmation = {...command,previewId:preview.previewId,requestId:"switch-one"};
+  const result = await f.api("switch",confirmation);
+  assert.equal(result.ok,true);
+  assert.deepEqual(await f.api("switch",confirmation),result);
+  assert.deepEqual(transitions,[first.projectChat.logicalSessionId]);
+  assert.equal(f.store.selectOne("SELECT status FROM worktree_integration_jobs WHERE id='job:pending'").status,"canceled");
+  const after = await f.port.getProjectGitBinding(first.id);
+  assert.equal(after.revision,before.revision+1);
+  assert.equal(after.branchName,"next");
+  assert.equal(await f.port.getWorktreeProjectId(before.worktreeId),null);
+  assert.equal(await f.port.getWorktreeProjectId(after.worktreeId),first.id);
+  assert.equal(await readFile(join(first.directory,"uncommitted.txt"),"utf8"),"keep me");
+  assert.equal(await f.git("rev-parse","refs/heads/next"),f.head);
+  assert.equal(await f.git("branch","--show-current"),"main");
+  assert.deepEqual(await f.port.getProjectGitBinding(stable.id),other);
+  assert.deepEqual(await f.port.listProjectBranchChanges(),[]);
+});
+
+test("provider transition failure restores the previous project and keeps the original working copy", async t => {
+  const f = await maintenanceFixture(t);
+  const project = await f.create("work:develop",{mode:"local",branch:"develop"});
+  const previousWorkspaces = f.store.listWorkspaces().length;
+  const command = {projectId:project.id,maintenance:{mode:"create",branch:"next",base:"develop"}};
+  f.initialization.git.transitionRuntime = async () => ({manager:{async switchWorkspace(){ throw new Error("offline"); }}});
+  const preview = await f.api("switch-preview",command);
+  await assert.rejects(f.api("switch",{...command,previewId:preview.previewId,requestId:"switch-offline"}),/offline/);
+  assert.equal((await f.port.getProjectGitBinding(project.id)).status,"ready");
+  assert.equal(f.store.getProject(project.id).workspaceId,project.workspaceId);
+  assert.equal(f.store.listWorkspaces().length,previousWorkspaces);
+  assert.deepEqual(await f.port.listProjectBranchChanges(),[]);
+  assert.equal(await f.git("branch","--list","next"),"");
+});
+
+test("remote tracking and explicitly confirmed creation use a local bare remote, never update another branch", async t => {
+  const f = await maintenanceFixture(t);
+  const remote = join(f.directory,"origin.git");
+  await run("git",["init","--bare",remote]);
+  await f.git("remote","add","origin",remote);
+  await f.git("push","origin","main:refs/heads/release/3");
+  const tracked = await f.create("work:track",{mode:"remote",remote:"origin",remoteBranch:"release/3",branch:"release/3"});
+  assert.equal(tracked.maintenanceBranch,"release/3");
+  assert.equal(await f.git("rev-parse","--symbolic-full-name","release/3@{upstream}"),"refs/remotes/origin/release/3");
+  const publishing = {mode:"publish",remote:"origin",branch:"preview",base:"main",expectedHead:f.head};
+  await assert.rejects(f.create("work:publish",publishing),{code:"PUBLISH_CONFIRMATION_REQUIRED"});
+  assert.equal(await f.git("branch","--list","preview"),"");
+  const published = await f.create("work:publish",{...publishing,confirmPublish:true});
+  assert.equal(published.maintenanceBranch,"preview");
+  assert.equal(await f.git("rev-parse","--symbolic-full-name","preview@{upstream}"),"refs/remotes/origin/preview");
+  assert.deepEqual((await f.git("ls-remote","--heads","origin")).split("\n").map(line=>line.split("\t")[1]),
+    ["refs/heads/preview","refs/heads/release/3"]);
+});
+
+test("legacy migration binds a verified checkout once and refuses to silently follow an external branch change", async t => {
+  const f = await maintenanceFixture(t);
+  const project = await f.create("work:legacy",undefined);
+  f.store.db.run("DELETE FROM project_git_bindings WHERE project_id=?",[project.id]);
+  await f.initialization.git.initialize();
+  const bound = await f.port.getProjectGitBinding(project.id);
+  assert.equal(bound.branchName,"main");
+  await f.git("switch","develop");
+  await f.initialization.git.initialize();
+  assert.deepEqual(await f.port.getProjectGitBinding(project.id),bound);
+  await assert.rejects(f.initialization.verify(project),{code:"PROJECT_REPOSITORY_CHANGED"});
+});
+
+test("real project bindings authorize a manual selective backport to exactly one project", async t => {
+  const f = await maintenanceFixture(t);
+  await f.git("config","user.name","Test");
+  await f.git("config","user.email","test@localhost");
+  const source = await f.create("work:source",{mode:"local",branch:"develop"});
+  const target = await f.create("work:target",{mode:"local",branch:"release/2.0"});
+  const unrelated = await f.create("work:third",{mode:"local",branch:"main"});
+  const apply = async (file, message) => {
+    await writeFile(join(source.directory,file),message+"\n");
+    await run("git",["-C",source.directory,"add","--",file]);
+    await run("git",["-C",source.directory,"commit","-m",message]);
+    return f.git("rev-parse","develop");
+  };
+  const fix = await apply("fix.js","fix");
+  const latest = await apply("feature.js","feature");
+  const command = {projectId:source.id,sourceBranch:"develop",targetBranch:"release/2.0",mode:"cherry-pick"};
+  const choices = await f.api("port-preview",command);
+  assert.deepEqual(choices.commits.map(row=>row.oid),[fix,latest]);
+  const body = {...command,commits:[fix]};
+  const preview = await f.api("port-preview",body);
+  assert.deepEqual(preview.files,["fix.js"]);
+  const args = {...body,previewId:preview.previewId,requestId:"backport-1"};
+  assert.equal((await f.api("port",args)).ok,true);
+  assert.equal((await f.api("port",args)).ok,true);
+  assert.equal(await readFile(join(target.directory,"fix.js"),"utf8"),"fix\n");
+  await assert.rejects(stat(join(target.directory,"feature.js")),{code:"ENOENT"});
+  assert.equal(await f.git("rev-parse","main"),f.head);
+  assert.equal(await f.git("rev-parse","develop"),latest);
+  assert.equal((await f.port.getProjectGitBinding(unrelated.id)).branchName,"main");
+  const owner = await f.port.getProjectGitBinding(source.id);
+  assert.deepEqual((await f.port.readMarkdownCommitOwners(owner.repositoryId,owner.worktreeId)).map(row=>row.projectId),[source.id]);
+});
+
+test("a linked root must stay within the device grant, while authorized selection preserves its directory", async t => {
+  const f = await maintenanceFixture(t);
+  const linked = join(f.directory,"linked");
+  await f.git("worktree","add","--",linked,"develop");
+  await f.port.setRuntimeState("client-project-directory-roots",{roots:[linked]});
+  await assert.rejects(f.api("options",{directoryPath:linked},{deviceId:"restricted"}),{code:"DIRECTORY_OUTSIDE_ROOT"});
+  const project = await f.create("work:linked",{mode:"local",branch:"develop"},{directoryPath:linked});
+  assert.equal(project.directory,linked);
+  assert.equal(project.name,"2.product-core");
+  assert.equal(project.maintenanceBranch,"develop");
+});
+
+test("new remote refs require an explicit refresh and cannot be replaced by create-only publication", async t => {
+  const f = await maintenanceFixture(t);
+  const remote = join(f.directory,"bare.git");
+  await run("git",["clone","--bare","--",f.root,remote]);
+  await f.git("remote","add","origin",remote);
+  const input = {directoryPath:f.root};
+  assert.deepEqual((await f.api("options",input,sshOwner)).remoteBranches,[]);
+  const updated = await f.api("refresh",{...input,remote:"origin"},sshOwner);
+  assert.ok(updated.remoteBranches.includes("origin/develop"));
+  await run("git",["-C",remote,"branch","taken","main"]);
+  await assert.rejects(f.create("work:taken",{mode:"publish",remote:"origin",branch:"taken",base:"main",confirmPublish:true}),
+    {code:"BRANCH_COLLISION"});
+  assert.equal(await f.git("branch","--list","taken"),"");
+  assert.equal(f.store.listProjects().length,0);
+});

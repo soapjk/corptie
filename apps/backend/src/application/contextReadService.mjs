@@ -226,6 +226,7 @@ export class ContextReadService {
   #project(id) { return this.store.getProject(id) ?? missing("project"); }
   #projectOverview(project) { return { resourceType: "project", resourceId: project.id,
     title: bounded(project.name, 160), description: bounded(project.description, 1200), status: project.status,
+    ...(project.maintenanceBranch && {maintenanceBranch:project.maintenanceBranch}),
     profile: project.profile, tags: (project.tags ?? []).slice(0, 10).map((tag) => bounded(tag, 40)), workspaceId: project.workspaceId,
     updatedAt: project.updatedAt }; }
 

@@ -24,7 +24,7 @@ export function readGitArtifactPromotionReceipts(store,p0,p1,p2) { return store.
         JOIN artifact_versions v ON v.artifact_id=p.artifact_id AND v.version=p.version
         WHERE p.repository_path=? AND p.target_path=? AND p.content_hash=?`,[p0,p1,p2]); }
 export function readWorktreeDeliveryOwner(store,p0) { return store.selectOne("SELECT 1 FROM task_delivery_worktrees WHERE worktree_id=? LIMIT 1",[p0]); }
-export function readWorktreeDeliveryOwnerForRemoval(store,p0) { return store.selectOne("SELECT 1 FROM task_delivery_worktrees WHERE worktree_id=? LIMIT 1",[p0]); }
+export function readWorktreeDeliveryOwnerForRemoval(store,p0) { return store.selectOne("SELECT 1 FROM task_delivery_worktrees WHERE worktree_id=? UNION ALL SELECT 1 FROM project_git_bindings WHERE worktree_id=? LIMIT 1",[p0,p0]); }
 export function readGitRepositoryForPath(store,p0,p1) { return store.selectOne("SELECT repository_id FROM git_worktrees WHERE path=? OR canonical_path=? LIMIT 1",[p0,p1]); }
 export function readConflictDecisionWait(store, taskId, sessionId, instructionId) {
   if (!taskId || !sessionId || !instructionId) return null;

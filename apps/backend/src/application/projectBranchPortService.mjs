@@ -126,7 +126,7 @@ export class ProjectBranchPortService {
     } catch (error) { throw asPortError(error); }
   }
 
-  async execute(input) {
+  async execute(input, authorize = async () => {}) {
     try {
       const request = selection(input);
       const { requestId, previewId } = input;
@@ -140,13 +140,13 @@ export class ProjectBranchPortService {
         if (running.fingerprint !== fingerprint) throw reused();
         return await running.promise;
       }
-      const promise = this.#execute(request, previewId, key, fingerprint).finally(() => this.inFlight.delete(key));
+      const promise = this.#execute(request, previewId, key, fingerprint, authorize).finally(() => this.inFlight.delete(key));
       this.inFlight.set(key, { fingerprint, promise });
       return await promise;
     } catch (error) { throw asPortError(error); }
   }
 
-  async #execute(request, previewId, key, fingerprint) {
+  async #execute(request, previewId, key, fingerprint, authorize) {
     const receipt = await this.store.getRuntimeState(key);
     if (receipt && receipt.fingerprint !== fingerprint) throw reused();
     if (receipt?.state === "completed") return success();
@@ -191,7 +191,10 @@ export class ProjectBranchPortService {
         await this.store.setRuntimeState(key, { state: "prepared", fingerprint, scopeHash,
           repositoryId, targetWorktreeId: target.worktreeId, head });
       }
-      await publishPort(this.store, target, head, async () => assertWritable(this.store, await currentScope()));
+      await publishPort(this.store, target, head, async () => {
+        await assertWritable(this.store, await currentScope());
+        await authorize();
+      });
       return finish();
     }));
   }

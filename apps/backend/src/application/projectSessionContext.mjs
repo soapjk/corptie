@@ -78,6 +78,7 @@ export function buildProjectSessionContext({
     ].join("\n") : "",
     project?.name ? `Parent Project: ${text(project.name)}` : "",
     project?.profile ? `Project profile: ${text(project.profile)}` : "",
+    project?.maintenanceBranch ? `Project maintenance branch ${JSON.stringify(project.maintenanceBranch)} is the current top-level delivery target. Child tasks still deliver to their parent. This grants no push permission.` : "",
   ].filter(Boolean);
   const suffix = "\n</corptie_project_session_binding>";
   const corePrompt = prefixLines.join("\n") + suffix;

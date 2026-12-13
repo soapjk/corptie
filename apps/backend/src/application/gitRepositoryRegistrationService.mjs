@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { realpath, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { createScopedGitWorkspaceSnapshot } from "../utils/gitWorktreeInventory.mjs";
+import { createScopedGitWorkspaceSnapshot, inspectGitWorkspace } from "../utils/gitWorktreeInventory.mjs";
 import { cleanupArtifactCommitHook } from "../runtime/artifactCommitHook.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -104,11 +104,15 @@ export async function registerWorkspace({
       initializeIfNeeded: initializeGit,
       store
     });
-    return {
-      workspace: await store.getWorkspace(repository.workspaceId),
-      repository,
-      gitCapability: "ready"
-    };
+    let workspace = await store.getWorkspace(repository.workspaceId);
+    if ((workspace?.canonicalRootPath ?? workspace?.rootPath) !== canonicalRootPath) {
+      const selected = await inspectGitWorkspace(canonicalRootPath);
+      if (selected.repositoryId !== repository.id || selected.canonicalPath !== canonicalRootPath || selected.isMain)
+        throw new GitRepositoryRegistrationError("PROJECT_REPOSITORY_ROOT_REQUIRED", "请选择 Git 工作树的根目录。");
+      workspace = (await store.listWorkspaces()).find(item => item.canonicalRootPath === canonicalRootPath)
+        ?? await store.createWorkspace({kind:"linkedLocal",ownership:"userManaged",rootPath:canonicalRootPath,canonicalRootPath,status:"ready"});
+    }
+    return { workspace, repository, gitCapability: "ready" };
   } catch (error) {
     if (error?.code !== "NOT_A_GIT_REPOSITORY" || initializeGit) throw error;
   }

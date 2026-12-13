@@ -43,6 +43,10 @@ test("Cloud peer uses read and workspace grants through SSH, with target-side re
   t.after(() => rm(root, { recursive: true, force: true }));
   const a = await host({ readAPI: { list: async (kind, params) => ({ items: ["A"], cursor: params.get("cursor") }) },
     sessionAPI: {
+      entityCommands: { projectGit: async (action, input, identity, authenticate) => {
+        assert.equal(identity.deviceId,authenticate().deviceId);
+        return {schemaVersion:1,action,branch:input.maintenance?.branch};
+      }},
       projectCreationOptions(identity) {
         return clientProjectCreationOptions({ store: this.store, entityCommands: this }, identity);
       },
@@ -105,6 +109,7 @@ test("Cloud peer uses read and workspace grants through SSH, with target-side re
   assert.equal((await mac.call(path, {}, phone)).status, 405);
   assert.equal((await mac.call(path + "/browse-directory", {}, phone)).body.path, root);
   assert.equal((await mac.call(path + "/browse-directory", { path: "/" }, phone)).status, 403);
+  assert.notEqual((await mac.call(path+"/git/switch",{},phone)).status,200);
   reachable = false;
   assert.equal((await mac.call("/internal/client-devices/unshare-host", { deviceId, hostId })).body.targetConfirmed, false);
   assert.equal((await mac.call(path, undefined, phone)).status, 403);
@@ -138,6 +143,12 @@ test("Cloud peer uses read and workspace grants through SSH, with target-side re
   assert.equal((await mac.call(path, undefined, "desktop")).status, 200);
   assert.deepEqual((await mac.call(path + "/create", undefined, "desktop")).body.directoryRoots, ["/"]);
   assert.deepEqual((await mac.call(`/client/v1/hosts/${hostId}/api/client/v1/settings/project-directories`, undefined, "desktop")).body.roots, ["/"]);
+  for (const action of ["options","refresh","switch-preview","switch","port-preview","port"]) {
+    const routed = await mac.call(path+"/git/"+action,{maintenance:{branch:"develop"}},"desktop");
+    assert.equal(routed.status,200);
+    assert.deepEqual(routed.body,{schemaVersion:1,action,branch:"develop"});
+  }
+  assert.equal((await mac.call(path+"/git/unknown",{},"desktop")).status,403);
   const outside = await mac.call(path + "/browse-directory", { path: "/" }, "desktop");
   assert.equal(outside.status, 200);
   assert.equal(outside.body.path, "/");

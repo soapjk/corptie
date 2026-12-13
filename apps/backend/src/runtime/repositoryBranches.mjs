@@ -38,22 +38,35 @@ export class RepositoryBranches {
     }
   }
 
-  async #inventory(root) {
+  async projectInventory(anchor) {
+    // A picker only needs refs and checkout ownership, not reachability.
+    return this.#inventory(anchor, true);
+  }
+
+  async #inventory(root, forProject = false) {
+    // Computing upstream:track walks history for each branch. The project picker
+    // only needs the upstream ref to detect duplicate maintenance directions.
+    const format = forProject ? "%(refname)%00%(objectname)%00%(upstream)%00%00%00%00%(symref)"
+      : fields.map(field => "%(" + field + ")").join("%00");
     const [rows, trees, remotes, fetchStat] = await Promise.all([
-      this.#command(root.path, ["for-each-ref", "--sort=refname", "--format=" + fields.map(field => "%(" + field + ")").join("%00"), "refs/heads", "refs/remotes"]),
+      this.#command(root.path, ["for-each-ref", "--sort=refname", "--format=" + format, "refs/heads", "refs/remotes"]),
       listGitWorktrees(root.path, { execFile: this.git.execFile }),
       this.#command(root.path, ["remote"]),
       stat(resolve(root.gitDirCanonicalPath, "FETCH_HEAD")).catch(error => { if (error.code !== "ENOENT") throw error; })
     ]);
     const main = trees[0];
-    const pending = new Set(main?.headOid ? (await this.#command(root.path,
+    const pending = new Set(!forProject && main?.headOid ? (await this.#command(root.path,
       ["for-each-ref", "--no-merged=" + main.headOid, "--format=%(refname)", "refs/heads"])).trimEnd().split("\n") : []);
     const paths = new Map(trees.filter(tree => tree.branchRef).map(tree => [tree.branchRef, tree.path]));
-    const remoteBranches = [], branches = [];
+    const remoteBranches = [], branches = [], remoteTips = {};
     for (const row of rows.trimEnd().split("\n").filter(Boolean)) {
       const [ref, headOid, upstreamRef, remote, remoteRef, track, symref] = row.split("\0");
       if (ref.startsWith(remotePrefix)) {
-        if (!symref) remoteBranches.push(ref.slice(remotePrefix.length));
+        if (!symref) {
+          const name = ref.slice(remotePrefix.length);
+          remoteBranches.push(name);
+          remoteTips[name] = headOid;
+        }
         continue;
       }
       const ahead = upstreamRef && track !== "gone" ? Number(track.match(/ahead (\d+)/u)?.[1] ?? 0) : null;
@@ -65,7 +78,7 @@ export class RepositoryBranches {
         remote: remote || null, upstreamGone: status === "gone", ahead, behind, status,
         upstreamRef: upstreamRef || null, remoteRef: remoteRef || null });
     }
-    return { branches, remotes: remotes.trimEnd().split("\n").filter(Boolean), remoteBranches,
+    return { branches, ...(forProject && {remoteTips}), remotes: remotes.trimEnd().split("\n").filter(Boolean), remoteBranches,
       // This is Git’s FETCH_HEAD timestamp for the repository checkout used
       // by fetch/pull here. It is not a per-remote freshness guarantee.
       lastFetchAt: fetchStat?.mtime.toISOString() ?? null };
