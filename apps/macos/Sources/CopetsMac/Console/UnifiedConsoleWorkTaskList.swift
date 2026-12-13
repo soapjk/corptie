@@ -7,7 +7,7 @@ extension UnifiedConsoleView {
     var assistantSessionList: some View {
         List {
             if assistantSessionRows.isEmpty {
-                Text(L10n("No Assistant Sessions"))
+                Text(L10n("No Chats"))
                     .foregroundStyle(.secondary)
             } else {
                 ForEach(assistantSessionRows) { row in

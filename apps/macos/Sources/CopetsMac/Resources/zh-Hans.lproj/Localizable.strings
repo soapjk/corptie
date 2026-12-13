@@ -133,7 +133,7 @@
 "Service ID" = "服务 ID";
 "Session ID" = "会话 ID";
 "Session Management" = "会话管理";
-"Sessions you archive will appear here and can be restored at any time." = "手动归档的助手会话会显示在这里，并可随时恢复。";
+"Sessions you archive will appear here and can be restored at any time." = "手动归档的会话会显示在这里，并可随时恢复。";
 "Set as Future Default" = "设为今后的默认值";
 "Set Avatar" = "设置头像";
 "Storage" = "存储";
@@ -734,7 +734,6 @@
 "设置" = "设置";
 "暂无会话" = "暂无会话";
 "新建会话" = "新建会话";
-"新建会话（选择一个 Assistant）" = "新建会话（选择一个 Assistant）";
 "从左侧选择一个会话查看对话" = "从左侧选择一个会话查看对话";
 "会话详情" = "会话详情";
 "CorptieTask 详情" = "CorptieTask 详情";
@@ -743,10 +742,8 @@
 "角色名称" = "角色名称";
 "如：后端接口与数据库专家" = "如：后端接口与数据库专家";
 "独立贡献者（IC）" = "独立贡献者（IC）";
-"助手（Assistant）" = "助手（Assistant）";
 "高级选项" = "高级选项";
 "如：backend, api, database" = "如：backend, api, database";
-"留空则自动生成（助手为共享工作区，贡献者为持久化目录）" = "留空则自动生成（助手为共享工作区，贡献者为持久化目录）";
 "取消" = "取消";
 "创建" = "创建";
 "从已有角色继承（可选）" = "从已有角色继承（可选）";
@@ -754,8 +751,6 @@
 "预装 Skill" = "预装 Skill";
 "登记" = "登记";
 "尚未登记任何 Skill，点「登记」从本地目录或 Git 仓库添加。" = "尚未登记任何 Skill，点「登记」从本地目录或 Git 仓库添加。";
-"请先在角色管理页创建一个 Assistant 类角色。" = "请先在角色管理页创建一个 Assistant 类角色。";
-"选择一个 Assistant 开始对话" = "选择一个 Assistant 开始对话";
 "搜索角色名称" = "搜索角色名称";
 "新建角色" = "新建角色";
 "完成" = "完成";
@@ -818,7 +813,7 @@
 "已保存" = "已保存";
 "删除项目" = "删除项目";
 "编辑" = "编辑";
-"通过助手对话或快捷输入创建第一个项目" = "通过助手对话或快捷输入创建第一个项目";
+"通过聊天或快捷输入创建第一个项目" = "通过聊天或快捷输入创建第一个项目";
 "选择项目" = "选择项目";
 "选择工作项" = "选择工作项";
 "执行失败" = "执行失败";
@@ -864,6 +859,7 @@
 "Sessions" = "会话";
 "Session" = "会话";
 "Chat" = "聊天";
+"No Chats" = "暂无聊天";
 "归档 Task" = "归档 Task";
 "恢复 Task" = "恢复 Task";
 "查看归档 Task" = "查看归档 Task";
@@ -877,7 +873,6 @@
 "Completed" = "已完成";
 "Unknown Project" = "未知项目";
 "Awaiting Completion Approval" = "待确认完成";
-"Assistant" = "助手";
 "Independent Contributor" = "独立贡献者";
 "Available" = "可用";
 "Busy" = "忙碌";
@@ -1045,7 +1040,6 @@
 "Project Session" = "项目会话";
 "Session Type" = "会话类型";
 "No Sessions in This Category" = "此分类暂无会话";
-"Create an Assistant, Project, or Worker Session" = "新建助手、目标或项目会话";
 "讨论" = "讨论";
 "自动验收已通过" = "自动验收已通过";
 "人工验收未通过" = "人工验收未通过";
@@ -1852,7 +1846,6 @@
 "当前会话已不可用，图片未添加。" = "当前会话已不可用，图片未添加。";
 "图片导入失败（HTTP %d），请稍后重试。" = "图片导入失败（HTTP %d），请稍后重试。";
 
-"Hello, I'm your Corptie assistant" = "你好，我是你的 Corptie 助理";
 
 "Start with an idea" = "从一个想法开始";
 
@@ -1981,7 +1974,6 @@
 
 "Provider" = "执行引擎";
 
-"Platform managed" = "平台助手";
 
 "Available for chat and tasks" = "可用于聊天和任务";
 
@@ -2100,7 +2092,6 @@
 
 "New Task" = "新建 Task";
 
-"New Assistant Session" = "新建聊天";
 
 "无可用执行引擎，请检查设置" = "无可用执行引擎，请检查设置";
 

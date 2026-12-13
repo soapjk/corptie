@@ -108,7 +108,7 @@ struct PadControlView: View {
                     Section("描述") { Text(description).textSelection(.enabled) }
                 }
                 Section("信息") {
-                    if let type = item.kind ?? item.sourceType { LabeledContent("类型", value: type) }
+                    if let type = item.sourceType { LabeledContent("类型", value: type) }
                     if kind == .skills {
                         LabeledContent("安装方式", value: item.installationMode == "managed" ? "Corptie 托管安装" : "旧版来源引用")
                     }

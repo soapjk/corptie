@@ -42,7 +42,7 @@ enum SessionCategory: String, CaseIterable, Identifiable {
         switch self {
         case .worker: L10n("Worker")
         case .project: L10n("Project")
-        case .assistant: L10n("Assistant")
+        case .assistant: L10n("Chat")
         }
     }
 
@@ -50,7 +50,7 @@ enum SessionCategory: String, CaseIterable, Identifiable {
         switch self {
         case .worker: "hammer"
         case .project: "scope"
-        case .assistant: "sparkles"
+        case .assistant: "bubble.left.and.bubble.right"
         }
     }
 }
@@ -166,7 +166,7 @@ func makeSessionGroups(
     var groups = assistantOrder.map { key in
         SessionGroup(
             key: "assistant:\(key)",
-            title: agentsByID[key]?.name ?? L10n("Assistant Session"),
+            title: agentsByID[key]?.name ?? L10n("Chat"),
             rows: assistantRows[key] ?? []
         )
     }

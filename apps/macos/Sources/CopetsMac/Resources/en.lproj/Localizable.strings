@@ -19,7 +19,7 @@
 "English" = "English";
 "Simplified Chinese" = "Simplified Chinese";
 "Archived sessions are hidden from the main screen until you restore them." = "Archived sessions are hidden from the main screen until you restore them.";
-"Sessions you archive will appear here and can be restored at any time." = "Assistant Sessions you archive will appear here and can be restored at any time.";
+"Sessions you archive will appear here and can be restored at any time." = "Sessions you archive will appear here and can be restored at any time.";
 "Group by Project" = "Group by Project";
 "All" = "All";
 "No Grouping" = "No Grouping";
@@ -386,7 +386,6 @@
 "设置" = "Settings";
 "暂无会话" = "No Sessions";
 "新建会话" = "New Session";
-"新建会话（选择一个 Assistant）" = "New session (choose an Assistant)";
 "从左侧选择一个会话查看对话" = "Select a session from the sidebar to view the conversation";
 "会话详情" = "Session Details";
 "CorptieTask 详情" = "CorptieTask Details";
@@ -395,10 +394,8 @@
 "角色名称" = "Role Name";
 "如：后端接口与数据库专家" = "e.g. Backend API and database specialist";
 "独立贡献者（IC）" = "Independent Contributor (IC)";
-"助手（Assistant）" = "Assistant";
 "高级选项" = "Advanced Options";
 "如：backend, api, database" = "e.g. backend, api, database";
-"留空则自动生成（每个助手独立，贡献者为持久化目录）" = "Leave blank to generate automatically (isolated per Assistant, persistent directory for contributors)";
 "取消" = "Cancel";
 "创建" = "Create";
 "从已有角色继承（可选）" = "Inherit from an existing Role (optional)";
@@ -413,8 +410,6 @@
 "Git" = "Git";
 "Local" = "Local";
 "尚未登记任何 Skill，点「登记」从本地目录或 Git 仓库添加。" = "No Skills registered. Click Register to add one from a local directory or Git repository.";
-"请先在角色管理页创建一个 Assistant 类角色。" = "Create an Assistant Role in Role Management first.";
-"选择一个 Assistant 开始对话" = "Choose an Assistant to start a conversation";
 "搜索角色名称" = "Search Role names";
 "新建角色" = "New Role";
 "完成" = "Done";
@@ -477,7 +472,7 @@
 "已保存" = "Saved";
 "删除项目" = "Delete Project";
 "编辑" = "Edit";
-"通过助手对话或快捷输入创建第一个项目" = "Create your first Project through an Assistant conversation or quick input";
+"通过聊天或快捷输入创建第一个项目" = "Create your first project through chat or quick input";
 "选择项目" = "Select a Project";
 "选择工作项" = "Select a CorptieTask";
 "执行失败" = "Execution Failed";
@@ -522,6 +517,7 @@
 "Sessions" = "Sessions";
 "Session" = "Session";
 "Chat" = "Chat";
+"No Chats" = "No Chats";
 "归档 Task" = "Archive Task";
 "恢复 Task" = "Restore Task";
 "查看归档 Task" = "View Archived Tasks";
@@ -548,7 +544,6 @@
 "No Project" = "No Project";
 "Unknown Project" = "Unknown Project";
 "Awaiting Completion Approval" = "Awaiting Completion Approval";
-"Assistant" = "Assistant";
 "Independent Contributor" = "Independent Contributor";
 "Available" = "Available";
 "Busy" = "Busy";
@@ -639,7 +634,6 @@
 "Project Session" = "Project Session";
 "Session Type" = "Session Type";
 "No Sessions in This Category" = "No sessions in this category";
-"Create an Assistant, Project, or Worker Session" = "Create an Assistant, Project, or Worker Session";
 "讨论" = "Discuss";
 "自动验收已通过" = "Automated Acceptance Passed";
 "人工验收未通过" = "Manual Acceptance Rejected";
@@ -1579,7 +1573,6 @@
 "当前会话已不可用，图片未添加。" = "This Session is no longer available. The image was not added.";
 "图片导入失败（HTTP %d），请稍后重试。" = "Image import failed (HTTP %d). Try again later.";
 
-"Hello, I'm your Corptie assistant" = "Hello, I'm your Corptie assistant";
 
 "Start with an idea" = "Start with an idea";
 
@@ -1715,7 +1708,6 @@
 
 "Provider" = "Provider";
 
-"Platform managed" = "Platform assistant";
 
 "Available for chat and tasks" = "Available for chat and tasks";
 
@@ -1834,7 +1826,6 @@
 
 "New Task" = "New Task";
 
-"New Assistant Session" = "New Chat";
 
 "无可用执行引擎，请检查设置" = "No execution engine available. Check Settings.";
 

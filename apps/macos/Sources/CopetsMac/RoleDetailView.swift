@@ -198,17 +198,9 @@ struct RoleDetailView: View {
             Text(embedded ? draft.name : agent.name)
                 .multilineTextAlignment(embedded ? .center : .leading)
                 .font(.title3.bold())
-            HStack(spacing: 8) {
-                Text(kindLabel)
-                    .font(.caption)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(kindColor.opacity(0.15)))
-                    .foregroundStyle(kindColor)
-                Text(statusLabel)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            Text(statusLabel)
+                .font(.caption)
+                .foregroundStyle(.secondary)
             if agent.status == "unavailable", let reason = agent.statusReason, !reason.isEmpty {
                 Text(reason)
                     .font(.caption2)
@@ -238,45 +230,37 @@ struct RoleDetailView: View {
                     EntityNameValidationMessage(value: draft.name)
                 }
             }
-            if agent.isPlatformAssistant {
-                Text(L10n("这是 Corptie 内置的平台助手。它的提示词、Skill 和平台权限由应用管理，不能由用户修改。"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                field(L10n("描述")) {
-                    TextField(L10n("描述"), text: $draft.detail, axis: .vertical)
-                        .lineLimit(2...5)
-                        .accessibilityIdentifier("role-editor-description")
-                } trailing: {
-                    AgentAssistButton(fieldLabel: "描述", text: $draft.detail, selectedRoleId: $assistRoleId, context: "角色 名称：\(draft.name)")
+            field(L10n("描述")) {
+                TextField(L10n("描述"), text: $draft.detail, axis: .vertical)
+                    .lineLimit(2...5)
+                    .accessibilityIdentifier("role-editor-description")
+            } trailing: {
+                AgentAssistButton(fieldLabel: "描述", text: $draft.detail, selectedRoleId: $assistRoleId, context: "角色 名称：\(draft.name)")
+            }
+            field("System Prompt") {
+                TextEditor(text: $draft.systemPrompt)
+                    .font(.body)
+                    .frame(height: 80)
+                    .padding(6)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
+            } trailing: {
+                AgentAssistButton(fieldLabel: "System Prompt", text: $draft.systemPrompt, selectedRoleId: $assistRoleId, context: "角色 名称：\(draft.name)；描述：\(draft.detail)")
+            }
+            RoleInstalledSkillsView(
+                skills: client.skills,
+                selectedSkillIds: $draft.selectedSkillIds,
+                isEnabled: true,
+                onAdd: { showSkillPicker = true }
+            )
+            field("MCP") {
+                HStack {
+                    Text(L10n("Manage MCP assignments, tool permissions, and credentials for this role."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(L10n("Manage MCP")) { showMcpManager = true }
+                        .accessibilityIdentifier("role-manage-mcp")
                 }
-                field("System Prompt") {
-                    TextEditor(text: $draft.systemPrompt)
-                        .font(.body)
-                        .frame(height: 80)
-                        .padding(6)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
-                } trailing: {
-                    AgentAssistButton(fieldLabel: "System Prompt", text: $draft.systemPrompt, selectedRoleId: $assistRoleId, context: "角色 名称：\(draft.name)；描述：\(draft.detail)")
-                }
-                RoleInstalledSkillsView(
-                    skills: client.skills,
-                    selectedSkillIds: $draft.selectedSkillIds,
-                    isEnabled: true,
-                    onAdd: { showSkillPicker = true }
-                )
-                field("MCP") {
-                    HStack {
-                        Text(L10n("Manage MCP assignments, tool permissions, and credentials for this role."))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button(L10n("Manage MCP")) { showMcpManager = true }
-                            .accessibilityIdentifier("role-manage-mcp")
-                    }
-                }
-
             }
             if let saveError {
                 Text(saveError)
@@ -314,21 +298,13 @@ struct RoleDetailView: View {
                 Task {
                     isSaving = true
                     saveError = nil
-                    let updated: Role?
-                    if agent.isPlatformAssistant {
-                        updated = await client.updateRole(
-                            roleId: agent.roleId,
-                            name: draft.name == agent.name ? nil : draft.name
-                        )
-                    } else {
-                        updated = await client.updateRole(
-                            roleId: agent.roleId,
-                            name: draft.name == agent.name ? nil : draft.name,
-                            description: draft.detail,
-                            systemPrompt: draft.systemPrompt,
-                            skillIds: Array(draft.selectedSkillIds)
-                        )
-                    }
+                    let updated = await client.updateRole(
+                        roleId: agent.roleId,
+                        name: draft.name == agent.name ? nil : draft.name,
+                        description: draft.detail,
+                        systemPrompt: draft.systemPrompt,
+                        skillIds: Array(draft.selectedSkillIds)
+                    )
                     isSaving = false
                     if updated != nil {
                         close()
@@ -366,30 +342,18 @@ struct RoleDetailView: View {
     // MARK: - 删除（红色，底部）
 
     private var deleteButton: some View {
-        Group {
-            if !agent.isPlatformAssistant {
-                HStack {
-                    Spacer()
-                    Button {
-                        showDeleteConfirm = true
-                    } label: {
-                        Label(L10n("删除 角色"), systemImage: "trash")
-                            .foregroundStyle(.red)
-                    }
-                }
+        HStack {
+            Spacer()
+            Button {
+                showDeleteConfirm = true
+            } label: {
+                Label(L10n("删除 角色"), systemImage: "trash")
+                    .foregroundStyle(.red)
             }
         }
     }
 
     // MARK: - 辅助
-
-    private var kindLabel: String {
-        L10n(agent.isPlatformAssistant ? "Platform managed" : "Role")
-    }
-
-    private var kindColor: Color {
-        agent.isPlatformAssistant ? .purple : .blue
-    }
 
     private var statusLabel: String {
         switch agent.status {

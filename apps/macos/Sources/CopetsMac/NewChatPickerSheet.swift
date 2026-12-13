@@ -126,8 +126,8 @@ struct NewSessionCreationSheet: View {
             if let fixedAgent {
                 selectedRow(
                     title: fixedAgent.name,
-                    subtitle: L10n(fixedAgent.isPlatformAssistant ? "Platform managed" : "Available for chat and tasks"),
-                    systemImage: fixedAgent.isPlatformAssistant ? "sparkles" : "person.fill"
+                    subtitle: L10n("Available for chat and tasks"),
+                    systemImage: "person.fill"
                 )
             }
 
@@ -446,8 +446,8 @@ struct NewSessionCreationSheet: View {
 
     private func agentChoiceRow(_ agent: Role) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: agent.isPlatformAssistant ? "sparkles" : "person.fill")
-                .foregroundStyle(agent.isPlatformAssistant ? Color.accentColor : Color.blue)
+            Image(systemName: "person.fill")
+                .foregroundStyle(Color.blue)
                 .frame(width: 24)
             VStack(alignment: .leading, spacing: 2) {
                 Text(agent.name).font(.body.weight(.medium))

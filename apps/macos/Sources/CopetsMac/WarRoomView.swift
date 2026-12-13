@@ -304,7 +304,7 @@ struct WarRoomView: View {
             ContentUnavailableView(
                 L10n("No Projects"),
                 systemImage: "target",
-                description: Text(L10n("通过助手对话或快捷输入创建第一个项目"))
+                description: Text(L10n("通过聊天或快捷输入创建第一个项目"))
             )
         } else if selectedProjectId == WarRoomProjectScope.allSelectionId {
             CorptieTaskBoardView(

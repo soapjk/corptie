@@ -20,8 +20,8 @@ struct ConsoleProjectRail: View {
                 selectAssistantSpace()
             } label: {
                 consoleRailIcon(
-                    systemImage: "sparkles",
-                    label: L10n("Assistant"),
+                    systemImage: "bubble.left.and.bubble.right",
+                    label: L10n("Chat"),
                     isSelected: selectedProjectId == nil,
                     hasUnread: unreadSummary.hasUnreadAssistantSessions
                 )

@@ -1144,8 +1144,6 @@ struct CollaborationRole: Identifiable, Decodable, Equatable {
     let sessionName: String?
     let sessionId: String?
     let providerSessionId: String?
-    let role: String?
-    let roleKind: String?
     let systemPrompt: String?
     let currentSessionId: String?
     let currentProjectId: String?
@@ -1163,8 +1161,6 @@ struct CollaborationRole: Identifiable, Decodable, Equatable {
         case sessionName
         case sessionId
         case providerSessionId
-        case role
-        case roleKind = "agentKind"
         case systemPrompt
         case currentSessionId
         case currentProjectId
@@ -1187,8 +1183,6 @@ extension CollaborationRole {
         sessionName = try values.decodeIfPresent(String.self, forKey: .sessionName)
         sessionId = try values.decodeIfPresent(String.self, forKey: .sessionId)
         providerSessionId = try values.decodeIfPresent(String.self, forKey: .providerSessionId)
-        role = try values.decodeIfPresent(String.self, forKey: .role)
-        roleKind = try values.decodeIfPresent(String.self, forKey: .roleKind)
         systemPrompt = try values.decodeIfPresent(String.self, forKey: .systemPrompt)
         currentSessionId = try values.decodeIfPresent(String.self, forKey: .currentSessionId)
         currentProjectId = try values.decodeIfPresent(String.self, forKey: .currentProjectId)

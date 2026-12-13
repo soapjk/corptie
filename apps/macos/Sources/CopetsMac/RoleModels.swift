@@ -8,7 +8,6 @@ import CorptieConversation
 
 struct Role: Identifiable, Codable, Hashable {
     let roleId: String
-    var roleKind: String? = nil
     var name: String
     var description: String
     var status: String
@@ -29,11 +28,9 @@ struct Role: Identifiable, Codable, Hashable {
         return avatarPath
     }
 
-    var isPlatformAssistant: Bool { roleKind == "platformAssistant" || roleId == "assistant" }
     // Legacy transport names remain stable; business code uses Role.
     enum CodingKeys: String, CodingKey {
         case roleId = "agentId"
-        case roleKind = "agentKind"
         case name
         case description
         case status

@@ -37,10 +37,11 @@ struct AgentDetailPresentationTests {
             .appendingPathComponent("Sources/CopetsMac/RoleManagementView.swift")
         let source = try String(contentsOf: sourceURL, encoding: .utf8)
 
-        #expect(source.contains(".focusable()"))
-        #expect(source.contains(".onKeyPress(.return)"))
-        #expect(source.contains(".onKeyPress(.space)"))
-        #expect(source.contains(".accessibilityAction(named: Text(L10n(\"打开详情\")))"))
+        // The native Button supplies its default keyboard and VoiceOver actions.
+        #expect(source.contains("Button(action: onOpenDetail)"))
+        #expect(source.contains(".focused($focusedRoleID, equals: agent.id)"))
+        #expect(source.contains(#".accessibilityLabel(L10nFormat("Open details for %@", agent.name))"#))
+        #expect(source.contains(#".accessibilityIdentifier("role-detail-\(agent.id)")"#))
     }
 
     @Test("Agent management and Session creation do not branch on Assistant or Contributor roles")
@@ -59,6 +60,9 @@ struct AgentDetailPresentationTests {
         #expect(creation.contains("rows: client.roles"))
         #expect(creation.contains("case .worker: candidates = workerRoles"))
         #expect(!model.contains("var role: String"))
+        #expect(!model.contains("isPlatformAssistant"))
+        #expect(!model.contains("roleKind"))
+        #expect(!creation.contains("isPlatformAssistant"))
     }
 
     private func skill(id: String) -> Skill {

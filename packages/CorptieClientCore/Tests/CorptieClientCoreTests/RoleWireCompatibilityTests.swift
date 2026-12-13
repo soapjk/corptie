@@ -19,6 +19,13 @@ struct RoleWireCompatibilityTests {
         #expect(taskWire["mainRoleId"] == nil)
     }
 
+    @Test func roleInventoryIgnoresRetiredTypesAndPreservesOtherResourceMetadata() throws {
+        let wire = Data(#"[{"id":"agent:a","name":"Writer","kind":"platformAssistant"},{"id":"agent:a","name":"Writer"},{"id":"skill:a","name":"Read","sourceType":"local"}]"#.utf8)
+        let items = try JSONDecoder().decode([ClientControlItem].self, from: wire)
+        #expect(items[0] == items[1])
+        #expect(items[2].sourceType == "local")
+    }
+
     @Test func roleCollectionsDecodeOldOptionsAndKeepControlRouteStable() throws {
         let data = Data(#"{"agents":[{"id":"agent:stable","name":"Writer"}]}"#.utf8)
         let options = try JSONDecoder().decode(ClientProjectCreationOptions.self, from: data)

@@ -271,15 +271,10 @@ struct RoleRow: View {
                 .font(.caption.bold())
                 .foregroundStyle(.white)
                 .frame(width: 22, height: 22)
-                .background(avatarColor, in: Circle())
+                .background(Color.blue, in: Circle())
 
-            VStack(alignment: .leading, spacing: 1) {
-                Text(agent.name)
-                    .font(.callout)
-                Text(L10n(agent.isPlatformAssistant ? "Platform managed" : "Role"))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
+            Text(agent.name)
+                .font(.callout)
 
             Spacer()
 
@@ -292,10 +287,6 @@ struct RoleRow: View {
 
     private var avatarInitial: String {
         String(agent.name.prefix(1)).uppercased()
-    }
-
-    private var avatarColor: Color {
-        agent.isPlatformAssistant ? .accentColor : .blue
     }
 
     private var statusColor: Color {

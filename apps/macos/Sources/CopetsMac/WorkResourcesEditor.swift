@@ -197,7 +197,7 @@ struct ProjectResourcesEditor: View {
             } else {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(selectedRoles) { agent in
-                        resourceRow(label: agent.name, icon: agent.isPlatformAssistant ? "sparkles" : "person") {
+                        resourceRow(label: agent.name, icon: "person") {
                             contributorRoleIds.remove(agent.roleId)
                         }
                     }

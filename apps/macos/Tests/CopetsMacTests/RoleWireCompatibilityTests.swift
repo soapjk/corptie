@@ -4,14 +4,14 @@ import Testing
 
 struct RoleWireCompatibilityTests {
     @Test func roleDecodesLegacyAgentIdentityWithoutChangingListIdentity() throws {
-        let data = Data(#"{"agentId":"agent:stable","agentKind":"user","name":"Research","description":"Research role","status":"available","systemPrompt":"Be precise","capabilities":[],"createdAt":"2026-01-01","updatedAt":"2026-01-01"}"#.utf8)
+        let data = Data(#"{"agentId":"agent:stable","agentKind":"platformAssistant","name":"Research","description":"Research role","status":"available","systemPrompt":"Be precise","capabilities":[],"createdAt":"2026-01-01","updatedAt":"2026-01-01"}"#.utf8)
         let role = try JSONDecoder().decode(Role.self, from: data)
         #expect(role.roleId == "agent:stable")
         #expect(role.id == "agent:stable")
         let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(role)) as! [String: Any]
         #expect(encoded["agentId"] as? String == role.roleId)
         #expect(encoded["roleId"] == nil)
-        #expect(encoded["agentKind"] as? String == "user")
+        #expect(encoded["agentKind"] == nil)
     }
 
     @Test func legacySnapshotCollectionUsesOneRoleDictionary() throws {
@@ -36,7 +36,7 @@ struct ComputerUseWireCompatibilityTests {
         }
         #expect(try server("not_checked", 0, []).toolCountLabel == "工具数量待检测")
         #expect(try server("authentication_required", 0, []).toolCountLabel == "待填写凭证，工具尚未验证")
-        #expect(try server("authentication_required", 0, []).toolCheckLabel == "服务器要求鉴权（HTTP 401）")
+        #expect(try server("authentication_required", 0, []).toolCheckLabel == "待填写凭证，尚未验证工具列表")
         #expect(try server("not_checked", 0, []).toolCheckLabel == "尚未检测工具列表")
         #expect(try server("unavailable", 0, []).toolCountLabel == "工具数量尚未确认")
         #expect(try server("available", 3, ["js", "js_reset", "computer_use_status"]).toolCountLabel == "3 个工具")

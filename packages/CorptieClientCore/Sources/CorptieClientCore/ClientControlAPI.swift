@@ -11,7 +11,6 @@ public struct ClientControlItem: Decodable, Sendable, Identifiable, Equatable {
     public let name: String
     public let description: String?
     public let status: String?
-    public let kind: String?
     public let sourceType: String?
     public let installationMode: String?
     public let logicalSessionId: String?

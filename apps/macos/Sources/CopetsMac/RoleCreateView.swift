@@ -168,7 +168,7 @@ struct RoleCreateView: View {
                     HStack(spacing: 8) {
                         baseAgentChip(id: nil, label: "不继承", icon: "square.dashed")
                         ForEach(client.roles) { agent in
-                            baseAgentChip(id: agent.roleId, label: agent.name, icon: agent.isPlatformAssistant ? "sparkles" : "person.crop.circle")
+                            baseAgentChip(id: agent.roleId, label: agent.name, icon: "person.crop.circle")
                         }
                     }
                 }

@@ -9,7 +9,7 @@ import SwiftUI
                       searching: Bool = false) -> ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry> {
         let count = ConsoleChatPreviewPolicy.visibleCount(total: rows.count, showsAll: showsAll || searching)
         var entries = rows.prefix(count).map { ConsoleNativeOutlineEntry.session($0) }
-        if entries.isEmpty { entries = [.empty("assistant-empty", L10n("No Assistant Sessions"))] }
+        if entries.isEmpty { entries = [.empty("assistant-empty", L10n("No Chats"))] }
         if !searching, rows.count > 5 { entries.append(.moreChats) }
         return .init(id: "assistant", header: header, rows: entries, isExpanded: true,
             usesSectionStyle: true, allowsCollapse: false, showsDisclosureIndicator: false,

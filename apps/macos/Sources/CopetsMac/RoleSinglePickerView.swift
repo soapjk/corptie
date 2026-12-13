@@ -45,7 +45,7 @@ struct RoleSinglePickerView: View {
                     HStack(spacing: 8) {
                         Image(systemName: selectedId == agent.roleId ? "checkmark.circle.fill" : "circle")
                             .foregroundStyle(selectedId == agent.roleId ? Color.accentColor : Color.secondary)
-                        Label(agent.name, systemImage: agent.isPlatformAssistant ? "sparkles" : "person")
+                        Label(agent.name, systemImage: "person")
                         Spacer()
                     }
                     .contentShape(Rectangle())

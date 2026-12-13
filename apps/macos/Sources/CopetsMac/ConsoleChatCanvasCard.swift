@@ -22,8 +22,8 @@ struct ConsoleChatCanvasCard: View {
                 }
                 .buttonStyle(.plain).consoleHoverFeedback().focused($createFocused)
                 .opacity(isHovering || createFocused ? 1 : 0)
-                .accessibilityLabel(L10n("New Assistant Session"))
-                .help(L10n("New Assistant Session"))
+                .accessibilityLabel(L10n("New Chat"))
+                .help(L10n("New Chat"))
             }
             if sessions.isEmpty {
                 Text("暂无匹配的 Chat").font(.caption).foregroundStyle(.secondary)

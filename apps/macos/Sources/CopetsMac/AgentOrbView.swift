@@ -85,8 +85,8 @@ struct AgentOrbDemoView: View {
 
             HStack(spacing: 32) {
                 VStack(spacing: 8) {
-                    AgentOrbView(agent: Self.assistant, badgeCount: 3)
-                    Text("助手 · 角标 3")
+                    AgentOrbView(agent: Self.designer, badgeCount: 3)
+                    Text("设计师 · 角标 3")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -108,8 +108,8 @@ struct AgentOrbDemoView: View {
         .frame(width: 480, height: 240)
     }
 
-    static let assistant = Role(
-        roleId: "assistant", roleKind: "platformAssistant", name: "Corptie", description: "",
+    static let designer = Role(
+        roleId: "agent:designer", name: "设计师", description: "",
         status: "available", systemPrompt: "", capabilities: [],
         currentSessionId: nil, createdAt: "", updatedAt: ""
     )

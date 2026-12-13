@@ -55,7 +55,7 @@ struct ProjectCreateView: View {
         if remoteHost != nil { return remoteRoles }
         if let editedRoleIds { return editedRoleIds }
         let available = client.roles.filter { $0.status == "available" }
-        if let role = available.first(where: { $0.isPlatformAssistant }) ?? (available.count == 1 ? available.first : nil) {
+        if available.count == 1, let role = available.first {
             return [role.roleId]
         }
         return []
@@ -72,7 +72,7 @@ struct ProjectCreateView: View {
                     try Task.checkCancellation()
                     options = result
                     route = connection
-                    if let role = result.roles.first(where: { $0.id == "assistant" }) ?? result.roles.first {
+                    if result.roles.count == 1, let role = result.roles.first {
                         remoteRoles = [role.id]
                     }
                 } catch {

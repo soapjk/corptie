@@ -19,7 +19,7 @@ struct ConversationWelcomeView: View {
     }
 
     var body: some View {
-        ConversationWelcomeContent(title: L10n(isAssistant ? "Hello, I'm your Corptie assistant" : "Start with an idea"),
+        ConversationWelcomeContent(title: L10n("Start with an idea"),
             subtitle: subtitle,
             symbol: isAssistant ? "bubble.left.and.bubble.right" : "text.bubble",
             emphasizesSubtitle: isAssistant && isFirstRunAssistant)

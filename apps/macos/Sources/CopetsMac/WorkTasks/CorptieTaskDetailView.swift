@@ -375,11 +375,11 @@ struct CorptieTaskDetailView: View {
                     showAgentSwitch = true
                 } label: {
                     HStack(spacing: 7) {
-                        Image(systemName: currentAgent?.isPlatformAssistant == true ? "sparkles" : "person.fill")
+                        Image(systemName: "person.fill")
                             .font(.system(size: 9, weight: .semibold))
                             .foregroundStyle(.white)
                             .frame(width: 22, height: 22)
-                            .background(currentAgent?.isPlatformAssistant == true ? Color.accentColor : Color.blue, in: Circle())
+                            .background(Color.blue, in: Circle())
                         Text(currentAgent?.name ?? L10n("Select a Role"))
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(currentAgent == nil ? .secondary : .primary)
