@@ -1,4 +1,5 @@
 import { isDescendant } from "../domain/sessionAuthorization.mjs";
+import { closeoutPolicy, latestWorkDispatch } from "./storedDispatchRequest.mjs";
 import { isMainThread } from "node:worker_threads";
 import { childManagementRelation } from "../application/childManagementRoute.mjs";
 import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
@@ -68,6 +69,7 @@ export class CoordinationShadowDatabaseService {
     if (!row) return;
     if (row.mailbox_message_id) { this.reconcileMailbox(mailbox, row.main_session_id); return; }
     const target = this.mailboxRecipient(row.main_session_id);
+    if (!target.sessionId) return; // pendingRequests retries this row after recovery.
     this.store.runInTransaction(() => {
       const message = mailbox.receiveEvent({ recipientSessionId: target.sessionId, sourceType: "background", sourceId: requestId,
         intent: "response_required", priority: 50, idempotencyKey: requestId, body: row.body,
@@ -170,11 +172,9 @@ export class CoordinationShadowDatabaseService {
 
 
   mailboxRecipient(mainId) {
-    const address = this.store.selectOne(`SELECT l.logical_session_id FROM coordination_shadow_sessions s
-      JOIN logical_sessions l ON l.logical_session_id=s.shadow_session_id AND l.deleted_at IS NULL
-      WHERE s.main_session_id=?`, [mainId]);
-    if (!address) this.store.afterCommit(() => this.requestRecovery(mainId));
-    return { sessionId: address?.logical_session_id ?? mainId };
+    const target = this.resolveRecipient(mainId);
+    if (target.status === "recovering") this.store.afterCommit(() => this.requestRecovery(mainId));
+    return target;
   }
   title(mainId) { return `影子会话_${mainId.replace(/[^a-zA-Z0-9_-]/g, "_")}_${randomUUID().slice(0, 8)}`; }
   channelRecipient(envelope) {
@@ -258,12 +258,40 @@ export class CoordinationShadowDatabaseService {
     return rows.map(row=>row.id);
   }
   allowsModelReview(taskId) {
-    const row=this.store.selectOne(`SELECT request_json FROM task_coordination_dispatches WHERE target_task_id=?
-      AND json_extract(request_json,'$.action') IN ('create','send') ORDER BY rowid DESC LIMIT 1`,[taskId]);
-    const policy=row && JSON.parse(row.request_json);
+    const policy=closeoutPolicy(this.store,latestWorkDispatch(this.store,taskId));
     return policy?.closeoutMode==="model_review" && Boolean(policy.reviewCriteria);
   }
-  recordDelivery({ shadowId, taskId, reportId, evidence }) {
+  // Only host results can be reviewed. Never substitute another Turn's final
+  // message, including a subsequent send to the same TaskSession.
+  reviewTarget(dispatchId, parentId, messageId = null) {
+    const row=this.store.selectOne(`SELECT d.*,o.session_id,o.target_turn_id,i.id AS final_id
+      FROM task_coordination_dispatches d JOIN agent_operations o ON o.task_id=d.operation_id
+      JOIN tasks t ON t.id=d.target_task_id AND t.parent_task_id=d.parent_task_id AND t.current_session_id=o.session_id
+      JOIN session_items i ON i.session_id=o.session_id AND i.id=(SELECT recent.id FROM session_items recent
+        WHERE recent.session_id=o.session_id AND recent.turn_id=o.target_turn_id AND recent.type='agentMessage'
+        AND COALESCE(recent.presentation_role,'') NOT IN ('commentary','reasoning')
+        ORDER BY recent.created_at DESC,recent.id DESC LIMIT 1)
+      WHERE d.dispatch_id=? AND d.parent_task_id=? AND d.status='completed'
+        AND o.status='completed' AND COALESCE(i.status,'completed')='completed'
+        AND t.archived=0 AND t.deletion_status IS NULL
+        AND (? IS NULL OR (d.report_message_id=? AND EXISTS (
+          SELECT 1 FROM coordination_result_receipts r WHERE r.dispatch_id=d.dispatch_id
+          AND r.mailbox_message_id=d.report_message_id AND r.execution_session_id=o.session_id
+          AND r.turn_id=o.target_turn_id AND r.final_message_id=i.id)))
+      ORDER BY i.created_at DESC,i.id DESC LIMIT 1`,[dispatchId,parentId,messageId,messageId]);
+    if (!row || latestWorkDispatch(this.store,row.target_task_id)?.dispatch_id!==dispatchId
+        || manualChildHold(this.store,row.target_task_id)) return null;
+    const policy=closeoutPolicy(this.store,row);
+    if(policy.closeoutMode!=="model_review" || !policy.reviewCriteria)return null;
+    return {taskId:row.target_task_id,dispatchId,operationId:row.operation_id,turnId:row.target_turn_id,
+      finalMessageId:row.final_id,reportGeneration:row.report_generation,reviewCriteria:policy.reviewCriteria,messageId};
+  }
+  currentReview(target,parentId) {
+    if(!target)return false;
+    const current=this.reviewTarget(target.dispatchId,parentId,target.messageId);
+    return Boolean(current && Object.keys(current).every(key=>current[key]===target[key]));
+  }
+  recordDelivery({ shadowId, taskId, reportId, evidence, target }) {
     const delegation = this.assertDelegate(shadowId, "deliver_children"), child = this.store.getTask(taskId);
     if (!isDescendant(this.store,this.store.getTask(delegation.parent_task_id),child)) fail("SHADOW_CHILD_OUTSIDE_SCOPE");
 
@@ -277,8 +305,13 @@ export class CoordinationShadowDatabaseService {
       if (!found) fail("SHADOW_REVIEW_EVIDENCE_INVALID");
     }
     if(!this.allowsModelReview(taskId))fail("CHILD_MODEL_REVIEW_NOT_REQUESTED","未登记模型评审标准。请按宿主交付流程处理。");
+    const latestDispatchId=latestWorkDispatch(this.store,taskId)?.dispatch_id;
+    const reviewed=target??this.reviewTarget(latestDispatchId,delegation.parent_task_id);
+    if(!reviewed || reviewed.taskId!==taskId || !evidence.includes(reviewed.finalMessageId)
+      || (target && !this.currentReview(target,delegation.parent_task_id))) {
+      fail("SHADOW_REVIEW_CHANGED","该子任务的派发或结果已更新，请只核对新的执行结果。");
+    }
     const now = new Date().toISOString();
-    const latestDispatchId = this.store.selectOne("SELECT dispatch_id FROM task_coordination_dispatches WHERE target_task_id=? AND COALESCE(json_extract(request_json,'$.action'),'')<>'request_reclamation' ORDER BY created_at DESC,dispatch_id DESC LIMIT 1", [taskId])?.dispatch_id ?? null;
     this.store.db.run(`INSERT INTO coordination_shadow_reclamation
       (task_id,main_session_id,shadow_session_id,report_id,phase,recovery_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)
       ON CONFLICT(task_id) DO UPDATE SET report_id=excluded.report_id,recovery_json=excluded.recovery_json,updated_at=excluded.updated_at
@@ -299,9 +332,9 @@ export class CoordinationShadowDatabaseService {
     let firstError;
     for (const update of updates) {
       try {
-        if (!this.allowsModelReview(update.taskId)) continue;
-        const evidence = this.deliveryEvidence(update.taskId);
-        this.recordDelivery({ shadowId, taskId: update.taskId, reportId, evidence });
+        const target=update.reviewTarget;
+        if (!target || target.taskId!==update.taskId) continue;
+        this.recordDelivery({ shadowId, taskId: update.taskId, reportId, target, evidence:[target.finalMessageId] });
         admitted.push(update.taskId);
       } catch (error) {
         console.warn(`[shadow-delivery-admission] ${update.taskId} ${error.code ?? error.message}`);
@@ -319,6 +352,7 @@ export class CoordinationShadowDatabaseService {
     if (!question?.question) fail("SHADOW_DECISION_NOT_FOUND");
     const target = this.mailboxRecipient(mainId);
     if (question.answerMessageId) return { messageId: question.answerMessageId, reused: true };
+    if (!target.sessionId) fail("SHADOW_SESSION_PREPARING","汇总影子会话暂不可用，答复尚未提交。");
     let message;
     this.store.runInTransaction(() => {
       message = mailbox.receiveEvent({ recipientSessionId: target.sessionId, sourceType: "background", sourceId: reportId,
@@ -340,6 +374,7 @@ export class CoordinationShadowDatabaseService {
     const review = this.store.selectOne("SELECT * FROM coordination_shadow_reclamation WHERE task_id=?", [operation.taskId]);
     if (!review || review.shadow_session_id !== operation.actor.id) fail("SHADOW_DELIVERY_EVENT_INVALID");
     const target = this.mailboxRecipient(review.main_session_id);
+    if (!target.sessionId) fail("SHADOW_SESSION_PREPARING","汇总影子会话暂不可用，保留交付阻塞。");
     const idempotencyKey = `delivery-blocked:${operation.operationId}:${operation.errorCode}`;
     const authorization = { ownerLogicalSessionId: target.sessionId, sourceId: operation.operationId,
       purpose: "shadow_delivery_blocked", shadowDeliveryId: operation.operationId, idempotencyKey };
@@ -416,7 +451,7 @@ export class CoordinationShadowDatabaseService {
   validateDeliveryEvent(row, authorization) {
     if (!this.deliveryBlockContext(row, authorization)) fail("SHADOW_DELIVERY_EVENT_RETIRED");
   }
-  publish({ shadowId, turnId, revision, body, decision = null, batchId = null, planId = null }) {
+  publish({ shadowId, turnId, revision, body, decision = null, batchId = null, planId = null, reviewed = [], scoped = false }) {
     const row = this.assertDelegate(shadowId, "publish_reports");
     if (batchId && !this.store.selectOne("SELECT 1 FROM coordination_progress_batches WHERE batch_id=? AND parent_task_id=?", [batchId, row.parent_task_id])) fail("SHADOW_REPORT_BATCH_INVALID");
     if(planId&&!this.checklists?.read(row.parent_task_id,{planId}))fail('SHADOW_REPORT_BATCH_INVALID');
@@ -424,7 +459,10 @@ export class CoordinationShadowDatabaseService {
     if (revision !== row.requirement_revision)
       fail("SHADOW_REQUIREMENT_CHANGED", "核对期间需求已更新，需要按最新需求重新核对。");
     const old = this.store.selectOne("SELECT * FROM coordination_shadow_reports WHERE main_session_id=? AND source_turn_id=?", [row.main_session_id, reportKey]);
-    const sameReview = old?.requirement_revision === revision && old.shadow_session_id === shadowId;
+    const sameReview = old?.requirement_revision === revision && old.shadow_session_id === shadowId
+      && !reviewed.some(target=>this.store.selectOne(`SELECT 1 FROM coordination_shadow_reclamation
+        WHERE task_id=? AND report_id=? AND (json_extract(recovery_json,'$.latestDispatchId') IS NOT ?
+          OR json_extract(recovery_json,'$.evidence[0]') IS NOT ?)`,[target.taskId,old.report_id,target.dispatchId,target.finalMessageId]));
     if (old && ((!planId && reportKey === turnId) || (sameReview && old.body === body))) return old;
     if (typeof body !== "string" || !body.trim() || Buffer.byteLength(body) > 32 * 1024) fail("SHADOW_REPORT_INVALID");
     const timestamp = new Date().toISOString();
@@ -447,7 +485,7 @@ export class CoordinationShadowDatabaseService {
         (report_id,main_session_id,shadow_session_id,source_turn_id,requirement_revision,body,decision_json,created_at) VALUES(?,?,?,?,?,?,?,?)`,
         [reportId, row.main_session_id, shadowId, reportKey, revision, body, decision ? JSON.stringify(decision) : null, createdAt]);
       if(!planId)this.store.upsertTimelineItemProjection(main.legacySessionId, item);
-      this.store.db.run("UPDATE coordination_shadow_sessions SET processed_revision=?,updated_at=? WHERE main_session_id=?", [revision, timestamp, row.main_session_id]);
+      if (!scoped) this.store.db.run("UPDATE coordination_shadow_sessions SET processed_revision=?,updated_at=? WHERE main_session_id=?", [revision, timestamp, row.main_session_id]);
     });
     this.store.scheduleSave();
     // Projection only: no mailbox event, Provider send, main turn or main status.

@@ -238,6 +238,19 @@ test('a completed coordination request keeps its failed continuation in the chec
   assert.equal(f.events.some(([type, payload]) => type === 'SessionCoordinationMilestone' && payload.item?.id === id), false);
 });
 
+test('historical failure presentation retires only the superseded generation and keeps the audit row',async t=>{
+  const f=await fixture(t),plan=await f.create();
+  const runtime=await f.repository.runtime(plan.planId);
+  await f.repository.saveRuntime(plan.planId,{...runtime,generation:1});
+  const id=generation=>'checklist-notice:'+plan.planId+':failure:'+generation;
+  for(const generation of [0,1])f.store.upsertTimelineItemProjection(f.sessionId,{
+    id:id(generation),turnId:id(generation),type:'agentMessage',text:'failure',
+    rawMetadataJSON:JSON.stringify({coordinationEvent:{kind:'failure',batchId:plan.planId}})});
+  assert.equal(f.store.getSessionItem(f.sessionId,id(0)),null);
+  assert.ok(f.store.getSessionItem(f.sessionId,id(1)));
+  assert.ok(f.store.selectOne("SELECT 1 FROM session_items WHERE session_id=? AND id=?",[f.sessionId,id(0)]));
+});
+
 test('finished turns without progress stop with one actionable failure rather than a repeating loop',async t=>{
   const f=await fixture(t),plan=(await f.create());await f.continuation.reconcile(plan.planId);
   const op=f.store.getAgentTask((await f.repository.runtime(plan.planId)).operationId);
@@ -267,7 +280,8 @@ test('continuation inherits the original verification instruction identity, not 
   await f.continuation.reconcile(plan.planId);
   const op=f.store.selectOne('SELECT * FROM agent_operations WHERE task_id=?',[(await f.repository.runtime(plan.planId)).operationId]);
   assert.equal((await budget.operationRoot(op)).instructionId,(await budget.operationRoot(f.store.selectOne("SELECT * FROM agent_operations WHERE task_id='root'"))).instructionId);
-  assert.equal(plan.instructionId,(await budget.operationRoot(op)).instructionId);
+  assert.equal(plan.instructionId,'root');
+  assert.equal((await budget.operationRoot(op)).instructionId,f.logicalId);
 });
 
 function decisionService(f){
@@ -324,10 +338,32 @@ test('one plan card replaces updates across children and carries an honest overa
   assert.equal((await progress.latest(f.task.id)).groupId,plan.planId);
 });
 
-test('delivery receipts reach the parent plan before destructive reclamation removes temporary evidence',async t=>{
-  const f=await fixture(t),plan=(await f.create());
+test('a cancellation belongs only to the plan anchored to that turn',async t=>{
+  const f=await fixture(t),one=await f.create();
+  const two=await f.create([{text:'Independent'}],{turnId:'second',instructionId:'instruction:second'});
+  const prepared=await f.continuation.prepareEvent('turn.settled',{session:{id:f.sessionId},
+    event:{type:'turn.cancelled',turnId:'initial',payload:{reason:'user'}}});
+  assert.deepEqual(prepared.updates.map(entry=>entry.planId),[one.planId]);
+  assert.ok(await f.continuation.applyEvent(prepared));
+  assert.equal((await f.repository.runtime(one.planId)).pauseReason,'user');
+  assert.notEqual((await f.repository.runtime(two.planId)).pauseReason,'user');
+});
+
+test('a missing operation releases a stale wait without completing the item or clearing a real blocker',async t=>{
+  const f=await fixture(t),plan=await f.create();
+  const stepId=plan.steps[0].stepId,wait={stepId,kind:'operation',resourceId:'operation:missing'};
+  await f.change(plan,{action:'status',itemId:stepId,status:'blocked',reason:'Waiting for approval'});
+  await f.repository.wait(plan.planId,wait);
+  assert.equal(await f.continuation.resolveWait(wait),false);
+  await f.continuation.reconcile(plan.planId);
+  assert.deepEqual(await f.repository.waits(plan.planId),[]);
+  assert.equal((await f.checklists.read(f.task.id,{planId:plan.planId})).steps[0].status,'blocked');
+});
+
+test('a delivery receipt survives reclamation but cannot certify verification or a later delivery phase',async t=>{
+  const f=await fixture(t),plan=await f.create([{text:'Implement'},{text:'Verify',phase:'verification'},{text:'Deliver',phase:'delivery'}]);
   const child=f.store.createTask({projectId:f.project.id,title:'Delivered_child',mainAgentId:f.agent.agentId,parentTaskId:f.task.id});
-  (await f.change(plan,{action:'assign',itemId:plan.steps[0].stepId,taskId:child.id}));
+  await f.change(plan,{action:'assign',itemIds:plan.steps.map(step=>step.stepId),taskId:child.id});
   const now=new Date(Date.now()+1000).toISOString();
   f.store.db.run(`INSERT INTO child_task_delivery_operations(operation_id,child_task_id,parent_task_id,project_id,approval_operation_id,snapshot_json,actor_json,state,created_at,updated_at)
     VALUES(?,?,?,?,?,'{}','{}','completed',?,?)`,['delivered',child.id,f.task.id,f.project.id,'approval:delivery',now,now]);
@@ -335,6 +371,7 @@ test('delivery receipts reach the parent plan before destructive reclamation rem
   f.store.db.run('DELETE FROM child_task_delivery_operations WHERE child_task_id=?',[child.id]);
   const stored=(await f.checklists.read(f.task.id,{planId:plan.planId}));
   assert.equal(stored.steps[0].status,'completed');assert.equal(stored.steps[0].completionEvidence.deliveryOperationId,'delivered');
+  assert.deepEqual(stored.steps.slice(1).map(step=>step.status),['pending','pending']);
 });
 
 test('pause and resume requests retain retry identity and cannot consume a changed question as an unrelated answer',async t=>{

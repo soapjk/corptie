@@ -1,6 +1,25 @@
 import SwiftUI
 import CorptieClientCore
 
+enum CoordinationProgressDestination: Equatable {
+    case session(String)
+    case details
+    case none
+}
+
+extension ClientCoordinationProgress {
+    func destination(for item: ClientCoordinationProgressItem, hasAPI: Bool) -> CoordinationProgressDestination {
+        if item.deliverables?.isEmpty == false || (item.hasBlockerDetails && item.phase != "execution" && hasAPI) {
+            return .details
+        }
+        if let session = item.sessionId, !session.isEmpty { return .session(session) }
+        if !item.reason.isEmpty || !item.summary.isEmpty || (hasAPI && (item.reportMessageId != nil || reportMessageId != nil)) {
+            return .details
+        }
+        return .none
+    }
+}
+
 /// Shared bounded preview. Reading task/report detail never expands a timeline
 /// row: a preview owns its pagination, network work and lazy content lifetime.
 public struct CoordinationProgressCard: View {
@@ -16,30 +35,68 @@ public struct CoordinationProgressCard: View {
     }
     public var body: some View {
         if progress.replyItemId != nil, let item = progress.items.first {
-            Button {
-                if item.requiresAttention, item.phase == "execution", let session = item.sessionId { openSession(session) }
-                else { showingAll = true }
-            } label: {
-                HStack {
-                    Image(systemName: item.statusSymbol)
-                    Text(item.title).lineLimit(1)
-                    Text(LocalizedStringKey(item.statusTitle), bundle: .module)
-                    if progress.total > 1 { Text("共 \(progress.total) 项", bundle: .module) }
-                    Image(systemName: "chevron.right")
-                }
-                .font(.callout)
-                .foregroundStyle(item.requiresAttention ? Color.orange : Color.secondary)
-            }
-            .buttonStyle(.plain)
-            .accessibilityHint(Text("查看任务详情", bundle: .module))
-            .sheet(isPresented: $showingAll) {
-                CoordinationProgressList(progress: progress, api: api, openSession: openSession, openArtifact: openArtifact)
-                    .frame(minWidth: 280, minHeight: 360)
+            if progress.total > 1 {
+                Button { showingAll = true } label: { compactRow(item, interactive: true) }
+                    .buttonStyle(.plain)
+                    .accessibilityHint(Text("子任务进展", bundle: .module))
+                    .sheet(isPresented: $showingAll) {
+                        CoordinationProgressList(progress: progress, api: api, openSession: openSession, openArtifact: openArtifact)
+                            .frame(minWidth: 280, minHeight: 360)
+                    }
+            } else {
+                progressRow(item, compact: true)
             }
         } else {
             fullCard
         }
     }
+
+    private func compactRow(_ item: ClientCoordinationProgressItem, interactive: Bool) -> some View {
+        HStack {
+            Image(systemName: item.statusSymbol)
+            Text(item.title).lineLimit(1)
+            Text(LocalizedStringKey(item.statusTitle), bundle: .module)
+            if progress.total > 1 { Text("共 \(progress.total) 项", bundle: .module) }
+            if interactive { Image(systemName: "chevron.right") }
+        }
+        .font(.callout)
+        .foregroundStyle(item.requiresAttention ? Color.orange : Color.secondary)
+    }
+
+    @ViewBuilder
+    private func progressRow(_ item: ClientCoordinationProgressItem, compact: Bool) -> some View {
+        let destination = progress.destination(for: item, hasAPI: api != nil)
+        let label = Group {
+            if compact { compactRow(item, interactive: destination != .none) }
+            else { CoordinationProgressRow(item: item) }
+        }
+        switch destination {
+        case .none:
+            label
+        case .session(let id):
+            Button { openSession(id) } label: { label }
+                .buttonStyle(.plain)
+                .accessibilityHint(Text("打开子会话", bundle: .module))
+        case .details:
+            Button { selection = item } label: { label }
+                .buttonStyle(.plain)
+                .accessibilityHint(Text("查看任务详情", bundle: .module))
+                #if os(macOS)
+                .conversationCard(isPresented: Binding(get: { selection?.id == item.id }, set: { if !$0 { selection = nil } })) {
+                    itemDetail(item).frame(width: 460)
+                }
+                #else
+                .sheet(isPresented: Binding(get: { selection?.id == item.id }, set: { if !$0 { selection = nil } })) {
+                    itemDetail(item).presentationDragIndicator(.visible)
+                }
+                #endif
+        }
+    }
+
+    private func itemDetail(_ item: ClientCoordinationProgressItem) -> some View {
+        CoordinationProgressItemDetail(item: item, progress: progress, api: api, openSession: openSession, openArtifact: openArtifact, closeCard: { selection = nil })
+    }
+
     private var planStatusTitle: String? {
         if progress.pendingDecisionIds?.isEmpty == false { return "计划等待你决定" }
         switch progress.overallState {
@@ -80,15 +137,7 @@ public struct CoordinationProgressCard: View {
                 Text(summary).font(.caption).foregroundStyle(.secondary).lineLimit(3)
             }
             ForEach(progress.items.prefix(3)) { item in
-                Button { selection = item } label: { CoordinationProgressRow(item: item) }
-                    #if os(macOS)
-                    .conversationCard(isPresented: Binding(get: { selection?.id == item.id }, set: { if !$0 { selection = nil } })) {
-                        CoordinationProgressItemDetail(item: item, progress: progress, api: api, openSession: openSession, openArtifact: openArtifact, closeCard: { selection = nil })
-                            .frame(width: 460)
-                    }
-                    #endif
-                    .buttonStyle(.plain)
-                    .accessibilityHint(Text("查看任务详情", bundle: .module))
+                progressRow(item, compact: false)
             }
             if progress.reclamationRequested != true, progress.total > 0, progress.counts["delivered", default: 0] + progress.counts["accepted", default: 0] == progress.total {
                 Text("本批已交付，整体验收以集成结果为准。", bundle: .module)
@@ -100,12 +149,6 @@ public struct CoordinationProgressCard: View {
         }
         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
         .modifier(ConversationSkinSurface(role: .structured, radius: 12, legacyFill: WorkbenchCanvasSurface.defaultColor, legacyBorder: Color.primary.opacity(0.10)))
-        #if os(iOS)
-        .sheet(item: $selection) { item in
-            CoordinationProgressItemDetail(item: item, progress: progress, api: api, openSession: openSession, openArtifact: openArtifact)
-                .presentationDragIndicator(.visible)
-        }
-        #endif
         .sheet(isPresented: $showingAll) {
             CoordinationProgressList(progress: progress, api: api, openSession: openSession, openArtifact: openArtifact)
                 .frame(minWidth: 280, minHeight: 360)
@@ -162,16 +205,23 @@ private struct CoordinationProgressList: View {
     var body: some View {
         NavigationStack {
             List {
-                ForEach(items) { item in
-                    NavigationLink { CoordinationProgressItemDetail(item: item, progress: progress, api: api, openSession: openSession, openArtifact: openArtifact) }
-                        label: { CoordinationProgressRow(item: item) }
+                ForEach(items.isEmpty ? progress.items : items) { item in
+                    switch progress.destination(for: item, hasAPI: api != nil) {
+                    case .session(let id):
+                        Button { dismiss(); openSession(id) } label: { CoordinationProgressRow(item: item) }
+                    case .details:
+                        NavigationLink { CoordinationProgressItemDetail(item: item, progress: progress, api: api, openSession: openSession, openArtifact: openArtifact) }
+                            label: { CoordinationProgressRow(item: item) }
+                    case .none:
+                        CoordinationProgressRow(item: item)
+                    }
                 }
                 if let error { Text(error).foregroundStyle(.red) }
-                if nextOffset != nil { Button(loading ? "正在加载…" : "加载更多") { request = Task { await load() } }.disabled(loading) }
+                if progress.hasMore, api != nil, nextOffset != nil { Button(loading ? "正在加载…" : "加载更多") { request = Task { await load() } }.disabled(loading) }
             }
             .navigationTitle("子任务进展")
             .toolbar { Button("关闭") { dismiss() } }
-            .task { if items.isEmpty { await load() } }
+            .task { if progress.hasMore, items.isEmpty { await load() } }
             .onDisappear { request?.cancel(); request = nil }
         }
     }

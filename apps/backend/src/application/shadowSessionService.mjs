@@ -117,10 +117,11 @@ export class ShadowSessionService extends AsyncCoordinationPort {
     return this.deliverChild?.(input.taskId);
   }
   async answer(mainId, reportId, body, sourceTurnId, _mailbox) {
-    return this.store.command("coordinationShadowAnswer", [mainId, reportId, body, sourceTurnId]);
+    return this.invoke({kind:"write",method:"coordinationShadowAnswer"},
+      [mainId, reportId, body, sourceTurnId], () => this.ensure(mainId));
   }
   async deliveryBlocked(operation, _mailbox) {
-    return this.store.command("coordinationShadowDeliveryBlocked", [operation.operationId]);
+    return this.invoke({kind:"write",method:"coordinationShadowDeliveryBlocked"}, [operation.operationId]);
   }
   restoreUnstartedDeliveryNotice(row, _mailbox) {
     return this.store.command("coordinationShadowRestoreUnstartedDeliveryNotice", [row]);

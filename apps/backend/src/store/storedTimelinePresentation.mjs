@@ -17,11 +17,26 @@ export function isAgentNoise(text = "") {
 
 // Historical checklist notices have a plan ID but no direct reply association.
 export function associateChecklistFailure(item, sessionId, selectOne) {
+  if (item.type==="system" && item.turnId?.startsWith("coordination:") && item.id===item.turnId+":failure") {
+    // Keep the Turn audit intact. A superseded continuation must not look
+    // like a second, still actionable failure of the same instruction.
+    const row=selectOne(`SELECT r.state,r.operation_id,r.generation,a.task_id,
+      json_extract(a.source_json,'$.checklistContinuation.generation') AS generation_at_start,
+      json_extract(t.failure_json,'$.code') AS code
+      FROM agent_operations a JOIN session_turns t ON t.session_id=a.session_id AND t.turn_id=a.target_turn_id
+      LEFT JOIN execution_checklist_runtime r ON r.plan_id=json_extract(a.source_json,'$.checklistContinuation.planId')
+      WHERE a.session_id=? AND a.target_turn_id=? AND (? IS NULL OR t.binding_id=?)
+      ORDER BY t.started_at DESC LIMIT 1`,[sessionId,item.turnId,item.bindingId??null,item.bindingId??null]);
+    if(row && (row.code==='CHECKLIST_CONTINUATION_RETIRED' || row.state==='completed' ||
+        row.generation>row.generation_at_start && row.generation_at_start!=null ||
+        row.operation_id && row.operation_id!==row.task_id && row.generation_at_start!=null))return null;
+    return item;
+  }
   if (!item.id?.startsWith("checklist-notice:")) return item;
   const metadata = coordinationMessageMetadata(item.rawMetadataJSON);
   const event = metadata?.coordinationEvent;
   if (event?.kind !== "failure" || !event.batchId) return item;
-  const owner = selectOne(`SELECT r.status AS requestStatus, COALESCE(
+  const owner = selectOne(`SELECT r.status AS requestStatus,runtime.state,runtime.generation, COALESCE(
       r.message_id,
       (SELECT s.id FROM agent_operations op JOIN session_items s ON s.session_id=op.session_id
          AND s.id=COALESCE(json_extract(op.source_json,'$.messageId'),op.task_id) AND s.type='userMessage'
@@ -33,7 +48,8 @@ export function associateChecklistFailure(item, sessionId, selectOne) {
     LEFT JOIN coordination_requests r ON r.request_id=json_extract(p.body_json,'$.originRequestId') AND r.main_session_id=p.owner_session_id
     WHERE p.plan_id=? AND p.owner_session_id=(SELECT logical_session_id FROM logical_sessions WHERE legacy_session_id=?)`,
     [sessionId, sessionId, event.batchId, sessionId]);
-  if (owner?.requestStatus === "completed") return null;
+  if (owner?.requestStatus === "completed" || owner?.state==="completed" ||
+      owner?.generation!=null && /^\d+$/.test(item.id.split(':').at(-1)) && owner.generation>Number(item.id.split(':').at(-1))) return null;
   if (metadata.replyToMessageId) return item;
   return owner?.messageId ? { ...item, rawMetadataJSON: JSON.stringify({ ...metadata, replyToMessageId: owner.messageId }) } : item;
 }

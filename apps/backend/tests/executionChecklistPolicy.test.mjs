@@ -1,10 +1,30 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { checklistStepCoverage, selectChecklistWork, validateChecklistDependencies } from "../src/domain/executionChecklistPolicy.mjs";
+import { checklistStepCoverage, eligibleChecklistSteps, selectChecklistWork, validateChecklistDependencies } from "../src/domain/executionChecklistPolicy.mjs";
 
 const steps = () => [{stepId:"implementation",status:"pending",phase:"implementation"},
   {stepId:"verification",status:"pending",phase:"verification",dependsOnStepIds:["implementation"]}];
 const input = () => ({plan:{steps:steps()},runtime:{enabled:true,state:"idle"}});
+
+test("phase order is a dependency even if there are no explicit edges between phases",()=>{
+  const work=steps();
+  work.push({stepId:"publish",phase:"delivery",status:"pending"});
+  work[0].dependsOnStepIds=["publish"];
+  assert.throws(()=>validateChecklistDependencies(work),{code:"CHECKLIST_DEPENDENCY_CYCLE"});
+  work[0].dependsOnStepIds=[];
+  for (const step of work) {
+    assert.deepEqual(eligibleChecklistSteps(work),[step]);
+    step.status="completed";
+  }
+  assert.deepEqual(eligibleChecklistSteps(work),[]);
+  assert.equal(selectChecklistWork({plan:{steps:work},runtime:{enabled:true,state:"needs_attention"}}).kind,"complete");
+});
+
+test("an accepted dispatch waiting for a workspace does not masquerade as an operation",()=>{
+  const value=input();
+  value.operations=[{stepIds:["implementation"],dispatchId:"dispatch:queued",authorized:true,status:"waiting_workspace"}];
+  assert.deepEqual(selectChecklistWork(value).coverage,[{stepId:"implementation",dispatchId:"dispatch:queued"}]);
+});
 
 test("unfinished authorized items are selected even after a model ends or hides the card",()=>{
   const value=input();value.plan.closed=true;

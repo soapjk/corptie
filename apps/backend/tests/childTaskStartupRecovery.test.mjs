@@ -13,7 +13,8 @@ import { ProjectSessionStartupCoordinator } from "../src/application/projectSess
 import { ProjectSessionStartApplicationService } from "../src/application/projectSessionStartApplicationService.mjs";
 import { createSessionCollaborationComposition } from "../src/application/sessionCollaborationComposition.mjs";
 import { TaskCoordinationService } from "../src/application/taskCoordinationService.mjs";
-import { SessionMailboxService } from "../src/application/sessionMailboxService.mjs";
+import { AsyncSessionMailboxService } from "../src/application/asyncCoordinationServices.mjs";
+import { projectWorkspaceTestStore } from "./helpers/projectWorkspaceTestStore.mjs";
 import { GitWorkspaceManager } from "../src/runtime/gitWorkspaceManager.mjs";
 import { createGitWorkspaceSnapshot } from "../src/utils/gitWorktreeInventory.mjs";
 
@@ -34,6 +35,7 @@ async function fixture(t, providerId = "codex-app-server") {
   await git(main, "commit", "--allow-empty", "-m", "initial");
   const store = new CorptieStore({ dbPath: join(directory, "state.sqlite"), configPath: join(directory, "config.json"), manageProcessEnvironment: false });
   await store.initialize({ resolveDataPath: false });
+  store.testDefaultProviderId = providerId;
   let dispatch, application;
   t.after(async () => {
     await tick(); await Promise.all(dispatch?.running.values() ?? []); await tick();
@@ -42,9 +44,10 @@ async function fixture(t, providerId = "codex-app-server") {
   const snapshot = await createGitWorkspaceSnapshot(main);
   store.upsertGitWorkspaceSnapshot(snapshot);
   const repositoryId = snapshot.repository.id;
-  const core = new CollaborationCore(store), projectService = new ProjectApplicationService({ store });
+  const port = projectWorkspaceTestStore(store);
+  const core = new CollaborationCore(store), projectService = new ProjectApplicationService({ store:port });
   const role = store.createAgent({ name: "Worker", role: "independentContributor" });
-  const project = projectService.createProject({ name: "Recovery", contributorAgentIds: [role.agentId],
+  const project = await projectService.createProject({ name: "Recovery", contributorAgentIds: [role.agentId],
     workspaceId: store.getGitRepository(repositoryId).workspaceId });
   const parent = store.createTask({ projectId: project.id, title: "Parent", mainAgentId: role.agentId });
   let sessions = 0;
@@ -53,15 +56,16 @@ async function fixture(t, providerId = "codex-app-server") {
     store.createSession({ id, title: name, agentId: role.agentId, provider: providerId, projectId: project.id,
       taskId, sessionKind: taskId ? "worker" : "projectChat", cwd, deferTaskProjection: true });
     store.createLogicalSessionRoute({ logicalSessionId: `logical:${name}`, legacySessionId: id,
+      sessionKind: taskId ? "worker" : "projectChat", projectId: project.id,
       providerThreadId: name, providerSessionId: id, providerId, boundCwd: cwd, sessionName: name });
     core.bindSession({ agentId: role.agentId, sessionId: id });
     return store.getSession(id);
   };
   open("source", null);
-  const manager = new GitWorkspaceManager({ store, transitions: {}, taskWorktreesRoot: join(directory, "trees") });
-  const preparer = new WorktreeStartupPreparer({ store,
+  const manager = new GitWorkspaceManager({ store:port, transitions: {}, taskWorktreesRoot: join(directory, "trees") });
+  const preparer = new WorktreeStartupPreparer({ store:port,
     ensureWorkspace: ({ task }) => manager.ensureTaskWorktreeForRepository({ taskId: task.id, repositoryId, workingDirectory: main }) });
-  const startup = new ProjectSessionStartupCoordinator({ store,
+  const startup = new ProjectSessionStartupCoordinator({ store:port,
     authorizeStart: command => application.authorize(command),
     prepareWorktree: input => preparer.prepare(input),
     inspectWorktree: input => preparer.inspect(input),
@@ -81,28 +85,27 @@ async function fixture(t, providerId = "codex-app-server") {
       compensateSession: async () => {}
     }
   });
-  application = new ProjectSessionStartApplicationService({ store, coordinator: startup, providerRegistry: { supports: () => true } });
+  application = new ProjectSessionStartApplicationService({ store:port, coordinator: startup, providerRegistry: { supports: () => true } });
   const parentStart = await application.start({ taskId: parent.id, assigneeAgentId: role.agentId,
     providerId, sourceSessionId: "logical:source",
     idempotencyKey: "parent", dispatchInitialTurn: false });
-  assert.equal(parentStart.status, "ready");
+  assert.equal(parentStart.status, "ready",JSON.stringify(parentStart.error ?? parentStart.status));
   const parentLogical = store.getLogicalSessionByLegacySessionId(parentStart.session.id);
   const metadata = { sessionId: parentStart.session.id, providerBindingId: parentLogical.activeBinding.bindingId };
   const parentTree = store.getGitWorktree(store.getTaskDeliveryBinding(parent.id).worktree_id);
   store.db.run("DELETE FROM task_delivery_worktrees WHERE task_id=?", [parent.id]);
-  const collaboration = createSessionCollaborationComposition({ store, projectService, collaborationCore: core,
+  const collaboration = createSessionCollaborationComposition({ store:port, projectService, collaborationCore: core,
     defaultProviderId: providerId, getProjectSessionStartApplicationService: () => application });
-  const mailbox = new SessionMailboxService({ store, resolveActor: () => role.agentId,
-    validateExternal: (row, auth) => dispatch.validateMailbox(row, auth) });
+  const mailbox = new AsyncSessionMailboxService({ store:port });
   const restoreDispatch = () => {
-    dispatch = new TaskCoordinationService({ store, collaboration, mailbox });
+    dispatch = new TaskCoordinationService({ store:port, collaboration, mailbox });
     collaboration.taskCoordinationService = dispatch;
     return dispatch;
   };
   restoreDispatch();
   const item = { action: "create", idempotencyKey: "child", text: "Perform the original instruction once",
     creation: { title: "Child", roleId: role.agentId } };
-  const accept = () => dispatch.acceptDispatch(metadata, { items: [item] });
+  const accept = (changes = {}) => dispatch.acceptDispatch(metadata, { items: [{...item,...changes}] });
   const retry = id => dispatch.retryDispatch(metadata, id);
   return { store, project, parent, parentTree, role, main, manager, preparer, startup, application, metadata,
     collaboration, mailbox, repositoryId, accept, retry, restoreDispatch, dispatch };
@@ -123,23 +126,31 @@ test("legacy parent adoption is shared by concurrent child creations without sca
   assert.equal(f.store.getTask(f.parent.id).hierarchy_revision, beforeBindRevision + 1);
   assert.ok(beforeBindRevision >= revision);
   assert.notEqual(results[0].path, results[1].path);
+  const committed = await git(f.parentTree.path, "rev-parse", "HEAD");
+  assert.equal(await git(f.parentTree.path,"rev-parse","HEAD^"),parentHead);
   for (const result of results) {
-    assert.equal(result.baseContext.parentHeadOid, parentHead);
+    assert.equal(result.baseContext.baseCommitOid, committed);
     assert.equal(await git(result.path, "show", "HEAD:uncommitted.txt"), "leave parent untouched");
   }
-  assert.equal(await git(f.parentTree.path, "status", "--porcelain"), "?? uncommitted.txt");
+  assert.equal(await git(f.parentTree.path, "status", "--porcelain"), "");
 });
 
 for (const invalid of ["missing_proof", "ambiguous_proof", "unavailable_inventory"]) {
   test(`legacy adoption rejects ${invalid} before saving a binding or allocating a directory`, async t => {
     const f = await fixture(t);
     const child = f.store.createTask({ projectId: f.project.id, title: "Child", parentTaskId: f.parent.id });
-    const selectAll = f.store.selectAll.bind(f.store);
-    f.store.selectAll = (sql, values) => {
-      const rows = selectAll(sql, values);
-      if (!sql.includes("SELECT o.startup_operation_id,o.repository_id,o.worktree_id")) return rows;
-      return invalid === "missing_proof" ? [] : invalid === "ambiguous_proof" ? [...rows, ...rows] : rows;
-    };
+    // The central Worker has its own connection. Seed the failure in this isolated
+    // test database so the Worker reads the same missing or inconsistent proof.
+    if (invalid === "missing_proof") f.store.db.run("DELETE FROM project_session_startup_receipts");
+    if (invalid === "ambiguous_proof") {
+      f.store.db.run("DROP INDEX idx_project_session_startup_ready_task");
+      for (const table of ["project_session_startup_operations","project_session_startup_receipts"]) {
+        const proof = f.store.selectOne(`SELECT * FROM ${table} LIMIT 1`);
+        const duplicate = { ...proof, startup_operation_id:"startup:duplicate" };
+        if (table === "project_session_startup_operations") duplicate.idempotency_key = "duplicate";
+        f.store.db.run(`INSERT INTO ${table} (${Object.keys(duplicate)}) VALUES (${Object.keys(duplicate).map(()=>"?")})`, Object.values(duplicate));
+      }
+    }
     if (invalid === "unavailable_inventory") f.store.db.run("UPDATE git_worktrees SET availability='missing' WHERE worktree_id=?", [f.parentTree.worktreeId]);
     f.manager.runGit = () => assert.fail("Unavailable parent must not allocate a child directory");
     await assert.rejects(f.manager.ensureTaskWorktreeForRepository({ taskId: child.id }), error => {
@@ -156,23 +167,23 @@ for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) {
     const f = await fixture(t, providerId);
     const prepare = f.startup.prepareWorktree;
     f.startup.prepareWorktree = async () => { throw new TypeError("Cannot read properties of null (reading 'worktree_id')"); };
-    const admission = f.accept(), id = admission.dispatches[0].dispatchId;
+    const admission = await f.accept(), id = admission.dispatches[0].dispatchId;
     assert.match(admission.instruction, /尚不代表已开始执行/);
     await f.dispatch.runDispatch(id);
-    assert.equal(f.dispatch.get(id).status, "failed");
-    assert.equal(f.dispatch.get(id).target_task_id, null);
+    assert.equal((await f.dispatch.get(id)).status, "failed");
+    assert.equal((await f.dispatch.get(id)).target_task_id, null);
     const child = f.store.selectOne("SELECT * FROM tasks WHERE parent_task_id=?", [f.parent.id]);
-    const old = f.application.taskStartup({ taskId: child.id, sourceSessionId: f.metadata.sessionId });
-    assert.equal(old.canRetry, true);
-    const progress = f.dispatch.progress.refresh(admission.batchId);
+    const old = await f.application.taskStartup({ taskId: child.id, sourceSessionId: f.metadata.sessionId });
+    assert.equal(old.canRetry, true, JSON.stringify(old));
+    const progress = await f.dispatch.progress.refresh(admission.batchId);
     assert.equal(progress.items[0].state, "blocked");
     assert.match(progress.items[0].reason, /^创建失败，尚未执行/);
     assert.doesNotMatch(progress.items[0].reason, /Cannot read properties/);
     assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM session_mailbox_messages").n, 0);
     f.startup.prepareWorktree = prepare;
-    for (let i = 0; i < 5; i++) f.retry(id);
+    for (let i = 0; i < 5; i++) await f.retry(id);
     await f.dispatch.runDispatch(id);
-    const row = f.dispatch.get(id);
+    const row = (await f.dispatch.get(id));
     assert.equal(row.status, "queued", row.error_message);
     assert.equal(row.target_task_id, child.id);
     assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM tasks WHERE parent_task_id=?", [f.parent.id]).n, 1);
@@ -184,8 +195,9 @@ for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) {
     assert.equal(f.store.getTaskDeliveryBinding(f.parent.id).worktree_id, f.parentTree.worktreeId);
     assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM session_mailbox_messages").n, 1);
     assert.equal(f.store.selectOne("SELECT body FROM session_mailbox_messages").body, "Perform the original instruction once");
-    assert.equal(f.accept().dispatches[0].dispatchId, id, "Internal retry cursor must not change request identity");
-    f.retry(id); f.dispatch.recover(); await f.dispatch.runDispatch(id);
+    assert.equal((await f.accept()).dispatches[0].dispatchId, id, "Internal retry cursor must not change request identity");
+    await assert.rejects(f.accept({text:"A different instruction"}),{code:"IDEMPOTENCY_CONFLICT"});
+    await f.retry(id); await f.dispatch.recover(); await f.dispatch.runDispatch(id);
     assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM session_mailbox_messages").n, 1);
   });
 }
@@ -193,15 +205,15 @@ for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) {
 test("restart between retry admission and execution resumes the persisted attempt without another child", async t => {
   const f = await fixture(t), prepare = f.startup.prepareWorktree;
   f.startup.prepareWorktree = async () => { throw new Error("preparation unavailable"); };
-  const id = f.accept().dispatches[0].dispatchId;
+  const id = (await f.accept()).dispatches[0].dispatchId;
   await f.dispatch.runDispatch(id);
   f.dispatch.runDispatch = async () => {};
-  f.retry(id);
-  assert.ok(JSON.parse(f.dispatch.get(id).request_json).retryStartupOperationId);
+  await f.retry(id);
+  assert.ok(JSON.parse((await f.dispatch.get(id)).request_json).retryStartupOperationId);
   f.startup.prepareWorktree = prepare;
   const restored = f.restoreDispatch();
-  restored.recover(); await restored.runDispatch(id);
-  assert.equal(restored.get(id).status, "queued", restored.get(id).error_message);
+  await restored.recover(); await restored.runDispatch(id);
+  assert.equal((await restored.get(id)).status, "queued", (await restored.get(id)).error_message);
   assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM tasks WHERE parent_task_id=?", [f.parent.id]).n, 1);
   assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM session_mailbox_messages").n, 1);
 });
@@ -209,31 +221,31 @@ test("restart between retry admission and execution resumes the persisted attemp
 test("a restored parent resource permits an explicit retry of its actionable preparation failure", async t => {
   const f = await fixture(t);
   f.store.db.run("UPDATE git_worktrees SET availability='missing' WHERE worktree_id=?", [f.parentTree.worktreeId]);
-  const id = f.accept().dispatches[0].dispatchId;
+  const id = (await f.accept()).dispatches[0].dispatchId;
   await f.dispatch.runDispatch(id);
-  assert.equal(f.dispatch.get(id).error_code, "PARENT_WORKTREE_REQUIRED");
+  assert.equal((await f.dispatch.get(id)).error_code, "PARENT_WORKTREE_REQUIRED");
   const child = f.store.selectOne("SELECT id FROM tasks WHERE parent_task_id=?", [f.parent.id]);
-  assert.equal(f.application.taskStartup({ taskId: child.id, sourceSessionId: f.metadata.sessionId }).canRetry, true);
+  assert.equal((await f.application.taskStartup({ taskId: child.id, sourceSessionId: f.metadata.sessionId })).canRetry, true);
   f.store.db.run("UPDATE git_worktrees SET availability='available' WHERE worktree_id=?", [f.parentTree.worktreeId]);
-  f.retry(id); await f.dispatch.runDispatch(id);
-  assert.equal(f.dispatch.get(id).status, "queued", f.dispatch.get(id).error_message);
+  await f.retry(id); await f.dispatch.runDispatch(id);
+  assert.equal((await f.dispatch.get(id)).status, "queued", (await f.dispatch.get(id)).error_message);
 });
 
 test("a failed successor is not silently retried by replay or recovery", async t => {
   const f = await fixture(t);
   f.startup.prepareWorktree = async () => { throw new Error("still unavailable"); };
-  const id = f.accept().dispatches[0].dispatchId;
+  const id = (await f.accept()).dispatches[0].dispatchId;
   await f.dispatch.runDispatch(id);
-  f.retry(id); await f.dispatch.runDispatch(id);
+  await f.retry(id); await f.dispatch.runDispatch(id);
   const child = f.store.selectOne("SELECT id FROM tasks WHERE parent_task_id=?", [f.parent.id]);
   const count = () => f.store.selectOne("SELECT COUNT(*) n FROM project_session_startup_operations WHERE task_id=?", [child.id]).n;
   assert.equal(count(), 2);
-  assert.equal(f.dispatch.get(id).status, "failed");
+  assert.equal((await f.dispatch.get(id)).status, "failed");
   // Simulate a crash before the failed successor was projected to the dispatch.
-  f.dispatch.update(id, { status: "preparing" });
+  await f.dispatch.update(id, { status: "preparing" });
   const restored = f.restoreDispatch();
-  restored.recover(); await restored.runDispatch(id);
-  assert.equal(restored.get(id).status, "failed");
+  await restored.recover(); await restored.runDispatch(id);
+  assert.equal((await restored.get(id)).status, "failed");
   assert.equal(count(), 2);
   assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM session_mailbox_messages").n, 0);
 });
@@ -241,23 +253,25 @@ test("a failed successor is not silently retried by replay or recovery", async t
 test("recovery joins a running successor instead of starting its preparation twice", async t => {
   const f = await fixture(t), prepare = f.startup.prepareWorktree;
   f.startup.prepareWorktree = async () => { throw new Error("temporary failure"); };
-  const id = f.accept().dispatches[0].dispatchId;
+  const id = (await f.accept()).dispatches[0].dispatchId;
   await f.dispatch.runDispatch(id);
   let release, entered;
   const gate = new Promise(resolve => { release = resolve; });
   const started = new Promise(resolve => { entered = resolve; });
   let calls = 0;
   f.startup.prepareWorktree = async input => { calls++; entered(); await gate; return prepare(input); };
-  f.retry(id);
+  await f.retry(id);
   const running = f.dispatch.runDispatch(id);
-  await started;
-  const child = f.store.selectOne("SELECT id FROM tasks WHERE parent_task_id=?", [f.parent.id]);
-  const retryId = JSON.parse(f.dispatch.get(id).request_json).retryStartupOperationId;
-  const recovery = f.application.resumeTaskStartup({ taskId: child.id, sourceSessionId: f.metadata.sessionId, retryStartupOperationId: retryId });
-  release();
+  let recovery;
+  try {
+    await Promise.race([started,running.then(()=>assert.fail("retry did not enter preparation"))]);
+    const child = f.store.selectOne("SELECT id FROM tasks WHERE parent_task_id=?", [f.parent.id]);
+    const retryId = JSON.parse((await f.dispatch.get(id)).request_json).retryStartupOperationId;
+    recovery = f.application.resumeTaskStartup({ taskId: child.id, sourceSessionId: f.metadata.sessionId, retryStartupOperationId: retryId });
+  } finally { release(); }
   await Promise.all([running, recovery]);
   assert.equal(calls, 1);
-  assert.equal(f.dispatch.get(id).status, "queued");
+  assert.equal((await f.dispatch.get(id)).status, "queued");
   assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM session_mailbox_messages").n, 1);
 });
 

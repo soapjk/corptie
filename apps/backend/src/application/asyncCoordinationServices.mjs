@@ -9,10 +9,16 @@ export class AsyncCoordinationPort {
     }
     this.store = store;
   }
-  async invoke(operation, args) {
+  async invoke(operation, args, recoverRecipient) {
     const value = await (operation.kind === "read"
       ? this.store.query(operation.method, args) : this.store.command(operation.method, args));
     if (value?.coordinationOutcome === "refused") {
+      // The Store confirms admission did not occur. Never replay a transport
+      // failure, a committed answer, or a second refusal.
+      if (value.error.code === "SHADOW_SESSION_PREPARING" && recoverRecipient) {
+        await recoverRecipient();
+        return this.invoke(operation, args);
+      }
       throw Object.assign(new Error(value.error.message), value.error);
     }
     if (operation.service === "channels" && operation.serviceMethod === "taskLineage" && value) {

@@ -1,4 +1,5 @@
 import { isDescendant } from "../domain/sessionAuthorization.mjs";
+import { matchesReviewedResult } from "./storedDispatchRequest.mjs";
 import { unboundStartupId } from "./unboundStartupCleanup.mjs";
 import {enqueueCoordinationEffect} from "./coordinationEffects.mjs";
 import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
@@ -56,6 +57,8 @@ export function assertChildDeliveryAuthority(store,id,{requiredPhase=null}={}) {
       JOIN coordination_shadow_reports report ON report.report_id=r.report_id AND report.shadow_session_id=r.shadow_session_id AND report.main_session_id=r.main_session_id
       WHERE r.task_id=? AND r.shadow_session_id=? AND r.main_session_id=?`,[operation.taskId,operation.actor.id,delegation.mainSessionId]);
     if(!review||`${review.report_id}:${operation.taskId}`!==operation.approvalOperationId)fail("SHADOW_REVIEW_CHANGED","影子验收依据已变化。");
+    if(operation.phase==="code" && !operation.progress.codeDelivered && !matchesReviewedResult(store,review))
+      fail("SHADOW_REVIEW_CHANGED","派发结果已变化，不能沿用旧评审合入。");
   }else{
     const approval=store.getTaskCompletionOperation(operation.approvalOperationId);
     if(approval?.result!=="succeeded"||approval.details?.childDelivery?.taskId!==operation.taskId)fail("CHILD_DELIVERY_APPROVAL_INVALID","自动收尾凭据已失效。");

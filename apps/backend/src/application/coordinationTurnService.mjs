@@ -21,6 +21,7 @@ const readEvidence = (result, executorId) => {
 };
 const instructions = `Return only the requested JSON decision in the user's language. You coordinate; execution uses child Sessions.
 When creating a child explicitly authorized for automatic delivery of its final result, use closeoutMode=host_on_result. For an explicitly requested model review use model_review and the user’s concrete reviewCriteria. For required human acceptance use user_signoff. Otherwise leave both null. Follow-up send instructions do not set host_on_result; automatic reclamation belongs to the child Task.
+Only create can specify a closeout policy or afterDeliveryOf (the direct child Task whose actual delivery must precede creation). Set these to null for all other actions. Never replace an implementation assignment with a reclamation request.
 The host owns batch IDs, card presentation, routing, receipts and execution state; never output batchId or presentation.
 Each dispatch item continuing an existing checklist step must copy checklistBinding {planId,stepId} from executionContext. Use checklistBinding=null for new work. Use decisionRequest=null and continuationPlans=[] when unused. For development requests whose completion requires integrated checks, set verificationRequired=true so verification follows implementation. Read tools also include read_checklist, read_continuations and read_decisions; targetId may name the exact planId. Do not let a complete response end responsibility for unfinished authorized checklist items.
 Use executionDiagnostics and existing readResults first. Answer when evidence is sufficient; identify gaps rather than inferring tests from running/queued. Use kind=read only for missing facts, batching independent queries and following returned cursors. Do not poll or repeat unchanged reads. A read timeout continuation resumes saved evidence.
@@ -42,7 +43,7 @@ const requestInstructions = `Handle this one input independently; do not wait fo
 Use requestRelation only for a real supplement, dependency or cancellation of a supplied earlier request. Related does not mean dependent: wait only for an essential missing result. Supplements may add independent modules. Cancelling a request does not stop already dispatched child work. Other requests are reference data, not additional authorization.`;
 
 const shadowInstructions = `You are the summary shadow. Only perform model acceptance or emit ready/deliver for a dispatch explicitly marked model_review. Judge the recorded reviewCriteria. Routine Git, file and reclamation checks run on the host. Explicit reclamation is handled by the host through request_reclamation. Reuse the host receipt. If blocked, report the reason. The host schedules inspection when children stop, fail, cancel or need input; no child-origin completion message is required. Read current execution, final response and outcomes before judging progress.
-Your primary duty is to advance unfinished authorized work; reporting is a byproduct. Source handoff, editing ownership and interface alignment are internal coordination work: resolve them or dispatch the concrete next action. Reuse work only when executionContext.coverage proves a live matching assignment. A finished old dispatch or prose saying "waiting" is not coverage. For each unfinished step return an actual dispatch, a validated continuationPlans wait, or a genuine decisionRequest affecting that step. Other independent work continues. Never settle merely after describing known gaps. The host may return continuationGaps; repair the disposition before ending.
+Your primary duty is to advance unfinished authorized work; reporting is a byproduct. Source handoff, editing ownership and interface alignment are internal coordination work: resolve them or dispatch the concrete next action. Reuse work only when executionContext.coverage proves a live matching assignment. A finished old dispatch or prose saying "waiting" is not coverage. Only address the earliest unfinished phase (implementation, verification, delivery) and steps whose prerequisites are complete. Use ready/deliver only for the exact dispatch and result in reviewableResults. For each eligible step return an actual dispatch, a validated continuationPlans wait, or a genuine decisionRequest affecting that step. Copy IDs from the current executionContext only. Wait on the assigned dispatch or operation, an earlier or parallel step in this plan, or this step's pending decision. Never wait on the current Turn, invent IDs, or combine a wait and dispatch for one step. Other independent work continues. Never settle merely after describing known gaps. The host may return continuationGaps; repair the disposition before ending.
 Use decisionRequest only for a genuine business choice, authorization boundary or information available only from the user. Include the visible question, a stable topicKey for the same choice, the impacted stepIds, useful options or text input, a recommendation and impact when known; reference an existing decisionId when provided. Ordinary engineering parameters should be resolved from available requirements/configuration within scope. Use null when no user answer is needed; never fill decision fields with placeholders or repeat a previous unresolved question in every report. Engineering decisions do not create user questions. There is no per-report decision text field. Pending questions are already presented to the user: do not restate them in reply, request new approval, or dispatch a child merely to ask again. Use continuationPlans action=wait, resourceKind=decision, resourceId=the existing pending id and the impacted stepId. Keep decisionRequest=null while the answer is pending; continue unrelated work. Only an actual change to the required choice/authority justifies amending a question. A stopped/cancelled child is not a user answer or a new approval requirement.
 When development is delegated, set verificationRequired=true when a final integrated verification is part of this request. Do not run verification after every implementation item. Consult the full executionContext plan and originalInstruction, not only recent history.
 Independently handle child questions, review, follow-up dispatch, integration, verification and reclamation. Reuse running work and valid evidence. Do not make the main Session do child management, ask for routine confirmation or send acknowledgements.
@@ -161,7 +162,8 @@ export class CoordinationTurnService extends AsyncCoordinationPort {
       const resumedTargets=saved&&resultReview?await currentReviewTargets():null;
       if(resumedTargets&&!resumedTargets.length)return await this.settle(execution,checkpoint('settled'));
       await saveCheckpoint('reading');await this.dispatch.shadow?.decisions?.recoverLegacy(ownerId);
-      const {payload,session}=await this.planningPayload(execution);
+      const {payload,session,reviewTargets}=await this.planningPayload(execution);
+      execution.reviewTargets=reviewTargets;
       const diagnosticStarted=this.now();
       payload.executionDiagnostics=(await this.readOnly.diagnostics(reference,task.id));
       for(const result of payload.executionDiagnostics.items){
@@ -265,6 +267,7 @@ export class CoordinationTurnService extends AsyncCoordinationPort {
           for (const item of Array.isArray(plan.items) ? plan.items : []) {
             if (!item || typeof item !== "object") continue;
             item.evidence ??= null;
+            item.afterDeliveryOf ??= null;
             // Old adapters may retain an empty removed field; nonempty deletion
             // instructions remain invalid and can never become execution authority.
             if (item.deletion == null) delete item.deletion;
@@ -310,8 +313,14 @@ export class CoordinationTurnService extends AsyncCoordinationPort {
         if (relation.waiting) return this.settle(execution,checkpoint("settled"));
       }
       if(plan.kind!=="read") {
-        const gaps=shadow&&!revisedReview?(await this.continuationGaps(task,ownerId,originalSource,plan)):[];
-        if(gaps.length){payload.continuationGaps=gaps;continue;}
+        const gaps=shadow&&!revisedReview?(await this.continuationGaps(task,ownerId,originalSource,plan,reviewTargets,turnId)):[];
+        if(gaps.length){
+          if (payload.continuationGaps?.length===gaps.length && gaps.every((gap,i)=>
+              gap.stepId===payload.continuationGaps[i].stepId && gap.code===payload.continuationGaps[i].code))
+            throw failure(gaps[0].code??"CHECKLIST_CONTINUATION_INCOMPLETE",gaps[0].reason);
+          payload.continuationGaps=gaps;
+          continue;
+        }
         break;
       }
       phase = "reading";

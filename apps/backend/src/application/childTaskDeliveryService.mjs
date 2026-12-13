@@ -495,6 +495,8 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
       }
       const errorCode = error.waitingForDirectCommit ? COMMIT_WAIT : error.code ?? "CHILD_DELIVERY_FAILED";
       if (errorCode === "SESSION_BUSY" && operation.phase === "cleanup") error.wait ??= {condition:"session_idle"};
+      if (errorCode === "TASK_HIERARCHY_BUSY" && operation.actor.type === "child_session"
+          && operation.progress.purpose === "deliver_only") error.wait ??= {condition:"session_idle"};
       if (error.wait) return this.park(operation,{errorCode,errorMessage:String(error.message).slice(0,1000),
         ...(error.retryProgress && {progress:error.retryProgress})},error.wait,claim);
       const failed = (await this.advance(operation,{state:deliveryWaits.has(errorCode) ? "waiting" : "blocked",

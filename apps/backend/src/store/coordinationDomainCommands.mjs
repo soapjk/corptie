@@ -119,6 +119,18 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
   Object.assign(shadow, { decisions, continuations, checklists, progress });
   shadow.recovered=mainId=>{
     shadow.reconcileMailbox(mailbox, mainId);
+    // A stopped child may have no dispatch (e.g. a resumed instruction).
+    // Reuse the same operation and its original idempotent notice.
+    const parentId=shadow.forMain(mainId)?.parent_task_id;
+    if(parentId)for(const row of store.selectAll(`SELECT a.task_id FROM tasks t JOIN agent_operations a
+      ON a.rowid=(SELECT rowid FROM agent_operations WHERE session_id=t.current_session_id ORDER BY created_at DESC,rowid DESC LIMIT 1)
+      WHERE t.parent_task_id=? AND t.archived=0 AND t.deletion_status IS NULL
+        AND a.status IN ('completed','cancelled','failed')
+        AND NOT EXISTS(SELECT 1 FROM task_coordination_dispatches d WHERE d.operation_id=a.task_id)
+        AND NOT EXISTS(SELECT 1 FROM session_mailbox_messages m WHERE m.source_type='background' AND m.source_id=a.task_id
+          AND json_extract(m.authorization_json,'$.observedOperationId')=a.task_id)`,[parentId])){
+      dispatch.observeChildOperation(store.getAgentTask(row.task_id));
+    }
     dispatch.scheduleReports();shadow.scheduleRequests(mainId);
     effect('decision.recover',{mainId,after:''});
     for(const plan of checklists.repository.activeForSession(mainId))continuations.changed(plan);
@@ -218,8 +230,9 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
     }
     catch (error) {
       // Route preparation only persists a recovery intent before this refusal.
-      if (operation.service === "channels" && operation.serviceMethod === "resolveDeliveryRoute"
-        && error.code === "SHADOW_SESSION_PREPARING") return refused(error);
+      if (error.code === "SHADOW_SESSION_PREPARING" &&
+        (operation.service === "channels" && operation.serviceMethod === "resolveDeliveryRoute" ||
+         ["shadow","decisions"].includes(operation.service) && ["answer","deliveryBlocked"].includes(operation.serviceMethod))) return refused(error);
       throw error;
     }
     if (operation.service === "channels" && operation.serviceMethod === "taskLineage" && result) {
