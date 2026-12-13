@@ -265,9 +265,22 @@ public struct ClientProjectCreation: Encodable, Sendable {
     }
 }
 public struct ClientProjectDirectory: Decodable, Sendable {
+    public struct GitRestriction: Decodable, Sendable {
+        public let kind: String
+        public let mainPath: String?
+    }
+
     public let path: String
     public let parent: String?
     public let directories: [String]
+    /// Older hosts only check the root at project creation time.
+    public let gitRestriction: GitRestriction?
+
+    public func canSelect(input: String) -> Bool {
+        input == path && gitRestriction == nil
+    }
+
+    public static let rootRequiredMessage = "Git 项目只能选择主工作树的根目录。请在目标设备上运行 git worktree list 查看主工作树路径。"
 }
 public struct ClientEntityRequest: Codable, Sendable, Equatable {
     public let requestId: String

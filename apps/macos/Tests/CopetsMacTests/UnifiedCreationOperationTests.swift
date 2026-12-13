@@ -7,9 +7,9 @@ import XCTest
 
 @MainActor
 final class UnifiedCreationOperationTests: XCTestCase {
-    private func input(project: String? = "project:one") -> UnifiedCreationSubmission {
+    private func input(project: String? = "project:one", images: [URL] = []) -> UnifiedCreationSubmission {
         .init(requestID: "stable-request", messageID: "message:stable", deliveryID: "delivery:stable",
-            text: "First message retained while preparing", imageURLs: [], projectID: project, parentTaskID: nil,
+            text: "First message retained while preparing", imageURLs: images, projectID: project, parentTaskID: nil,
             roleID: "agent:one", providerID: "provider:fixture", modelID: "model:one",
             permission: .init(sandbox: "read-only", approval: "on-request"), serviceTier: "priority",
             supportsPermissions: true, supportsServiceTier: true)
@@ -121,6 +121,96 @@ final class UnifiedCreationOperationTests: XCTestCase {
         XCTAssertNil(draft.claimVisibleCompletion())
         draft.start(input(), service: service)
         XCTAssertEqual(service.sent.count, 1)
+    }
+
+    private func waitForBackgroundUpdate(_ condition: () -> Bool) async throws {
+        for _ in 0..<200 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTFail("Timed out waiting for the background task center")
+    }
+
+    func testReplacingFailedCreationUsesOnePrivateRetryAndPreservesFollowup() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ComposerDraftImageStore(directory: directory)
+        let drafts = ComposerDraftRepository(imageStore: store)
+        let suite = "CreationRecovery.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = OperationNotificationPreferences(defaults: defaults)
+        preferences.hideDetails = true
+        let center = BackgroundTaskCenter()
+        let draft = UnifiedCreationDraft(), service = try CreationServiceStub()
+        let intent = input(images: [URL(fileURLWithPath: "/tmp/fixture-image.png")])
+        draft.isPresented = true
+        draft.followupEditor.draft.updateFromEditor("Next question")
+        service.failOnce = "send"
+        draft.start(intent, service: service)
+        await draft.operationTask?.value
+        draft.moveToBackground(center: center, drafts: drafts, preferences: preferences)
+        try await waitForBackgroundUpdate { center.records.first?.state == .failed }
+        XCTAssertEqual(center.records.count, 1)
+        let record = try XCTUnwrap(center.records.first)
+        XCTAssertFalse(record.title.contains(intent.text))
+        XCTAssertFalse(record.detail.contains("Injected"))
+        XCTAssertEqual(service.sent.count, 1, "Leaving must not resend a failed message")
+        XCTAssertTrue(center.retry(id: record.id))
+        XCTAssertFalse(center.retry(id: record.id))
+        try await waitForBackgroundUpdate { center.records.first?.state == .succeeded }
+        XCTAssertEqual(service.calls, ["create", "permissions", "service-tier", "import", "send", "send"])
+        XCTAssertEqual(service.sentImages.map { $0.map(\.managedPath) }, [["imported"], ["imported"]])
+        XCTAssertEqual(service.sent.map(\.deliveryID), [intent.deliveryID, intent.deliveryID])
+        XCTAssertNil(draft.claimVisibleCompletion())
+        await drafts.flushPendingWrites()
+        let saved = try await store.load(sessionID: service.session.id)
+        XCTAssertEqual(saved?.text, "Next question")
+        center.dismiss(id: record.id)
+        XCTAssertTrue(center.records.isEmpty)
+    }
+
+    func testBackgroundChatObservesInflightAttemptAndHonorsSuccessPreference() async throws {
+        let suite = "CreationRecovery.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = OperationNotificationPreferences(defaults: defaults)
+        preferences.success = false
+        let center = BackgroundTaskCenter(), service = try CreationServiceStub()
+        service.createDelay = .milliseconds(20)
+        service.failOnce = "permissions"
+        let draft = UnifiedCreationDraft()
+        draft.start(input(project: nil), service: service)
+        draft.moveToBackground(center: center, drafts: ComposerDraftRepository(), preferences: preferences)
+        XCTAssertEqual(center.records.first?.state, .running)
+        try await waitForBackgroundUpdate { center.records.first?.state == .failed }
+        XCTAssertEqual(service.calls, ["create", "permissions"])
+        let record = try XCTUnwrap(center.records.first)
+        XCTAssertTrue(center.retry(id: record.id))
+        try await waitForBackgroundUpdate { center.records.isEmpty }
+        XCTAssertEqual(service.calls, ["create", "permissions", "permissions", "service-tier", "send"])
+        XCTAssertNil(draft.claimVisibleCompletion())
+        XCTAssertFalse(center.retry(id: record.id))
+    }
+
+    func testDismissingFailedCreationReleasesRecoveryWithoutResubmitting() async throws {
+        let center = BackgroundTaskCenter(), service = try CreationServiceStub()
+        service.failOnce = "create"
+        weak var retained: UnifiedCreationDraft?
+        do {
+            let draft = UnifiedCreationDraft()
+            retained = draft
+            draft.start(input(), service: service)
+            await draft.operationTask?.value
+            draft.moveToBackground(center: center, drafts: ComposerDraftRepository())
+        }
+        try await waitForBackgroundUpdate { center.records.first?.state == .failed }
+        let id = try XCTUnwrap(center.records.first?.id)
+        XCTAssertNotNil(retained)
+        center.dismiss(id: id)
+        try await waitForBackgroundUpdate { retained == nil }
+        XCTAssertFalse(center.retry(id: id))
+        XCTAssertEqual(service.calls, ["create"])
     }
 
     func testProgressUsesOnlyAuthoritativeStagesAndCancelsSubscription() {
@@ -291,6 +381,7 @@ private final class CreationServiceStub: UnifiedCreationServing {
     var calls: [String] = []
     var inputs: [UnifiedCreationSubmission] = []
     var sent: [UnifiedCreationSubmission] = []
+    var sentImages: [[ChatImageReference]] = []
     var failOnce: String?
     var createDelay: Duration = .zero
     let session: TaskSession
@@ -324,9 +415,13 @@ private final class CreationServiceStub: UnifiedCreationServing {
         }
         return session
     }
-    func importImage(_ url: URL, session: TaskSession) async throws -> ChatImageReference { fatalError("No fixture images") }
+    func importImage(_ url: URL, session: TaskSession) async throws -> ChatImageReference {
+        try check("import")
+        return .init(managedPath: "imported", originalPath: url.path)
+    }
     func send(_ input: UnifiedCreationSubmission, session: TaskSession, images: [ChatImageReference]) async throws {
         sent.append(input)
+        sentImages.append(images)
         try check("send")
     }
 }

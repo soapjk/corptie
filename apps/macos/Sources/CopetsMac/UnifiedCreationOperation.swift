@@ -134,6 +134,44 @@ extension UnifiedCreationDraft {
         completionClaimed = true
         return createdSession
     }
+
+    func preserveFollowup(for session: TaskSession, in drafts: ComposerDraftRepository) {
+        let text = followupEditor.draft.text
+        guard !text.isEmpty else { return }
+        let destination = drafts.draft(for: session.id)
+        if destination.text != text {
+            destination.updateFromEditor(destination.text.isEmpty ? text : destination.text + "\n" + text)
+        }
+    }
+
+    /// The window's task center owns recovery once the editor is reused for a different request.
+    func moveToBackground(center: BackgroundTaskCenter, drafts: ComposerDraftRepository,
+                          preferences: OperationNotificationPreferences = OperationNotificationManager.shared.preferences) {
+        isPresented = false
+        if stage == .completed, let createdSession {
+            preserveFollowup(for: createdSession, in: drafts)
+            return
+        }
+        guard let submission, let service = creationService else { return }
+        let title = L10n(submission.projectID == nil ? "New Chat" : "New Task") + " · \(submission.requestID.prefix(6))"
+        onDelivery = { [weak self] session in
+            self?.preserveFollowup(for: session, in: drafts)
+        }
+        var isRetry = false
+        center.start(id: "creation:\(submission.requestID)", title: title) { [self] in
+            // First observe the original attempt, even if it already failed.
+            // Only the notification's explicit retry may resume the frozen submission.
+            if isRetry { start(submission, service: service) }
+            isRetry = true
+            await operationTask?.value
+            guard stage == .completed else {
+                let fallback = L10n("操作未确认，请重试原操作。")
+                return .failure(preferences.hideDetails ? fallback : (error ?? fallback))
+            }
+            guard preferences.enabled, preferences.success else { return .silentSuccess }
+            return .success(L10n("消息已接收"))
+        }
+    }
 }
 
 @MainActor

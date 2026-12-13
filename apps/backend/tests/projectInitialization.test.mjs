@@ -355,13 +355,22 @@ test("create cannot adopt an existing directory or delete its contents on failur
   assert.equal(f.store.listWorkspaces().length, 0);
 });
 
-test("binding a Git subdirectory never substitutes its parent repository for the Project", async t => {
+test("binding a Git subdirectory or linked checkout never substitutes the main worktree for the Project", async t => {
   const f = await fixture(t);
   await mkdir(f.root);
   await run("git", ["-C", f.root, "init"]);
   const nested = join(f.root, "nested");
   await mkdir(nested);
   await assert.rejects(f.execute({ directory: { mode: "bind", path: nested } }), { code: "PROJECT_REPOSITORY_ROOT_REQUIRED" });
+  const linked = join(f.directory, "linked");
+  await run("git", ["-C", f.root, "-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "--allow-empty", "-m", "initial"]);
+  await run("git", ["-C", f.root, "worktree", "add", "-b", "linked", linked]);
+  await assert.rejects(f.initialization.createForClient({
+    name: "LinkedProject", contributorAgentIds: [f.agent.agentId], directoryPath: linked
+  }, { identity: { sshWorkspace: true } }), { code: "PROJECT_REPOSITORY_ROOT_REQUIRED" });
+  assert.equal(f.launches.length, 0);
+  assert.equal(f.store.listProjects().length, 0);
+  assert.ok((await stat(join(linked, ".git"))).isFile());
   assert.equal(f.store.listWorkspaces().length, 0);
   assert.ok((await stat(nested)).isDirectory());
 });

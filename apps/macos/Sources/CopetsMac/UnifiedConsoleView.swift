@@ -83,7 +83,6 @@ struct UnifiedConsoleView: View {
     @State var showNewSessionCreation = false
     @State var isCreatingProject = false
     @State private var creationDraft = UnifiedCreationDraft()
-    @State private var otherCreations: [UnifiedCreationDraft] = []
 
     struct TaskCreationTarget: Identifiable {
         let id = UUID()
@@ -220,6 +219,7 @@ struct UnifiedConsoleView: View {
             guard let sessionID,
                   let session = backendClient.appState.session(sessionID)
                     ?? backendClient.archivedSessions.first(where: { $0.id == sessionID }) else { return }
+            if showNewSessionCreation { backgroundSubmittedCreation() }
             showNewSessionCreation = false
             synchronizeConsoleSelection(with: session)
             Self.recordSessionId(session.id, category: SessionCategory(session: session))
@@ -953,33 +953,16 @@ struct UnifiedConsoleView: View {
         backendClient.select(session: session)
     }
 
-    private func beginCreation(_ context: UnifiedCreationContext, parentTaskID: String? = nil) {
-        if creationDraft.submissionStarted {
-            let previous = creationDraft
-            previous.isPresented = false
-            if previous.stage == .completed, let session = previous.createdSession {
-                preserveFollowup(previous, session: session)
-            } else {
-                otherCreations.append(previous)
-                previous.onDelivery = { [weak previous] session in
-                    guard let previous else { return }
-                    preserveFollowup(previous, session: session)
-                    otherCreations.removeAll { $0 === previous }
-                }
-            }
-            creationDraft = UnifiedCreationDraft()
-        }
-        creationDraft.prepare(context, parentTaskID: parentTaskID)
-        showNewSessionCreation = true
+    private func backgroundSubmittedCreation() {
+        guard creationDraft.submissionStarted, !creationDraft.completionClaimed else { return }
+        creationDraft.moveToBackground(center: .shared, drafts: composerDraftRepository)
+        creationDraft = UnifiedCreationDraft()
     }
 
-    private func preserveFollowup(_ draft: UnifiedCreationDraft, session: TaskSession) {
-        let text = draft.followupEditor.draft.text
-        guard !text.isEmpty else { return }
-        let destination = composerDraftRepository.draft(for: session.id)
-        if destination.text != text {
-            destination.updateFromEditor(destination.text.isEmpty ? text : destination.text + "\n" + text)
-        }
+    private func beginCreation(_ context: UnifiedCreationContext, parentTaskID: String? = nil) {
+        backgroundSubmittedCreation()
+        creationDraft.prepare(context, parentTaskID: parentTaskID)
+        showNewSessionCreation = true
     }
 
     var outlineCreationMenu: some View {
@@ -1227,20 +1210,15 @@ struct UnifiedConsoleView: View {
         if showNewSessionCreation {
             if sidebarState.isSelected {
                 let draft = creationDraft
-                VStack(spacing: 0) {
-                    ForEach(otherCreations, id: \.requestID) { previous in
-                        CreationRecoveryButton(draft: previous)
-                    }
-                    UnifiedConversationCreateView(draft: draft) { session, _ in
-                        guard creationDraft === draft, showNewSessionCreation else { return }
-                        preserveFollowup(draft, session: session)
-                        viewportController.pendingCreationSessionID = session.id
-                        backendClient.acceptCreatedSession(session)
-                        showNewSessionCreation = false
-                        creationDraft = UnifiedCreationDraft()
-                    }
-                    .id(draft.requestID)
+                UnifiedConversationCreateView(draft: draft) { session, _ in
+                    guard creationDraft === draft, showNewSessionCreation else { return }
+                    draft.preserveFollowup(for: session, in: composerDraftRepository)
+                    viewportController.pendingCreationSessionID = session.id
+                    backendClient.acceptCreatedSession(session)
+                    showNewSessionCreation = false
+                    creationDraft = UnifiedCreationDraft()
                 }
+                .id(draft.requestID)
             } else {
                 Color.clear
             }

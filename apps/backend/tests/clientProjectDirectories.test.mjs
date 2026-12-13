@@ -1,9 +1,39 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { chmod, mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, parse } from "node:path";
 import test from "node:test";
 import { browseProjectDirectory, projectDirectoryRoots, resolveProjectDirectory, saveProjectDirectoryRoots } from "../src/application/clientProjectDirectories.mjs";
+
+test("project selection reveals only a verified main checkout allowed by the same directory grant", async t => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), "corptie-project-worktrees-")));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const main = join(base, "main checkout"), linked = join(base, "linked");
+  const nested = join(main, "nested");
+  await mkdir(nested, { recursive: true });
+  const git = (...args) => execFileSync("git", ["-C", main, ...args], { stdio: "pipe" });
+  git("init", "-b", "feature");
+  git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "--allow-empty", "-m", "initial");
+  git("worktree", "add", "-b", "other", linked);
+  const picker = { checkProjectRoot: true };
+  const store = { getRuntimeState: () => ({ roots: [linked, nested] }) };
+  const ssh = { sshWorkspace: true };
+  assert.equal((await browseProjectDirectory(linked, store, ssh)).gitRestriction, undefined);
+  assert.equal((await browseProjectDirectory(main, store, ssh, picker)).gitRestriction, undefined);
+  assert.equal((await browseProjectDirectory(base, store, ssh, picker)).gitRestriction, undefined);
+  for (const [path, kind] of [[linked, "linkedWorktree"], [nested, "subdirectory"]]) {
+    const listing = await browseProjectDirectory(path, store, ssh, picker);
+    assert.equal(listing.path, path, "suggestion must not change the selected directory");
+    assert.deepEqual(listing.gitRestriction, { kind, mainPath: main });
+    assert.deepEqual((await browseProjectDirectory(path, store, {}, picker)).gitRestriction, { kind });
+  }
+  await assert.rejects(browseProjectDirectory(main, store, {}, picker), { code: "DIRECTORY_OUTSIDE_ROOT" });
+  const unavailable = join(base, "invalid");
+  await mkdir(unavailable);
+  await writeFile(join(unavailable, ".git"), "gitdir: missing");
+  assert.equal((await browseProjectDirectory(unavailable, store, ssh, picker)).path, unavailable);
+});
 
 test("browse and select an unregistered directory within the host's configured root", async t => {
   const base = await realpath(await mkdtemp(join(tmpdir(), "corptie-project-picker-")));

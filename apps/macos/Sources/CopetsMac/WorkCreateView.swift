@@ -15,6 +15,7 @@ struct ProjectCreateView: View {
     @State private var options: ClientProjectCreationOptions?
     @State private var remoteRoles: Set<String> = []
     @State private var remotePath: String?
+    @State private var directoryError: String?
     @State private var pickingDirectory = false
     @State private var remoteError: String?
     @State private var attempt = 0
@@ -85,6 +86,7 @@ struct ProjectCreateView: View {
         remoteHost = host
         remoteRoles = []
         remotePath = nil
+        directoryError = nil
         route = nil
         options = nil
         remoteError = nil
@@ -104,9 +106,16 @@ struct ProjectCreateView: View {
                 Button(L10n("选择远端目录")) { pickingDirectory = true }
                     .sheet(isPresented: $pickingDirectory) {
                         RemoteDirectoryPicker(api: ClientSessionAPI(transport: route),
-                            roots: options.directoryRoots ?? [], initial: remotePath) { remotePath = $0 }
+                            roots: options.directoryRoots ?? [], initial: remotePath) {
+                            remotePath = $0
+                            directoryError = nil
+                            creationError = nil
+                        }
                     }
                 if let remotePath { DirectoryPathLabel(remotePath) }
+                if let directoryError {
+                    Text(directoryError).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                }
             }
             field(L10n("项目角色")) {
                 ForEach(options.roles) { role in
@@ -230,6 +239,7 @@ struct ProjectCreateView: View {
             roles: remoteRoles, path: remotePath)
         remoteRequest = input
         isCreating = true
+        directoryError = nil
         creationError = nil
         Task { @MainActor in
             defer { isCreating = false }
@@ -237,6 +247,8 @@ struct ProjectCreateView: View {
                 let target = try await RemoteProjectTarget.create(host: host, route: route, input: input)
                 onRemoteCreated?(target)
                 if dismissOnCreated { dismiss() }
+            } catch let error as BackendError where error.code == "PROJECT_REPOSITORY_ROOT_REQUIRED" {
+                directoryError = error.localizedDescription
             } catch { creationError = error.localizedDescription }
         }
     }

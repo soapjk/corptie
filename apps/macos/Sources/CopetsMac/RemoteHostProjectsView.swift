@@ -55,12 +55,20 @@ struct RemoteProjectTarget {
     let id: String
     let name: String
 
-    static func create(host: ProjectDevice, route: BackendTransport, input: ClientProjectCreation) async throws -> Self {
-        let receipt = try await ClientSessionAPI(transport: route).createProject(input)
-        guard receipt.requestId == input.requestId, receipt.kind == "project_create",
-              receipt.status == "completed", let id = receipt.entityResult?.projectId, !id.isEmpty else {
-            throw NSError(domain: "CorptieRemoteProject", code: 1,
-                userInfo: [NSLocalizedDescriptionKey: receipt.errorCode ?? receipt.status])
+    @MainActor static func create(host: ProjectDevice, route: BackendTransport, input: ClientProjectCreation) async throws -> Self {
+        let receipt: ClientCommandReceipt
+        do {
+            receipt = try await ClientSessionAPI(transport: route).createProject(input)
+        } catch let failure as ClientServiceFailure where failure.code == "PROJECT_REPOSITORY_ROOT_REQUIRED" {
+            throw BackendError.coded(code: failure.code, message: L10n(ClientProjectDirectory.rootRequiredMessage))
+        }
+        guard receipt.requestId == input.requestId, receipt.kind == "project_create" else {
+            throw ClientConnectionError.invalidResponse
+        }
+        guard receipt.status == "completed", let id = receipt.entityResult?.projectId, !id.isEmpty else {
+            let code = receipt.errorCode ?? receipt.status
+            throw BackendError.coded(code: code, message: code == "PROJECT_REPOSITORY_ROOT_REQUIRED"
+                ? L10n(ClientProjectDirectory.rootRequiredMessage) : code)
         }
         return .init(host: host, transport: route, id: id, name: receipt.entityResult?.name ?? input.name)
     }
@@ -140,7 +148,12 @@ struct RemoteDirectoryPicker: View {
             }.disabled(loading)
             if loading { ProgressView(L10n("正在读取目录…")).controlSize(.small) }
             if let failure { Text(failure).foregroundStyle(.red).textSelection(.enabled) }
-            if let listing { DirectoryPathLabel(listing.path) }
+            if let listing {
+                DirectoryPathLabel(listing.path)
+                if !loading, failure == nil, path == listing.path, let restriction = listing.gitRestriction {
+                    ProjectDirectoryRestrictionView(restriction, localize: L10n, browse: browse)
+                }
+            }
             List(listing?.directories ?? [], id: \.self) { name in
                 Button {
                     if let listing { browse((listing.path as NSString).appendingPathComponent(name)) }
@@ -153,7 +166,7 @@ struct RemoteDirectoryPicker: View {
                 Spacer()
                 Button(L10n("选择此目录")) {
                     if let listing { choose(listing.path); dismiss() }
-                }.disabled(loading || listing == nil || path != listing?.path || failure != nil)
+                }.disabled(loading || listing?.canSelect(input: path) != true || failure != nil)
             }
         }
         .padding().frame(width: 500, height: 420)
@@ -162,7 +175,7 @@ struct RemoteDirectoryPicker: View {
             failure = nil
             if attempt == 0 { path = initial ?? "" }
             do {
-                let result = try await api.browseProjectDirectory(path.isEmpty ? nil : path)
+                let result = try await api.browseProjectDirectory(path.isEmpty ? nil : path, checkProjectRoot: true)
                 try Task.checkCancellation()
                 listing = result
                 path = result.path

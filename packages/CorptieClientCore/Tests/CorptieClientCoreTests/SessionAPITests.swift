@@ -209,6 +209,38 @@ struct SessionAPITests {
             for: nextDay, after: first, now: nextDay, calendar: calendar, locale: locale
         )?.contains("2026") == true)
     }
+    @Test func directoryPickerRequiresExplicitNavigationToTheSuggestedRoot() async throws {
+        let api = ClientSessionAPI(transport: BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://localhost")!), data: { request in
+            #expect(request.url?.path == "/client/v1/projects/browse-directory")
+            let data = try #require(request.httpBody)
+            let input = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let path = try #require(input["path"] as? String)
+            var body: [String: Any] = ["schemaVersion": 1, "path": path, "directories": []]
+            if path == "/read" {
+                #expect(input["checkProjectRoot"] == nil)
+            } else {
+                #expect(input["checkProjectRoot"] as? Bool == true)
+                if path == "/linked" { body["gitRestriction"] = ["kind": "linkedWorktree", "mainPath": "/main"] }
+                if path == "/restricted" { body["gitRestriction"] = ["kind": "subdirectory"] }
+            }
+            return (try JSONSerialization.data(withJSONObject: body), HTTPURLResponse(url: request.url!, statusCode: 200,
+                httpVersion: nil, headerFields: nil)!)
+        }, bytes: { _ in throw ClientConnectionError.invalidResponse }))
+        let linked = try await api.browseProjectDirectory("/linked", checkProjectRoot: true)
+        #expect(linked.path == "/linked")
+        #expect(linked.gitRestriction?.mainPath == "/main")
+        #expect(!linked.canSelect(input: "/linked"))
+        #expect(!linked.canSelect(input: "/main"))
+        let hidden = try await api.browseProjectDirectory("/restricted", checkProjectRoot: true)
+        #expect(hidden.gitRestriction?.mainPath == nil)
+        #expect(!hidden.canSelect(input: "/restricted"))
+        let main = try await api.browseProjectDirectory("/main", checkProjectRoot: true)
+        #expect(main.canSelect(input: "/main"))
+        #expect(!main.canSelect(input: "/edited"))
+        let legacy = try await api.browseProjectDirectory("/read")
+        #expect(legacy.canSelect(input: "/read"))
+    }
+
     @Test func projectCreationUsesPairedDeviceRouteAndTypedReceipt() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [SessionProtocol.self]

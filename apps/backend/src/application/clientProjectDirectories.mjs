@@ -1,7 +1,8 @@
-import { readdir, realpath, stat } from "node:fs/promises";
+import { access, constants, readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, parse, relative, sep } from "node:path";
 import { deviceError } from "./clientDeviceAuthority.mjs";
+import { inspectGitWorkspace } from "../utils/gitWorktreeInventory.mjs";
 
 const settingsKey = "client-project-directory-roots";
 
@@ -55,9 +56,35 @@ export async function resolveProjectDirectory(path, store, identity) {
   throw deviceError("DIRECTORY_OUTSIDE_ROOT", 403);
 }
 
-export async function browseProjectDirectory(path, store, identity) {
+// A picker hint only. Initialization always rechecks the exact submitted path.
+// Inspect just the open directory and, for a linked worktree, its possible main
+// checkout. Never enumerate sibling worktrees or expose an unverified path.
+async function projectGitRestriction(path, store, identity) {
+  const options = { timeoutMs: 1500 };
+  const anchor = await inspectGitWorkspace(path, options).catch(() => null);
+  if (!anchor || (anchor.isMain && anchor.canonicalPath === path)) return null;
+  const kind = anchor.isMain ? "subdirectory" : "linkedWorktree";
+  const candidate = anchor.isMain ? anchor.canonicalPath : dirname(anchor.commonGitDirCanonicalPath);
+  try {
+    const main = await resolveProjectDirectory(candidate, store, identity);
+    if (main.path !== candidate || main.path === path) return { kind };
+    await access(main.path, constants.R_OK | constants.X_OK);
+    const verified = anchor.isMain ? anchor : await inspectGitWorkspace(main.path, options);
+    if (verified.isMain && verified.canonicalPath === main.path && verified.repositoryId === anchor.repositoryId) {
+      return { kind, mainPath: main.path };
+    }
+  } catch {
+    // A missing, inaccessible or out-of-scope main checkout must not break browsing.
+  }
+  return { kind };
+}
+
+export async function browseProjectDirectory(path, store, identity, { checkProjectRoot = false } = {}) {
   const current = await resolveProjectDirectory(path, store, identity);
-  const entries = await readdir(current.path, { withFileTypes: true }).catch(directoryError);
+  const [entries, restriction] = await Promise.all([
+    readdir(current.path, { withFileTypes: true }).catch(directoryError),
+    checkProjectRoot ? projectGitRestriction(current.path, store, identity) : null
+  ]);
   const directories = [];
   for (const entry of entries) {
     if (entry.isDirectory()) directories.push(entry.name);
@@ -66,5 +93,6 @@ export async function browseProjectDirectory(path, store, identity) {
       if (target?.isDirectory()) directories.push(entry.name);
     }
   }
-  return { schemaVersion: 1, ...current, directories: directories.sort() };
+  return { schemaVersion: 1, ...current, directories: directories.sort(),
+    ...(restriction && { gitRestriction: restriction }) };
 }

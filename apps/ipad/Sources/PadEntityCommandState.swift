@@ -31,7 +31,7 @@ final class PadEntityCommandState {
     /// Codes the host guarantees are raised before any receipt is journaled.
     static let preDispatchCodes: Set<String> = ["INVALID_CREDENTIAL", "INVALID_TASK_COMMAND",
         "INVALID_WORK_COMMAND", "INVALID_WORK_ID", "WORK_NOT_FOUND", "AGENT_OUTSIDE_WORK",
-        "INVALID_PROJECT_COMMAND", "INVALID_CHAT_CREATION", "INVALID_TASK_ID", "INVALID_PROJECT_ID", "TASK_NOT_FOUND", "PROJECT_NOT_FOUND", "AGENT_OUTSIDE_PROJECT",
+        "INVALID_PROJECT_COMMAND", "PROJECT_REPOSITORY_ROOT_REQUIRED", "INVALID_CHAT_CREATION", "INVALID_TASK_ID", "INVALID_PROJECT_ID", "TASK_NOT_FOUND", "PROJECT_NOT_FOUND", "AGENT_OUTSIDE_PROJECT",
         "AGENT_NOT_FOUND", "IDEMPOTENCY_CONFLICT", "CAPABILITY_UNSUPPORTED", "ROUTE_NOT_AVAILABLE", "COMMAND_JOURNAL_FULL"]
 
     private let serverID: String
@@ -182,6 +182,7 @@ final class PadEntityCommandState {
 
     static func explain(_ failure: ClientServiceFailure, label: String) -> String {
         switch failure.code {
+        case "PROJECT_REPOSITORY_ROOT_REQUIRED": return ClientProjectDirectory.rootRequiredMessage
         case "COORDINATION_ISOLATION_UNSUPPORTED": return "当前 Provider 不支持 Super Agent 模式。"
         case "COORDINATION_SESSION_REQUIRED": return "请选择当前可用的任务会话。"
         case "COORDINATION_SWITCH_BUSY": return "请求正在启动，请稍后重试切换模式。"

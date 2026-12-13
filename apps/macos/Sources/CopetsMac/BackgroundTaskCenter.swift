@@ -15,6 +15,7 @@ struct BackgroundTaskRecord: Identifiable, Equatable {
 
 enum BackgroundTaskOutcome: Equatable {
     case success(String)
+    case silentSuccess
     case failure(String)
 }
 
@@ -98,6 +99,9 @@ final class BackgroundTaskCenter: ObservableObject {
                   let index = self.records.firstIndex(where: { $0.id == id }),
                   self.records[index].state == .running else { return }
             switch outcome {
+            case .silentSuccess:
+                self.records.remove(at: index)
+                self.operations[id] = nil
             case .success(let detail):
                 self.records[index].state = .succeeded
                 self.records[index].detail = detail

@@ -303,6 +303,9 @@ private struct PadProjectDirectoryPicker: View {
                 }
                 if let listing {
                     DirectoryPathLabel(listing.path).lineLimit(1)
+                    if !loading, error == nil, input == listing.path, let restriction = listing.gitRestriction {
+                        ProjectDirectoryRestrictionView(restriction, browse: open)
+                    }
                     if let parent = listing.parent { Button("上一级") { open(parent) } }
                     ForEach(listing.directories, id: \.self) { child in
                         Button { open((listing.path as NSString).appendingPathComponent(child)) } label: {
@@ -318,7 +321,7 @@ private struct PadProjectDirectoryPicker: View {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("选择此目录") { if let listing { choose(listing.path); dismiss() } }
-                        .disabled(loading || listing?.path != input || error != nil)
+                        .disabled(loading || listing?.canSelect(input: input) != true || error != nil)
                 }
             }
             .task { await browse(initial) }
@@ -332,7 +335,7 @@ private struct PadProjectDirectoryPicker: View {
         loading = true
         defer { loading = false }
         do {
-            let value = try await ClientSessionAPI(transport: connection.transport()).browseProjectDirectory(path)
+            let value = try await ClientSessionAPI(transport: connection.transport()).browseProjectDirectory(path, checkProjectRoot: true)
             listing = value
             input = value.path
             error = nil
