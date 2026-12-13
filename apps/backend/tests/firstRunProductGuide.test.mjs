@@ -28,7 +28,7 @@ test("guide provides project requirements and only gives client steps for the su
     { code: "TOOL_ARGUMENT_SCHEMA_INVALID" });
 });
 
-test("gateway authorizes only the exact first-run Assistant and never publishes the tool", async () => {
+test("gateway authorizes only the exact first-run session and never publishes the tool", async () => {
   const firstId = "session:first-run";
   const greeting = { id: firstRunGreetingId(firstId), source: FIRST_RUN_GREETING_SOURCE, type: "agentMessage" };
   const reads = [];
@@ -38,7 +38,7 @@ test("gateway authorizes only the exact first-run Assistant and never publishes 
   const toolHost = new ToolHostService({
     catalog, registry: {},
     resolveInvocation: input => {
-      const binding = { platformAdmin: input.actorId === "assistant", sessionId: input.sessionId, providerBindingId: "binding" };
+      const binding = { platformAdmin: input.sessionId !== "session:revoked", sessionId: input.sessionId, providerBindingId: "binding" };
       const metadata = { ...catalogPermission(binding), sessionKind: input.sessionKind, sessionId: input.sessionId,
         logicalSessionId: `logical:${input.sessionId}`, providerBindingId: binding.providerBindingId };
       return { ...input, metadata, context: { revalidate: async () => ({ actorId: input.actorId, metadata }) } };
@@ -49,19 +49,19 @@ test("gateway authorizes only the exact first-run Assistant and never publishes 
     },
     recordRuntimeEvent: event => diagnostics.push(event)
   });
-  const call = (sessionId, actorId = "assistant", sessionKind = "assistantChat", args = guideArguments) => toolHost.execute({
+  const call = (sessionId, actorId = "agent:guide", sessionKind = "assistantChat", args = guideArguments) => toolHost.execute({
     tool: TOOL_RESTRICTED_GATEWAY, arguments: { tool: FIRST_RUN_GUIDE_TOOL, arguments: args }, sessionId, actorId, sessionKind
   });
 
   assert.equal((await call(firstId)).status, "found");
   assert.deepEqual(reads, [{ sessionId: firstId, itemId: greeting.id }]);
   assert.equal(diagnostics.length, 0);
-  for (const [id, actor, kind] of [["session:fork", "assistant", "assistantChat"],
-    [firstId, "assistant", "projectChat"], [firstId, "assistant", "worker"], [firstId, "another-role", "assistantChat"]]) {
+  for (const [id, actor, kind] of [["session:fork", "agent:guide", "assistantChat"],
+    [firstId, "agent:guide", "projectChat"], [firstId, "agent:guide", "worker"], ["session:revoked", "agent:guide", "assistantChat"]]) {
     await assert.rejects(call(id, actor, kind), { code: "SESSION_TOOL_FORBIDDEN" });
   }
   assert.equal(reads.length, 2); // The fork alone needs a marker lookup to distinguish it from the original.
-  await assert.rejects(call(firstId, "assistant", "assistantChat", { ...guideArguments, path: "/private/path" }),
+  await assert.rejects(call(firstId, "agent:guide", "assistantChat", { ...guideArguments, path: "/private/path" }),
     { code: "TOOL_ARGUMENT_SCHEMA_INVALID" });
   assert.equal(diagnostics.length, 5);
   assert.doesNotMatch(JSON.stringify(diagnostics), /private\/path/);

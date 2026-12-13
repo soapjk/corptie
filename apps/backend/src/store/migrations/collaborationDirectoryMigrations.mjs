@@ -30,7 +30,6 @@ export function ensureCollaborationDirectoryTables({ db }) {
       CREATE TABLE IF NOT EXISTS collaborator_registry (
         entry_type TEXT NOT NULL,
         entry_id TEXT NOT NULL,
-        role TEXT NOT NULL DEFAULT 'agent',
         capability_tags_json TEXT NOT NULL DEFAULT '[]',
         description TEXT NOT NULL DEFAULT '',
         availability TEXT NOT NULL DEFAULT 'idle',

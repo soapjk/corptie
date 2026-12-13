@@ -9,7 +9,7 @@ import { constants } from "node:fs";
 import { access, link, mkdir, open, readFile, readdir, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import mimeTypes from "mime-types";
-import { resolvePlatformAdminSession } from "../utils/platformAssistantIdentity.mjs";
+import { resolvePlatformAdminSession } from "../utils/platformAdminSession.mjs";
 import { checkedArtifactHash, verifyArtifactBytes, ArtifactReferenceAuthorizer, SessionAuthorizationResolver, artifactError as pinnedReadError } from "./artifactAuthorization.mjs";
 import { buildArtifactContextIndex } from "./artifactContextIndex.mjs";
 import { ArtifactReadCoordinator, ARTIFACT_READ_DEFAULT_LIMITS } from "./artifactReadCoordinator.mjs";

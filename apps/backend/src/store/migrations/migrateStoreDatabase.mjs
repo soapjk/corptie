@@ -1,3 +1,4 @@
+import { retireAssistantRoleType } from "./retireAssistantRoleType.mjs";
 import { initializeQuickMessageIndex } from "../quickMessageIndex.mjs";
 import { indexLegacyMailboxItems } from "./indexLegacyMailboxItems.mjs";
 import { migrateSharedFeishuAssignments } from "./feishuSchemaSql.mjs";
@@ -165,9 +166,6 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     db.run("DROP INDEX IF EXISTS idx_agent_sessions_current_agent");
     db.run(`CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_sessions_active_pair
       ON agent_sessions(agent_id, session_id) WHERE unbound_at IS NULL`);
-    // Legacy compatibility column. Agent role no longer participates in product behavior.
-    ensureColumn("agents", "role", "TEXT NOT NULL DEFAULT 'agent'");
-    ensureColumn("agents", "agent_kind", "TEXT NOT NULL DEFAULT 'user'");
     ensureColumn("agents", "system_prompt", "TEXT NOT NULL DEFAULT ''");
     ensureColumn("agents", "work_dir", "TEXT");
     ensureColumn("agents", "avatar_path", "TEXT");
@@ -225,7 +223,6 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     migrateTaskLifecycleGuards({
       db: db
     });
-    ensureColumn("collaborator_registry", "role", "TEXT NOT NULL DEFAULT 'agent'");
     ensureColumn("hub_intent_cache", "agent_id", "TEXT");
     ensureColumn("sessions", "archived", "INTEGER NOT NULL DEFAULT 0");
     ensureColumn("sessions", "archive_dependency_version", "INTEGER NOT NULL DEFAULT 0");
@@ -370,21 +367,6 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
         WHERE status='delivery_unknown'`);
     });
     dropColumnIfExists("agents", "provider");
-    steps.ensureAssistantAgent();
-    db.run("DROP INDEX IF EXISTS idx_agents_assistant_work_dir");
-    db.run("UPDATE agents SET role = 'agent' WHERE role IS NOT 'agent'");
-    // Preserve existing trusted platform Sessions without keeping authorization on Agent.
-    db.run(`INSERT OR IGNORE INTO session_capability_grants (
-        session_id, capability, granted_at, granted_by_session_id, revoked_at
-      )
-      SELECT sessions.id, 'platform.manage',
-             COALESCE(sessions.created_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-             NULL, NULL
-      FROM sessions
-      JOIN agents ON agents.agent_id = sessions.agent_id
-      WHERE agents.agent_kind = 'platformAssistant'
-        AND sessions.session_kind = 'assistantChat'
-        AND sessions.deleted_at IS NULL`);
     db.run("CREATE INDEX IF NOT EXISTS idx_sessions_archived_order ON sessions(archived, pinned DESC, sort_order ASC)");
     // Agent identity owns shared configuration and memory, not an execution slot.
     // Sessions are the concurrency boundary: each Session remains serial while
@@ -534,6 +516,8 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     runDataMigrationOnce("session-latest-memory-hits-v1", () => installLatestMemoryHits(db));
     installExplicitWriteIndexes(db, runDataMigrationOnce);
     prepareSessionOwnershipColumns(ensureColumn);
+    runDataMigrationOnce("retire-assistant-role-type-v1", () =>
+      retireAssistantRoleType({ db, selectAll, selectOne, dropColumnIfExists }));
     installRuntimeSessionHierarchy(db);
     migrateMessageQueue({ db, ensureColumn, runDataMigrationOnce });
     report(7); // finalize

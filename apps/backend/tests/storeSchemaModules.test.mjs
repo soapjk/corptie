@@ -69,7 +69,9 @@ test("extracted schema migrations run directly on the caller connection without 
       migrateWorkspaceCreationRequestAuditReferences(context);
       migrateTaskMemoryAssociations(context);
       migrateSessionOwnedArtifacts(context);
-      migrateCanonicalSessionNames(context);
+      // Later session ownership migrations reuse logical_sessions.title.
+      // Match the production gate for this one-time legacy column removal.
+      context.runDataMigrationOnce("single-session-title-v1", () => migrateCanonicalSessionNames(context));
       migrateSessionProviderBindings(context);
       migrateWorkspaceTransitionsForDirectoryTargets(context);
       assert.deepEqual(schema(), before);

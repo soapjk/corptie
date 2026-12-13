@@ -80,49 +80,7 @@ export function ensureStateSyncTables({ db }) {
           OR id IN (SELECT legacy_session_id FROM logical_sessions WHERE logical_session_id IN
             (SELECT executor_session_id FROM verification_budget_charges WHERE instruction_id=NEW.instruction_id)));
     END;`);
-  const noOpUpdateGuards = {
-    sessions: [
-      "id", "title", "agent", "provider", "command", "args_json", "cwd", "status",
-      "progress", "summary", "accent", "created_at", "updated_at", "archived", "pinned",
-      "sort_order", "active_choice_json", "raw_json", "project_id", "task_id",
-      "session_kind", "agent_id", "archive_dependency_version", "deleted_at"
-    ],
-    agents: [
-      "agent_id", "name", "description", "status", "capabilities_json", "current_session_id",
-      "created_at", "updated_at", "role", "system_prompt", "work_dir", "avatar_path", "agent_kind"
-    ]
-  };
-  for (const [table, entityType, idColumn] of tracked) {
-    for (const operation of ["INSERT", "UPDATE", "DELETE"]) {
-      const suffix = operation.toLowerCase();
-      const row = operation === "DELETE" ? "OLD" : "NEW";
-      const changeOperation = operation === "DELETE" ? "delete" : "upsert";
-      const guardedColumns = operation === "UPDATE" ? noOpUpdateGuards[table] : null;
-      if (guardedColumns) {
-        // Trigger definitions predate IF-NOT-EXISTS migrations. Recreate the
-        // two high-frequency projection triggers so existing databases gain
-        // the no-op guard as well as newly created stores.
-        db.run(`DROP TRIGGER IF EXISTS state_sync_${table}_${suffix}`);
-      }
-      const when = guardedColumns
-        ? `WHEN ${guardedColumns.map((column) => `OLD.${column} IS NOT NEW.${column}`).join(" OR ")}`
-        : "";
-      db.run(`
-        CREATE TRIGGER IF NOT EXISTS state_sync_${table}_${suffix}
-        AFTER ${operation} ON ${table}
-        ${when}
-        BEGIN
-          UPDATE state_sync_clock SET revision = revision + 1 WHERE singleton = 1;
-          INSERT INTO state_change_log (revision, entity_type, entity_id, operation, changed_at)
-          SELECT revision, '${entityType}', ${row}.${idColumn}, '${changeOperation}',
-                 strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-          FROM state_sync_clock WHERE singleton = 1;
-          DELETE FROM state_change_log
-          WHERE revision < MAX(0, (SELECT revision FROM state_sync_clock WHERE singleton = 1) - 10000);
-        END;
-      `);
-    }
-  }
+  installStateSyncTriggers(db, tracked);
   // Worker presentation is derived from its Task. Touch a projection-only
   // dependency counter whenever Task fields used by the Session projection
   // change, so the ordinary Session stream publishes the new presentation
@@ -278,4 +236,54 @@ export function ensureStateSyncTables({ db }) {
       END;
       `);
     }
+}
+
+export function installRoleSyncTriggers(db) {
+  installStateSyncTriggers(db, [["agents", "agent", "agent_id"]]);
+}
+
+function installStateSyncTriggers(db, tracked) {
+  const noOpUpdateGuards = {
+    sessions: [
+      "id", "title", "agent", "provider", "command", "args_json", "cwd", "status",
+      "progress", "summary", "accent", "created_at", "updated_at", "archived", "pinned",
+      "sort_order", "active_choice_json", "raw_json", "project_id", "task_id",
+      "session_kind", "agent_id", "archive_dependency_version", "deleted_at"
+    ],
+    agents: [
+      "agent_id", "name", "description", "status", "capabilities_json", "current_session_id",
+      "created_at", "updated_at", "system_prompt", "work_dir", "avatar_path"
+    ]
+  };
+  for (const [table, entityType, idColumn] of tracked) {
+    for (const operation of ["INSERT", "UPDATE", "DELETE"]) {
+      const suffix = operation.toLowerCase();
+      const row = operation === "DELETE" ? "OLD" : "NEW";
+      const changeOperation = operation === "DELETE" ? "delete" : "upsert";
+      const guardedColumns = operation === "UPDATE" ? noOpUpdateGuards[table] : null;
+      if (guardedColumns) {
+        // Trigger definitions predate IF-NOT-EXISTS migrations. Recreate the
+        // two high-frequency projection triggers so existing databases gain
+        // the no-op guard as well as newly created stores.
+        db.run(`DROP TRIGGER IF EXISTS state_sync_${table}_${suffix}`);
+      }
+      const when = guardedColumns
+        ? `WHEN ${guardedColumns.map((column) => `OLD.${column} IS NOT NEW.${column}`).join(" OR ")}`
+        : "";
+      db.run(`
+        CREATE TRIGGER IF NOT EXISTS state_sync_${table}_${suffix}
+        AFTER ${operation} ON ${table}
+        ${when}
+        BEGIN
+          UPDATE state_sync_clock SET revision = revision + 1 WHERE singleton = 1;
+          INSERT INTO state_change_log (revision, entity_type, entity_id, operation, changed_at)
+          SELECT revision, '${entityType}', ${row}.${idColumn}, '${changeOperation}',
+                 strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+          FROM state_sync_clock WHERE singleton = 1;
+          DELETE FROM state_change_log
+          WHERE revision < MAX(0, (SELECT revision FROM state_sync_clock WHERE singleton = 1) - 10000);
+        END;
+      `);
+    }
+  }
 }

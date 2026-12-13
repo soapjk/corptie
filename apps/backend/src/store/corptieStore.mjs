@@ -1,3 +1,4 @@
+import { retireAssistantRoleType } from "./migrations/retireAssistantRoleType.mjs";
 import { migrateArtifactMetadataIndex } from "./migrations/artifactTaxonomyMigrations.mjs";
 import { BenchmarkControlStore } from "./repositories/benchmarkControlStore.mjs";
 import { createBusinessRecords } from "./repositories/businessRecords.mjs";
@@ -419,7 +420,7 @@ export class CorptieStore {
     // succeeds, so a failed upgrade is retried in full on the next start.
     const version = readSchemaVersion(this.db);
     if (version >= EXPECTED_SCHEMA_VERSION) return false;
-    if (version >= 31 && EXPECTED_SCHEMA_VERSION === 40) {
+    if (version >= 31 && EXPECTED_SCHEMA_VERSION === 41) {
       this.runInTransaction(() => {
         if (version === 31) this.db.run(artifactAuditPageIndexSql);
         if (version < 33) {
@@ -439,6 +440,9 @@ export class CorptieStore {
         migrateMessageQueue({ db: this.db, ensureColumn: this.ensureColumn.bind(this),
           runDataMigrationOnce: this.runDataMigrationOnce.bind(this) });
         installRuntimeSessionHierarchy(this.db);
+        this.runDataMigrationOnce("retire-assistant-role-type-v1", () =>
+          retireAssistantRoleType({ db: this.db, selectAll: this.selectAll.bind(this),
+            selectOne: this.selectOne.bind(this), dropColumnIfExists: this.dropColumnIfExists.bind(this) }));
         writeSchemaVersion(this.db);
       });
       return true;
@@ -480,7 +484,6 @@ export class CorptieStore {
         ensureStateSyncTables: (...args) => this.ensureStateSyncTables(...args),
         ensureProviderEventPipelineTables: (...args) => this.ensureProviderEventPipelineTables(...args),
         repairRegressedTerminalSessionTurns: (...args) => this.repairRegressedTerminalSessionTurns(...args),
-        ensureAssistantAgent: (...args) => this.ensureAssistantAgent(...args),
         migrateSceneDomain: () => migrateSceneDomain(this),
         migrateTaskSummary: () => migrateTaskSummary(this)
       }

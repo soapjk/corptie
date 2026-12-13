@@ -659,11 +659,6 @@ function unsetPath(target, path) {
  *   path         ← 项目唯一 Workspace 的真实目录路径（仅用于 hover 展示 + 复制，零副作用）
  *   createdAt    ← project.createdAt
  *   updatedAt    ← project.updatedAt
- *
- * 「按 Assistant 分类会话」的第二组织方式暂不实现：assistant role 当前只在
- * 协作目录（collaborator_registry）里有「不可路由」语义，agents 表无 role 写入路径，
- * 会话归属的权威来源仍是 work/task。待 assistant role 真正落地到
- * agents 表后再扩展。
  */
 async function workspaceList(_payload, { store }) {
   let items = [];

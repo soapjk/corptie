@@ -90,7 +90,7 @@ const writes = [
   "sshWorkspaceRemoveConnection", "sshWorkspaceRegisterConnection", "sshWorkspaceRegisterWorkspace", "sshWorkspaceRecordObservation", "sshWorkspaceRecordConnectionState",
   "adoptCompatibleSessionToolCatalogDefinition", "applySessionToolCatalogReceipt", "beginSessionToolCatalogRefresh", "cancelSessionToolCatalogMaterialization", "failSessionToolCatalogRefresh", "invalidateSessionToolCatalogAppliedProof", "markSessionToolCatalogRecoveryRequired", "recordSessionToolCatalogPendingReceipt", "writeSessionToolCatalogDesired",
   "taskSummaryRequest", "taskSummaryCancel", "taskSummaryBlock", "taskSummaryComplete", "taskSummaryFail", "taskSummaryClaim",
-  "putProjectCodeReceipt", "changeClientInspectorMemory", "pollAutomationNotifications", "upsertProviderModelUsage", "ensureAssistantAgent", "ensureFirstRunAssistantGreeting",
+  "putProjectCodeReceipt", "changeClientInspectorMemory", "pollAutomationNotifications", "upsertProviderModelUsage", "ensureFirstRunAssistantGreeting",
   "createSession", "upsertSession", "closeSession", "archiveSession", "pinSession",
   "reorderSessions", "renameSession", "setActiveChoicePrompt", "clearActiveChoicePrompt",
   "createTask", "setTaskArchived", "createProject", "updateProject", "createWorkspace",

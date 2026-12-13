@@ -8,7 +8,6 @@ import { TaskWorktreeHierarchyService } from "../src/application/taskWorktreeHie
 import { WorktreeStartupPreparer } from "../src/application/worktreeStartupPreparer.mjs";
 import { ProjectSessionStartApplicationService } from "../src/application/projectSessionStartApplicationService.mjs";
 import { handleEntityHttpRequest } from "../src/application/entityHttpApi.mjs";
-import { PLATFORM_ASSISTANT_ID } from "../src/utils/platformAssistantIdentity.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -24,8 +23,8 @@ import { CorptieStore } from "../src/store/corptieStore.mjs";
 const COMMIT = "a".repeat(40);
 const TREE = "b".repeat(40);
 
-test("desktop retries a failed built-in role task once and leaves the initial message to the composer", async () => {
-  const f = await fixture({ assigneeAgentId: PLATFORM_ASSISTANT_ID });
+test("desktop retries a failed role task once and leaves the initial message to the composer", async () => {
+  const f = await fixture();
   try {
     const store = projectWorkspaceTestStore(f.store);
     const projectService = new ProjectApplicationService({ store });
@@ -34,12 +33,12 @@ test("desktop retries a failed built-in role task once and leaves the initial me
     });
     // A previous desktop request persisted the Task before the old decoder failed.
     await store.markTaskCreationPending(f.task.id, {
-      projectId: f.task.project_id, parentTaskId: null, agentId: PLATFORM_ASSISTANT_ID
+      projectId: f.task.project_id, parentTaskId: null, agentId: f.task.main_agent_id
     });
     await store.recordTaskCreationFailure(f.task.id, { pending: false, code: "INVALID_AGENT_ID" });
     assert.equal(f.store.getTask(f.task.id).creation_state, "failed");
     const body = { id: f.task.id, projectId: f.task.project_id, title: f.task.title,
-      mainAgentId: PLATFORM_ASSISTANT_ID, providerId: "codex-app-server", idempotencyKey: f.task.id };
+      mainAgentId: f.task.main_agent_id, providerId: "codex-app-server", idempotencyKey: f.task.id };
     const retry = () => new Promise(resolve => {
       handleEntityHttpRequest({
         request: { method: "POST", headers: {}, socket: { remoteAddress: "127.0.0.1" },
@@ -58,7 +57,7 @@ test("desktop retries a failed built-in role task once and leaves the initial me
     const task = f.store.getTask(f.task.id);
     assert.equal(task.creation_state, "ready");
     assert.equal(task.current_session_id, first.body.session.id);
-    assert.equal(task.main_agent_id, PLATFORM_ASSISTANT_ID);
+    assert.equal(task.main_agent_id, f.task.main_agent_id);
     assert.equal(f.store.listSessionsByTask(task.id).length, 1);
     assert.equal(f.store.getSession(task.current_session_id).sessionKind, "worker");
     assert.equal(f.store.sessionHasCapability(task.current_session_id, "platform.manage"), false);
@@ -149,7 +148,7 @@ async function fixture(overrides = {}) {
   const task = (await projectService.createTask({
     ...(parent ? { parentTaskId: parent.id } : {}),
     id: "task:one", projectId: project.id, title: "Authoritative_startup",
-    mainAgentId: overrides.assigneeAgentId ?? agent.agentId
+    mainAgentId: agent.agentId
   }));
   store.createSession({
     id: "provider:source", title: "Source", provider: "codex-app-server",

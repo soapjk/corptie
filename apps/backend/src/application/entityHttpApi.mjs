@@ -20,7 +20,6 @@ import {
   saveProjectAvatar,
   clearProjectAvatar
 } from "../runtime/agentAvatar.mjs";
-import { assertPlatformAssistantPatch, isPlatformAssistant } from "../utils/platformAssistantIdentity.mjs";
 import { presentTaskAcceptance } from "./taskAcceptance.mjs";
 import { presentMemory } from "./memoryOperationService.mjs";
 import { validateEntityName, validateProjectInput } from "../domain/projectTaskValidation.mjs";
@@ -517,7 +516,6 @@ export function handleEntityHttpRequest({
             validateEntityName(input.name, "name", "Role");
           }
           // Fail before avatar file I/O so a mixed cosmetic + protected patch cannot leave orphaned files.
-          if (isPlatformAssistant(id)) assertPlatformAssistantPatch(input);
           const skillIds = Array.isArray(input.skillIds) ? await validateSkillIds(input.skillIds) : null;
           // 头像：avatarPath 传源文件路径 → 复制到托管目录并落库；传 null/空串 → 清除。
           // 未传 avatarPath 键则不动头像。
@@ -1530,7 +1528,7 @@ function statusForCode(code) {
     "IDEMPOTENCY_CONFLICT", "IDEMPOTENCY_RESOURCE_GONE", "MEMORY_REVOKED", "MEMORY_AUDIT_NOT_ROLLBACKABLE",
     "MEMORY_REVIEW_CONFLICT", "MEMORY_VERSION_CONFLICT"
   ].includes(code)) return 409;
-  if (["SYSTEM_AGENT_PROTECTED", "PLATFORM_ADMIN_REQUIRED", "AGENT_TOOL_FORBIDDEN", "SKILL_DELETE_CONFIRMATION_REQUIRED"].includes(code)) return 403;
+  if (["PLATFORM_ADMIN_REQUIRED", "AGENT_TOOL_FORBIDDEN", "SKILL_DELETE_CONFIRMATION_REQUIRED"].includes(code)) return 403;
   return 400;
 }
 

@@ -86,14 +86,14 @@ test("offline 不参与路由 + collaboration_sessions 生命周期", async () =
   }
 });
 
-test("legacy role labels do not make a user Agent unroutable", async () => {
+test("legacy role labels are discarded and routing uses capabilities", async () => {
   const { store, directory } = await createStore();
   try {
     const router = new CollaborationRouter({ store });
 
     router.registerAgent({ agentId: "butler", role: "assistant", capabilityTags: ["meta"] });
 
-    // Historical role labels are cosmetic; routing is capability-based.
+    assert.equal("role" in store.getCollaborator("agent", "butler"), false);
     store.upsertCollaborator({
       entryType: "agent",
       entryId: "assistant-1",
@@ -106,6 +106,7 @@ test("legacy role labels do not make a user Agent unroutable", async () => {
     const ranked = router.route({ requiredCapabilities: ["backend"] });
     const ids = ranked.map((x) => x.candidate.entry_id);
     assert.ok(ids.includes("assistant-1"));
+    assert.ok(ranked.every(({ candidate }) => !("role" in candidate)));
     assert.ok(ids.includes("a1"));
   } finally {
     await store.close();

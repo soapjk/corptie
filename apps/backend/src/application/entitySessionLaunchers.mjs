@@ -3,7 +3,6 @@ import { AGENT_PROVIDER_CAPABILITIES } from "../agent-provider/contracts.mjs";
 import { taskExecutionPrompt } from "./taskAcceptance.mjs";
 import { defaultSessionTitleForAgent, defaultSessionTitleForTask } from "../utils/sessionTitles.mjs";
 import { ensureAgentWorkDir } from "../runtime/agentWorkDir.mjs";
-import { isPlatformAssistant } from "../utils/platformAssistantIdentity.mjs";
 
 // Application launch workflows; Provider selection stays in the shared registry.
 export function createEntitySessionLaunchers({
@@ -89,7 +88,15 @@ export function createEntitySessionLaunchers({
   // 与 startup coordinator 的低层 Session 构造端口复用 createSessionThroughApplication。
   // cwd 不再由客户端提供，而是取自该 Agent 独占的 work_dir；Task Worker 仍走权威
   // Project Session startup coordinator，并使用 Task ExecutionSpace。
-  async function launchAgentSession({ agent, providerId: requestedProviderId, title, prompt, model, autoUniqueTitle = false, deferToolHostFinalization = false }) {
+  // Only local onboarding can create an explicitly authorized guide Session.
+  // Ordinary chats and forks never derive permissions from their Role.
+  async function launchFirstRunSession(providerId) {
+    const agent = await store.createAgent({ name: "Corptie" });
+    return launchChat({ agent, providerId, title: agent.name, prompt: "" },
+      sessionId => store.grantSessionCapability(sessionId, "platform.manage"));
+  }
+
+  async function launchChat({ agent, providerId: requestedProviderId, title, prompt, model, autoUniqueTitle = false, deferToolHostFinalization = false }, onBound) {
     const providerId = resolveSessionProviderId(requestedProviderId);
     if (!providerId) {
       const error = new Error(`Session Provider（${requestedProviderId ?? "未设置"}）暂不支持执行。`);
@@ -112,7 +119,7 @@ export function createEntitySessionLaunchers({
       { source: "agent", actorId: agent.agentId, deferToolHostFinalization },
       async created => {
         await collaborationCore.bindSession({ agentId: agent.agentId, sessionId: created.id });
-        if (isPlatformAssistant(agent)) await store.grantSessionCapability(created.id, "platform.manage");
+        await onBound?.(created.id);
       }
     );
     return session;
@@ -176,7 +183,7 @@ export function createEntitySessionLaunchers({
   }
 
   return {
-    createProviderProjectSession, launchAgentSession, launchProjectChatSession,
+    createProviderProjectSession, launchAgentSession: input => launchChat(input), launchFirstRunSession, launchProjectChatSession,
     ensureProjectChatSession, reconcileProjectChatsAtStartup
   };
 }

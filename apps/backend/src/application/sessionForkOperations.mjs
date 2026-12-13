@@ -4,7 +4,6 @@ import { createScopedGitWorkspaceSnapshot as readScopedWorkspace } from "../util
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { SessionForkService } from "./sessionForkService.mjs";
-import { isPlatformAssistant } from "../utils/platformAssistantIdentity.mjs";
 
 // Composition of Task and assistant-chat forks with the same source binding
 // validation and workspace inventory contract.
@@ -39,8 +38,6 @@ const sessionForkService = new SessionForkService({
       throw error;
     }
     await collaborationCore.bindSession({ agentId: source.session.agentId, sessionId: session.id });
-    const agent = await store.getAgent(source.session.agentId);
-    if (agent && isPlatformAssistant(agent)) await store.grantSessionCapability(session.id, "platform.manage");
     return session;
   },
   onChanged: (type, payload) => emitEvent(type, payload)

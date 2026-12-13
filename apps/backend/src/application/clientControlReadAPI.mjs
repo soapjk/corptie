@@ -9,7 +9,7 @@ const projections = {
     nextRunAt: row.nextRunAt ?? null, expiresAt: row.expiresAt ?? null,
     lastRunStatus: row.lastRunStatus ?? null, updatedAt: row.updatedAt }),
   agents: row => ({ id: row.agentId, name: row.name, description: text(row.description),
-    kind: text(row.agentKind), updatedAt: row.updatedAt }),
+    updatedAt: row.updatedAt }),
   skills: row => ({ id: row.skillId, name: row.name, description: text(row.description),
     sourceType: text(row.sourceType), installationMode: row.managedPackagePath ? "managed" : "legacy-reference",
     updatedAt: row.updatedAt }),

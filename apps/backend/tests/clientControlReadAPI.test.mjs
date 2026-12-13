@@ -28,7 +28,7 @@ test("control lists keyset-page without overlap and never expose internal fields
   const second = await api.list("agents", new URLSearchParams({ cursor: first.nextCursor }));
   assert.equal(second.items[0].id, "agent:0050");
   assert.equal(new Set([...first.items, ...second.items].map(row => row.id)).size, 100);
-  assert.deepEqual(Object.keys(first.items[0]).sort(), ["id", "name", "description", "kind", "updatedAt"].sort());
+  assert.deepEqual(Object.keys(first.items[0]).sort(), ["id", "name", "description", "updatedAt"].sort());
   for (const kind of ["skills", "automations", "repositories"]) {
     assert.doesNotMatch(JSON.stringify(await api.list(kind)), /private|secret|token/);
   }

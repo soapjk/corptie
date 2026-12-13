@@ -312,11 +312,12 @@ handlers = {
     const session = project && store.getProjectChatSession(project.id);
     return session ? { id: session.id } : null;
   },
-  firstRunAssistantSession: () => {
-    const session = store.listSessionsByAgent("assistant").find(value =>
-      value.sessionKind === "assistantChat" && !value.archived && !value.deletedAt);
-    return session ? { id: session.id } : null;
-  },
+  firstRunAssistantSession: () => store.selectOne(
+    `SELECT s.id FROM sessions s JOIN session_capability_grants g ON g.session_id=s.id
+      WHERE g.capability='platform.manage' AND g.revoked_at IS NULL
+        AND s.session_kind='assistantChat' AND s.archived=0 AND s.deleted_at IS NULL
+        AND s.project_id IS NULL AND s.task_id IS NULL
+      ORDER BY s.created_at ASC, s.id LIMIT 1`) ?? null,
   ensureFirstRunAssistantGreeting: (...args) => { ensureFirstRunAssistantGreeting(store, ...args); return true; },
   getCoordinationRequestForUserOperation: taskId => getCoordinationRequestForUserOperation(store, taskId),
   getSessionReferenceData: (id, options) => getSessionReferenceData(store, id, options),

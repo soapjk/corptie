@@ -1,10 +1,8 @@
 // Schema text is ordered by migrations/index.mjs; execution remains owned by CorptieStore.
 export const registrySchemaSql = `      CREATE TABLE IF NOT EXISTS agents (
         agent_id TEXT PRIMARY KEY,
-        agent_kind TEXT NOT NULL DEFAULT 'user',
         name TEXT NOT NULL,
         description TEXT NOT NULL DEFAULT '',
-        role TEXT NOT NULL DEFAULT 'agent',
         status TEXT NOT NULL DEFAULT 'available'
           CHECK (status IN ('available', 'busy', 'offline', 'inactive')),
         capabilities_json TEXT NOT NULL DEFAULT '[]',

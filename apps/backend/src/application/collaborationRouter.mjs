@@ -45,11 +45,10 @@ export class CollaborationRouter {
     this.weights = { ...ROUTE_WEIGHTS, ...weights };
   }
 
-  registerAgent({ agentId, role = "agent", capabilityTags = [], description = "", availability = "idle", endpoint = {} }) {
+  registerAgent({ agentId, capabilityTags = [], description = "", availability = "idle", endpoint = {} }) {
     return this.store.upsertCollaborator({
       entryType: "agent",
       entryId: agentId,
-      role,
       capabilityTags,
       description,
       availability,

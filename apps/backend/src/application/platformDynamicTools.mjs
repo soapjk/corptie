@@ -38,12 +38,12 @@ const projectPatch = {
 export const platformDynamicTools = Object.freeze([
   tool(
     "corptie_platform_capabilities",
-    "List the Corptie product operations available to the built-in platform Assistant.",
+    "List the Corptie product operations available to this authorized Session.",
     {}
   ),
   tool(
     "corptie_platform_agents_manage",
-    "List, inspect, create, edit, or delete Corptie Roles. The built-in platform Assistant itself is protected.",
+    "List, inspect, create, edit, or delete Corptie Roles.",
     {
       action: { type: "string", enum: ["list", "get", "create", "update", "delete"] },
       agent_id: id("Role id for get, update, or delete."),
@@ -174,7 +174,7 @@ export const platformDynamicTools = Object.freeze([
   ),
   tool(
     "corptie_platform_artifacts_manage",
-    "Manage Artifacts in an explicitly selected Project. Every mutation is attributed to the authenticated platform Assistant Session. Document exports must stay outside all projects; local program inputs belong under .corptie/artifacts/ via fixed-version materialization. Project output/ or outputs/ copies are forbidden. Git-tracked document publication requires exact direct-user authorization and the Artifact promotion tool, not ordinary export confirmation.",
+    "Manage Artifacts in an explicitly selected Project. Every mutation is attributed to the authorized Session. Document exports must stay outside all projects; local program inputs belong under .corptie/artifacts/ via fixed-version materialization. Project output/ or outputs/ copies are forbidden. Git-tracked document publication requires exact direct-user authorization and the Artifact promotion tool, not ordinary export confirmation.",
     {
       action: { type: "string", enum: ["list", "get", "search", "create", "update_metadata", "import", "publish", "reference", "revoke_reference", "acknowledge_reference", "change_visibility", "supersede", "revoke", "restore_artifact", "verify_integrity", "export", "backup", "restore"] },
       project_id: id("Explicit target Project id."),

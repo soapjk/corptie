@@ -4,13 +4,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { AgentContextService } from "../src/application/agentContextService.mjs";
-import { HubService } from "../src/application/hubService.mjs";
 import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
 import { PlatformOperationService } from "../src/application/platformOperationService.mjs";
 import { platformDynamicTools } from "../src/application/platformDynamicTools.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
-import { PLATFORM_ASSISTANT_MANIFEST } from "../src/utils/platformAssistantIdentity.mjs";
 
 async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), "corptie-platform-assistant-"));
@@ -22,81 +19,11 @@ async function fixture() {
   return { directory, store };
 }
 
-test("platform Assistant identity is fixed while cosmetic state and ordinary memory remain usable", async () => {
-  const { directory, store } = await fixture();
-  try {
-    const initial = store.getAgent("assistant");
-    assert.equal(initial.agentKind, "platformAssistant");
-    assert.equal(initial.provider, PLATFORM_ASSISTANT_MANIFEST.provider);
-
-    store.updateAgent("assistant", { name: "私人管家", avatarPath: "/tmp/avatar.png" });
-    store.createMemory({
-      ownerType: "agent",
-      ownerId: "assistant",
-      kind: "preference",
-      content: "用户喜欢简洁的操作回执"
-    });
-    const context = await new AgentContextService({
-      store,
-      hubService: new HubService({ store })
-    }).buildAgentContext("assistant", { intent: "用户喜欢简洁的操作回执" });
-
-    assert.equal(context.agent.name, "私人管家");
-    assert.match(context.instructions, /用户喜欢简洁的操作回执/);
-    assert.match(context.systemPrompt, /authenticated corptie_platform_\*/);
-    assert.throws(
-      () => store.updateAgent("assistant", { systemPrompt: "user override" }),
-      { code: "SYSTEM_AGENT_PROTECTED" }
-    );
-    assert.throws(() => store.deleteAgent("assistant"), { code: "SYSTEM_AGENT_PROTECTED" });
-  } finally {
-    await store.close();
-    await rm(directory, { recursive: true, force: true });
-  }
-});
-
-test("startup self-heals protected platform Assistant fields without overwriting name or avatar", async () => {
-  const { directory, store } = await fixture();
-  try {
-    store.updateAgent("assistant", { name: "我的助手", avatarPath: "/tmp/kept.png" });
-    store.db.run(
-      `UPDATE agents
-       SET agent_kind = 'user', description = 'drifted', role = 'independentContributor',
-           capabilities_json = '[]', system_prompt = 'drifted', work_dir = '/tmp/drifted'
-       WHERE agent_id = 'assistant'`
-    );
-    store.db.run(
-      `INSERT INTO skill_registry
-       (skill_id, name, description, source_type, source, source_subpath, cache_path,
-        manifest_name, manifest_description, content_hash, installed_at, updated_at)
-       VALUES ('skill:test', 'test', '', 'local', '/tmp', '', NULL, 'test', '', '', 'now', 'now')`
-    );
-    store.db.run(
-      "INSERT INTO agent_skill_links (agent_id, skill_id, added_at) VALUES ('assistant', 'skill:test', 'now')"
-    );
-
-    store.ensureAssistantAgent();
-    const healed = store.getAgent("assistant");
-    assert.equal(healed.name, "我的助手");
-    assert.equal(healed.avatarPath, "/tmp/kept.png");
-    assert.equal(healed.agentKind, "platformAssistant");
-    assert.equal(healed.description, PLATFORM_ASSISTANT_MANIFEST.description);
-    assert.equal(healed.role, PLATFORM_ASSISTANT_MANIFEST.role);
-    assert.equal(Object.hasOwn(healed, "provider"), false);
-    assert.deepEqual(healed.capabilities, [...PLATFORM_ASSISTANT_MANIFEST.capabilities]);
-    assert.equal(healed.systemPrompt, PLATFORM_ASSISTANT_MANIFEST.systemPrompt);
-    assert.deepEqual(store.listRegistrySkillIdsForAgent("assistant"), []);
-  } finally {
-    await store.close();
-    await rm(directory, { recursive: true, force: true });
-  }
-});
-
-test("platform operations are denied to user Agents and use product services for the built-in Assistant", async () => {
+test("platform operations depend on the session grant, even with the same role", async () => {
   const { directory, store } = await fixture();
   try {
     const userAgent = store.createAgent({ name: "普通 Agent" });
-    store.upsertSession({ id: "session:assistant", title: "Corptie", provider: "codex-app-server", status: "running", sessionKind: "assistantChat", agentId: "assistant" });
+    store.upsertSession({ id: "session:assistant", title: "Corptie", provider: "codex-app-server", status: "running", sessionKind: "assistantChat", agentId: userAgent.agentId });
     store.upsertSession({ id: "session:user", title: "User", provider: "codex-app-server", status: "running", sessionKind: "assistantChat", agentId: userAgent.agentId });
     store.createLogicalSessionRoute({
       logicalSessionId: "logical:assistant", legacySessionId: "session:assistant",
@@ -107,7 +34,7 @@ test("platform operations are denied to user Agents and use product services for
     const logical = store.getLogicalSession("logical:assistant");
     const creationMessage = store.createUserMessageDelivery({
       deliveryId: "delivery:platform-create", messageId: "message:platform-create",
-      sessionId: "session:assistant", binding: logical.activeBinding, agentId: "assistant",
+      sessionId: "session:assistant", binding: logical.activeBinding, agentId: userAgent.agentId,
       text: "请创建两个新的 Task 来处理这些工作", source: { type: "desktop" }
     });
     store.updateMessageDelivery(creationMessage.delivery.deliveryId, {
@@ -158,15 +85,15 @@ test("platform operations are denied to user Agents and use product services for
     );
 
     const created = await service.execute({
-      actorId: "assistant", sessionId: "session:assistant",
+      actorId: userAgent.agentId, sessionId: "session:assistant",
       tool: "corptie_platform_agents_manage",
       arguments: { action: "create", name: "研究员" }
     });
     assert.equal(created.result.name, "研究员");
-    assert.equal(created.result.agentKind, "user");
+    assert.ok(!("agentKind" in created.result));
 
     await assert.rejects(() => service.execute({
-      actorId: "assistant", sessionId: "session:assistant",
+      actorId: userAgent.agentId, sessionId: "session:assistant",
       tool: "corptie_platform_projects_manage",
       arguments: {
         action: "create", name: "平台事件目标",
@@ -177,7 +104,7 @@ test("platform operations are denied to user Agents and use product services for
     const project = { result: await projectService.createProject({ name: "平台事件目标", contributorAgentIds: [created.result.agentId] }) };
     await assert.rejects(
       service.execute({
-        actorId: "assistant", sessionId: "session:assistant",
+        actorId: userAgent.agentId, sessionId: "session:assistant",
         tool: "corptie_platform_tasks_manage",
         arguments: {
           action: "create", project_id: project.result.id, title: "擅自创建",
@@ -188,7 +115,7 @@ test("platform operations are denied to user Agents and use product services for
     );
     assert.equal(taskCreateCalls.length, 0);
     const task = await service.execute({
-      actorId: "assistant", sessionId: "session:assistant",
+      actorId: userAgent.agentId, sessionId: "session:assistant",
       tool: "corptie_platform_tasks_manage",
       arguments: {
         action: "create", project_id: project.result.id, title: "平台事件任务",
@@ -197,7 +124,7 @@ test("platform operations are denied to user Agents and use product services for
       }
     });
     const collaborationTask = await service.execute({
-      actorId: "assistant", sessionId: "session:assistant",
+      actorId: userAgent.agentId, sessionId: "session:assistant",
       tool: "corptie_platform_collaboration_manage",
       arguments: {
         action: "create_task", project_id: project.result.id, title: "平台协作任务",
@@ -213,7 +140,7 @@ test("platform operations are denied to user Agents and use product services for
 
     await assert.rejects(
       service.execute({
-        actorId: "assistant", sessionId: "session:assistant",
+        actorId: userAgent.agentId, sessionId: "session:assistant",
         tool: "corptie_platform_projects_manage",
         arguments: { action: "update", project_id: project.result.id, patch: { workspacePath: "/tmp" } }
       }),
@@ -221,7 +148,7 @@ test("platform operations are denied to user Agents and use product services for
     );
     await assert.rejects(
       service.execute({
-        actorId: "assistant", sessionId: "session:assistant",
+        actorId: userAgent.agentId, sessionId: "session:assistant",
         tool: "corptie_platform_tasks_manage",
         arguments: { action: "update", task_id: task.result.id, patch: { assigneeAgentId: "agent:missing" } }
       }),
@@ -229,7 +156,7 @@ test("platform operations are denied to user Agents and use product services for
     );
     await assert.rejects(
       service.execute({
-        actorId: "assistant", sessionId: "session:assistant",
+        actorId: userAgent.agentId, sessionId: "session:assistant",
         tool: "corptie_platform_tasks_manage",
         arguments: {
           action: "create", project_id: project.result.id, title: "Bad",
@@ -253,21 +180,13 @@ test("platform operations are denied to user Agents and use product services for
       status: "complete"
     });
     const storedSession = await service.execute({
-      actorId: "assistant", sessionId: "session:assistant",
+      actorId: userAgent.agentId, sessionId: "session:assistant",
       tool: "corptie_platform_sessions_manage",
       arguments: { action: "get", session_id: "session:stored" }
     });
     assert.equal(storedSession.result.id, "session:stored");
     assert.equal(providerReadCount, 0, "product Session reads must never call a Provider");
 
-    await assert.rejects(
-      service.execute({
-        actorId: "assistant", sessionId: "session:assistant",
-        tool: "corptie_platform_agents_manage",
-        arguments: { action: "delete", agent_id: "assistant" }
-      }),
-      { code: "SYSTEM_AGENT_PROTECTED" }
-    );
   } finally {
     await store.close();
     await rm(directory, { recursive: true, force: true });

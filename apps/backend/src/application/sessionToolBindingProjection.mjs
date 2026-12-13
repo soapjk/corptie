@@ -1,5 +1,5 @@
 import { catalogPermission } from "./platformCatalogPermission.mjs";
-import { resolvePlatformAdminSession } from "../utils/platformAssistantIdentity.mjs";
+import { resolvePlatformAdminSession } from "../utils/platformAdminSession.mjs";
 import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
 // Provider-neutral Session identity and Tool Host authorization projection.
 // Reads authoritative bindings on each call; never caches a second route.

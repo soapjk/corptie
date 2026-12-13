@@ -201,7 +201,7 @@ export class PlatformOperationService {
   async #sessions(args, binding) {
     assertKnown(args, ["action", "session_id", "agent_id", "provider_id", "task_id", "resource_version", "title", "prompt", "archived", "pinned", "include_archived", "approval", "turn_id", "change_action", "model_id", "reasoning_level", "permissions", "idempotency_key"]);
     const context = {
-      source: "platform-assistant",
+      source: "platform-session",
       actorId: binding.actorSessionId,
       actorSessionId: binding.actorSessionId,
       idempotencyKey: optional(args.idempotency_key)

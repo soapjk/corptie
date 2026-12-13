@@ -1,18 +1,9 @@
-import { builtinRoleAvatarId, defaultRoleAvatarReference, randomRoleAvatarReference, validateRoleAvatarReference } from "../../domain/builtinRoleAvatar.mjs";
+import { defaultRoleAvatarReference, randomRoleAvatarReference, validateRoleAvatarReference } from "../../domain/builtinRoleAvatar.mjs";
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { resolveAgentWorkDir } from "../../runtime/agentWorkDir.mjs";
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 import { parseJson } from "../storedJson.mjs";
-import {
-  AGENT_KIND,
-  PLATFORM_ASSISTANT_ID,
-  PLATFORM_ASSISTANT_MANIFEST,
-  assertPlatformAssistantPatch,
-  isPlatformAssistant,
-  platformAssistantProtectionError
-} from "../../utils/platformAssistantIdentity.mjs";
-
 // Role persistence and skill assignment reuse the existing agents tables and Store connection.
 export class RoleRepository {
   constructor({ getDatabase, environmentName, selectAll, selectOne, scheduleSave, getRegistrySkill, listRegistrySkillIdsForAgent, recordSkillRuntimeEvent, runInTransaction }) {
@@ -98,9 +89,6 @@ export class RoleRepository {
 
   updateRoleWithRegistrySkills(agentId, agentInput, skillIds) {
     return this.runInTransaction(() => {
-      if (isPlatformAssistant(agentId) && skillIds != null) {
-        throw platformAssistantProtectionError("The built-in Corptie Assistant Skill assignment is managed by the product.");
-      }
       const normalized = skillIds == null ? null : this.#validateRegistrySkillIds(skillIds);
       const previous = normalized ? this.listRegistrySkillIdsForAgent(agentId) : null;
         const agent = this.updateRole(agentId, agentInput);
@@ -119,9 +107,6 @@ export class RoleRepository {
 
   setRoleRegistrySkills(agentId, skillIds = []) {
     return this.runInTransaction(() => {
-      if (isPlatformAssistant(agentId)) {
-        throw platformAssistantProtectionError("The built-in Corptie Assistant Skill assignment is managed by the product.");
-      }
       const normalized = this.#validateRegistrySkillIds(skillIds);
       const previous = this.listRegistrySkillIdsForAgent(agentId);
       if (!this.getRole(agentId)) {
@@ -195,66 +180,6 @@ export class RoleRepository {
     return row ? roleFromRow(row) : null;
   }
 
-  ensureAssistantRole() {
-    // 迁移：修正历史遗留的平台助手旧名（仅限 "Copilot" 等已知旧值），幂等。
-    // 注意：不能对任意非 "Corptie" 名称做统一改写，否则会覆盖用户对助手的合法重命名。
-    this.db.run(
-      `UPDATE agents SET name = ? WHERE agent_id = ? AND name IN ('Copilot')`,
-      [PLATFORM_ASSISTANT_MANIFEST.defaultName, PLATFORM_ASSISTANT_ID]
-    );
-    const existing = this.selectOne(`SELECT * FROM agents WHERE agent_id = ?`, [PLATFORM_ASSISTANT_ID]);
-    const defaultDir = typeof existing?.work_dir === "string" && existing.work_dir.trim()
-      ? resolve(existing.work_dir)
-      : resolveAgentWorkDir({ agentId: PLATFORM_ASSISTANT_ID }, { environmentName: this.environmentName });
-    if (existing) {
-      this.db.run(
-        `UPDATE agents SET
-           agent_kind = ?, description = ?, role = 'agent', status = 'available',
-           capabilities_json = ?, system_prompt = ?, work_dir = ?
-         WHERE agent_id = ?
-           AND (agent_kind IS NOT ? OR description IS NOT ? OR role IS NOT 'agent'
-             OR status IS NOT 'available' OR capabilities_json IS NOT ?
-             OR system_prompt IS NOT ? OR work_dir IS NOT ?)`,
-        [
-          AGENT_KIND.PLATFORM_ASSISTANT,
-          PLATFORM_ASSISTANT_MANIFEST.description,
-          JSON.stringify(PLATFORM_ASSISTANT_MANIFEST.capabilities),
-          PLATFORM_ASSISTANT_MANIFEST.systemPrompt,
-          defaultDir,
-          PLATFORM_ASSISTANT_ID,
-          AGENT_KIND.PLATFORM_ASSISTANT,
-          PLATFORM_ASSISTANT_MANIFEST.description,
-          JSON.stringify(PLATFORM_ASSISTANT_MANIFEST.capabilities),
-          PLATFORM_ASSISTANT_MANIFEST.systemPrompt,
-          defaultDir
-        ]
-      );
-      this.db.run("DELETE FROM agent_skill_links WHERE agent_id = ?", [PLATFORM_ASSISTANT_ID]);
-      return this.getRole(PLATFORM_ASSISTANT_ID);
-    }
-    const now = createdAtFromOrNow();
-    this.db.run(
-      `INSERT INTO agents (agent_id, agent_kind, name, description, role, status, capabilities_json, system_prompt, work_dir, current_session_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        PLATFORM_ASSISTANT_ID,
-        AGENT_KIND.PLATFORM_ASSISTANT,
-        PLATFORM_ASSISTANT_MANIFEST.defaultName,
-        PLATFORM_ASSISTANT_MANIFEST.description,
-        "agent",
-        "available",
-        JSON.stringify(PLATFORM_ASSISTANT_MANIFEST.capabilities),
-        PLATFORM_ASSISTANT_MANIFEST.systemPrompt,
-        defaultDir,
-        null,
-        now,
-        now
-      ]
-    );
-    this.scheduleSave();
-    return this.getRole(PLATFORM_ASSISTANT_ID);
-  }
-
   migrateAgentAvailability() {
     return this.runInTransaction(() => {
       const migrationId = "agent-always-available-v1";
@@ -289,14 +214,12 @@ export class RoleRepository {
       : resolveAgentWorkDir({ agentId: id }, { environmentName: this.environmentName });
     const now = createdAtFromOrNow();
     this.db.run(
-      `INSERT INTO agents (agent_id, agent_kind, name, description, role, status, capabilities_json, system_prompt, work_dir, avatar_path, current_session_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO agents (agent_id, name, description, status, capabilities_json, system_prompt, work_dir, avatar_path, current_session_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
-        AGENT_KIND.USER,
         input.name,
         input.description ?? "",
-        "agent",
         "available",
         JSON.stringify(input.capabilities ?? []),
         input.systemPrompt ?? "",
@@ -314,7 +237,6 @@ export class RoleRepository {
   updateRole(agentId, input = {}) {
     const existing = this.getRole(agentId);
     if (!existing) return null;
-    if (isPlatformAssistant(agentId)) assertPlatformAssistantPatch(input);
     const now = createdAtFromOrNow();
     const workDir = typeof input.workDir === "string" && input.workDir.trim()
       ? resolve(input.workDir.trim())
@@ -325,11 +247,10 @@ export class RoleRepository {
       ? (validateRoleAvatarReference(input.avatarPath) ?? defaultRoleAvatarReference(agentId))
       : existing.avatarPath;
     this.db.run(
-      `UPDATE agents SET name = ?, description = ?, role = ?, status = ?, system_prompt = ?, capabilities_json = ?, work_dir = ?, avatar_path = ?, updated_at = ? WHERE agent_id = ?`,
+      `UPDATE agents SET name = ?, description = ?, status = ?, system_prompt = ?, capabilities_json = ?, work_dir = ?, avatar_path = ?, updated_at = ? WHERE agent_id = ?`,
       [
         input.name ?? existing.name,
         input.description ?? existing.description,
-        "agent",
         "available",
         input.systemPrompt ?? existing.systemPrompt ?? "",
         input.capabilities != null ? JSON.stringify(input.capabilities) : JSON.stringify(existing.capabilities ?? []),
@@ -344,9 +265,6 @@ export class RoleRepository {
   }
 
   deleteRole(agentId) {
-    if (isPlatformAssistant(agentId)) {
-      throw platformAssistantProtectionError("The built-in Corptie Assistant cannot be deleted.");
-    }
     const sessionIds = this.selectAll(
       `SELECT session_id FROM agent_sessions WHERE agent_id = ? AND unbound_at IS NULL`,
       [agentId]
@@ -384,7 +302,6 @@ export class RoleRepository {
   createAgent(input) { return roleToLegacyAgentWire(this.createRole(input)); }
   updateAgent(id, input) { return roleToLegacyAgentWire(this.updateRole(id, input)); }
   deleteAgent(id) { return this.deleteRole(id); }
-  ensureAssistantAgent() { return roleToLegacyAgentWire(this.ensureAssistantRole()); }
   createAgentWithRegistrySkills(input, skills) { return roleToLegacyAgentWire(this.createRoleWithRegistrySkills(input, skills)); }
   updateAgentWithRegistrySkills(id, input, skills) { return roleToLegacyAgentWire(this.updateRoleWithRegistrySkills(id, input, skills)); }
   setAgentRegistrySkills(id, skills) { return this.setRoleRegistrySkills(id, skills); }
@@ -396,12 +313,8 @@ export class RoleRepository {
 }
 
 function roleFromRow(row) {
-  // Older clears may have stored the former default explicitly for this role.
-  const avatarPath = row.agent_id === PLATFORM_ASSISTANT_ID && builtinRoleAvatarId(row.avatar_path) === "cartoon-dog"
-    ? null : row.avatar_path;
   return {
     roleId: row.agent_id,
-    roleKind: row.agent_kind ?? AGENT_KIND.USER,
     name: row.name,
     description: row.description ?? "",
     // 防御性规范化：即使旧客户端或外部 SQL 写入了历史值，
@@ -410,7 +323,7 @@ function roleFromRow(row) {
     systemPrompt: row.system_prompt ?? "",
     capabilities: parseJson(row.capabilities_json, []),
     workDir: row.work_dir ?? null,
-    avatarPath: avatarPath || defaultRoleAvatarReference(row.agent_id),
+    avatarPath: row.avatar_path || defaultRoleAvatarReference(row.agent_id),
     currentSessionId: row.current_session_id ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at
@@ -420,12 +333,12 @@ function roleFromRow(row) {
 // Only compatibility boundaries translate legacy transport identities.
 export function roleToLegacyAgentWire(role) {
   if (!role) return null;
-  const { roleId, roleKind, ...fields } = role;
-  return { ...fields, agentId: roleId, agentKind: roleKind };
+  const { roleId, ...fields } = role;
+  return { ...fields, agentId: roleId };
 }
 
 export function legacyAgentToRole(agent) {
   if (!agent) return null;
-  const { agentId, agentKind, ...fields } = agent;
-  return { ...fields, roleId: agentId, roleKind: agentKind };
+  const { agentId, ...fields } = agent;
+  return { ...fields, roleId: agentId };
 }

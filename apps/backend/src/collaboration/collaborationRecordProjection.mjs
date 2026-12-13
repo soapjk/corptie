@@ -18,8 +18,6 @@ export function agentFromRow(row, store, sessionReference = null) {
     sessionId: logical?.logicalSessionId ?? selectedSession?.id ?? null,
     providerSessionId: selectedSession?.id ?? null,
     description: row.description,
-    role: row.role,
-    agentKind: row.agent_kind ?? "user",
     systemPrompt: row.system_prompt ?? "",
     status: "available",
     capabilities: parseJson(row.capabilities_json, []),

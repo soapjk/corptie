@@ -16,7 +16,7 @@ test("Role and legacy Agent APIs share identity, transactions, skills and idempo
     const request = { idempotencyKey: "role-create", requestHash: "existing-receipt-format", requestId: "request:role" };
     const created = store.createRoleWithRegistrySkillsIdempotently(input, ["skill:role"], request);
     assert.equal(created.role.roleId, input.id);
-    assert.equal(created.role.roleKind, "user");
+    assert.equal("roleKind" in created.role, false);
     assert.equal("agentId" in created.role, false);
     assert.deepEqual(store.getAgent(input.id), roleToLegacyAgentWire(created.role));
     const revision = store.stateRevision();
@@ -31,7 +31,7 @@ test("Role and legacy Agent APIs share identity, transactions, skills and idempo
     assert.deepEqual(store.getRole(input.id), before);
     assert.equal(store.updateRole(input.id, { name: "Updated" }).name, "Updated");
     assert.equal(store.getAgent(input.id).name, "Updated");
-    assert.throws(() => store.deleteRole("assistant"), { code: "SYSTEM_AGENT_PROTECTED" });
+    assert.equal("agentKind" in store.getAgent(input.id), false);
     assert.equal(store.deleteRole(input.id), true);
     assert.equal(store.getAgent(input.id), null);
   } finally { await store.close(); }

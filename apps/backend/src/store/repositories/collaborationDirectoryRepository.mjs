@@ -16,11 +16,10 @@ export class CollaborationDirectoryRepository {
   upsertCollaborator(entry) {
     this.db.run(
       `INSERT INTO collaborator_registry (
-        entry_type, entry_id, role, capability_tags_json, description, availability,
+        entry_type, entry_id, capability_tags_json, description, availability,
         trust_score, policy_json, endpoint_json, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(entry_type, entry_id) DO UPDATE SET
-        role=excluded.role,
         capability_tags_json=excluded.capability_tags_json,
         description=excluded.description,
         availability=excluded.availability,
@@ -31,7 +30,6 @@ export class CollaborationDirectoryRepository {
       [
         entry.entryType,
         entry.entryId,
-        entry.role ?? "agent",
         JSON.stringify(entry.capabilityTags ?? []),
         entry.description ?? "",
         entry.availability ?? "idle",

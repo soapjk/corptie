@@ -1,4 +1,4 @@
-import { resolvePlatformAdminSession } from "../utils/platformAssistantIdentity.mjs";
+import { resolvePlatformAdminSession } from "../utils/platformAdminSession.mjs";
 import { authorizeDirectUserTaskCreation } from "../application/directUserTaskCreationAuthorization.mjs";
 function sessionDescriptor(store, session) { const logical = store.getLogicalSessionByLegacySessionId(session.id); return { sessionId: logical?.logicalSessionId ?? session.id, providerSessionId: session.id, agentId: session.agentId ?? null, projectId: session.projectId ?? null, taskId: session.taskId ?? null, sessionKind: session.sessionKind, status: session.status, activeBinding: logical?.activeBinding ?? null }; }
 function resolveSession(store, id) { return store.getSession(id) ?? store.getSession(store.getLogicalSession(id)?.legacySessionId); }

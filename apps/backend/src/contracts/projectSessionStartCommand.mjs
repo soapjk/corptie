@@ -1,5 +1,3 @@
-import { PLATFORM_ASSISTANT_ID } from "../utils/platformAssistantIdentity.mjs";
-
 // Stored in the startup journal's historical source_session_id column.
 export const DESKTOP_TASK_CREATOR = "user:local-macos";
 
@@ -10,16 +8,13 @@ export const PROJECT_SESSION_START_FIELDS = Object.freeze([
 
 const FIELDS = new Set(PROJECT_SESSION_START_FIELDS);
 
-// The built-in role has a fixed ID. Platform capabilities are granted to
-// individual sessions independently of the selected role.
 export function decodeTaskAssigneeId(value) {
   const id = text(value);
-  if (id === PLATFORM_ASSISTANT_ID) return id;
   if (value == null || (typeof value === "string" && !id)) {
     throw startContractError("START_ASSIGNEE_REQUIRED", "assigneeAgentId is required.");
   }
   if (!id.startsWith("agent:") || id.length === "agent:".length) {
-    throw startContractError("INVALID_AGENT_ID", "assigneeAgentId must identify an Agent or the built-in assistant.");
+    throw startContractError("INVALID_AGENT_ID", "assigneeAgentId must be a valid role ID in the agent: namespace.");
   }
   return id;
 }

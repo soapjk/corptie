@@ -1,5 +1,4 @@
 import backendPackage from "../../package.json" with { type: "json" };
-import { isPlatformAssistant } from "../utils/platformAssistantIdentity.mjs";
 
 export const FIRST_RUN_GUIDE_TOOL = "corptie_product_guide_get";
 export const FIRST_RUN_GREETING_SOURCE = "first-run-introduction";
@@ -10,7 +9,7 @@ export function firstRunGreetingId(sessionId) {
 
 export function isFirstRunAssistantCandidate(session) {
   return session?.sessionKind === "assistantChat" && Boolean(session.id)
-    && !session.projectId && !session.taskId && isPlatformAssistant(session.agentId);
+    && !session.projectId && !session.taskId;
 }
 
 export function isFirstRunGreeting(sessionId, item) {

@@ -14,7 +14,7 @@ import { ProjectDiscussionApplicationService } from "../src/application/projectD
 import { createPlatformOperationComposition, createProjectInitializationComposition } from "../src/application/platformOperationComposition.mjs";
 import { platformDynamicTools, callPlatformDynamicTool } from "../src/application/platformDynamicTools.mjs";
 import { HostToolCatalog } from "../src/application/hostToolCatalog.mjs";
-import { resolvePlatformAdminSession } from "../src/utils/platformAssistantIdentity.mjs";
+import { resolvePlatformAdminSession } from "../src/utils/platformAdminSession.mjs";
 
 const run = promisify(execFile);
 async function fixture(t, options = {}) {
@@ -26,7 +26,7 @@ async function fixture(t, options = {}) {
   const events = [];
   const databaseStore = projectWorkspaceTestStore(store);
   const projectService = new ProjectApplicationService({ store: databaseStore, onEntityChanged: (...args) => events.push(args) });
-  store.createSession({ id: "provider:admin", title: "Admin", agentId: "assistant", sessionKind: "assistantChat" });
+  store.createSession({ id: "provider:admin", title: "Admin", agentId: agent.agentId, sessionKind: "assistantChat" });
   store.createLogicalSessionRoute({ logicalSessionId: "logical:admin", legacySessionId: "provider:admin",
     providerThreadId: "provider:admin", providerSessionId: "provider:admin", providerId: "test-provider",
     boundCwd: directory, sessionName: "Admin" });
@@ -70,7 +70,7 @@ async function fixture(t, options = {}) {
       try { resolvePlatformAdminSession(store, { actorId, sessionId: metadata?.sessionId }); return true; }
       catch { return false; }
     }, execute: input => callPlatformDynamicTool(service, input) }]);
-  const execute = patch => catalog.execute({ actorId: "assistant", metadata: { sessionId: "provider:admin" },
+  const execute = patch => catalog.execute({ actorId: agent.agentId, metadata: { sessionId: "provider:admin" },
     tool: "corptie_platform_projects_manage", arguments: { ...args, ...patch } });
   return { store, directory, root, agent, projectService, discussion, sessionService, service, initialization, args, execute, launches, deletions, events };
 }

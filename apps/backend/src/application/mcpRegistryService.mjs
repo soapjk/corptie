@@ -9,7 +9,6 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { access, rm, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { isPlatformAssistant } from "../utils/platformAssistantIdentity.mjs";
 import { restrictedMcpFetch } from "./restrictedMcpFetch.mjs";
 import { copyLocalMcpPackage, discoverLocalMcpPackage, hashLocalMcpPackage } from "./mcpPackageDiscovery.mjs";
 import { withMcpGitCheckout } from "./mcpGitSource.mjs";
@@ -547,9 +546,6 @@ export class McpRegistryService {
 
   async #setAssignment(agentId, serverId, assigned, options) {
     if (!await this.store.getAgent(agentId)) throw registryError("AGENT_NOT_FOUND", "Agent not found.", 404);
-    if (isPlatformAssistant(agentId)) {
-      throw registryError("PLATFORM_ASSISTANT_PROTECTED", "The built-in assistant's MCP assignments are managed by Corptie.", 403);
-    }
     const server = await this.store.readMcpInstallationForUpdate(serverId);
     if (!server) throw registryError("MCP_SERVER_NOT_FOUND", "MCP Server not found.", 404);
     if (!options || typeof options !== "object" || Array.isArray(options)

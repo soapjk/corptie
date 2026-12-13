@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createEntitySessionLaunchers } from "../src/application/entitySessionLaunchers.mjs";
 
 function fixture() {
@@ -74,4 +77,28 @@ test('startup Project Chat backfill awaits Project lists and existing Session ch
   assert.deepEqual(f.calls,[['ensureProject','work:missing']]);
   f.projectService.listProjects=async()=>{throw Object.assign(new Error('database unavailable'),{code:'STORE_UNAVAILABLE'});};
   await assert.rejects(f.launchers.reconcileProjectChatsAtStartup(),{code:'STORE_UNAVAILABLE'});
+});
+
+test("onboarding authorizes just the guide session, never the role or its next chat", async t => {
+  const workDir = await mkdtemp(join(tmpdir(), "corptie-guide-"));
+  t.after(() => rm(workDir, { recursive: true, force: true }));
+  const grants = [];
+  const agent = { agentId: "agent:regular", name: "Corptie", workDir };
+  let count = 0;
+  const launchers = createEntitySessionLaunchers({
+    store: {
+      createAgent: async input => { assert.deepEqual(input, { name: agent.name }); return agent; },
+      grantSessionCapability: async (...args) => grants.push(args)
+    },
+    collaborationCore: { bindSession: async ({ agentId }) => assert.equal(agentId, agent.agentId) },
+    resolveSessionProviderId: id => id,
+    createSessionThroughApplication: async (_id, _request, _context, bind) => {
+      const created = { id: "session:" + (++count) };
+      await bind(created);
+      return created;
+    }
+  });
+  const guide = await launchers.launchFirstRunSession("codex-app-server");
+  await launchers.launchAgentSession({ agent, providerId: "codex-app-server", platformAdmin: true });
+  assert.deepEqual(grants, [[guide.id, "platform.manage"]]);
 });

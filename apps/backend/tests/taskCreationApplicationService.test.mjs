@@ -62,13 +62,13 @@ function fixture() {
   };
 }
 
-test("a new task keeps the built-in assistant ID through creation and deferred startup", async () => {
+test("a new task keeps its role ID through creation and deferred startup", async () => {
   const f = fixture();
-  const input = { ...f, taskInput: { projectId: "work:one", title: "New", mainAgentId: "assistant" },
-    sourceSessionId: "user:local-macos", providerId: "codex-app-server", idempotencyKey: "builtin-role" };
+  const input = { ...f, taskInput: { projectId: "work:one", title: "New", mainAgentId: "agent:normal" },
+    sourceSessionId: "user:local-macos", providerId: "codex-app-server", idempotencyKey: "new-role" };
   const created = await createTaskAndSession(input);
-  assert.equal(created.task.main_agent_id, "assistant");
-  assert.equal(f.startCommands[0].assigneeAgentId, "assistant");
+  assert.equal(created.task.main_agent_id, "agent:normal");
+  assert.equal(f.startCommands[0].assigneeAgentId, "agent:normal");
   assert.equal(f.startCommands[0].dispatchInitialTurn, false);
   assert.equal((await createTaskAndSession(input)).session.id, created.session.id);
   assert.deepEqual(f.counts(), { persistCount: 1, startCount: 1 });
@@ -77,7 +77,7 @@ test("a new task keeps the built-in assistant ID through creation and deferred s
 test("invalid role identifiers are rejected before persisting a Task or reserving a Session", async () => {
   const f = fixture();
   await assert.rejects(createTaskAndSession({ ...f,
-    taskInput: { projectId: "work:one", title: "New", mainAgentId: "assistant:other" },
+    taskInput: { projectId: "work:one", title: "New", mainAgentId: "assistant" },
     sourceSessionId: "user:local-macos", providerId: "codex-app-server", idempotencyKey: "bad-role"
   }), { code: "INVALID_AGENT_ID" });
   assert.deepEqual(f.counts(), { persistCount: 0, startCount: 0 });

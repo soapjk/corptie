@@ -145,6 +145,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     const hasEnabledReferences = Boolean(store.selectOne(
       "SELECT 1 FROM session_context_references WHERE owner_session_id=? AND enabled=1 LIMIT 1", [session.id]));
     const firstRunAssistant = isFirstRunAssistantCandidate(session)
+      && store.sessionHasCapability(session.id, "platform.manage")
       && isFirstRunGreeting(session.id, store.getSessionItem(session.id, firstRunGreetingId(session.id)));
     return { session, baseContext, mentionContext, hasEnabledReferences, taskTitle,
       ...(firstRunAssistant && { firstRunAssistant }),

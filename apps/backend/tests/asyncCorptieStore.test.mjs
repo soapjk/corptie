@@ -8,7 +8,6 @@ import { setTimeout as delay } from "node:timers/promises";
 import { AsyncCorptieStore } from "../src/store/asyncCorptieStore.mjs";
 import { storeDomainOperationInventory, validateStoreDomainArguments } from "../src/store/storeDomainContract.mjs";
 import { migrateStoreOffMainThread } from "../src/store/storeMigrationRunner.mjs";
-import { PLATFORM_ASSISTANT_ID } from "../src/utils/platformAssistantIdentity.mjs";
 
 const faultWorker = new URL("./fixtures/domainStoreFaultWorker.mjs", import.meta.url);
 function fakeStore(options = {}) {
@@ -252,7 +251,8 @@ test("real domain Worker performs SQLite reads and transactions without a parent
     assert.deepEqual(await store.getItems(created.id), []);
     await store.renameSession(created.id, "Renamed");
     assert.equal((await store.getSession(created.id)).title, "Renamed");
-    const project = await store.createProject({ name: "RPC_Project", contributorAgentIds: [PLATFORM_ASSISTANT_ID] });
+    const role = await store.createAgent({ name: "RPC role" });
+    const project = await store.createProject({ name: "RPC_Project", contributorAgentIds: [role.agentId] });
     const task = await store.createTask({ title: "RPC_Task", projectId: project.id });
     const beforeBindingRefusal = committed;
     await assert.rejects(store.bindSessionToTask(created.id, task.id, "project:wrong"), { code: "SESSION_TASK_PROJECT_MISMATCH" });

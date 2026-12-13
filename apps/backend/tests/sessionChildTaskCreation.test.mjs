@@ -14,7 +14,7 @@ import { createSessionCollaborationComposition } from "../src/application/sessio
 import { CollaborationCore } from "../src/collaboration/collaborationCore.mjs";
 import { collaborationDynamicTools, callCollaborationDynamicTool } from "../src/collaboration/collaborationDynamicTools.mjs";
 import { handleCollaborationHttpRequest } from "../src/collaboration/collaborationHttpApi.mjs";
-import { resolvePlatformAdminSession } from "../src/utils/platformAssistantIdentity.mjs";
+import { resolvePlatformAdminSession } from "../src/utils/platformAdminSession.mjs";
 import { createHostToolCatalog } from "../src/application/hostToolCatalogComposition.mjs";
 import { PlatformOperationService } from "../src/application/platformOperationService.mjs";
 import { TaskWorktreeHierarchyService } from "../src/application/taskWorktreeHierarchyService.mjs";

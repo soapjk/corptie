@@ -222,7 +222,7 @@ import { StoreSettings } from "./store/storeSettings.mjs";
 import { claudeExecutableCandidates, resolveClaudeCommand } from "./utils/bundledProviderCommands.mjs";
 import { resolveCodexCommand, controlledCodexCommand, codexExecutableCandidates } from "./utils/codexCommand.mjs";
 import { ProviderExecutableDiscovery } from "./application/providerExecutableDiscovery.mjs";
-import { resolvePlatformAdminSession } from "./utils/platformAssistantIdentity.mjs";
+import { resolvePlatformAdminSession } from "./utils/platformAdminSession.mjs";
 import { environmentForCommand } from "./utils/externalCommand.mjs";
 import {
   sessionHasActiveRun,
@@ -1307,9 +1307,7 @@ const firstRunSetup = new FirstRunSetupService({
   hasProviderUsage: providerId => domainStore.firstRunHasProviderUsage(providerId),
   firstProjectSession: () => domainStore.firstRunProjectSession(),
   findAssistantSession: () => domainStore.firstRunAssistantSession(),
-  createAssistantSession: async providerId => launchAgentSession({
-    agent: await domainStore.ensureAssistantAgent(), providerId, title: "Corptie", prompt: ""
-  }),
+  createAssistantSession: providerId => launchFirstRunSession(providerId),
   ensureAssistantGreeting: (sessionId, language) => domainStore.ensureFirstRunAssistantGreeting(sessionId, language),
   onDefaultChanged: (providerId) => {
     if (!providerId) return;
@@ -2137,7 +2135,7 @@ const { createSessionThroughApplication } = createSessionCreationOperation({
   desiredToolDomainIds, assertDirectory, emitEvent, sendUnifiedSessionMessage
 });
 const {
-  createProviderProjectSession, launchAgentSession, launchProjectChatSession,
+  createProviderProjectSession, launchAgentSession, launchFirstRunSession, launchProjectChatSession,
   ensureProjectChatSession, reconcileProjectChatsAtStartup
 } = createEntitySessionLaunchers({
   store: domainStore, projectService, collaborationCore, projectChatContextService, projectDiscussionService,

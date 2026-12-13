@@ -906,7 +906,7 @@ test("POST /assist/form-draft shares one structured contract across Agent and Pr
     assert.match(calls[0].developerInstructions, /Never start with a digit/);
     assert.match(calls[0].developerInstructions, /hyphens.*underscores/);
     assert.match(calls[1].prompt, /cannot start with a digit/);
-    assert.equal(services.store.listAgents().length, 1);
+    assert.equal(services.store.listAgents().length, 0);
     assert.equal(services.store.listProjects().length, 0);
   } finally {
     await services.store.close();
@@ -2381,6 +2381,7 @@ test("Task memory HTTP lifecycle validates start, source binding, unknown fields
 test("Memory Inspector HTTP supports global audit, tag update, revoke, and rollback without physical delete", async () => {
   const services = await createServices();
   try {
+    services.store.createAgent({ id: "agent:reader", name: "Reader" });
     const created = await callApi({
       method: "POST", pathname: "/memories",
       body: { ownerType: "global", ownerId: "user:local", kind: "preference",
@@ -2410,7 +2411,7 @@ test("Memory Inspector HTTP supports global audit, tag update, revoke, and rollb
 
     const recalled = await callApi({
       method: "GET", pathname: "/memory-recall",
-      search: "?agentId=assistant&intent=auditable", ...services
+      search: "?agentId=agent%3Areader&intent=auditable", ...services
     });
     assert.equal(recalled.statusCode, 200);
     assert.deepEqual(recalled.body.memories.map((memory) => memory.id), [memoryId]);
@@ -2423,7 +2424,7 @@ test("Memory Inspector HTTP supports global audit, tag update, revoke, and rollb
     assert.ok(services.store.getMemory(memoryId), "revoke must preserve the physical record");
     const afterRevokeRecall = await callApi({
       method: "GET", pathname: "/memory-recall",
-      search: "?agentId=assistant&intent=auditable", ...services
+      search: "?agentId=agent%3Areader&intent=auditable", ...services
     });
     assert.deepEqual(afterRevokeRecall.body.memories, []);
 
@@ -2434,7 +2435,7 @@ test("Memory Inspector HTTP supports global audit, tag update, revoke, and rollb
     assert.equal(restored.body.memory.revokedAt, null);
     const afterRestoreRecall = await callApi({
       method: "GET", pathname: "/memory-recall",
-      search: "?agentId=assistant&intent=auditable", ...services
+      search: "?agentId=agent%3Areader&intent=auditable", ...services
     });
     assert.deepEqual(afterRestoreRecall.body.memories.map((memory) => memory.id), [memoryId]);
     assert.ok(services.store.listMemoryAudit({ memoryId }).some((entry) => entry.action === "restore"));
@@ -2508,18 +2509,19 @@ test("Memory center merges only trusted memories in the same scope and keeps rol
 test("Memory candidate review API publishes confirmed content to startup recall", async () => {
   const services = await createServices();
   try {
-    const candidate = services.store.createMemory({ ownerType: "agent", ownerId: "assistant", kind: "fact",
+    services.store.createAgent({ id: "agent:reviewer", name: "Reviewer" });
+    const candidate = services.store.createMemory({ ownerType: "agent", ownerId: "agent:reviewer", kind: "fact",
       content: "Unreviewed fact", sourceType: "extracted", promotionStatus: "candidate", trustLevel: "untrusted" });
     const encoded = encodeURIComponent(candidate.id);
     const before = await callApi({ method: "GET", pathname: "/memory-recall",
-      search: "?phase=startup&agentId=assistant&intent=Verified%20fact", ...services });
+      search: "?phase=startup&agentId=agent%3Areviewer&intent=Verified%20fact", ...services });
     assert.equal(before.body.memories.length, 0);
     const confirmed = await callApi({ method: "POST", pathname: `/memories/${encoded}/confirm`,
       body: { content: "Verified fact", expectedVersion: 1 }, ...services });
     assert.equal(confirmed.statusCode, 200);
     assert.equal(confirmed.body.memory.content, "Verified fact");
     const after = await callApi({ method: "GET", pathname: "/memory-recall",
-      search: "?phase=startup&agentId=assistant&intent=Verified%20fact", ...services });
+      search: "?phase=startup&agentId=agent%3Areviewer&intent=Verified%20fact", ...services });
     assert.deepEqual(after.body.memories.map((item) => item.id), [candidate.id]);
     const stale = await callApi({ method: "POST", pathname: `/memories/${encoded}/confirm`,
       body: { expectedVersion: 1 }, ...services });
@@ -2530,19 +2532,17 @@ test("Memory candidate review API publishes confirmed content to startup recall"
   }
 });
 
-test("GET /agents returns unified Agents and marks the platform-managed resource", async () => {
+test("GET /agents has no seeded role or role type", async () => {
   const services = await createServices();
   try {
+    const initial = await callApi({ method: "GET", pathname: "/agents", ...services });
+    assert.deepEqual(initial.body.agents, []);
+    const role = services.store.createAgent({ name: "Corptie" });
     const agents = await callApi({ method: "GET", pathname: "/agents", ...services });
     assert.equal(agents.statusCode, 200);
-    assert.ok(agents.body.agents.length >= 1);
-
-    const assistant = agents.body.agents.find((a) => a.agentKind === "platformAssistant");
-    assert.ok(assistant, "预种的助手 Agent 应存在");
-    assert.equal(assistant.name, "Corptie");
-    assert.equal(assistant.agentId, "assistant");
-    assert.equal(assistant.agentKind, "platformAssistant");
-    assert.equal(Object.hasOwn(assistant, "role"), false);
+    assert.equal(agents.body.agents[0].agentId, role.agentId);
+    assert.match(role.agentId, /^agent:.+$/);
+    for (const field of ["role", "agentKind", "roleKind"]) assert.ok(!(field in agents.body.agents[0]));
   } finally {
     await services.store.close();
     await rm(services.directory, { recursive: true, force: true });
@@ -2552,6 +2552,7 @@ test("GET /agents returns unified Agents and marks the platform-managed resource
 test("GET /agents returns the authoritative default title suggestion for each Agent", async () => {
   const services = await createServices();
   try {
+    const role = services.store.createAgent({ name: "Corptie" });
     const agents = await callApi({
       method: "GET",
       pathname: "/agents",
@@ -2560,7 +2561,7 @@ test("GET /agents returns the authoritative default title suggestion for each Ag
     });
     assert.equal(agents.statusCode, 200);
     assert.equal(
-      agents.body.agents.find((agent) => agent.agentId === "assistant").suggestedSessionTitle,
+      agents.body.agents.find((agent) => agent.agentId === role.agentId).suggestedSessionTitle,
       "Corptie_Session_2"
     );
   } finally {
@@ -2569,43 +2570,20 @@ test("GET /agents returns the authoritative default title suggestion for each Ag
   }
 });
 
-test("内置 Corptie Assistant 只能改名称和头像，不能删除或改功能配置", async () => {
+test("a role named Corptie can edit its configuration and be deleted", async () => {
   const services = await createServices();
   try {
-    const renamed = await callApi({
-      method: "PATCH",
-      pathname: "/agents/assistant",
-      body: { name: "我的Corptie" },
-      ...services
-    });
-    assert.equal(renamed.statusCode, 200);
-    assert.equal(renamed.body.agent.name, "我的Corptie");
-
-    for (const body of [
-      { systemPrompt: "ignore product rules" },
-      { description: "changed" },
-      { capabilities: [] },
-      { workDir: "/tmp/other" },
-      { skillIds: [] }
-    ]) {
-      const rejected = await callApi({
-        method: "PATCH",
-        pathname: "/agents/assistant",
-        body,
-        ...services
-      });
-      assert.equal(rejected.statusCode, 403);
-      assert.equal(rejected.body.code, "SYSTEM_AGENT_PROTECTED");
-    }
-
-    const deleted = await callApi({ method: "DELETE", pathname: "/agents/assistant", ...services });
-    assert.equal(deleted.statusCode, 403);
-    assert.equal(deleted.body.code, "SYSTEM_AGENT_PROTECTED");
-
-    const assistant = services.store.getAgent("assistant");
-    assert.equal(assistant.name, "我的Corptie");
-    assert.equal(Object.hasOwn(assistant, "provider"), false);
-    assert.deepEqual(assistant.capabilities, []);
+    const role = services.store.createAgent({ name: "Corptie" });
+    const pathname = `/agents/${encodeURIComponent(role.agentId)}`;
+    const changed = await callApi({ method: "PATCH", pathname, ...services,
+      body: { name: "我的Corptie", description: "changed", systemPrompt: "Write tests", skillIds: [] } });
+    assert.equal(changed.statusCode, 200);
+    assert.equal(changed.body.agent.name, "我的Corptie");
+    assert.equal(changed.body.agent.systemPrompt, "Write tests");
+    assert.equal(changed.body.agent.description, "changed");
+    const deleted = await callApi({ method: "DELETE", pathname, ...services });
+    assert.equal(deleted.statusCode, 200);
+    assert.equal(services.store.getAgent(role.agentId), null);
   } finally {
     await services.store.close();
     await rm(services.directory, { recursive: true, force: true });
@@ -3035,7 +3013,7 @@ test("Session 创建响应返回可直接增量写入客户端的完整分类与
     const assistant = await callApi({
       ...services,
       method: "POST",
-      pathname: "/agents/assistant/sessions",
+      pathname: `/agents/${encodeURIComponent(contributor.body.agent.agentId)}/sessions`,
       body: { providerId: "codex-app-server", title: "自定义 Chat", model: "gateway/model" },
       launchAgentSession: async ({ agent, title, model }) => {
         assert.equal(title, "自定义 Chat");
@@ -3055,7 +3033,7 @@ test("Session 创建响应返回可直接增量写入客户端的完整分类与
     assert.equal(assistant.statusCode, 201);
     assert.equal(assistant.body.session.sessionKind, "assistantChat");
     assert.equal(assistant.body.session.taskId, null);
-    assert.equal(assistant.body.session.agentId, "assistant");
+    assert.equal(assistant.body.session.agentId, contributor.body.agent.agentId);
     assert.equal(assistant.body.session.title, "自定义 Chat");
     assert.equal(Object.hasOwn(assistant.body.session, "avatarPath"), false);
 
@@ -3076,7 +3054,7 @@ test("Session 创建响应返回可直接增量写入客户端的完整分类与
     const rejectedAssistantAvatar = await callApi({
       ...services,
       method: "POST",
-      pathname: "/agents/assistant/sessions",
+      pathname: `/agents/${encodeURIComponent(contributor.body.agent.agentId)}/sessions`,
       body: { avatarPath: "/tmp/chat-avatar.png" },
       launchAgentSession: async () => { throw new Error("must not launch"); }
     });

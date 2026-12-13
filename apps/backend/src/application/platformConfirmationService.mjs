@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { resolvePlatformAdminSession } from "../utils/platformAssistantIdentity.mjs";
+import { resolvePlatformAdminSession } from "../utils/platformAdminSession.mjs";
 
 export class PlatformConfirmationService {
   constructor({ store, clock = () => new Date().toISOString(), idFactory = randomUUID } = {}) {

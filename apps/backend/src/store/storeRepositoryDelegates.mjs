@@ -139,8 +139,8 @@ const domainDelegates = Object.freeze({
     "getItemsForBinding"
   ],
   agentRepository: [
-    "listRoles", "getRole", "ensureAssistantRole", "createRole", "updateRole", "deleteRole",
-    "listAgents", "getAgent", "ensureAssistantAgent",
+    "listRoles", "getRole", "createRole", "updateRole", "deleteRole",
+    "listAgents", "getAgent",
     "migrateAgentAvailability", "createAgent", "updateAgent",
     "deleteAgent"
   ],
