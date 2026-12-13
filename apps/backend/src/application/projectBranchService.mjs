@@ -44,6 +44,10 @@ export class ProjectBranchService {
       await this.store.registerProjectGitBinding({...row,worktreeId:tree?.worktreeId,branchName:tree?.branchName});
     };
     for (let i=0; i<pending.length; i+=4) await Promise.all(pending.slice(i,i+4).map(migrate));
+    await this.recoverPending();
+  }
+
+  async recoverPending() {
     for (const change of await this.store.listProjectBranchChanges()) {
       try { await this.reconcile(change); }
       catch (error) { console.warn("[project-branch] recovery pending",change.projectId,error.code); }

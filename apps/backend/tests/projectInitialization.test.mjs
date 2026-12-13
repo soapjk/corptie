@@ -628,3 +628,33 @@ test("new remote refs require an explicit refresh and cannot be replaced by crea
   assert.equal(await f.git("branch","--list","taken"),"");
   assert.equal(f.store.listProjects().length,0);
 });
+
+test("an interrupted provider reply is reconciled by the durable route once, without replaying the Provider action", async t => {
+  const f = await maintenanceFixture(t);
+  const project = await f.create("work:recovery",{mode:"local",branch:"develop"});
+  let effects = 0;
+  f.initialization.git.transitionRuntime = async () => ({manager:{
+    async switchWorkspace({logicalSessionId,targetWorktreeId}) {
+      effects++;
+      const path = f.store.getGitWorktree(targetWorktreeId).canonicalPath;
+      f.store.db.run("UPDATE provider_thread_bindings SET bound_cwd=?,worktree_id=? WHERE logical_session_id=? AND state='active'",
+        [path,targetWorktreeId,logicalSessionId]);
+      f.store.db.run("UPDATE logical_sessions SET active_workspace_id=?,routing_version=routing_version+1 WHERE logical_session_id=?",
+        [targetWorktreeId,logicalSessionId]);
+      throw Object.assign(new Error("reply interrupted"),{outcome:"unknown"});
+    }
+  }});
+  const body = {projectId:project.id,maintenance:{mode:"local",branch:"release/2.0"}};
+  const {previewId} = await f.api("switch-preview",body);
+  const submit = {...body,previewId,requestId:"recover-switch"};
+  await assert.rejects(f.api("switch",submit),/interrupted/);
+  assert.equal((await f.port.getProjectGitBinding(project.id)).status,"switching");
+  await f.initialization.git.initialize();
+  await f.initialization.git.recoverPending();
+  const binding = await f.port.getProjectGitBinding(project.id);
+  assert.equal(binding.status,"ready");
+  assert.equal(binding.branchName,"release/2.0");
+  assert.equal(binding.revision,2);
+  assert.equal((await f.api("switch",submit)).revision,2);
+  assert.equal(effects,1);
+});

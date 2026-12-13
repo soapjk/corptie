@@ -3318,7 +3318,11 @@ const { runProviderStartupMaintenance } = createProviderStartupMaintenance({
   toolBootstrapBindingPreflight, setProviderRuntimeReadiness,
   codexResetForecastMonitor,
   resumeSessionRecoveryAttemptsAtStartup, deleteHistoricalUnusableTaskSessionsAtStartup,
-  recoverPendingWorkspaceTransitions, reconcileMovedWorkspaceRoutes, sessionRuntimeReleaseService
+  recoverPendingWorkspaceTransitions: async () => {
+    await recoverPendingWorkspaceTransitions();
+    await projectInitializationService.serialize(() => projectInitializationService.git.recoverPending());
+  },
+  reconcileMovedWorkspaceRoutes, sessionRuntimeReleaseService
 });
 
 // Keep message admission closed until the single recovery transaction commits.
