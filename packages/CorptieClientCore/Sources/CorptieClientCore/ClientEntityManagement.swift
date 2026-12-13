@@ -102,6 +102,7 @@ public enum TaskDeletionConfirmationPolicy {
 
 public struct ClientProjectManagement: Decodable, Sendable {
     public struct ProjectDetail: Decodable, Sendable, Equatable {
+        public let maintenanceBranch: String?
         public let id: String
         public let name: String
         public let description: String
@@ -245,12 +246,15 @@ public struct ClientChatCreation: Encodable, Sendable {
     }
 }
 public struct ClientProjectCreation: Encodable, Sendable {
+    public let maintenance: ClientProjectMaintenance?
     public let directoryPath: String?
     public let requestId: String
     public let name: String
     public let description: String
     public let contributorRoleIds: [String]
-    public init(requestId: String, name: String, description: String, contributorRoleIds: [String], directoryPath: String? = nil) {
+    public init(requestId: String, name: String, description: String, contributorRoleIds: [String],
+                directoryPath: String? = nil, maintenance: ClientProjectMaintenance? = nil) {
+        self.maintenance = maintenance
         self.directoryPath = directoryPath
         self.requestId = requestId; self.name = name; self.description = description
         self.contributorRoleIds = contributorRoleIds
@@ -261,7 +265,7 @@ public struct ClientProjectCreation: Encodable, Sendable {
         case name
         case description
         case contributorRoleIds = "contributorAgentIds"
-        case directoryPath
+        case directoryPath, maintenance
     }
 }
 public struct ClientProjectDirectory: Decodable, Sendable {

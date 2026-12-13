@@ -181,6 +181,7 @@ public struct ConversationWorktreeCard: View {
     private var displayData: ClientDetailWorktreeState { presentationState ?? data }
     private let data: ClientDetailWorktreeState
     private var detail: ClientSessionWorktreeDetail? { get { displayData.detail } nonmutating set { data.detail = newValue } }
+    private var targetBranch: String { detail?.targetBranch ?? "—" }
     private var job: ClientWorktreeJob? { get { displayData.job } nonmutating set { data.job = newValue } }
     @State private var review: ClientWorktreeJob?
     @Environment(\.detailPresentation) private var presentation
@@ -255,15 +256,17 @@ public struct ConversationWorktreeCard: View {
                         .help(localize("提交修改")).accessibilityLabel(localize("提交修改"))
                 }
                 if detail?.worktree?.isMain == false {
-                    actionButton(.synchronize, icon: "arrow.triangle.2.circlepath", label: detail?.worktree?.hierarchy?.role == "child" ? "同步父分支" : "同步主分支")
-                    if detail?.worktree?.hierarchy?.role != "parent" { actionButton(.merge, icon: "arrow.triangle.merge", label: detail?.worktree?.hierarchy == nil ? "合并到主分支" : "合并到父分支") }
+                    actionButton(.synchronize, icon: "arrow.triangle.2.circlepath", label: "同步")
+                    if detail?.worktree?.hierarchy?.role != "parent" {
+                        actionButton(.merge, icon: "arrow.triangle.merge", label: "合并到")
+                    }
                 }
                 Button { Task { await reload() } } label: { ConversationDetailHeaderIcon(systemName: "arrow.clockwise") }
                     .buttonStyle(.plain).disabled(loading || mutating).accessibilityLabel(localize("刷新 Worktree 状态"))
             }
             if loading && detail == nil { ProgressView() }
             if let tree = detail?.worktree {
-                Text("\(tree.branchName ?? localize("游离 HEAD")) → \(tree.hierarchy?.comparison.branchName ?? detail?.mainBranch ?? "—")")
+                Text(verbatim: "\(tree.branchName ?? localize("游离 HEAD")) → \(targetBranch)")
                     .font(WorkbenchTypography.font(for: .technical)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 Text(relation(tree)).font(WorkbenchTypography.font(for: .help)).foregroundStyle(.secondary)
                 if tree.dirty == true {
@@ -273,7 +276,7 @@ public struct ConversationWorktreeCard: View {
                     Text(blockerText(blocker)).font(.caption).foregroundStyle(.orange)
                 }
                 if !tree.isMain, tree.hierarchy?.role != "parent", detail?.autoFollow != nil {
-                    Toggle(localize(tree.hierarchy == nil ? "自动同步主分支" : "自动跟随父分支"), isOn: Binding(
+                    Toggle(localize("自动跟随") + " " + targetBranch, isOn: Binding(
                         get: { detail?.autoFollow?.enabled == true },
                         set: { enabled in Task { await setAutoFollow(enabled, worktreeID: tree.worktreeId) } }
                     ))
@@ -298,7 +301,7 @@ public struct ConversationWorktreeCard: View {
                         },openParent:openParent,localize:localize)
                     }
                     Text(tree.path).font(.caption2.monospaced()).textSelection(.enabled)
-                    Text(localize("比较本地主分支；不会自动 fetch 或 push。"))
+                    Text("比较本地目标 \(targetBranch)，不会自动 fetch 或 push。", bundle: .module)
                         .font(.caption2).foregroundStyle(.secondary)
                     ForEach(Array(tree.changedFiles.prefix(20).enumerated()), id: \.offset) { _, file in
                         Text(file).font(.caption2.monospaced()).textSelection(.enabled)
@@ -380,7 +383,7 @@ public struct ConversationWorktreeCard: View {
     private func actionButton(_ action: ClientWorktreePlanOperation, icon: String, label: String) -> some View {
         Button { Task { await prepare(action) } } label: { ConversationDetailHeaderIcon(systemName: icon) }
             .buttonStyle(.plain).foregroundStyle(Color.accentColor).disabled(loading || mutating || detail?.canPerform(action) != true)
-            .help(localize(label)).accessibilityLabel(localize(label))
+            .help(localize(label) + " " + targetBranch).accessibilityLabel(localize(label) + " " + targetBranch)
     }
     @MainActor private func prepareCommit() async {
         guard active, !data.mutating, let id = data.detail?.worktree?.worktreeId else { return }
@@ -471,7 +474,7 @@ public struct ConversationWorktreeCard: View {
         if tree.isMain { return localize("当前为主 Worktree") }
         guard let ahead = tree.hierarchy?.comparison.ahead ?? tree.aheadOfMain,
               let behind = tree.hierarchy?.comparison.behind ?? tree.behindMain else { return localize("分支关系暂不可用") }
-        if ahead == 0 && behind == 0 { return localize(tree.hierarchy?.role == "child" ? "与父分支一致" : "与主分支一致") }
+        if ahead == 0 && behind == 0 { return localize("与目标分支一致") }
         return "↑ \(ahead) · ↓ \(behind) · " + localize(behind > 0 ? (ahead > 0 ? "先同步，再合并" : "待同步") : "可合并")
     }
     private func blockerText(_ code: String) -> String {
@@ -482,12 +485,11 @@ public struct ConversationWorktreeCard: View {
             "WORKTREE_STATE_CHANGED": "Worktree 状态已变化，等待重新检查"][code] ?? code)
     }
     private func autoFollowText(_ value: ClientSessionWorktreeDetail.AutoFollow) -> String {
-        let followsParent=detail?.worktree?.hierarchy?.role == "child"
         if value.status == "paused" { return localize("自动跟随已暂停，请处理冲突或检查绑定") }
-        if value.status == "running" { return localize(followsParent ? "正在自动同步父分支" : "正在自动同步主分支") }
-        if value.status == "aligned" { return localize(followsParent ? "已跟随父分支" : "已跟随主分支") }
+        if value.status == "running" { return localize("正在自动同步") + " " + targetBranch }
+        if value.status == "aligned" { return localize("已跟随") + " " + targetBranch }
         if let reason = value.reason { return localize("等待安全同步时机") + " · " + blockerText(reason) }
-        return localize(followsParent ? "等待父分支更新" : "等待主分支更新")
+        return localize("等待分支更新") + " · " + targetBranch
     }
     @MainActor private func setAutoFollow(_ enabled: Bool, worktreeID: String) async {
         guard active, !data.mutating else { return }; data.mutating = true; data.error = nil
@@ -526,19 +528,20 @@ public struct ConversationWorktreeCard: View {
         let sync=value.plan.operationType == "sync"
         let sources=value.plan.items.filter { value.plan.sourceWorktreeIds?.contains($0.worktreeId) ?? !$0.isMain }
             .compactMap(\.branchName).joined(separator:", ")
-        let target=value.plan.targetBranchName ?? detail?.mainBranch ?? "—"
+        let target = value.plan.targetBranchName
+            ?? value.plan.items.first(where: { $0.worktreeId == value.plan.targetWorktreeId })?.branchName
+            ?? targetBranch
         return VStack(alignment: .leading, spacing: 12) {
-            Text(localize(scoped ? (sync ? "同步分支" : value.plan.taskScope?.action == "promote_parent" ? "验收后合入主分支" : "合并到父分支")
-                : sync ? "同步主分支（Rebase）" : "合并到主分支")).font(.headline)
+            Text(localize(sync ? "同步分支" : "合并到") + " " + target).font(.headline)
             Text(sync ? "\(target) → \(sources)" : "\(sources) → \(target)")
             if scoped {
                 Text(localize(sync
                     ? (value.plan.syncStrategy == "merge" ? "将基线合并到来源分支，基线分支保持不变。" : "仅更新来源分支，基线分支保持不变；实际同步策略以审查计划为准。")
-                    : value.plan.taskScope?.action == "promote_parent" ? "仅将已验收提交快进至本地主分支。" : "仅将已提交的子分支修改合并到父分支。"))
+                    : value.plan.taskScope?.action == "promote_parent" ? "仅将已验收提交快进至维护分支。" : "仅将已提交的子分支修改合并到父分支。"))
             } else {
             Text(localize(sync
-                ? "仅将当前分支 Rebase 到主分支，不会合并到主分支。"
-                : "将当前分支的已提交修改合并到本地主分支。"))
+                ? "仅将当前分支 Rebase 到目标分支，目标分支保持不变。"
+                : "将当前分支的已提交修改合并到本地目标分支。"))
             }
             Text(localize("不会自动提交、stash 或 push。" )).font(.caption).foregroundStyle(.secondary)
             ForEach(Array(value.plan.blockingRisks.enumerated()), id: \.offset) { _, risk in

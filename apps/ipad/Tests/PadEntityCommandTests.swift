@@ -325,3 +325,39 @@ private final class EntityProtocol: URLProtocol, @unchecked Sendable {
     draft.selectDirectory(nil)
     #expect(draft.value == "手填项目")
 }
+
+@Test func projectNameAllowsBlankAndUsesTheHostSuggestion() {
+    var draft = PadProjectNameDraft()
+    #expect(draft.canSubmit)
+    draft.selectDirectory("/dev/local-copy")
+    draft.selectDirectory("/dev/local-copy", defaultName: "Repository")
+    #expect(draft.submittedName == "Repository")
+    draft.value = ""
+    #expect(draft.canSubmit)
+    #expect(draft.submittedName == "Repository")
+    draft.value = "not valid"
+    #expect(!draft.canSubmit)
+    draft.value = "Custom"
+    draft.selectDirectory("/dev/another", defaultName: "Another")
+    #expect(draft.submittedName == "Custom")
+}
+
+@MainActor @Test func projectMaintenanceUpdatesOnlyTheReviewedInventoryRow() throws {
+    func project(_ id: String, _ branch: String, _ updated: String) throws -> ClientProject {
+        let json = """
+        {"id":"\(id)","name":"Repo","status":"active","updatedAt":"\(updated)","maintenanceBranch":"\(branch)"}
+        """
+        return try JSONDecoder().decode(ClientProject.self, from: Data(json.utf8))
+    }
+    let workspace = PadWorkspace(defaults: try #require(UserDefaults(suiteName: UUID().uuidString)))
+    let p = try project("a", "main", "one"), other = try project("b", "next", "one")
+    workspace.projects = [p, other]
+    workspace.projectCursor = "more"
+    workspace.acceptMaintenanceBranch("release/2", for: p)
+    #expect(workspace.projectCursor == "more")
+    #expect(workspace.projects.map(\.displayName) == ["Repo · release/2", "Repo · next"])
+    let newer = try project("a", "release/3", "two")
+    workspace.projects[0] = newer
+    workspace.acceptMaintenanceBranch("release/2", for: p)
+    #expect(workspace.projects == [newer, other])
+}

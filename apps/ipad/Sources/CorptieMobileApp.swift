@@ -442,7 +442,9 @@ struct WorkspaceView: View {
             case .createProject:
                 PadCreateProjectSheet(connection: connection, commands: commands)
             case .editProject(let project):
-                PadEditProjectSheet(connection: connection, commands: commands, project: project) { }
+                PadEditProjectSheet(connection: connection, commands: commands, project: project, onBranchChanged: { branch in
+                    workspace.acceptMaintenanceBranch(branch, for: project)
+                }) { }
             case .renameTask(let task, let session):
                 PadRenameTaskSheet(connection: connection, commands: commands, task: task, session: session) { }
             case .editTask(let task):
@@ -668,7 +670,7 @@ struct WorkspaceView: View {
         if let existing = taskCreationStates[project.id], existing.matches(connection),
            existing.pending != nil || candidates.contains(where: { $0.id == existing.sourceSessionID }) {
             if existing.pending == nil {existing.selectParent(parent)}
-            taskCreationRoute = PadTaskCreationRoute(projectName: project.name, state: existing)
+            taskCreationRoute = PadTaskCreationRoute(projectName: project.displayName, state: existing)
             return
         }
         taskCreationStates[project.id]?.flush()
@@ -680,7 +682,7 @@ struct WorkspaceView: View {
         let state = PadTaskCreationState(projectID: project.id, sourceSessionID: source.id, connection: connection)
         if state.pending == nil {state.selectParent(parent)}
         taskCreationStates[project.id] = state
-        taskCreationRoute = PadTaskCreationRoute(projectName: project.name, state: state)
+        taskCreationRoute = PadTaskCreationRoute(projectName: project.displayName, state: state)
     }
 }
 

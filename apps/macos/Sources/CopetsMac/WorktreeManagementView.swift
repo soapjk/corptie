@@ -289,6 +289,7 @@ struct WorktreeManagementView: View {
     @StateObject private var client: WorktreeManagementClient
     @State private var showingPlan = false
     @State private var operationChoice: IndividualWorktreeAction?
+    @State private var pendingHierarchySync: ManagedWorktree?
     @State private var pendingOperation: ManagedWorktree?
     @State private var localStateWorktree: WorktreeLocalStateTarget?
     @State private var pendingDeletion: WorktreeDeletionReview?
@@ -468,11 +469,17 @@ struct WorktreeManagementView: View {
         .sheet(item: $localStateWorktree) { target in
             WorktreeLocalStateSheet(repositoryID: target.repositoryID, worktree: target.worktree, client: client)
         }
-        .sheet(item: $pendingOperation) { worktree in
+        .sheet(item: $pendingOperation, onDismiss: {
+            guard let tree = pendingHierarchySync, let hierarchy = tree.hierarchy else { return }
+            pendingHierarchySync = nil
+            showingPlan = true
+            Task { await client.prepareHierarchyOperation(tree, action: hierarchy.role == "child" ? "sync_children" : "sync_main") }
+        }) { worktree in
             IndividualWorktreeOperationView(
                 worktree: worktree,
                 client: client,
                 initialAction: operationChoice,
+                reviewHierarchySync: { pendingHierarchySync = worktree },
                 onClose: { pendingOperation = nil }
             )
         }
@@ -1142,7 +1149,7 @@ struct WorktreeManagementView: View {
                     .disabled(client.isMutating)
                     .accessibilityIdentifier("worktree.git-operation.abort.\(worktree.worktreeId)")
                 }
-                if !worktree.isMain, !worktree.isDetached {
+                if worktree.hierarchy == nil, !worktree.isMain, !worktree.isDetached {
                     Button {
                         operationChoice = .sync
                         pendingOperation = worktree
@@ -1260,7 +1267,7 @@ struct WorktreeManagementView: View {
     private func branchIntegrationActions(_ tree: ManagedWorktree, _ hierarchy: WorktreeHierarchy) -> some View {
         let isChild = hierarchy.role == "child"
         let readyForAcceptance = hierarchy.childCount == 0 || hierarchy.integratedChildCount == hierarchy.childCount
-        let target = hierarchy.comparison.branchName ?? L10n(isChild ? "父分支" : "主分支")
+        let target = hierarchy.comparison.branchName ?? L10n(isChild ? "父分支" : "维护分支")
         if isChild, let state = hierarchy.changeState {
             let label = switch state {
             case "no_changes": "无代码改动"
@@ -1629,7 +1636,7 @@ struct WorktreeManagementView: View {
                     Text("\(evidence.branchName ?? "main") @ \(evidence.mainHead)\n\(evidence.verifiedAt)")
                         .font(.caption.monospaced()).textSelection(.enabled)
                 }
-                Text(job.plan.orchestration != nil ? L10nFormat("Merged into %@.", job.completionEvidence?.branchName ?? job.plan.targetBranchName ?? "main") : L10n("Integration plan completed. All planned Worktrees reached a final state."))
+                Text(job.plan.orchestration != nil ? L10nFormat("Merged into %@.", job.completionEvidence?.branchName ?? job.plan.targetBranchName ?? "—") : L10n("Integration plan completed. All planned Worktrees reached a final state."))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.green)
                 Text(finalWorktreeStatuses(job))
@@ -1844,7 +1851,7 @@ struct WorktreeManagementView: View {
     @ViewBuilder
     private func worktreeStatusLabels(_ worktree: ManagedWorktree) -> some View {
         Text(String((worktree.headOid ?? "—").prefix(8))).font(WorkbenchTypography.font(for: .technical))
-        if worktree.isMain { statusBadge("main", color: .blue) }
+        if worktree.isMain { statusBadge(worktree.branchName ?? "—", color: .blue) }
         worktreeStateControl(worktree)
         if worktree.dirty == true, worktree.mergedIntoMain == true, !worktree.isMain {
             statusBadge(L10n("Merged"), color: .purple)
@@ -2114,6 +2121,7 @@ private struct WorktreeListScrollRequest: Equatable {
 private struct IndividualWorktreeOperationView: View {
     let worktree: ManagedWorktree
     @ObservedObject var client: WorktreeManagementClient
+    let reviewHierarchySync: () -> Void
     let onClose: () -> Void
 
     @State private var action: IndividualWorktreeAction
@@ -2132,11 +2140,13 @@ private struct IndividualWorktreeOperationView: View {
         worktree: ManagedWorktree,
         client: WorktreeManagementClient,
         initialAction: IndividualWorktreeAction?,
+        reviewHierarchySync: @escaping () -> Void,
         onClose: @escaping () -> Void
     ) {
         self.worktree = worktree
         self.client = client
         self.onClose = onClose
+        self.reviewHierarchySync = reviewHierarchySync
         _action = State(initialValue: initialAction ?? (worktree.dirty == true || worktree.isMain ? .commit : .sync))
     }
 
@@ -2154,8 +2164,11 @@ private struct IndividualWorktreeOperationView: View {
             if !worktree.isMain {
                 Picker(L10n("Action"), selection: $action) {
                     if worktree.dirty == true { Text(L10n("Commit Changes")).tag(IndividualWorktreeAction.commit) }
-                    Text(L10n("Synchronize with main")).tag(IndividualWorktreeAction.sync)
-                    if worktree.hierarchy == nil {
+                    if let hierarchy = worktree.hierarchy {
+                        Text(L10nFormat("从 %@ 同步到当前分支", hierarchy.comparison.branchName ?? "—"))
+                            .tag(IndividualWorktreeAction.sync)
+                    } else {
+                        Text(L10n("Synchronize with main")).tag(IndividualWorktreeAction.sync)
                         Text(L10n("Merge into main")).tag(IndividualWorktreeAction.merge)
                             .disabled(mergeIsUnnecessary)
                     }
@@ -2163,7 +2176,8 @@ private struct IndividualWorktreeOperationView: View {
                 }.disabled(client.isMutating)
             }
             if action == .sync {
-                Text(L10nFormat("Merge %@ into %@.", client.detail?.inventory.mainBranch ?? "main", worktree.branchName ?? worktree.path))
+                Text(worktree.hierarchy != nil ? L10n("Review Synchronization Plan")
+                    : L10nFormat("Merge %@ into %@.", client.detail?.inventory.mainBranch ?? "—", worktree.branchName ?? worktree.path))
                     .foregroundStyle(.secondary)
             }
             if needsCommitPreparation {
@@ -2305,7 +2319,14 @@ private struct IndividualWorktreeOperationView: View {
             }
             return true
         }
-        if action == .merge, mergeIsUnnecessary || worktree.hierarchy != nil { return false }
+        if let hierarchy = worktree.hierarchy {
+            if action == .merge { return false }
+            if action == .sync {
+                let capability = hierarchy.role == "child" ? hierarchy.actions.syncFromParent : hierarchy.actions.syncFromMain
+                return capability.available && !client.isPreparingPlan
+            }
+        }
+        if action == .merge, mergeIsUnnecessary { return false }
         if worktree.dirty == true, action == .merge, commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return false
         }
@@ -2343,6 +2364,11 @@ private struct IndividualWorktreeOperationView: View {
 
     private func executeOperation() {
         let selected = action
+        if selected == .sync, worktree.hierarchy != nil {
+            reviewHierarchySync()
+            onClose()
+            return
+        }
         let message = commitMessage.isEmpty ? nil : commitMessage
         let protectedFilesDecision = privateFilesDecision
         let neverRemind = neverRemindPrivateFiles

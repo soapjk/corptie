@@ -43,6 +43,46 @@ private actor RemoteRequests {
 }
 
 final class RemoteProjectFlowTests: XCTestCase {
+    func testBranchIdentitySeparatesLocalAndPairedProjectRetries() throws {
+        let body = """
+        {"schemaVersion":1,"git":true,"defaultName":"Demo","currentBranch":"stable",
+         "branches":[{"name":"stable","headOid":"one"},{"name":"next","headOid":"two"}],
+         "remoteBranches":[],"remotes":[]}
+        """
+        var draft = ClientProjectMaintenanceDraft(options: try JSONDecoder().decode(ClientProjectGitOptions.self, from: Data(body.utf8)))
+        func local() -> DesktopProjectCreation {
+            DesktopProjectCreation(id: "project:test", name: "", description: nil, avatarPath: nil, tags: nil,
+                workspaceId: "workspace:local", contributorAgentIds: ["role"], maintenance: draft.maintenance)
+        }
+        func paired(_ previous: ClientProjectCreation?) -> ClientProjectCreation {
+            .retrying(previous, name: "", detail: "", roles: ["role"], path: "/repo", maintenance: draft.maintenance)
+        }
+        let desktop = local(), remote = paired(nil)
+        XCTAssertEqual(local().retrying(desktop).requestId, desktop.requestId)
+        XCTAssertEqual(paired(remote).requestId, remote.requestId)
+        draft.local = "next"
+        XCTAssertNotEqual(local().retrying(desktop).requestId, desktop.requestId)
+        XCTAssertNotEqual(paired(remote).requestId, remote.requestId)
+        let value = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(local())) as? [String: Any])
+        XCTAssertEqual(value["workspaceId"] as? String, "workspace:local")
+        XCTAssertEqual(value["name"] as? String, "")
+        XCTAssertEqual(value["contributorAgentIds"] as? [String], ["role"])
+        XCTAssertEqual(value["maintenance"] as? [String: String], ["mode":"local","branch":"next","expectedHead":"two"])
+    }
+
+    func testDesktopProjectDisplayDoesNotRenameTheRecord() throws {
+        let json = """
+        {"id":"p","workspaceId":"w","name":"Demo","description":"","status":"active","profile":"general","tags":[],
+         "contributorAgentIds":[],"createdAt":"a","updatedAt":"b","maintenanceBranch":"release/2"}
+        """
+        var project = try JSONDecoder().decode(Project.self, from: Data(json.utf8))
+        XCTAssertEqual(project.displayName, "Demo · release/2")
+        XCTAssertEqual(project.name, "Demo")
+        project.maintenanceBranch = nil
+        let old = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project))
+        XCTAssertEqual(old.displayName, "Demo")
+    }
+
     func testRetryPreservesFieldsAndRotatesForNewDirectory() {
         let first = ClientProjectCreation.retrying(nil, name: "Demo", detail: "detail", roles: ["b","a"], path: "/one")
         XCTAssertEqual(first.description, "detail")

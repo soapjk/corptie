@@ -248,7 +248,7 @@ struct PadConversationCreationPage: View {
                             }
                             HStack(spacing: 18) {
                                 Button { choosingProject.toggle() } label: {
-                                    Label([remote?.address, project?.name ?? selectedName ?? "选择项目"]
+                                    Label([remote?.address, project?.displayName ?? selectedName ?? "选择项目"]
                                         .compactMap { $0 }.joined(separator: " · "), systemImage: "folder").lineLimit(1)
                                 }
                                 Menu {
@@ -409,7 +409,7 @@ struct PadConversationCreationPage: View {
                                items: primaryWorkspace.projects, cursor: primaryWorkspace.projectCursor) { _, cursor in
                 let api = ClientInventory(transport: try await primary.transport())
                 return (primary, try await api.projects(cursor: cursor))
-            } choose: { device, item in select(device, item.id, item.name) }
+            } choose: { device, item in select(device, item.id, item.displayName) }
             ForEach(PadProjectHost.alternatives(to: primary)) { host in
                 DeviceProjectGroup<PadConnection>(name: host.name) { previous, cursor in
                     let target = previous ?? host.resolve()
@@ -418,7 +418,7 @@ struct PadConversationCreationPage: View {
                     guard target.connected else { throw ClientConnectionError.invalidResponse }
                     let api = ClientInventory(transport: try await target.transport())
                     return (target, try await api.projects(cursor: cursor))
-                } choose: { device, item in select(device, item.id, item.name) }
+                } choose: { device, item in select(device, item.id, item.displayName) }
             }
         }
         .listStyle(.plain)

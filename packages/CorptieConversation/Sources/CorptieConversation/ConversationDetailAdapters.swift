@@ -57,7 +57,9 @@ public enum ConversationReferenceOperation: String, Identifiable {
         let taskTitle: String
         let projectName: String
         let projectDescription: String
-        public init(taskTitle: String = "", projectName: String = "", projectDescription: String = "") {
+        let maintenanceBranch: String?
+        public init(taskTitle: String = "", projectName: String = "", projectDescription: String = "", maintenanceBranch: String? = nil) {
+            self.maintenanceBranch = maintenanceBranch
             self.taskTitle = taskTitle; self.projectName = projectName; self.projectDescription = projectDescription
         }
     }

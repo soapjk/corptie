@@ -19,7 +19,8 @@ public struct ConversationHierarchyActions: View {
     }
     public var body: some View {
         VStack(alignment:.leading,spacing:8) {
-            Text("\(localize(hierarchy.role == "child" ? "父分支" : "主分支")): \(hierarchy.comparison.branchName ?? "—")")
+            let target = hierarchy.comparison.branchName ?? "—"
+            Text("\(localize(hierarchy.role == "child" ? "父分支" : "维护分支")) · \(target)")
                 .font(.caption).foregroundStyle(.secondary)
             if hierarchy.role == "child" {
                 if let state=hierarchy.changeState {
@@ -35,10 +36,10 @@ public struct ConversationHierarchyActions: View {
                 operation("所有子分支同步父分支","sync_own_children",hierarchy.actions.syncChildren)
             }
             if hierarchy.role != "child" {
-                operation("同步主分支","sync_main",hierarchy.actions.syncFromMain)
+                operation("同步","sync_main",hierarchy.actions.syncFromMain, target: target)
                 Divider()
                 ConversationIntegrationAcceptance(taskID: hierarchy.rootLogicalSessionId ?? "", api: api, openParent: openParent, localize: localize) { status in
-                    Button(localize("合并到主分支")) { Task { await prepare("promote_parent",status?.receiptId) } }
+                    Button(localize("合并到") + " " + target) { Task { await prepare("promote_parent",status?.receiptId) } }
                         .disabled(!hierarchy.actions.promoteToMain.available)
                 }
                 .id(scopeID)
@@ -49,8 +50,8 @@ public struct ConversationHierarchyActions: View {
         }
         .onDisappear { activeScope=nil }
     }
-    private func operation(_ label: String,_ action: String,_ capability: TaskHierarchyAction)->some View {
-        Button(localize(label)) { Task { await prepare(action,nil) } }.disabled(!capability.available)
+    private func operation(_ label: String, _ action: String, _ capability: TaskHierarchyAction, target: String? = nil) -> some View {
+        Button(localize(label) + (target.map { " " + $0 } ?? "")) { Task { await prepare(action,nil) } }.disabled(!capability.available)
             .help(capability.reason ?? "").accessibilityHint(capability.reason ?? "")
     }
 }

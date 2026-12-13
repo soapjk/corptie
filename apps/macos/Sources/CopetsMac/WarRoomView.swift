@@ -135,7 +135,7 @@ struct WarRoomView: View {
         } message: {
             Text(L10nFormat(
                 "Delete “%@”? All of its CorptieTasks will be deleted. This action cannot be undone.",
-                projectPendingDeletion?.name ?? ""
+                projectPendingDeletion?.displayName ?? ""
             ))
         }
         .alert(L10n("Project deletion failed"), isPresented: Binding(
@@ -271,8 +271,8 @@ struct WarRoomView: View {
                 avatarPath: project.avatarPath,
                 size: 20
             )
-            Text(project.name)
-                .lineLimit(1)
+            Text(project.displayName)
+                .lineLimit(1).truncationMode(.middle)
         }
     }
 

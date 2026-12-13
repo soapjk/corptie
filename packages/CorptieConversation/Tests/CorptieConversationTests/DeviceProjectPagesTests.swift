@@ -13,6 +13,17 @@ final class DeviceProjectPagesTests: XCTestCase {
                                        from: JSONSerialization.data(withJSONObject: json))
     }
 
+    func testSwitchUpdatesOnlyTheOwningHostAndKeepsPaging() throws {
+        let records = try page(["same", "other"], next: "next")
+        let local = DeviceProjectPages(route: "local", items: records.items)
+        let remote = DeviceProjectPages(route: "remote", items: records.items, cursor: records.nextCursor)
+        remote.updateBranch(projectID: "same", branch: "release/2")
+        XCTAssertEqual(remote.cursor, "next")
+        XCTAssertEqual(remote.items.first?.maintenanceBranch, "release/2")
+        XCTAssertNil(remote.items.last?.maintenanceBranch)
+        XCTAssertNil(local.items.first?.maintenanceBranch)
+    }
+
     func testOnlyRequestedPagesAndDistinctDeviceRoutes() async throws {
         let local = DeviceProjectPages(route: "local", items: try page(["p"]).items)
         let remote = DeviceProjectPages<String>()

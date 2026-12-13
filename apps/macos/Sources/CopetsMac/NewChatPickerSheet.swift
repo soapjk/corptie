@@ -340,7 +340,7 @@ struct NewSessionCreationSheet: View {
                 .foregroundStyle(.secondary)
             if let fixedProject {
                 selectedRow(
-                    title: fixedProject.name,
+                    title: fixedProject.displayName,
                     subtitle: fixedProject.description.isEmpty ? fixedProject.status : fixedProject.description,
                     systemImage: "target"
                 )
@@ -354,7 +354,7 @@ struct NewSessionCreationSheet: View {
             } else {
                 List(client.projects, selection: $selectedProjectId) { project in
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(project.name).font(.body.weight(.medium))
+                        Text(project.displayName).font(.body.weight(.medium))
                         Text(project.description.isEmpty ? project.status : project.description)
                             .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     }

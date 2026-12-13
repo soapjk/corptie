@@ -402,7 +402,9 @@ struct PadWorktreeManagementView: View {
             infoRow("分支", worktree.branchName ?? "游离 HEAD", monospaced: true)
             infoRow("路径", worktree.path, monospaced: true)
             if let oid = worktree.headOid { infoRow("HEAD", String(oid.prefix(12)), monospaced: true) }
-            infoRow(worktree.hierarchy?.role == "child" ? "与父分支" : "与主分支",
+            let target = worktree.hierarchy.map { $0.comparison.branchName ?? "—" } ?? manager.detail?.inventory.mainBranch ?? "—"
+            infoRow("比较目标", target, monospaced: true)
+            infoRow("分支关系",
                     "领先 \(worktree.hierarchy?.comparison.ahead ?? worktree.aheadOfMain ?? 0) · 落后 \(worktree.hierarchy?.comparison.behind ?? worktree.behindMain ?? 0)")
             if let summary = worktree.statusSummary, !summary.isEmpty { Text(summary).font(.footnote).foregroundStyle(.secondary) }
             if let operation = worktree.operationState { Label("正在进行 Git 操作：\(operation)", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
@@ -478,7 +480,7 @@ struct PadWorktreeManagementView: View {
             if worktree.isMain {
                 Button("提交主 Worktree 修改", systemImage: "checkmark.circle") { prepare(worktree) }
                     .disabled(busy || worktree.dirty != true)
-            } else {
+            } else if worktree.hierarchy == nil {
                 Button("分支操作…", systemImage: "arrow.triangle.merge") { prepare(worktree) }.disabled(busy)
                 Button("从本地主分支同步", systemImage: "arrow.triangle.2.circlepath") {
                     pendingSync = worktree
@@ -551,7 +553,7 @@ struct PadWorktreeManagementView: View {
             }
             if job.status == "completed" {
                 if let evidence = job.completionEvidence {
-                    Text("\(evidence.branchName ?? "main") @ \(evidence.mainHead)\n\(evidence.verifiedAt)")
+                    Text("\(evidence.branchName ?? job.plan.targetBranchName ?? "—") @ \(evidence.mainHead)\n\(evidence.verifiedAt)")
                         .font(.caption.monospaced()).textSelection(.enabled)
                 } else {
                     Text("后端报告完成，未提供核验证据。")
@@ -569,7 +571,7 @@ struct PadWorktreeManagementView: View {
                 ConversationIntegrationAcceptance(taskID:taskID,api:{
                     ClientTaskHierarchyAPI(transport:try await connection.transport(),surface:.pairedDevice)
                 },openParent:openSession) { status in
-                    Button("继续合并到主分支") { Task { await manager.jobAction("retry",connection:connection) } }
+                    Button("继续合并到 \(job.plan.targetBranchName ?? "—")") { Task { await manager.jobAction("retry",connection:connection) } }
                         .disabled(status?.mayPromote != true || manager.jobBusy)
                 }
             }
@@ -703,7 +705,7 @@ struct PadWorktreeManagementView: View {
                     Text("↑ \(ahead) · ↓ \(behind)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
             } else {
-            if worktree.isMain { statusPill("main", color: .blue) }
+            if worktree.isMain { statusPill(worktree.branchName ?? "主工作树", color: .blue) }
             if worktree.isMain && worktree.dirty != true {
                 statusPill(worktreeLabel(worktree), color: worktreeColor(worktree))
             } else {
@@ -955,7 +957,7 @@ private struct PadWorktreeJobReview: View {
             List {
                 Section("计划") {
                     LabeledContent("操作", value: job.plan.operationType ?? "merge")
-                    LabeledContent("目标", value: job.plan.targetBranchName ?? "main")
+                    LabeledContent("目标", value: job.plan.targetBranchName ?? "—")
                     if job.plan.taskScope != nil {
                         let sources=job.plan.items.filter { job.plan.sourceWorktreeIds?.contains($0.worktreeId) == true }
                             .compactMap(\.branchName).joined(separator:", ")

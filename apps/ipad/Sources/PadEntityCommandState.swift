@@ -265,9 +265,12 @@ struct PadProjectNameDraft {
     var value = ""
     private var suggestion = ""
 
-    mutating func selectDirectory(_ path: String?) {
-        let next = path.map { ($0 as NSString).lastPathComponent } ?? ""
-        let auto = next == "/" ? "" : next
+    var canSubmit: Bool { value.isEmpty || EntityTitlePolicy.isValid(value) }
+    var submittedName: String { value.isEmpty ? suggestion : value }
+
+    mutating func selectDirectory(_ path: String?, defaultName: String? = nil) {
+        let next = defaultName ?? path.map { ($0 as NSString).lastPathComponent } ?? ""
+        let auto = next == "/" || next.isEmpty ? "" : EntityTitlePolicy.generatedDefault(next, fallback: "Project")
         if value.isEmpty || value == suggestion { value = auto }
         suggestion = auto
     }

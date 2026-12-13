@@ -109,7 +109,7 @@ extension UnifiedConsoleView {
             let task = row.session.isCoordinationShadow ? nil : row.session.taskId.flatMap { entityClient.task($0) }
             ConsoleSidebarSessionRow(row: row, runningChildren: sessionIndexStore.runningChildCount(
                 parentID: row.session.logicalSessionId ?? row.session.external?.logicalSessionId, hierarchyCount: task?.hierarchy?.runningChildCount), task: task,
-                projectName: navigationMode == .sessionList ? row.session.projectId.flatMap { id in entityClient.projects.first { $0.id == id }?.name } : nil,
+                projectName: navigationMode == .sessionList ? row.session.projectId.flatMap { id in entityClient.projects.first { $0.id == id }?.displayName } : nil,
                 isActive: sidebarState.isSelected,
                 isSelected: selectionController.presentationSessionID == row.id,
                 select: { openSessionFromUserSelection($0) },
@@ -119,7 +119,7 @@ extension UnifiedConsoleView {
         case .projectChat(let project):
             outlineProjectChatRow(project)
         case .task(let task):
-            hierarchyTaskRow(task, showsHoverFeedback: false, nativeDisclosure: !isShowingWorkerArchive, projectName: navigationMode == .sessionList ? entityClient.projects.first(where: { $0.id == task.projectId })?.name : nil)
+            hierarchyTaskRow(task, showsHoverFeedback: false, nativeDisclosure: !isShowingWorkerArchive, projectName: navigationMode == .sessionList ? entityClient.projects.first(where: { $0.id == task.projectId })?.displayName : nil)
                 .consoleOutlineRowSurface(isSelected: selectedTaskId == task.id, leadingInset: ConsoleSessionItemLayout.compactLeadingInset, nativeRowHeight: navigationMode == .sessionList ? ConsoleSessionItemLayout.listedTask.height : ConsoleSessionItemLayout.groupedTask.height)
         case .pendingChild(let child, let parent):
             pendingChildRow(child, parent: parent)
@@ -349,7 +349,7 @@ extension UnifiedConsoleView {
     func outlineProjectChatRow(_ project: Project) -> some View {
         if let session = projectChatSession(for: project.id), let row = sessionIndexStore.row(id: session.id) {
             ConsoleProjectChatRowContent(isActive: sidebarState.isSelected, inProjectOutline: true,
-                row: row, projectName: navigationMode == .sessionList ? project.name : nil, isSelected: selectionController.presentationSessionID == session.id) {
+                row: row, projectName: navigationMode == .sessionList ? project.displayName : nil, isSelected: selectionController.presentationSessionID == session.id) {
                     guard let current = projectChatSession(for: project.id) else { return }
                     openProjectChat(for: project, session: current)
                 }
@@ -370,7 +370,7 @@ extension UnifiedConsoleView {
             openProjectChat(for: project, session: session)
         }
         .disabled(projectChatSession(for: project.id) == nil)
-        Button(L10nFormat("Create Task in %@", project.name), systemImage: "plus") {
+        Button(L10nFormat("Create Task in %@", project.displayName), systemImage: "plus") {
             presentTaskCreation(for: project.id)
         }
         Divider()
