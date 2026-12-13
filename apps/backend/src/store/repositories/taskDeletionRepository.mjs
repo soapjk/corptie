@@ -52,7 +52,8 @@ export class TaskDeletionRepository {
       }
       // The selected row can move while the worktree is being inspected.
       // Validate its mapping again in the transaction that freezes deletion.
-      if (selectedSession && (selectedSession.projectId !== task.project_id || !this.selectOne(
+      if (selectedSession && (selectedSession.projectId !== task.project_id
+          || selectedSession.id !== task.current_session_id || !this.selectOne(
         `SELECT 1 FROM logical_sessions l JOIN sessions s ON s.id=l.legacy_session_id
          WHERE l.logical_session_id=? AND s.id=? AND s.task_id=? AND s.project_id=?
            AND l.deleted_at IS NULL AND s.deleted_at IS NULL

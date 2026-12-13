@@ -313,7 +313,9 @@ export class TaskDeletionService {
     ]);
     const artifacts = Array.isArray(associations?.artifacts) ? associations.artifacts : [];
     if (actor?.selectedSessionId && (actor.selectedProjectId !== item.project_id
-        || !sessions.some(session => session.id === actor.selectedSessionId && session.projectId === item.project_id))) {
+        || actor.selectedSessionId !== item.current_session_id
+        || !sessions.some(session => session.id === actor.selectedSessionId && session.projectId === item.project_id
+          && session.logicalSessionId === actor.selectedLogicalSessionId))) {
       throw coded("TASK_DELETE_SCOPE_INVALID", "所选会话已不属于该任务。", 409);
     }
     const associatedSessionCount = sessions.length;
