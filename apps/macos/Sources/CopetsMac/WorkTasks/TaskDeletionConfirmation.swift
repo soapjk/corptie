@@ -2,20 +2,30 @@ import SwiftUI
 import CorptieClientCore
 import CorptieConversation
 
+extension CorptieTask {
+    func deletionTarget(for session: TaskSession?) -> Self {
+        guard let session else { return self }
+        var target = self
+        let matches = session.taskId == id && (session.projectId == nil || session.projectId == projectId)
+        target.logicalSessionId = matches ? (session.logicalSessionId ?? session.external?.logicalSessionId) : nil
+        return target
+    }
+}
+
 struct TaskDeletionInspectionView<Confirmation: View>: View {
     let task: CorptieTask
     let client: EntityAPIClient
     let onCancel: () -> Void
-    @ViewBuilder let confirmation: (CorptieTaskDeletionPlan) -> Confirmation
+    @ViewBuilder let confirmation: (CorptieTask, CorptieTaskDeletionPlan) -> Confirmation
 
-    @State private var plan: CorptieTaskDeletionPlan?
+    @State private var inspected: (task: CorptieTask, plan: CorptieTaskDeletionPlan)?
     @State private var errorMessage: String?
     @State private var inspectionAttempt = 0
 
     var body: some View {
         Group {
-            if let plan {
-                confirmation(plan)
+            if let inspected {
+                confirmation(inspected.task, inspected.plan)
             } else {
                 VStack(alignment: .leading, spacing: 16) {
                     Text(task.title).font(.headline)
@@ -37,10 +47,10 @@ struct TaskDeletionInspectionView<Confirmation: View>: View {
         }
         .task(id: inspectionAttempt) {
             errorMessage = nil
-            let result = await client.inspectCorptieTaskDeletion(taskId: task.id)
+            let result = await client.inspectCorptieTaskDeletion(task: task)
             guard !Task.isCancelled else { return }
             if let result {
-                plan = result
+                inspected = (task, result)
             } else {
                 errorMessage = client.errorMessage ?? L10n("Unable to inspect CorptieTask deletion.")
             }

@@ -385,6 +385,35 @@ test("Task Worktree endpoints inspect and reclaim through the project service", 
   }
 });
 
+test("desktop deletion keeps the selected logical and historical IDs and rejects a changed target", async () => {
+  const owner = { logicalSessionId: "logical:chosen", historicalSessionId: "session:old", taskId: "task:one", projectId: "p" };
+  const seen = [];
+  async function send(method, body) {
+    const request = mockRequest(method, "/sessions/logical%3Achosen/" + (method === "GET" ? "deletion" : "actions/delete"), "", body);
+    request.socket = { remoteAddress: "127.0.0.1" };
+    const response = mockResponse();
+    assert.ok(handleEntityHttpRequest({ request, response, url: new URL(request.url),
+      projectService: { store: { getSessionOwnership: async id => id === owner.logicalSessionId ? owner : null } },
+      inspectTaskDeletion: (id, actor) => { seen.push(actor); return { taskId: id }; },
+      deleteTaskSafely: (id, input, actor) => { seen.push(actor); return { taskId: id, input }; }
+    }));
+    await response.finished;
+    return { status: response.statusCode, body: JSON.parse(response.body) };
+  }
+  const expected = { expectedTaskId: "task:one", expectedProjectId: "p" };
+  assert.equal((await send("GET")).body.taskId, expected.expectedTaskId);
+  const accepted = await send("POST", { ...expected, mode: "safe" });
+  assert.equal(accepted.status, 202);
+  assert.deepEqual(accepted.body.input, { mode: "safe" });
+  owner.taskId = "task:different";
+  const changed = await send("POST", expected);
+  assert.equal(changed.status, 409);
+  assert.equal(changed.body.code, "TASK_DELETE_SCOPE_INVALID");
+  const actor = { type: "user", id: "user:local-macos", selectedSessionId: "session:old",
+    selectedLogicalSessionId: "logical:chosen", selectedProjectId: "p" };
+  assert.deepEqual(seen, [actor, actor]);
+});
+
 test("Task deletion endpoints expose preflight and execute only through the safe deletion service", async () => {
   const services = await createServices();
   const calls = [];

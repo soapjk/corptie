@@ -131,6 +131,9 @@ export class TaskDeletionService {
 
   async #admit(taskId, input, actor) {
     let requestedKey = String(input.idempotencyKey ?? "").trim();
+    const selectedSession = actor?.selectedSessionId ? {
+      id: actor.selectedSessionId, logicalSessionId: actor.selectedLogicalSessionId, projectId: actor.selectedProjectId
+    } : null;
     const failedRow = (await this.store.readFailedTaskDeletion(taskId));
     const failed = failedRow && (await this.store.getTaskDeletionOperation(failedRow.operation_id));
     if (failed?.retryable && failed.input.actor?.type === actor?.type && failed.input.actor?.id === actor?.id) {
@@ -161,7 +164,7 @@ export class TaskDeletionService {
         await this.inFlight.get(replay.operationId);
         const plan = await this.inspect(taskId, actor, replay.operationId);
         this.#assertDeletionAllowed(plan, original, true);
-        const operation = (await this.store.beginAuthorizedTaskDeletion(taskId, original, requestedKey, { retryFailed: true }));
+        const operation = (await this.store.beginAuthorizedTaskDeletion(taskId, original, requestedKey, { retryFailed: true, selectedSession }));
         if (["queued", "running"].includes(operation.state)) this.#schedule(operation.operationId);
         return { accepted: true, operation, idempotentReplay: true };
       }
@@ -177,7 +180,7 @@ export class TaskDeletionService {
         actor: { type: actor?.type, id: actor?.id },
         resumeCleanup: plan.inspection?.pendingCleanup ?? null,
         target: (await this.#target(taskId, plan)) },
-      requestedKey || `task-delete:${randomUUID()}`
+      requestedKey || `task-delete:${randomUUID()}`, { selectedSession }
     ));
     if (operation.state === "queued" || operation.state === "running") this.#schedule(operation.operationId);
     this.onChanged("TaskChanged", {
@@ -309,6 +312,10 @@ export class TaskDeletionService {
       this.store.getActiveWorktreeIntegrationJobForConflictTask?.(taskId)
     ]);
     const artifacts = Array.isArray(associations?.artifacts) ? associations.artifacts : [];
+    if (actor?.selectedSessionId && (actor.selectedProjectId !== item.project_id
+        || !sessions.some(session => session.id === actor.selectedSessionId && session.projectId === item.project_id))) {
+      throw coded("TASK_DELETE_SCOPE_INVALID", "所选会话已不属于该任务。", 409);
+    }
     const associatedSessionCount = sessions.length;
     const blockers = [];
     if (actor?.type !== "child_delivery" && (await asyncSome(sessions, session => readSessionCleanupReason(this.store, session)))) {

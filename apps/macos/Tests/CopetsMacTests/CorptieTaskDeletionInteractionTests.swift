@@ -3,6 +3,25 @@ import Testing
 @testable import CorptieMac
 
 struct CorptieTaskDeletionInteractionTests {
+    @Test func deletionUsesTheSelectedRowAndNeverFallsBackToAnotherOwner() throws {
+        let decoder = JSONDecoder()
+        var task = try decoder.decode(CorptieTask.self, from: Data(#"{"id":"task:a","projectId":"p","title":"A","priority":"high","lifecycleState":"active","resourceVersion":1,"revision":1,"createdAt":"","updatedAt":""}"#.utf8))
+        var row = try decoder.decode(TaskSession.self, from: Data(#"{"id":"session:legacy","logicalSessionId":"logical:row","taskId":"task:a","projectId":"p","title":"A","agent":"a","status":"complete","progress":1,"summary":"","updatedAt":"","accent":"mint"}"#.utf8))
+        let inspected = task.deletionTarget(for: row)
+        #expect(task.logicalSessionId == nil)
+        task.logicalSessionId = "logical:changed"
+        #expect(inspected.logicalSessionId == "logical:row")
+        #expect(task.deletionTarget(for: nil).logicalSessionId == "logical:changed")
+        row.taskId = "task:other"
+        #expect(task.deletionTarget(for: row).logicalSessionId == nil)
+        row.taskId = task.id
+        row.projectId = "other"
+        #expect(task.deletionTarget(for: row).logicalSessionId == nil)
+        row.projectId = task.projectId
+        row.logicalSessionId = nil
+        #expect(task.deletionTarget(for: row).logicalSessionId == nil)
+    }
+
     @Test func recoveryPlanDecodesWithoutWeakeningTheBlocker() throws {
         let data = Data(#"{"taskId":"task:one","status":"blocked","retryable":true,"associatedSessionCount":1,"recoveryAvailable":true,"risks":[],"blockers":[{"code":"TASK_DELETE_SCOPE_INVALID","message":"目标已被替换"}]}"#.utf8)
         let plan = try JSONDecoder().decode(CorptieTaskDeletionPlan.self, from: data)

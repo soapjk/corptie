@@ -24,11 +24,13 @@ async function fixture(t, checkpoint = true) {
   const updates = [];
   const manager = { store: {
     getTask: () => ({ id: target.taskId }), getTaskDeliveryBinding: () => binding,
-    getGitWorktree: () => ({ repositoryId: 'repo', path, isMain: false }), listGitWorktrees: () => [{ isMain: true, path: main }],
+    getGitWorktree: () => ({ repositoryId: 'repo', path, isMain: false }),
+    getMainGitWorktree: repositoryId => repositoryId === 'repo' ? { isMain: true, path: main } : null,
     listLogicalSessionsByWorkspaceId: () => [],
     updateTaskDeletionOperation: (_id, patch) => { updates.push(patch); Object.assign(operation, patch); },
     upsertGitWorkspaceSnapshot: () => {}
-  }, gitOutput: git, runGit: git, gitOptionalOutput: async (cwd, args) => { try { return await git(cwd, args); } catch (e) { if ([1,128].includes(e.code)) return null; throw e; } }, operationSnapshot: async () => ({}) };
+  }, gitOutput: git, runGit: git, gitOptionalOutput: async (cwd, args) => { try { return await git(cwd, args); } catch (e) { if ([1,128].includes(e.code)) return null; throw e; } },
+    invalidateInspectionCache: repositoryId => assert.equal(repositoryId, target.repositoryId) };
   manager.store.readTaskDeletionRecoveryScope=async target=>projectWorkspaceDataHandlers.readTaskDeletionRecoveryScope(manager.store,target);
   async function partiallyRemove() { await unlink(join(path, '.git')); await git(main, ['worktree', 'prune', '--expire=now']); }
   return { main, path, root, operation, manager, git, updates, partiallyRemove, rebind: () => { binding = { worktree_id: 'other', binding_revision: 2 }; } };
