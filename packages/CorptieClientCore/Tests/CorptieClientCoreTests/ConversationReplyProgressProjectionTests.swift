@@ -17,6 +17,28 @@ struct ConversationReplyProgressProjectionTests {
         ConversationReplyProgressProjection.project(ConversationTimeline.makeEntries(from: items))
     }
 
+    @Test func onlyAdjacentHostCoordinationFailuresFoldAndEveryOriginalRowRemainsAddressable() throws {
+        func failure(_ n: Int) throws -> ClientMessage {
+            let turn = "coordination:\(n)"
+            return try message(turn + ":failure", type: "system", role: nil, status: "failed", turn: turn,
+                               date: "2026-12-13T08:00:0\(n)Z")
+        }
+        let records = try (0..<8).map(failure)
+        let group = project(records)
+        #expect(group.entries.count == 1)
+        #expect(group.entries.first?.coordinationFailures == records)
+        #expect(group.entries.first?.messageItems == records)
+        for record in records {
+            #expect(group.resolveRowID("message:" + record.id) == group.entries.first?.id)
+        }
+        #expect(ConversationReplyProgressProjection.entries(group.entries) == group.entries)
+        let boundary = try message("ordinary:failure", type: "system", role: nil, status: "failed", turn: "ordinary")
+        let request = try message("coordination:request:reply", role: "final_answer", status: "failed", turn: "coordination:request")
+        let separated = project([records[0], boundary, records[1], request, records[2], records[3]])
+        #expect(separated.entries.map(\.coordinationFailures.count) == [1, 0, 1, 0, 2])
+        #expect(project([]).entries.isEmpty)
+    }
+
     @Test func pausedUserMessageDoesNotCreateAnEmptyWaitingProcess() throws {
         let message = try JSONDecoder().decode(ClientMessage.self, from: Data(#"{"id":"paused","type":"userMessage","text":"继续","status":"queued","turnId":"project:paused","turnStatus":"paused","userMessageStatus":"paused","queuedMessageTaskId":"operation","executionBlock":{"code":"VERIFICATION_BUDGET_EXHAUSTED","kind":"paused","message":"budget","instructionId":"i","sessionId":"s"}}"#.utf8))
         let value = project([message])

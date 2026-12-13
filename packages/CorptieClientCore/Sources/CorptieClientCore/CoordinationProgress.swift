@@ -81,6 +81,32 @@ extension ClientCoordinationProgress {
     public var waitingForInputCount: Int {
         counts["waiting_input", default: 0]
     }
+
+    public static let activeStates: Set<String> = [
+        "preparing", "queued", "running", "reviewing", "continuation_queued", "waiting_dependency", "waiting_input"
+    ]
+
+    public var activeCount: Int {
+        Self.activeStates.reduce(0) { $0 + counts[$1, default: 0] }
+    }
+
+    /// Use the resident conversation, including rows outside the visible window.
+    /// A revision replaces its own batch, never an independent delegation.
+    public static func activeBatches<S: Sequence>(_ values: S, owner: String?) -> [Self] where S.Element == Self {
+        guard let owner else { return [] }
+        var batches: [String: Self] = [:]
+        for progress in values where progress.parentSessionId == owner {
+            if let previous = batches[progress.batchId], previous.revision >= progress.revision { continue }
+            batches[progress.batchId] = progress
+        }
+        return batches.values.filter {
+            $0.finalized != true && $0.overallState != "cancelled" && $0.activeCount > 0
+        }.sorted {
+            if ($0.waitingForInputCount > 0) != ($1.waitingForInputCount > 0) { return $0.waitingForInputCount > 0 }
+            if $0.updatedAt != $1.updatedAt { return $0.updatedAt > $1.updatedAt }
+            return $0.batchId < $1.batchId
+        }
+    }
 }
 
 extension ClientCoordinationProgressItem {
@@ -120,6 +146,7 @@ extension ClientCoordinationProgressItem {
         if phase == "shadow", state == "queued" { return "排队中" }
         if state == "needs_review", phase == "delivery" { return "交付中" }
         if state == "needs_review", phase == "reclamation" { return "回收中" }
+        if state == "idle", reportMessageId != nil { return "已回报" }
         return switch state {
         case "preparing": "准备中"
         case "queued": "排队中"
@@ -139,7 +166,8 @@ extension ClientCoordinationProgressItem {
         }
     }
     public var statusSymbol: String {
-        switch state {
+        if state == "idle", reportMessageId != nil { return "doc.text" }
+        return switch state {
         case "running": "play.circle"
         case "paused": "pause.circle"
         case "needs_attention": "clock"
@@ -177,6 +205,8 @@ public struct ConversationCoordinationEvent: Codable, Equatable, Sendable {
     public var errorCode: String? = nil
     public var retryable: Bool? = nil
     public var instructionId: String? = nil
+    public var reportId: String? = nil
+    public var planId: String? = nil
     public init?(rawMetadataJSON: String?) {
         var encoded = rawMetadataJSON
         var legacy: [String: Any]?
@@ -186,8 +216,10 @@ public struct ConversationCoordinationEvent: Codable, Equatable, Sendable {
               let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             if let event = raw["coordinationEvent"] as? [String: Any] {
                 guard let value = event["kind"] as? String,
-                      ["summary", "delivery", "receipt", "failure", "decision", "verification_budget"].contains(value) else { return nil }
+                      ["summary", "delivery", "receipt", "failure", "decision", "verification_budget", "child_result"].contains(value) else { return nil }
                 kind = value; batchId = event["batchId"] as? String
+                reportId = event["reportId"] as? String
+                planId = event["planId"] as? String
                 requestId = event["requestId"] as? String; sessionId = event["sessionId"] as? String
                 phase = event["phase"] as? String; errorCode = event["errorCode"] as? String
                 retryable = event["retryable"] as? Bool; instructionId = event["instructionId"] as? String; return

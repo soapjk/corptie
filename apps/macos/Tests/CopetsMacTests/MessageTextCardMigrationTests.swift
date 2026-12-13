@@ -123,7 +123,8 @@ final class MessageTextCardMigrationTests: XCTestCase {
             let measured = LegacyTimelineLayoutReference.shared.layout(for: user, columnWidth: width)
             let agent = LegacyTimelineLayoutReference.shared.layout(for: reply, columnWidth: width)
             XCTAssertEqual(ReplyLeadingLayout.cardLeading(for: reply, skin: .codexFlat) + agent.cardWidth, width - 2)
-            XCTAssertEqual(measured.cardWidth, min(width - 4, 640))
+            let lane = width - ReplyLeadingLayout.additionalCardInset(for: user, skin: .codexFlat)
+            XCTAssertEqual(measured.cardWidth, MessageBubbleWidthPolicy.fullAvailableWidth(laneWidth: lane * (2.0 / 3.0)))
             XCTAssertEqual(measured.cardHeight, MessageCardMetrics.maximumUserCardHeight)
             XCTAssertEqual(measured.rowHeight, measured.cardHeight + 2)
             XCTAssertTrue(measured.scrollsUserContent)
@@ -329,24 +330,30 @@ final class MessageTextCardMigrationTests: XCTestCase {
         XCTAssertEqual(dated.rowHeight, scheduled.rowHeight) // Timeline date separators are suppressed in both skins.
     }
 
-    func testRenderedSharedTextHasSymmetricTopAndBottomInsets() throws {
+    func testRenderedSharedTextKeepsProseAndUserInsetsSeparateFromNotices() throws {
         _ = NSApplication.shared
-        for text in ["好", "# 标题\n正文", "正文\n\n最后一段"] {
-            let model = row(text)
-            let layout = LegacyTimelineLayoutReference.shared.layout(for: model, columnWidth: 320)
-            let host = NSHostingView(rootView: MacSharedMessageTextCard(row: model, layout: layout))
-            let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 320, height: layout.rowHeight),
-                styleMask: [.borderless], backing: .buffered, defer: false)
-            window.contentView = host
-            host.layoutSubtreeIfNeeded()
-            func leaves(_ view: NSView) -> [NativeTimelineTextView] {
-                (view as? NativeTimelineTextView).map { [$0] } ?? view.subviews.flatMap(leaves)
+        for style in [AppKitChatTimelineRow.NativeStyle.user, .agent] {
+            for text in ["好", "# 标题\n正文", "正文\n\n最后一段"] {
+                let model = AppKitChatTimelineRow(id: "insets", contentRevision: 1, nativeText: text, copyText: text,
+                    nativeStyle: style, title: "", metadata: "", expandableTurnId: nil, isExpanded: false, showsHeader: false)
+                let layout = NativeTimelineLayoutCache.shared.intrinsicContent(for: model, columnWidth: 320, skin: .codexFlat)
+                let host = NSHostingView(rootView: MacSharedMessageTextCard(row: model, layout: layout)
+                    .frame(width: 320).fixedSize(horizontal: false, vertical: true))
+                let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 320, height: host.fittingSize.height),
+                    styleMask: [.borderless], backing: .buffered, defer: false)
+                window.contentView = host
+                host.layoutSubtreeIfNeeded()
+                func leaves(_ view: NSView) -> [NativeTimelineTextView] {
+                    (view as? NativeTimelineTextView).map { [$0] } ?? view.subviews.flatMap(leaves)
+                }
+                let body = try XCTUnwrap(leaves(host).first)
+                let rect = body.convert(body.bounds, to: host)
+                let top = host.isFlipped ? rect.minY : host.bounds.height - rect.maxY
+                let bottom = host.isFlipped ? host.bounds.height - rect.maxY : rect.minY
+                XCTAssertEqual(top, style == .user ? 11 : 3, accuracy: 0.6)
+                XCTAssertEqual(bottom, style == .user ? 11 : 16, accuracy: 0.6)
+                window.orderOut(nil)
             }
-            let body = try XCTUnwrap(leaves(host).first)
-            let rect = body.convert(body.bounds, to: host)
-            XCTAssertEqual(rect.minY - host.bounds.minY, 11, accuracy: 0.6)
-            XCTAssertEqual(host.bounds.maxY - rect.maxY, 11, accuracy: 0.6)
-            window.orderOut(nil)
         }
     }
 

@@ -238,9 +238,14 @@ final class ChatBubbleWidthPolicyTests: XCTestCase {
                 let fresh = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: width, skin: .codexFlat)
                 XCTAssertEqual(layout.cardWidth, fresh.cardWidth)
             }
-            let reading = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: 950,
+            // Scheduled notices use classic type even in the flat reading skin.
+            var scheduled = row
+            scheduled.scheduledMessageSource = "Scheduled"
+            let notice = NativeTimelineLayoutCache.shared.intrinsicContent(for: scheduled, columnWidth: 950,
                 skin: .codexFlat, reusing: layout)
-            XCTAssertFalse(reading.naturalWidthMetrics === original)
+            XCTAssertNotEqual(notice.typography, layout.typography)
+            XCTAssertNotNil(notice.naturalWidthMetrics)
+            XCTAssertFalse(notice.naturalWidthMetrics === original)
             let renamed = AppKitChatTimelineRow(id: row.id, contentRevision: row.contentRevision,
                 nativeText: text, copyText: text, nativeStyle: .agent, title: "A different heading", metadata: "Now",
                 expandableTurnId: nil, isExpanded: false, showsHeader: true)

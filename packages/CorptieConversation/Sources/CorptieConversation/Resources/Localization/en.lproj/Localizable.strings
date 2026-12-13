@@ -1,4 +1,17 @@
 "子任务进展" = "Subtask progress";
+"已回报" = "Reported";
+"子任务回报" = "Subtask report";
+"子任务报告" = "Subtask report";
+"子任务执行失败" = "Subtask failed";
+"子任务受阻" = "Subtask blocked";
+"子任务已取消" = "Subtask cancelled";
+"子任务结果待核验" = "Subtask outcome unconfirmed";
+"查看报告" = "View report";
+"查看清单" = "View checklist";
+"主任务清单" = "Parent checklist";
+"无法读取执行清单" = "Could not load the checklist";
+"共 %lld 项" = "%lld tasks";
+"读取报告失败，请重试" = "Could not load the report. Try again.";
 "准备中" = "Preparing";
 "排队中" = "Queued";
 "执行中" = "Running";
@@ -266,3 +279,5 @@
 "通知" = "Notifications";
 "子任务" = "Subtasks";
 "加载更多" = "Load more";
+"后台协调异常" = "Coordination issues";
+"未提供详细原因" = "No details provided";

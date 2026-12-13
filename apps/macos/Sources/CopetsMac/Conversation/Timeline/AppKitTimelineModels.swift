@@ -38,7 +38,9 @@ struct AppKitChatTimelineRow: Identifiable {
     var needsMemoryInset: Bool { !memoryMarkers.isEmpty && (nativeStyle == .user || !showsReplyActions) }
     private var isReplyProse: Bool { nativeStyle == .agent && contentSurfaceRole == .assistant }
     var contentTopInset: CGFloat { isReplyProse ? 2 : MessageCardMetrics.contentInset }
-    var bottomRowInset: CGFloat { isReplyProse && !isCommentary ? 6 : MessageCardMetrics.rowInset }
+    var isSystemNotice = false
+    var topRowInset: CGFloat { isCoordinationCard || isSystemNotice ? MessageCardMetrics.eventRowInset : MessageCardMetrics.rowInset }
+    var bottomRowInset: CGFloat { isReplyProse && !isCommentary ? 6 : topRowInset }
     var processParentID: String? = nil
     var processPhases: [ExecutionPhase] = []
     var phaseButtonAction: (() -> Void)?
@@ -58,6 +60,8 @@ struct AppKitChatTimelineRow: Identifiable {
         return FailureDetail(id: id, event: event, text: nativeText, date: messageDate)
     }
     var coordinationEvent: ConversationCoordinationEvent? = nil
+    var coordinationFailures: [CodexThreadItem] = []
+    var isCoordinationCard: Bool { coordinationEvent != nil || !coordinationFailures.isEmpty }
     var messageHandlers: [MessageHandler]? = nil
     var coordinationProgress: ClientCoordinationProgress? = nil
     var scheduledTrigger: ScheduledTriggerPresentation? = nil
@@ -157,7 +161,7 @@ struct AppKitChatTimelineRow: Identifiable {
     /// Source-labelled events retain a surface in flat skins. Ordinary replies
     /// and execution traces keep their existing reading presentation.
     var contentSurfaceRole: ConversationSurfaceRole {
-        if coordinationEvent != nil { return .structured }
+        if isCoordinationCard { return .structured }
         if isPendingInteraction || isCollaboration || collaborationRoute != nil { return .interaction }
         if nativeStyle == .user { return .user }
         if nativeStyle == .process { return .process }
@@ -316,7 +320,7 @@ enum AppKitChatRowReusePolicy {
 @MainActor
 extension AppKitChatTimelineRow {
     func readingTypography(_ requested: ConversationTypography) -> ConversationTypography {
-        guard coordinationEvent == nil, contentSurfaceRole != .interaction, nativeStyle != .process, !isWorkspaceCard, !isCollaboration,
+        guard !isCoordinationCard, contentSurfaceRole != .interaction, nativeStyle != .process, !isWorkspaceCard, !isCollaboration,
               collaborationRoute == nil, userInput == nil, executionPlan == nil else { return .classic }
         return requested
     }
@@ -349,6 +353,9 @@ enum ReplyLeadingLayout {
 /// AppKit measurement on top of the shared `MessageBubbleWidthPolicy` clamp.
 @MainActor
 enum ChatBubbleWidthPolicy {
+    static let titleFont = NSFont.systemFont(ofSize: 13, weight: .bold)
+    static let metadataFont = NSFont.systemFont(ofSize: 10, weight: .semibold)
+    static let headerGap: CGFloat = 12
     static let functionalCardMaximumWidth: CGFloat = 480
     static let maximumWidth = MessageBubbleWidthPolicy.maximumWidth
     static let minimumWidth = MessageBubbleWidthPolicy.minimumWidth
@@ -379,18 +386,16 @@ enum ChatBubbleWidthPolicy {
                 // The existing bounded workspace and row metrics retain this work.
                 bodyWidth = NativeTextKitLayout.size(of: attributed, width: 4096).width
             }
-            let titleWidth = ceil((title as NSString).size(withAttributes: [
-                .font: NSFont.systemFont(ofSize: 11, weight: .bold)]).width)
-            let metadataWidth = ceil((metadata as NSString).size(withAttributes: [
-                .font: NSFont.systemFont(ofSize: 10, weight: .semibold)]).width)
-            headerWidth = titleWidth + metadataWidth + 12
+            let titleWidth = ceil((title as NSString).size(withAttributes: [.font: titleFont]).width)
+            let metadataWidth = ceil((metadata as NSString).size(withAttributes: [.font: metadataFont]).width)
+            headerWidth = titleWidth + metadataWidth + headerGap
         }
     }
 
     static func prepareWidth(for row: AppKitChatTimelineRow, typography: ConversationTypography,
                              reusing previous: NaturalWidthMetrics?) -> NaturalWidthMetrics? {
         guard !row.isWorkspaceCard, row.scheduledTrigger == nil, row.nativeStyle != .process,
-              row.collaborationRoute == nil, row.userInput == nil, row.executionPlan == nil, row.coordinationEvent == nil else { return nil }
+              row.collaborationRoute == nil, row.userInput == nil, row.executionPlan == nil, !row.isCoordinationCard else { return nil }
         let title = row.showsHeader ? row.title : ""
         let metadata = row.showsHeader ? row.metadata : ""
         if let previous, previous.title == title, previous.metadata == metadata { return previous }
@@ -418,7 +423,7 @@ enum ChatBubbleWidthPolicy {
     }
 
     static func cardWidth(for row: AppKitChatTimelineRow, availableWidth: CGFloat, typography: ConversationTypography = .classic, prepared: NaturalWidthMetrics? = nil) -> CGFloat {
-        if row.coordinationEvent != nil { return min(780, MessageBubbleWidthPolicy.fullAvailableWidth(laneWidth: availableWidth)) }
+        if row.isCoordinationCard { return min(780, MessageBubbleWidthPolicy.fullAvailableWidth(laneWidth: availableWidth)) }
         if row.isWorkspaceCard {
             return WorkspaceMessageCardLayout.cardWidth(in: availableWidth)
         }
@@ -520,7 +525,7 @@ enum SDKRowContainerResetPolicy {
               previous.actions.isEmpty, next.actions.isEmpty,
               previous.executionPlan == nil, next.executionPlan == nil,
               previous.userInput == nil, next.userInput == nil,
-              previous.coordinationEvent == nil, next.coordinationEvent == nil,
+              !previous.isCoordinationCard, !next.isCoordinationCard,
               previous.coordinationProgress == nil, next.coordinationProgress == nil,
               previous.scheduledTrigger == nil, next.scheduledTrigger == nil,
               previous.collaborationRoute == nil, next.collaborationRoute == nil,

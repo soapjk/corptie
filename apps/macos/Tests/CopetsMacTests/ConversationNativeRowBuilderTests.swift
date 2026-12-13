@@ -8,6 +8,74 @@ import CorptieConversation
 
 @MainActor
 final class ConversationNativeRowBuilderTests: XCTestCase {
+    func testCoordinationFailuresUseOneSelfSizingCardAcrossWidthsAndKeepOriginalRecords() throws {
+        _ = NSApplication.shared
+        let records = try (0..<8).map { index in
+            let turn = "coordination:\(index)"
+            return try item(["id": turn + ":failure", "turnId": turn, "type": "system", "turnStatus": "failed",
+                "presentationRole": NSNull(), "status": "failed", "title": "协调执行未完成",
+                "text": index == 6 ? String(repeating: "本轮尚未受理新的派发或清理操作。", count: 8) : "汇总要求已变化。",
+                "createdAt": "2026-12-13T08:00:0\(index)Z"])
+        }
+        let groups = ConversationReplyProgressProjection.entries(makeChatDisplayEntries(from: records))
+        XCTAssertEqual(groups.count, 1)
+        let group = try XCTUnwrap(groups.first)
+        let collapsed = builder().nativeAppKitRow(group, expandedTurnIds: [])
+        let expanded = builder().nativeAppKitRow(group, expandedTurnIds: [try XCTUnwrap(collapsed.expandableTurnId)])
+        XCTAssertEqual(ConversationReplyProgressProjection.containingRow(forRowID: "message:" + records[6].id, in: groups)?.id, group.id)
+        XCTAssertEqual(collapsed.coordinationFailures, records)
+        XCTAssertEqual(collapsed.nativeText, records.last?.text)
+        XCTAssertTrue(MacSharedMessageTextCard.supports(collapsed))
+        XCTAssertTrue(expanded.isExpanded)
+        XCTAssertNotEqual(expanded.contentRevision, collapsed.contentRevision)
+        XCTAssertGreaterThanOrEqual(collapsed.bottomRowInset + collapsed.topRowInset, 10)
+        XCTAssertFalse(collapsed.showsHeader)
+        XCTAssertNil(collapsed.failureDetail)
+        let single = try XCTUnwrap(ConversationReplyProgressProjection.entries(makeChatDisplayEntries(from: [records[6]])).first)
+        let long = builder().nativeAppKitRow(single, expandedTurnIds: [])
+        XCTAssertNil(long.expandableTurnId)
+        for skin in ConversationSkin.allCases {
+            for width in [240.0, 320.0, 540.0, 1080.0] {
+                func height(_ row: AppKitChatTimelineRow) -> CGFloat {
+                    let layout = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: width, skin: skin)
+                    XCTAssertLessThanOrEqual(layout.cardWidth, min(width, 780))
+                    XCTAssertNil(layout.naturalWidthMetrics)
+                    XCTAssertEqual(layout.attributedText.length, 0)
+                    let host = NSHostingView(rootView: MacSharedMessageTextCard(skin: skin, row: row, layout: layout)
+                        .frame(width: width).fixedSize(horizontal: false, vertical: true))
+                    host.frame = .init(x: 0, y: 0, width: width, height: 1)
+                    host.layoutSubtreeIfNeeded()
+                    return host.fittingSize.height
+                }
+                let shortHeight = height(collapsed), longHeight = height(long)
+                XCTAssertGreaterThan(shortHeight, 60)
+                XCTAssertGreaterThan(longHeight, shortHeight)
+                XCTAssertGreaterThan(height(expanded), longHeight + 7 * 30)
+            }
+        }
+    }
+
+    func testNativeEventHeaderKeepsTimestampSeparateFromTitle() throws {
+        _ = NSApplication.shared
+        let event = try item(["id": "event", "type": "system", "presentationRole": NSNull(), "text": "汇总要求已变化。",
+                              "title": "协调执行未完成", "createdAt": "2026-12-13T08:16:13Z"])
+        let row = builder().nativeAppKitRow(.init(kind: .message(event)), expandedTurnIds: [])
+        XCTAssertTrue(row.isSystemNotice)
+        XCTAssertFalse(row.metadata.isEmpty)
+        let cell = AppKitChatNativeTextCell(identifier: .init("event-layout"))
+        for width in [540.0, 180.0, 320.0] {
+            cell.frame = .init(x: 0, y: 0, width: width, height: 120)
+            cell.setContent(row, availableWidth: width, onToggleExpansion: { _ in })
+            cell.frame.size.height = cell.fittingSize.height
+            cell.layoutSubtreeIfNeeded()
+            let card = try XCTUnwrap(cell.subviews.first { $0.identifier?.rawValue == "chat.timeline.card" })
+            let title = try XCTUnwrap(card.subviews.first { $0.identifier?.rawValue == "chat.timeline.title" })
+            let date = try XCTUnwrap(card.subviews.first { $0.identifier?.rawValue == "chat.timeline.metadata" })
+            XCTAssertGreaterThanOrEqual(date.frame.minX - title.frame.maxX, 8)
+            XCTAssertGreaterThanOrEqual(cell.frame.height - card.frame.height, 10)
+        }
+    }
+
     func testRunningCardStopsFromSessionTurnBeforeTimelineDeltaArrives() throws {
         let step = try item(["turnStatus": "inProgress", "type": "commandExecution", "status": "running"])
         let entry = ChatDisplayEntry(kind: .process(turnId: step.turnId, items: [step]), processReplyState: .running)

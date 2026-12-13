@@ -249,6 +249,22 @@ export function createCoordinationProgressRecords(store) {
       WHERE i.id=? AND s.task_id=? AND i.type='agentMessage' AND COALESCE(i.presentation_role,'') NOT IN ('commentary','reasoning') LIMIT 1`, [report_message_id, task_id]);
     },
 
+    // A newer dispatch can replace an assignment in place. Read historical
+    // result cards through the original parent item and its exact child turn.
+    childResult(parentSessionId, batchId, itemId) {
+      return store.selectOne(`SELECT result.session_id, result.id
+        FROM session_items notice JOIN sessions parent ON parent.id=notice.session_id
+        JOIN task_coordination_dispatches d ON d.dispatch_id=json_extract(notice.raw_metadata_json,'$.resultSource.dispatchId')
+          AND d.parent_task_id=parent.task_id AND d.progress_batch_id=?
+        JOIN tasks child ON child.id=d.target_task_id AND child.parent_task_id=parent.task_id
+        JOIN sessions s ON s.task_id=child.id AND s.id=json_extract(notice.raw_metadata_json,'$.resultSource.childSessionId')
+        JOIN session_items result ON result.session_id=s.id AND result.id=json_extract(notice.raw_metadata_json,'$.resultSource.finalMessageId')
+          AND result.turn_id=json_extract(notice.raw_metadata_json,'$.resultSource.turnId')
+        WHERE notice.session_id=? AND notice.id=? AND json_extract(notice.raw_metadata_json,'$.coordinationEvent.kind')='child_result'
+          AND result.type='agentMessage' AND COALESCE(result.presentation_role,'') NOT IN ('commentary','reasoning')
+          AND s.deleted_at IS NULL AND child.deletion_status IS NULL`, [batchId, parentSessionId, itemId]);
+    },
+
     planOwner(batchId) {
       return store.selectOne('SELECT owner_session_id FROM execution_checklist_plans WHERE plan_id=?', [batchId]);
     }

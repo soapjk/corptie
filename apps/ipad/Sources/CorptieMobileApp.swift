@@ -937,7 +937,7 @@ struct ConversationView: View {
             let canFork: Bool
             switch entry.kind {
             case .message(let message):
-                messages = entry.mediaItems.isEmpty ? [message] : entry.mediaItems
+                messages = entry.messageItems
                 canFork = workspace.capabilities?.fork?.available == true &&
                     ClientSessionForkAPI.isForkPoint(type: message.type, role: message.presentationRole, turnStatus: message.turnStatus)
             case .process(_, let items):
@@ -994,7 +994,12 @@ struct ConversationView: View {
             VStack(spacing: 0) {
                         switch entry.kind {
                         case .message(let message):
-                            if let event = message.coordinationEvent {
+                            if !entry.coordinationFailures.isEmpty {
+                                CoordinationFailureCard(records: entry.coordinationFailures,
+                                    expanded: expandedProcessEntryIDs.contains(entry.id),
+                                    toggle: { toggleProcess(entry.id) })
+                                    .padding(.vertical, MessageCardMetrics.eventRowInset)
+                            } else if let event = message.coordinationEvent {
                                 CoordinationSummaryCard(event: event, text: message.text, api: {
                                     ClientDetailAPI(transport: try await connection.transport(), route: .pairedDevice)
                                 }, dismiss: { dismissedDeliveryNoticeIDs.insert(entry.id) })
@@ -1263,6 +1268,15 @@ struct ConversationView: View {
                         .padding(.horizontal, 4).padding(.vertical, 2)
                     }
                 }
+            }
+            if !workspace.activeDelegations.isEmpty, workspace.selection == sessionID {
+                CoordinationProgressStrip(batches: workspace.activeDelegations, api: {
+                    ClientDetailAPI(transport: try await connection.transport(), route: .pairedDevice)
+                }, openArtifact: { NotificationCenter.default.post(name: .corptieOpenResource, object: $0) }, openSession: { id in
+                    if let target = workspace.sessions.first(where: { $0.id == id || $0.logicalSessionId == id }) {
+                        workspace.selection = target.id
+                    }
+                }).padding(.horizontal, 10)
             }
             PadComposer(connection: connection, workspace: workspace, sessionID: sessionID,
                         scheduleMessage: { composerSheet = .schedule },

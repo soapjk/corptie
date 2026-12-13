@@ -266,7 +266,7 @@ struct MacSharedMessageTextCard: View {
     }
 
     static func supports(_ row: AppKitChatTimelineRow) -> Bool {
-        row.failedSubmissionID != nil || row.withdrawnMessageID == nil && (!row.attachedFailures.isEmpty || row.messageHandlers?.isEmpty == false || row.phaseButtonTitle != nil || row.processStep != nil || row.coordinationEvent != nil || row.coordinationProgress != nil || row.scheduledTrigger != nil || row.userInput != nil || row.executionPlan != nil || supportsProcess(row) || (row.nativeStyle != .process && (!row.showsHeader || row.scheduledMessageSource != nil) && !row.isCollaboration
+        row.failedSubmissionID != nil || row.withdrawnMessageID == nil && (!row.attachedFailures.isEmpty || row.messageHandlers?.isEmpty == false || row.phaseButtonTitle != nil || row.processStep != nil || row.isCoordinationCard || row.coordinationProgress != nil || row.scheduledTrigger != nil || row.userInput != nil || row.executionPlan != nil || supportsProcess(row) || (row.nativeStyle != .process && (!row.showsHeader || row.scheduledMessageSource != nil) && !row.isCollaboration
             && row.collaborationRoute == nil && row.processCount == nil && row.expandableTurnId == nil
             && (row.actions.allSatisfy { switch $0.kind { case .locateMessage, .sendMessage: return true; default: return false } } || (row.nativeStyle == .agent
                 && (row.nativeText.contains("```corptie-chart") || row.nativeText.contains("|"))))
@@ -308,6 +308,11 @@ struct MacSharedMessageTextCard: View {
                 }
                 else if let detail = row.failureDetail {
                     MacRequestFailureButton(details: [detail])
+                }
+                else if !row.coordinationFailures.isEmpty {
+                    CoordinationFailureCard(records: row.coordinationFailures, expanded: row.isExpanded, toggle: toggle)
+                        .environment(\.locale, AppLanguageController.shared.locale)
+                        .frame(width: layout.cardWidth, alignment: .leading)
                 }
                 else if let event = row.coordinationEvent {
                     MacCoordinationSummaryCard(event: event, text: row.nativeText,
@@ -378,7 +383,7 @@ struct MacSharedMessageTextCard: View {
                 alignment: row.nativeStyle == .user ? .topTrailing : .topLeading)
             .padding(.leading, ReplyLeadingLayout.cardLeading(for: row, skin: skin))
             .padding(.trailing, row.nativeStyle == .user ? ReplyLeadingLayout.contentLeading : 2)
-            .padding(.top, row.replyIdentity != nil ? 0 : MessageCardMetrics.rowInset)
+            .padding(.top, row.replyIdentity != nil ? 0 : row.topRowInset)
             .padding(.bottom, row.showsReplyActions ? MessageCardMetrics.rowInset : row.bottomRowInset)
             if row.showsReplyActions {
                 ReplyActions(row: row, copy: copy, performAction: performAction)
@@ -455,6 +460,9 @@ private struct MacOrdinaryMessageCardRegion: View {
                     width: cardWidth - 20,
                     baseDirectory: baseDirectory, contextMenu: contextMenu)
                     .fixedSize(horizontal: false, vertical: true)
+                    // Configure the overflow scroller inside a tall card. A
+                    // probe outside the card can only see the whole timeline.
+                    .background { if style == .user { ConsoleOverlayScroller() } }
         } handlers: {
                 if let handlers, !handlers.isEmpty {
                     MessageHandlerControl(handlers: handlers) { handler in
@@ -476,7 +484,6 @@ private struct MacOrdinaryMessageCardRegion: View {
                 }
         }
         .conversationCard(isPresented: $showingFailure) { MacRequestFailureDetails(details: attachedFailures) }
-        .background { if style == .user { ConsoleOverlayScroller() } }
         .accessibilityActions {
             if canCopy {
                 Button(L10n("Copy Message"), action: copy)

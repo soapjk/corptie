@@ -1,4 +1,5 @@
 import { requiresCoordinationReview } from "../domain/coordinationDelegation.mjs";
+import { checklistContinuationCovered } from "../domain/executionChecklistPolicy.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { CoordinationReadService, COORDINATION_READ_QUERY_SCHEMA, COORDINATION_READ_TOOLS } from "./coordinationReadService.mjs";
 import { AsyncCoordinationPort, installCoordinationMethods } from "./asyncCoordinationServices.mjs";
@@ -6,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { AGENT_PROVIDER_CAPABILITIES } from "../agent-provider/contracts.mjs";
 
 export {COORDINATION_PLAN_SCHEMA} from "../domain/coordinationPlanContract.mjs";
-import {COORDINATION_PLAN_SCHEMA,validateCoordinationPlan as validate} from "../domain/coordinationPlanContract.mjs";
+import {COORDINATION_PLAN_SCHEMA,shadowPlanSchema,validateCoordinationPlan as validate} from "../domain/coordinationPlanContract.mjs";
 const planningTimeouts = new Set(["COORDINATION_MODEL_TIMEOUT", "COORDINATION_TOTAL_TIMEOUT"]);
 const failure = (code, message) => Object.assign(new Error(message), { code, statusCode: 409, dispatchState: "not_sent" });
 const readEvidence = (result, executorId) => {
@@ -158,11 +159,19 @@ export class CoordinationTurnService extends AsyncCoordinationPort {
     const progress=async(stage,label)=>{if(!controller.signal.aborted&&!controller.policyChanged)await this.store.command('coordinationTurnProgress',[execution,{stage,label,round:planningRound}]);};
     let deadline=this.now()+this.timing.totalMs;
     const checkDeadline=async()=>{controller.signal.throwIfAborted();if(controller.policyChanged)throw failure('COORDINATION_POLICY_CHANGED','协调开关在规划期间变化。');await this.assertCurrent(reference,task);if(this.now()>=deadline)throw failure('COORDINATION_TOTAL_TIMEOUT','整轮协调规划已达到时间预算。');};
-    try {
+    const checklistRun = shadow && !resultReview && !request && originalSource?.checklistContinuation;
+    const planAndApply = async () => {
       const resumedTargets=saved&&resultReview?await currentReviewTargets():null;
       if(resumedTargets&&!resumedTargets.length)return await this.settle(execution,checkpoint('settled'));
       await saveCheckpoint('reading');await this.dispatch.shadow?.decisions?.recoverLegacy(ownerId);
       const {payload,session,reviewTargets}=await this.planningPayload(execution);
+      if (checklistRun && checklistContinuationCovered(payload.executionContext,checklistRun,turnId))
+        return this.settle(execution,checkpoint("settled"));
+      const rootPlanId = shadow ? payload.executionContext?.plan.planId ?? null : undefined;
+      const outputSchema = shadow ? shadowPlanSchema(payload.executionContext) : COORDINATION_PLAN_SCHEMA;
+      const scopeInstructions = shadow && outputSchema.properties.continuationPlans.maxItems === 0
+        ? "\nThis inspection has no actionable parent checklist steps. Inspect the reported child and summarize verified facts. Child checklists, other requests and history are reference only. Do not look for a replacement parent plan or infer further work from it. Use checklistBinding=null, continuationPlans=[] and decisionRequest=null (or stepIds=[] for a genuinely new user question)."
+        : "";
       execution.reviewTargets=reviewTargets;
       const diagnosticStarted=this.now();
       payload.executionDiagnostics=(await this.readOnly.diagnostics(reference,task.id));
@@ -183,7 +192,7 @@ export class CoordinationTurnService extends AsyncCoordinationPort {
         try {
           const key=queryKey(query),revision=(await this.readOnly.revisionFor(reference,task.id,query)),cached=readCache.get(key);
           if(cached?.revision===revision){output=cached.result;cacheHit=true;}
-          else {output=await this.readOnly.execute(reference,task.id,query,{turnExecutionId:turnId,signal:controller.signal});if(!output.errorCode)readCache.set(key,{revision:(await this.readOnly.revisionFor(reference,task.id,query)),result:output});}
+          else {output=await this.readOnly.execute(reference,task.id,query,{turnExecutionId:turnId,signal:controller.signal,rootPlanId});if(!output.errorCode)readCache.set(key,{revision:(await this.readOnly.revisionFor(reference,task.id,query)),result:output});}
         }
         catch(error) { output = { tool: query.tool, referenceOnly: true, errorCode: error.code ?? "COORDINATION_READ_FAILED",
           message: /^(ARTIFACT_|CONTEXT_)/.test(error.code ?? "") ? error.message : "查询未成功；请核对目标和范围，不要编造结果。",
@@ -219,7 +228,11 @@ export class CoordinationTurnService extends AsyncCoordinationPort {
       const onStart = () => {
         callStartedAt = this.now();
         deadline += callStartedAt - queuedAt;
-        void progress("planning", "正在处理请求").catch(error=>controller.abort(error));
+        void progress("planning", "正在处理请求").catch(error=>{
+          // The next checkpoint or admission rechecks the revision. Keep the
+          // cancellation signal reserved for a real stop during a refresh.
+          if (!checklistRun || error.code !== "SHADOW_REQUIREMENT_CHANGED") controller.abort(error);
+        });
         warning = this.schedule(() => {
           void progress("waiting_model", "正在等待模型返回，可停止").catch(()=>{});
         }, this.timing.warningMs);
@@ -228,15 +241,23 @@ export class CoordinationTurnService extends AsyncCoordinationPort {
       try {
         result = await this.planner.run({ purpose: "session-coordination-plan", ownerSessionId: ownerId, onStart, cwd: session.external?.cwd ?? process.cwd(),
         priority: shadow || ["mailbox_event", "session_channel"].includes(context.source?.type) ? "background" : "interactive",
-        prompt, developerInstructions: `${instructions}\n\n${revisedReview ? "Reassess only reviewTaskIds from fresh evidence. Use read, then discussion with a summary and progressUpdates. Mark a child ready only when it can be delivered. Do not dispatch, delete, or change waits or decisions." : shadow ? shadowInstructions : this.dispatch.shadow ? mainInstructions : ""}${request ? "\n" + requestInstructions : ""}`, preferredProviderId: reference.providerId,
+        prompt, developerInstructions: `${instructions}\n\n${revisedReview ? "Reassess only reviewTaskIds from fresh evidence. Use read, then discussion with a summary and progressUpdates. Mark a child ready only when it can be delivered. Do not dispatch, delete, or change waits or decisions." : shadow ? shadowInstructions + scopeInstructions : this.dispatch.shadow ? mainInstructions : ""}${request ? "\n" + requestInstructions : ""}`, preferredProviderId: reference.providerId,
         preferredModel: session.external?.currentModel ?? null, preferredReasoning: session.external?.currentReasoningLevel ?? null,
         allowProviderFallback: false, executionPolicy: "no-tools", permissionProfile: "read-only",
         images: message?.images ?? [], onText: request ? text => {void this.requests.preview(request.request_id,text).catch(()=>{});} : undefined,
-        outputSchema: COORDINATION_PLAN_SCHEMA, signal: controller.signal, timeoutMs: callBudgetMs });
+        outputSchema, signal: controller.signal, timeoutMs: callBudgetMs });
       } catch (error) {
         if (error.code !== "BACKGROUND_QUEUE_TIMEOUT" && (error.code === "BACKGROUND_TIMEOUT" || this.now() - callStartedAt >= callBudgetMs)) {
           await checkDeadline();
           throw failure("COORDINATION_MODEL_TIMEOUT", `第 ${planningRound} 轮模型规划超时（本次预算 ${Math.ceil(callBudgetMs / 1000)} 秒）。`);
+        }
+        // Some adapters enforce outputSchema before returning the text. Use
+        // the same correction round as a rejected binding, with no new budget.
+        if (shadow && !admissionStarted && error.code === "BACKGROUND_OUTPUT_INVALID" &&
+            !payload.continuationGaps && !error.outcomeUnknown && error.outcome !== "unknown") {
+          payload.continuationGaps = [{code:error.code,stepId:null,taskId:task.id,
+            reason:"Return the required JSON fields. Only use eligible step IDs from executionContext. Without a matching step, use checklistBinding=null, continuationPlans=[] and no decision step IDs."}];
+          continue;
         }
         throw error;
       } finally {
@@ -331,8 +352,26 @@ export class CoordinationTurnService extends AsyncCoordinationPort {
       await checkDeadline();
       if (resultReview) { phase = "admitting"; await saveCheckpoint("admitting"); }
 
+      if (checklistRun) await this.live(execution);
       admissionStarted=true;
       return await this.applyPlan(execution,checkpoint('admitting'),plan);
+    };
+    try {
+      try { return await planAndApply(); }
+      catch (error) {
+        // Only replan a read-only checklist attempt. Never replay a write,
+        // an unknown receipt or a child review, and keep the original deadline.
+        if (!checklistRun || admissionStarted || error.code !== "SHADOW_REQUIREMENT_CHANGED"
+            || error.outcomeUnknown || error.outcome === "unknown") throw error;
+        await checkDeadline();
+        const current = await this.dispatch.shadow.assertDelegate(reference.logicalSessionId);
+        if (current.main_session_id !== ownerId || current.requirement_revision === shadow.requirement_revision) throw error;
+        execution.shadow = current;
+        reads.length = pendingQueries.length = 0;
+        readCache.clear();
+        successfulReads = usefulReads = processedQueries = 0;
+        return await planAndApply();
+      }
     }catch(caught){
       // An unknown writer reply cannot justify a second mutation. Read the
       // durable Turn receipt; unavailable/timeout remains an unknown outcome.

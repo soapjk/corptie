@@ -2,7 +2,7 @@ import { childCreationSource } from "./childCreationSource.mjs";
 import { requiresCoordinationReview } from "../domain/coordinationDelegation.mjs";
 import {validateCoordinationPlan} from "../domain/coordinationPlanContract.mjs";
 import { isMainThread } from "node:worker_threads";
-import { checklistStepCoverage, eligibleChecklistSteps, validateChecklistDependencies } from "../domain/executionChecklistPolicy.mjs";
+import { checklistContinuationCovered, checklistStepCoverage, eligibleChecklistSteps, validateChecklistDependencies } from "../domain/executionChecklistPolicy.mjs";
 import { RESTART_INTERRUPTION } from "./startupExecutionRepair.mjs";
 const failure=(code,message)=>Object.assign(new Error(message),{code,statusCode:409,dispatchState:'not_sent'});
 export class CoordinationTurnDatabaseService {
@@ -107,9 +107,10 @@ export class CoordinationTurnDatabaseService {
     // Admission repeats the same validation against the current database state.
     try {
       if (output.kind==="dispatch") this.boundStepIds(output,context?.plan);
+      this.checkDecisionScope(output,context?.plan);
       this.checkedWaits(task,ownerId,context,output,turnId);
     } catch(error) {
-      if (!["CHECKLIST_INVALID_DEPENDENCY","CHECKLIST_DEPENDENCY_CYCLE","CHECKLIST_DISPATCH_BINDING_INVALID"].includes(error.code)) throw error;
+      if (!["CHECKLIST_INVALID_DEPENDENCY","CHECKLIST_DEPENDENCY_CYCLE","CHECKLIST_DISPATCH_BINDING_INVALID","CHECKLIST_DECISION_SCOPE_INVALID"].includes(error.code)) throw error;
       return [{code:error.code,reason:error.message,stepId:null,taskId:task.id}];
     }
     if (!context || context.runtime?.pauseReason) return [];
@@ -136,14 +137,20 @@ export class CoordinationTurnDatabaseService {
     }
     return gaps;
   }
+  checkDecisionScope(output,plan) {
+    if (output.decisionRequest?.stepIds.some(id=>!plan?.steps.some(step=>step.stepId===id)))
+      throw failure("CHECKLIST_DECISION_SCOPE_INVALID","决策关联的事项不属于本次请求。");
+  }
   checkedWaits(task,ownerId,context,output,turnId) {
     const proposed=output.continuationPlans.filter(p=>p.action==='wait');
     const decisionSteps=output.decisionRequest?.stepIds??[];
-    if (!proposed.length && !decisionSteps.length) return [];
+    if (!output.continuationPlans.length && !decisionSteps.length) return [];
     const invalid=message=>{throw failure('CHECKLIST_INVALID_DEPENDENCY',message);};
     const plan=context?.plan;
     if (!plan) invalid('当前请求没有可关联的执行清单。');
     const steps=new Map(eligibleChecklistSteps(plan.steps).map(s=>[s.stepId,s]));
+    if (output.continuationPlans.some(p=>!steps.has(p.stepId) || p.dependencyPlanId && p.dependencyPlanId!==plan.planId))
+      invalid('续作事项不属于当前清单中可执行的事项。');
     const active=new Map(context.waits.filter(w=>this.continuations.waitState(w)==='waiting').map(w=>[w.stepId,w]));
     const used=new Set(output.items.filter(i=>i.action!=="request_reclamation").map(i=>i.checklistBinding?.stepId).filter(Boolean));
     for (const id of decisionSteps) {
@@ -632,15 +639,16 @@ export class CoordinationTurnDatabaseService {
     let progressBatchId=execution.reportBatchId,admissionStarted=false,admissionReceipt=null;
     const saveCheckpoint=phase=>this.saveCheckpoint(execution,{...checkpoint,phase});
     const saveTurn=(...args)=>this.saveTurn(execution,...args);
+    const context=this.executionContext(task,ownerId,originalSource,request);
+    if (shadow && !execution.resultReview && !request && checklistContinuationCovered(context,originalSource?.checklistContinuation,turnId))
+      return this.settle(execution,{...checkpoint,phase:"settled"});
     saveCheckpoint('admitting');
       progressBatchId = this.dispatch.progress?.resolveHostBatch({ ownerId, taskId: task.id,
         source: originalSource, request: request && this.requests.get(request.request_id) }) ?? null;
       let answer = plan.reply;
       let dispatchAdmission;
-      const context=this.executionContext(task,ownerId,originalSource,request);
       let executionPlan=context?.plan??null;
-      if (plan.decisionRequest?.stepIds.some(id=>!executionPlan?.steps.some(step=>step.stepId===id)))
-        throw failure("CHECKLIST_DECISION_SCOPE_INVALID","决策关联的事项不属于本次请求。");
+      this.checkDecisionScope(plan,executionPlan);
       const waits=shadow?this.checkedWaits(task,ownerId,context,plan,turnId):[];
       if (["set_auto_reclaim","reclaim_all"].includes(plan.kind)) {
         if (shadow || management || isProgressReport) throw failure("RECLAMATION_SCOPE_INVALID","需要父会话的明确管理请求。");

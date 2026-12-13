@@ -9,7 +9,7 @@ enum CoordinationProgressDestination: Equatable {
 
 extension ClientCoordinationProgress {
     func destination(for item: ClientCoordinationProgressItem, hasAPI: Bool) -> CoordinationProgressDestination {
-        if item.deliverables?.isEmpty == false || (item.hasBlockerDetails && item.phase != "execution" && hasAPI) {
+        if item.deliverables?.isEmpty == false || (hasAPI && (item.reportMessageId != nil || item.hasBlockerDetails && item.phase != "execution")) {
             return .details
         }
         if let session = item.sessionId, !session.isEmpty { return .session(session) }
@@ -40,7 +40,7 @@ public struct CoordinationProgressCard: View {
                     .buttonStyle(.plain)
                     .accessibilityHint(Text("子任务进展", bundle: .module))
                     .sheet(isPresented: $showingAll) {
-                        CoordinationProgressList(progress: progress, api: api, openSession: openSession, openArtifact: openArtifact)
+                        CoordinationProgressList(batches: [progress], api: api, openSession: openSession, openArtifact: openArtifact)
                             .frame(minWidth: 280, minHeight: 360)
                     }
             } else {
@@ -147,10 +147,9 @@ public struct CoordinationProgressCard: View {
             if !progress.decision.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { Label { Text("需要你决定：\(progress.decision)", bundle: .module) } icon: { Image(systemName: "questionmark.circle") }.font(.caption).lineLimit(2).fixedSize(horizontal: false, vertical: true) }
             if progress.hasMore || progress.total > 3 { Button { showingAll = true } label: { Text("查看全部 \(progress.total) 项", bundle: .module) }.font(.caption) }
         }
-        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(ConversationSkinSurface(role: .structured, radius: 12, legacyFill: WorkbenchCanvasSurface.defaultColor, legacyBorder: Color.primary.opacity(0.10)))
+        .coordinationCardSurface()
         .sheet(isPresented: $showingAll) {
-            CoordinationProgressList(progress: progress, api: api, openSession: openSession, openArtifact: openArtifact)
+            CoordinationProgressList(batches: [progress], api: api, openSession: openSession, openArtifact: openArtifact)
                 .frame(minWidth: 280, minHeight: 360)
         }
     }
@@ -191,39 +190,123 @@ private struct CoordinationProgressRow: View {
         .contentShape(Rectangle())
     }
 }
+/// The same progress items appear here and in the anchored timeline card.
+/// No timers, network polling or separate task state in the composer.
+public struct CoordinationProgressStrip: View {
+    let batches: [ClientCoordinationProgress]
+    let api: () async throws -> ClientDetailAPI
+    let openArtifact: (ClientResourceFocus) -> Void
+    let openSession: (String) -> Void
+    @State private var showing = false
+    @FocusState private var focused: Bool
+    public init(batches: [ClientCoordinationProgress], api: @escaping () async throws -> ClientDetailAPI,
+                openArtifact: @escaping (ClientResourceFocus) -> Void, openSession: @escaping (String) -> Void) {
+        self.batches = batches
+        self.api = api
+        self.openArtifact = openArtifact
+        self.openSession = openSession
+    }
+    public var body: some View {
+        if let batch = batches.first {
+            let count = batches.reduce(0) { $0 + $1.activeCount }
+            let waiting = batches.reduce(0) { $0 + $1.waitingForInputCount }
+            let item = batch.items.first { ClientCoordinationProgress.activeStates.contains($0.state) }
+            Button { showing = true } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: waiting > 0 ? "questionmark.circle" : "arrow.triangle.branch")
+                        .foregroundStyle(waiting > 0 ? Color.orange : Color.secondary)
+                    if let item {
+                        Text(item.title).lineLimit(1).truncationMode(.tail)
+                        Text(LocalizedStringKey(item.statusTitle), bundle: .module)
+                            .foregroundStyle(waiting > 0 ? Color.orange : Color.secondary).fixedSize()
+                    } else {
+                        Text("子任务进展", bundle: .module)
+                    }
+                    Spacer(minLength: 0)
+                    if count > 1 { Text("共 \(count) 项", bundle: .module).foregroundStyle(.secondary).fixedSize() }
+                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
+                }
+                .font(.callout).padding(.horizontal, 10)
+                #if os(iOS)
+                .frame(minHeight: 44)
+                #else
+                .frame(minHeight: 32)
+                #endif
+                .background(Color.primary.opacity(focused ? 0.12 : 0.045), in: RoundedRectangle(cornerRadius: 9))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).focused($focused)
+            .accessibilityIdentifier("coordination-progress-strip")
+            .accessibilityHint(Text("子任务进展", bundle: .module))
+            #if os(macOS)
+            .conversationCard(isPresented: $showing) {
+                details.frame(width: 460, height: 360)
+            }
+            #else
+            .sheet(isPresented: $showing) { details.presentationDetents([.medium, .large]) }
+            #endif
+        }
+    }
+    private var details: some View {
+        CoordinationProgressList(batches: batches, api: api, openSession: openSession, openArtifact: openArtifact,
+                                 closeCard: { showing = false })
+    }
+}
+
 private struct CoordinationProgressList: View {
+    let batches: [ClientCoordinationProgress]
+    let api: (() async throws -> ClientDetailAPI)?
+    let openSession: (String) -> Void
+    let openArtifact: ((ClientResourceFocus) -> Void)?
+    var closeCard: (() -> Void)? = nil
+    @Environment(\.dismiss) private var dismissSheet
+    private func dismiss() {
+        if let closeCard { closeCard() } else { dismissSheet() }
+    }
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(batches, id: \.batchId) { progress in
+                    CoordinationProgressRows(progress: progress, api: api, openSession: { session in
+                        dismiss()
+                        openSession(session)
+                    }, openArtifact: openArtifact)
+                    .id(progress.revision)
+                }
+            }
+            .navigationTitle(Text("子任务进展", bundle: .module))
+            .toolbar { Button { dismiss() } label: { Text("关闭", bundle: .module) } }
+        }
+    }
+}
+private struct CoordinationProgressRows: View {
     let progress: ClientCoordinationProgress
     let api: (() async throws -> ClientDetailAPI)?
     let openSession: (String) -> Void
     let openArtifact: ((ClientResourceFocus) -> Void)?
-    @Environment(\.dismiss) private var dismiss
     @State private var items: [ClientCoordinationProgressItem] = []
     @State private var nextOffset: Int? = 0
     @State private var request: Task<Void, Never>?
     @State private var loading = false
     @State private var error: String?
     var body: some View {
-        NavigationStack {
-            List {
-                ForEach(items.isEmpty ? progress.items : items) { item in
-                    switch progress.destination(for: item, hasAPI: api != nil) {
-                    case .session(let id):
-                        Button { dismiss(); openSession(id) } label: { CoordinationProgressRow(item: item) }
-                    case .details:
-                        NavigationLink { CoordinationProgressItemDetail(item: item, progress: progress, api: api, openSession: openSession, openArtifact: openArtifact) }
-                            label: { CoordinationProgressRow(item: item) }
-                    case .none:
-                        CoordinationProgressRow(item: item)
-                    }
+        Section {
+            ForEach(items.isEmpty ? progress.items : items) { item in
+                switch progress.destination(for: item, hasAPI: api != nil) {
+                case .session(let id):
+                    Button { openSession(id) } label: { CoordinationProgressRow(item: item) }
+                case .details:
+                    NavigationLink { CoordinationProgressItemDetail(item: item, progress: progress, api: api, openSession: openSession, openArtifact: openArtifact) }
+                        label: { CoordinationProgressRow(item: item) }
+                case .none:
+                    CoordinationProgressRow(item: item)
                 }
-                if let error { Text(error).foregroundStyle(.red) }
-                if progress.hasMore, api != nil, nextOffset != nil { Button(loading ? "正在加载…" : "加载更多") { request = Task { await load() } }.disabled(loading) }
             }
-            .navigationTitle("子任务进展")
-            .toolbar { Button("关闭") { dismiss() } }
-            .task { if progress.hasMore, items.isEmpty { await load() } }
-            .onDisappear { request?.cancel(); request = nil }
+            if let error { Text(error).foregroundStyle(.red) }
+            if progress.hasMore, api != nil, nextOffset != nil { Button(loading ? "正在加载…" : "加载更多") { request = Task { await load() } }.disabled(loading) }
         }
+        .task { if progress.hasMore, items.isEmpty { await load() } }
+        .onDisappear { request?.cancel(); request = nil }
     }
     private func load() async {
         guard !loading, let offset = nextOffset, let api else { return }
@@ -246,11 +329,6 @@ private struct CoordinationProgressItemDetail: View {
     private func dismiss() {
         if let closeCard { closeCard() } else { dismissSheet() }
     }
-    @State private var report = ""
-    @State private var nextOffset: Int? = 0
-    @State private var request: Task<Void, Never>?
-    @State private var loading = false
-    @State private var error: String?
     @State private var contentHeight: CGFloat = 180
     var body: some View {
         ScrollView {
@@ -284,18 +362,14 @@ private struct CoordinationProgressItemDetail: View {
                         { focus in dismiss(); open(focus) }
                     })
                 }
-                if !report.isEmpty { Text(report).font(.callout).textSelection(.enabled) }
-                if loading { ProgressView().controlSize(.small) }
-                if let error { Text(error).font(.caption).foregroundStyle(.red) }
-                HStack {
-                    if let session = item.sessionId { Button { dismiss(); openSession(session) } label: { Text("打开子会话", bundle: .module) } }
-                    Spacer(minLength: 0)
-                    if item.reportMessageId != nil || progress.reportMessageId != nil, nextOffset != nil, !loading {
-                        Button { request = Task { await loadReport() } } label: {
-                            Text(report.isEmpty ? "重试读取报告" : "继续读取报告", bundle: .module)
-                        }
-                    }
-                }.font(.caption).buttonStyle(.borderless)
+                if let api, let reportId = item.reportMessageId ?? progress.reportMessageId {
+                    CoordinationReportBody(sessionID: progress.parentSessionId, batchID: progress.batchId,
+                        assignmentID: item.id, api: api).id(reportId)
+                }
+                if let session = item.sessionId {
+                    Button { dismiss(); openSession(session) } label: { Text("打开子会话", bundle: .module) }
+                        .font(.caption).buttonStyle(.borderless)
+                }
             }
             .padding(16).frame(maxWidth: .infinity, alignment: .leading)
             .background(GeometryReader { geometry in
@@ -310,15 +384,39 @@ private struct CoordinationProgressItemDetail: View {
         #else
         .presentationDetents([.height(min(560, max(160, contentHeight + 24))), .large])
         #endif
-        .task(id: item.id) { if (item.reportMessageId != nil || progress.reportMessageId != nil), report.isEmpty { await loadReport() } }
+    }
+}
+
+private struct CoordinationReportBody: View {
+    let sessionID: String
+    let batchID: String
+    let assignmentID: String
+    let api: () async throws -> ClientDetailAPI
+    @State private var report = ""
+    @State private var nextOffset: Int? = 0
+    @State private var request: Task<Void, Never>?
+    @State private var loading = false
+    @State private var error: String?
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if !report.isEmpty { Text(report).font(.callout).textSelection(.enabled) }
+            if loading { ProgressView().controlSize(.small) }
+            if let error { Text(LocalizedStringKey(error), bundle: .module).font(.caption).foregroundStyle(.red) }
+            if nextOffset != nil, !loading {
+                Button { request = Task { await loadReport() } } label: {
+                    Text(report.isEmpty ? "重试读取报告" : "继续读取报告", bundle: .module)
+                }.font(.caption).buttonStyle(.borderless)
+            }
+        }
+        .task { if report.isEmpty { await loadReport() } }
         .onDisappear { request?.cancel(); request = nil }
     }
     private func loadReport() async {
-        guard !loading, let offset = nextOffset, let api else { return }
+        guard !loading, let offset = nextOffset else { return }
         loading = true; defer { loading = false }
         do {
             let client = try await api()
-            let page = try await client.coordinationProgressReport(sessionID: progress.parentSessionId, batchID: progress.batchId, assignmentID: item.id, offset: offset)
+            let page = try await client.coordinationProgressReport(sessionID: sessionID, batchID: batchID, assignmentID: assignmentID, offset: offset)
             try Task.checkCancellation(); report += page.text; nextOffset = page.nextOffset; error = nil
         } catch is CancellationError { } catch { if !Task.isCancelled { self.error = "读取报告失败，请重试" } }
     }
@@ -329,7 +427,129 @@ private struct CoordinationPreviewHeight: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
-/// Shadow reports and delivery receipts are events, not another parent reply.
+/// A result can predate parent verification. Fetch the current checklist
+/// through its original owner only when the user asks to see it.
+private struct CoordinationResultChecklist: View {
+    let owner: String
+    let planID: String
+    let api: () async throws -> ClientDetailAPI
+    @State private var plan: ConversationExecutionPlan?
+    @State private var failed = false
+    @State private var attempt = 0
+    var body: some View {
+        Group {
+            if let plan {
+                ExecutionPlanChecklist(plan: plan)
+            } else if failed {
+                VStack {
+                    Text("无法读取执行清单", bundle: .module).foregroundStyle(.secondary)
+                    Button { attempt += 1 } label: { Text("重试", bundle: .module) }
+                }
+            } else { ProgressView().controlSize(.small) }
+        }.task(id: attempt) {
+            failed = false
+            do {
+                let response = try await api().coordinationChecklist.read(logicalSessionID: owner, planID: planID)
+                try Task.checkCancellation()
+                plan = response.checklist
+                failed = plan == nil
+            } catch { if !Task.isCancelled { failed = true } }
+        }
+    }
+}
+
+private extension View {
+    func coordinationCardSurface() -> some View {
+        padding(12).frame(maxWidth: .infinity, alignment: .topLeading)
+            .modifier(ConversationSkinSurface(role: .structured, radius: 12,
+                legacyFill: WorkbenchCanvasSurface.defaultColor, legacyBorder: Color.primary.opacity(0.10)))
+    }
+}
+
+/// Background turns have no user request to resend. Show the newest cause
+/// in full and keep earlier attempts inspectable without adding retry actions.
+public struct CoordinationFailureCard<Item: ConversationTimelineItem>: View {
+    private let records: [Item]
+    private let expanded: Bool
+    private let toggle: () -> Void
+    @FocusState private var focused: Bool
+
+    public init(records: [Item], expanded: Bool, toggle: @escaping () -> Void) {
+        self.records = records
+        self.expanded = expanded
+        self.toggle = toggle
+    }
+
+    public var body: some View {
+        if let latest = records.last {
+            VStack(alignment: .leading, spacing: MessageCardMetrics.contentSpacing) {
+                if records.count > 1 {
+                    Button(action: toggle) { header(latest) }
+                        .buttonStyle(.plain).focused($focused).focusEffectDisabled()
+                        .accessibilityValue(Text(expanded ? "已展开" : "已收起", bundle: .module))
+                        .accessibilityIdentifier("coordination-failures.disclosure")
+                } else {
+                    header(latest)
+                }
+                reason(latest)
+                if expanded {
+                    ForEach(records.dropLast().reversed(), id: \.id) { record in
+                        Divider()
+                        VStack(alignment: .leading, spacing: 4) {
+                            timestamp(record)
+                            reason(record)
+                        }
+                    }
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .coordinationCardSurface()
+            .accessibilityIdentifier("coordination-failures")
+        }
+    }
+
+    private var title: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
+            Text("后台协调异常", bundle: .module).fontWeight(.semibold)
+            if records.count > 1 {
+                Text(verbatim: "\(records.count)").monospacedDigit()
+                    .padding(.horizontal, 6).background(.primary.opacity(0.08), in: Capsule())
+                Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption2).foregroundStyle(.secondary)
+            }
+        }.font(.callout)
+    }
+
+    private func header(_ record: Item) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 0) {
+                title.fixedSize()
+                Spacer(minLength: 12)
+                timestamp(record).fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                title
+                timestamp(record)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(focused ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 4))
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private func timestamp(_ record: Item) -> some View {
+        let label = ConversationTimestampText.messageLabel(createdAt: record.createdAt)
+        if !label.isEmpty { Text(verbatim: label).monospacedDigit().font(.caption).foregroundStyle(.secondary) }
+    }
+
+    private func reason(_ record: Item) -> some View {
+        let value = record.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (value.isEmpty ? Text("未提供详细原因", bundle: .module) : Text(verbatim: value))
+            .font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Shadow reports and delivery receipts appear separately from parent replies.
 public struct CoordinationSummaryCard: View {
     public let event: ConversationCoordinationEvent
     public let text: String
@@ -339,6 +559,8 @@ public struct CoordinationSummaryCard: View {
     private let occurredAt: Date?
     private let dismiss: (() -> Void)?
     @State private var localExpanded = false
+    @State private var showingReport = false
+    @State private var showingChecklist = false
     private var expanded: Bool { externalExpanded ?? localExpanded }
     public var api: (() async throws -> ClientDetailAPI)?
     @State private var retryTask: Task<Void, Never>?
@@ -370,6 +592,14 @@ public struct CoordinationSummaryCard: View {
     }
     private var title: String {
         switch event.kind {
+        case "child_result":
+            switch event.phase {
+            case "failed": "子任务执行失败"
+            case "blocked": "子任务受阻"
+            case "cancelled": "子任务已取消"
+            case "completed": "子任务结果待核验"
+            default: "子任务回报"
+            }
         case "verification_budget": "验证预算耗尽"
         case "failure": "请求未完成"
         case "decision": "需要你决定"
@@ -420,6 +650,31 @@ public struct CoordinationSummaryCard: View {
                 .accessibilityIdentifier("coordination-summary.disclosure")
                 .accessibilityValue(Text(expanded ? "已展开" : "已收起", bundle: .module))
             }
+            if event.kind == "child_result", let owner = event.sessionId, let api,
+               event.reportId != nil || event.planId != nil {
+                HStack {
+                    if event.reportId != nil {
+                        Button { showingChecklist = false; showingReport = true } label: {
+                            Label { Text("查看报告", bundle: .module) } icon: { Image(systemName: "doc.text") }
+                        }.accessibilityIdentifier("coordination-result.report")
+                    }
+                    if event.planId != nil {
+                        Button { showingChecklist = true; showingReport = true } label: {
+                            Label { Text("查看清单", bundle: .module) } icon: { Image(systemName: "checklist") }
+                        }.accessibilityIdentifier("coordination-result.checklist")
+                    }
+                }
+                .buttonStyle(.bordered).controlSize(.small)
+                #if os(macOS)
+                .conversationCard(isPresented: $showingReport) {
+                    reportDetail(owner, api).frame(width: 460, height: 360)
+                }
+                #else
+                .sheet(isPresented: $showingReport) {
+                    reportDetail(owner, api).presentationDetents([.medium, .large])
+                }
+                #endif
+            }
             if event.kind == "verification_budget", event.sessionId != nil, event.instructionId != nil, api != nil {
                 if !retryAccepted { Button { retryTask = Task { await retry() } } label: {
                     Text(submitting ? "正在处理…" : "增加 3 次并继续", bundle: .module)
@@ -437,11 +692,27 @@ public struct CoordinationSummaryCard: View {
                 }
                 if let retryMessage { Text(LocalizedStringKey(retryMessage), bundle: .module).font(.caption).foregroundStyle(.secondary) }
             }
-        }.padding(12).frame(maxWidth: .infinity, alignment: .topLeading)
-            .fixedSize(horizontal: false, vertical: true)
-            .modifier(ConversationSkinSurface(role: .structured, radius: 12,
-                legacyFill: WorkbenchCanvasSurface.defaultColor, legacyBorder: Color.primary.opacity(0.10)))
+        }.fixedSize(horizontal: false, vertical: true)
+            .coordinationCardSurface()
             .onDisappear { retryTask?.cancel(); retryTask = nil }
+    }
+    private func reportDetail(_ owner: String, _ api: @escaping () async throws -> ClientDetailAPI) -> some View {
+        VStack(spacing: 12) {
+            HStack {
+                Text(showingChecklist ? "主任务清单" : "子任务报告", bundle: .module).font(.headline)
+                Spacer()
+                Button { showingReport = false } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.plain).accessibilityLabel(Text("关闭", bundle: .module))
+            }
+            ScrollView {
+                if showingChecklist, let planID = event.planId {
+                    CoordinationResultChecklist(owner: owner, planID: planID, api: api)
+                } else if let batch = event.batchId, let report = event.reportId {
+                    CoordinationReportBody(sessionID: owner, batchID: batch, assignmentID: report, api: api)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }.padding(16)
     }
     private var heading: some View {
         HStack(spacing: 6) {

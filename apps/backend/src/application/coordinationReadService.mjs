@@ -2,8 +2,8 @@ import { AsyncCoordinationPort, installCoordinationMethods } from "./asyncCoordi
 export { COORDINATION_READ_QUERY_SCHEMA, COORDINATION_READ_TOOLS } from "../domain/coordinationReadContract.mjs";
 export class CoordinationReadService extends AsyncCoordinationPort {
   constructor(options){super(options);this.artifacts=options.artifacts;this.contextRead=options.contextRead;}
-  async execute(reference,rootTaskId,input,{turnExecutionId,signal}={}) {
-    const prepared=await this.store.query('coordinationReadExecute',[reference,rootTaskId,input]);
+  async execute(reference,rootTaskId,input,{turnExecutionId,signal,rootPlanId}={}) {
+    const prepared=await this.store.query('coordinationReadExecute',[reference,rootTaskId,input,{rootPlanId}]);
     if(!prepared.coordinationReadPort)return prepared;
     let result;
     if(prepared.coordinationReadPort==='artifact'){

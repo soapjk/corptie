@@ -49,6 +49,14 @@ public struct ConversationEntry<Item: ConversationTimelineItem>: Identifiable, S
     /// Consecutive materialized images in one turn retain their original items.
     /// The first message remains the stable row/scroll identity.
     public let mediaItems: [Item]
+    /// The host records one diagnostic per failed coordination turn. Keep
+    /// every source ID and timestamp, including when an older page is loaded.
+    public internal(set) var coordinationFailures: [Item] = []
+    public var messageItems: [Item] {
+        guard case .message(let item) = kind else { return [] }
+        if !coordinationFailures.isEmpty { return coordinationFailures }
+        return mediaItems.isEmpty ? [item] : mediaItems
+    }
     /// A presentation-only process aggregate may finish when its final reply
     /// finishes, without rewriting any retained source item.
     public let processReplyCompleted: Bool

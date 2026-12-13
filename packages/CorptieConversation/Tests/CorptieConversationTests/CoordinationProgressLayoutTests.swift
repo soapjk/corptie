@@ -7,15 +7,43 @@ import CorptieClientCore
 
 @MainActor @Suite(.serialized)
 struct CoordinationProgressLayoutTests {
-    private func progress(count: Int = 3, summary: String = "", title: String = "恢复测试", state: String = "running", reason: String = "", sessionID: String? = nil) throws -> ClientCoordinationProgress {
+    private func progress(count: Int = 3, summary: String = "", title: String = "恢复测试", state: String = "running", reason: String = "", sessionID: String? = nil, report: String? = nil, batch: String = "batch:test", revision: Int = 1) throws -> ClientCoordinationProgress {
         var items = (0..<count).map { ["assignmentId":"item:\($0)", "title":title, "state":state, "summary":summary, "reason":reason, "updatedAt":""] }
+        if let report { items[0]["reportMessageId"] = report }
         if let sessionID {
             for index in items.indices { items[index]["sessionId"] = sessionID }
         }
         return try JSONDecoder().decode(ClientCoordinationProgress.self, from: JSONSerialization.data(withJSONObject: [
-            "version":1,"batchId":"batch:test","parentSessionId":"session:test","revision":1,"updatedAt":"",
+            "version":1,"batchId":batch,"parentSessionId":"session:test","revision":revision,"updatedAt":"",
             "counts":[state:count],"total":count,"items":items,"hasMore":false,"focus":"","decision":""
         ]))
+    }
+    @Test func resultsStayInParentAndCompletedWorkLeavesComposer() throws {
+        let running = try progress(count: 1)
+        let reported = try progress(count: 1, state: "idle", sessionID: "child", report: "final:release", revision: 2)
+        let item = try #require(reported.items.first)
+        #expect(item.statusTitle == "已回报")
+        #expect(reported.destination(for: item, hasAPI: true) == .details)
+        #expect(reported.destination(for: item, hasAPI: false) == .session("child"))
+        let waiting = try progress(count: 1, state: "waiting_input", batch: "another")
+        let values = [reported, waiting, running]
+        #expect(ClientCoordinationProgress.activeBatches(values, owner: "session:test") == [waiting])
+        #expect(ClientCoordinationProgress.activeBatches(values, owner: "another-owner").isEmpty)
+        #expect(ClientCoordinationProgress.activeBatches([running, waiting], owner: "session:test") == [waiting, running])
+        #expect(ClientCoordinationProgress.activeBatches([running, reported], owner: "session:test").isEmpty)
+    }
+    @Test func parentResultMetadataSurvivesLiveAndHistoricalDelivery() throws {
+        let json = #"{"kind":"child_result","phase":"reported","sessionId":"parent","batchId":"release","reportId":"child-result:one","planId":"plan:one"}"#
+        let event = try JSONDecoder().decode(ConversationCoordinationEvent.self, from: Data(json.utf8))
+        let raw = "{\"coordinationEvent\":" + json + "}"
+        #expect(ConversationCoordinationEvent(rawMetadataJSON: raw) == event)
+        #expect(event.reportId == "child-result:one")
+        #expect(event.planId == "plan:one")
+        let strip = CoordinationProgressStrip(batches: [try progress(count: 1, title: String(repeating: "主站上线", count: 20))],
+            api: { throw ClientConnectionError.invalidResponse }, openArtifact: { _ in }, openSession: { _ in })
+        let host = NSHostingView(rootView: strip.frame(width: 280))
+        host.layoutSubtreeIfNeeded()
+        #expect(host.fittingSize.height >= 32 && host.fittingSize.height < 60)
     }
     @Test func singleItemOpensItsSessionOrMeaningfulDetailsOnly() throws {
         for state in ["running", "queued"] {
