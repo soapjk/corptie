@@ -4,9 +4,20 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
-import { buildQuickMessageBatch, initializeQuickMessageIndex } from "../src/store/quickMessageIndex.mjs";
+import { buildQuickMessageBatch, initializeQuickMessageIndex, resumeQuickMessageIndex } from "../src/store/quickMessageIndex.mjs";
 import { readQuickMessages } from "../src/store/repositories/quickMessageReadRepository.mjs";
 import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
+
+test("a replacement writer needs no write lock to resume a finished quick-message index", async () => {
+  const writes = [], reads = [];
+  const db = {run(sql) { writes.push(sql); }, get(sql) {
+    reads.push(sql);
+    return sql.includes("quick_message_build_v1") ? {ready: 1} : null;
+  }};
+  await resumeQuickMessageIndex({db});
+  assert.match(reads[0], /quick_message_build_v1/);
+  assert.deepEqual(writes, []);
+});
 
 async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), "corptie-quick-index-"));

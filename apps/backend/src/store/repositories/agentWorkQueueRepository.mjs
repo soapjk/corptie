@@ -1,4 +1,5 @@
 import { isUserConversation } from "../../application/conversationMessage.mjs";
+import { awaitingDispatchReceipt } from "../../utils/dispatchDecision.mjs";
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 import { parseJson } from "../storedJson.mjs";
 
@@ -71,8 +72,11 @@ export class AgentWorkQueueRepository {
 
   getAgentTaskForTurn(sessionId, turnId) {
     if (!turnId) return null;
+    // ORDER BY otherwise favors the admission-time index and scans every
+    // operation in the Session when the first event beats its receipt.
     const row = this.selectOne(
-      "SELECT * FROM agent_operations WHERE session_id = ? AND target_turn_id = ? ORDER BY created_at DESC LIMIT 1",
+      `SELECT * FROM agent_operations INDEXED BY idx_agent_operations_session_turn
+       WHERE session_id = ? AND target_turn_id = ? ORDER BY created_at DESC LIMIT 1`,
       [sessionId, turnId]
     );
     return row ? agentTaskFromRow(row) : null;
@@ -101,7 +105,8 @@ export class AgentWorkQueueRepository {
     );
     if (this.db.getRowsModified() === 0) return this.getAgentTaskForTurn(sessionId, turnId);
     this.scheduleSave();
-    return this.getAgentTask(candidates[0].task_id);
+    const claimed = this.getAgentTask(candidates[0].task_id);
+    return awaitingDispatchReceipt(claimed) ? this.updateAgentTask(claimed.taskId, { targetTurnId: turnId }) : claimed;
   }
 
   getRunningAgentTaskForSession(sessionId) {
@@ -251,6 +256,17 @@ export class AgentWorkQueueRepository {
       };
     }
     let source=Object.hasOwn(patch,'source')?(patch.source ?? {}):item.source;
+    if (patch.targetTurnId && awaitingDispatchReceipt(item)) {
+      evidence.restartRecovery = { ...evidence.restartRecovery, state: "resolved", resolvedAt: timestamp };
+    }
+    // An explicitly released wait may have a running successor. Preserve its
+    // marker until terminal settlement, without reclaiming the running slot.
+    if (patch.targetTurnId && source.dispatchBlock?.code === "PROVIDER_RECEIPT_PENDING"
+        || patch.status && (patch.targetTurnId || item.targetTurnId) && source.dispatchBlock?.code === "RECEIPT_WAIT_ENDED") {
+      const { dispatchBlock, ...rest } = source;
+      source = rest;
+      if (!Object.hasOwn(patch, "lastError")) patch = { ...patch, lastError: null };
+    }
     if(['failed','cancelled','completed'].includes(status) && source?.dispatchBlock)source={...source,dispatchBlock:{...source.dispatchBlock,kind:'settled'}};
     this.db.run(
       `UPDATE agent_operations SET status = ?, session_id = ?, target_turn_id = ?, last_error = ?,

@@ -10,6 +10,7 @@ import { isClearCommand, parseSlashCommand } from "../commands/unifiedCommands.m
 import { workspaceTransitionBlocksWork } from "../runtime/workspaceTransitionBarrier.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 import { waitForProviderAcknowledgement } from "./providerDispatchDeadline.mjs";
+import { persistProviderFact } from "./persistProviderFact.mjs";
 import { parseParentChildStop } from "./parentChildStop.mjs";
 import { isDirectUserOperation } from "./manualChildStop.mjs";
 
@@ -323,36 +324,31 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     }));
     if (activeAdmission?.projection) await activeAdmission.projection.catch(cause => { throw Object.assign(new Error("投递记录尚未保存。", {cause}), {code:"COMMAND_OUTCOME_UNCERTAIN", dispatchState:"unknown"}); });
     await auditProjection;
-    receipt = await store.recordMessageDispatchReceipt({ sessionId: routedSessionId, deliveryId,
+    const dispatchReceipt = { sessionId: routedSessionId, deliveryId,
       reference: databaseReference(reference), result: databaseSendReceipt(result), timestamp: now(),
-      operation: options.agentTask ? { taskId: options.agentTask.taskId, startedAt: options.agentTask.startedAt ?? null } : null });
+      operation: options.agentTask ? { taskId: options.agentTask.taskId, startedAt: options.agentTask.startedAt ?? null } : null };
+    receipt = await persistProviderFact(() => store.recordMessageDispatchReceipt(dispatchReceipt));
   } catch (error) {
+    // The transport still owns this prompt. Let the queue persist one receipt
+    // wait against the original claim. Do not publish a failed admission or
+    // invent a terminal Turn while the first Provider event is in flight.
+    if (claim?.allowed && !result && error.code === "PROVIDER_DISPATCH_TIMEOUT"
+        && !["not_sent", "not_dispatched"].includes(error.dispatchState)) {
+      throw Object.assign(error, { dispatchAttempted: true, dispatchState: "unknown",
+        deliveryId, bindingId: reference.bindingId, routingVersion: reference.routingVersion });
+    }
     // The queue owns the admission response when a temporary wait races a claim.
     const waiting = userMessageWaitDecision(options.agentTask, error);
     if (!waiting) activeAdmission?.submitted?.reject(error);
     if (error.code === "COMMAND_OUTCOME_UNCERTAIN") throw error;
     if (activeAdmission?.projection) await activeAdmission.projection;
-    if (error.code === "PROVIDER_DISPATCH_TIMEOUT") {
-      try {
-        const delivery = await store.settleDispatchTimeout({
-          sessionId: routedSessionId, deliveryId, messageId: source.messageId ?? options.agentTask?.source?.messageId ?? deliveryId,
-          bindingId: reference.bindingId, routingVersion: reference.routingVersion,
-          taskId: options.agentTask?.taskId ?? source.messageId, timestamp: now(), message: error.message
-        });
-        emitEvent("MessageDeliveryChanged", {
-          delivery
-        }, { sessionId: routedSessionId, source });
-      } catch (settleError) {
-        logError("message.dispatch.timeout-settle", settleError, { sessionId: routedSessionId, deliveryId });
-      }
-    }
     if (!claim?.allowed) {
       if (!error.dispatchState) error.dispatchState = "not_sent";
       throw error;
     }
     // A database acknowledgement can be lost after commit. Neither a retry nor
     // a compensating failure write is justified without a new durable proof.
-    if ((result && (waiting || error.outcome === "not_submitted"))
+    if ((result && (waiting || error.outcome === "not_submitted" || error.storageBusy || error.code === "STORE_WRITE_NOT_COMMITTED"))
         || (error.dispatchState !== "not_sent" && (error.outcome === "unknown" || error.committed === true))) {
       Object.assign(error, { stage: "message_dispatch_receipt", dispatchState: "unknown", deliveryId,
         providerTurnId: result?.turnId ?? null });
@@ -626,7 +622,7 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
       created = await write;
     }
   } catch (error) {
-    if (announced) publishSessionItem?.(session.id, {...liveItem, status:"failed", userMessageStatus:"failed",
+    if (announced && error.dispatchState !== "unknown" && error.outcome !== "unknown") publishSessionItem?.(session.id, {...liveItem, status:"failed", userMessageStatus:"failed",
       turnStatus:"failed", processingError:error.code || "MESSAGE_ADMISSION_FAILED"});
     throw error;
   }

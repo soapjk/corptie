@@ -71,10 +71,19 @@ export class CoordinationRequestService extends AsyncCoordinationPort {
       const contextualMessage = sections.length ? { ...message,
         text: [...sections, `当前请求\n${message.text}`].join("\n\n") } : message;
       signal?.throwIfAborted();
-      const receipt = await this.nativeSession.sendMessage(reference.sessionId, contextualMessage, {
-        source: JSON.parse(row.source_json), idempotencyKey: `${id}:${row.attempt}`,
-        signal, assertDispatchCurrent() { signal?.throwIfAborted(); }, waitForProviderAcknowledgement
-      });
+      let receipt;
+      try {
+        receipt = await this.nativeSession.sendMessage(reference.sessionId, contextualMessage, {
+          source: JSON.parse(row.source_json), idempotencyKey: `${id}:${row.attempt}`,
+          signal, assertDispatchCurrent() { signal?.throwIfAborted(); }, waitForProviderAcknowledgement
+        });
+      } catch (error) {
+        // A native request is settled only by a terminal event matching this
+        // exact shadow Session, Binding and Turn, even after the wait expires.
+        if (error.code !== "PROVIDER_DISPATCH_TIMEOUT" || !error.providerTurnId
+            || ["not_sent", "not_dispatched"].includes(error.dispatchState)) throw error;
+        receipt = { turnId: error.providerTurnId };
+      }
       const bindingId = receipt.bindingId ?? reference.bindingId;
       if (!receipt.turnId || !bindingId) throw fault("REQUEST_NATIVE_RECEIPT_MISSING");
       await this.recordNativeReceipt(id, row.attempt, reference.sessionId, bindingId, receipt.turnId);

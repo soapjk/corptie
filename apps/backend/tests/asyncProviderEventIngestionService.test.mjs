@@ -2,6 +2,33 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { AsyncProviderEventIngestionService } from "../src/application/asyncProviderEventIngestionService.mjs";
 
+test("a busy write retries once, never after commit or when retry was ruled out", async () => {
+  for (const [details, attempts] of [[{}, 2], [{committed: true}, 1], [{retryable: false}, 1], [{outcome: "unknown"}, 1]]) {
+    const error = Object.assign(new Error("busy"), {storageBusy: true, ...details});
+    let writes = 0;
+    const service = new AsyncProviderEventIngestionService({
+      store: {ingestProviderEvent() { writes++; throw error; }}, onCommitted: assert.fail
+    });
+    await assert.rejects(service.ingest({}), error);
+    assert.equal(writes, attempts);
+  }
+});
+
+test("only an explicit pre-submission queue timeout can retry the same event", async () => {
+  const input = {providerEventId: "event"};
+  for (const outcome of ["not_submitted", "unknown"]) {
+    let writes = 0;
+    const service = new AsyncProviderEventIngestionService({store: {ingestProviderEvent(event) {
+      assert.equal(event, input);
+      if (++writes === 1) throw Object.assign(new Error("queue timeout"), {code: "STORE_QUEUE_TIMEOUT", outcome});
+      return {status: "applied"};
+    }}});
+    if (outcome === "unknown") await assert.rejects(service.ingest(input), {outcome});
+    else assert.equal((await service.ingest(input)).status, "applied");
+    assert.equal(writes, outcome === "unknown" ? 1 : 2);
+  }
+});
+
 test("publication and observation failures never relabel an already-committed Provider event", async () => {
   let writes = 0;
   const receipt = { status: "applied", event: { type: "turn.completed" }, outbox: [], session: { id: "s" } };

@@ -1,7 +1,6 @@
 import { awaitingDispatchReceipt } from "../utils/dispatchDecision.mjs";
 import { queueBlock, startQueueMessage } from "./messageQueue.mjs";
 import { pinnedMessageGuard } from "./storeUserMessageDelivery.mjs";
-import { refreshMessageContribution } from "./quickMessageIndex.mjs";
 import { stageDispatchAudits } from "./dispatchMemoryAudit.mjs";
 import { withSubmittedUserInputAnswers } from "../application/interactionInput.mjs";
 import { isDeepStrictEqual } from "node:util";
@@ -19,6 +18,35 @@ export function sessionDispatchBusy(store, session, sessionId, deliveryId) {
 
 const provenTurns = new Set(["running", "blocked", "completed", "failed", "cancelled"]);
 const fail = (code, message = code, statusCode = 409) => { throw Object.assign(new Error(message), { code, statusCode }); };
+
+// Older releases created a synthetic failed Turn on timeout. Only a receipt
+// naming the original delivery AND a real terminal Turn on its exact route can
+// supersede it. Never pair a failed message with the next reply by time.
+function reconcileLegacyTimeout(store, delivery, task, reference, turn) {
+  const {sessionId, bindingId, deliveryId, messageId, routingVersion} = delivery;
+  const placeholder = store.getSessionTurn(sessionId, bindingId, `delivery:${deliveryId}`);
+  if (!["completed", "failed", "cancelled"].includes(turn?.execution_status)
+      || turn.routing_version !== routingVersion || turn.turn_id === placeholder?.turn_id
+      || ["sessionId", "bindingId", "routingVersion", "providerId", "providerSessionId"].some(key => reference[key] !== delivery[key])
+      || delivery.attemptCount !== 1 || delivery.providerAcknowledgedAt || delivery.pendingProviderTurnId
+      || task?.sessionId !== sessionId || task.taskId !== messageId || task.source?.deliveryId !== deliveryId
+      || task.status !== "failed" || task.targetTurnId || !task.lastError?.startsWith("PROVIDER_DISPATCH_TIMEOUT:")
+      || placeholder?.execution_status !== "failed" || placeholder.routing_version !== routingVersion
+      || placeholder.native_turn_id || placeholder.final_item_id
+      || parseJson(placeholder.failure_json, {})?.code !== "PROVIDER_DISPATCH_TIMEOUT"
+      || store.getMessageDeliveryForProviderTurn(sessionId, bindingId, turn.turn_id) || store.getAgentTaskForTurn(sessionId, turn.turn_id)
+      || store.selectOne("SELECT 1 FROM message_deliveries WHERE session_id=? AND binding_id=? AND pending_provider_turn_id=?",
+        [sessionId, bindingId, turn.turn_id])) {
+    fail("PROVIDER_SEND_RECEIPT_CORRELATION_CONFLICT");
+  }
+  store.db.run("DELETE FROM session_turns WHERE session_id=? AND binding_id=? AND turn_id=?",
+    [sessionId, bindingId, placeholder.turn_id]);
+  store.db.run(`UPDATE session_items SET turn_status=?, raw_metadata_json=json_set(
+      json_remove(COALESCE(raw_metadata_json,'{}'),'$.dispatchFailure','$.processingError'),'$.userMessageStatus',?)
+    WHERE session_id=? AND id=? AND turn_id=? AND type='userMessage'`,
+    [turn.execution_status, turn.execution_status === "completed" ? "consumed" : turn.execution_status,
+      sessionId, messageId, placeholder.turn_id]);
+}
 
 // Pure database handlers. Only the central database Worker invokes these in
 // production; no Provider, filesystem, callback, event publication or scheduling
@@ -228,43 +256,6 @@ export const messageDomainHandlers = Object.freeze({
     }
     return { allowed: true, delivery: null };
   },
-  settleDispatchTimeout(store, input) {
-    const timestamp = input.timestamp ?? new Date().toISOString();
-    const message = input.message ?? "Provider did not start a turn in time. Please retry.";
-    const failure = { code: "PROVIDER_DISPATCH_TIMEOUT", message };
-    if (input.deliveryId) {
-      const current = store.getMessageDelivery(input.deliveryId);
-      if (current && ["queued", "dispatching"].includes(current.status)) {
-        store.updateMessageDelivery(input.deliveryId, { status: "failed", lastError: `${failure.code}: ${message}` });
-      }
-    }
-    if (input.messageId) {
-      store.db.run(`UPDATE session_items
-        SET status='failed', turn_status='failed',
-            raw_metadata_json=json_set(COALESCE(raw_metadata_json,'{}'),'$.dispatchFailure',json(?))
-        WHERE session_id=? AND id=? AND status IN ('queued','submitted','dispatching')`,
-        [JSON.stringify(failure), input.sessionId, input.messageId]);
-      if (store.db.getRowsModified()) refreshMessageContribution(store.db, input.sessionId, input.messageId);
-    }
-    if (input.bindingId) {
-      store.upsertSessionTurn({
-        sessionId: input.sessionId,
-        bindingId: input.bindingId,
-        routingVersion: input.routingVersion ?? null,
-        turnId: input.turnId ?? `delivery:${input.deliveryId ?? input.messageId}`,
-        executionStatus: "failed",
-        startedAt: timestamp,
-        endedAt: timestamp,
-        failure,
-        updatedAt: timestamp
-      });
-    }
-    if (input.taskId) {
-      store.db.run(`UPDATE agent_operations SET status='failed', last_error=?
-        WHERE task_id=? AND status IN ('queued','running')`, [`${failure.code}: ${message}`, input.taskId]);
-    }
-    return input.deliveryId ? store.getMessageDelivery(input.deliveryId) : null;
-  },
   recordMessageDispatchFailure(store, { sessionId, deliveryId, status, message }) {
     if (!["queued", "failed"].includes(status)) fail("INVALID_DELIVERY_STATUS");
     const current = deliveryId ? store.getMessageDelivery(deliveryId) : null;
@@ -281,22 +272,30 @@ export const messageDomainHandlers = Object.freeze({
     const current = deliveryId ? store.getMessageDelivery(deliveryId) : null;
     if (deliveryId && !current) fail("MESSAGE_DELIVERY_NOT_FOUND");
     if (current && (current.sessionId !== sessionId || ["sessionId", "bindingId", "routingVersion", "providerId", "providerSessionId"].some(
-      key => result[key] != null && result[key] !== current[key]) || current.providerTurnId && current.providerTurnId !== result.turnId)) {
+      key => result[key] != null && result[key] !== current[key]) || current.providerTurnId && current.providerTurnId !== result.turnId
+      || current.pendingProviderTurnId && (current.pendingProviderTurnId !== result.turnId
+        || reference.bindingId !== current.bindingId || reference.routingVersion !== current.routingVersion))) {
       fail("PROVIDER_SEND_RECEIPT_CORRELATION_CONFLICT", "The Provider send receipt conflicts with the Delivery correlation.");
     }
     const bindingId = current?.bindingId ?? reference.bindingId;
     const binding = bindingId ? store.getAgentSessionBinding(bindingId) : null;
     const accepted = result.delivery === "accepted";
     let turn = bindingId ? store.getSessionTurn(sessionId, bindingId, result.turnId) : null;
+    const taskId = operation?.taskId ?? current?.messageId;
+    const task = taskId ? store.getAgentTask(taskId) : null;
+    const legacyTimeout = current?.status === "failed" && !current.providerTurnId
+      && current.lastError?.startsWith("PROVIDER_DISPATCH_TIMEOUT:");
+    if (legacyTimeout) {
+      if (!accepted) fail("PROVIDER_SEND_RECEIPT_CORRELATION_CONFLICT");
+      reconcileLegacyTimeout(store, current, task, reference, turn);
+    }
     if (accepted && bindingId && !turn) {
       store.upsertSessionTurn({ sessionId, bindingId, routingVersion: binding?.routingVersion ?? reference.routingVersion,
         turnId: result.turnId, nativeTurnId: result.nativeTurnId, executionStatus: "running", startedAt: timestamp, updatedAt: timestamp });
       turn = store.getSessionTurn(sessionId, bindingId, result.turnId);
     }
-    const taskId = operation?.taskId ?? current?.messageId;
-    const task = taskId ? store.getAgentTask(taskId) : null;
-    const endedWait = task?.sessionId === sessionId && task.source?.deliveryId === deliveryId
-      && task.status === "failed" && task.source.dispatchBlock?.code === "RECEIPT_WAIT_ENDED";
+    const endedWait = legacyTimeout || (task?.sessionId === sessionId && task.source?.deliveryId === deliveryId
+      && task.status === "failed" && task.source.dispatchBlock?.code === "RECEIPT_WAIT_ENDED");
     let delivery = current;
     if (current) {
       const status = ({ completed: "completed", failed: "failed", cancelled: "cancelled", running: "processing", blocked: "processing" }[turn?.execution_status])
@@ -306,13 +305,14 @@ export const messageDomainHandlers = Object.freeze({
           providerAcknowledgedAt: timestamp, lastError: null }, { receiptReconciliation: true });
       }
       store.updateMessageDelivery(deliveryId, { status, providerTurnId: result.turnId,
-        providerAcknowledgedAt: accepted || turn ? timestamp : null, lastError: null });
+        providerAcknowledgedAt: accepted || turn ? current.providerAcknowledgedAt ?? timestamp : null,
+        lastError: status === "failed" && turn ? parseJson(turn.failure_json, {})?.message ?? "Provider turn failed." : null });
       delivery = store.settleMessageDeliveryFromTurn(deliveryId);
     }
     if (endedWait && (accepted || turn)) {
       const terminal = ["completed", "failed", "cancelled"].includes(turn?.execution_status);
       store.updateAgentTask(taskId, { targetTurnId: result.turnId,
-        ...(terminal ? { status: turn.execution_status, lastError: turn.failure?.message ?? null } : {}) });
+        ...(terminal ? { status: turn.execution_status, lastError: delivery?.lastError ?? null } : {}) });
     }
     let operationBound = false;
     // Bind the still-owned claim in this same COMMIT. If the acknowledgement
@@ -322,7 +322,9 @@ export const messageDomainHandlers = Object.freeze({
         && task.status === "running" && (operation?.startedAt == null || task.startedAt === operation.startedAt)
         && (!task.targetTurnId || task.targetTurnId === result.turnId)
         && (accepted || provenTurns.has(turn?.execution_status))) {
-      store.updateAgentTask(taskId, { targetTurnId: result.turnId });
+      const terminal = ["completed", "failed", "cancelled"].includes(turn?.execution_status);
+      store.updateAgentTask(taskId, { targetTurnId: result.turnId,
+        ...(terminal ? {status: turn.execution_status, lastError: delivery?.lastError ?? null} : {}) });
       operationBound = true;
     }
     const execution = binding && ["running", "blocked"].includes(turn?.execution_status) ? {

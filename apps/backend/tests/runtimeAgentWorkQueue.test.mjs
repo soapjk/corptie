@@ -811,13 +811,16 @@ for (const timedOut of [false, true]) test(`a repeated terminal releases only it
     bindingId:"binding", metadata:{session:{id:"chat"}}};
   const queue = createRuntimeAgentWorkQueue({
     logError:()=>{}, store:{ command:async (_method,[input])=>({task:{taskId:input.messageId}}),
+      readRuntimeQueueSnapshot:async()=>({queued:[],session:{id:"chat",status:"complete"}}),
       settleRuntimeQueueDispatch:async()=>{}, projectLiveMessageStart:async()=>({task:{taskId:"B"}}),
       projectLiveMessageEnd:async()=>{} },
     async sendUnifiedSessionMessage(_id,text,_source,{activeAdmission}){
       both.push(text);
       if(text === "A") {
         await first.promise;
-        if (timedOut) throw Object.assign(new Error("receipt timeout"), {code:"PROVIDER_DISPATCH_TIMEOUT", providerTurnId:"A"});
+        if (timedOut) throw Object.assign(new Error("receipt timeout"), {
+          code:"PROVIDER_DISPATCH_TIMEOUT", dispatchAttempted:true, dispatchState:"unknown", providerTurnId:"A"
+        });
       }
       const result={delivery:"accepted",turnId:text};
       activeAdmission.submitted.resolve(result);
@@ -834,10 +837,13 @@ for (const timedOut of [false, true]) test(`a repeated terminal releases only it
   if (!timedOut) { end(); end(); }
   first.resolve();
   if (timedOut) {
-    await assert.rejects(a, {code:"PROVIDER_DISPATCH_TIMEOUT"});
+    assert.equal((await a).memoryAccepted,true);
     queue.receiveLiveProviderEvent("local","thread",()=>({type:"turn.completed",turnId:"unrelated",bindingId:"binding",routingVersion:1}));
     assert.deepEqual(both, ["A"]);
     end();
+    await queue.flushLiveWrites();
+    assert.deepEqual(both, ["A"], "live notification alone cannot authorize a successor");
+    await queue.drainAgentWork("chat");
   } else await a;
   await second.promise;
   end();

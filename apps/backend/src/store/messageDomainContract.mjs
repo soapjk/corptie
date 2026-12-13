@@ -7,7 +7,7 @@ const reads = [
 ];
 const writes = [
   "transitionClientInteraction", "claimClientCommandReceipt", "settleClientCommandReceipt", "initializeReliableMessageSchema", "pruneExpiredReliableMessageReceipts", "admitUserMessage",
-  "stageActiveMessageAudits", "beginMessageDispatch", "settleDispatchTimeout", "recordMessageDispatchReceipt", "recordMessageDispatchFailure",
+  "stageActiveMessageAudits", "beginMessageDispatch", "recordMessageDispatchReceipt", "recordMessageDispatchFailure",
   "completeParentStopMessage", "cancelQueuedUserMessage",
   "withdrawUnreceivedUserMessage", "deleteUnreceivedUserMessage", "rerouteUnsentMessageDelivery", "clearItems"
 ];

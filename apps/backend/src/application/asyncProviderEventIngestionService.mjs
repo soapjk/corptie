@@ -1,4 +1,5 @@
 import { providerExecutionIdentity } from "../store/providerEventDomainContract.mjs";
+import { persistProviderFact } from "./persistProviderFact.mjs";
 
 // Transport and post-commit effects only. Binding, startup proof, inbox cursor,
 // projection and durable wake intent share the central writer transaction.
@@ -11,12 +12,12 @@ export class AsyncProviderEventIngestionService {
   }
 
   async ingest(input) {
-    return this.afterCommit(await this.store.ingestProviderEvent(input));
+    return this.afterCommit(await persistProviderFact(() => this.store.ingestProviderEvent(input)));
   }
 
   async ingestObservation(entry, event) {
     const identity = providerExecutionIdentity(entry);
-    return this.afterCommit(await this.store.ingestProviderObservation({ entry: identity, event }));
+    return this.afterCommit(await persistProviderFact(() => this.store.ingestProviderObservation({ entry: identity, event })));
   }
 
   async afterCommit(result) {

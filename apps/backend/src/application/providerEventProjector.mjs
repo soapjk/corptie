@@ -54,8 +54,15 @@ export class ProviderEventProjector {
 
     // Once an unacknowledged command is released, an unbound event could belong
     // to it or to later work. Only use exact Turn associations in that case.
-    const exactDelivery = event.turnId && this.store.getMessageDeliveryForProviderTurn?.(sessionId, event.bindingId, event.turnId);
-    const exactTask = event.turnId && this.store.getAgentTaskForTurn?.(sessionId, event.turnId);
+    let exactDelivery = event.turnId && this.store.getMessageDeliveryForProviderTurn?.(sessionId, event.bindingId, event.turnId);
+    let exactTask = event.turnId && this.store.getAgentTaskForTurn?.(sessionId, event.turnId);
+    if (event.turnId && !exactDelivery && !exactTask && (TERMINAL_EVENT_STATUS.has(event.type) || projectedTurnStatus(event))) {
+      const pending = this.store.records?.providerEventProjector.claimPendingDispatch(sessionId, event);
+      if (pending) {
+        exactDelivery = pending.delivery;
+        exactTask = pending.task;
+      }
+    }
     const ambiguous = event.turnId && (!exactDelivery || !exactTask) && this.store.records?.providerEventProjector.ambiguousDelivery(sessionId);
     const correlatedDelivery = event.turnId
       ? exactDelivery ?? (!ambiguous && this.store.claimDispatchingMessageDeliveryForProviderTurn?.(

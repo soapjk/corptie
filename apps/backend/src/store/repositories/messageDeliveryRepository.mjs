@@ -51,7 +51,7 @@ export class MessageDeliveryRepository {
     const candidates = this.selectAll(
       `SELECT * FROM message_deliveries
        WHERE session_id = ? AND binding_id = ?
-         AND provider_turn_id IS NULL AND (
+         AND provider_turn_id IS NULL AND pending_provider_turn_id IS NULL AND (
            status = 'dispatching'
            OR status = 'failed' AND (
              last_error IS NULL OR last_error = ''
@@ -144,7 +144,8 @@ export class MessageDeliveryRepository {
       this.db.run(
         `UPDATE message_deliveries SET
           status = ?, attempt_count = ?, provider_turn_id = ?, last_attempt_at = ?,
-          provider_acknowledged_at = ?, last_error = ?, updated_at = ?
+          provider_acknowledged_at = ?, last_error = ?, updated_at = ?,
+          pending_provider_turn_id = CASE WHEN ? IS NULL THEN pending_provider_turn_id ELSE NULL END
          WHERE delivery_id = ?`,
         [
           status,
@@ -154,6 +155,7 @@ export class MessageDeliveryRepository {
           value("providerAcknowledgedAt", current.providerAcknowledgedAt),
           value("lastError", current.lastError),
           updatedAt,
+          value("providerTurnId", current.providerTurnId),
           deliveryId
         ]
       );
@@ -252,6 +254,7 @@ function messageDeliveryFromRow(row) {
     status: row.status,
     attemptCount: Number(row.attempt_count ?? 0),
     providerTurnId: row.provider_turn_id ?? null,
+    ...(row.pending_provider_turn_id && { pendingProviderTurnId: row.pending_provider_turn_id }),
     lastAttemptAt: row.last_attempt_at ?? null,
     providerAcknowledgedAt: row.provider_acknowledged_at ?? null,
     lastError: row.last_error ?? null,

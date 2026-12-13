@@ -1,4 +1,24 @@
 
+// A transport can allocate a Turn ID before the Provider confirms it. Keep
+// this correlation separate from the acknowledged identity and its timestamp.
+export function migrateDispatchReceipts(db, ensureColumn) {
+  ensureColumn("message_deliveries", "pending_provider_turn_id", "TEXT");
+  db.run(`
+    CREATE INDEX IF NOT EXISTS idx_agent_operations_session_turn
+      ON agent_operations(session_id,target_turn_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_delivery_pending_turn
+      ON message_deliveries(session_id,binding_id,pending_provider_turn_id)
+      WHERE pending_provider_turn_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_delivery_provider_turn
+      ON message_deliveries(session_id,binding_id,provider_turn_id,created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_delivery_active_session
+      ON message_deliveries(session_id)
+      WHERE status IN ('dispatching','accepted','processing');
+    CREATE INDEX IF NOT EXISTS idx_session_turns_identity
+      ON session_turns(session_id,turn_id,binding_id);
+  `);
+}
+
 export function migrateDispatchReadIndexes(db) {
   db.run(`CREATE INDEX IF NOT EXISTS idx_session_mailbox_dispatch_candidates
     ON session_mailbox_messages(sequence,operation_id,recipient_session_id)

@@ -1,4 +1,5 @@
 import { isInteractiveClientMessage, isUserConversation, userMessageWaitDecision } from "../application/conversationMessage.mjs";
+import { persistProviderFact } from "../application/persistProviderFact.mjs";
 import { awaitingDispatchReceipt } from '../utils/dispatchDecision.mjs';
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { dispatchReady, dispatchBlocked } from "../utils/dispatchDecision.mjs";
@@ -240,10 +241,20 @@ export function createRuntimeAgentWorkQueue({
   function finishLiveTurn(lane, entry, event) {
     publishLiveTerminal(entry.reference, event);
     const status = terminalStatus.get(event.type);
-    // After a missing receipt the Provider event ingestion owns terminal persistence.
-    const persisted = entry.receiptTimedOut ? entry.finished.catch(() => {}) : entry.finished.then(() => store.projectLiveMessageEnd(lane.sessionId, entry.task.taskId,
+    // After a missing receipt only ingestion can prove the terminal outcome.
+    // Do not start a second writer projection over the still-running task.
+    if (entry.receiptTimedOut) return waitForStoredHead(lane, entry);
+    const persisted = entry.finished.then(() => store.projectLiveMessageEnd(lane.sessionId, entry.task.taskId,
       entry.reference.bindingId, entry.turnId, status));
     advanceLive(lane, persisted);
+  }
+
+  function waitForStoredHead(lane, entry) {
+    lane.current = null;
+    lane.tail = entry.finished.catch(() => {});
+    lane.waitingForPrior = true;
+    watchedSessions.add(lane.sessionId);
+    lane.tail.then(() => scheduleAgentWorkDrain?.(lane.sessionId));
   }
 
   function startLive(lane, entry) {
@@ -280,17 +291,15 @@ export function createRuntimeAgentWorkQueue({
       if (terminal) finishLiveTurn(lane, entry, terminal);
     }
     submitted.promise.then(result => {
-      if (!result.queued) return bindTurn(result.turnId ?? result.turn?.id);
       if (lane.current !== entry) return;
+      entry.receiptTimedOut = result.receiptPending === true;
+      if (!result.queued && (!entry.receiptTimedOut || result.turnId)) return bindTurn(result.turnId ?? result.turn?.id);
       // The durable queue now owns the head. Keep later live reservations
       // behind it until the same message has run or been cancelled.
-      lane.current = null;
-      lane.tail = entry.finished;
-      lane.waitingForPrior = true;
-      watchedSessions.add(lane.sessionId);
+      waitForStoredHead(lane, entry);
     }, error => {
       if (lane.current !== entry) return;
-      if (error.code === "PROVIDER_DISPATCH_TIMEOUT" && error.providerTurnId) {
+      if (error.code === "COMMAND_OUTCOME_UNCERTAIN" && error.providerTurnId) {
         entry.receiptTimedOut = true;
         bindTurn(error.providerTurnId);
         return;
@@ -511,7 +520,10 @@ export function createRuntimeAgentWorkQueue({
   async function settleFailure(sessionId, pending) {
     const { claimed, outcome, retryCount } = pending;
     let result;
-    try { result = await store.settleRuntimeQueueDispatch(claimed, outcome); }
+    try {
+      const settle = () => store.settleRuntimeQueueDispatch(claimed, outcome);
+      result = await (outcome.state === "unknown" ? persistProviderFact(settle) : settle());
+    }
     catch (writeError) {
       if (writeError.outcome !== 'not_submitted') pendingSettlements.delete(sessionId);
       throw writeError;
@@ -695,6 +707,27 @@ export function createRuntimeAgentWorkQueue({
       await store.settleRuntimeQueueDispatch(claimed, { state: 'started', turnId });
       retries.delete(claimed.taskId);
     } catch (error) {
+      if (!submitted && error.code === "PROVIDER_DISPATCH_TIMEOUT" && error.dispatchAttempted && error.dispatchState === "unknown") {
+        // A client receipt confirms Corptie admission. Even if the Provider
+        // has yet to acknowledge the Turn, a committed intent must not be
+        // rejected to the client or sent again.
+        if (activeAdmission?.projection) {
+          try { claimed = (await activeAdmission.projection).task; }
+          catch (cause) {
+            throw Object.assign(new Error("投递记录尚未保存。", { cause }), {
+              code: "COMMAND_OUTCOME_UNCERTAIN", dispatchState: "unknown", providerTurnId: error.providerTurnId
+            });
+          }
+        }
+        activeAdmission?.submitted?.resolve({ receiptPending: true, turnId: error.providerTurnId });
+        const outcome = { state: "unknown", code: error.code, deliveryId: error.deliveryId,
+          bindingId: error.bindingId, routingVersion: error.routingVersion, providerTurnId: error.providerTurnId ?? null,
+          message: "正在等待 Provider 确认送达，消息不会自动重发。" };
+        const pending = { claimed, outcome };
+        pendingSettlements.set(sessionId, pending);
+        await settleFailure(sessionId, pending);
+        return;
+      }
       const waiting = !submitted && userMessageWaitDecision(claimed, error);
       if (!waiting) activeAdmission?.submitted?.reject(error);
       if (activeAdmission?.projection) claimed = (await activeAdmission.projection).task;
@@ -710,7 +743,8 @@ export function createRuntimeAgentWorkQueue({
         return;
       }
       logError('agent-work.dispatch', error, { sessionId, taskId: claimed.taskId, stage: error.stage ?? 'dispatch', messageId: claimed.source?.messageId ?? claimed.taskId });
-      if (submitted || error.dispatchState !== 'not_sent' && (error.committed === true || error.outcome === 'unknown')) {
+      if (submitted || error.dispatchState !== 'not_sent' && (error.committed === true || error.outcome === 'unknown'
+          || error.stage === "message_dispatch_receipt" && error.providerTurnId)) {
         // The intent is already durable. Never issue a compensating failure or
         // replay after a lost write acknowledgment.
         retries.delete(claimed.taskId); throw error;

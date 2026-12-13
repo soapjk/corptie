@@ -179,6 +179,207 @@ function reliableInput(f, requestId = "request-one", images = []) {
 const claim = (f, input, reference = f.reference) => f.store.beginMessageDispatch({ sessionId: input.sessionId,
   deliveryId: input.deliveryId, reference, startedAt: new Date().toISOString() });
 
+function dispatchEvent({reference}, type, turnId = "turn:A") {
+  const {providerId, providerSessionId, bindingId, logicalSessionId, routingVersion} = reference;
+  const at = new Date().toISOString();
+  return {schemaVersion: 1, providerId, providerSessionId, bindingId, logicalSessionId, routingVersion,
+    providerEventId: type + ":" + turnId, providerSequence: null, turnId, type, occurredAt: at, receivedAt: at,
+    payload: type === "turn.failed" ? {error: {code: "PROVIDER_ERROR", message: "Provider failed"}} : {}};
+}
+
+async function holdDispatch(f, input, task) {
+  return f.store.settleRuntimeQueueDispatch(task, {state: "unknown", code: "PROVIDER_DISPATCH_TIMEOUT",
+    deliveryId: input.deliveryId, bindingId: f.reference.bindingId, routingVersion: f.reference.routingVersion,
+    providerTurnId: "turn:A", message: "Waiting for receipt"});
+}
+
+test("a live timeout confirms admission once and a rolled-back late start recovers the same message", async t => {
+  const writerGate = new Int32Array(new SharedArrayBuffer(4));
+  writerGate[0] = 2;
+  const f = await fixture({bindRole: true, writerGate});
+  t.after(f.close);
+  const {store} = f;
+  const {session, logical} = await store.getSessionReferenceData("logical");
+  const reference = {...f.reference, metadata: {session, logicalRoute: logical}};
+  const input = {...f.input("A"), createdAt: new Date().toISOString()};
+  Object.assign(input.source, {deliveryId: input.deliveryId, messageId: input.messageId,
+    syncCommandId: "command:A", syncClientMessageId: "client:A"});
+  let calls = 0, publications = 0;
+  const operation = createSessionMessageOperation({store, requireSessionReference: () => reference,
+    emitEvent() {}, now: () => new Date().toISOString(), providerDispatchTimeoutMs: 10,
+    sessionApplicationService: { async sendMessage(_sessionId, _message, context) {
+      calls++;
+      try { await context.waitForProviderAcknowledgement(new Promise(() => {})); }
+      catch (error) { throw Object.assign(error, {providerTurnId: "turn:A"}); }
+    } }});
+  const queue = createRuntimeAgentWorkQueue({store, scheduleAgentWorkDrain() {},
+    sendUnifiedSessionMessage: operation.sendUnifiedSessionMessage});
+  const receipt = await queue.admitActiveUserMessage(input, reference, () => {}, false, null, {busy: false});
+  assert.equal(receipt.memoryAccepted, true);
+  await queue.flushLiveWrites();
+  const delivery = () => store.getMessageDelivery(input.deliveryId);
+  const task = () => store.getAgentTask(input.messageId);
+  const item = async () => (await store.readSessionSync("logical", null, true)).page.items.find(i => i.id === input.messageId);
+  const pending = await delivery();
+  assert.equal(pending.status, "dispatching");
+  assert.equal(pending.providerAcknowledgedAt, null);
+  assert.equal(pending.providerTurnId, null);
+  assert.equal(pending.pendingProviderTurnId, "turn:A");
+  assert.equal((await task()).status, "running");
+  assert.equal((await item()).userMessageStatus, "preparing");
+  assert.equal((await item()).executionBlock.code, "PROVIDER_RECEIPT_PENDING");
+  assert.equal((await item()).receiptWaitTaskId, input.messageId);
+  const db = new DatabaseSync(f.paths.dbPath, {readOnly: true});
+  try { assert.equal(db.prepare("SELECT count(*) AS n FROM session_turns").get().n, 0); }
+  finally { db.close(); }
+  await assert.rejects(store.recordMessageDispatchReceipt({sessionId: "session", deliveryId: input.deliveryId,
+    reference: f.reference, result: {delivery: "accepted", turnId: "other"}, timestamp: new Date().toISOString()}),
+    {code: "PROVIDER_SEND_RECEIPT_CORRELATION_CONFLICT"});
+  await store.ingestProviderEvent(dispatchEvent(f, "turn.completed", "other"));
+  assert.equal((await task()).targetTurnId, null);
+  assert.equal((await delivery()).providerTurnId, null);
+  const service = new AsyncProviderEventIngestionService({store, onCommitted() { publications++; }});
+  Atomics.store(writerGate, 0, 5);
+  const started = dispatchEvent(f, "turn.started");
+  assert.equal((await service.ingest(started)).status, "applied");
+  assert.equal(Atomics.load(writerGate, 0), 6);
+  assert.equal((await service.ingest(started)).status, "duplicate");
+  assert.equal(publications, 1);
+  assert.equal((await delivery()).providerTurnId, "turn:A");
+  assert.ok((await delivery()).providerAcknowledgedAt);
+  assert.equal((await delivery()).pendingProviderTurnId, undefined);
+  assert.equal((await task()).lastError, null);
+  assert.equal((await task()).executionEvidence.restartRecovery.state, "resolved");
+  assert.ok(!(await item()).executionBlock);
+  assert.equal((await service.ingest(dispatchEvent(f, "turn.completed"))).status, "applied");
+  assert.equal((await task()).status, "completed");
+  assert.equal((await delivery()).status, "completed");
+  assert.equal((await item()).userMessageStatus, "consumed");
+  assert.equal((await item()).commandId, "command:A");
+  assert.equal((await item()).clientMessageId, "client:A");
+  assert.equal((await delivery()).attemptCount, 1);
+  assert.equal(calls, 1);
+});
+
+for (const status of ["completed", "failed", "cancelled"]) {
+  test("a late terminal without a start event settles the original dispatch as " + status, async t => {
+    const f = await fixture({bindRole: true});
+    t.after(f.close);
+    const input = {...reliableInput(f), createdAt: new Date().toISOString()};
+    const {task} = await f.store.admitUserMessage(input, {claimIdle: true});
+    await holdDispatch(f, input, task);
+    let store = f.store;
+    if (status === "completed") {
+      await store.close();
+      await recoverStartupExecutionOffMainThread(f.paths);
+      store = new AsyncCorptieStore(f.paths);
+      await store.initialize();
+      t.after(() => store.close());
+      assert.equal((await store.getMessageDelivery(input.deliveryId)).status, "dispatching");
+      assert.equal((await store.admitUserMessage(input, {claimIdle: true})).inserted, false);
+    }
+    const event = dispatchEvent(f, "turn." + status);
+    assert.equal((await store.ingestProviderEvent(event)).status, "applied");
+    assert.equal((await store.ingestProviderEvent(event)).status, "duplicate");
+    const delivery = await store.getMessageDelivery(input.deliveryId), settled = await store.getAgentTask(input.messageId);
+    assert.equal(delivery.status, status);
+    assert.equal(settled.status, status);
+    assert.equal(settled.targetTurnId, "turn:A");
+    assert.equal(delivery.attemptCount, 1);
+    assert.ok(!settled.source.dispatchBlock);
+    if (status === "failed") assert.match(settled.lastError, /Provider failed/);
+  });
+}
+
+test("ending a timed-out wait keeps its Turn correlation isolated from the successor", async t => {
+  const f = await fixture({bindRole: true});
+  t.after(f.close);
+  const input = {...reliableInput(f), createdAt: new Date().toISOString()};
+  const {task} = await f.store.admitUserMessage(input, {claimIdle: true});
+  await holdDispatch(f, input, task);
+  const ended = await f.store.endMessageReceiptWait({sessionId: "session", taskId: task.taskId});
+  assert.equal(ended.status, "failed");
+  const next = {...reliableInput(f, "next"), createdAt: new Date().toISOString()};
+  assert.equal((await f.store.admitUserMessage(next, {claimIdle: true})).task.status, "running");
+  await f.store.ingestProviderEvent(dispatchEvent(f, "turn.completed"));
+  assert.equal((await f.store.getMessageDelivery(input.deliveryId)).status, "completed");
+  assert.equal((await f.store.getAgentTask(input.messageId)).status, "completed");
+  assert.ok(!(await f.store.getSessionItem("session", input.messageId)).executionBlock);
+  assert.equal((await f.store.getMessageDelivery(next.deliveryId)).providerTurnId, null);
+  assert.equal((await f.store.getAgentTask(next.messageId)).status, "running");
+});
+
+test("a legacy timeout requires an exact receipt and matching durable Turn before removing its synthetic failure", async t => {
+  const f = await fixture({bindRole: true});
+  t.after(f.close);
+  const input = {...reliableInput(f), createdAt: new Date().toISOString()};
+  await f.store.admitUserMessage(input, {claimIdle: true});
+  const local = new CorptieStore(f.paths);
+  const placeholder = "delivery:" + input.deliveryId;
+  const failure = {code: "PROVIDER_DISPATCH_TIMEOUT", message: "timed out"};
+  const lastError = failure.code + ": " + failure.message;
+  const reference = f.reference;
+  const receipt = {sessionId: "session", deliveryId: input.deliveryId, reference,
+    result: {delivery: "accepted", turnId: "turn:A"}, timestamp: new Date().toISOString()};
+  try {
+    await local.initialize({resolveDataPath: false, initializeRuntimeIndexes: false});
+    local.runInTransaction(() => {
+      local.updateMessageDelivery(input.deliveryId, {status: "failed", lastError});
+      local.updateAgentTask(input.messageId, {status: "failed", lastError});
+      local.upsertSessionTurn({...reference, turnId: placeholder, executionStatus: "failed", failure});
+      local.db.run("UPDATE session_items SET raw_metadata_json=? WHERE id=?", [JSON.stringify({dispatchFailure: failure}), input.messageId]);
+    });
+    const conflict = {code: "PROVIDER_SEND_RECEIPT_CORRELATION_CONFLICT"};
+    await assert.rejects(f.store.recordMessageDispatchReceipt(receipt), conflict);
+    await f.store.ingestProviderEvent(dispatchEvent(f, "turn.completed"));
+    assert.equal(local.getMessageDelivery(input.deliveryId).status, "failed", "no matching by time");
+    await assert.rejects(f.store.recordMessageDispatchReceipt({...receipt,
+      reference: {...reference, routingVersion: reference.routingVersion + 1}}), conflict);
+    assert.ok(local.getSessionTurn("session", reference.bindingId, placeholder));
+    await f.store.recordMessageDispatchReceipt(receipt);
+    await f.store.recordMessageDispatchReceipt(receipt);
+    assert.equal(local.getMessageDelivery(input.deliveryId).status, "completed");
+    assert.equal(local.getAgentTask(input.messageId).status, "completed");
+    assert.equal(local.getSessionTurn("session", reference.bindingId, placeholder), null);
+    const item = local.getSessionItem("session", input.messageId);
+    assert.equal(item.turnId, "turn:A");
+    assert.equal(item.userMessageStatus, "consumed");
+    assert.ok(!JSON.parse(item.rawMetadataJSON).dispatchFailure);
+  } finally { await local.close(); }
+});
+
+test("an explicitly unsent timeout fails the claim without creating a receipt wait", async t => {
+  const f = await fixture({bindRole: true});
+  t.after(f.close);
+  const {session, logical} = await f.store.getSessionReferenceData("logical");
+  const reference = {...f.reference, metadata: {session, logicalRoute: logical}};
+  const input = {...f.input("A"), createdAt: new Date().toISOString()};
+  Object.assign(input.source, {deliveryId: input.deliveryId, messageId: input.messageId});
+  const operation = createSessionMessageOperation({store: f.store, requireSessionReference: () => reference,
+    emitEvent() {}, now: () => new Date().toISOString(), sessionApplicationService: {async sendMessage() {
+      throw Object.assign(new Error("unsent timeout"), {code: "PROVIDER_DISPATCH_TIMEOUT", dispatchState: "not_sent"});
+    }}});
+  const queue = createRuntimeAgentWorkQueue({store: f.store, logError() {}, scheduleAgentWorkDrain() {},
+    sendUnifiedSessionMessage: operation.sendUnifiedSessionMessage});
+  await assert.rejects(queue.admitActiveUserMessage(input, reference, () => {}, false, null, {busy: false}),
+    {code: "PROVIDER_DISPATCH_TIMEOUT", dispatchState: "not_sent"});
+  await queue.flushLiveWrites();
+  assert.equal((await f.store.getMessageDelivery(input.deliveryId)).status, "failed");
+  assert.equal((await f.store.getAgentTask(input.messageId)).status, "failed");
+});
+
+test("a timeout cannot supersede a Provider event which committed first", async t => {
+  const f = await fixture({bindRole: true});
+  t.after(f.close);
+  const input = {...reliableInput(f), createdAt: new Date().toISOString()};
+  const {task} = await f.store.admitUserMessage(input, {claimIdle: true});
+  await f.store.ingestProviderEvent(dispatchEvent(f, "turn.started"));
+  await holdDispatch(f, input, task);
+  assert.equal((await f.store.getMessageDelivery(input.deliveryId)).providerTurnId, "turn:A");
+  assert.equal((await f.store.getAgentTask(task.taskId)).targetTurnId, "turn:A");
+  assert.ok(!(await f.store.getAgentTask(task.taskId)).source.dispatchBlock);
+});
+
 test("live A, pause B/C, cancel B and admit D: only C and D start once after resume", async t => {
   const f = await fixture({bindRole:true, pairCount:1});
   t.after(f.close);

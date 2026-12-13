@@ -40,6 +40,25 @@ test("native request shadow keeps prior instructions and excludes only the curre
   assert.doesNotMatch(sent.text, /此前仍在处理的请求/);
 });
 
+test("a shadow native request records the exact timed-out Turn for terminal reconciliation", async () => {
+  const row = {attempt: 1, message_id: "message", message_json: '{"text":"hello","images":[]}',
+    source_json: "{}", context_json: "{}"};
+  const receipts = [];
+  class NativeRequestFixture extends CoordinationRequestService {
+    prepareRun() { return {row}; }
+    prepareSessionCreation() { return {exists: true}; }
+    beginExecution() { return {row, reference: {sessionId: "shadow", bindingId: "binding"}, concurrentRequests: []}; }
+    recordNativeReceipt(...args) { receipts.push(args); }
+    get() { return row; }
+  }
+  const requests = new NativeRequestFixture({store: {query: assert.fail, command: assert.fail},
+    nativeSession: {async sendMessage() {
+      throw Object.assign(new Error("timeout"), {code: "PROVIDER_DISPATCH_TIMEOUT", providerTurnId: "turn", outcome: "unknown"});
+    }}});
+  await requests.run("request");
+  assert.deepEqual(receipts, [["request", 1, "shadow", "binding", "turn"]]);
+});
+
 test("ready Sessions select their mode while saving; routing never queries the store", async () => {
   let finishSave;
   const store = {
