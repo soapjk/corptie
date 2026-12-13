@@ -1374,3 +1374,55 @@ test("recovery retries a rolled back page at its original cursor", async () => {
   assert.equal(await ChildTaskDeliveryService.prototype.recover.call({store}),3);
   assert.deepEqual(calls,[{},cursor,cursor,cursor]);
 });
+
+test("withdrawal preserves context, rejects stale callbacks, and permits a fresh delivery and final purge",async t=>{
+  const f=await fixture(t);
+  const file=await workingFile(f,"keep during rework");
+  const port=f.service.store;
+  const admit=()=>port.command("requestNativeChildReclamation",[f.child.id,actor]);
+  const {operationId}=await admit();
+  f.store.db.run("UPDATE child_task_delivery_operations SET state='blocked',error_code='CHILD_DELIVERY_GIT_PAUSED' WHERE operation_id=?",[operationId]);
+  const old=await f.service.repository.getOperation(operationId);
+  const {withdrawalVersion}=await f.service.read(operationId);
+  assert.ok(withdrawalVersion);
+  const withdraw=(version,user=actor)=>port.command("withdrawNativeChildReclamation",[operationId,version,user]);
+  await assert.rejects(withdraw(withdrawalVersion,{type:"parent_session",id:"forged"}),{code:"TASK_DELETE_FORBIDDEN"});
+  await assert.rejects(withdraw("older"),{code:"CHILD_DELIVERY_CHANGED"});
+  const outcomes=await Promise.allSettled([withdraw(withdrawalVersion),withdraw(withdrawalVersion)]);
+  assert.equal(outcomes.filter(x=>x.status==="fulfilled").length,1);
+  assert.equal((await f.service.advance(old,{phase:"cleanup",state:"running"})).state,"superseded");
+  assert.equal(await f.service.authorizesCleanup(f.child.id,operationId),false);
+  await f.service.recover();
+  await drainChildEffects(f.service);
+  assert.ok(f.store.getArtifact(file.artifactId));
+  assert.ok(f.store.getSession("session:child"));
+  const next=await admit();
+  assert.notEqual(next.operationId,operationId);
+  const result=await settled(f,next.operationId);
+  assert.equal(result.state,"completed",result.errorMessage);
+  const {ChildTaskReclamationService}=await import("../src/application/childTaskReclamationService.mjs");
+  await new ChildTaskReclamationService({store:port,resources:{reclaimDeletedTask:async()=>{}}}).reclaim(f.child.id);
+  assert.ok(f.store.selectOne("SELECT completed_at FROM child_reclamation_receipts WHERE operation_id=?",[next.operationId]).completed_at);
+});
+
+test("cleanup claims, removed files, missing receipts and a later retry invalidate withdrawal",async t=>{
+  const f=await fixture(t);
+  const {operationId}=await f.service.store.command("requestNativeChildReclamation",[f.child.id,actor]);
+  const block=()=>f.store.db.run("UPDATE child_task_delivery_operations SET state='blocked',error_code='GIT_OPERATION_IN_PROGRESS' WHERE operation_id=?",[operationId]);
+  block();
+  const {withdrawalVersion}=await f.service.read(operationId);
+  const refuse=()=>assert.rejects(f.service.store.command("withdrawNativeChildReclamation",[operationId,withdrawalVersion,actor]),
+    {code:"CHILD_RECLAMATION_NOT_REVERSIBLE"});
+  f.store.db.run("UPDATE child_task_delivery_operations SET phase='cleanup' WHERE operation_id=?",[operationId]);
+  await refuse();
+  f.store.db.run("UPDATE child_task_delivery_operations SET phase='code',error_code='CHILD_DELIVERY_RECEIPT_MISSING' WHERE operation_id=?",[operationId]);
+  await refuse();
+  block();
+  f.store.db.run("UPDATE tasks SET deletion_worktree_removed_at='removed' WHERE id=?",[f.child.id]);
+  await refuse();
+  f.store.db.run("UPDATE tasks SET deletion_worktree_removed_at=NULL WHERE id=?",[f.child.id]);
+  await f.service.retry(operationId);
+  block();
+  await assert.rejects(f.service.store.command("withdrawNativeChildReclamation",[operationId,withdrawalVersion,actor]),{code:"CHILD_DELIVERY_CHANGED"});
+  assert.equal((await f.service.repository.getOperation(operationId)).state,"blocked");
+});

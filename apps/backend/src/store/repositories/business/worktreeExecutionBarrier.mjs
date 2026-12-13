@@ -1,7 +1,11 @@
 export function createWorktreeExecutionBarrierRecords(store) {
   return {
     blockedParentDelivery(taskId, id) {
-      return store.selectOne("SELECT 1 FROM child_task_delivery_operations WHERE parent_task_id=? AND state='blocked' AND json_extract(progress_json,'$.gitJobId')=?", [taskId, id]);
+      return store.selectOne(`SELECT 1 FROM child_task_delivery_operations WHERE parent_task_id=? AND (state='blocked' OR (state='superseded' AND json_extract(progress_json,'$.withdrawal.dispatchId') IS NOT NULL AND EXISTS (
+        SELECT 1 FROM task_coordination_dispatches d WHERE d.dispatch_id=json_extract(progress_json,'$.withdrawal.dispatchId')
+          AND d.target_task_id=child_task_delivery_operations.child_task_id AND d.parent_task_id=child_task_delivery_operations.parent_task_id
+          AND d.status NOT IN ('failed','cancelled') AND json_extract(d.request_json,'$.conflictJobId')=json_extract(progress_json,'$.gitJobId')
+      ))) AND json_extract(progress_json,'$.gitJobId')=?`, [taskId, id]);
     },
 
     conflictDispatches(parent_task_id, id) {

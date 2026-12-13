@@ -1,3 +1,4 @@
+import { dispatchPaused, effectiveRequest } from "./coordinationReassignment.mjs";
 import { readTaskResource } from "./repositories/sessionOwnershipRepository.mjs";
 import { requireAccess } from "../domain/sessionAuthorization.mjs";
 import { readDispatchRequest } from "./storedDispatchRequest.mjs";
@@ -7,7 +8,8 @@ export function createCoordinationDispatchExecution(store, dispatch) {
   function prepare(id) {
     const row = dispatch.get(id);
     if (!row || !["accepted", "preparing", "waiting_workspace"].includes(row.status)) return null;
-    const { metadata, scope } = dispatch.sourceContext(row), request = readDispatchRequest(row);
+    if (dispatchPaused(dispatch,row)) return null;
+    const { metadata, scope } = dispatch.sourceContext(row), request = effectiveRequest(readDispatchRequest(row));
     const runtime = JSON.parse(row.runtime_json);
     const canonical = !row.target_task_id && dispatch.pendingCreation(row.parent_task_id, row.source_role_id, request, runtime);
     if (canonical && canonical.dispatch_id !== id) { dispatch.retireDuplicateCreation(row, canonical, request); return null; }
@@ -21,7 +23,7 @@ export function createCoordinationDispatchExecution(store, dispatch) {
       return {row,request,mode:"reclamation",expectedSourceBindingId:scope.logical.activeBinding.bindingId};
     }
     dispatch.update(id, { status: "preparing", error_code: null, error_message: null });
-    return { row: dispatch.get(id), metadata, request, runtime, creationAttempt: request.action === "create" ? dispatch.creationAttempt(row,request) : null, mode: row.target_task_id ? "send" : "create",
+    return { row: dispatch.get(id), metadata, request, runtime, creationAttempt: (request.action === "create" || request.reassignment) ? dispatch.creationAttempt(row,request) : null, mode: row.target_task_id ? "send" : "create",
       ownerId: dispatch.reportOwner(row), expectedSourceBindingId: scope.logical.activeBinding.bindingId };
   }
   return {
@@ -55,7 +57,7 @@ export function createCoordinationDispatchExecution(store, dispatch) {
         dispatch.update(id, { status: "unknown", error_code: "COORDINATION_OUTCOME_UNCERTAIN",
           error_message: "操作结果尚未确认；请读取原始回执，不会自动重发。" });
       } else {
-        const waiting = error.code === "TASK_HIERARCHY_BUSY" && !row.target_task_id && !error.creationRecovery?.taskId;
+        const waiting = ["TASK_HIERARCHY_BUSY","REPOSITORY_BUSY","GIT_OPERATION_IN_PROGRESS","REPOSITORY_COMMIT_IN_PROGRESS"].includes(error.code) && !row.target_task_id && !error.creationRecovery?.taskId;
         const awaitingShadow = ["send","request_reclamation"].includes(readDispatchRequest(row).action) && !row.operation_id
           && /^(SHADOW_|PROVIDER_|ETIMEDOUT|ECONN)/.test(String(error.code));
         dispatch.update(id, { status: awaitingShadow ? "waiting_dispatch" : error.creationPending ? "preparing" : waiting ? "waiting_workspace" : "failed",

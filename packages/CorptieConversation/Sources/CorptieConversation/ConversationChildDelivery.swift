@@ -40,12 +40,12 @@ public struct ConversationChildDelivery: View {
                 }
                 if let operation=status.operation {
                     record(operation)
-                    if operation.state == "blocked" {
+                    if operation.state == "blocked" && operation.withdrawalVersion == nil {
                         Text("请按原作业的阻塞原因处理，再继续交付。")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                if status.operation == nil || status.operation?.state == "blocked" {
+                if status.operation == nil || status.operation?.state == "blocked" || status.operation?.errorCode == "CHILD_RECLAMATION_WITHDRAWN" {
                     if let parent = status.parentLogicalSessionId {
                         Button("请求宿主回收") {
                             Task {
@@ -169,6 +169,9 @@ public struct ConversationChildDelivery: View {
             if !value.artifacts.isEmpty {
                 DeliveryArtifactLinks(files: value.artifacts, openArtifact: openArtifact)
             }
+            if value.withdrawalVersion != nil {
+                Button("撤销回收并恢复开发") { Task { await withdraw(value) } }.font(.caption)
+            }
             if value.canRetry { Button("重试交付") { Task { await retry(value) } }.font(.caption) }
         }
     }
@@ -176,7 +179,7 @@ public struct ConversationChildDelivery: View {
         switch value.state {
         case "completed": return value.cleanupPending == true ? "已交付，正在回收" : value.cleanupPending == false ? "已交付并回收" : "已交付"
         case "blocked": return "已暂停，资源保留"
-        case "superseded": return "已由新验收取代"
+        case "superseded": return value.errorCode == "CHILD_RECLAMATION_WITHDRAWN" ? "已恢复开发" : "已由新验收取代"
         default:
             switch value.phase { case "artifacts": return "移交 Artifact 中"; case "cleanup": return "安全清理中"; default: return "等待或交付代码中" }
         }
@@ -209,6 +212,20 @@ public struct ConversationChildDelivery: View {
             self.status = .init(taskId:status.taskId,title:status.title,parentTaskId:status.parentTaskId,operation:result,logicalSessionId:status.logicalSessionId,parentLogicalSessionId:status.parentLogicalSessionId)
             self.intent=nil; error=nil
         } catch { self.error=error.localizedDescription }
+    }
+    @MainActor private func withdraw(_ value: ClientChildDelivery) async {
+        guard !busy else { return }
+        busy = true
+        do {
+            _ = try await api().withdrawChildReclamation(value)
+            intent = nil
+            busy = false
+            await load()
+            if historyOpen { await loadHistory() }
+        } catch {
+            busy = false
+            self.error = error.localizedDescription
+        }
     }
     @MainActor private func retry(_ value: ClientChildDelivery) async {
         guard !busy else { return }; busy=true

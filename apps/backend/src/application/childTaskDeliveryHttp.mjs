@@ -10,7 +10,7 @@ export async function handleChildTaskDeliveryHttp({request,response,url,prefix="
   }
   const status=path.match(/^\/tasks\/([^/]+)\/child-delivery$/);
   const page=path.match(/^\/tasks\/([^/]+)\/child-deliveries$/);
-  const operation=path.match(/^\/child-deliveries\/([^/]+)(\/retry)?$/);
+  const operation=path.match(/^\/child-deliveries\/([^/]+)(\/(?:retry|withdraw))?$/);
   const acceptance=prefix && path.match(/^\/tasks\/([^/]+)\/(completion-intents|confirm-completion)$/);
   if(!status && !page && !operation && !acceptance) return false;
   if(!writesAllowed && request.method!=="GET") throw error("DEVELOPMENT_PREVIEW_READ_ONLY","Preview delivery records are read-only.",403);
@@ -54,6 +54,13 @@ export async function handleChildTaskDeliveryHttp({request,response,url,prefix="
     const value=await service.read(decodeURIComponent(operation[1]));
     if(!value) throw error("CHILD_DELIVERY_NOT_FOUND","Delivery not found.",404);
     sendJson(response,200,value);
+  } else if(operation?.[2]==="/withdraw" && request.method==="POST") {
+    const input=await readJson(request);
+    if(typeof input?.withdrawalVersion!=="string" || !input.withdrawalVersion || Object.keys(input).length!==1)
+      throw error("INVALID_INPUT","需要当前作业版本。",400);
+    await revalidate();
+    sendJson(response,200,await service.store.command("withdrawNativeChildReclamation",
+      [decodeURIComponent(operation[1]),input.withdrawalVersion,actor]));
   } else if(operation?.[2] && request.method==="POST") {
     await revalidate(); sendJson(response,200,await service.retry(decodeURIComponent(operation[1])));
   } else if(acceptance && request.method==="POST") {

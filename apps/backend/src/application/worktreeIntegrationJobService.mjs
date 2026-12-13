@@ -2270,6 +2270,9 @@ export class WorktreeIntegrationJobService {
     const match = /^child-delivery:(.+):merge:([a-f0-9]+)$/.exec(job.idempotencyKey ?? "");
     if (!match) return deliveryMergeTarget.run(undefined,execute);
     const row = await this.store.readApprovedChildDeliveryRow(match[1]);
+    if (row?.state==="superseded" && JSON.parse(row.progress_json ?? "{}").withdrawal
+        && job.status!=="cancellation_requested")
+      throw new WorktreeIntegrationJobError("CHILD_REQUEST_SUPERSEDED","回收已撤销，原交付作业不能继续合并。",409);
     const snapshot = row && JSON.parse(row.snapshot_json);
     const git = snapshot?.git;
     if (!git || git.parentWorktreeId !== job.details.plan.targetWorktreeId ||
@@ -2734,9 +2737,9 @@ export class WorktreeIntegrationJobService {
     const job = (await this.store.getWorktreeIntegrationJob(jobId));
     if (!job || !["paused", "canceled"].includes(job.status) || this.activeJobs.has(jobId)
       || job.details.commitPolicyBlocker) return;
-    const ids = new Set([job.details.plan.mainWorktreeId,
+    const ids = new Set([job.details.plan.mainWorktreeId,job.details.plan.targetWorktreeId,
       ...(job.details.plan.reservedWorktreeIds ?? []),
-      ...job.details.plan.items.map(item => item.worktreeId)]);
+      ...job.details.plan.items.map(item => item.worktreeId)].filter(Boolean));
     let inspection;
     try {
       inspection = await this.inspectRepository(job.repositoryId, { forceFresh: true, worktreeIds: [...ids], reason: "integration_dispatch_safety" });
@@ -2790,8 +2793,25 @@ export class WorktreeIntegrationJobService {
 
   async #assertReleasedWorktreesUnchanged(job) {
     if(!job.details.dispatchSafety && !job.details.resumeRequiresReplan) return;
-    // Completed steps stay checkpointed. Current inputs of remaining steps are
-    // resolved below, rather than freezing every branch while users work.
+    // Never silently adopt a different target after lending its HEAD to a
+    // child. Remaining source steps still refresh under their own write locks.
+    const {plan,dispatchSafety}=job.details;
+    const targetId=plan.targetWorktreeId ?? plan.mainWorktreeId;
+    const baseline=dispatchSafety?.safeWorktrees?.find(tree=>tree.worktreeId===targetId);
+    // A merge already verified by the conflict resolver advances the target
+    // itself. Compare against that verified commit when resuming the plan.
+    const resolved=plan.items.findLast(item=>["recovered","already_integrated"].includes(item.mergeStatus) && item.mergeMainHead);
+    if (baseline && plan.operationType!=="sync" && !dispatchSafety.blockedWorktreeIds?.includes(targetId)) {
+      const inspection=await this.inspectRepository(job.repositoryId,{forceFresh:true,worktreeIds:[targetId],
+        reason:"integration_resume_target"});
+      const current=inspection.worktrees.find(tree=>tree.worktreeId===targetId);
+      if (!current || current.availability!=="available" || current.path!==baseline.path
+          || current.branchName!==baseline.branchName || current.headOid!==(resolved?.mergeMainHead ?? baseline.headOid)
+          || current.operationState || current.isLocked || current.conflictFiles?.length
+          || (current.statusSummary??"")!==baseline.statusSummary) {
+        throw new WorktreeIntegrationJobError("INTEGRATION_BASELINE_CHANGED","暂停期间目标工作树已变化，请重新核对合并计划。",409);
+      }
+    }
     (await this.#update(job,{details:{...job.details,dispatchSafety:null,resumeRequiresReplan:false}}));
   }
 

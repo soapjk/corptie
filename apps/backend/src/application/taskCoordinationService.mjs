@@ -34,7 +34,7 @@ export class TaskCoordinationService extends AsyncCoordinationPort {
       const current = await this.get(id);
       if (error.committed === true && current?.operation_id) return current;
       const result = await this.store.command("failCoordinationDispatchExecution", [id, {
-        code: error.code ?? "DISPATCH_FAILED", message: String(error.message), outcome: error.outcome ?? null,
+        code: error.code ?? "DISPATCH_FAILED", message: String(error.message), outcome: error.outcome ?? null, committed:error.committed === true,
         creationPending: error.creationPending === true,
         creationRecovery: error.creationRecovery?.taskId ? { taskId: error.creationRecovery.taskId } : null
       }]);

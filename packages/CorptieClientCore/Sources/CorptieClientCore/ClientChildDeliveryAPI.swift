@@ -27,6 +27,7 @@ public struct ClientChildDelivery: Decodable, Sendable, Identifiable {
     public var preservableStartupId: String? = nil
     public var gitJobId: String? = nil
     public let canRetry: Bool
+    public var withdrawalVersion: String? = nil
     public var cleanupPending: Bool? = nil
     public let artifacts: [Artifact]
     public var id: String { operationId }
@@ -112,6 +113,11 @@ extension ClientTaskHierarchyAPI {
     public func childDeliveries(logicalSessionID: String?, cursor: String? = nil) async throws -> ClientChildDeliveryPage {
         try await deliveryRequest(path:ClientSessionOwnershipContract.path(logicalSessionID, operation:"child-deliveries", paired:false),
             query:cursor.map { [URLQueryItem(name:"cursor",value:$0)] } ?? [])
+    }
+    public func withdrawChildReclamation(_ delivery: ClientChildDelivery) async throws -> ClientChildDelivery {
+        guard let version = delivery.withdrawalVersion else { throw ClientConnectionError.invalidResponse }
+        return try await deliveryRequest(path: ["child-deliveries", delivery.operationId, "withdraw"],
+            body: JSONEncoder().encode(["withdrawalVersion": version]))
     }
     public func retryChildDelivery(operationID: String) async throws -> ClientChildDelivery {
         try await deliveryRequest(path:["child-deliveries",operationID,"retry"],body:Data("{}".utf8))

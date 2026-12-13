@@ -13,6 +13,7 @@ export function readDispatchRequest(row) {
 export function closeoutPolicy(store, row) {
   if (!row) return {};
   const request = readDispatchRequest(row);
+  if (request.reassignment) return {...request,...request.reassignment.policy};
   if (request.action !== "send" || request.closeoutMode) return request;
   const creation = store.selectOne(`SELECT request_json FROM task_coordination_dispatches
     WHERE parent_task_id=? AND target_task_id=? AND json_extract(request_json,'$.action')='create'
