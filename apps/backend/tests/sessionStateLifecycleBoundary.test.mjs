@@ -21,7 +21,7 @@ test("authoritative Session projection is callback-owned and never snapshot-read
     "State Sync must publish the same Provider-backed Session readiness as GET /sessions"
   );
   const snapshotBegin = source.indexOf("async function getUnifiedSessionSnapshot");
-  const snapshotEnd = source.indexOf("function requireSessionReference", snapshotBegin);
+  const snapshotEnd = source.indexOf("async function requireAsyncSessionReference", snapshotBegin);
   const snapshotBody = source.slice(snapshotBegin, snapshotEnd);
   assert.notEqual(snapshotBegin, -1);
   assert.notEqual(snapshotEnd, -1);
@@ -124,8 +124,10 @@ test("Worker initial prompts are durably admitted by the authoritative startup a
   const activateIndex = serviceBody.indexOf("activateSession:");
   assert.ok(finalizeIndex >= 0 && activateIndex > finalizeIndex);
   assert.match(serviceBody.slice(activateIndex), /sessionApplicationService\.resumeSession\(session\.id,[\s\S]*purpose:\s*"session-create-finalization"/);
-  assert.match(serviceBody.slice(activateIndex), /admitReliableSessionMessage\([\s\S]*initialPrompt \?\? taskExecutionPrompt\(task\)/);
-  assert.match(serviceBody.slice(activateIndex), /messageId:\s*initialMessageId[\s\S]*deliveryId:/);
+  assert.match(serviceBody.slice(activateIndex), /await admitInitialTurn\(\{\s*session, taskId, initialPrompt, startupOperationId/);
+  const admission = source.slice(source.indexOf("async function admitInitialTurn"), serviceBegin);
+  assert.match(admission, /await admitReliableSessionMessage\([\s\S]*initialPrompt \?\? taskExecutionPrompt\(await projectService\.getTask\(taskId\)\)/);
+  assert.match(admission, /messageId:\s*initialMessageId[\s\S]*deliveryId:/);
 });
 
 test("Worker startup composition consumes only the authoritative assignee Agent identity", async () => {
@@ -266,7 +268,7 @@ test("startup recovery runs after readiness and waits for isolated Provider runt
   }
   assert.match(
     maintenance.slice(maintenanceIndex, recoveryCall),
-    /const \[corptieCodexRuntime\] = await Promise\.all\([\s\S]*?\);[\s\S]*?const operations = \[/
+    /await Promise\.all\(\[[\s\S]*?await codexRuntime\.initialize\(\)[\s\S]*?\]\);\s*const operations = \[/
   );
 
   assert.match(source, /createStartupRecoveryOperations\(/);
@@ -283,11 +285,11 @@ test("startup recovery runs after readiness and waits for isolated Provider runt
 
 test("state publication is mutation-driven and subscriptions own no polling scheduler", async () => {
   const source = await readFile(sourceURL, "utf8");
-  const readiness = await readFile(new URL("../src/application/backendStoreReadiness.mjs", import.meta.url), "utf8");
   const shutdown = await readFile(new URL("../src/application/backendShutdown.mjs", import.meta.url), "utf8");
   const publisher = await readFile(new URL("../src/application/stateSyncPublisher.mjs", import.meta.url), "utf8");
   assert.match(source, /createStateSyncPublisher\(/);
-  assert.match(readiness, /store.setStateDirtyListener\(scheduleStateSyncPublish\)/);
+  assert.match(source, /domainStore\.setStateDirtyListener\(impact => \{\s*if \(impact\.projection\) scheduleStateSyncPublish\(\)/);
+  assert.match(source, /domainStore\.setTimelineDirtyListener\([\s\S]*?return scheduleTimelineChangePublish\(change\)/);
   assert.match(shutdown, /stateSyncPublisher.cancelPendingPublish\(\)/);
   assert.match(publisher, /stateSyncPublishTimer = scheduleTimeout\([\s\S]*?\}, 20\)/);
   assert.doesNotMatch(publisher, /setInterval\(/);
