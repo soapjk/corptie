@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { access, lstat, mkdtemp, realpath, rmdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -103,7 +104,48 @@ export async function portCommits({ source, target }, { mode, commits }) {
 const verifyPromotion = (store, target) => fixed =>
   store.artifactVerifyRepositoryPromotion?.({ ...fixed, repositoryPath: target.path }) ?? false;
 
-async function applyStep(path, merge, oid) {
+// Reconstruct conflicts from immutable Git objects on continue. The client can
+// select only a side from a reviewed index, never supply a path or a blob.
+async function resolveConflicts(path, scope, oid, remaining) {
+  const index = fields(await git(path, ["ls-files", "-u", "-z"]));
+  const entries = new Map();
+  for (const entry of index) {
+    const tab = entry.indexOf("\t");
+    const file = entry.slice(tab + 1);
+    const [mode, blob, stage] = entry.slice(0, tab).split(" ");
+    if (tab < 0 || !["100644","100755"].includes(mode) || file.includes("\uFFFD")) return false;
+    if (!entries.has(file)) entries.set(file, {});
+    entries.get(file)[stage] = { mode, blob };
+  }
+  if (!entries.size) return false;
+  const unresolved = [];
+  const decisions = [];
+  for (const [file, stages] of entries) {
+    const key = createHash("sha256").update(JSON.stringify([scope,oid,file,stages])).digest("hex");
+    const side = remaining.get(key);
+    if (!side) {
+      unresolved.push({ key, file, step:oid, sourceDeleted:!stages[3], targetDeleted:!stages[2] });
+    } else {
+      remaining.delete(key);
+      decisions.push({file,side,keep:!!stages[side === "source" ? 3 : 2]});
+    }
+  }
+  if (unresolved.length) {
+    if (remaining.size) throw stalePreview();
+    throw Object.assign(portError("PORT_RESOLUTION_REQUIRED","请逐项选择要保留的版本。"), { conflicts: unresolved });
+  }
+  for (const {file,side,keep} of decisions) {
+    if (keep) {
+      await git(path, ["--literal-pathspecs", "checkout", side === "source" ? "--theirs" : "--ours", "--", file]);
+      await git(path, ["--literal-pathspecs","add","--",file]);
+    } else {
+      await git(path, ["--literal-pathspecs","rm","-f","--",file]);
+    }
+  }
+  return true;
+}
+
+async function applyStep(path, merge, oid, scope, remaining) {
   const args = merge
     ? ["merge", "--no-ff", "--no-squash", "--no-autostash", "--no-commit", "--no-edit", oid]
     : ["cherry-pick", "--no-commit", oid];
@@ -114,6 +156,7 @@ async function applyStep(path, merge, oid) {
     if (error.killed || error.signal) throw error;
     const conflicts = fields(await git(path, ["diff", "--name-only", "--diff-filter=U", "-z"]));
     if (!conflicts.length) throw error;
+    if (remaining && await resolveConflicts(path, scope, oid, remaining)) return scalar(path, "write-tree");
     throw portError(merge ? "MERGE_CONFLICT" : "CHERRY_PICK_CONFLICT",
       "跨版本变更存在冲突，目标分支未更新。冲突文件包括 " + conflicts.slice(0, 5).join("、"));
   }
@@ -153,7 +196,8 @@ export async function preparePort(store, scope, input, reviewedTrees = null) {
     let head = target.headOid;
     let expectedTree = head;
     let uncertain = false;
-    const trees = [];
+    const trees = [], applied = [];
+    const remaining = input.resolutions && new Map(input.resolutions.map(item => [item.key,item.side]));
     try {
       await metadata(() => createGitWorktree(git, target.path, { targetPath: path, baseRef: head }));
       await assertDetached(target, path, head);
@@ -162,24 +206,40 @@ export async function preparePort(store, scope, input, reviewedTrees = null) {
       for (const step of steps) {
         // -n accumulates each pick on the previous index during preview. No
         // commit hooks run until the user submits this exact ordered selection.
-        const tree = await applyStep(path, merge, step);
-        if (!merge && tree === expectedTree) throw portError("PORT_EMPTY_PICK", "所选提交没有产生新变更，请调整选择后重新预览。");
+        const tree = await applyStep(path, merge, step, scope, remaining);
+        if (!merge && tree === expectedTree)
+          throw portError("PORT_EMPTY_PICK", "所选提交没有产生新变更，请调整选择后重新预览。");
         expectedTree = tree;
         if (reviewedTrees) {
           if (tree !== reviewedTrees[trees.length]) throw stalePreview();
           head = await commitStep(store, target, path, head, step, tree, merge,
             "Merge " + input.sourceBranch + " into " + input.targetBranch);
+          applied.push({source:step,result:head});
         }
         trees.push(tree);
       }
+      if (remaining?.size) throw stalePreview();
       const files = reviewedTrees ? [] : fields(await git(path, ["diff", "--name-only", "--no-renames", "--no-ext-diff", "-z",
         target.headOid, expectedTree, "--"]));
-      return { trees, files, head };
+      let patch;
+      if (!reviewedTrees && remaining) {
+        // Bound the diff payload on mobile. Always provide the full file list.
+        try {
+          const output = await execute("git", ["-C",path,"diff","--no-color","--no-ext-diff","--no-textconv",
+            "--unified=2",target.headOid,expectedTree,"--"],{encoding:"utf8",maxBuffer:98304});
+          patch = output.stdout;
+        } catch (error) {
+          if (error.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") throw error;
+          patch = "差异过大，请在本地核对文件。";
+        }
+      }
+      return { trees, files, head, applied, patch };
     } catch (error) {
       // A hook spawned by an interrupted command may still be writing here.
       uncertain = Boolean(error.killed || error.signal);
       if (uncertain) throw retained();
-      if (["MERGE_CONFLICT", "CHERRY_PICK_CONFLICT"].includes(error.code)) expectedTree = null;
+      if (["MERGE_CONFLICT", "CHERRY_PICK_CONFLICT", "PORT_RESOLUTION_REQUIRED"].includes(error.code) ||
+          (error.code === "PORT_PREVIEW_STALE" && (await git(path, ["ls-files","-u","-z"])))) expectedTree = null;
       throw error;
     } finally {
       if (!uncertain) await metadata(() => cleanupPortTree(target, root, path, head, expectedTree));

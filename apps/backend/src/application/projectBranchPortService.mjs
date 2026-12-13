@@ -25,7 +25,17 @@ function selection(input) {
       || commits.some(value => typeof value !== "string" || !oid.test(value)) || new Set(commits).size !== commits.length) {
     throw portError("PORT_COMMITS_INVALID", "请选择不重复的完整提交标识，Merge 无需选择提交。", 400);
   }
-  return { principal, projectId, sourceBranch, targetBranch, mode, commits: [...commits] };
+  const request = { principal, projectId, sourceBranch, targetBranch, mode, commits: [...commits] };
+  const { resolutions } = input;
+  if (resolutions !== undefined) {
+    if (!Array.isArray(resolutions) || resolutions.length > 1024 || resolutions.some(item =>
+      !item || typeof item.key !== "string" || !/^[a-f0-9]{64}$/u.test(item.key)
+      || !["source","target"].includes(item.side)) || new Set(resolutions.map(item=>item.key)).size !== resolutions.length) {
+      throw portError("PORT_RESOLUTIONS_INVALID", "请重新核对冲突处理选择。", 400);
+    }
+    request.resolutions = resolutions.map(({key,side})=>({key,side}));
+  }
+  return request;
 }
 
 function asPortError(error) {
@@ -118,11 +128,19 @@ export class ProjectBranchPortService {
         // A candidate list is never a capability to apply all its commits.
         return { schemaVersion: 1, previewId: digest(["choices", request, scope]), commits, files: [] };
       }
-      const { trees, files } = await preparePort(this.store, scope, request);
+      let candidate;
+      try { candidate = await preparePort(this.store, scope, request); }
+      catch (error) {
+        if (error.code !== "PORT_RESOLUTION_REQUIRED") throw error;
+        // This is a choice list, never authorization to update the target.
+        const conflicts = error.conflicts;
+        return { schemaVersion:1,previewId:digest(["conflicts",request,scope,conflicts]),commits,files:[],conflicts };
+      }
+      const {trees,files,patch} = candidate;
       const previewId = digest([request, scope, trees]);
       // Repeated previews of the same selection replace one small receipt.
       await this.store.setRuntimeState(reviewKey(request), { previewId, scopeHash: digest(scope), trees });
-      return { schemaVersion: 1, previewId, commits, files };
+      return { schemaVersion: 1, previewId, commits, files, ...(patch !== undefined && {patch}) };
     } catch (error) { throw asPortError(error); }
   }
 
@@ -154,12 +172,13 @@ export class ProjectBranchPortService {
     const { repositoryId, target } = scope;
     const scopeHash = digest(scope);
     const finish = async () => {
-      try { await this.store.setRuntimeState(key, { state: "completed", fingerprint }); }
+      try { await this.store.setRuntimeState(key, { state: "completed", fingerprint, repositoryId,
+        projectId:request.projectId, targetProjectId:scope.targetProjectId, mode:request.mode, applied, head }); }
       catch { throw portError("PORT_RECEIPT_PENDING", "变更已写入，回执尚未确认，请用相同请求重试。"); }
       return success();
     };
 
-    let head;
+    let head, applied = receipt?.applied;
     if (receipt) {
       // A reply can be lost between the fast-forward and the completed receipt.
       // Resolve only our own prepared commit, even if the target advanced again.
@@ -173,7 +192,7 @@ export class ProjectBranchPortService {
       if (review?.previewId !== previewId || review.scopeHash !== scopeHash
           || digest([request, scope, review.trees]) !== previewId) throw stalePreview();
       await assertWritable(this.store, scope);
-      head = (await preparePort(this.store, scope, request, review.trees)).head;
+      ({head,applied} = await preparePort(this.store, scope, request, review.trees));
     }
 
     // Use the shared lock order. Expensive conflict resolution and commit
@@ -189,7 +208,7 @@ export class ProjectBranchPortService {
       await currentScope();
       if (!receipt) {
         await this.store.setRuntimeState(key, { state: "prepared", fingerprint, scopeHash,
-          repositoryId, targetWorktreeId: target.worktreeId, head });
+          repositoryId, targetWorktreeId: target.worktreeId, head, applied });
       }
       await publishPort(this.store, target, head, async () => {
         await assertWritable(this.store, await currentScope());

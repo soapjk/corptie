@@ -234,6 +234,37 @@ test("conflicted merge and later pick leave no partial result, stash, temporary 
   assert.deepEqual(await snapshot(source), beforeSource);
 });
 
+test("the reviewed conflict can be canceled, resolved per file and continued without applying earlier steps twice", async t => {
+  const { source, target, input, service, store } = await fixture(t);
+  const a = await commit(source, "part.js", "first step");
+  const b = await commit(source, "common.js", "source edit");
+  await commit(target, "common.js", "target edit");
+  const before = await snapshot(target);
+  const pick = { ...input, mode:"cherry-pick", commits:[a,b], resolutions:[] };
+  const conflict = await service.preview(pick);
+  assert.equal(conflict.conflicts[0].file, "common.js");
+  assert.equal(conflict.conflicts[0].step, b);
+  await assert.rejects(service.execute(submit(pick,conflict)), {code:"PORT_PREVIEW_STALE"});
+  // Dismissing an unresolved preview simply drops its choices.
+  assert.deepEqual(await snapshot(target), before);
+  assert.deepEqual((await service.preview(pick)).conflicts, conflict.conflicts);
+  const {key} = conflict.conflicts[0];
+  await assert.rejects(service.preview({...pick,resolutions:[{key,side:"neither"}]}), {code:"PORT_RESOLUTIONS_INVALID"});
+  const selected = {...pick,resolutions:[{key,side:"source"}]};
+  const preview = await service.preview(selected);
+  assert.match(preview.patch, /\+source edit/u);
+  assert.deepEqual(await snapshot(target),before);
+  const request = submit(selected,preview);
+  assert.deepEqual(await service.execute(request), success);
+  assert.deepEqual(await service.execute(request), success);
+  assert.equal(await readFile(join(target,"common.js"),"utf8"),"source edit\n");
+  assert.equal(await git(target,"rev-list","--count","HEAD"),"4");
+  const receipt = await store.getRuntimeState("project-branch-port:v1:request:" +
+    createHash("sha256").update(JSON.stringify(request.requestId)).digest("hex"));
+  assert.deepEqual(receipt.applied.map(pair=>pair.source), [a,b]);
+  assert.equal(receipt.applied[1].result,await head(target));
+});
+
 test("each cherry-pick must pass the destination's exact Artifact gate, even for an intermediate file", async t => {
   const { source, target, input, service, store } = await fixture(t);
   const a = await commit(source, "plain.js", "first step");
