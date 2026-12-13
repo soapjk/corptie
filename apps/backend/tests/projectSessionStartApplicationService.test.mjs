@@ -9,6 +9,8 @@ import { ProjectSessionStartApplicationService } from "../src/application/projec
 import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { AGENT_PROVIDER_CAPABILITIES } from "../src/agent-provider/contracts.mjs";
+import { PLATFORM_ASSISTANT_ID } from "../src/utils/platformAssistantIdentity.mjs";
+import startSchema from "../src/contracts/project-session-start-command.schema.json" with { type: "json" };
 
 const REQUIRED = new Set([
   AGENT_PROVIDER_CAPABILITIES.SESSION_CREATE,
@@ -127,6 +129,33 @@ test("missing assignee and unknown legacy fields fail before coordinator allocat
       code: "UNKNOWN_START_FIELD"
     });
     assert.equal(f.calls.length, 0);
+  } finally { await cleanup(f); }
+});
+
+test("only the exact built-in role is exempt from the Agent namespace, with normal authorization", async () => {
+  const f = await fixture();
+  try {
+    const pattern = new RegExp(startSchema.properties.assigneeAgentId.pattern);
+    for (const assigneeAgentId of ["assistant:one", "Assistant", "role:worker", "agent:", "session:source"]) {
+      assert.equal(pattern.test(assigneeAgentId), false);
+      await assert.rejects(f.service.start(command({ assigneeAgentId })), { code: "INVALID_AGENT_ID" });
+    }
+    assert.equal(pattern.test(f.worker.agentId), true);
+    assert.equal(pattern.test(PLATFORM_ASSISTANT_ID), true);
+    await assert.rejects(f.service.start(command({ assigneeAgentId: "agent:missing" })), { code: "AGENT_NOT_FOUND" });
+    const role = { assigneeAgentId: PLATFORM_ASSISTANT_ID, dispatchInitialTurn: false };
+    await assert.rejects(f.service.start(command({ ...role, sourceSessionId: "logical:missing" })),
+      { code: "SOURCE_SESSION_NOT_FOUND" });
+    assert.equal(f.calls.length, 0);
+    const providers = ["codex-app-server", "claude-sdk", "openclacky", "antigravity"];
+    for (const providerId of providers) {
+      f.service.providerRegistry.supports = () => false;
+      await assert.rejects(f.service.start(command({ ...role, providerId })), { code: "PROVIDER_CAPABILITY_UNAVAILABLE" });
+      f.service.providerRegistry.supports = () => true;
+      await f.service.start(command({ ...role, providerId }));
+      assert.equal(f.calls.at(-1).assigneeAgentId, PLATFORM_ASSISTANT_ID);
+    }
+    assert.deepEqual(f.calls.map(call => call.providerId), providers);
   } finally { await cleanup(f); }
 });
 

@@ -1,3 +1,5 @@
+import { PLATFORM_ASSISTANT_ID } from "../utils/platformAssistantIdentity.mjs";
+
 // Stored in the startup journal's historical source_session_id column.
 export const DESKTOP_TASK_CREATOR = "user:local-macos";
 
@@ -7,6 +9,20 @@ export const PROJECT_SESSION_START_FIELDS = Object.freeze([
 ]);
 
 const FIELDS = new Set(PROJECT_SESSION_START_FIELDS);
+
+// The built-in role has a fixed ID. Platform capabilities are granted to
+// individual sessions independently of the selected role.
+export function decodeTaskAssigneeId(value) {
+  const id = text(value);
+  if (id === PLATFORM_ASSISTANT_ID) return id;
+  if (value == null || (typeof value === "string" && !id)) {
+    throw startContractError("START_ASSIGNEE_REQUIRED", "assigneeAgentId is required.");
+  }
+  if (!id.startsWith("agent:") || id.length === "agent:".length) {
+    throw startContractError("INVALID_AGENT_ID", "assigneeAgentId must identify an Agent or the built-in assistant.");
+  }
+  return id;
+}
 
 /** Strict business-layer decoder for the one authoritative startup command. */
 export function decodeProjectSessionStartCommand(input = {}) {
@@ -22,14 +38,7 @@ export function decodeProjectSessionStartCommand(input = {}) {
     );
   }
   const taskId = namespaced(input.taskId, "task:", "TASK_NOT_FOUND", "taskId");
-  const assigneeAgentId = namespaced(
-    input.assigneeAgentId,
-    "agent:",
-    input.assigneeAgentId == null || String(input.assigneeAgentId).trim() === ""
-      ? "START_ASSIGNEE_REQUIRED"
-      : "INVALID_AGENT_ID",
-    "assigneeAgentId"
-  );
+  const assigneeAgentId = decodeTaskAssigneeId(input.assigneeAgentId);
   const sourceSessionId = text(input.sourceSessionId);
   if (!sourceSessionId || (!sourceSessionId.startsWith("session:") && !sourceSessionId.startsWith("logical:") && sourceSessionId !== DESKTOP_TASK_CREATOR)) {
     throw startContractError("SOURCE_SESSION_NOT_FOUND", "sourceSessionId must identify an authenticated logical Session.");

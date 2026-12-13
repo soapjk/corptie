@@ -62,6 +62,27 @@ function fixture() {
   };
 }
 
+test("a new task keeps the built-in assistant ID through creation and deferred startup", async () => {
+  const f = fixture();
+  const input = { ...f, taskInput: { projectId: "work:one", title: "New", mainAgentId: "assistant" },
+    sourceSessionId: "user:local-macos", providerId: "codex-app-server", idempotencyKey: "builtin-role" };
+  const created = await createTaskAndSession(input);
+  assert.equal(created.task.main_agent_id, "assistant");
+  assert.equal(f.startCommands[0].assigneeAgentId, "assistant");
+  assert.equal(f.startCommands[0].dispatchInitialTurn, false);
+  assert.equal((await createTaskAndSession(input)).session.id, created.session.id);
+  assert.deepEqual(f.counts(), { persistCount: 1, startCount: 1 });
+});
+
+test("invalid role identifiers are rejected before persisting a Task or reserving a Session", async () => {
+  const f = fixture();
+  await assert.rejects(createTaskAndSession({ ...f,
+    taskInput: { projectId: "work:one", title: "New", mainAgentId: "assistant:other" },
+    sourceSessionId: "user:local-macos", providerId: "codex-app-server", idempotencyKey: "bad-role"
+  }), { code: "INVALID_AGENT_ID" });
+  assert.deepEqual(f.counts(), { persistCount: 0, startCount: 0 });
+});
+
 test("creation forwards selected model and reasoning to the companion Session", async () => {
   for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) {
     const f = fixture();

@@ -7,6 +7,8 @@ import { promisify } from "node:util";
 import { TaskWorktreeHierarchyService } from "../src/application/taskWorktreeHierarchyService.mjs";
 import { WorktreeStartupPreparer } from "../src/application/worktreeStartupPreparer.mjs";
 import { ProjectSessionStartApplicationService } from "../src/application/projectSessionStartApplicationService.mjs";
+import { handleEntityHttpRequest } from "../src/application/entityHttpApi.mjs";
+import { PLATFORM_ASSISTANT_ID } from "../src/utils/platformAssistantIdentity.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -21,6 +23,60 @@ import { CorptieStore } from "../src/store/corptieStore.mjs";
 
 const COMMIT = "a".repeat(40);
 const TREE = "b".repeat(40);
+
+test("desktop retries a failed built-in role task once and leaves the initial message to the composer", async () => {
+  const f = await fixture({ assigneeAgentId: PLATFORM_ASSISTANT_ID });
+  try {
+    const store = projectWorkspaceTestStore(f.store);
+    const projectService = new ProjectApplicationService({ store });
+    const application = new ProjectSessionStartApplicationService({
+      store, coordinator: f.service, providerRegistry: { supports: () => true }
+    });
+    // A previous desktop request persisted the Task before the old decoder failed.
+    await store.markTaskCreationPending(f.task.id, {
+      projectId: f.task.project_id, parentTaskId: null, agentId: PLATFORM_ASSISTANT_ID
+    });
+    await store.recordTaskCreationFailure(f.task.id, { pending: false, code: "INVALID_AGENT_ID" });
+    assert.equal(f.store.getTask(f.task.id).creation_state, "failed");
+    const body = { id: f.task.id, projectId: f.task.project_id, title: f.task.title,
+      mainAgentId: PLATFORM_ASSISTANT_ID, providerId: "codex-app-server", idempotencyKey: f.task.id };
+    const retry = () => new Promise(resolve => {
+      handleEntityHttpRequest({
+        request: { method: "POST", headers: {}, socket: { remoteAddress: "127.0.0.1" },
+          async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(body)); } },
+        url: new URL("http://localhost/desktop/tasks/create"),
+        response: { writeHead(status) { this.status = status; }, end(json) { resolve({ status: this.status, body: JSON.parse(json) }); } },
+        readSettings: () => ({}), projectService,
+        startProjectSession: command => application.start(command)
+      });
+    });
+    const first = await retry();
+    assert.equal(first.status, 200, first.body.error);
+    const replay = await retry();
+    assert.equal(replay.status, 200, replay.body.error);
+    assert.equal(replay.body.session.id, first.body.session.id);
+    const task = f.store.getTask(f.task.id);
+    assert.equal(task.creation_state, "ready");
+    assert.equal(task.current_session_id, first.body.session.id);
+    assert.equal(task.main_agent_id, PLATFORM_ASSISTANT_ID);
+    assert.equal(f.store.listSessionsByTask(task.id).length, 1);
+    assert.equal(f.store.getSession(task.current_session_id).sessionKind, "worker");
+    assert.equal(f.store.sessionHasCapability(task.current_session_id, "platform.manage"), false);
+    assert.equal(f.calls.prepare, 1);
+    assert.equal(f.calls.create, 1);
+    assert.equal(f.calls.activate, 0);
+
+    const sessionId = task.current_session_id;
+    const binding = f.store.getLogicalSessionByLegacySessionId(sessionId).activeBinding;
+    const images = [{ managedPath: "chat-resources/sessions/worker/images/example.png" }];
+    const message = { sessionId, binding, agentId: task.main_agent_id, messageId: "message:first",
+      deliveryId: "delivery:first", text: "Check layout", content: { text: "Check layout", images },
+      source: { type: "desktop" } };
+    assert.equal(f.store.createUserMessageDelivery(message).inserted, true);
+    assert.equal(f.store.createUserMessageDelivery(message).inserted, false);
+    assert.deepEqual(f.store.getSessionItem(sessionId, message.messageId).images, images);
+  } finally { await cleanup(f); }
+});
 
 for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) {
   test(`${providerId}: child startup uses prepared directory directly without inventory inspection`, async () => {
@@ -93,7 +149,7 @@ async function fixture(overrides = {}) {
   const task = (await projectService.createTask({
     ...(parent ? { parentTaskId: parent.id } : {}),
     id: "task:one", projectId: project.id, title: "Authoritative_startup",
-    mainAgentId: agent.agentId
+    mainAgentId: overrides.assigneeAgentId ?? agent.agentId
   }));
   store.createSession({
     id: "provider:source", title: "Source", provider: "codex-app-server",
@@ -116,13 +172,13 @@ async function fixture(overrides = {}) {
     repositoryInventoryVersion: "inventory:one", workspaceResourceVersion: 1,
     createdByStartupOperationId: null, reused: false
   };
-  const createSession = overrides.createSession ?? (async ({ providerId, workspace, model, reasoningLevel, reservedSessionId }) => {
+  const createSession = overrides.createSession ?? (async ({ assigneeAgentId, providerId, workspace, model, reasoningLevel, reservedSessionId }) => {
     overrides.observeSettings?.({ model, reasoningLevel });
     calls.create += 1;
     const nativeID = `provider:worker:${calls.create}`;
     const id = reservedSessionId ?? nativeID;
     store.upsertSession({
-      id, status: "completed", title: task.title, provider: providerId, agentId: agent.agentId,
+      id, status: "completed", title: task.title, provider: providerId, agentId: assigneeAgentId,
       sessionKind: "worker", projectId: project.id, taskId: task.id,
       cwd: workspace.canonicalWorktreePath, deferTaskProjection: true
     });
@@ -132,7 +188,7 @@ async function fixture(overrides = {}) {
       providerId, boundCwd: workspace.canonicalWorktreePath, sessionName: task.title,
       sessionKind: "worker", projectId: project.id
     });
-    core.bindSession({ agentId: agent.agentId, sessionId: id });
+    core.bindSession({ agentId: assigneeAgentId, sessionId: id });
     return store.getSession(id);
   });
   const bindProviderWorkspace = overrides.bindProviderWorkspace ?? (async (input) => {

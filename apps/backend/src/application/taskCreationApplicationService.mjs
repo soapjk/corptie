@@ -1,5 +1,6 @@
 import {isWorkspaceOutcomeUnknown} from "./projectWorkspaceOutcome.mjs";
 import { createHash } from "node:crypto";
+import { decodeTaskAssigneeId } from "../contracts/projectSessionStartCommand.mjs";
 import { resolveTaskCreationDefaults } from "../utils/newSessionDefaults.mjs";
 import { TaskWorktreeHierarchyService } from "./taskWorktreeHierarchyService.mjs";
 
@@ -52,6 +53,9 @@ async function createTaskAndSessionOnce({
     ...taskInput,
     id: taskInput?.id ?? stableTaskId(source, operationKey)
   };
+  if (normalizedTaskInput.mainAgentId != null) {
+    normalizedTaskInput.mainAgentId = decodeTaskAssigneeId(normalizedTaskInput.mainAgentId);
+  }
   let persisted;
   if (normalizedTaskInput.parentTaskId && !(await projectService.store.getTask(normalizedTaskInput.id))) {
     await revalidate();
@@ -86,7 +90,7 @@ async function createTaskAndSessionOnce({
     }
     const agentId = task?.main_agent_id ?? task?.mainAgentId;
     if (!taskId || !agentId) {
-      throw coded("TASK_AGENT_REQUIRED", "Task creation requires an assigned Independent Contributor Agent.", 400);
+      throw coded("TASK_AGENT_REQUIRED", "Task creation requires an assigned role.", 400);
     }
 
     const existingSessionId = task.current_session_id ?? task.currentSessionId;
