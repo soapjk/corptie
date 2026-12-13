@@ -6,13 +6,14 @@ import test from "node:test";
 
 import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
+import { projectWorkspaceTestStore } from "./helpers/projectWorkspaceTestStore.mjs";
 
 async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), "corptie-association-validation-"));
   const store = new CorptieStore({ dbPath: join(directory, "corptie.sqlite"), configPath: join(directory, "settings.json") });
   await store.initialize();
   const contributor = store.createAgent({ id: "agent:contributor", name: "Contributor", role: "independentContributor" });
-  return { directory, store, contributor, service: new ProjectApplicationService({ store }) };
+  return { directory, store, contributor, service: new ProjectApplicationService({ store: projectWorkspaceTestStore(store) }) };
 }
 
 function registerRepository(store, repositoryId) {
@@ -35,7 +36,7 @@ test("Project input exposes only the clean Project schema", async () => {
   const f = await fixture();
   try {
     for (const field of ["idealState", "priority", "targetDate", "workspaceIds", "relatedProjectIds"]) {
-      assert.throws(
+      await assert.rejects(
         () => f.service.createProject({
           name: "Legacy payload", contributorAgentIds: [f.contributor.agentId],
           [field]: field.endsWith("Ids") ? [] : "legacy"
@@ -56,17 +57,17 @@ test("Git repository is an optional capability of a Workspace", async () => {
     const repository = registerRepository(f.store, "repository:scope");
     assert.ok(repository.workspaceId);
     assert.equal(f.store.getWorkspace(repository.workspaceId).kind, "linkedLocal");
-    const project = f.service.createProject({
+    const project = await f.service.createProject({
       name: "Software_Project", profile: "software", workspaceId: repository.workspaceId,
       contributorAgentIds: [f.contributor.agentId]
     });
-    const task = f.service.createTask({
+    const task = await f.service.createTask({
       projectId: project.id, title: "Valid_task",
       mainAgentId: f.contributor.agentId
     });
     assert.equal("main_workspace_id" in task, false);
     assert.equal(f.store.getTaskWorkspaceContext(task).repository.id, repository.id);
-    assert.throws(
+    await assert.rejects(
       () => f.service.createTask({ projectId: project.id, title: "Foreign_repository", mainWorkspaceId: "repository:other" }),
       { code: "UNKNOWN_FIELD", field: "mainWorkspaceId" }
     );
@@ -80,13 +81,13 @@ test("Project contributor associations remain available and in scope", async () 
   const f = await fixture();
   try {
     const assistant = f.store.createAgent({ name: "Assistant", role: "assistant" });
-    const legacyRoleProject = f.service.createProject({
+    const legacyRoleProject = await f.service.createProject({
       name: "Legacy_role_contributor", contributorAgentIds: [assistant.agentId]
     });
     assert.deepEqual(legacyRoleProject.contributorAgentIds, [assistant.agentId]);
-    const project = f.service.createProject({ name: "Scoped", contributorAgentIds: [f.contributor.agentId] });
-    f.service.createTask({ projectId: project.id, title: "Owned_task", mainAgentId: f.contributor.agentId });
-    assert.throws(
+    const project = await f.service.createProject({ name: "Scoped", contributorAgentIds: [f.contributor.agentId] });
+    await f.service.createTask({ projectId: project.id, title: "Owned_task", mainAgentId: f.contributor.agentId });
+    await assert.rejects(
       () => f.service.updateProject(project.id, { contributorAgentIds: [] }),
       { code: "PROJECT_SCOPE_CONFLICT", field: "contributorAgentIds" }
     );

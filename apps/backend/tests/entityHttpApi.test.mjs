@@ -1693,7 +1693,7 @@ test("Task revision HTTP atomically snapshots the previous problem definition", 
       title: "First_problem"});
     services.store.createSession({
       id: "session:task-revision-http",
-      title: "Task worker",
+      title: task.title,
       sessionKind: "worker",
       projectId: project.id,
       taskId: task.id

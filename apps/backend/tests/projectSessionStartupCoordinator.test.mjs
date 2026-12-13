@@ -614,15 +614,16 @@ test("restart recovery dispatches a ready receipt whose initial Turn was not dur
       [ready.receipt.startupOperationId]
     );
     assert.equal((await f.service.recoverInterruptedStarts()), 1);
-    await new Promise((resolve) => setImmediate(resolve));
-    for (let attempt = 0; attempt < 20 && f.calls.activate < 2; attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
+    // Provider activation precedes the asynchronous commit of the receipt.
+    const turnState = () => f.store.selectOne(
+      "SELECT initial_turn_state FROM project_session_startup_operations WHERE startup_operation_id=?",
+      [ready.receipt.startupOperationId]
+    ).initial_turn_state;
+    for (let attempt = 0; attempt < 100 && turnState() !== "accepted"; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
     }
     assert.equal(f.calls.activate, 2);
-    assert.equal(
-      f.store.selectOne("SELECT initial_turn_state FROM project_session_startup_operations").initial_turn_state,
-      "accepted"
-    );
+    assert.equal(turnState(), "accepted");
   } finally { await cleanup(f); }
 });
 

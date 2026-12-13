@@ -128,7 +128,7 @@ test("platform operations are denied to user Agents and use product services for
     const taskCreateCalls = [];
     let providerReadCount = 0;
     const service = new PlatformOperationService({
-      store,
+      store: projectWorkspaceTestStore(store),
       projectService,
       sessionService: {
         listSessions: () => [],
@@ -238,7 +238,7 @@ test("platform operations are denied to user Agents and use product services for
           patch: { acceptanceCriteria: [] }
         }
       }),
-      { code: "INVALID_FIELD_TYPE", field: "acceptanceCriteria" }
+      { code: "UNKNOWN_FIELD", field: "acceptanceCriteria" }
     );
     assert.deepEqual(
       entityEvents.map((event) => event.type),
