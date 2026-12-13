@@ -241,7 +241,7 @@ export class ClientDeviceGateway {
       const inventory = /^\/client\/v1\/(projects|tasks|sessions)$/.exec(path);
       const taskHierarchy = /^\/client\/v1\/projects\/([^/]+)\/task-hierarchy$/.exec(path);
       const sessionHierarchy = /^\/client\/v1\/projects\/([^/]+)\/session-hierarchy$/.exec(path);
-      const sessionArtifacts = /^\/client\/v1\/sessions\/[^/]+\/artifacts(?:\/[^/]+\/publish)?$/.test(path);
+      const sessionArtifacts = /^\/client\/v1\/(?:tasks|sessions)\/[^/]+\/artifacts(?:\/[^/]+\/publish)?$/.test(path);
       const discussion = /^\/client\/v1\/projects\/([^/]+)\/discussion$/.exec(path);
       const deletionOperation = /^\/client\/v1\/task-deletion-operations\/([^/]+)$/.exec(path);
       const taskEntity = /^\/client\/v1\/tasks\/([^/]+)\/(management|deletion|update|archive|restart|delete)$/.exec(path);
@@ -433,7 +433,7 @@ export class ClientDeviceGateway {
         if (id === "projects" && !resource[2] && request.method === "GET") return reply(response, 200, await this.resourceAPI.projects(url.searchParams));
         if (!id && request.method === "GET") return reply(response, 200, await this.resourceAPI.list(url.searchParams));
         if (!id && request.method === "POST") return reply(response, 201, await this.resourceAPI.create(resourceIdentity, await body(request, 262144)));
-        if (id && !resource[2] && request.method === "GET") return reply(response, 200, await this.resourceAPI.detail(identity, id, url.searchParams.has("version") ? Number(url.searchParams.get("version")) : null));
+        if (id && !resource[2] && request.method === "GET") return reply(response, 200, await this.resourceAPI.detail(identity, id, url.searchParams.has("version") ? Number(url.searchParams.get("version")) : null, url.searchParams));
         if (id && resource[2] === "read" && request.method === "GET") return reply(response, 200, await this.resourceAPI.read(resourceIdentity, id, url.searchParams));
         if (id && resource[2] === "commands" && request.method === "POST") {
           const input = await body(request, 262144);
@@ -829,7 +829,7 @@ export class ClientDeviceGateway {
           this.authenticateRequest(request);
           response.writeHead(200, { "content-type": image.contentType, "content-length": image.byteLength,
             ...(url.searchParams.get("variant") === "preview" ? { "x-corptie-image-variant": "preview" } : {}),
-            "cache-control": "private, max-age=31536000, immutable", "x-content-type-options": "nosniff" });
+            "cache-control": url.searchParams.has("referenceId") || url.searchParams.get("path")?.includes("/references/") ? "private, no-store" : "private, max-age=31536000, immutable", "x-content-type-options": "nosniff" });
           return response.end(image.data);
         }
         if (conversation[2] === "images") throw deviceError("ROUTE_NOT_AVAILABLE", 404);

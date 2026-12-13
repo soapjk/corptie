@@ -1,6 +1,9 @@
 import { currentDetailScope } from "./detailRequestScope.mjs";
 import { deviceError, pairedDeviceActor } from "./clientDeviceAuthority.mjs";
 import { executeClientCommand } from "./clientEntityCommands.mjs";
+import { clientCommandPrincipalKey } from "./clientCommandPrincipal.mjs";
+import { inspectorArtifactReceipt, inspectorArtifactTarget } from "./clientInspectorFiles.mjs";
+import { publicArtifactResult } from "./attachmentPin.mjs";
 
 const ACTION_FIELDS = {
   "abilities.update": ["expectedResourceVersion", "kind", "id", "disabled", "reset"],
@@ -79,22 +82,20 @@ export class ClientInspectorAPI {
     if (focusTasks) sections.focusTasks = focusTasks;
     return { schemaVersion: 1, sessionId: id, resolvedSessionId: sessionId, ...details,
       summary: session.summary ?? null,
-      environment: { provider: session.external?.provider ?? null, agentId: session.agentId ?? null,
+      environment: { logicalSessionId: scope.logicalSessionId, provider: session.external?.provider ?? null, agentId: session.agentId ?? null,
         cwd: session.external?.cwd ?? null, routingVersion: scope.routingVersion ?? null },
       sections, errors };
   }
   async artifactPage(scope, offset) {
     const { task, projectId, context } = scope;
-    const options = { limit: 20, offset, currentProjectOnly: true };
-    const sourceAware = (task || !projectId) && this.artifacts.listForSession;
-    const rows = sourceAware ? await this.artifacts.listForSession(context, scope.sessionId, task?.id ?? null, { ...options, limit: 21 }) : null;
-    const items = rows ? rows.slice(0, 20) : task ? await this.artifacts.listForTask(context, task.id, options) : await this.artifacts.list(context, options);
-    const total = rows ? offset + items.length + Number(rows.length > 20) : task ? await this.databaseStore.countArtifactsReferencedByTask(task.id) : await this.databaseStore.countArtifactsByProject(projectId);
-    const projected = items.map(item => ({ ...item,
-      versions: (item.versions ?? []).map(({ storageKey, ...version }) => version),
-      audit: (item.audit ?? []).slice(0, 30)
-    }));
-    return { items: projected, hasMore: offset + items.length < total, nextOffset: offset + items.length < total ? offset + items.length : null };
+    const options = { limit: 21, offset, currentProjectOnly: true, logicalSessionId: scope.logicalSessionId };
+    const sessionOnly = task || scope.session?.sessionKind === "worker" || !projectId;
+    const rows = sessionOnly && this.artifacts.listForSession
+      ? await this.artifacts.listForSession(context, scope.sessionId, scope.historicalTaskId ?? task?.id ?? null, options)
+      : task ? await this.artifacts.listForTask(context, task.id, options)
+      : sessionOnly && projectId ? [] : await this.artifacts.list(context, options);
+    const items = rows.slice(0, 20).map(item => publicArtifactResult({ ...item, audit: (item.audit ?? []).slice(0, 30) }));
+    return { items, hasMore: rows.length > 20, nextOffset: rows.length > 20 ? offset + items.length : null };
   }
   memoryPage(scope, cursor = undefined) {
     return this.databaseStore.readClientInspectorMemoryPage(databaseScope(scope), cursor ?? null);
@@ -124,9 +125,11 @@ export class ClientInspectorAPI {
     }
     if (resource === "memories") return this.memoryPage(scope, input.cursor);
     if (resource === "artifact") {
-      await this.databaseStore.readClientInspectorArtifact(databaseScope(scope), input.id);
+      // Explicit pins are authorized in the existing joined grant query. A
+      // legacy unpinned request must prove ownership before creating a read grant.
+      if (input.referenceId == null) await this.artifact(scope, input.id);
       if (!/^[A-Za-z0-9_-]{8,128}$/.test(input.readId ?? "")) throw deviceError("INVALID_READ_ID", 400);
-      return this.artifacts.get(scope.context, input.id, {
+      return this.artifacts.get(this.artifactReadContext(scope), input.id, {
         version: input.version, contentHash: input.contentHash, referenceId: input.referenceId,
         offset: input.offset, limit: 65536, turnExecutionId: `device-inspector:${identity.deviceId}:${input.readId}`
       });
@@ -144,6 +147,11 @@ export class ClientInspectorAPI {
       return this.inspectTaskWorktree(scope.task.id);
     }
     throw deviceError("ROUTE_NOT_AVAILABLE", 404);
+  }
+  artifactReadContext(scope) {
+    const imageViewer = { sessionId: scope.sessionId, projectId: scope.projectId, routingVersion: scope.routingVersion,
+      logicalSessionId: scope.routingVersion == null && scope.logicalSessionId === scope.sessionId ? null : scope.logicalSessionId };
+    return { ...scope.context, imageViewer };
   }
   artifact(scope, id) {
     if (this.databaseStore) return this.databaseStore.readClientInspectorArtifact(databaseScope(scope), id);
@@ -166,11 +174,26 @@ export class ClientInspectorAPI {
     return this.readScope(sessionId, identity).then(scope => executeClientCommand(api, identity, revalidate, {
       kind: `inspector:${input.action}`, entityId: scope.sessionId, requestId: input.requestId,
       fields: input.fields, uncertainCode: "INSPECTOR_OUTCOME_UNCERTAIN",
-      run: async fingerprint => this.perform(await this.readScope(sessionId, identity), input.action, input.fields, fingerprint)
+      run: async fingerprint => {
+        const current = await this.readScope(sessionId, identity);
+        if (input.action.startsWith("artifact.")) {
+          if (current.logicalSessionId !== scope.logicalSessionId || current.sessionId !== scope.sessionId
+              || current.projectId !== scope.projectId || current.routingVersion !== scope.routingVersion)
+            throw deviceError("DETAIL_SCOPE_CHANGED", 409);
+          if (revalidate) current.context.revalidateUser = async () => {
+            if (clientCommandPrincipalKey(await revalidate()) !== clientCommandPrincipalKey(identity))
+              throw deviceError("INVALID_CREDENTIAL", 401);
+          };
+        }
+        return this.perform(current, input.action, input.fields, fingerprint);
+      }
     }));
   }
   async perform(scope, action, fields, fingerprint) {
-    const { sessionId, context, task } = scope;
+    const { sessionId, task } = scope;
+    const context = action.startsWith("artifact.") ? { ...scope.context, inspectorOwner: {
+      logicalSessionId: scope.logicalSessionId, sessionId, routingVersion: scope.routingVersion
+    } } : scope.context;
     switch (action) {
       case "abilities.update": {
         if (!this.abilities) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
@@ -179,7 +202,7 @@ export class ClientInspectorAPI {
         return receipt;
       }
       case "worktree.autoFollow": return this.setWorktreeAutoFollow(sessionId, fields);
-      case "reference.import": case "artifact.import": return this.importFile(scope, action, fields);
+      case "reference.import": case "artifact.import": return this.importFile({ ...scope, context }, action, fields, fingerprint);
       case "reference.create": return this.references.create(sessionId, fields.targetType === "session"
         ? { ...fields, targetId: (await this.databaseStore.readClientInspectorScope(fields.targetId, scope.actor.id)).sessionId } : fields);
       case "reference.update": {
@@ -196,41 +219,35 @@ export class ClientInspectorAPI {
         if (!scope.projectId) throw deviceError("PROJECT_REQUIRED", 409);
         if (fields.versionPolicy && !["fixed", "latest_approved"].includes(fields.versionPolicy)) throw deviceError("INVALID_VERSION_POLICY", 400);
         if (fields.relation && !["implementation_spec", "security_requirement", "test_plan", "research_evidence", "handoff", "acceptance_evidence"].includes(fields.relation)) throw deviceError("INVALID_ARTIFACT_RELATION", 400);
-        const artifact = await this.artifacts.create(context, { ...fields,
-          visibility: task ? "task_private" : "project_private", boundTaskId: task?.id });
-        if (task) {
-          try { await this.artifacts.createReference(context, artifact.artifactId, {
-            taskId: task.id, relation: fields.relation ?? "implementation_spec", required: fields.required === true, versionPolicy: fields.versionPolicy ?? "fixed"
-          }); } catch { throw deviceError("ARTIFACT_CREATED_REFERENCE_UNCERTAIN", 500); }
-        }
-        return { artifactId: artifact.artifactId };
+        const artifact = await this.artifacts.create(context, { ...fields, ...inspectorArtifactTarget(scope, fingerprint) });
+        return inspectorArtifactReceipt(artifact);
       }
       case "artifact.publish": {
-        const artifact = await this.databaseStore.readClientInspectorArtifact(databaseScope(scope), fields.id);
-        if (task && artifact.visibility === "task_private" && artifact.boundTaskId === task.id) {
-          return this.artifacts.publishAndRepin(context, fields.id,
-            { ...fields, taskId: task.id, idempotencyKey: fingerprint });
+        const artifact = await this.artifact(scope, fields.id);
+        if (artifact.visibility === "session_private" && artifact.boundSessionId === sessionId) {
+          if (typeof fields.referenceId !== "string" || !fields.referenceId.trim()) throw deviceError("ARTIFACT_REFERENCE_REQUIRED", 400);
+          const result = await this.artifacts.publishAndRepin(context, fields.id, { ...fields, sessionId,
+            logicalSessionId: scope.logicalSessionId, idempotencyKey: fingerprint });
+          return inspectorArtifactReceipt({ ...result, version: result.pinnedVersion });
         }
-        if (task && artifact.scope !== "project") throw deviceError("ARTIFACT_READ_ONLY", 409);
-        return this.artifacts.publishVersion(context, fields.id, fields);
+        if (artifact.scope !== "project") throw deviceError("ARTIFACT_READ_ONLY", 409);
+        return publicArtifactResult(await this.artifacts.publishVersion(context, fields.id, fields));
       }
       case "artifact.reference": {
-        await this.databaseStore.readClientInspectorArtifact(databaseScope(scope), fields.id);
-        if (!task) throw deviceError("TASK_REQUIRED", 409);
-        return this.artifacts.createReference(context, fields.id, { ...fields, taskId: task.id, versionPolicy: "fixed" });
+        if (!scope.logicalSessionId) throw deviceError("LOGICAL_SESSION_ID_REQUIRED", 409);
+        return this.artifacts.createReference(context, fields.id, { ...fields, logicalSessionId: scope.logicalSessionId,
+          versionPolicy: "fixed", reuseExisting: true });
       }
       case "artifact.acknowledge": case "artifact.unreference": {
-        const reference = await this.databaseStore.getArtifactReference(fields.id);
-        if (!reference || reference.projectId !== scope.projectId || reference.taskId !== task?.id) throw deviceError("REFERENCE_NOT_FOUND", 404);
         if (fields.confirmed !== true) throw deviceError("CONFIRMATION_REQUIRED", 409);
+        // Recheck the audience alongside the mutation, not in a separate lookup.
         return action === "artifact.acknowledge" ? this.artifacts.acknowledgePendingReference(context, fields.id)
-          : this.artifacts.revokeReference(context, fields.id, fields.reason);
+          : this.artifacts.revokeReference(context, fields.id, fields.reason ?? "user");
       }
       case "artifact.supersede": case "artifact.revoke": {
-        await this.databaseStore.readClientInspectorArtifact(databaseScope(scope), fields.id);
         if (fields.confirmed !== true) throw deviceError("CONFIRMATION_REQUIRED", 409);
-        return action === "artifact.supersede" ? this.artifacts.supersede(context, fields.id)
-          : this.artifacts.revokeArtifact(context, fields.id, fields.reason);
+        return publicArtifactResult(await (action === "artifact.supersede" ? this.artifacts.supersede(context, fields.id)
+          : this.artifacts.revokeArtifact(context, fields.id, fields.reason ?? "user")));
       }
       case "provider.switch": {
         if (fields.confirmed !== true) throw deviceError("CONFIRMATION_REQUIRED", 409);

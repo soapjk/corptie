@@ -1,3 +1,4 @@
+import { publicArtifactResult } from "./attachmentPin.mjs";
 import { logHttpFailure, logError } from "../utils/errorDiagnostics.mjs";
 import { ClientResourceAPI } from "./clientResourceAPI.mjs";
 import { handleSessionArtifactHttp } from './sessionArtifactHttp.mjs';
@@ -20,16 +21,20 @@ export function handleArtifactHttpRequest({ request, response, url, service, req
   Promise.resolve().then(async () => {
     if (await handleSessionArtifactHttp({ request, response, url, service, writesAllowed,
       actorId: 'macos-local-user', revalidate: () => desktopUserIdentity(request), readJson, sendJson })) return;
+    desktopUserIdentity(request);
+    if (!writesAllowed && request.method !== "GET") throw httpError("DEVELOPMENT_PREVIEW_READ_ONLY", "Read-only device.", 403);
+    if (["version", "referenceId", "contentHash", "hash"].some(key => url.searchParams.getAll(key).length > 1))
+      throw httpError("ARTIFACT_INVALID_QUERY", "Duplicate attachment selector.", 400);
     if (path === "/resources" || path.startsWith("/resources/")) {
       const api = new ClientResourceAPI({ store: service.store, artifacts: service, writesAllowed });
-      const identity = { deviceId: "local-macos" };
+      const identity = { deviceId: "local-macos", revalidate: () => desktopUserIdentity(request) };
       if (path === "/resources" && request.method === "GET") return sendJson(response, 200, await api.list(url.searchParams));
       if (path === "/resources" && request.method === "POST") return sendJson(response, 201, await api.create(identity, await readJson(request)));
       if (path === "/resources/projects" && request.method === "GET") return sendJson(response, 200, await api.projects(url.searchParams));
       const match = path.match(/^\/resources\/([^/]+)(?:\/(read|commands))?$/);
       if (!match) throw httpError("RESOURCE_ROUTE_NOT_FOUND", "Not found", 404);
       const id = decodeURIComponent(match[1]);
-      if (!match[2] && request.method === "GET") return sendJson(response, 200, await api.detail(identity, id, numberParam(url, "version")));
+      if (!match[2] && request.method === "GET") return sendJson(response, 200, await api.detail(identity, id, numberParam(url, "version"), url.searchParams));
       if (match[2] === "read" && request.method === "GET") return sendJson(response, 200, await api.read(identity, id, url.searchParams));
       if (match[2] === "commands" && request.method === "POST") return sendJson(response, 200, await api.command(identity, id, await readJson(request)));
       throw httpError("RESOURCE_METHOD_INVALID", "Method not allowed", 405);
@@ -68,45 +73,19 @@ export function handleArtifactHttpRequest({ request, response, url, service, req
       }
       if (request.method === "POST") {
         const input = await readJson(request);
+        // Owner is a target, never the authenticated actor. Only creation
+        // accepts this selector. Other mutation routes resolve their own scope.
+        const creation = { ...mapInput(input), logicalSessionId: input.logicalSessionId,
+          relation: input.relation, required: input.required, versionPolicy: input.versionPolicy };
+        if (input.sessionId != null || input.taskId != null || input.referenceId != null
+            || (input.logicalSessionId != null && (input.boundTaskId != null || input.boundSessionId != null))) {
+          throw httpError("ARTIFACT_INVALID_INPUT", "Conflicting attachment selectors.", 400);
+        }
         const artifact = input.importPath
-          ? await service.importLocalFile(context, { ...mapInput(input), path: input.importPath })
-          : await service.create(context, mapInput(input));
+          ? await service.importLocalFile(context, { ...creation, path: input.importPath })
+          : await service.create(context, creation);
         return sendJson(response, 201, artifact);
       }
-    }
-
-    const taskList = path.match(/^\/tasks\/([^/]+)\/artifacts$/);
-    if (request.method === "GET" && taskList) {
-      const taskId = decodeURIComponent(taskList[1]);
-      const task = await service.store.getTask(taskId);
-      if (!task) throw httpError("ARTIFACT_TASK_NOT_FOUND", "Task not found.", 404);
-      const context = localContext(task.project_id);
-      const limit = boundedQueryInteger(url, "limit", 1, 200, 100);
-      const offset = boundedQueryInteger(url, "offset", 0, Number.MAX_SAFE_INTEGER, 0);
-      const withTotal = url.searchParams.get("includeTotal") !== "false";
-      const artifacts = await service.listForTask(context, taskId, { limit: withTotal ? limit : limit + 1, offset });
-      if (!withTotal) return sendJson(response, 200, { artifacts: artifacts.slice(0, limit),
-        nextOffset: artifacts.length > limit ? offset + limit : null });
-      const totalCount = await service.store.countArtifactsReferencedByTask(taskId);
-      const nextOffset = offset + artifacts.length < totalCount ? offset + artifacts.length : null;
-      return sendJson(response, 200, { artifacts, totalCount, nextOffset });
-    }
-
-    const taskPublish = path.match(/^\/tasks\/([^/]+)\/artifacts\/([^/]+)\/publish$/);
-    if (request.method === "POST" && taskPublish) {
-      const taskId = decodeURIComponent(taskPublish[1]);
-      const artifactId = decodeURIComponent(taskPublish[2]);
-      const task = await service.store.getTask(taskId);
-      if (!task) throw httpError("ARTIFACT_TASK_NOT_FOUND", "Task not found.", 404);
-      const input = await readJson(request);
-      return sendJson(response, 201, await service.publishAndRepin(
-        localContext(task.project_id), artifactId,
-        { ...mapInput(input), taskId, referenceId: input.referenceId,
-          expectedResourceVersion: input.expectedResourceVersion,
-          expectedPinnedVersion: input.expectedPinnedVersion,
-          expectedPinnedHash: input.expectedPinnedHash,
-          idempotencyKey: input.idempotencyKey }
-      ));
     }
 
     const artifactMatch = path.match(/^\/artifacts\/([^/]+)$/);
@@ -145,8 +124,9 @@ export function handleArtifactHttpRequest({ request, response, url, service, req
       const artifactId = decodeURIComponent(referencesMatch[1]);
       const artifact = await requiredArtifact(service, artifactId);
       const input = await readJson(request);
+      if (input.taskId != null) throw httpError("LOGICAL_SESSION_ID_REQUIRED", "Use the Session target.", 400);
       return sendJson(response, 201, await service.createReference(localContext(artifact.projectId), artifactId, {
-        taskId: input.taskId, sessionId: input.sessionId, relation: input.relation,
+        logicalSessionId: input.logicalSessionId, sessionId: input.sessionId, relation: input.relation,
         required: input.required, versionPolicy: input.versionPolicy, version: input.version
       }));
     }
@@ -240,6 +220,6 @@ function sendJson(response, statusCode, value) {
   logHttpFailure("artifactHttpApi.response", response, statusCode, value);
   if (response.writableEnded) return;
   response.writeHead(statusCode, { "Content-Type": "application/json; charset=utf-8" });
-  response.end(JSON.stringify(value));
+  response.end(JSON.stringify(publicArtifactResult(value)));
 }
 function readJson(request) { return new Promise((resolve, reject) => { const chunks = []; let length = 0; request.on("data", (chunk) => { length += chunk.length; if (length > 16 * 1024 * 1024) { reject(httpError("ARTIFACT_REQUEST_TOO_LARGE", "Artifact request exceeds 16 MiB.", 413)); request.destroy(); return; } chunks.push(chunk); }); request.on("end", () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {}); } catch { reject(httpError("ARTIFACT_INVALID_JSON", "Invalid JSON body.", 400)); } }); request.on("error", reject); }); }

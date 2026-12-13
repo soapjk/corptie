@@ -41,6 +41,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
     @State private var allArtifacts = false
     @State private var moreArtifacts: [ClientInspectorValue] = []
     @State private var nextArtifactOffset: ClientInspectorValue?
+    @State private var artifactGeneration = 0
     @State private var loadingMore = false
     @State private var importing = false
     @State private var importAsArtifact = false
@@ -100,10 +101,16 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                         openResources: { resourceManagementPresented = true })
                 } else { nativeManagementContent }
             } checklist: {
-                if workspace.selection == sessionID, let taskID = store.snapshot?.taskId {
-                    let plan = workspace.latestConversationChecklist.flatMap { $0.taskId == taskID ? $0 : nil }
+                if workspace.selection == sessionID, store.snapshot?.sessionId == sessionID {
+                    let owner = workspace.detailSession(sessionID)?.logicalSessionId
+                    let plan = workspace.latestConversationChecklist.flatMap {
+                        $0.matchesChecklistOwner(logicalSessionID: owner, historicalTaskID: store.snapshot?.taskId) ? $0 : nil
+                    }
                     ConversationDetailChecklist(plan: plan, failed: false) { plan in
-                        TaskExecutionChecklist(plan: plan, columns: 1, canEdit: store.connected && !locked) { command in
+                        TaskExecutionChecklist(plan: plan, columns: 1,
+                            canEdit: store.connected && !locked && workspace.canEditChecklist(plan, in: sessionID),
+                            openAssignment: workspace.openChecklistAssignment) { command in
+                            guard workspace.canEditChecklist(plan, in: sessionID) else { throw ClientConnectionError.invalidResponse }
                             _ = try await ClientExecutionChecklistAPI(transport: try await connection.transport(),
                                 route: .pairedDevice).update(logicalSessionID: plan.logicalSessionId, command: command)
                         }
@@ -144,10 +151,11 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
             }
             Button("取消", role: .cancel) { confirmation = nil }
         }
-        .onChange(of: section("artifacts")) { _, _ in moreArtifacts = []; nextArtifactOffset = nil }
+        .onChange(of: section("artifacts")) { _, _ in resetArtifactPages() }
+        .onChange(of: workspace.detailSession(sessionID)?.logicalSessionId) { _, _ in resetArtifactPages() }
         .onChange(of: section("memories")) { _, _ in moreMemories = []; nextMemoryCursor = nil }
-        .onChange(of: sessionID) { _, _ in recallsExpanded = false; retireReferenceEditors() }
-        .onChange(of: store.connected) { _, connected in if !connected { retireReferenceEditors() } }
+        .onChange(of: sessionID) { _, _ in recallsExpanded = false; resetArtifactPages(); retireReferenceEditors() }
+        .onChange(of: store.connected) { _, connected in if !connected { resetArtifactPages(); retireReferenceEditors() } }
         .onChange(of: store.snapshot?.taskId) { _, _ in retireReferenceEditors() }
         .onChange(of: store.snapshot?.projectId) { _, _ in retireReferenceEditors() }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { result in
@@ -344,18 +352,18 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
         }) {
             ForEach(allArtifacts ? values : Array(values.prefix(2)), id: \.inspectorID) { artifact in
                 let references = artifact["references"].items.filter { $0["revokedAt"] == .null }
+                let focus = ConversationInspectorPolicy.artifactFocus(artifact,
+                    logicalID: workspace.detailSession(sessionID)?.logicalSessionId, sessionID: sessionID)
                 Button {
-                    let parameters = artifactReadParameters(artifact, taskID: store.snapshot?.taskId)
-                    NotificationCenter.default.post(name: .corptieOpenResource, object: ClientResourceFocus(id: artifact["artifactId"].text ?? "",
-                        version: parameters["version"]?.number.map(Int.init), hash: parameters["contentHash"]?.text, projectId: artifact["projectId"].text ?? ""))
+                    if let focus { NotificationCenter.default.post(name: .corptieOpenResource, object: focus) }
                 } label: {
                     ConversationArtifactRow(title: artifact["title"].text ?? "Artifact",
                         summary: artifact["summary"].text ?? "", visibility: artifact["visibility"].text ?? "",
-                        version: Int(artifactReadParameters(artifact, taskID: store.snapshot?.taskId)["version"]?.number ?? 1),
+                        version: focus?.version ?? 1,
                         revoked: artifact["status"].text == "revoked",
                         required: references.contains { $0["required"].flag },
                         pendingVersion: references.contains { $0["pendingVersion"] != .null })
-                }.buttonStyle(.plain)
+                }.buttonStyle(.plain).disabled(focus == nil)
             }
             if allArtifacts, let offset = (nextArtifactOffset ?? section("artifacts")["nextOffset"]).number {
                 Button("加载更多 Artifact") { Task { await loadMoreArtifacts(offset) } }.disabled(loadingMore)
@@ -365,7 +373,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
     private func createArtifact() {
         editor = .init(title: "创建 Artifact", action: "artifact.create", fields: ["mimeType": .string("text/markdown")],
             inputs: [.init(key: "title", label: "标题"), .init(key: "summary", label: "摘要"), .init(key: "content", label: "正文", multiline: true)])
-        if store.snapshot?.taskId != nil {
+        if kind == .task {
             editor?.fields["relation"] = .string("implementation_spec")
             editor?.fields["required"] = .bool(false)
             editor?.fields["versionPolicy"] = .string("fixed")
@@ -375,14 +383,41 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                 .init(key: "versionPolicy", label: "版本策略", choices: [("fixed", "固定版本"), ("latest_approved", "最新已批准版本")])]
         }
     }
+    private func resetArtifactPages() {
+        artifactGeneration &+= 1
+        moreArtifacts = []
+        nextArtifactOffset = nil
+    }
     private func loadMoreArtifacts(_ offset: Double) async {
+        guard !loadingMore, store.connected, store.snapshot?.sessionId == sessionID,
+              let expected = Int(exactly: offset), expected >= 0 else { return }
+        let generation = artifactGeneration
         loadingMore = true; defer { loadingMore = false }
         do {
+            let owner = try ClientSessionOwnershipContract.requireLogicalID(workspace.detailSession(sessionID)?.logicalSessionId)
             let api = ClientInspectorAPI(transport: try await connection.transport())
-            let page = try await api.read(sessionID: sessionID, resource: "artifacts", parameters: ["offset": .number(offset)])
-            guard !Task.isCancelled else { return }
-            moreArtifacts += page["items"].items; nextArtifactOffset = page["nextOffset"]
-        } catch { store.error = PadWorktreeFailure.describe(error, stage: "加载更多 Artifact") }
+            let page = try await api.read(sessionID: owner, resource: "artifacts", parameters: ["offset": .number(offset)])
+            guard !Task.isCancelled, store.connected, generation == artifactGeneration, store.snapshot?.sessionId == sessionID,
+                  workspace.detailSession(sessionID)?.logicalSessionId == owner,
+                  (nextArtifactOffset ?? section("artifacts")["nextOffset"]).number == offset else { return }
+            let next = page["nextOffset"].number.flatMap { Int(exactly: $0) }
+            guard page["hasMore"].flag == (next != nil), next.map({ $0 > expected }) ?? true else {
+                throw ClientConnectionError.invalidResponse
+            }
+            var seen = Set((section("artifacts")["items"].items + moreArtifacts).compactMap { $0["artifactId"].text })
+            moreArtifacts += page["items"].items.filter { item in
+                guard let id = item["artifactId"].text, !id.isEmpty else { return false }
+                return seen.insert(id).inserted
+            }
+            nextArtifactOffset = page["nextOffset"]
+        } catch is CancellationError { }
+        catch {
+            guard generation == artifactGeneration, store.connected else { return }
+            if let failure = error as? ClientServiceFailure, [401, 403, 404, 410].contains(failure.statusCode) {
+                resetArtifactPages()
+            }
+            store.error = PadWorktreeFailure.describe(error, stage: "加载更多 Artifact")
+        }
     }
 
     private var memories: some View {
@@ -628,15 +663,5 @@ extension ClientInspectorValue {
         for key in ["referenceId", "artifactId", "id", "taskId"] { if let value = self[key].text { return value } }
         return "unknown"
     }
-}
-func artifactReadParameters(_ artifact: ClientInspectorValue, taskID: String?) -> [String: ClientInspectorValue] {
-    let reference = artifact["references"].items.first { taskID != nil && $0["taskId"].text == taskID && $0["revokedAt"] == .null }
-    let version = ClientInspectorValue.number(Double(ConversationInspectorPolicy.preferredArtifactVersion(
-        pinned: reference?["pinnedVersion"].number.map(Int.init), approved: artifact["approvedVersion"].number.map(Int.init),
-        current: Int(artifact["currentVersion"].number ?? 1))))
-    let hash = reference?["pinnedHash"] ?? artifact["versions"].items.first { $0["version"] == version }?["contentHash"] ?? .null
-    var result: [String: ClientInspectorValue] = ["id": artifact["artifactId"], "version": version, "contentHash": hash]
-    if let reference { result["referenceId"] = reference["referenceId"] }
-    return result
 }
 #endif

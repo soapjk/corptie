@@ -25,6 +25,19 @@ public struct ReliableOutgoingMessage: Codable, Sendable, Identifiable {
     public var sessionSyncVersion: Int?
     public var retryRejectedAt: String?
     public var authoritativeMessageID: String?
+    // Set by resumeFailedMessage only. The immutable payload and the status
+    // sidecar never carry this permission across an app restart.
+    fileprivate var manuallyResumed: Bool?
+
+    public mutating func prepareBindingRetry(_ receipt: ClientCommandReceipt) -> Bool {
+        guard manuallyResumed == true, sessionSyncVersion == 1, submissionStartedAt != nil,
+              receipt.matchesSend(requestID: id, sessionID: sessionID), receipt.status == "rejected",
+              receipt.errorCode == "SESSION_BINDING_CHANGED", !receipt.updatedAt.isEmpty else { return false }
+        manuallyResumed = nil
+        retryRejectedAt = receipt.updatedAt
+        submissionStartedAt = nil
+        return true
+    }
 
     public init(serverID: String, deviceID: String, sessionID: String, displaySessionID: String,
                 text: String, images: [ClientDraftImage] = [], mentions: [ClientDraftMention] = [],
@@ -66,10 +79,14 @@ public actor ReliableMessageOutbox {
         let nextAttemptAt: Date
         let errorCode: String?
         let authoritativeMessageID: String?
+        let submissionStartedAt: Date?
+        let retryRejectedAt: String?
         init(_ message: ReliableOutgoingMessage) {
             state = message.state
             nextAttemptAt = message.nextAttemptAt; errorCode = message.errorCode
             authoritativeMessageID = message.authoritativeMessageID
+            submissionStartedAt = message.submissionStartedAt
+            retryRejectedAt = message.retryRejectedAt
         }
     }
     private let directory: URL
@@ -125,6 +142,7 @@ public actor ReliableMessageOutbox {
         }), message.state == .rejected || message.state == .blocked else { return nil }
         message.state = .waiting
         message.errorCode = nil
+        message.manuallyResumed = true
         try save(message)
         return message
     }
@@ -308,6 +326,8 @@ public actor ReliableMessageOutbox {
                 record.state = status.state
                 record.nextAttemptAt = status.nextAttemptAt; record.errorCode = status.errorCode
                 record.authoritativeMessageID = status.authoritativeMessageID
+                record.submissionStartedAt = status.submissionStartedAt ?? record.submissionStartedAt
+                record.retryRejectedAt = status.retryRejectedAt ?? record.retryRejectedAt
             }
             // Only an explicit user retry may reclaim an interrupted submission.
             // Project this in memory; merely opening the app never rewrites its payload.

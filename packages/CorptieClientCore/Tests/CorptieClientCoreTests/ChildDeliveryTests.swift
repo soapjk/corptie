@@ -5,14 +5,41 @@ import Testing
 struct ChildDeliveryTests {
     @Test func resourceLinksSelectDeliveredVersionsAndDecodeOlderReceipts() throws {
         let hash = String(repeating: "a", count: 64)
-        let fixed = Data(#"{"artifactId":"artifact:child","title":"Report","version":3,"contentHash":"HASH"}"#.replacingOccurrences(of: "HASH", with: hash).utf8)
+        let fixed = Data(#"{"artifactId":"artifact:child","title":"Report","referenceId":"artifact_reference:child","version":3,"contentHash":"HASH"}"#.replacingOccurrences(of: "HASH", with: hash).utf8)
         let current = try JSONDecoder().decode(ClientChildDelivery.Artifact.self, from: fixed)
         #expect(current.focus.version == 3)
         #expect(current.focus.hash == hash)
+        #expect(current.focus.referenceId == "artifact_reference:child")
         let legacy = try JSONDecoder().decode(ClientChildDelivery.Artifact.self,
             from: Data(#"{"artifactId":"artifact:child","title":"Report","version":1}"#.utf8))
         #expect(legacy.focus.version == 1)
         #expect(legacy.focus.hash == nil)
+        #expect(legacy.focus.referenceId == nil)
+    }
+
+    @Test func historicalTaskNavigationIsReadOnlyAndRejectsAnotherOwnerOrAmbiguity() async throws {
+        let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1")!)
+        for paired in [false, true] {
+            for target in ["task:old", "task:other", "ambiguous"] {
+                let api = ClientSessionAPI(transport: BackendTransport(endpoint: endpoint, data: { request in
+                    let url = try #require(request.url)
+                    #expect(url.path == (paired ? "/client/v1" : "") + "/history/tasks/task:old/session")
+                    #expect(request.httpMethod == "GET")
+                    #expect(request.httpBody == nil)
+                    let json = target == "ambiguous" ? #"{"code":"HISTORICAL_SESSION_AMBIGUOUS"}"# :
+                        #"{"schemaVersion":1,"taskId":"\#(target)","logicalSessionId":"logical:one","historicalSessionId":"session:old"}"#
+                    return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: target == "ambiguous" ? 409 : 200,
+                                                           httpVersion: nil, headerFields: nil)!)
+                }, bytes: { _ in throw URLError(.unsupportedURL) }))
+                if target == "task:old" {
+                    let route = try await api.historicalTaskSession(taskID: target, paired: paired)
+                    #expect(route.historicalSessionId == "session:old")
+                    #expect(route.logicalSessionId == "logical:one")
+                } else {
+                    await #expect(throws: (any Error).self) { try await api.historicalTaskSession(taskID: "task:old", paired: paired) }
+                }
+            }
+        }
     }
 
     @Test func bothNativeSurfacesUseUserAcceptanceAndOneStableSubmission() async throws {

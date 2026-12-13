@@ -54,20 +54,21 @@ final class ArtifactTests: XCTestCase {
         XCTAssertEqual(detail.turnBudget.uniqueBytesLimit, 131_072)
     }
 
-    func testCorptieTaskPinnedVersionWinsOverStaleApprovedVersion() throws {
-        let json = #"{"artifactId":"artifact:1","projectId":"project:1","title":"Spec","summary":"","visibility":"task_private","boundTaskId":"task:1","boundSessionId":null,"repositoryLocator":null,"currentVersion":2,"approvedVersion":1,"status":"active","sourceSessionId":null,"sourceEventId":null,"createdByActorId":"session:1","createdAt":"2026-09-01T00:00:00Z","updatedAt":"2026-09-01T00:01:00Z","resourceVersion":2,"versions":[],"references":[{"referenceId":"reference:1","artifactId":"artifact:1","projectId":"project:1","taskId":"task:1","sessionId":null,"relation":"implementation_spec","required":true,"versionPolicy":"fixed","pinnedVersion":2,"pinnedHash":"hash-v2","pendingVersion":null,"pendingHash":null,"authorizedByActorId":"session:1","authorizedAt":"2026-09-01T00:00:00Z","revokedAt":null,"revokedByActorId":null,"revocationReason":null,"resourceVersion":2}],"audit":[],"availableActions":[]}"#.data(using: .utf8)!
+    func testLogicalSessionPinWinsOverStaleTaskAndApprovedVersion() throws {
+        let json = #"{"artifactId":"artifact:1","projectId":"project:1","title":"Spec","summary":"","visibility":"task_private","boundTaskId":"task:1","boundSessionId":null,"repositoryLocator":null,"currentVersion":2,"approvedVersion":1,"status":"active","sourceSessionId":null,"sourceEventId":null,"createdByActorId":"session:1","createdAt":"2026-09-01T00:00:00Z","updatedAt":"2026-09-01T00:01:00Z","resourceVersion":2,"versions":[],"references":[{"referenceId":"reference:1","artifactId":"artifact:1","projectId":"project:1","taskId":"task:1","sessionId":"session:old","logicalSessionId":"logical:current","relation":"implementation_spec","required":true,"versionPolicy":"fixed","pinnedVersion":2,"pinnedHash":"hash-v2","pendingVersion":null,"pendingHash":null,"authorizedByActorId":"session:1","authorizedAt":"2026-09-01T00:00:00Z","revokedAt":null,"revokedByActorId":null,"revocationReason":null,"resourceVersion":2}],"audit":[],"availableActions":[]}"#.data(using: .utf8)!
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let artifact = try decoder.decode(ProjectArtifact.self, from: json)
 
-        XCTAssertEqual(
-            ArtifactVersionSelectionPolicy.preferredVersion(for: artifact, taskId: "task:1"),
-            2
-        )
-        XCTAssertEqual(
-            ArtifactVersionSelectionPolicy.preferredVersion(for: artifact, taskId: nil),
-            1
-        )
+        let focus = ArtifactVersionSelectionPolicy.focus(for: artifact, logicalSessionID: "logical:current")
+        XCTAssertEqual(focus.version, 2)
+        XCTAssertEqual(focus.hash, "hash-v2")
+        XCTAssertEqual(focus.referenceId, "reference:1")
+        for other: String? in ["session:old", "task:1", nil] {
+            let unpinned = ArtifactVersionSelectionPolicy.focus(for: artifact, logicalSessionID: other)
+            XCTAssertEqual(unpinned.version, 1)
+            XCTAssertNil(unpinned.referenceId)
+        }
     }
 
     func testLocalFileReceiptUsesSuggestedMarkdownNameOnlyForDefaultApplicationLookup() throws {

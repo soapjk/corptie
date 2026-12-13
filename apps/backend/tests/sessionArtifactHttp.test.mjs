@@ -12,7 +12,8 @@ function harness(prefix = '') {
       countArtifactsReferencedBySession: () => { throw new Error('unrequested count'); } },
     listForOwnedSession: (_context, resolved, page) => {
       assert.equal(resolved, owner); assert.deepEqual(page, { limit: 2, offset: 0 });
-      return [{ artifactId:'a' },{ artifactId:'b' }];
+      return [{ artifactId:'a', versions:[{ version:2, storageKey:'/private/key' }],
+        audit:[{ action:'created', details:{ idempotencyKey:'private' } }] },{ artifactId:'b' }];
     } }, sendJson: (_response, status, body) => { args.result = { status, body }; } };
   return { args, calls };
 }
@@ -20,7 +21,7 @@ for (const prefix of ['', '/client/v1']) test(`session artifact paging uses one 
   const { args, calls } = harness(prefix);
   assert.equal(await handleSessionArtifactHttp(args), true);
   assert.equal(args.result.body.nextOffset, 1);
-  assert.equal(args.result.body.artifacts.length, 1);
+  assert.deepEqual(args.result.body.artifacts, [{ artifactId:'a', versions:[{ version:2 }], audit:[{ action:'created' }] }]);
   assert.equal(args.result.body.logicalSessionId, owner.logicalSessionId);
   assert.equal(Object.hasOwn(args.result.body,'totalCount'), false);
   assert.equal(calls.filter(Array.isArray).length, 1);
@@ -28,7 +29,8 @@ for (const prefix of ['', '/client/v1']) test(`session artifact paging uses one 
 test('session publish retains resource/reference/idempotency identity and derives target from route', async () => {
   const { args } = harness('/client/v1');
   args.request.method = 'POST'; args.url = new URL('http://local/client/v1/sessions/logical%3Aone/artifacts/resource%3Aa/publish');
-  const input = { referenceId:'ref:a',idempotencyKey:'request-1',content:'draft',expectedResourceVersion:4,expectedPinnedVersion:2 };
+  const input = { referenceId:'ref:a',idempotencyKey:'request-1',content:'draft',expectedResourceVersion:4,
+    expectedPinnedVersion:2,expectedPinnedHash:'a'.repeat(64) };
   args.readJson = () => input;
   args.service.publishAndRepin = (context,id,value) => {
     assert.equal(id,'resource:a'); assert.equal(context.actorId,'user:one');

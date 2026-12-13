@@ -44,10 +44,10 @@ async function runCommand(gateway, identity, frame, authenticate, stopping) {
   // The domain receipt identifiers have a narrower grammar than protocol IDs.
   const requestId = sessionSyncRequestId(commandId);
   if (operation === "send") {
-    const {clientMessageId, createdAt, text, mentions, imageUploadIds} = params;
-    if ((params.retryRejectedAt !== undefined && (typeof params.retryRejectedAt !== "string" || !Number.isFinite(Date.parse(params.retryRejectedAt)))) || !isId(clientMessageId) || Object.keys(params).some(key => !["clientMessageId","createdAt","text","mentions","imageUploadIds","retryRejectedAt"].includes(key))) fail("INVALID_COMMAND");
+    const {clientMessageId, createdAt, text, mentions, imageUploadIds, imagePins} = params;
+    if ((params.retryRejectedAt !== undefined && (typeof params.retryRejectedAt !== "string" || !Number.isFinite(Date.parse(params.retryRejectedAt)))) || !isId(clientMessageId) || Object.keys(params).some(key => !["clientMessageId","createdAt","text","mentions","imageUploadIds","imagePins","retryRejectedAt"].includes(key))) fail("INVALID_COMMAND");
     const result = await api.reliableMessage(identity, sessionId, {
-      schemaVersion: 1, requestId, createdAt: createdAt ?? new Date().toISOString(), text, mentions, imageUploadIds
+      schemaVersion: 1, requestId, createdAt: createdAt ?? new Date().toISOString(), text, mentions, imageUploadIds, ...(imagePins !== undefined && { imagePins })
     }, authenticate, { clientMessageId, createdAt, commandId, retryRejectedAt:params.retryRejectedAt });
     return { messageId: result.messageId, clientMessageId, ...(result.confirmation && { confirmation: result.confirmation }) };
   }

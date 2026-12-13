@@ -110,6 +110,7 @@ export function createArtifactContentDomain(store, service, authority) {
           outcome = run.steps.next(); continue;
         }
         const spec = fileSpec(step), file = files[index++];
+        if (file?.authorityStamp != null && file.authorityStamp !== spec.authorityStamp) fail("ARTIFACT_SESSION_BINDING_INVALID");
         if (!file || spec.artifactId !== file.artifactId || spec.version !== file.version || spec.hash !== file.hash
           || spec.byteLength !== file.byteLength || (spec.sourceStorageKey ?? null) !== (file.sourceStorageKey ?? null)
           || JSON.stringify(spec.pinCheck ?? null) !== JSON.stringify(file.pinCheck ?? null)) fail("ARTIFACT_RESOURCE_VERSION_CONFLICT");
@@ -132,7 +133,7 @@ export function createArtifactContentDomain(store, service, authority) {
     if (step.kind !== "content") fail("ARTIFACT_PHASE_INVALID");
     const [artifactId, version, buffer, title, mime, suppliedOwnership, pinCheck = null] = step.args;
     return { artifact: suppliedOwnership ?? store.getArtifact(artifactId), artifactId, version,
-      hash: buffer.contentHash, byteLength: buffer.byteLength, title, mime, pinCheck };
+      hash: buffer.contentHash, byteLength: buffer.byteLength, title, mime, pinCheck, authorityStamp: step.authorityStamp };
   }
   function allocateFile(request, spec, index) {
     const { artifact, artifactId, version, title, mime, hash, byteLength, sourceStorageKey } = spec;
@@ -141,6 +142,7 @@ export function createArtifactContentDomain(store, service, authority) {
     const storageKey = resolveArtifactVersionStorageKey(store, artifact, version, filename), root = store.layout.artifactsDirectory;
     const file = { operationId: `artifact_content_operation:${request.mutationId}:${index}`, artifactId, version,
       hash, byteLength, storageKey, sourceStorageKey: sourceStorageKey ?? null, pinCheck: spec.pinCheck ?? null,
+      ...(spec.authorityStamp && { authorityStamp: spec.authorityStamp }),
       finalPath: join(root, storageKey), tempPath: join(root, "tmp", `${digest(`${request.mutationId}:${index}`)}.tmp`) };
     store.createArtifactContentOperation({ ...file, contentHash: hash, createdAt: new Date().toISOString() });
     return file;

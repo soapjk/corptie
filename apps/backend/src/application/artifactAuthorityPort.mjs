@@ -6,6 +6,7 @@ export async function artifactAuthorityDTO(input = {}) {
   const { revalidateUser, invocationContext, signal, ...value } = input;
   if (invocation) {
     value.logicalSessionId = invocation.metadata?.logicalSessionId;
+    value.routingVersion = invocation.metadata?.routingVersion ?? value.routingVersion;
     value.providerBindingId = invocation.metadata?.providerBindingId ?? value.providerBindingId;
   }
   return value;

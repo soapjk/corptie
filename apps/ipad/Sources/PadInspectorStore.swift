@@ -118,6 +118,14 @@ final class PadInspectorStore {
     func command(_ action: String, fields: [String: ClientInspectorValue], sessionID: String, connection: PadConnection) async {
         guard connected, !busy, pending == nil, snapshot?.sessionId == sessionID, let authority,
               (try? connection.detailActionScope(sessionID: sessionID, negotiation: .legacy)) == authority else { return }
+        let destination: String
+        if action.hasPrefix("artifact.") {
+            guard let owner = try? ClientSessionOwnershipContract.requireLogicalID(snapshot?.environment["logicalSessionId"].text) else {
+                error = "会话归属需要更新，未提交附件操作。"
+                return
+            }
+            destination = owner
+        } else { destination = sessionID }
         busy = true; error = nil
         let key = scope
         let record = Pending(requestID: UUID().uuidString, sessionID: sessionID, action: action)
@@ -131,7 +139,13 @@ final class PadInspectorStore {
             guard scope == key, connected, (try? connection.detailActionScope(sessionID: sessionID, negotiation: .legacy)) == authority else {
                 throw ClientServiceFailure(statusCode: 401, code: "DETAIL_SCOPE_REVOKED")
             }
-            let receipt = try await api.command(sessionID: sessionID, requestID: record.requestID, action: action, fields: fields)
+            guard !action.hasPrefix("artifact.") || snapshot?.environment["logicalSessionId"].text == destination else {
+                pending = nil
+                defaults.removeObject(forKey: key)
+                error = "会话归属已变更，未提交附件操作。"
+                return
+            }
+            let receipt = try await api.command(sessionID: destination, requestID: record.requestID, action: action, fields: fields)
             finish(receipt, key: key, record: record)
         } catch {
             guard scope == key else { return }

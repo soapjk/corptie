@@ -57,18 +57,33 @@ export function createClientInspectorDatabase(store, coordinationState) {
       return {revision, changes, reset:!rows.length};
     },
     readClientInspectorScope(id, actorId) {
-      const reference = getSessionReferenceData(store, id);
-      if (!reference || reference.session.archived || reference.logical?.archived) throw deviceError("SESSION_NOT_FOUND", 404);
+      // A canonical request uses the ownership lookup instead of resolving
+      // a historical alias. Keep taskId only for matching pre-cutover grants.
+      const canonical = typeof id === "string" && id.startsWith("logical:");
+      const owner = canonical ? store.getSessionOwnership(id) : null;
+      const reference = canonical ? (owner?.historicalSessionId && !owner.deletedAt ? {
+        session: store.getSession(owner.historicalSessionId), logical: owner, sessionId: owner.historicalSessionId
+      } : null) : getSessionReferenceData(store, id);
+      if (!reference?.session || reference.session.archived || reference.session.deletedAt || reference.logical?.archived)
+        throw deviceError("SESSION_NOT_FOUND", 404);
       const { session, logical, sessionId } = reference;
       const task = session.taskId ? store.getTask(session.taskId) : null;
-      const projectId = task?.project_id ?? session.projectId ?? null;
-      return {session, sessionId, logicalSessionId:logical?.logicalSessionId ?? sessionId,
+      const projectId = logical?.projectId ?? session.projectId ?? task?.project_id ?? null;
+      if ((session.projectId && session.projectId !== projectId) || (task && task.project_id !== projectId)
+          || (owner?.taskId && session.taskId && owner.taskId !== session.taskId)
+          || (owner?.projectId && (owner.projectId !== session.projectId || owner.sessionKind !== session.sessionKind)))
+        throw deviceError("DETAIL_SCOPE_CHANGED", 403);
+      return {session, sessionId, logicalSessionId:logical?.logicalSessionId ?? sessionId, historicalTaskId:owner?.taskId ?? session.taskId ?? null,
         routingVersion:logical?.routingVersion ?? null, task, projectId, actor:{type:"user",id:actorId},
         context:{kind:"local_user",actorId,projectId}};
     },
     readClientInspectorArtifact(input, id) {
       const scope = currentScope(store, input), artifact = store.getArtifact(id);
-      if (!artifact || artifact.projectId !== scope.projectId) throw deviceError("ARTIFACT_NOT_FOUND", 404);
+      if (!artifact || artifact.projectId !== scope.projectId || artifact.status === "revoked"
+          || (scope.session.sessionKind !== "projectChat" && artifact.scope !== "project"
+            && !(artifact.scope === "session" && artifact.boundSessionId === scope.sessionId)
+            && !(artifact.scope === "task" && scope.task && artifact.boundTaskId === scope.task.id)))
+        throw deviceError("ARTIFACT_NOT_FOUND", 404);
       return artifact;
     },
     readClientInspectorMemoryAudit(input, id) {

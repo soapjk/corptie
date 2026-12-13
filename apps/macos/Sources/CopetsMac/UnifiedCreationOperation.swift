@@ -192,7 +192,7 @@ final class UnifiedCreationService: UnifiedCreationServing {
             let (data, response) = try await MacCredentialServices.loopbackMessageSender.sendInitialMessage(
                 baseURL: backend.baseURL, sessionID: session.id,
                 logicalSessionID: try ClientSessionOwnershipContract.requireLogicalID(session.logicalSessionId ?? session.external?.logicalSessionId), messageID: input.messageID,
-                deliveryID: input.deliveryID, text: input.text, managedPaths: images.map(\.managedPath), images: localImages)
+                deliveryID: input.deliveryID, text: input.text, managedPaths: images.map(\.managedPath), images: localImages, managedReferences: images)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                 throw BackendError.message(BackendClient.errorMessage(from: data) ?? L10n("发送失败，草稿已保留。"))
             }

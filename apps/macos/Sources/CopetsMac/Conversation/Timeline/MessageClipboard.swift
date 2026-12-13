@@ -33,7 +33,7 @@ enum MessageClipboard {
                 for image in images {
                     try Task.checkCancellation()
                     guard let url = image.displayURL else { throw URLError(.badURL) }
-                    originals.append(try await ChatTimelineImageLoader.shared.data(for: url))
+                    originals.append(try await ChatTimelineImageLoader.shared.data(for: url, pin: image.pin))
                 }
                 let payload = try await Task.detached(priority: .userInitiated) {
                     try encode(text: text, images: originals)

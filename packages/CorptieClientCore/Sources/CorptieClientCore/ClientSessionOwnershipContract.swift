@@ -79,12 +79,34 @@ extension ClientSessionOwnershipContract {
               requestFields: ["action", "startupId", "operationId"], responseFields: ["ClientChildDeliveryStatus", "batchId", "operationId"],
               consumers: ["ClientTaskStartupAPI.deliveryStatus/requestReclamation"]),
         .init(method: "GET", route: "sessions/:logicalSessionId/artifacts",
-              requestFields: ["limit", "offset", "includeTotal"], responseFields: ["artifacts", "nextOffset", "totalCount (only if requested)"],
+              requestFields: ["limit", "offset", "includeTotal"],
+              responseFields: ["schemaVersion", "logicalSessionId", "artifacts", "nextOffset", "totalCount (only if requested)"],
               consumers: ["ArtifactAPIClient.refresh/loadMore"]),
         .init(method: "POST", route: "sessions/:logicalSessionId/artifacts/:artifactId/publish",
-              requestFields: ["version", "referenceId", "idempotencyKey", "content", "mimeType"],
-              responseFields: ["artifact", "version", "reference", "referenceId", "idempotentReplay"],
+              requestFields: ["referenceId", "expectedResourceVersion", "expectedPinnedVersion", "expectedPinnedHash",
+                              "idempotencyKey", "content", "summary", "approvalStatus", "mimeType"],
+              responseFields: ["logicalSessionId", "artifact", "version", "reference", "referenceId", "contentHash", "idempotentReplay"],
               consumers: ["ArtifactAPIClient.publish"]),
+        .init(method: "GET", route: "resources/:artifactId",
+              requestFields: ["version"],
+              responseFields: ["schemaVersion", "resource", "versions[].contentHash", "references[].id", "references[].version",
+                               "references[].hash", "references[].logicalSessionId", "targets[].logicalSessionId", "versionsTruncated", "referencesTruncated"],
+              consumers: ["ClientResourceAPI.detail", "ResourceDetail.loadDetail"]),
+        .init(method: "GET", route: "resources/:artifactId/read",
+              requestFields: ["version", "hash", "offset", "readId"],
+              responseFields: ["artifactId", "version", "contentHash", "mimeType", "content", "encoding", "range", "complete"],
+              consumers: ["ClientResourceAPI.read", "ClientResourceAPI.readImage"]),
+        .init(method: "POST", route: "resources/:artifactId/commands",
+              requestFields: ["action", "expectedRevision", "version", "hash (export/keep/unkeep)", "sessionId (logical owner for reference)",
+                              "referenceId (unreference)", "confirmed (export/unreference)"],
+              responseFields: ["resource detail or export with schemaVersion, fileName, mimeType, dataBase64"],
+              consumers: ["ResourceDetail.command", "ClientResourceAPI.export"]),
+        .init(method: "GET", route: "sessions/:logicalSessionId/resources",
+              requestFields: ["itemId", "path", "variant"], responseFields: ["image bytes for this authored destination"],
+              consumers: ["ClientSessionAPI.messageImage", "ChatTimelineImageLoader", "PadMessageImageStore"]),
+        .init(method: "GET", route: "sessions/:logicalSessionId/images",
+              requestFields: ["path", "variant"], responseFields: ["authorized managed image bytes"],
+              consumers: ["ClientSessionAPI.messageImage", "MacCredentialServices"]),
         .init(method: "GET", route: "history/tasks/:taskId/session", requestFields: [],
               responseFields: ["schemaVersion", "taskId", "logicalSessionId", "historicalSessionId"],
               consumers: ["ClientSessionAPI.historicalTaskSession", "PadConversationInspector resource.open(task)"])
@@ -164,7 +186,10 @@ extension ClientSessionOwnershipContract {
               consumers: ["ConversationChildDelivery", "CoordinationBlockerActions"]),
         .init(method: "GET/POST", route: "sessions/:logicalSessionId/execution-checklist",
               requestFields: ["planId", "ExecutionChecklistCommand (original operationId, item IDs, expectedRevision)"],
-              responseFields: ["checklist.logicalSessionId", "checklist.taskId (historical resource)", "checklist", "writesAllowed"],
+              responseFields: ["logicalSessionId", "checklist.logicalSessionId", "checklist.taskId (historical resource)",
+                               "checklist.planId", "checklist.revision", "checklist.closed", "checklist.steps[].status",
+                               "checklist.steps[].assignment.logicalSessionId", "checklist.steps[].assignment.dispatchId",
+                               "checklist.steps[].assignment.status", "writesAllowed"],
               consumers: ["ClientExecutionChecklistAPI", "TaskExecutionChecklistDetailCard", "PadComposer", "PadInspectorResources", "CorptieMobileApp"]),
         .init(method: "GET", route: "sessions/:logicalSessionId/verification-budgets",
               requestFields: ["instructionId", "before"], responseFields: ["budgets", "ClientVerificationRunPage"],
@@ -196,6 +221,11 @@ extension ClientSessionOwnershipContract {
         "historical navigation": "one authorized history resolver GET per explicit old Task link; zero resolver calls for new commands",
         "creation recovery": "one original operation receipt GET replaces Task startup GET; no new ID mapping query; same retry key",
         "artifact authorization": "existing prepared shared backend diff replaces 3 SELECT with 1 indexed joined SELECT: static -2 reads/+0 writes; not measured",
+        "session artifact list": "sessionArtifactHttp nonempty page excluding transport auth/cache: 7 to 6 reads, no writes. includeTotal=false saves the optional COUNT",
+        "macOS pinned publication": "expectedPinnedHash adds 1 version read in prepare and 1 in commit (+2 reads/+0 writes) plus a file digest when known",
+        "macOS local file": "reuse the detail selection to remove 1 redundant HTTP detail GET per open/reveal/preview. SQL depends on detail and reference count",
+        "protected original": "explicit reopen reruns the authenticated image GET instead of serving a memory hit. In-flight requests still coalesce. SQL depends on the source",
+        "PNG pages": "1 GET per 64 KiB page with the same readId. Client hash verification adds no SQL. The host accounts for each authorized page",
         "screenshot ownership": "target -2 reads/+0 writes, in-transaction binding check retained; migration owner must implement and measure",
         "message referenceId": "target +0 SQL by original message INSERT; migration owner must integrate and measure"
     ]
@@ -207,8 +237,7 @@ extension ClientSessionOwnershipContract {
 // store/repositories/artifactRepository.mjs: getArtifactAuthorizationRecords
 // joins artifact + reference + fixed version, preserving existing row mappers.
 // application/artifactAuthorization.mjs: consumes that joined result and keeps
-// missing/revoked/pin-mismatch outcomes. Audience/hash transaction work remains
-// the migration owner's responsibility.
+// missing/revoked/pin-mismatch outcomes. Reauthorize the same reference after file I/O.
 // store/storeRepositoryDelegates.mjs, store/storeDomainContract.mjs,
 // store/queryCachePolicy.mjs: register the same read method and cache domain.
 // application/artifactService.mjs: createWorkerDatabaseSteps fresh/replay result
@@ -217,10 +246,19 @@ extension ClientSessionOwnershipContract {
 // authorization and idempotent reference replay/conflict cases; NOT executed.
 //
 // Additional wire fields required by consumer code:
-// - Resource read query/export command: contentHash; reject a version/hash
-//   mismatch. ClientResourceAPI validates returned artifactId/version/hash.
-// - Image import result/message image payload: referenceId/artifactId/version/
-//   contentHash retained by ClientImportedImage and LoopbackMessageSender.
+// - GET /resources/:id and /client/v1/resources/:id use version + referenceId.
+//   GET .../:id/read adds hash, offset, readId. POST .../:id/commands export
+//   accepts version, referenceId, hash and expectedRevision. Results carry
+//   artifactId, referenceId, version, contentHash. Explicit pins never fall back
+//   to other grants. Detail includes an explicit active pin within its 100 rows.
+// - SessionSync submit parameters.imagePins aligns 1:1 with imageUploadIds.
+//   Each entry is null for a new upload, otherwise {artifactId, referenceId,
+//   version, contentHash}. Omit for unpinned uploads to retain receipt keys.
+//   Store these fields in the ordinary message on admission and project them
+//   in pages and deltas. Guard the binding and all pins in the deletion SELECT.
+//   Rejected binding resubmission needs a fresh guard before retry.
+// - Native artifact.content reuses the card's grant and checks any supplied
+//   referenceId/contentHash. Public DTOs never carry storage paths or credentials.
 // - Inventory/detail/timeline/creation receipts: logicalSessionId separately
 //   from preserved Task resource IDs, bindingId/routingVersion on Session.
 // - Existing deletion options, titleSessionId and completion intent provenance

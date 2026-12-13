@@ -224,7 +224,7 @@ public struct TaskExecutionChecklist: View {
                         Text("↳ \(assignment.title ?? "子任务") · \(assignmentLabel(assignment.status))")
                             .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
                     }
-                    .disabled(assignment.taskId == nil || assignment.sessionId == nil || openAssignment == nil)
+                    .disabled(assignment.destinationSessionID == nil || openAssignment == nil)
                     .help(assignment.reason ?? assignment.title ?? "子任务")
                 }
                 if let verification = item.verification {
@@ -298,7 +298,7 @@ public struct TaskExecutionChecklist: View {
         switch status { case "completed": "已完成"; case "inProgress": "进行中"; case "blocked": "阻塞"; default: "待开始" }
     }
     private func send(_ command: ExecutionChecklistCommand) {
-        guard !busy else { return }
+        guard canEdit, !isClosed, !busy else { return }
         busy = true; error = nil
         Task {
             var command = command

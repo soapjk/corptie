@@ -1,3 +1,4 @@
+import { attachmentPin, managedImagePin, pinnedImagePath, invalidPin } from "./attachmentPin.mjs";
 import {AsyncLocalStorage} from "node:async_hooks";
 import {messageResourceReference} from "./messageResourceLinks.mjs";
 import { createHash, randomUUID } from "node:crypto";
@@ -98,14 +99,16 @@ export class ChatResourceService {
 
   async #importImage(reference, input) {
     const importId = optionalImportId(input.importId);
-    const expectedDigest = optionalImageDigest(input.sha256);
+    const pin = attachmentPin(input, { strict: true });
+    const expectedDigest = optionalImageDigest(input.sha256) ?? pin?.contentHash;
+    if (pin && pin.contentHash !== expectedDigest) throw invalidPin();
     const relativeDirectory = this.#relativeDirectory(reference);
     // A receipt and its image are published together with a directory rename.
     // Retrying after a lost HTTP response does not need the original draft file.
     const importDirectory = importId == null ? null
       : `${relativeDirectory}/import-${imageDigest(Buffer.from(importId))}`;
     if (importDirectory && expectedDigest) {
-      const existing = await this.#importReceipt(importDirectory, expectedDigest);
+      const existing = await this.#importReceipt(importDirectory, expectedDigest, reference, pin);
       if (existing) return existing;
     }
     const sourcePath = requiredAbsolutePath(input.sourcePath, "sourcePath");
@@ -116,23 +119,25 @@ export class ChatResourceService {
       throw resourceError("CHAT_IMAGE_DIGEST_MISMATCH", "The image changed before it could be imported.", 409);
     }
     if (importDirectory) {
-      const existing = await this.#importReceipt(importDirectory, digest);
+      const existing = await this.#importReceipt(importDirectory, digest, reference, pin);
       if (existing) return existing;
     }
     const header = data.subarray(0, IMAGE_GEOMETRY_HEADER_LIMIT);
     const imageType = detectedImageType(header, extname(source));
     if (!imageType) throw resourceError("CHAT_IMAGE_FORMAT_UNSUPPORTED", "Supported image formats are PNG, JPEG, GIF, WebP, and HEIC.");
     const fileName = importDirectory ? `image.${imageType.extension}` : `${this.idFactory()}.${imageType.extension}`;
-    const managedPath = `${importDirectory ?? relativeDirectory}/${fileName}`;
-    const preservesOriginal = input.preserveOriginal !== false;
+    const managedPath = pin ? pinnedImagePath(relativeDirectory, pin) : `${importDirectory ?? relativeDirectory}/${fileName}`;
+    if (pin) await this.readImage(reference, managedPath, { forSubmission: true });
+    const preservesOriginal = !pin && input.preserveOriginal !== false;
     const image = Object.freeze({
-      managedPath,
+      ...pin, managedPath,
       originalPath: preservesOriginal ? source : null,
       fileName: basename(source),
       mimeType: imageType.mimeType,
       byteLength: data.length,
       ...messageImageGeometry(header)
     });
+    if (pin && !importDirectory) return image;
     const directory = this.#safePath(relativeDirectory);
     await mkdir(directory, { recursive: true, mode: 0o700 });
     if (!importDirectory) {
@@ -142,8 +147,8 @@ export class ChatResourceService {
     const staging = join(directory, `.import-${randomUUID()}.pending`);
     await mkdir(staging, { mode: 0o700 });
     try {
-      await durableWrite(join(staging, fileName), data);
-      await durableWrite(join(staging, "receipt.json"), JSON.stringify({ version: 1, sha256: digest, image }));
+      if (!pin) await durableWrite(join(staging, fileName), data);
+      await durableWrite(join(staging, "receipt.json"), JSON.stringify({ version: pin ? 2 : 1, sha256: digest, image }));
       await syncDirectory(staging);
       try {
         await rename(staging, this.#safePath(importDirectory));
@@ -151,7 +156,7 @@ export class ChatResourceService {
         if (!["EEXIST", "ENOTEMPTY"].includes(error.code)) throw error;
         // Another request/process committed first. It owns both files; never
         // replace or remove its result, even when the contents conflict.
-        const existing = await this.#importReceipt(importDirectory, digest);
+        const existing = await this.#importReceipt(importDirectory, digest, reference, pin);
         if (!existing) throw error;
         return existing;
       }
@@ -162,7 +167,7 @@ export class ChatResourceService {
     }
   }
 
-  async #importReceipt(directory, digest) {
+  async #importReceipt(directory, digest, reference, pin) {
     const path = this.#safePath(directory);
     let receipt;
     try { receipt = JSON.parse(await readFile(join(path, "receipt.json"), "utf8")); }
@@ -170,6 +175,14 @@ export class ChatResourceService {
       if (error.code === "ENOENT") return null;
       if (error instanceof SyntaxError) throw resourceError("CHAT_IMAGE_IMPORT_RECEIPT_INVALID", "The stored image receipt is invalid.", 409);
       throw error;
+    }
+    if (pin || receipt?.version === 2) {
+      if (!pin || receipt?.version !== 2 || receipt.sha256 !== digest || receipt.image?.managedPath !== pinnedImagePath(this.#relativeDirectory(reference), pin)
+          || JSON.stringify(attachmentPin(receipt.image)) !== JSON.stringify(pin)) {
+        throw resourceError("CHAT_IMAGE_IMPORT_CONFLICT", "This import ID identifies another image.", 409);
+      }
+      await this.readImage(reference, receipt.image.managedPath, { forSubmission: true });
+      return Object.freeze(receipt.image);
     }
     if (receipt?.version !== 1 || !/^[a-f0-9]{64}$/.test(receipt.sha256)
         || !receipt.image || typeof receipt.image.managedPath !== "string"
@@ -191,8 +204,31 @@ export class ChatResourceService {
     return Object.freeze(receipt.image);
   }
 
-  async readImage(reference, managedPath) {
+  async readImage(reference, managedPath, { forSubmission = false, expectedPin = null } = {}) {
     this.#assertOwned(reference, managedPath);
+    const pin = managedImagePin(managedPath);
+    if (expectedPin) {
+      const fixed = attachmentPin(expectedPin, { strict: true });
+      if (!fixed || (pin && JSON.stringify(pin) !== JSON.stringify(fixed))) throw invalidPin();
+      if (!pin) {
+        // Old managed-path imports predate virtual paths. A matching file
+        // digest never grants access by itself: verify the active pin too.
+        const old = await this.readImage(reference, managedPath);
+        if (imageDigest(old.data) !== fixed.contentHash) throw invalidPin();
+        return this.readImage(reference, pinnedImagePath(this.#relativeDirectory(reference), fixed), { forSubmission });
+      }
+    }
+    if (pin) {
+      if (!this.artifacts || managedPath !== pinnedImagePath(this.#relativeDirectory(reference), pin))
+        throw resourceError("CHAT_IMAGE_FORBIDDEN", "Image unavailable.", 404);
+      try {
+        return await this.artifacts.readMessageImage({ ...pin, ...messageResourceReference(reference),
+          projectId: reference.metadata?.session?.projectId,
+          forSubmission, forProvider: true });
+      } catch {
+        throw resourceError("CHAT_IMAGE_FORBIDDEN", "Image unavailable.", 404);
+      }
+    }
     const path = this.#safePath(managedPath);
     const info = await stat(path).catch((error) => {
       if (error?.code === "ENOENT") throw resourceError("CHAT_IMAGE_MISSING", "The image file is missing.", 404);
@@ -205,14 +241,39 @@ export class ChatResourceService {
     return { data, path, mimeType: type.mimeType, byteLength: info.size, ...messageImageGeometry(data) };
   }
 
+  // The path is only a locator. Resolve the exact fixed reference before
+  // admission, and again for each subsequent original/preview or dispatch.
+  async bindMessageImages(reference, message) {
+    const images = [];
+    for (const image of message.images) {
+      const pin = attachmentPin(image, { strict: true });
+      if (!pin) { images.push(image); continue; }
+      const managedPath = pinnedImagePath(this.#relativeDirectory(reference), pin);
+      if (image.managedPath !== managedPath) {
+        const original = await this.readImage(reference, image.managedPath);
+        if (imageDigest(original.data) !== pin.contentHash) throw invalidPin();
+      }
+      const stored = await this.readImage(reference, managedPath, { forSubmission: true });
+      images.push({ ...image, managedPath, originalPath: null, ...messageImageGeometry(stored.data) });
+    }
+    return { ...message, images };
+  }
+
   /** Device uploads never supply a filesystem path on the Mac. */
-  async importImageData(reference, data, fileName) {
+  async importImageData(reference, data, fileName, pin = null) {
     if (!Buffer.isBuffer(data) || !data.length || data.length > CHAT_IMAGE_MAX_BYTES) {
       throw resourceError("CHAT_IMAGE_SIZE_INVALID", "Images must be between 1 byte and 20 MB.");
     }
     const type = detectedImageType(data.subarray(0, 32), extname(fileName));
     if (!type) throw resourceError("CHAT_IMAGE_FORMAT_UNSUPPORTED", "Unsupported image format.");
     const directory = this.#relativeDirectory(reference);
+    if (pin) {
+      const fixed = attachmentPin(pin, { strict: true });
+      if (!fixed || imageDigest(data) !== fixed.contentHash) throw invalidPin();
+      const managedPath = pinnedImagePath(directory, fixed);
+      return { ...fixed, managedPath, originalPath: null, fileName: basename(fileName),
+        mimeType: type.mimeType, byteLength: data.length, ...messageImageGeometry(data) };
+    }
     const managedPath = `${directory}/${this.idFactory()}.${type.extension}`;
     await mkdir(join(this.environmentRoot, directory), { recursive: true, mode: 0o700 });
     await writeFile(this.#safePath(managedPath), data, { flag: "wx", mode: 0o600 });
@@ -222,6 +283,7 @@ export class ChatResourceService {
 
   async removeUnsentImage(reference, managedPath) {
     this.#assertOwned(reference, managedPath);
+    if (managedImagePin(managedPath)) return { removed: true }; // The grant belongs to the Artifact.
     await unlink(this.#safePath(managedPath)).catch((error) => {
       if (error?.code !== "ENOENT") throw error;
     });
@@ -276,7 +338,9 @@ export class ChatResourceService {
       if (!cache.has(value.managedPath)) {
         try {
           const image = await this.readImage(source, value.managedPath);
-          const cloned = await this.importImageData(target, image.data, value.fileName ?? basename(value.managedPath));
+          const pin = managedImagePin(value.managedPath) ?? attachmentPin(value, { strict: true });
+          const cloned = await this.importImageData(target, image.data, value.fileName ?? basename(value.managedPath), pin);
+          if (pin) await this.readImage(target, cloned.managedPath);
           cache.set(value.managedPath, cloned.managedPath);
         } catch (error) {
           if (!["CHAT_IMAGE_MISSING", "CHAT_IMAGE_FORBIDDEN"].includes(error.code)) throw error;
@@ -296,7 +360,8 @@ export class ChatResourceService {
 
   async exists(reference, managedPath) {
     try {
-      await access(this.resolveAbsolutePath(reference, managedPath));
+      if (managedImagePin(managedPath)) await this.readImage(reference, managedPath);
+      else await access(this.resolveAbsolutePath(reference, managedPath));
       return true;
     } catch {
       return false;
@@ -322,7 +387,8 @@ export class ChatResourceService {
   #assertOwned(reference, managedPath) {
     const normalized = String(managedPath ?? "").replaceAll("\\", "/");
     const prefix = `${this.#relativeDirectory(reference)}/`;
-    if (!normalized.startsWith(prefix)) {
+    if (!normalized.startsWith(prefix) || normalized !== managedPath
+        || normalized.split("/").some(part => !part || part === "." || part === "..")) {
       throw resourceError("CHAT_IMAGE_FORBIDDEN", "The image does not belong to this Session.", 403);
     }
   }
@@ -340,7 +406,7 @@ export class ChatResourceService {
 // Track an entire public host operation, including its nested file operations.
 // Once admission is paused, already accepted operations may finish; no new
 // import or cleanup can escape the migration/shutdown drain.
-for(const name of ['readMessageResource','importImage','readImage','importImageData','removeUnsentImage',
+for(const name of ['readMessageResource','importImage','readImage','bindMessageImages','importImageData','removeUnsentImage',
   'reclaimSession','reclaimDeletedTask','copyForkMetadata','exists']) {
   const execute=ChatResourceService.prototype[name];
   Object.defineProperty(ChatResourceService.prototype,name,{value:function(...args){

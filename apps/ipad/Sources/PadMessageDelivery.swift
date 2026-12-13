@@ -214,17 +214,22 @@ extension PadWorkspace {
                 guard !Task.isCancelled, deliveryKey(connection) == generation else { return }
                 var existingReceipt: ClientCommandReceipt?
                 if message.submissionStartedAt != nil {
-                    do { existingReceipt = try await api.synchronizedReceipt(commandID: message.id) }
-                    catch let failure as ClientServiceFailure where failure.code == "COMMAND_NOT_FOUND" && message.sessionSyncVersion == 1 {
+                    do {
+                        let prior = try await api.synchronizedReceipt(commandID: message.id)
+                        if !message.prepareBindingRetry(prior) { existingReceipt = prior }
+                    }
+                    catch let failure as ClientServiceFailure where failure.statusCode == 404 && failure.code == "COMMAND_NOT_FOUND" && message.sessionSyncVersion == 1 {
                         // This server has no command with our immutable identity. Submit that same command.
                     }
+                    guard !Task.isCancelled, deliveryKey(connection) == generation else { return }
                 }
                 let receipt: ClientCommandReceipt
                 if let existingReceipt { receipt = existingReceipt } else {
                     let client = await connection.sessionSyncClient()
                     receipt = try await api.sendSynchronized(using: client, sessionID: message.sessionID,
                         commandID: message.id, messageID: message.messageID, createdAt: message.createdAt,
-                        text: message.text, images: message.images, mentions: message.mentions) { @MainActor in
+                        text: message.text, images: message.images, mentions: message.mentions,
+                        retryRejectedAt: message.retryRejectedAt) { @MainActor in
                         try Task.checkCancellation()
                         guard self.deliveryKey(connection) == generation else { throw CancellationError() }
                         message.submissionStartedAt = Date()
@@ -232,8 +237,8 @@ extension PadWorkspace {
                     }
                 }
                 guard !Task.isCancelled, deliveryKey(connection) == generation else { return }
-                guard receipt.requestId == message.id, receipt.sessionId == message.sessionID,
-                      receipt.kind == "send", receipt.status == "accepted" else {
+                guard receipt.matchesSend(requestID: message.id, sessionID: message.sessionID),
+                      receipt.status == "accepted" else {
                     throw ClientConnectionError.invalidResponse
                 }
                 guard let messageID = receipt.messageId, messageID.hasPrefix("client:"), messageID.count <= 200 else {

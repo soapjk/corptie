@@ -1,5 +1,42 @@
 export function createArtifactRecords(store) {
   return {
+    // One transactional check after preparing an attachment. A retired
+    // thread, shadow, divergent legacy projection or permission change
+    // must not obtain a receipt for the prepared file.
+    currentWorkerBinding(logicalSessionId) {
+      return store.selectOne(`SELECT l.legacy_session_id AS historicalSessionId, l.routing_version AS routingVersion,
+        b.binding_id AS bindingId,b.permission_snapshot_json AS permissionSnapshotJson,
+        COALESCE(l.project_id,s.project_id) AS projectId,COALESCE(l.historical_task_id,s.task_id) AS taskId,
+        l.historical_parent_task_id AS parentTaskId,COALESCE(l.role_id,s.agent_id) AS agentId
+        FROM logical_sessions l JOIN sessions s ON s.id=l.legacy_session_id
+        JOIN provider_thread_bindings b ON b.provider_thread_id=l.active_thread_id
+          AND b.logical_session_id=l.logical_session_id AND b.routing_version=l.routing_version AND b.state='active'
+        WHERE l.logical_session_id=? AND l.deleted_at IS NULL AND s.deleted_at IS NULL
+          AND l.archived=0 AND s.archived=0 AND l.transition_state IS NULL
+          AND (l.project_id IS NULL OR (l.project_id=s.project_id AND l.session_kind='worker'))
+          AND (l.historical_task_id IS NULL OR s.task_id IS NULL OR s.task_id=l.historical_task_id)
+          AND NOT EXISTS(SELECT 1 FROM coordination_shadow_sessions sh WHERE sh.shadow_session_id=l.logical_session_id)
+          AND NOT EXISTS(SELECT 1 FROM coordination_requests rq WHERE rq.shadow_session_id=l.logical_session_id)`,
+        [logicalSessionId]);
+    },
+
+    // Replace the target lookup, not an extra read. A stale legacy Session
+    // projection or a read-only coordination route cannot receive a new grant.
+    referenceTarget(logicalSessionId) {
+      return store.selectOne(`SELECT s.id AS historicalSessionId, l.logical_session_id AS logicalSessionId,
+        l.routing_version AS routingVersion, s.session_kind AS sessionKind, COALESCE(l.historical_task_id,s.task_id) AS taskId,
+        l.historical_parent_task_id AS parentTaskId, COALESCE(l.project_id,s.project_id) AS projectId
+        FROM logical_sessions l
+        JOIN sessions s ON s.id=l.legacy_session_id AND s.archived=0 AND s.deleted_at IS NULL
+        WHERE l.logical_session_id=? AND l.archived=0 AND l.deleted_at IS NULL AND l.transition_state IS NULL
+          AND (s.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=s.project_id))
+          AND (l.project_id IS NULL OR (l.project_id=s.project_id AND l.session_kind=s.session_kind))
+          AND (l.historical_task_id IS NULL OR s.task_id IS NULL OR l.historical_task_id=s.task_id)
+          AND NOT EXISTS(SELECT 1 FROM coordination_shadow_sessions sh WHERE sh.shadow_session_id=l.logical_session_id)
+          AND NOT EXISTS(SELECT 1 FROM coordination_requests rq WHERE rq.shadow_session_id=l.logical_session_id)`,
+        [logicalSessionId]);
+    },
+
     storagePage(after, limit) {
       return store.selectAll(
       `SELECT artifact_id, version FROM artifact_versions WHERE storage_key IS NOT NULL

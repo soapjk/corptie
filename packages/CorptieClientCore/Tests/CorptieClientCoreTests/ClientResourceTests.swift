@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import Testing
 @testable import CorptieClientCore
 
@@ -25,13 +26,200 @@ import Testing
                 #expect(request.url!.path.hasPrefix(prefix))
                 let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems!
                 #expect(query.first { $0.name == "version" }?.value == "3")
-                #expect(!query.contains { $0.name == "hash" })
+                #expect(!query.contains { $0.name == "hash" || $0.name == "contentHash" })
                 #expect(query.first { $0.name == "offset" }?.value == "0")
                 let json = "{\"artifactId\":\"artifact:one\",\"version\":3,\"contentHash\":\"\(String(repeating: "a", count: 64))\",\"mimeType\":\"text/markdown\",\"content\":\"中文公式\",\"encoding\":\"utf-8\",\"range\":{\"offset\":0,\"nextOffset\":null},\"complete\":true}"
                 return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
             }, bytes: { _ in throw ClientConnectionError.invalidResponse })
-            let page = try await ClientResourceAPI(transport: transport, route: route).read("artifact:one", version: 3, hash: String(repeating: "a", count: 64), offset: 0, readId: "test-read-123")
+            let page = try await ClientResourceAPI(transport: transport, route: route).read("artifact:one", version: 3, offset: 0, readId: "test-read-123")
             #expect(page.content == "中文公式")
         }
     }
+
+    private func detail() throws -> ClientResourceDetail {
+        let json = """
+        {"schemaVersion":1,"resource":\(Self.item),"versions":[
+          {"version":3,"contentHash":"\(PinnedPNG.hash)","byteLength":\(PinnedPNG.data.count),"mimeType":"image/png","approvalStatus":"approved","createdAt":"now"}],
+          "references":[{"id":"other","sessionId":"old","version":3,"policy":"fixed"},
+                        {"id":"revoked","sessionId":"current","version":3,"policy":"fixed","revokedAt":"now"},
+                        {"id":"fixed","logicalSessionId":"logical:one","version":3,"hash":"\(PinnedPNG.hash)","policy":"fixed"}],
+          "targets":[],"versionsTruncated":true,"referencesTruncated":false}
+        """
+        return try JSONDecoder().decode(ClientResourceDetail.self, from: Data(json.utf8))
+    }
+
+    @Test func pinnedPNGUsesOneReadIDAndVerifiesReassembledBytesOnBothRoutes() async throws {
+        let detail = try detail()
+        let focus = ClientResourceFocus(id: "artifact:one", version: 3, hash: PinnedPNG.hash, referenceId: "fixed")
+        let selected = try detail.selection(for: focus)
+        #expect(detail.fileFocus(for: selected, original: focus) == focus)
+        for route in [ClientResourceAPI.Route.desktop, .pairedDevice] {
+            let prefix = route == .desktop ? "/resources/" : "/client/v1/resources/"
+            let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!), data: { request in
+                let url = try #require(request.url)
+                #expect(url.path.hasPrefix(prefix))
+                let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                if url.lastPathComponent == "commands" {
+                    let command = try JSONDecoder().decode(ClientInspectorValue.self, from: #require(request.httpBody))
+                    #expect(command["action"].text == "export")
+                    #expect(command["version"].number == 3)
+                    #expect(command["hash"].text == PinnedPNG.hash)
+                    #expect(command["referenceId"].text == "fixed")
+                    #expect(command["contentHash"] == .null)
+                    let result = #"{"schemaVersion":1,"fileName":"fixed.png","artifactId":"artifact:one","version":3,"referenceId":"fixed","mimeType":"image/png","dataBase64":"\#(PinnedPNG.data.base64EncodedString())"}"#
+                    return (Data(result.utf8), response)
+                }
+                #expect(url.lastPathComponent == "read")
+                let query = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+                #expect(Set(query.map(\.name)) == ["version", "hash", "referenceId", "offset", "readId"])
+                #expect(query.first { $0.name == "referenceId" }?.value == "fixed")
+                #expect(query.first { $0.name == "version" }?.value == "3")
+                #expect(query.first { $0.name == "hash" }?.value == PinnedPNG.hash)
+                #expect(query.first { $0.name == "readId" }?.value == "fixed-read")
+                let offsetText = try #require(query.first { $0.name == "offset" }?.value)
+                let offset = try #require(Int(offsetText))
+                #expect(offset == 0 || offset == 23)
+                let part = offset == 0 ? PinnedPNG.data.prefix(23) : PinnedPNG.data.dropFirst(23)
+                let json = """
+                {"artifactId":"artifact:one","version":3,"referenceId":"fixed","contentHash":"\(PinnedPNG.hash)","mimeType":"image/png",
+                 "encoding":"base64","content":"\(part.base64EncodedString())","complete":\(offset != 0),
+                 "range":{"offset":\(offset),"nextOffset":\(offset == 0 ? "23" : "null")}}
+                """
+                return (Data(json.utf8), response)
+            }, bytes: { _ in throw URLError(.unsupportedURL) })
+            let api = ClientResourceAPI(transport: transport, route: route)
+            let bytes = try await api.readImage(focus.id, version: selected, referenceId: focus.referenceId, readId: "fixed-read")
+            let exported = try await api.export(detail.resource, version: selected.version, hash: selected.contentHash, referenceId: focus.referenceId)
+            #expect(bytes == PinnedPNG.data)
+            #expect(exported.bytes == bytes)
+        }
+    }
+
+    @Test func rejectsStaleFocusCorruptionRevocationAndNonAdvancingPages() async throws {
+        let detail = try detail()
+        for rejected in [ClientResourceFocus(id: "artifact:other", version: 3),
+                         .init(id: "artifact:one", version: 2), .init(id: "artifact:one", version: 3, hash: "wrong"),
+                         .init(id: "artifact:one", version: 3, projectId: "unrelated"),
+                         .init(id: "artifact:one", version: 3, referenceId: "revoked")] {
+            #expect(throws: ClientConnectionError.self) { try detail.selection(for: rejected) }
+        }
+        let selected = try #require(detail.versions.first)
+        for defect in ["reference", "artifact", "version", "hash", "bytes", "offset", "empty", "denied", "partial"] {
+            let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!), data: { request in
+                let url = try #require(request.url)
+                let response = HTTPURLResponse(url: url, statusCode: defect == "denied" ? 403 : 200, httpVersion: nil, headerFields: nil)!
+                if defect == "denied" { return (Data(#"{"code":"RESOURCE_REVOKED"}"#.utf8), response) }
+                var data = PinnedPNG.data
+                if defect == "bytes" { data[0] ^= 1 }
+                let json = """
+                {"artifactId":"\(defect == "artifact" ? "artifact:other" : "artifact:one")","version":\(defect == "version" ? 4 : 3),
+                 "referenceId":"\(defect == "reference" ? "other" : "fixed")","contentHash":"\(defect == "hash" ? "wrong" : PinnedPNG.hash)","mimeType":"image/png","encoding":"base64",
+                 "content":"\(defect == "empty" ? "" : data.base64EncodedString())","complete":\(defect != "partial"),
+                 "range":{"offset":\(defect == "offset" ? 1 : 0),"nextOffset":null}}
+                """
+                return (Data(json.utf8), response)
+            }, bytes: { _ in throw URLError(.unsupportedURL) })
+            let api = ClientResourceAPI(transport: transport, route: .pairedDevice)
+            await #expect(throws: (any Error).self) {
+                try await api.readImage("artifact:one", version: selected, referenceId: "fixed", readId: "fixed-read")
+            }
+        }
+        let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!), data: { request in
+            let json = #"{"schemaVersion":1,"items":[],"hasMore":true,"nextCursor":"stuck"}"#
+            return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }, bytes: { _ in throw URLError(.unsupportedURL) })
+        await #expect(throws: ClientConnectionError.self) {
+            try await ClientResourceAPI(transport: transport, route: .desktop).list(cursor: "stuck")
+        }
+    }
+
+    @Test func firstPageHashProtectsHistoricalVersionsWithoutMetadataHash() async throws {
+        let resource = try detail()
+        var version = try #require(resource.versions.first)
+        version.contentHash = nil
+        let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!), data: { request in
+            let url = try #require(request.url)
+            let query = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            let first = query.first { $0.name == "offset" }?.value == "0"
+            #expect(query.first { $0.name == "hash" }?.value == (first ? nil : PinnedPNG.hash))
+            var second = Data(PinnedPNG.data.dropFirst(20))
+            second[second.startIndex] ^= 1
+            let bytes = first ? Data(PinnedPNG.data.prefix(20)) : second
+            let json = """
+            {"artifactId":"artifact:one","version":3,"contentHash":\(first ? "\"\(PinnedPNG.hash)\"" : "null"),
+             "encoding":"base64","mimeType":"image/png","content":"\(bytes.base64EncodedString())",
+             "range":{"offset":\(first ? 0 : 20),"nextOffset":\(first ? "20" : "null")},"complete":\(!first)}
+            """
+            return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }, bytes: { _ in throw URLError(.unsupportedURL) })
+        let api = ClientResourceAPI(transport: transport, route: .desktop)
+        await #expect(throws: URLError.self) {
+            try await api.readImage("artifact:one", version: version, readId: "read-legacy")
+        }
+    }
+
+    @Test func onlyExactOwnerSelectsAReferenceAndProjectSharingSurvives() throws {
+        let json = """
+        {"artifactId":"artifact:one","currentVersion":4,"approvedVersion":3,"visibility":"session_private",
+         "references":[{"taskId":"old","pinnedVersion":1,"referenceId":"task-only"},
+         {"logicalSessionId":"logical:old","sessionId":"display","pinnedVersion":1,"referenceId":"wrong"},
+         {"logicalSessionId":"logical:one","pinnedVersion":1,"referenceId":"revoked","revokedAt":"now"},
+         {"logicalSessionId":"logical:one","pinnedVersion":2,"referenceId":"fixed","pinnedHash":"\(PinnedPNG.hash)"}]}
+        """
+        let artifact = try JSONDecoder().decode(ClientInspectorValue.self, from: Data(json.utf8))
+        let pin = ConversationInspectorPolicy.artifactFocus(artifact, logicalID: "logical:one", sessionID: "display")
+        #expect(pin == .init(id: "artifact:one", version: 2, hash: PinnedPNG.hash, referenceId: "fixed"))
+        #expect(ConversationInspectorPolicy.artifactFocus(artifact, logicalID: nil, sessionID: "display") == nil)
+        #expect(ConversationInspectorPolicy.artifactFocus(artifact, logicalID: "logical:other", sessionID: "display") == nil)
+        let project = try JSONDecoder().decode(ClientInspectorValue.self,
+            from: Data(json.replacingOccurrences(of: "session_private", with: "project_private").utf8))
+        let shared = ConversationInspectorPolicy.artifactFocus(project, logicalID: "logical:other", sessionID: "other")
+        #expect(shared?.version == 3)
+        #expect(shared?.referenceId == nil)
+        #expect(ConversationInspectorPolicy.matchesArtifactOwner(logicalID: "logical:one", sessionID: "display",
+            referenceLogicalID: nil, referenceSessionID: "display"))
+    }
+
+    @Test func pinSurvivesSnapshotHistoryOverlapDeltaReplayAndCheckpoint() throws {
+        func value(_ json: String) throws -> SyncValue { try JSONDecoder().decode(SyncValue.self, from: Data(json.utf8)) }
+        let pin = #"{"managedPath":"images/one.png","artifactId":"artifact:one","referenceId":"fixed","version":3,"contentHash":"\#(PinnedPNG.hash)","pixelWidth":1,"pixelHeight":1}"#
+        var projection = SessionSyncProjection(id: "logical:one")
+        let frame = try value("""
+        {"type":"snapshot","revision":"41","snapshot":{"items":[{"id":"m","type":"userMessage","text":"now","images":[\(pin)]}],"nextBefore":"before-m"}}
+        """)
+        _ = try projection.apply(frame, scope: "session")
+        #expect(projection.view.before == "before-m")
+        let page = try value("""
+        {"schemaVersion":1,"sessionId":"logical:one","hasEarlier":false,"items":[
+          {"id":"old","type":"userMessage","text":"old","images":[{"managedPath":"images/legacy.png"}]},
+          {"id":"m","type":"userMessage","text":"stale"}]}
+        """).decode(ClientMessagePage.self)
+        projection.prepend(page)
+        #expect(projection.view.before == nil)
+        let delta = try value("""
+        {"type":"delta","baseRevision":"41","revision":"42","changes":[{"revision":"42","ops":[
+          {"op":"message.upsert","messageId":"next","turnId":"t","role":"user","phase":"final","text":"later","item":{"images":[\(pin)]}}]}]}
+        """)
+        let changed = try projection.apply(delta, scope: "session")
+        let replay = try projection.apply(delta, scope: "session")
+        #expect(changed && !replay)
+        let checkpoint = try #require(projection.checkpoint)
+        let restored = try SessionSyncProjection(checkpoint: checkpoint)
+        #expect(restored.view.messages.map(\.id) == ["old", "m", "next"])
+        #expect(restored.view.messages.first?.images.first?.referenceId == nil)
+        for message in restored.view.messages.dropFirst() {
+            let copy = try JSONDecoder().decode(ClientMessage.self, from: JSONEncoder().encode(message))
+            let image = ClientImportedImage(messageImage: try #require(copy.images.first))
+            #expect(image.managedPath == "images/one.png")
+            #expect(image.referenceId == "fixed")
+            #expect(image.artifactId == "artifact:one")
+            #expect(image.version == 3)
+            #expect(image.contentHash == PinnedPNG.hash)
+        }
+    }
+}
+
+enum PinnedPNG {
+    static let data = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")!
+    static let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
 }

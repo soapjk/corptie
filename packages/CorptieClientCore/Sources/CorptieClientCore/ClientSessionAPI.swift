@@ -285,6 +285,10 @@ public struct ClientMessageImage: Codable, Sendable, Equatable, Identifiable {
     public let byteLength: Int?
     public var pixelWidth: Int? = nil
     public var pixelHeight: Int? = nil
+    public var referenceId: String? = nil
+    public var artifactId: String? = nil
+    public var version: Int? = nil
+    public var contentHash: String? = nil
     public var geometry: MessageImageGeometry? { .init(pixelWidth: pixelWidth, pixelHeight: pixelHeight) }
 }
 extension ClientMessage: ConversationExecutionItem {
@@ -328,6 +332,10 @@ public struct ClientCommandReceipt: Decodable, Sendable {
     public let taskResult: ClientTaskCreationResult?
     /// Present for `task_*` / `project_*` management commands.
     public let entityResult: ClientEntityCommandResult?
+
+    public func matchesSend(requestID: String, sessionID: String) -> Bool {
+        schemaVersion == 1 && kind == "send" && requestId == requestID && sessionId == sessionID
+    }
 }
 public struct ClientSessionCapabilities: Decodable, Sendable {
     public struct ExecutionWait: Decodable, Equatable, Sendable {
@@ -717,7 +725,13 @@ public struct ClientSessionAPI: Sendable {
     public func reconcileOrDeliver(sessionId: String, requestId: String, createdAt: String, text: String,
         images: [ClientDraftImage] = [], mentions: [ClientDraftMention] = [], previousAttempts: Int,
         onProgress: (@Sendable (String) async -> Void)? = nil) async throws -> ClientCommandReceipt {
-        if previousAttempts > 0 { return try await receipt(requestId: requestId) }
+        if previousAttempts > 0 {
+            let existing = try await receipt(requestId: requestId)
+            guard existing.matchesSend(requestID: requestId, sessionID: sessionId),
+                  existing.status != "accepted" || existing.messageId?.isEmpty == false
+            else { throw ClientConnectionError.invalidResponse }
+            return existing
+        }
         if !images.isEmpty {
             return try await uploadAndDeliver(sessionId: sessionId, requestId: requestId, createdAt: createdAt,
                 text: text, images: images, mentions: mentions, onProgress: onProgress)
@@ -797,11 +811,27 @@ public struct ClientSessionAPI: Sendable {
             text: text, mentions: mentions, imageUploadIds: ids)
     }
 
+    static func imagePinParameters(_ pins: [ClientMessageImageResource.Pin?],
+                                   images: [ClientDraftImage]) throws -> ClientInspectorValue? {
+        guard !pins.isEmpty else { return nil }
+        guard pins.count == images.count else { throw ClientConnectionError.invalidResponse }
+        guard pins.contains(where: { $0 != nil }) else { return nil }
+        return .array(try pins.enumerated().map { index, pin -> ClientInspectorValue in
+            guard let pin else { return .null }
+            let (artifact, reference, version, hash) = try pin.validated()
+            try ClientAttachmentIntegrity.verify(images[index].data, hash: hash)
+            return .object(["artifactId": .string(artifact), "referenceId": .string(reference),
+                            "version": .number(Double(version)), "contentHash": .string(hash)])
+        })
+    }
+
     public func sendSynchronized(using client: SessionSyncClient, sessionID: String, commandID: String,
                                  messageID: String, createdAt: String, text: String, images: [ClientDraftImage],
-                                 mentions: [ClientDraftMention], retryRejectedAt: String? = nil, onProgress: (@Sendable (String) async -> Void)? = nil,
+                                 mentions: [ClientDraftMention], imagePins: [ClientMessageImageResource.Pin?] = [],
+                                 retryRejectedAt: String? = nil, onProgress: (@Sendable (String) async -> Void)? = nil,
                                  beforeSubmission: @Sendable () async throws -> Void)
         async throws -> ClientCommandReceipt {
+        let pins = try Self.imagePinParameters(imagePins, images: images)
         let ids = images.isEmpty ? [] : try await uploadImages(sessionId: sessionID, requestId: commandID,
                                                                images: images, onProgress: onProgress)
         var params: [String: ClientInspectorValue] = ["createdAt": .string(createdAt)]
@@ -810,6 +840,7 @@ public struct ClientSessionAPI: Sendable {
             params["mentions"] = .array(mentions.map { .object(["targetType": .string($0.targetType),
                 "targetId": .string($0.targetId), "displayName": .string($0.displayName)]) })
         }
+        if let pins { params["imagePins"] = pins }
         if !ids.isEmpty { params["imageUploadIds"] = .array(ids.map(ClientInspectorValue.string)) }
         try Task.checkCancellation()
         try await beforeSubmission()
@@ -818,7 +849,7 @@ public struct ClientSessionAPI: Sendable {
         do {
             let receipt = try await client.submitMessage(draft, sessionID: sessionID, commandID: commandID)
             if receipt.status == "accepted" {
-                guard let acceptedID = receipt.messageID else { throw ClientConnectionError.invalidResponse }
+                guard let acceptedID = receipt.messageID, !acceptedID.isEmpty else { throw ClientConnectionError.invalidResponse }
                 return ClientCommandReceipt(schemaVersion: 1, requestId: commandID, sessionId: sessionID, kind: "send",
                     status: "accepted", errorCode: nil, updatedAt: createdAt, messageId: acceptedID,
                     confirmation: receipt.confirmation, commandResult: nil, taskResult: nil, entityResult: nil)
@@ -829,8 +860,8 @@ public struct ClientSessionAPI: Sendable {
         } catch is SessionSyncClient.SubmittedWithoutReceipt {
             do {
                 let receipt = try await synchronizedReceipt(commandID: commandID)
-                guard receipt.requestId == commandID, receipt.sessionId == sessionID,
-                      receipt.kind == "send", receipt.status == "accepted", receipt.messageId != nil else {
+                guard receipt.matchesSend(requestID: commandID, sessionID: sessionID),
+                      receipt.status == "accepted", receipt.messageId?.isEmpty == false else {
                     throw ClientConnectionError.invalidResponse
                 }
                 return receipt
@@ -937,11 +968,12 @@ public struct ClientSessionAPI: Sendable {
         return try await transport.data(for: request).0
     }
 
-    public func image(sessionId: String, managedPath: String) async throws -> (data: Data, contentType: String?)? {
+    public func image(sessionId: String, managedPath: String, pin: ClientMessageImageResource.Pin? = nil) async throws -> (data: Data, contentType: String?)? {
         let request = try transport.endpoint.request(path: ["client", "v1", "sessions", sessionId, "images"],
-            query: [URLQueryItem(name: "path", value: managedPath)])
+            query: [URLQueryItem(name: "path", value: managedPath)] + (pin?.query() ?? []))
         do {
             let (data, response) = try await transport.data(for: request)
+            try ClientAttachmentIntegrity.verify(data, hash: pin?.contentHash)
             return (data, response.value(forHTTPHeaderField: "Content-Type"))
         } catch let failure as ClientServiceFailure where failure.statusCode == 404 {
             return nil
@@ -980,10 +1012,11 @@ public struct ClientSessionAPI: Sendable {
     public func taskCommand<Body: Encodable>(logicalSessionID: String?, command: ClientTaskCommand, body: Body) async throws -> ClientCommandReceipt {
         try await post(path: ClientSessionOwnershipContract.path(logicalSessionID, operation: command.rawValue, paired: true), body: body)
     }
-    public func historicalTaskSession(taskID: String) async throws -> ClientHistoricalTaskSession {
+    public func historicalTaskSession(taskID: String, paired: Bool = true) async throws -> ClientHistoricalTaskSession {
         let value: ClientHistoricalTaskSession = try await read(transport.endpoint.request(path:
-            ClientSessionOwnershipContract.historicalTaskPath(taskID, paired: true)))
-        guard value.schemaVersion == 1, value.taskId == taskID else { throw ClientConnectionError.invalidResponse }
+            ClientSessionOwnershipContract.historicalTaskPath(taskID, paired: paired)))
+        guard value.schemaVersion == 1, value.taskId == taskID, value.historicalSessionId?.isEmpty != true,
+              value.historicalSessionId != taskID else { throw ClientConnectionError.invalidResponse }
         _ = try ClientSessionOwnershipContract.requireLogicalID(value.logicalSessionId)
         return value
     }

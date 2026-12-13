@@ -139,6 +139,7 @@ export class SessionOwnershipRepository {
       COALESCE(l.resource_id,s.task_id,s.id) AS id,COALESCE(l.historical_task_id,s.task_id) AS taskId,
       CASE WHEN COALESCE(l.historical_task_id,s.task_id) IS NULL THEN 'session' ELSE 'task' END AS resourceKind,l.deleted_at AS deletedAt FROM legacy_session_resolution r
       JOIN logical_sessions l ON l.logical_session_id=r.logical_session_id
+      LEFT JOIN sessions s ON s.id=l.legacy_session_id
       WHERE r.source_kind=? AND r.source_id=? ORDER BY r.logical_session_id`, [sourceKind, sourceId]);
     return { status: rows.length === 1 ? 'resolved' : rows.length ? 'ambiguous' : 'missing',
       logicalSessionId: rows.length === 1 ? rows[0].logicalSessionId : null, candidates: rows };

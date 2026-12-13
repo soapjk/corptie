@@ -19,7 +19,7 @@ struct MacResourcePage: View {
                     throw EntityLaunchError(message: "请选择要打开的文档版本。", code: "RESOURCE_VERSION_INVALID")
                 }
                 let receipt = try await ArtifactAPIClient.shared.localFile(
-                    artifactID: focus.id, version: version)
+                    artifactID: focus.id, version: version, referenceID: focus.referenceId, hash: focus.hash)
                 try Task.checkCancellation()
                 guard (receipt.path as NSString).isAbsolutePath else {
                     throw EntityLaunchError(message: "文档位置不是有效的本机文件路径。", code: "ARTIFACT_PATH_INVALID")
@@ -30,7 +30,7 @@ struct MacResourcePage: View {
                     throw EntityLaunchError(message: "请选择要打开的文档版本。", code: "RESOURCE_VERSION_INVALID")
                 }
                 let receipt = try await ArtifactAPIClient.shared.localFile(
-                    artifactID: focus.id, version: version)
+                    artifactID: focus.id, version: version, referenceID: focus.referenceId, hash: focus.hash)
                 try Task.checkCancellation()
                 guard (receipt.path as NSString).isAbsolutePath else {
                     throw EntityLaunchError(message: "文档位置不是有效的本机文件路径。", code: "ARTIFACT_PATH_INVALID")
@@ -40,7 +40,7 @@ struct MacResourcePage: View {
                 }
             }, previewImageFile: { focus in
                 guard let version = focus.version else { throw ClientConnectionError.invalidResponse }
-                let receipt = try await ArtifactAPIClient.shared.localFile(artifactID: focus.id, version: version)
+                let receipt = try await ArtifactAPIClient.shared.localFile(artifactID: focus.id, version: version, referenceID: focus.referenceId, hash: focus.hash)
                 guard receipt.artifactId == focus.id, receipt.version == version,
                       (receipt.path as NSString).isAbsolutePath else { throw ClientConnectionError.invalidResponse }
                 return receipt.fileURL

@@ -137,22 +137,23 @@ struct ArtifactSectionView: View {
     }
 
     private func artifactRows(_ artifacts: [ProjectArtifact]) -> some View {
-        LazyVStack(spacing: 6) {
+        let owner = taskId.flatMap { EntityAPIClient.shared.task($0)?.logicalSessionId }
+        return LazyVStack(spacing: 6) {
             ForEach(showsAllReferences ? artifacts : Array(artifacts.prefix(2))) { artifact in
+                let focus = ArtifactVersionSelectionPolicy.focus(for: artifact, logicalSessionID: owner)
                 Button {
-                    let version = ArtifactVersionSelectionPolicy.preferredVersion(for: artifact, taskId: taskId)
-                    let hash = artifact.versions.first { $0.version == version }?.contentHash
-                    AppTabRouter.shared.openResource(.init(id: artifact.artifactId, version: version, hash: hash, projectId: artifact.projectId))
+                    AppTabRouter.shared.openResource(focus)
                 } label: {
                     ConversationArtifactRow(title: artifact.title, summary: artifact.summary,
                         visibility: artifact.visibility.rawValue,
-                        version: ArtifactVersionSelectionPolicy.preferredVersion(for: artifact, taskId: taskId),
+                        version: focus.version ?? artifact.currentVersion,
                         revoked: artifact.status == "revoked",
                         required: artifact.references.contains { $0.required && $0.revokedAt == nil },
                         pendingVersion: artifact.references.contains { $0.pendingVersion != nil && $0.revokedAt == nil })
                     .detailRailReferenceRowStyle()
                 }
                 .buttonStyle(.plain)
+                .disabled(artifact.status == "revoked" || (taskId != nil && focus.referenceId == nil))
             }
         }
     }
@@ -173,13 +174,10 @@ struct ArtifactSectionView: View {
             let imported = await client.importFile(
                 projectId: projectId,
                 fileURL: url,
-                visibility: taskId == nil ? .projectPrivate : .taskPrivate,
+                visibility: taskId == nil ? .projectPrivate : .sessionPrivate,
                 boundTaskId: taskId
             )
             importReceipt = imported?.receipt
-            if let taskId, let artifact = imported?.artifact {
-                _ = await client.reference(artifactId: artifact.artifactId, taskId: taskId, relation: "implementation_spec", required: false, versionPolicy: "fixed")
-            }
             isImporting = false
             await refresh()
         }
@@ -187,12 +185,17 @@ struct ArtifactSectionView: View {
 }
 
 enum ArtifactVersionSelectionPolicy {
-    static func preferredVersion(for artifact: ProjectArtifact, taskId: String?) -> Int {
-        let pinned = taskId.flatMap { taskId in
-            artifact.references.first { $0.taskId == taskId && $0.revokedAt == nil }?.pinnedVersion
+    static func focus(for artifact: ProjectArtifact, logicalSessionID: String?) -> ClientResourceFocus {
+        let pin = logicalSessionID.flatMap { owner in
+            artifact.references.first {
+                !owner.isEmpty && ($0.logicalSessionId ?? $0.sessionId) == owner && $0.revokedAt == nil
+            }
         }
-        return ConversationInspectorPolicy.preferredArtifactVersion(pinned: pinned,
+        let version = ConversationInspectorPolicy.preferredArtifactVersion(pinned: pin?.pinnedVersion,
             approved: artifact.approvedVersion, current: artifact.currentVersion)
+        let hash = pin?.pinnedHash ?? artifact.versions.first { $0.version == version }?.contentHash
+        return .init(id: artifact.artifactId, version: version, hash: hash,
+                     projectId: artifact.projectId, referenceId: pin?.referenceId)
     }
 }
 
@@ -273,12 +276,9 @@ private struct ArtifactCreateView: View {
         Task {
             let artifact = await client.create(
                 projectId: projectId, title: title, summary: summary, content: content,
-                visibility: taskId == nil ? .projectPrivate : .taskPrivate,
-                boundTaskId: taskId
+                visibility: taskId == nil ? .projectPrivate : .sessionPrivate,
+                boundTaskId: taskId, relation: relation, required: required, versionPolicy: versionPolicy
             )
-            if let artifact, let taskId {
-                _ = await client.reference(artifactId: artifact.artifactId, taskId: taskId, relation: relation, required: required, versionPolicy: versionPolicy)
-            }
             isSaving = false
             if artifact != nil { onCreated(); dismiss() }
         }
@@ -308,10 +308,9 @@ private struct ArtifactDetailView: View {
         self.artifact = artifact
         self.taskId = taskId
         self.onChanged = onChanged
-        _selectedVersion = State(initialValue: ArtifactVersionSelectionPolicy.preferredVersion(
-            for: artifact,
-            taskId: taskId
-        ))
+        let owner = taskId.flatMap { EntityAPIClient.shared.task($0)?.logicalSessionId }
+        _selectedVersion = State(initialValue: ArtifactVersionSelectionPolicy.focus(
+            for: artifact, logicalSessionID: owner).version ?? artifact.currentVersion)
     }
 
     var body: some View {
@@ -322,7 +321,9 @@ private struct ArtifactDetailView: View {
                     Text("\(artifact.artifactId) · \(artifact.visibility.rawValue)").font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
                 }
                 Spacer()
-                Picker("", selection: $selectedVersion) {
+                Picker("", selection: Binding(get: { selectedVersion }, set: { value in
+                    if value != selectedVersion { offset = 0; selectedVersion = value }
+                })) {
                     ForEach(artifact.versions, id: \.version) { Text("v\($0.version) \($0.approvalStatus)").tag($0.version) }
                 }.frame(width: 130)
                 Menu {
@@ -356,12 +357,16 @@ private struct ArtifactDetailView: View {
         }
         .frame(width: 720, height: 680)
         .task(id: "\(selectedVersion):\(offset)") {
-            detail = await client.detail(
+            let version = selectedVersion, pageOffset = offset
+            detail = nil
+            let page = await client.detail(
                 artifact: artifact,
-                version: selectedVersion,
-                offset: offset,
+                version: version,
+                offset: pageOffset,
                 turnExecutionId: readTurnExecutionId
             )
+            guard !Task.isCancelled, selectedVersion == version, offset == pageOffset else { return }
+            detail = page
         }
         .sheet(isPresented: $showPublish) { ArtifactPublishView(artifact: artifact, taskId: taskId) { showPublish = false; onChanged(); dismiss() } }
         .confirmationDialog(L10n("Mark this Artifact superseded?"), isPresented: $showSupersede) {
@@ -407,7 +412,7 @@ private struct ArtifactDetailView: View {
             Text(L10n("References and Impact")).font(.caption.bold())
             ForEach(artifact.references) { reference in
                 HStack {
-                    Text("\(reference.relation) · \(reference.taskId ?? reference.sessionId ?? "-") · v\(reference.pinnedVersion)")
+                    Text("\(reference.relation) · \(reference.logicalSessionId ?? reference.sessionId ?? reference.taskId ?? "-") · v\(reference.pinnedVersion)")
                     if reference.required { Text(L10n("Required")).foregroundStyle(.orange) }
                     if let pending = reference.pendingVersion, can("acknowledge_reference") {
                         Button("v\(pending) pending — acknowledge") { Task { if await client.acknowledge(referenceId: reference.referenceId) { onChanged(); dismiss() } } }

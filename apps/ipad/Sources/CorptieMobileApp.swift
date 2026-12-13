@@ -1028,8 +1028,10 @@ struct ConversationView: View {
                                     })
                             } else if (message.type == "executionPlan" || message.type == "plan" || message.type == "executionChecklist"),
                                       let plan = message.executionPlan {
-                                PadExecutionPlanTimelineCard(plan: plan, laneWidth: width, submit: { command in
-                                    guard let taskID = plan.taskId else { return }
+                                PadExecutionPlanTimelineCard(plan: plan, laneWidth: width,
+                                    canEdit: workspace.canEditChecklist(plan, in: sessionID),
+                                    openAssignment: workspace.openChecklistAssignment, submit: { command in
+                                    guard workspace.canEditChecklist(plan, in: sessionID) else { throw ClientConnectionError.invalidResponse }
                                     _ = try await ClientExecutionChecklistAPI(transport: try await connection.transport(), route: .pairedDevice).update(logicalSessionID: plan.logicalSessionId, command: command)
                                 })
                             } else {
@@ -1041,8 +1043,9 @@ struct ConversationView: View {
                                     } : nil,
                                     canFork: workspace.capabilities?.fork?.available == true,
                                     laneWidth: width, connection: connection, sessionID: sessionID,
+                                    resourceSessionID: workspace.detailSession(sessionID)?.logicalSessionId ?? sessionID,
                                     images: messageImages,
-                                    openAttachment: { attachmentPreview = PadAttachmentPreview(sessionID: sessionID, image: $0) },
+                                    openAttachment: { attachmentPreview = PadAttachmentPreview(sessionID: workspace.detailSession(sessionID)?.logicalSessionId ?? sessionID, image: $0) },
                                     canSendSuggestedReply: !connection.busy && workspace.pending == nil
                                         && workspace.capabilities?.send.available == true,
                                     sendSuggestedReply: { text in
@@ -2224,13 +2227,15 @@ private struct PadUserInputCard: View {
 private struct PadExecutionPlanTimelineCard: View {
     let plan: ConversationExecutionPlan
     let laneWidth: CGFloat
+    let canEdit: Bool
+    let openAssignment: (ConversationExecutionPlan.Assignment) -> Void
     var submit: ((ExecutionChecklistCommand) async throws -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let submit, plan.taskId != nil {
+            if let submit, plan.isExecutionChecklist {
                 TaskExecutionChecklist(plan: plan, width: laneWidth > 0 ? min(532, laneWidth - 28) : 532,
-                    canEdit: plan.continuation != nil, submit: submit)
+                    canEdit: canEdit && plan.continuation != nil, openAssignment: openAssignment, submit: submit)
             } else if plan.steps.count > 12 {
                 ScrollView {
                     ExecutionPlanChecklist(plan: plan)
@@ -2265,6 +2270,7 @@ private struct MobileMessageBubble: View {
     let laneWidth: CGFloat
     let connection: PadConnection
     let sessionID: String
+    let resourceSessionID: String
     let images: PadMessageImageStore
     let openAttachment: (ClientMessageImage) -> Void
     let canSendSuggestedReply: Bool
@@ -2442,7 +2448,7 @@ private struct MobileMessageBubble: View {
                         .buttonStyle(.plain).foregroundStyle(.tint)
                         .onAppear {
                             if resource.isImage {
-                                images.ensure(sessionID: sessionID, managedPath: resource.path,
+                                images.ensure(sessionID: resourceSessionID, managedPath: resource.path,
                                     connection: connection, itemID: message.id)
                             }
                         }
@@ -2483,11 +2489,11 @@ private struct MobileMessageBubble: View {
             }
         }
         .fullScreenCover(item: $selectedResource) { resource in
-            PadMessageResourceViewer(connection: connection, sessionID: sessionID,
+            PadMessageResourceViewer(connection: connection, sessionID: resourceSessionID,
                 itemID: message.id, resource: resource)
         }
         .fullScreenCover(item: $selectedGallery) { preview in
-            MobileImageGalleryViewer(connection: connection, sessionID: sessionID, itemID: message.id, preview: preview, images: images)
+            MobileImageGalleryViewer(connection: connection, sessionID: resourceSessionID, itemID: message.id, preview: preview, images: images)
         }
         .alert("无法打开链接", isPresented: $linkFailed) {
             Button("好", role: .cancel) { }
@@ -2496,7 +2502,7 @@ private struct MobileMessageBubble: View {
 
     private func resourceThumbnail(_ resource: ConversationMessageImageReference) -> MessageImageThumbnail.State {
         let local = ConversationLocalResource(url: resource.url)
-        return switch images.entry(sessionID: sessionID, managedPath: local?.path ?? resource.url.absoluteString,
+        return switch images.entry(sessionID: resourceSessionID, managedPath: local?.path ?? resource.url.absoluteString,
                            itemID: message.id) {
         case .loaded(let image): .loaded(Image(uiImage: image))
         case .missing: .missing
@@ -2519,7 +2525,7 @@ private struct MobileMessageBubble: View {
                     }.buttonStyle(.plain)
                         .offset(x: frame.minX, y: frame.minY)
                         .accessibilityIdentifier("message-attachment-\(index)")
-                        .onAppear { images.ensure(sessionID: sessionID, managedPath: attachment.managedPath, connection: connection, localPreview: localPreview(attachment)) }
+                        .onAppear { images.ensure(sessionID: resourceSessionID, managedPath: attachment.managedPath, connection: connection, pin: attachment.pin, localPreview: localPreview(attachment)) }
                 } else {
                     let resource = galleryResources[index - attachments.count]
                     let local = ConversationLocalResource(url: resource.url)
@@ -2530,7 +2536,7 @@ private struct MobileMessageBubble: View {
                         MessageImageThumbnail(state: resourceThumbnail(resource), index: index,
                             size: frame.size, fits: true, extraCount: index == 3 ? max(0, count - 4) : 0)
                     }.buttonStyle(.plain).offset(x: frame.minX, y: frame.minY)
-                        .onAppear { images.ensure(sessionID: sessionID, managedPath: path, connection: connection, itemID: message.id) }
+                        .onAppear { images.ensure(sessionID: resourceSessionID, managedPath: path, connection: connection, itemID: message.id) }
                 }
             }
         }
@@ -2538,10 +2544,10 @@ private struct MobileMessageBubble: View {
     }
 
     private var imageGeometries: [MessageImageGeometry?] {
-        attachments.map { images.geometry(sessionID: sessionID, managedPath: $0.managedPath) ?? $0.geometry }
+        attachments.map { images.geometry(sessionID: resourceSessionID, managedPath: $0.managedPath, pin: $0.pin) ?? $0.geometry }
             + galleryResources.map { resource in
                 let local = ConversationLocalResource(url: resource.url)
-                return images.geometry(sessionID: sessionID, managedPath: local?.path ?? resource.url.absoluteString,
+                return images.geometry(sessionID: resourceSessionID, managedPath: local?.path ?? resource.url.absoluteString,
                     itemID: message.id)
             }
     }
@@ -2580,7 +2586,7 @@ private struct MobileMessageBubble: View {
 
     private func thumbnailState(_ attachment: ClientMessageImage) -> MessageImageThumbnail.State {
         if let local = localPreview(attachment) { return .loaded(Image(uiImage: local)) }
-        return switch images.entry(sessionID: sessionID, managedPath: attachment.managedPath) {
+        return switch images.entry(sessionID: resourceSessionID, managedPath: attachment.managedPath, pin: attachment.pin) {
         case .loaded(let image): .loaded(Image(uiImage: image))
         case .missing: .missing
         case .loading, nil: .loading
@@ -2619,7 +2625,9 @@ private struct MobileImageGalleryViewer: View {
         let resources = preview.items.map { item -> ClientMessageImageResource in
             switch item {
             case .managed(let image):
-                return PadMessageImageStore.resource(sessionID: sessionID, path: image.managedPath, itemID: nil)
+                let pin = image.pin
+                return .init(sessionID: sessionID, sourceItemID: pin == nil ? "" : itemID,
+                             source: .managed(path: image.managedPath), pin: pin)
             case .reference(let ref):
                 return PadMessageImageStore.resource(sessionID: sessionID,
                     path: ConversationLocalResource(url: ref.url)?.path ?? ref.url.absoluteString, itemID: itemID)
@@ -2633,7 +2641,7 @@ private struct MobileImageGalleryViewer: View {
             case .messageReference(let value): path = value; item = itemID
             case .publicRemote(let url): path = url.absoluteString; item = itemID
             }
-            if case .loaded(let image) = images?.entry(sessionID: sessionID, managedPath: path, itemID: item) { return image }
+            if case .loaded(let image) = images?.entry(sessionID: sessionID, managedPath: path, itemID: item, pin: resource.pin) { return image }
             return nil
         }
         _gallery = State(initialValue: PadImageGallerySession(resources: resources, selected: preview.selected, previews: previews))

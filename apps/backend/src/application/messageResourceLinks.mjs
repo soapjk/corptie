@@ -27,12 +27,14 @@ export function parseArtifactDestination(destination) {
   let url;
   try { url = new URL(destination); } catch { return null; }
   if (url.protocol !== "artifact:" || url.host || url.hash || !/^[A-Za-z0-9:_-]+$/u.test(url.pathname)
-      || [...url.searchParams.keys()].some(key => !["version", "hash"].includes(key) || url.searchParams.getAll(key).length !== 1)) return null;
+      || [...url.searchParams.keys()].some(key => !["version", "hash", "referenceId"].includes(key) || url.searchParams.getAll(key).length !== 1)) return null;
   const version = url.searchParams.get("version"), contentHash = url.searchParams.get("hash");
+  const referenceId = url.searchParams.get("referenceId");
+  if (referenceId !== null && (version === null || !/^artifact_reference:[A-Za-z0-9:_-]{1,240}$/.test(referenceId))) return null;
   if ((version === null) !== (contentHash === null)
       || (version !== null && (!/^[1-9][0-9]*$/u.test(version) || !Number.isSafeInteger(Number(version))
         || !/^[a-f0-9]{64}$/u.test(contentHash)))) return null;
-  return { artifactId: `artifact:${url.pathname}`, version: version === null ? null : Number(version), contentHash };
+  return { artifactId: `artifact:${url.pathname}`, version: version === null ? null : Number(version), contentHash, ...(referenceId && { referenceId }) };
 }
 
 export function linkedArtifactVersions(text) {

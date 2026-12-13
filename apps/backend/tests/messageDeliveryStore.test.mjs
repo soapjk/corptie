@@ -4,11 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
+import { pinnedImagePath } from "../src/application/attachmentPin.mjs";
+import { publicClientMessage } from "../src/application/publicClientMessage.mjs";
 
-async function fixture() {
+async function fixture({ isolated = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "corptie-message-delivery-"));
-  const store = new CorptieStore({ dbPath: join(directory, "db.sqlite"), configPath: join(directory, "config.json") });
-  await store.initialize();
+  const store = new CorptieStore({ dbPath: join(directory, "db.sqlite"), configPath: join(directory, "config.json"),
+    ...(isolated ? { dataRoot: directory, manageProcessEnvironment: false } : {}) });
+  await store.initialize(isolated ? { resolveDataPath: false } : undefined);
   store.createAgent({ id: "agent:one", name: "Agent", role: "independentContributor" });
   store.upsertSession({
     id: "session:one",
@@ -130,6 +133,104 @@ test("message creation is idempotent and a conflicting Delivery key is explicit"
     await store.close();
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("public checklist projection keeps logical owners and separates assignment execution from completion", () => {
+  const plan = { schemaVersion: 1, logicalSessionId: "logical:one", planId: "checklist:stable", revision: 7,
+    lifecycle: "active", closed: false, completedCount: 0, executionAvailable: true, updatedAt: "now",
+    steps: [{ stepId: "item:one", text: "API", status: "pending", assignment: {
+      logicalSessionId: "logical:child", dispatchId: "dispatch:one", status: "stopped", providerBindingId: "private"
+    } }] };
+  const projected = publicClientMessage({ id: "row:one", type: "executionChecklist", text: "", executionPlan: plan }).executionPlan;
+  assert.equal(projected.logicalSessionId, plan.logicalSessionId);
+  assert.equal(projected.planId, plan.planId);
+  assert.equal(projected.revision, 7);
+  assert.equal(projected.closed, false);
+  assert.equal(projected.completedCount, 0);
+  assert.equal(projected.steps[0].status, "pending");
+  const assignment = projected.steps[0].assignment;
+  assert.equal(assignment.logicalSessionId, "logical:child");
+  assert.equal(assignment.dispatchId, "dispatch:one");
+  assert.equal(assignment.status, "stopped");
+  assert.equal(assignment.providerBindingId, undefined);
+});
+
+test("public message projection retains the exact fixed image without private import metadata", () => {
+  const pin = { artifactId: "artifact:png", referenceId: "artifact_reference:png", version: 3, contentHash: "a".repeat(64) };
+  const image = { managedPath: "chat-resources/sessions/one/images/one.png", fileName: "one.png",
+    mimeType: "image/png", byteLength: 68, ...pin };
+  const projected = publicClientMessage({ id: "message:png", type: "userMessage", text: "screenshot",
+    images: [{ ...image, originalPath: "/private/import.png", storageKey: "private", providerBindingId: "private" }] });
+  assert.deepEqual(projected.images, [image]);
+});
+
+test("persisting a fixed PNG reference reuses the original message writes and lost-reply identity", async t => {
+  async function capture(pin) {
+    const { directory, store } = await fixture({ isolated: true });
+    try {
+      const route = store.createLogicalSessionRoute({ logicalSessionId: "logical:one", legacySessionId: "session:one",
+        providerId: "provider:test", providerThreadId: "thread:one", providerSessionId: "thread:one", boundCwd: directory });
+      const binding = route.activeBinding;
+      const seed = { artifactId: "artifact:png", actorId: "agent:one", createdAt: "now" };
+      store.createArtifactMetadata({ ...seed, projectId: null, scope: "session", visibility: "session_private",
+        boundSessionId: "session:one", title: "PNG" });
+      store.createArtifactVersion({ ...seed, version: 3, byteLength: 68, mimeType: "image/png", approvalStatus: "approved" });
+      store.createArtifactReference({ ...seed, referenceId: "artifact_reference:png", projectId: null, sessionId: "session:one",
+        relation: "handoff", required: false, versionPolicy: "fixed", pinnedVersion: 3, authorizedAt: "now" });
+      const root = "chat-resources/sessions/logical_one/images";
+      const image = { managedPath: pin.referenceId ? pinnedImagePath(root, pin) : root + "/image.png", ...pin };
+      const content = { text: "screenshot", images: [image] };
+      const input = { deliveryId: "delivery:png", messageId: "message:png", sessionId: "session:one",
+        binding, agentId: "agent:one", text: content.text, content, source: { messageContent: content } };
+      const calls = { reads: 0, writes: 0 };
+      const measure = store.db.measure;
+      store.db.measure = function (sql, source, operation, action) {
+        if (operation === "selectOne" || operation === "selectAll") calls.reads++;
+        if (operation === "run" && /^\s*(INSERT|UPDATE|REPLACE|DELETE)\b/i.test(sql)) calls.writes++;
+        return measure.call(this, sql, source, operation, action);
+      };
+      try { assert.equal(store.createUserMessageDelivery(input).inserted, true); }
+      finally { store.db.measure = measure; }
+      const item = () => store.getSessionItem(input.sessionId, input.messageId);
+      assert.deepEqual(item().images, [image]);
+      const changes = () => store.selectOne("SELECT total_changes() AS n").n;
+      const before = changes();
+      assert.equal(store.createUserMessageDelivery(input).inserted, false);
+      assert.equal(changes(), before);
+      if (pin.referenceId) {
+        for (const change of [{ referenceId: "artifact_reference:different" }, { artifactId: "artifact:other" }, { contentHash: "0".repeat(64) }, { version: 4 }]) {
+          const other = { ...content, images: [{ ...image, ...change }] };
+          assert.throws(() => store.createUserMessageDelivery({ ...input, content: other, source: { messageContent: other } }),
+            { code: "MESSAGE_DELIVERY_CONFLICT" });
+        }
+        assert.equal(changes(), before);
+        store.upsertTimelineItemProjection(input.sessionId, { ...item(), rawMetadataJSON: '{"provider":"echo"}' });
+        assert.deepEqual(item().images, [image]);
+        store.upsertTimelineItemProjection(input.sessionId, { ...item(), rawMetadataJSON: '{"images":[]}' });
+        assert.deepEqual(item().images, [image]);
+        const retry = { ...input, messageId: "message:second", deliveryId: "delivery:second" };
+        const stripped = { ...content, images: [{ managedPath: image.managedPath }] };
+        assert.throws(() => store.createUserMessageDelivery({ ...retry, content: stripped, source: { messageContent: stripped } }),
+          { code: "MESSAGE_IMAGE_UNAVAILABLE" });
+        assert.throws(() => store.createUserMessageDelivery({ ...retry, binding: { ...binding, bindingId: "old" } }),
+          { code: "MESSAGE_IMAGE_UNAVAILABLE" });
+        assert.throws(() => store.createUserMessageDelivery({ ...retry,
+          binding: { ...binding, permissionSnapshot: { different: true } } }), { code: "MESSAGE_IMAGE_UNAVAILABLE" });
+        store.db.run("UPDATE artifact_references SET revoked_at=? WHERE reference_id=?", ["now", pin.referenceId]);
+        const revoked = changes();
+        assert.throws(() => store.createUserMessageDelivery(retry), { code: "MESSAGE_IMAGE_UNAVAILABLE" });
+        assert.equal(changes(), revoked);
+      }
+      return calls;
+    } finally { await store.close(); await rm(directory, { recursive: true, force: true }); }
+  }
+  const baseline = await capture({});
+  const pinned = await capture({ artifactId: "artifact:png", referenceId: "artifact_reference:png",
+    version: 3, contentHash: "b".repeat(64) });
+  t.diagnostic(JSON.stringify({ baseline, pinned, readDelta: pinned.reads - baseline.reads,
+    writeDelta: pinned.writes - baseline.writes }));
+  assert.ok(baseline.reads > 0 && baseline.writes > 0);
+  assert.deepEqual(pinned, baseline);
 });
 
 test("message image references persist in Timeline metadata without storing image bytes", async () => {

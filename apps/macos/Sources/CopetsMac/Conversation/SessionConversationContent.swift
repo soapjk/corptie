@@ -106,9 +106,14 @@ struct SessionConversationSurface: View {
     @State private var viewportState = ConversationViewportState()
     @State private var appKitScrollToBottomRevision = 0
     @State private var quickMessagePresentation = ComposerQuickMessagePresentation()
+    private var checklistOwner: String {
+        selectedSession?.logicalSessionId ?? selectedSession?.external?.logicalSessionId ?? sessionId
+    }
     private var currentChecklist: ConversationExecutionPlan? {
-        let cached = cachedSessionId == sessionId ? cachedChecklistDock.latestChecklist : nil
-        if let event = checklistEventPlan, event.taskId == selectedSession?.taskId,
+        let cached = cachedSessionId == sessionId ? cachedChecklistDock.latestChecklist.flatMap {
+            $0.matchesChecklistOwner(logicalSessionID: checklistOwner, historicalTaskID: selectedSession?.taskId) ? $0 : nil
+        } : nil
+        if let event = checklistEventPlan, event.matchesChecklistOwner(logicalSessionID: checklistOwner, historicalTaskID: selectedSession?.taskId),
            event.revision >= (cached?.revision ?? 0) { return event }
         return cached
     }
@@ -571,8 +576,10 @@ struct SessionConversationSurface: View {
     }
 
     private func receiveChecklistChange(_ event: Notification) {
-        guard acceptsPresentationUpdates, event.object as? String == selectedSession?.taskId,
-              let next = event.userInfo?["checklist"] as? ConversationExecutionPlan else { return }
+        guard acceptsPresentationUpdates, let target = event.object as? String,
+              target == checklistOwner || target == selectedSession?.taskId,
+              let next = event.userInfo?["checklist"] as? ConversationExecutionPlan,
+              next.matchesChecklistOwner(logicalSessionID: checklistOwner, historicalTaskID: selectedSession?.taskId) else { return }
         if next.planId != checklistEventPlan?.planId || next.revision > (checklistEventPlan?.revision ?? -1)
             || (next.revision >= (checklistEventPlan?.revision ?? -1) && next.continuation != checklistEventPlan?.continuation) {
             checklistEventPlan = next
@@ -1042,13 +1049,14 @@ struct SessionConversationSurface: View {
     }
 
     private var nativeRowBuilder: ConversationNativeRowBuilder {
-        ConversationNativeRowBuilder(
+        let imageOwner = selectedSession?.logicalSessionId ?? selectedSession?.external?.logicalSessionId ?? sessionId
+        return ConversationNativeRowBuilder(
             sessionTitle: displayedTimelineSnapshot?.title ?? selectedSession?.title,
             workingDirectory: displayedTimelineSnapshot?.cwd,
             allowsFork: selectedSession?.actions?.fork?.available == true,
             forkUnavailableReason: forkUnavailableReason,
-            imageURL: { [backendClient, sessionId] path in
-                backendClient.chatImageURL(sessionID: sessionId, managedPath: path)
+            imageURL: { [backendClient] path in
+                backendClient.chatImageURL(sessionID: imageOwner, managedPath: path)
             }, executionTurn: selectedSession?.executionTurn, replyIdentity: replyIdentity
         )
     }
@@ -1201,7 +1209,7 @@ struct SessionConversationSurface: View {
         expandedProcessTurnIds = nextExpandedTurnIds
 
         if let index = cachedDisclosureRowIndices[turnId], cachedAppKitRows.indices.contains(index),
-           cachedAppKitRows[index].executionPlan?.taskId != nil ||
+           cachedAppKitRows[index].executionPlan?.isExecutionChecklist == true ||
             (cachedAppKitRows[index].processCount != nil && !cachedAppKitRows[index].processSteps.isEmpty &&
              cachedAppKitRows[index].images.isEmpty) {
             // The index and both heights were prepared with the data. Expanding

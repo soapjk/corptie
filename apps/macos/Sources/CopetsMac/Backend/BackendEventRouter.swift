@@ -110,20 +110,31 @@ final class BackendEventRouter {
         if eventName == "TaskChanged", let bytes = data.data(using: .utf8),
            let event = try? JSONDecoder().decode(ChecklistTaskChangedEnvelope.self, from: bytes) {
             let taskID = event.payload.taskId ?? event.payload.entity?.id
+            let target = event.payload.logicalSessionId ?? event.payload.entity?.logicalSessionId ?? taskID
+            if let target {
+                NotificationCenter.default.post(name: .executionChecklistAssignmentChanged, object: target)
+            }
             if let taskID {
-                NotificationCenter.default.post(name: .executionChecklistAssignmentChanged, object: taskID)
                 UnifiedCreationProgressEvents.publish(taskID: taskID, action: event.payload.action)
             }
-            if let parentID = event.payload.entity?.parentTaskId ?? event.payload.entity?.parent_task_id, parentID != taskID {
+            let parentOwner = event.payload.parentLogicalSessionId ?? event.payload.entity?.parentLogicalSessionId
+            let legacyParent = event.payload.entity?.parentTaskId ?? event.payload.entity?.parent_task_id
+            if let parentID = parentOwner ?? legacyParent, parentID != target {
                 NotificationCenter.default.post(name: .executionChecklistAssignmentChanged, object: parentID)
             }
         }
         if eventName == "ExecutionChecklistChanged" {
             if let bytes = data.data(using: .utf8),
                let event = try? JSONDecoder().decode(ExecutionChecklistChangedEnvelope.self, from: bytes) {
+                let owner = event.payload.logicalSessionId ?? event.payload.checklist?.logicalSessionId
+                guard let target = owner ?? event.payload.taskId, !target.isEmpty else { return }
                 var info: [AnyHashable: Any] = [:]
-                if let plan = event.payload.checklist { info["checklist"] = plan }
-                NotificationCenter.default.post(name: .executionChecklistChanged, object: event.payload.taskId, userInfo: info)
+                if var plan = event.payload.checklist {
+                    guard plan.logicalSessionId == nil || plan.logicalSessionId == owner else { return }
+                    plan.logicalSessionId = owner
+                    info["checklist"] = plan
+                }
+                NotificationCenter.default.post(name: .executionChecklistChanged, object: target, userInfo: info)
             }
             return
         }
@@ -254,18 +265,26 @@ final class BackendEventRouter {
 
 private struct ExecutionChecklistChangedEnvelope: Decodable {
     let payload: Payload
-    struct Payload: Decodable { let taskId: String; let checklist: ConversationExecutionPlan? }
+    struct Payload: Decodable {
+        let logicalSessionId: String?
+        let taskId: String?
+        let checklist: ConversationExecutionPlan?
+    }
 }
 
 private struct ChecklistTaskChangedEnvelope: Decodable {
     let payload: Payload
     struct Payload: Decodable {
+        let logicalSessionId: String?
+        let parentLogicalSessionId: String?
         let taskId: String?
         let action: String?
         let entity: Entity?
     }
     struct Entity: Decodable {
         let id: String?
+        let logicalSessionId: String?
+        let parentLogicalSessionId: String?
         let parentTaskId: String?
         let parent_task_id: String?
     }

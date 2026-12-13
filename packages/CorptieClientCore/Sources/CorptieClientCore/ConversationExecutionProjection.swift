@@ -38,11 +38,16 @@ public struct ConversationExecutionPlan: Codable, Sendable, Hashable {
 
     public struct Assignment: Codable, Sendable, Hashable {
         public let taskId: String?
+        public var logicalSessionId: String? = nil
         public let dispatchId: String?
         public let title: String?
         public let status: String?
         public let sessionId: String?
         public let reason: String?
+        public var destinationSessionID: String? {
+            let value = logicalSessionId ?? sessionId
+            return value?.isEmpty == false ? value : nil
+        }
     }
     public struct Step: Codable, Sendable, Hashable, Identifiable {
         public let stepId: String
@@ -71,6 +76,15 @@ public struct ConversationExecutionPlan: Codable, Sendable, Hashable {
     public var closed: Bool? = nil
     public var taskId: String? = nil
     public var logicalSessionId: String? = nil
+    /// Historical Task-only snapshots still render as checklists. They cannot
+    /// select a write route. Provider plans have neither owner field.
+    public var isExecutionChecklist: Bool {
+        logicalSessionId?.isEmpty == false || taskId?.isEmpty == false
+    }
+    public func matchesChecklistOwner(logicalSessionID: String?, historicalTaskID: String?) -> Bool {
+        if let owner = logicalSessionId { return !owner.isEmpty && owner == logicalSessionID }
+        return taskId?.isEmpty == false && taskId == historicalTaskID
+    }
     public var stopReason: String? = nil
     public var completedCount: Int? = nil
     public var executionAvailable: Bool? = nil

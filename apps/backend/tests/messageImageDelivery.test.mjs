@@ -1,11 +1,12 @@
 import {messageResourceTestStore} from "./helpers/messageResourceTestStore.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readDeliveredMessageImage } from '../src/application/messageImageDelivery.mjs';
 import { messageImageBytes } from '../src/application/messageImageBytes.mjs';
 import { callArtifactDynamicTool } from '../src/application/artifactDynamicTools.mjs';
-const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
-const hash = 'a'.repeat(64);
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+const hash = createHash('sha256').update(PNG).digest('hex');
 async function fixture(t,destination) {
   const persistence=await messageResourceTestStore(t);
   persistence.setItem('reply',{type:'agentMessage',text:`![Screenshot](${destination})`,createdAt:'2026-11-13T06:00:00Z'});
@@ -22,6 +23,39 @@ test('explicit authored Artifact delivery preserves immutable version and hash',
   assert.equal(f.calls[0].version, 2); assert.equal(f.calls[0].contentHash, hash);
   assert.equal(f.calls[0].artifactId, 'artifact:picture');
   assert.equal(f.calls[0].sessionId, 'session:one');
+});
+
+test('authored reference stays bound to its exact fixed version on delivered image reads', async t => {
+  const link = `artifact:picture?version=2&hash=${hash}&referenceId=artifact_reference:png`;
+  const f = await fixture(t, link);
+  await readDeliveredMessageImage(f.input);
+  assert.equal(f.calls[0].referenceId, 'artifact_reference:png');
+  assert.equal(f.calls[0].contentHash, hash);
+  for (const invalid of [link + '&referenceId=artifact_reference:other', 'artifact:picture?referenceId=artifact_reference:png',
+    link.replace('artifact_reference:png', '')]) {
+    await assert.rejects(readDeliveredMessageImage((await fixture(t, invalid)).input), { code: 'MESSAGE_IMAGE_UNAVAILABLE' });
+  }
+});
+
+test('fixed PNG rejects a mismatched logical owner before I/O and a changed link after I/O', async t => {
+  const f = await fixture(t, `artifact:picture?version=2&hash=${hash}`);
+  const reference = { logicalSessionId: f.logicalSessionId };
+  const denied = { code: 'MESSAGE_IMAGE_UNAVAILABLE' };
+  for (const stale of [{ sessionId: f.sessionId, logicalSessionId: 'logical:other' },
+    { ...reference, bindingId: 'retired' }, { ...reference, routingVersion: -1 }]) {
+    await assert.rejects(readDeliveredMessageImage({ ...f.input, reference: stale }), denied);
+  }
+  assert.equal(f.calls.length, 0);
+  const image = await readDeliveredMessageImage({ ...f.input, reference });
+  assert.equal(createHash('sha256').update(image.data).digest('hex'), hash);
+  assert.equal(f.calls[0].sessionId, f.sessionId);
+  const artifacts = { async readMessageImage(input) {
+    assert.equal(input.contentHash, hash);
+    assert.equal(input.version, 2);
+    f.setItem('reply', { type: 'agentMessage', text: `![Screenshot](artifact:picture?version=3&hash=${hash})` });
+    return { data: PNG };
+  } };
+  await assert.rejects(readDeliveredMessageImage({ ...f.input, reference, artifacts }), denied);
 });
 
 test('legacy Artifact references use reply timestamp; unknown or partial version selectors fail', async t => {

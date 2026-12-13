@@ -256,7 +256,8 @@ private struct NativeBusinessCard: View {
         .sheet(item: $artifactSelection) { selection in
             if let api {
             ConversationNativeArtifactReader(title: selection.row.title, artifactID: selection.row.id,
-                version: selection.row.version ?? 0, action: selection.action,
+                version: selection.row.version ?? 0, contentHash: selection.row.contentHash,
+                referenceID: selection.row.referenceId, action: selection.action,
                 cardID: card.id, documentID: store.documentID ?? "", sessionID: store.sessionID ?? "", api: api,
                 openInResources: openArtifact, projectID: projectID)
             }

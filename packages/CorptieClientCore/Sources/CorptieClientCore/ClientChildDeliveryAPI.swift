@@ -6,8 +6,9 @@ public struct ClientChildDelivery: Decodable, Sendable, Identifiable {
         public let title: String
         public let version: Int
         public var contentHash: String? = nil
+        public var referenceId: String? = nil
         public var id: String { "\(artifactId)@\(version)" }
-        public var focus: ClientResourceFocus { .init(id: artifactId, version: version, hash: contentHash) }
+        public var focus: ClientResourceFocus { .init(id: artifactId, version: version, hash: contentHash, referenceId: referenceId) }
     }
     public struct GitReceipt: Decodable, Sendable {
         public let headOid: String
