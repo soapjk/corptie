@@ -18,7 +18,7 @@ struct PadCommandConfirmationTests {
         connection.serverID = "server:a"
         connection.address = "https://confirmation.invalid"
         let workspace = PadWorkspace(defaults: defaults)
-        workspace.selection = "session:a"
+        try workspace.installCommandSession()
         workspace.messages = [ClientMessage(id: "history", text: "history")]
         workspace.drafts["session:a"] = text
         return (workspace, connection, defaults, name)
@@ -46,7 +46,19 @@ struct PadCommandConfirmationTests {
         #expect(ConfirmationProtocol.count == 2) // consumed consent cannot be reused
     }
 
-    @Test(arguments: ["edit-and-restore", "server", "address", "selection", "binding", "images", "cancel"])
+    @Test func ambiguousSessionCannotSubmitOrClearTheDraft() async throws {
+        let (workspace, connection, defaults, name) = try fixture("/clear")
+        defer { defaults.removePersistentDomain(forName: name) }
+        workspace.sessions.append(try padBoundSession("session:other", logicalID: "logical:a"))
+        workspace.rebuildGroups()
+        await workspace.command(connection)
+        #expect(ConfirmationProtocol.count == 0)
+        #expect(workspace.commandConfirmation == nil)
+        #expect(workspace.drafts["session:a"] == "/clear")
+        #expect(workspace.status.contains("归属"))
+    }
+
+    @Test(arguments: ["edit-and-restore", "server", "address", "selection", "binding", "routing-version", "owner", "images", "cancel"])
     func changedIntentCannotUseOldConfirmation(_ change: String) async throws {
         let (workspace, connection, defaults, name) = try fixture("/goal clear")
         defer { defaults.removePersistentDomain(forName: name) }
@@ -59,6 +71,11 @@ struct PadCommandConfirmationTests {
         case "server": connection.serverID = "server:b"
         case "address": connection.address = "https://other.invalid"
         case "selection": workspace.selection = "session:b"
+        case "routing-version", "owner":
+            workspace.sessions = [try padBoundSession("session:a",
+                logicalID: change == "owner" ? "logical:b" : "logical:a",
+                routingVersion: change == "routing-version" ? 2 : 1)]
+            workspace.rebuildGroups()
         case "binding":
             workspace.capabilities = try JSONDecoder().decode(ClientSessionCapabilities.self, from: Data(#"{"schemaVersion":1,"sessionId":"session:new","readMessages":true,"send":{"available":true},"stop":{"available":true}}"#.utf8))
         case "images": workspace.draftImages["session:a"] = [ClientDraftImage(fileName: "a.png", data: Data([1]))]
@@ -83,7 +100,7 @@ private final class ConfirmationProtocol: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         #expect(request.httpMethod == "POST")
-        #expect(request.url!.path == "/client/v1/sessions/session:a/conversation-commands")
+        #expect(request.url!.path == "/client/v1/sessions/logical:a/conversation-commands")
         var data = request.httpBody ?? Data()
         if let stream = request.httpBodyStream {
             stream.open()

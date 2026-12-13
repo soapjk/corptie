@@ -31,7 +31,7 @@ struct PadSuggestedReplyTests {
         let recommendations = ClientQuickMessageCache(defaults: defaults)
         let workspace = PadWorkspace(defaults: defaults, messageOutbox: outbox, quickMessageCache: recommendations)
         defer { workspace.refreshWorker?.cancel() }
-        workspace.selection = "session:a"
+        try workspace.installCommandSession()
         workspace.capabilities = try JSONDecoder().decode(ClientSessionCapabilities.self, from: Data(
             #"{"schemaVersion":1,"sessionId":"session:a","readMessages":true,"send":{"available":true},"stop":{"available":true},"reliableMessages":{"version":1,"maximumAgeSeconds":604800,"messageIdentityVersion":2}}"#.utf8))
         workspace.drafts["session:a"] = "Unfinished user draft"
@@ -52,7 +52,7 @@ struct PadSuggestedReplyTests {
         guard case let .object(fields) = body, case let .object(params)? = fields["params"] else {
             Issue.record("Expected a message command"); return
         }
-        #expect(fields["sessionId"] == .string("session:a"))
+        #expect(fields["sessionId"] == .string("logical:a"))
         #expect(params["text"] == .string("Continue"))
         #expect(params["imageUploadIds"] == nil)
         #expect(params["mentions"] == nil)
@@ -82,7 +82,7 @@ private actor SuggestedReplySocket: SessionSyncSocket {
         lastCommand = data
         submissions += 1
         let receipt = try JSONSerialization.data(withJSONObject: ["type":"receipt", "status":"accepted",
-            "sessionId":"session:a", "commandId":id, "messageId":message])
+            "sessionId":"logical:a", "commandId":id, "messageId":message])
         if let waiting { self.waiting = nil; waiting.resume(returning: receipt) } else { frames.append(receipt) }
     }
 

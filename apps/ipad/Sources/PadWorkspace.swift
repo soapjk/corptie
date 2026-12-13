@@ -453,15 +453,19 @@ struct PendingCommand: Codable {
     let serverID: String
     let address: String
     let draftSessionID: String?
+    // The host resolves a logical command to its Session row before claiming
+    // the receipt. Capture that exact row now, never infer it on a retry.
+    let receiptSessionID: String?
 
     init(requestID: String, sessionID: String, kind: String, serverID: String, address: String,
-         draftSessionID: String? = nil) {
+         draftSessionID: String? = nil, receiptSessionID: String? = nil) {
         self.requestID = requestID
         self.sessionID = sessionID
         self.kind = kind
         self.serverID = serverID
         self.address = address
         self.draftSessionID = draftSessionID
+        self.receiptSessionID = receiptSessionID
     }
 }
 
@@ -472,11 +476,18 @@ struct ReceiptReconciliationKey: Hashable {
     let deviceID: String?
 }
 
+struct PadCommandBinding: Equatable {
+    let logicalID: String
+    let sessionID: String
+    let routingVersion: Int?
+    let bindingID: String?
+}
+
 struct CommandConfirmation: Identifiable {
     let id = UUID()
     let command: ClientConversationCommand
     let text: String
-    let sessionID: String
+    let binding: PadCommandBinding
     let draftSessionID: String
     let draftRevision: Int
     let serverID: String
@@ -639,7 +650,9 @@ final class PadWorkspace {
                 cursor: more ? taskChildrenCursors[parent.id] : nil, includeArchived: true)
             guard !Task.isCancelled, taskChildrenRequests[parent.id] == token,
                   scope == "\(connection.automationNotificationScope)|\(connection.address)",
-                  let currentParent = tasks.first(where: { $0.id == parent.id }) else { return }
+                  let currentParent = tasks.first(where: { $0.id == parent.id }),
+                  currentParent.projectId == parent.projectId, currentParent.logicalSessionId == parent.logicalSessionId
+            else { return }
             let pageVersion = page.ancestors.first(where: { $0.id == parent.id })?.hierarchy?.revision ?? version
             guard (currentParent.hierarchy?.revision ?? 0) <= pageVersion else {
                 taskChildrenCursors[parent.id] = nil
@@ -761,6 +774,8 @@ final class PadWorkspace {
     private(set) var replyQuestions: [String: String] = [:]
     private(set) var timelineRowAliases: [String: String] = [:]
     @ObservationIgnored private var projectedSessionID: String?
+    @ObservationIgnored private var projectedChecklistOwnerID: String?
+    @ObservationIgnored private var projectedChecklistTaskID: String?
     @ObservationIgnored private var projectedMessages: [ClientMessage] = []
     @ObservationIgnored private var projectedMessageLimit = 0
     @ObservationIgnored private var totalDisplayEntryCount = 0
@@ -1023,9 +1038,12 @@ final class PadWorkspace {
             .max { $0.revision < $1.revision }
         if latestConversationChecklist != latest { latestConversationChecklist = latest }
         guard source != projectedMessages || visibleMessageLimit != projectedMessageLimit
+                || projectedChecklistOwnerID != owner || projectedChecklistTaskID != session?.taskId
                 || projectedSessionID != selection else { return }
         let previousEntries = projectedSessionID == selection ? displayEntries : []
         projectedSessionID = selection
+        projectedChecklistOwnerID = owner
+        projectedChecklistTaskID = session?.taskId
         projectedMessages = source
         projectedMessageLimit = visibleMessageLimit
         let projection = ConversationReplyProgressProjection.project(ConversationTimeline.makeEntries(from: source))
@@ -1195,7 +1213,7 @@ final class PadWorkspace {
 
     func rememberOpenedMobileTask(_ connection: PadConnection, sessionID: String) {
         guard let task = tasks.first(where: {
-            (sessionIDByTaskID[$0.id] ?? $0.logicalSessionId) == sessionID
+            $0.logicalSessionId != nil && sessionIDByTaskID[$0.id] == sessionID
         }) else { return }
         lastOpenedMobileTaskID = task.id
         lastOpenedMobileTaskScope = connection.serverID + "|" + (connection.deviceID ?? "")
@@ -1205,8 +1223,7 @@ final class PadWorkspace {
         guard lastOpenedMobileTaskScope == connection.serverID + "|" + (connection.deviceID ?? ""),
               let taskID = lastOpenedMobileTaskID,
               let task = tasks.first(where: { $0.id == taskID }), task.deletionStatus == nil,
-              let sessionID = sessionIDByTaskID[taskID] ?? task.logicalSessionId,
-              !sessionIsKnownUnavailable(sessionID) else { return nil }
+              task.logicalSessionId != nil, let sessionID = activitySession(for: task)?.id else { return nil }
         return sessionID
     }
     var capabilityRefreshRevision = 0
@@ -1915,10 +1932,16 @@ final class PadWorkspace {
             }
         }
         logicalSessionAliases = ClientDetailNavigationPolicy.sessionAliases(sessions.map { (id: $0.id, logicalID: $0.logicalSessionId) })
+        if let selection, !messages.isEmpty {
+            let selected = detailSession(selection)
+            if projectedChecklistOwnerID != (selected?.logicalSessionId ?? selection) || projectedChecklistTaskID != selected?.taskId {
+                refreshDisplayEntries()
+            }
+        }
         tasksByProject = Dictionary(grouping: tasks.filter { task in
             guard (task.sessionPurpose ?? .ordinary) == .ordinary, !task.archived && task.lifecycleState != "done" else { return false }
             if let sessionID = task.logicalSessionId, !sessionID.isEmpty,
-               sessionCursor == nil && detailSession(sessionID) == nil {
+               sessionCursor == nil && activitySession(for: task) == nil {
                 return false
             }
             return true
@@ -1947,12 +1970,12 @@ final class PadWorkspace {
         }
         for task in tasks {
             // A display-only row match must never populate navigation targets.
-            let bindingID = task.logicalSessionId?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let bound = bindingID.flatMap { detailSession($0) }
-            if let sessionID = bound?.id ?? bindingID, !sessionID.isEmpty {
+            let current = activitySession(for: task)
+            if task.logicalSessionId?.isEmpty == false, let bound = current {
+                let sessionID = bound.id
                 resolvedSessionIDs[task.id] = sessionID
                 let recorded = effectiveRecordedFormalMessageActivity(for: sessionID)
-                let messageAt = max(recorded, bound?.lastMessageAt ?? "")
+                let messageAt = max(recorded, bound.lastMessageAt ?? "")
                 if !messageAt.isEmpty {
                     latestActivityByTask[task.id] = max(latestActivityByTask[task.id] ?? "", messageAt)
                     latestByProject[task.projectId] = max(latestByProject[task.projectId] ?? "", messageAt)
@@ -1961,7 +1984,6 @@ final class PadWorkspace {
             if let taskActivity = latestActivityByTask[task.id], !taskActivity.isEmpty {
                 latestByProject[task.projectId] = max(latestByProject[task.projectId] ?? "", taskActivity)
             }
-            let current = activitySession(for: task)
             execution[task.id] = current?.executionStatus ?? task.executionStatus
             let resolved = TaskSessionActivity.resolve(hasBinding: current != nil,
                 sessionExecutionStatus: current?.executionStatus, taskExecutionStatus: task.executionStatus)
@@ -2392,6 +2414,15 @@ final class PadWorkspace {
         }
     }
 
+    private func commandBinding(for id: String) -> PadCommandBinding? {
+        guard let session = detailSession(id), !session.archived,
+              let logicalID = try? ClientSessionOwnershipContract.requireLogicalID(session.logicalSessionId),
+              logicalSessionAliases[logicalID] == session.id else { return nil }
+        if let resolved = capabilities?.sessionId, resolved != session.id && resolved != logicalID { return nil }
+        return PadCommandBinding(logicalID: logicalID, sessionID: session.id,
+                                 routingVersion: session.routingVersion, bindingID: session.bindingId)
+    }
+
     func command(_ connection: PadConnection, schedule: ClientMessageSchedule? = nil,
                  confirmation: CommandConfirmation? = nil, suggestedReply: String? = nil, expectedSessionID: String? = nil) async {
         guard expectedSessionID == nil || selection == expectedSessionID else { return }
@@ -2401,10 +2432,11 @@ final class PadWorkspace {
             return
         }
         guard let id = selection, pending == nil, importingImagesForSession != id else { return }
-        guard let routedID = try? ClientSessionOwnershipContract.requireLogicalID(detailSession(id)?.logicalSessionId) else {
+        guard let binding = commandBinding(for: id) else {
             status = "会话归属数据需要更新，消息仍保留在草稿中。"
             return
         }
+        let routedID = binding.logicalID
         let text = suggestedReply ?? (drafts[id] ?? "")
         let images = suggestedReply == nil ? (draftImages[id] ?? []) : []
         let mentions = suggestedReply == nil
@@ -2437,10 +2469,14 @@ final class PadWorkspace {
                 status = "命令、草稿或连接已变化，请重新发送并确认。"
                 return
             }
+            guard selection == id, commandBinding(for: id) == binding else {
+                status = "会话绑定已变化，消息仍保留在草稿中。"
+                return
+            }
             commandConfirmation = nil
             let command = PendingCommand(requestID: UUID().uuidString, sessionID: routedID,
                 kind: slashCommand == nil ? "send" : "conversation_command", serverID: connection.serverID,
-                address: connection.address, draftSessionID: id)
+                address: connection.address, draftSessionID: id, receiptSessionID: binding.sessionID)
             // Persist the identity before any mutation. Never persist message text in preferences.
             defaults.set(try JSONEncoder().encode(command), forKey: "pendingCommand")
             pending = command
@@ -2464,7 +2500,7 @@ final class PadWorkspace {
                     // The server rejected before dispatch. Confirmation is an
                     // explicit NEW intent, never a replay of an uncertain send.
                     let proposal = CommandConfirmation(command: slashCommand, text: text,
-                        sessionID: routedID, draftSessionID: id, draftRevision: snapshot.textRevision,
+                        binding: binding, draftSessionID: id, draftRevision: snapshot.textRevision,
                         serverID: serverID, address: address, deviceID: deviceID)
                     commandConfirmation = proposal
                     if !confirmationMatches(proposal, connection: connection) {
@@ -2495,7 +2531,7 @@ final class PadWorkspace {
     private func confirmationMatches(_ proposal: CommandConfirmation, connection: PadConnection) -> Bool {
         commandConfirmation?.id == proposal.id
             && selection == proposal.draftSessionID
-            && (capabilities?.sessionId ?? selection) == proposal.sessionID
+            && commandBinding(for: proposal.draftSessionID) == proposal.binding
             && connection.serverID == proposal.serverID && connection.address == proposal.address
             && connection.deviceID == proposal.deviceID
             && draftRevisions[proposal.draftSessionID, default: 0] == proposal.draftRevision
@@ -2577,7 +2613,8 @@ final class PadWorkspace {
     }
 
     func settle(_ receipt: ClientCommandReceipt) {
-        guard let pending, receipt.requestId == pending.requestID, receipt.sessionId == pending.sessionID,
+        guard let pending, receipt.requestId == pending.requestID,
+              receipt.sessionId == pending.sessionID || receipt.sessionId == pending.receiptSessionID,
               receipt.kind == pending.kind else {
             status = "回执与本机请求不一致，保留待核对记录。"
             return

@@ -102,12 +102,15 @@ struct PadProjectActivityTests {
                                   row("logical:owner", "logical:other", "running")]
         workspace.rebuildGroups()
         #expect(workspace.processingProjectIDs.isEmpty)
+        #expect(workspace.sessionIDByTaskID["t"] == nil)
         workspace.sessions.append(try row("new", "logical:owner", "running"))
         workspace.rebuildGroups()
         #expect(workspace.processingProjectIDs == ["w"])
+        #expect(workspace.sessionIDByTaskID["t"] == "new")
         workspace.sessions.append(try row("duplicate", "logical:owner", "running"))
         workspace.rebuildGroups()
         #expect(workspace.processingProjectIDs.isEmpty)
+        #expect(workspace.sessionIDByTaskID["t"] == nil)
         workspace.sessions = [try row("new", "logical:owner", "running", archived: true)]
         workspace.rebuildGroups()
         #expect(workspace.processingProjectIDs.isEmpty)
