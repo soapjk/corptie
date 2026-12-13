@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import Ajv from "ajv";
+import { GitWorkspaceManager } from "../src/runtime/gitWorkspaceManager.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
 import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
@@ -468,13 +469,7 @@ test("project names use the Git repository, a plain directory or the user's over
   assert.equal(f.launches.length,4);
 });
 
-test("switch previews are read-only, principal-bound and invalidate stale plans without changing other projects or task files", async t => {
-  const f = await maintenanceFixture(t);
-  const first = await f.create("work:develop",{mode:"local",branch:"develop"});
-  const stable = await f.create("work:stable",{mode:"local",branch:"release/2.0"});
-  const before = await f.port.getProjectGitBinding(first.id);
-  const other = await f.port.getProjectGitBinding(stable.id);
-  const command = {projectId:first.id,maintenance:{mode:"create",branch:"next",base:"develop",expectedHead:f.head}};
+function simulateDiscussionMove(f) {
   const transitions = [];
   f.initialization.git.transitionRuntime = async () => ({ manager:{
     async switchWorkspace({logicalSessionId,targetWorktreeId}) {
@@ -486,6 +481,92 @@ test("switch previews are read-only, principal-bound and invalidate stale plans 
         [targetWorktreeId,logicalSessionId]);
     }
   }});
+  return transitions;
+}
+
+test("parallel projects deliver existing and new tasks to the reviewed maintenance target only", async t => {
+  const f = await maintenanceFixture(t);
+  await f.git("config","user.name","Corptie tests");
+  await f.git("config","user.email","tests@localhost");
+  const dev = await f.create("work:dev",{mode:"local",branch:"develop"});
+  const stable = await f.create("work:stable",{mode:"local",branch:"release/2.0"});
+  assert.equal(dev.name,stable.name);
+  const {id:repositoryId} = dev.repository;
+  const manager = new GitWorkspaceManager({store:f.port,taskWorktreesRoot:join(f.directory,"tasks")});
+  const task = async (project,key) => {
+    const row = f.store.createTask({projectId:project.id,title:key,mainAgentId:f.agent.agentId});
+    const tree = await manager.ensureTaskWorktreeForRepository({repositoryId,taskId:row.id,workingDirectory:f.root});
+    const id = "worker:"+key, logicalSessionId = "logical:"+key;
+    f.store.createSession({id,title:key,sessionKind:"worker",agentId:f.agent.agentId,
+      taskId:row.id,projectId:project.id,cwd:tree.path,provider:"test-provider",deferTaskProjection:true});
+    f.store.createLogicalSessionRoute({logicalSessionId,legacySessionId:id,projectId:project.id,sessionKind:"worker",
+      providerThreadId:id,providerSessionId:id,providerId:"test-provider",worktreeId:tree.worktreeId,repositoryId,
+      boundCwd:tree.path,sessionName:key});
+    const command = {logicalSessionId,projectGitBinding:await f.port.getProjectGitBinding(project.id)};
+    return {tree,command};
+  };
+  const a = await task(dev,"Search"), b = await task(stable,"Repair");
+  assert.notEqual(a.tree.path,b.tree.path);
+  const edit = async (worker,name) => {
+    await writeFile(join(worker.tree.path,name),name);
+    await f.git("-C",worker.tree.path,"add","--",name);
+    await f.git("-C",worker.tree.path,"commit","-m",name);
+    return f.git("rev-parse",worker.tree.branchName);
+  };
+  const devCommit = await edit(a,"search.js");
+  const stableCommit = await edit(b,"repair.js");
+  await writeFile(join(a.tree.path,"draft.js"),"unfinished");
+  const before = a.command.projectGitBinding;
+  const followKey = "worktree:auto-follow:v1";
+  f.store.setRuntimeState(followKey,{[a.tree.worktreeId]:{enabled:true,revision:1,sessionId:a.command.logicalSessionId,
+    repositoryId,worktreeId:a.tree.worktreeId,projectId:dev.id,mainWorktreeId:before.worktreeId,
+    sourceBranch:a.tree.branchName,targetBranch:"develop",projectGitBinding:before}});
+  const moves = simulateDiscussionMove(f);
+  const change = {projectId:dev.id,maintenance:{mode:"create",base:"develop",branch:"next",expectedHead:f.head}};
+  const preview = await f.api("switch-preview",change);
+  assert.equal(preview.sessionCount,2);
+  assert.equal(preview.followCount,1);
+  await f.api("switch",{...change,previewId:preview.previewId,requestId:"switch-dev"});
+  assert.deepEqual(moves,[dev.projectChat.logicalSessionId]);
+  assert.equal(await f.git("rev-parse",a.tree.branchName),devCommit);
+  assert.equal(await f.git("rev-parse",b.tree.branchName),stableCommit);
+  assert.equal(await readFile(join(a.tree.path,"draft.js"),"utf8"),"unfinished");
+  await assert.rejects(manager.mergeWorktreeIntoMain(a.command),{code:"PROJECT_GIT_BINDING_CHANGED"});
+  assert.equal((await manager.repositoryStatus(a.command.logicalSessionId)).mainBranch,"next");
+  assert.equal((await manager.repositoryStatus(b.command.logicalSessionId)).mainBranch,"release/2.0");
+  const current = await f.port.getProjectGitBinding(dev.id);
+  const follow = (await f.port.getRuntimeState(followKey))[a.tree.worktreeId];
+  assert.equal(follow.mainWorktreeId,current.worktreeId);
+  assert.equal(follow.targetBranch,"next");
+  assert.equal(follow.revision,2);
+  const destination = (await f.port.getGitWorktree(current.worktreeId)).path;
+  await f.git("-C",destination,"commit","--allow-empty","-m","advance next");
+  const command = {...a.command,projectGitBinding:current};
+  assert.equal((await manager.synchronizeWorktreeWithMain(command)).synchronized,true);
+  assert.equal(await readFile(join(a.tree.path,"draft.js"),"utf8"),"unfinished");
+  const delivered = await manager.mergeWorktreeIntoMain({...command,commitMessage:"finish draft"});
+  assert.equal(delivered.mainPath,destination);
+  assert.equal(await f.git("show","next:search.js"),"search.js");
+  assert.equal(await f.git("rev-parse","release/2.0"),f.head);
+  const fresh = await task(dev,"NewTask");
+  assert.equal(fresh.tree.headOid,delivered.mainHead);
+  assert.equal((await manager.mergeWorktreeIntoMain(b.command)).mainPath,stable.directory);
+  assert.equal(await f.git("show","release/2.0:repair.js"),"repair.js");
+  assert.equal(await f.git("rev-parse","next"),delivered.mainHead);
+  assert.equal(await f.git("ls-tree","--name-only","release/2.0","--","search.js"),"");
+  assert.equal(await f.git("rev-parse","develop"),f.head);
+  assert.equal(await f.git("rev-parse","main"),f.head);
+  assert.equal(await f.git("branch","--show-current"),"main");
+});
+
+test("switch previews are read-only, principal-bound and invalidate stale plans without changing other projects or task files", async t => {
+  const f = await maintenanceFixture(t);
+  const first = await f.create("work:develop",{mode:"local",branch:"develop"});
+  const stable = await f.create("work:stable",{mode:"local",branch:"release/2.0"});
+  const before = await f.port.getProjectGitBinding(first.id);
+  const other = await f.port.getProjectGitBinding(stable.id);
+  const command = {projectId:first.id,maintenance:{mode:"create",branch:"next",base:"develop",expectedHead:f.head}};
+  const transitions = simulateDiscussionMove(f);
   await writeFile(join(first.directory,"uncommitted.txt"),"keep me");
   const stale = await f.api("switch-preview",command);
   assert.equal(stale.from,"develop");
