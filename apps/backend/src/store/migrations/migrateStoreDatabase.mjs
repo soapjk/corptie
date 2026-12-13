@@ -36,7 +36,8 @@ import { installDispatchMemoryAudit } from "../dispatchMemoryAudit.mjs";
 import { migrateMemoryRecallVersions } from "./memoryRecallVersionMigrations.mjs";
 import { ensureCollaborationDirectoryTables, migrateServiceRoleReference } from "./collaborationDirectoryMigrations.mjs";
 import { ensureHubFoundationTables } from "./hubFoundationMigrations.mjs";
-import { migrateSessionAssociationGuards } from "./sessionAssociationMigrations.mjs";
+import { installWorkerOwnerGuard, migrateSessionAssociationGuards } from "./sessionAssociationMigrations.mjs";
+import { installSessionHierarchyGuards } from "./sessionOwnershipSchema.mjs";
 import { sessionRuntimeSchemaSql, projectDomainSchemaSql } from "./index.mjs";
 import { migrateTaskDomainV1, migrateTaskGoalRemovalV1, migrateTaskDefinitionRemovalV1 } from "../taskSchemaMigration.mjs";
 import { migrateSshWorkspaces } from "../sshWorkspaceRepository.mjs";
@@ -533,9 +534,63 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     runDataMigrationOnce("session-latest-memory-hits-v1", () => installLatestMemoryHits(db));
     installExplicitWriteIndexes(db, runDataMigrationOnce);
     prepareSessionOwnershipColumns(ensureColumn);
+    installRuntimeSessionHierarchy(db);
     migrateMessageQueue({ db, ensureColumn, runDataMigrationOnce });
     report(7); // finalize
 
+}
+
+export function installRuntimeSessionHierarchy(db) {
+  installSessionHierarchyGuards(sql => db.run(sql));
+  installWorkerOwnerGuard(db);
+  db.run(`
+    CREATE TABLE IF NOT EXISTS legacy_session_resolution (
+      source_kind TEXT NOT NULL CHECK(source_kind IN ('task','session')),
+      source_id TEXT NOT NULL, logical_session_id TEXT NOT NULL,
+      rule TEXT NOT NULL, PRIMARY KEY(source_kind,source_id,logical_session_id)
+    );
+    CREATE TRIGGER IF NOT EXISTS session_retire_guard
+      BEFORE UPDATE OF deleted_at ON sessions WHEN NEW.deleted_at IS NOT NULL AND OLD.deleted_at IS NULL
+      AND EXISTS(SELECT 1 FROM logical_sessions p JOIN logical_sessions c
+        ON c.parent_logical_session_id=p.logical_session_id
+        WHERE p.legacy_session_id=OLD.id AND c.deleted_at IS NULL)
+      BEGIN SELECT RAISE(ABORT,'SESSION_CHILDREN_EXIST'); END;
+    CREATE TRIGGER IF NOT EXISTS session_parent_active_insert
+      BEFORE INSERT ON logical_sessions WHEN NEW.parent_logical_session_id IS NOT NULL
+      AND NOT EXISTS(SELECT 1 FROM logical_sessions p JOIN sessions s ON s.id=p.legacy_session_id
+        LEFT JOIN tasks t ON t.id=s.task_id AND t.current_session_id=s.id AND t.project_id=s.project_id
+        WHERE p.logical_session_id=NEW.parent_logical_session_id AND s.project_id=NEW.project_id
+          AND p.archived=0 AND s.archived=0 AND s.deleted_at IS NULL AND s.session_kind='worker'
+          AND ((s.task_id IS NULL AND p.lifecycle_state IN ('todo','in_progress'))
+            OR (t.archived=0 AND t.deletion_status IS NULL AND t.lifecycle_state IN ('todo','in_progress'))))
+      BEGIN SELECT RAISE(ABORT,'SESSION_PARENT_UNAVAILABLE'); END;
+    CREATE TRIGGER IF NOT EXISTS state_sync_logical_session_owner
+      AFTER UPDATE OF parent_logical_session_id,lifecycle_state,ownership_revision ON logical_sessions
+      WHEN OLD.parent_logical_session_id IS NOT NEW.parent_logical_session_id
+        OR OLD.lifecycle_state IS NOT NEW.lifecycle_state OR OLD.ownership_revision IS NOT NEW.ownership_revision
+      BEGIN UPDATE sessions SET archive_dependency_version=archive_dependency_version+1 WHERE id=NEW.legacy_session_id; END;
+    CREATE TRIGGER IF NOT EXISTS state_sync_logical_session_created
+      AFTER INSERT ON logical_sessions WHEN NEW.project_id IS NOT NULL
+      BEGIN UPDATE sessions SET archive_dependency_version=archive_dependency_version+1 WHERE id=NEW.legacy_session_id; END;
+    CREATE TRIGGER IF NOT EXISTS session_owner_association
+      AFTER UPDATE OF session_kind,project_id,task_id ON sessions
+      WHEN OLD.session_kind IS NOT NEW.session_kind OR OLD.project_id IS NOT NEW.project_id OR OLD.task_id IS NOT NEW.task_id
+      BEGIN
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM logical_sessions l WHERE l.legacy_session_id=NEW.id
+          AND l.deleted_at IS NULL AND l.resource_id IS NOT NULL AND (l.session_kind IS NOT NEW.session_kind
+            OR l.project_id IS NOT NEW.project_id OR l.historical_task_id IS NOT NEW.task_id))
+        THEN RAISE(ABORT,'SESSION_OWNER_CHANGED') END;
+        UPDATE logical_sessions SET session_kind=NEW.session_kind,project_id=NEW.project_id,
+          ownership_revision=ownership_revision+1,updated_at=NEW.updated_at
+          WHERE legacy_session_id=NEW.id AND deleted_at IS NULL AND resource_id IS NULL AND lifecycle_state IS NOT NULL;
+      END;
+    CREATE TRIGGER IF NOT EXISTS session_owner_presentation
+      AFTER UPDATE OF title,archived,pinned ON sessions
+      WHEN OLD.title IS NOT NEW.title OR OLD.archived IS NOT NEW.archived OR OLD.pinned IS NOT NEW.pinned
+      BEGIN UPDATE logical_sessions SET title=NEW.title,archived=NEW.archived,pinned=NEW.pinned,updated_at=NEW.updated_at
+        WHERE legacy_session_id=NEW.id AND deleted_at IS NULL AND lifecycle_state IS NOT NULL
+          AND (title IS NOT NEW.title OR archived IS NOT NEW.archived OR pinned IS NOT NEW.pinned); END;
+  `);
 }
 
 export function prepareSessionOwnershipColumns(ensureColumn) {

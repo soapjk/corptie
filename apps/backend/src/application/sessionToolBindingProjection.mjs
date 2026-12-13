@@ -32,8 +32,12 @@ export function createSessionToolBindingProjection({ store, prepareDesiredReplac
     if (!logical || !active || active.bindingId !== providerBindingId) return null;
     const session = logical.legacySessionId ? store.getSession(logical.legacySessionId) : null;
     if (logical.lifecycleState != null) {
-      if (!session || session.deletedAt || logical.archived || logical.lifecycleState === 'canceled') return null;
+      if (!session || session.deletedAt || session.archived || logical.archived || logical.lifecycleState === 'canceled'
+        || logical.projectId !== session.projectId || logical.sessionKind !== session.sessionKind
+        || logical.routingVersion !== active.routingVersion) return null;
       const delegation = coordinationDelegation(store,logicalSessionId);
+      if (!delegation && (session.sessionPurpose === 'coordinationShadow'
+        || session.taskId && !store.getSessionOwnership(logicalSessionId)?.isCurrentWorker)) return null;
       return { delegation,logicalSessionId,providerBindingId:active.bindingId,providerId:active.providerId,
         providerSessionId:active.providerSessionId,routingVersion:logical.routingVersion,state:active.state,
         isCurrent:logical.activeThreadId===active.providerThreadId,tombstoned:false,sessionId:session.id,
@@ -55,6 +59,7 @@ export function createSessionToolBindingProjection({ store, prepareDesiredReplac
       providerId: active.providerId,
       providerSessionId: active.providerSessionId,
       routingVersion: active.routingVersion,
+      ownershipRevision: logical.ownershipRevision ?? null,
       state: active.state,
       isCurrent: logical.activeThreadId === active.providerThreadId,
       tombstoned: session?.deletedAt != null,

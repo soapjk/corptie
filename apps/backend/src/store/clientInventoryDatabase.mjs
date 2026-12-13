@@ -13,6 +13,7 @@ const projectors = {
       }
     }
     const executionStatus = boundSession?.executionStatus ?? row.execution_status;
+    const hierarchy = context.hierarchySummaries?.get(row.id) ?? null;
     return {
       id: row.id,
       title: row.title,
@@ -21,7 +22,9 @@ const projectors = {
       processingSource: row.processing_source ?? null,
       parentTaskId: row.parent_task_id ?? null,
       resourceVersion: row.resource_version,
-      hierarchy: context.hierarchySummaries?.get(row.id) ?? null,
+      hierarchy,
+      ...(hierarchy?.logicalSessionId ? { logicalSessionId: hierarchy.logicalSessionId,
+        parentLogicalSessionId: hierarchy.parentLogicalSessionId ?? null } : {}),
       lifecycleState: row.lifecycle_state,
       executionStatus,
       currentSessionId: boundSession ? row.current_session_id : null,
@@ -34,8 +37,8 @@ const projectors = {
     };
   },
   sessions: (row, _store, context) => ({ id: row.id, title: row.title, projectId: row.projectId ?? null,
-    ...(typeof row.external?.logicalSessionId === "string" && row.external.logicalSessionId.length <= 512
-      && row.external.logicalSessionId.length > 0 ? { logicalSessionId: row.external.logicalSessionId } : {}),
+    ...(typeof row.logicalSessionId === "string" && row.logicalSessionId.length <= 512
+      && row.logicalSessionId.length > 0 ? { logicalSessionId: row.logicalSessionId } : {}),
     ...(row.sessionKind === "worker" && row.sessionPurpose !== "coordinationShadow"
       && typeof row.superAgentEnabled === "boolean" && Number.isSafeInteger(row.superAgentRevision)
       ? { superAgentEnabled: row.superAgentEnabled, superAgentRevision: row.superAgentRevision } : {}),
@@ -43,6 +46,8 @@ const projectors = {
     sessionPurpose: row.sessionPurpose, processingSource: row.processingSource ?? null, taskId: row.taskId ?? null, sessionKind: row.sessionKind, executionStatus: row.executionStatus ?? row.status, executionTurn: row.executionTurn ?? null, verificationPause: context.readVerificationPause?.(row.logicalSessionId ?? row.external?.logicalSessionId ?? row.id) ?? context.readVerificationPause?.(row.id) ?? null,
     runningRequestShadowCount: row.runningRequestShadowCount,
     hasRunningRequestShadow: row.hasRunningRequestShadow === true,
+    ...(row.logicalSessionId ? { parentLogicalSessionId: row.parentLogicalSessionId ?? null,
+      routingVersion: row.external?.routingVersion ?? null, lifecycleState: row.lifecycleState ?? null } : {}),
     activityStatus: typeof row.activityStatus === "string" ? row.activityStatus : null,
     // Same read-receipt inputs the desktop unread policy consumes; the device applies the identical rule.
     lastAgentMessageSequence: context.messageCursors.get(row.id)?.lastAgentMessageSequence ?? 0,

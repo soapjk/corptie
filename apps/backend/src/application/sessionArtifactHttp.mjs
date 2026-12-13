@@ -33,7 +33,7 @@ export async function handleSessionArtifactHttp({ request, response, url, prefix
     if (result.status === "ambiguous") fail("HISTORICAL_SESSION_AMBIGUOUS", 409);
     if (result.status !== "resolved" || result.candidates.length !== 1 || result.candidates[0].deletedAt)
       fail("HISTORICAL_SESSION_NOT_FOUND", 404);
-    owner = await requireSessionOwner(service.store, result.logicalSessionId);
+    owner = await requireSessionOwner(service.store, result.logicalSessionId, { historical: true });
     const candidate = result.candidates[0];
     if (candidate.projectId !== owner.projectId || candidate.historicalSessionId !== owner.historicalSessionId
         || (owner.taskId && owner.taskId !== id)) fail("HISTORICAL_SESSION_NOT_FOUND", 404);

@@ -70,7 +70,17 @@ test("v36 upgrades the session projection before its first provider read", async
     await store.initialize();
     const id = "legacy-session";
     store.createSession({ id, title: "Legacy title", provider: "codex-app-server" });
-    store.db.run(`ALTER TABLE logical_sessions DROP COLUMN project_id;
+    // Reconstruct a v36 database without the v40 indexes and triggers that
+    // reference the additive ownership columns.
+    store.db.run(`DROP INDEX idx_session_hierarchy_page;
+      DROP INDEX idx_session_project_page;
+      DROP TRIGGER logical_session_parent_insert_v2;
+      DROP TRIGGER logical_session_parent_update_v2;
+      DROP TRIGGER sessions_worker_association_insert_guard;
+      DROP TRIGGER session_parent_active_insert;
+      DROP TRIGGER session_owner_association;
+      DROP TRIGGER state_sync_logical_session_created;
+      ALTER TABLE logical_sessions DROP COLUMN project_id;
       ALTER TABLE session_items DROP COLUMN logical_session_id;
       ALTER TABLE session_events DROP COLUMN logical_session_id;
       DROP TABLE artifact_session_publish_operations;
@@ -85,6 +95,7 @@ test("v36 upgrades the session projection before its first provider read", async
     }
     assert.ok(store.selectOne("SELECT 1 FROM sqlite_schema WHERE name='artifact_session_publish_operations'"));
     assert.ok(store.selectOne("SELECT 1 FROM sqlite_schema WHERE name='idx_artifact_references_session_page'"));
+    assert.ok(store.selectOne("SELECT 1 FROM sqlite_schema WHERE name='logical_session_parent_update_v2'"));
     assert.equal(store.migrate(), false);
   } finally {
     await store.close();

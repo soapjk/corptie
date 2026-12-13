@@ -191,9 +191,11 @@ export class ClientDeviceGateway {
   async handle(request, response) {
     let worktreeDiagnosticAllowed = false;
     let routeOwner = null;
+    let integrationOwner = false;
     const reply = (response,status,value) => sendClientReply(response,status,
       routeOwner && value && typeof value === 'object' && !Array.isArray(value)
-        ? {...value,logicalSessionId:routeOwner.logicalSessionId,parentLogicalSessionId:routeOwner.parentLogicalSessionId,
+        ? {...value,logicalSessionId:routeOwner.logicalSessionId,
+          parentLogicalSessionId:integrationOwner ? routeOwner.logicalSessionId : routeOwner.parentLogicalSessionId,
           ...(value.checklist ? {checklist:{...value.checklist,logicalSessionId:routeOwner.logicalSessionId}} : {})} : value);
     const body = async (request,maxBytes) => {
       const input = await readClientBody(request,maxBytes);
@@ -213,6 +215,7 @@ export class ClientDeviceGateway {
       const ownerResourceRoute = /^\/client\/v1\/sessions\/([^/]+)\/(integration-(?:acceptance(?:-intents|-confirmations)?|snapshots)|child-deliver(?:y|ies)|completion-intents|confirm-completion|execution-checklist|verification-budgets(?:\/[^/]+\/(?:extend|stop))?)$/.exec(url.pathname);
       if (ownerResourceRoute) {
         this.authenticateRequest(request);
+        integrationOwner = ownerResourceRoute[2].startsWith('integration-');
         routeOwner = await requireSessionOwner(this.readAPI?.store ?? this.sessionAPI.store,decode(ownerResourceRoute[1],'INVALID_SESSION_ID'));
         if (!routeOwner.taskId) throw deviceError('SESSION_RESOURCE_FLOW_REQUIRED',409);
         url.pathname = `/client/v1/tasks/${encodeURIComponent(routeOwner.taskId)}/${ownerResourceRoute[2]}`;

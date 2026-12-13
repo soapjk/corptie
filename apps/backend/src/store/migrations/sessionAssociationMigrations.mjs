@@ -47,26 +47,9 @@ export function migrateSessionAssociationGuards({ db, runDataMigrationOnce }) {
     db.run(`UPDATE sessions SET session_kind = 'legacy'
       WHERE session_kind IS NULL OR TRIM(session_kind) = ''
         OR session_kind NOT IN ('assistantChat', 'projectChat', 'worker', 'legacy')`);
-    db.run("DROP TRIGGER IF EXISTS sessions_worker_association_insert_guard");
     db.run("DROP TRIGGER IF EXISTS sessions_worker_association_update_guard");
     db.run("DROP TRIGGER IF EXISTS sessions_project_chat_association_insert_guard");
     db.run("DROP TRIGGER IF EXISTS sessions_project_chat_association_update_guard");
-    db.run(`CREATE TRIGGER sessions_worker_association_insert_guard
-      BEFORE INSERT ON sessions
-      WHEN NEW.session_kind = 'worker'
-      BEGIN
-        SELECT CASE
-          WHEN NEW.project_id IS NULL OR TRIM(NEW.project_id) = ''
-            OR NEW.task_id IS NULL OR TRIM(NEW.task_id) = ''
-          THEN RAISE(ABORT, 'WORKER_SESSION_ASSOCIATION_REQUIRED')
-          WHEN NOT EXISTS (
-            SELECT 1 FROM tasks wi
-            JOIN projects o ON o.id = wi.project_id
-            WHERE wi.id = NEW.task_id AND wi.project_id = NEW.project_id
-          )
-          THEN RAISE(ABORT, 'SESSION_TASK_PROJECT_MISMATCH')
-        END;
-      END`);
     db.run(`CREATE TRIGGER sessions_worker_association_update_guard
       BEFORE UPDATE OF session_kind, project_id, task_id ON sessions
       WHEN NEW.session_kind = 'worker' AND (
@@ -107,6 +90,35 @@ export function migrateSessionAssociationGuards({ db, runDataMigrationOnce }) {
           THEN RAISE(ABORT, 'PROJECT_CHAT_ASSOCIATION_INVALID')
           WHEN NOT EXISTS (SELECT 1 FROM projects WHERE id = NEW.project_id)
           THEN RAISE(ABORT, 'PROJECT_CHAT_PROJECT_NOT_FOUND')
+        END;
+      END`);
+}
+
+// Install only after the logical owner columns exist. A Provider projection
+// alone cannot create a Worker or choose its Work.
+export function installWorkerOwnerGuard(db) {
+    db.run("DROP TRIGGER IF EXISTS sessions_worker_association_insert_guard");
+    db.run(`CREATE TRIGGER sessions_worker_association_insert_guard
+      BEFORE INSERT ON sessions
+      WHEN NEW.session_kind = 'worker' AND NOT (
+        NEW.task_id IS NULL AND EXISTS (
+          SELECT 1 FROM logical_sessions l JOIN projects p ON p.id=l.project_id
+          WHERE l.logical_session_id=NEW.id AND l.legacy_session_id=NEW.id AND l.resource_id=NEW.id
+            AND l.project_id=NEW.project_id AND l.session_kind='worker' AND l.deleted_at IS NULL
+            AND l.role_id IS NEW.agent_id AND p.status='active'
+        )
+      )
+      BEGIN
+        SELECT CASE
+          WHEN NEW.project_id IS NULL OR TRIM(NEW.project_id) = ''
+            OR NEW.task_id IS NULL OR TRIM(NEW.task_id) = ''
+          THEN RAISE(ABORT, 'WORKER_SESSION_ASSOCIATION_REQUIRED')
+          WHEN NOT EXISTS (
+            SELECT 1 FROM tasks wi
+            JOIN projects o ON o.id = wi.project_id
+            WHERE wi.id = NEW.task_id AND wi.project_id = NEW.project_id
+          )
+          THEN RAISE(ABORT, 'SESSION_TASK_PROJECT_MISMATCH')
         END;
       END`);
 }

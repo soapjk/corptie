@@ -26,14 +26,14 @@ struct ConsoleOutlineProjectRows {
     let nativeChildren: [String: [CorptieTask]]
 
     init(orderedTasks: [CorptieTask]) {
-        let roots = orderedTasks.filter { $0.parentTaskId == nil }
+        let roots = orderedTasks.filter { $0.outlineParentID == nil }
         nativeRoots = roots
         nativePreviewRoots = Array(roots.prefix(ProjectOutlineTaskDisclosurePolicy.defaultVisibleCount))
-        nativeChildren = Dictionary(grouping: orderedTasks.filter { $0.parentTaskId != nil }, by: { $0.parentTaskId! })
+        nativeChildren = Dictionary(grouping: orderedTasks.filter { $0.outlineParentID != nil }, by: { $0.outlineParentID! })
         rootCount = roots.count
         allRows = orderedTasks
         let initialRootIDs = Set(roots.prefix(ProjectOutlineTaskDisclosurePolicy.defaultVisibleCount).map(\.id))
-        initialRows = orderedTasks.filter { initialRootIDs.contains($0.parentTaskId ?? $0.id) }
+        initialRows = orderedTasks.filter { initialRootIDs.contains($0.outlineParentID ?? $0.id) }
     }
 
     func rows(showsAll: Bool) -> [CorptieTask] { showsAll ? allRows : initialRows }
@@ -41,9 +41,9 @@ struct ConsoleOutlineProjectRows {
     init(group: ConsoleOutlineComputedGroup, tasks: [String: CorptieTask]) {
         let ordered = group.nativeIDs.compactMap { tasks[$0] }
         let ids = Set(ordered.map(\.id))
-        nativeRoots = ordered.filter { $0.parentTaskId == nil || !ids.contains($0.parentTaskId!) }
+        nativeRoots = ordered.filter { $0.outlineParentID == nil || !ids.contains($0.outlineParentID!) }
         nativePreviewRoots = Array(nativeRoots.prefix(ProjectOutlineTaskDisclosurePolicy.defaultVisibleCount))
-        nativeChildren = Dictionary(grouping: ordered.filter { $0.parentTaskId.map(ids.contains) == true }, by: { $0.parentTaskId! })
+        nativeChildren = Dictionary(grouping: ordered.filter { $0.outlineParentID.map(ids.contains) == true }, by: { $0.outlineParentID! })
         rootCount = group.rootCount
         initialRows = group.initialIDs.compactMap { tasks[$0] }
         allRows = group.allIDs.compactMap { tasks[$0] }
@@ -106,7 +106,7 @@ struct ConsoleOutlineSnapshot: Sendable {
         self.key = key
         let searching = !key.search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         self.tasks = tasks.lazy.filter { ($0.sessionPurpose ?? .ordinary) == .ordinary }.map {
-            ConsoleOutlineTaskRecord(id: $0.id, projectID: $0.projectId, parentID: $0.parentTaskId,
+            ConsoleOutlineTaskRecord(id: $0.id, projectID: $0.projectId, parentID: $0.outlineParentID,
                 title: searching || key.sort == .name ? $0.title : "",
                 updatedAt: key.sort == .updated ? $0.updatedAt : "", archived: $0.archived == true, done: $0.lifecycleState == "done",
                 pendingChildIDs: $0.hierarchy?.pendingChildren?.map(\.id) ?? [])

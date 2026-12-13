@@ -26,6 +26,13 @@ worktreeHierarchySchema.properties.integrationRequirement = nullable(text);
 
 const childActivity = object({phase:text,state:text,reason:text});
 taskHierarchySummarySchema.properties.runningChildCount = count;
+taskHierarchySummarySchema.properties.logicalSessionId = text;
+taskHierarchySummarySchema.properties.rootLogicalSessionId = text;
+taskHierarchySummarySchema.properties.parentLogicalSessionId = nullable(text);
+worktreeHierarchySchema.properties.rootLogicalSessionId = nullable(text);
+worktreeHierarchySchema.properties.ownHierarchyRevision = count;
+worktreeHierarchySchema.properties.ownBindingRevision = count;
+worktreeHierarchySchema.properties.logicalSessionId = nullable(text);
 taskHierarchySummarySchema.properties.decisionChildCount = count;
 taskHierarchySummarySchema.properties.reclamationBatch = object({completed:count,total:count});
 taskHierarchySummarySchema.properties.activity = childActivity;

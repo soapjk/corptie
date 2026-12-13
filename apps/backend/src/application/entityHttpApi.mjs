@@ -159,7 +159,8 @@ export function handleEntityHttpRequest({
   };
   const sendJson = (response,status,value,extraHeaders) => sendEntityJson(response,status,
     routeOwner && value && typeof value === 'object' && !Array.isArray(value)
-      ? {...value,logicalSessionId:routeOwner.logicalSessionId,parentLogicalSessionId:routeOwner.parentLogicalSessionId,
+      ? {...value,logicalSessionId:routeOwner.logicalSessionId,
+        parentLogicalSessionId:ownerRoute[2].startsWith('integration-') ? routeOwner.logicalSessionId : routeOwner.parentLogicalSessionId,
         ...(value.task?.id === routeOwner.taskId ? {task:{...value.task,logicalSessionId:routeOwner.logicalSessionId}} : {})} : value,extraHeaders);
   const presentRole = async (role) => {
     const agent = roleToLegacyAgentWire(role);

@@ -39,12 +39,17 @@ test("repository composition is lazy and all connection consumers follow replace
     bound: {}
   });
   assert.equal(reads, 0, "composition must not acquire a connection");
-  assert.equal(Object.keys(repositories).length, 34);
+  assert.equal(Object.keys(repositories).length, 36);
+  assert.ok(repositories.sessionOwnershipRepository);
+  assert.ok(repositories.projectCodeReceiptRepository);
   const connectionConsumers = Object.values(repositories).filter((repository) => repository.getDatabase);
   assert.ok(connectionConsumers.length > 20);
   for (const next of [{ id: "original" }, { id: "replacement" }, null]) {
     database = next;
-    for (const repository of connectionConsumers) assert.equal(repository.db, next);
+    for (const repository of connectionConsumers) {
+      assert.equal(repository.getDatabase(), next);
+      if ("db" in repository) assert.equal(repository.db, next);
+    }
   }
   sshWorkspaces = { id: "first" };
   assert.equal(repositories.workspaceRepository.getSshWorkspaces(), sshWorkspaces);

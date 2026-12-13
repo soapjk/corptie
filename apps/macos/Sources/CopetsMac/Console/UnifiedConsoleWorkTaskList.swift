@@ -127,14 +127,20 @@ extension UnifiedConsoleView {
 
     func hierarchyTasks(_ tasks: [CorptieTask]) -> [CorptieTask] {
         var all=tasks
-        let ids=Set(tasks.map(\.id))
-        let needed=Set(tasks.compactMap(\.parentTaskId)).subtracting(ids)
-        if !needed.isEmpty {
-            all.append(contentsOf: entityClient.tasks.filter { needed.contains($0.id) })
+        var ids=Set(tasks.map(\.id))
+        if tasks.contains(where: { $0.outlineParentID != nil }) {
+            let inventory = Dictionary(entityClient.tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+            var offset = 0
+            while offset < all.count {
+                let row = all[offset]
+                if let id = row.outlineParentID, let parent = inventory[id], parent.projectId == row.projectId,
+                   ids.insert(id).inserted { all.append(parent) }
+                offset += 1
+            }
         }
         let byID=Dictionary(all.map{($0.id,$0)},uniquingKeysWith:{$1})
         let expanded=searchText.isEmpty ? expandedParentTaskIDs : Set(all.map(\.id))
-        return TaskHierarchyIndex.visibleOrder(nodes:all.map{.init(id:$0.id,projectId:$0.projectId,parentTaskId:$0.parentTaskId)},expanded:expanded).compactMap{byID[$0]}
+        return TaskHierarchyIndex.visibleOrder(nodes:all.map{.init(id:$0.id,projectId:$0.projectId,parentTaskId:$0.outlineParentID)},expanded:expanded).compactMap{byID[$0]}
     }
 
     @ViewBuilder

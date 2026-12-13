@@ -155,6 +155,33 @@ struct TaskHierarchyTests {
         }
     }
 
+    @Test func hierarchyRejectsRowsOutsideTheReviewedSessionAndWork() async throws {
+        for surface in [ClientTaskHierarchyAPI.Surface.local, .pairedDevice] {
+            for (project, parent, accepted) in [("work:p", "logical:p", true), ("work:q", "logical:p", false),
+                                                ("work:p", "logical:c", false), ("work:p", "logical:q", false)] {
+                let endpoint = try BackendEndpoint(URL(string: "https://unit-test.invalid")!)
+                let transport = BackendTransport(endpoint: endpoint, data: { request in
+                    let url = try #require(request.url)
+                    let response = """
+                    {"schemaVersion":1,"scope":{"projectId":"work:p","mode":"children","parentLogicalSessionId":"logical:p","queryHash":"hash"},
+                    "tasks":[{"id":"logical:c","logicalSessionId":"logical:c","parentLogicalSessionId":"\(parent)","projectId":"\(project)",
+                    "title":"Child","lifecycleState":"in_progress","executionStatus":"idle","updatedAt":"now"}],
+                    "ancestors":[],"hasMore":false,"nextCursor":null}
+                    """
+                    return (Data(response.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+                }, bytes: { _ in throw ClientConnectionError.invalidResponse })
+                let api = ClientTaskHierarchyAPI(transport: transport, surface: surface)
+                do {
+                    let page = try await api.page(projectID: "work:p", parentLogicalSessionID: "logical:p")
+                    #expect(accepted)
+                    #expect(page.tasks.first?.logicalSessionId == "logical:c")
+                } catch ClientConnectionError.invalidResponse {
+                    #expect(!accepted)
+                }
+            }
+        }
+    }
+
     @Test func visibleOrderKeepsCollapsedRootsAndDeduplicatesExpandedChildren() {
         typealias Node = TaskHierarchyIndex.Node
         let parent = Node(id: "parent", projectId: "project", parentTaskId: nil)

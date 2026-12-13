@@ -546,11 +546,15 @@ struct PadTaskOutlineHierarchy {
         var seen = Set(filtered.map(\.id))
         var offset = 0
         while offset < candidates.count {
-            if let id = candidates[offset].parentLogicalSessionId, let parent = inventoryByID[id], seen.insert(parent.id).inserted, (parent.sessionPurpose ?? .ordinary) == .ordinary { candidates.append(parent) }
+            if let id = candidates[offset].parentLogicalSessionId, let parent = inventoryByID[id],
+               parent.projectId == candidates[offset].projectId, (parent.sessionPurpose ?? .ordinary) == .ordinary,
+               seen.insert(parent.id).inserted { candidates.append(parent) }
             offset += 1
         }
         taskByID = Dictionary(candidates.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        let nodes = candidates.map { TaskHierarchyIndex.Node(id: $0.id, projectId: $0.projectId, parentTaskId: $0.parentLogicalSessionId.flatMap { inventoryByID[$0]?.id }) }
+        // Retain an unresolved edge while its parent page is offline. Promoting
+        // the child to a root would also expose it in an unrelated project.
+        let nodes = candidates.map { TaskHierarchyIndex.Node(id: $0.id, projectId: $0.projectId, parentTaskId: $0.parentLogicalSessionId.map { inventoryByID[$0]?.id ?? $0 }) }
         let index = TaskHierarchyIndex(nodes: nodes)
         let visibleExpansion = searching ? Set(candidates.map(\.id)) : expanded
         tasks = TaskHierarchyIndex.visibleOrder(nodes: nodes, expanded: visibleExpansion).compactMap { taskByID[$0] }

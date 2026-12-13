@@ -16,7 +16,7 @@ import { createStoreRepositories } from "./createStoreRepositories.mjs";
 import { installStoreRepositoryDelegates } from "./storeRepositoryDelegates.mjs";
 import { createUserMessageDelivery as commitUserMessageDelivery } from "./storeUserMessageDelivery.mjs";
 import { artifactAuditPageIndexSql, artifactSessionPublishSchemaSql } from "./migrations/artifactSchemaSql.mjs";
-import { dropCallbackTriggers, installExplicitWriteIndexes, migrateStoreDatabase, prepareSessionOwnershipColumns } from "./migrations/migrateStoreDatabase.mjs";
+import { dropCallbackTriggers, installExplicitWriteIndexes, installRuntimeSessionHierarchy, migrateStoreDatabase, prepareSessionOwnershipColumns } from "./migrations/migrateStoreDatabase.mjs";
 import { disableNavigationMessages } from "./migrations/navigationMessages.mjs";
 import { migrateMessageQueue } from "./migrations/messageQueue.mjs";
 import { EXPECTED_SCHEMA_VERSION, readSchemaVersion, writeSchemaVersion } from "./schemaVersion.mjs";
@@ -419,7 +419,7 @@ export class CorptieStore {
     // succeeds, so a failed upgrade is retried in full on the next start.
     const version = readSchemaVersion(this.db);
     if (version >= EXPECTED_SCHEMA_VERSION) return false;
-    if (version >= 31 && EXPECTED_SCHEMA_VERSION === 39) {
+    if (version >= 31 && EXPECTED_SCHEMA_VERSION === 40) {
       this.runInTransaction(() => {
         if (version === 31) this.db.run(artifactAuditPageIndexSql);
         if (version < 33) {
@@ -438,6 +438,7 @@ export class CorptieStore {
         migrateOptionalAutomationExpiration(this.db);
         migrateMessageQueue({ db: this.db, ensureColumn: this.ensureColumn.bind(this),
           runDataMigrationOnce: this.runDataMigrationOnce.bind(this) });
+        installRuntimeSessionHierarchy(this.db);
         writeSchemaVersion(this.db);
       });
       return true;

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
+import { clientProjectionFixture } from "./helpers/clientProjectionFixture.mjs";
 import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
 import { readTaskHierarchyPage } from "../src/application/taskHierarchyService.mjs";
 import { validateTaskInput } from "../src/domain/projectTaskValidation.mjs";
@@ -52,13 +53,8 @@ test("repository counts share delivery participation and retain failed tasks wit
 });
 
 async function fixture(t) {
-  const store = new CorptieStore({dbPath:":memory:",configPath:"/unused-task-hierarchy",manageProcessEnvironment:false});
-  await store.initialize({resolveDataPath:false});
-  t.after(()=>store.close());
-  const agent = store.createAgent({name:"Hierarchy",role:"independentContributor"});
-  const service = new ProjectApplicationService({store});
-  const project = service.createProject({name:"Hierarchy",contributorAgentIds:[agent.agentId]});
-  const root = store.createTask({projectId:project.id,title:"Parent",mainAgentId:agent.agentId});
+  const {seed:store,store:port,agent,project,task:root}=await clientProjectionFixture(t);
+  const service = new ProjectApplicationService({store:port});
   const child = (title="Child", parent=root) => store.createTask({projectId:project.id,title,parentTaskId:parent.id}, {}, {expectedParentResourceVersion:store.getTask(parent.id).resource_version});
   return {store,service,project,root,child};
 }
@@ -76,7 +72,7 @@ test("child creation is atomic, multi-level and same-Project without a parent ve
   const page=readTaskHierarchyPage(f.store,f.project.id,new URLSearchParams({parentTaskId:child.id}));
   assert.equal(page.tasks[0].id,grandchild.id);
   assert.deepEqual(f.store.taskHierarchyAncestors([grandchild]).map(task=>task.id),[child.id,f.root.id]);
-  const other=f.service.createProject({name:"Other",contributorAgentIds:f.project.contributorAgentIds});
+  const other=await f.service.createProject({name:"Other",contributorAgentIds:f.project.contributorAgentIds});
   assert.throws(()=>f.store.createTask({projectId:other.id,title:"Wrong",parentTaskId:f.root.id},{},{expectedParentResourceVersion:1}),{code:"TASK_PARENT_UNAVAILABLE"});
   const before=f.store.listTasks().length;
   const run=f.store.db.run;
@@ -93,7 +89,7 @@ test("invalid parent state and any reparenting are rejected, including direct SQ
   assert.throws(()=>validateTaskInput({parentTaskId:f.root.id},"update"),{code:"TASK_REPARENT_UNSUPPORTED"});
   assert.throws(()=>f.store.db.run("UPDATE tasks SET parent_task_id=NULL WHERE id=?",[child.id]),/TASK_REPARENT_UNSUPPORTED/);
   assert.throws(()=>f.store.setTaskArchived(f.root.id,true),{code:"TASK_HAS_CHILDREN"});
-  assert.throws(()=>f.service.deleteTask(f.root.id),{code:"TASK_HIERARCHY_DEPENDENCY"});
+  await assert.rejects(f.service.deleteTask(f.root.id),{code:"TASK_HIERARCHY_DEPENDENCY"});
   assert.throws(()=>f.store.deleteTask(f.root.id),/TASK_HIERARCHY_DEPENDENCY/);
   assert.throws(()=>f.store.deleteTask(child.id),/TASK_HIERARCHY_DEPENDENCY/);
   assert.throws(()=>f.store.finalizeTaskDeletion(f.root.id),/TASK_HIERARCHY_DEPENDENCY/);
@@ -125,7 +121,7 @@ test("hierarchy pages preserve root/child/search scope and return hidden ancesto
 
 test("creation replay compares null parent as well as child parent",async t=>{
   const f=await fixture(t); const child=f.child();
-  assert.throws(()=>f.service.createTask({id:child.id,projectId:f.project.id,title:child.title}),{code:"ENTITY_CREATION_CONFLICT"});
+  await assert.rejects(f.service.createTask({id:child.id,projectId:f.project.id,title:child.title}),{code:"ENTITY_CREATION_CONFLICT"});
   const summary=f.store.hierarchySummaries([f.root.id,child.id]);
   assert.equal(summary.get(child.id).actions.createChild.available,true);
   assert.equal(summary.get(f.root.id).childCount,1);
@@ -141,7 +137,7 @@ test("local and authenticated device hierarchy routes share pagination and rejec
   assert.equal(local.status,200);
   assert.equal(local.body.tasks[0].parentTaskId,f.root.id);
   const authority={authenticate(token){if(token!=="a".repeat(43)) throw Object.assign(new Error("denied"),{code:"DEVICE_AUTH_REQUIRED",status:401});return {deviceId:"device:test"};}};
-  const gateway=new ClientDeviceGateway(authority,{readAPI:{store:f.store}});
+  const gateway=new ClientDeviceGateway(authority,{readAPI:{store:f.service.store}});
   const device=async (method,token="a".repeat(43))=>{
     let output;
     const response={writeHead(status){this.status=status;},end(text){output={status:this.status,body:JSON.parse(text)};}};
@@ -154,25 +150,23 @@ test("local and authenticated device hierarchy routes share pagination and rejec
   assert.equal((await device("GET","b".repeat(43))).status,401);
 });
 
-test("Git parent completion requires integration acceptance but audit remains readable",async t=>{
+test("Git parent completion checks user intent independently of integration and preserves audit",async t=>{
   const f=await fixture(t);
   f.store.createWorkspace({workspaceId:"workspace:hierarchy",kind:"linkedLocal",ownership:"userManaged",rootPath:"/unused-hierarchy-repo"});
   const now=new Date().toISOString();
   f.store.db.run("INSERT INTO git_repositories (repository_id,workspace_id,common_git_dir,discovered_at,last_validated_at) VALUES ('repository:hierarchy','workspace:hierarchy','/unused-hierarchy-repo/.git',?,?)",[now,now]);
-  const project=f.service.createProject({name:"Code",workspaceId:"workspace:hierarchy",contributorAgentIds:f.project.contributorAgentIds});
+  const project=await f.service.createProject({name:"Code",workspaceId:"workspace:hierarchy",contributorAgentIds:f.project.contributorAgentIds});
   const root=f.store.createTask({projectId:project.id,title:"Code_parent"});
   f.store.createTask({projectId:project.id,title:"Code_child",parentTaskId:root.id},{},{expectedParentResourceVersion:root.resource_version});
-  const completion=new TaskCompletionService({store:f.store});
-  assert.deepEqual(completion.listAudit(root.id),[]);
+  const completion=new TaskCompletionService({store:f.service.store});
+  assert.deepEqual(await completion.listAudit(root.id),[]);
   const input={requestId:"test:hierarchy",interactionId:"interaction:hierarchy",uiSurface:"task_completion_confirmation",displayedTaskId:root.id,displayedTaskTitle:root.title};
 
-  const guard=completion.integrationAcceptance.assertCompletionAllowed;
-  completion.integrationAcceptance.assertCompletionAllowed=async()=>{};
   const receipt=await completion.issueMacOSIntent(root.id,input,{type:"user",id:"user:local-macos"});
-  completion.integrationAcceptance.assertCompletionAllowed=guard;
   await completion.completeFromMacOS(root.id,{intentToken:receipt.intentToken,requestId:input.requestId,idempotencyKey:"complete:hierarchy"});
   await assert.rejects(()=>completion.completeFromSession({targetTaskId:root.id},{}),{code:"PROJECT_ID_REQUIRED"});
   assert.equal(f.store.getTask(root.id).lifecycle_state,"done");
+  assert.ok((await completion.listAudit(root.id)).length > 0);
 });
 
 test("Worktree inventory finds active and paused jobs despite a newer unrelated job",async t=>{
@@ -182,11 +176,19 @@ test("Worktree inventory finds active and paused jobs despite a newer unrelated 
  store.createWorkspace({workspaceId:"workspace:queue",kind:"linkedLocal",ownership:"userManaged",rootPath:"/queue-test"});
  const now=new Date().toISOString();store.db.run("INSERT INTO git_repositories(repository_id,workspace_id,common_git_dir,discovered_at,last_validated_at) VALUES (?,?,?,?,?)",["repository:queue","workspace:queue","/queue-test/.git",now,now]);
  const create=(id,tree)=>store.createWorktreeIntegrationJob({id,repositoryId:"repository:queue",status:"running",planFingerprint:id,details:{plan:{items:[{worktreeId:tree,isMain:false}],reservedWorktreeIds:[tree],taskScope:{version:1}},dispatchRevision:1}});
- const older=create("job:older","wt:x");create("job:new-unrelated","wt:y");
+ const older=create("job:older","wt:x");
+ // Historical records may coexist. Seeding a newer completed job must not
+ // require bypassing the one-active-integration admission policy.
+ const later = new Date(Date.now()+1000).toISOString();
+ store.db.run(`INSERT INTO worktree_integration_jobs
+   (id,repository_id,status,phase,plan_fingerprint,details_json,created_at,updated_at)
+   VALUES ('job:new-unrelated','repository:queue','completed','completed','new','{"plan":{"reservedWorktreeIds":["wt:y"]}}',?,?)`,
+   [later,later]);
+ assert.deepEqual(store.listWorktreeIntegrationJobsForWorktree("repository:queue","wt:x").map(job=>job.id),[older.id]);
  const old=store.getWorktreeIntegrationJob(older.id);
  store.updateWorktreeIntegrationJob(older.id,{status:"paused",details:{...old.details,dispatchSafety:{verifiedRevision:1,safeWorktrees:[{worktreeId:"wt:x"}],blockedWorktreeIds:[]}}});
- create("job:same-tree","wt:x");
- assert.deepEqual(new Set(store.listWorktreeIntegrationJobsForWorktree("repository:queue","wt:x").map(job=>job.id)),new Set(["job:older","job:same-tree"]));
+ assert.throws(()=>create("job:same-tree","wt:x"),{code:"INTEGRATION_JOB_ACTIVE"});
+ assert.deepEqual(store.listWorktreeIntegrationJobsForWorktree("repository:queue","wt:x").map(job=>job.id),[older.id]);
 });
 
 test("sidebar follows creation before allocation, blocked recovery and purge through task deltas",async t=>{

@@ -88,12 +88,12 @@ export class TaskWorktreeHierarchyService {
         syncStrategy:null, mergeStrategy:"merge", reservedWorktreeIds:ids, writeWorktreeIds:[input.targetWorktreeId] };
     }
     if(!scope) { (await this.store.assertStandaloneWorktreeMutation?.({worktreeIds:ids})); return null; }
-    const allowed=["version","rootTaskId","action","expectedHierarchyRevision","expectedBindingRevision","acceptanceReceiptId"];
+    const allowed=["version","rootTaskId","rootLogicalSessionId","action","expectedHierarchyRevision","expectedBindingRevision","acceptanceReceiptId"];
     if(Object.keys(scope).some(k=>!allowed.includes(k)) || scope.version!==1
       || !["merge_children","sync_children","sync_main","promote_parent"].includes(scope.action)
       || input.sourceWorktreeIds.length>100 || new Set(input.sourceWorktreeIds).size!==input.sourceWorktreeIds.length
       || input.sourceWorktreeIds.includes(input.targetWorktreeId)) throw error("TASK_HIERARCHY_CHANGED");
-    const root=(await this.resolveTaskDelivery(scope.rootTaskId));
+    const root=await this.resolveScopedDelivery(scope);
     const participatingChildren=(await this.deliveryChildren(root.task.id));
     if(participatingChildren.some(child=>child.project_id!==root.task.project_id)) throw error("TASK_PARENT_INVALID");
     if(scope.action!=="promote_parent" && (root.task.archived || root.task.lifecycle_state==="done" || root.task.deletion_status)) throw error("TASK_PARENT_UNAVAILABLE");
@@ -134,10 +134,23 @@ export class TaskWorktreeHierarchyService {
     const remaining = ids.filter(id=>!deliveryOwnsWorktree(id));
     if (remaining.length) return this.store.assertTaskWorktreesIdle(remaining,includeQueued);
   }
+  async resolveScopedDelivery(scope) {
+    if (!Object.hasOwn(scope,"rootLogicalSessionId")) return this.resolveTaskDelivery(scope.rootTaskId);
+    const id = scope.rootLogicalSessionId;
+    if (typeof id !== "string" || !/^(logical|session):\S{1,504}$/.test(id)) throw error("TASK_HIERARCHY_CHANGED");
+    const owner = await this.store.getSessionOwnership(id);
+    if (!owner?.isCurrentResource || owner.deletedAt || owner.transitionState || !owner.taskId
+      || owner.logicalSessionId !== id || owner.taskId !== scope.rootTaskId) throw error("TASK_HIERARCHY_CHANGED");
+    const root = await this.resolveTaskDelivery(owner.taskId, {allowAdoption:false});
+    if (root.task.current_session_id !== owner.historicalSessionId || root.task.project_id !== owner.projectId
+      || scope.expectedHierarchyRevision !== root.task.hierarchy_revision
+      || scope.expectedBindingRevision !== root.binding.binding_revision) throw error("TASK_HIERARCHY_CHANGED");
+    return root;
+  }
   async assertOperationFresh(plan,jobId) {
     if (isReclamationMerge(plan)) return;
     if(!plan.taskScope) { (await this.store.assertStandaloneWorktreeMutation?.({worktreeIds:plan.items.map(w=>w.worktreeId)}));return; }
-    const scope=plan.taskScope,root=(await this.resolveTaskDelivery(scope.rootTaskId));
+    const scope=plan.taskScope,root=await this.resolveScopedDelivery(scope);
     if (plan.operationType !== "sync") await this.assertIdle(plan.reservedWorktreeIds ?? [],(await this.store.getWorktreeIntegrationJob?.(jobId))?.status==="awaiting_confirmation");
     if(root.task.archived || root.task.deletion_status) throw error("TASK_PARENT_UNAVAILABLE");
     if(root.binding.repository_id!==plan.repositoryId) throw error("TASK_PARENT_INVALID");
@@ -186,11 +199,14 @@ export class TaskWorktreeHierarchyService {
       }
       const action=(available,reason=null)=>({available:Boolean(available),reason:available ? null : reason ?? "WORKTREE_UNAVAILABLE"});
       const operable=tree.availability==="available" && !tree.isDetached && baseline && !root.archived && !root.deletion_status
-        && (!parent || parent.project_id===task.project_id);
+        && (!parent || parent.project_id===task.project_id
+          && (!task.parent_logical_session_id || task.parent_logical_session_id===parent.logical_session_id));
       const available=operable && root.lifecycle_state!=="done";
       result.push({...tree,hierarchy:{version:1,role:parent?"child":"parent",taskId:task.id,rootTaskId:root.id,
+        logicalSessionId:task.logical_session_id ?? null,rootLogicalSessionId:root.logical_session_id ?? null,
         parentTaskId:parent?.id ?? null,parentWorktreeId:parent?.worktree_id ?? null,
         hierarchyRevision:root.hierarchy_revision,bindingRevision:root.binding_revision ?? 0,
+        ownHierarchyRevision:task.hierarchy_revision,ownBindingRevision:task.binding_revision ?? 0,
         comparison:{kind:parent?"parent":"main",worktreeId:baseline?.worktreeId ?? "",branchName:baseline?.branchName ?? null,headOid:baseline?.headOid ?? null,ahead,behind,merged:ahead===null?null:ahead===0},
         childCount:counts.get(task.id) ?? 0,integratedChildCount:null,
         actions:{createChild:action(!task.archived && task.lifecycle_state!=="done"),mergeChildren:action(available && counts.has(task.id)),syncChildren:action(available && counts.has(task.id)),

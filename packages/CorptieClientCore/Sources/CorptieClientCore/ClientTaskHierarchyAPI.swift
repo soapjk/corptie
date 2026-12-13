@@ -55,9 +55,34 @@ public struct ClientTaskHierarchyAPI: Sendable {
         let request = try transport.endpoint.request(path: prefix + ["projects", projectID, "session-hierarchy"], query: parameters)
         let (data, _) = try await transport.data(for: request)
         let page = try JSONDecoder().decode(ClientTaskHierarchyPage.self, from: data)
-        guard page.schemaVersion == 1, page.scope.projectId == projectID,
-              ["roots", "children", "search"].contains(page.scope.mode),
-              page.scope.parentLogicalSessionId == parentLogicalSessionID else { throw ClientConnectionError.invalidResponse }
+        let node: (ClientTask) -> TaskHierarchyIndex.Node = {
+            .init(id: $0.logicalSessionId ?? "", projectId: $0.projectId, parentTaskId: $0.parentLogicalSessionId)
+        }
+        try page.scope.validate(schemaVersion: page.schemaVersion, projectID: projectID, parentID: parentLogicalSessionID,
+            tasks: page.tasks.map(node), ancestors: page.ancestors.map(node), hasMore: page.hasMore,
+            cursor: cursor, nextCursor: page.nextCursor, query: query)
         return page
+    }
+}
+
+extension ClientTaskHierarchyPage.Scope {
+    public func validate(schemaVersion: Int, projectID: String, parentID: String?,
+                         tasks: [TaskHierarchyIndex.Node], ancestors: [TaskHierarchyIndex.Node],
+                         hasMore: Bool, cursor: String?, nextCursor: String?, query: String? = nil) throws {
+        let searching = query?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        let expectedMode = searching ? "search" : (parentID == nil ? "roots" : "children")
+        guard schemaVersion == ClientSessionOwnershipContract.version, projectId == projectID,
+              mode == expectedMode, hasMore ? (nextCursor?.isEmpty == false && nextCursor != cursor && !tasks.isEmpty) : nextCursor == nil,
+              parentLogicalSessionId == parentID else { throw ClientConnectionError.invalidResponse }
+        var seen = Set<String>()
+        for row in tasks + ancestors {
+            let id = try ClientSessionOwnershipContract.requireLogicalID(row.id)
+            if let parent = row.parentTaskId { _ = try ClientSessionOwnershipContract.requireLogicalID(parent) }
+            guard row.projectId == projectID, seen.insert(id).inserted,
+                  id != row.parentTaskId else { throw ClientConnectionError.invalidResponse }
+        }
+        guard TaskHierarchyIndex(nodes: tasks, ancestors: ancestors).invalidNodeIDs.isEmpty,
+              (searching && parentID == nil) || tasks.allSatisfy({ $0.parentTaskId == parentID })
+        else { throw ClientConnectionError.invalidResponse }
     }
 }
