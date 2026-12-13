@@ -1,0 +1,66 @@
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -44697,11 +44697,11 @@
+     await accountUpdatedPromise;
+   }
+   /** Reads whether the agent needs a login, with the account read that gave the answer. */
+-  async readAuthRequirement() {
++  async readAuthRequirement(readAccount = () => this.getAccount()) {
+     if (this.gatewayConfig != null) {
+       return { required: false, account: null };
+     }
+-    const response = await this.codexClient.accountRead({ refreshToken: false });
++    const response = await readAccount();
+     return { required: response.requiresOpenaiAuth && !response.account, account: response };
+   }
+   /**
+@@ -53555,8 +53555,8 @@
+    * {@link isAccountReadUnavailableError}. The session open then continues: a missing login fails the
+    * resume or the first turn with the real error.
+    */
+-  async checkAuthorization() {
+-    const requirement = await this.readAccountOrUnavailable(() => this.codexAcpClient.readAuthRequirement());
++  async checkAuthorization(readAccount) {
++    const requirement = await this.readAccountOrUnavailable(() => this.codexAcpClient.readAuthRequirement(readAccount));
+     if (requirement === "unavailable") return "unavailable";
+     logger.log("Auth requirement checked", { authRequired: requirement.required });
+     if (requirement.required) {
+@@ -53728,7 +53728,7 @@
+     const existingSessionRequest = request;
+     const previousInstructions = "sessionId" in request ? this.sessions.get(request.sessionId)?.instructions : void 0;
+     const requestedSessionGeneration = operation === "resume" ? await this.beginSessionOpen(existingSessionRequest.sessionId) : null;
+-    const knownAccount = await this.checkAuthorization();
++    const knownAccount = await this.checkAuthorization(operation === "new" ? () => this.corptieStartupAccount() : void 0);
+     const requestedMcpServers = request.mcpServers ?? [];
+     const readMcpServerStartupVersion = () => requestedMcpServers.length > 0 ? this.codexAcpClient.getMcpServerStartupVersion() : null;
+     let mcpServerStartupVersion = readMcpServerStartupVersion();
+@@ -55113,6 +55113,20 @@
+     void this.publishAuthStatusRead();
+     return this.acpAuthStatus;
+   }
++  // Initialization and session/new both read the same account. Share only
++  // overlapping reads on this connection. Never cache a result or a failure.
++  corptieStartupAccount() {
++    const client = this.codexAcpClient;
++    const version = this.authStatusVersion;
++    const generation = this.recovery?.generation;
++    const pending = this.corptiePendingAccount;
++    if (pending && pending.client === client && pending.version === version && pending.generation === generation) return pending.read;
++    const read = client.getAccount().finally(() => {
++      if (this.corptiePendingAccount?.read === read) this.corptiePendingAccount = null;
++    });
++    this.corptiePendingAccount = { client, version, generation, read };
++    return read;
++  }
+   publishAuthStatusRead() {
+     const version2 = this.authStatusVersion;
+     if (this.authStatusRead?.version === version2) return this.authStatusRead.done;
+@@ -55143,7 +55157,7 @@
+         const provider = await this.runWithProcessCheck(() => this.codexAcpClient.getAgentConfiguredModelProvider());
+         if (version2 !== this.authStatusVersion) return;
+         if (this.authProviderUsesOpenAiAccount(provider)) {
+-          const read = await this.runWithProcessCheck(() => this.codexAcpClient.getAccount());
++          const read = await this.runWithProcessCheck(() => this.corptieStartupAccount());
+           if (version2 !== this.authStatusVersion) return;
+           this.lastAccountRead = read;
+           identity = fromAccount(read.account);
