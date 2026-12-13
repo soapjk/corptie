@@ -78,10 +78,12 @@ struct ConversationNativeBusinessDetail: View {
                 #endif
                 .environment(\.detailCardViewport, viewport(for: state.card))
                 .environment(\.detailCardDrag, canReorder ? .init(scope: reorderScope, cardID: state.id) : nil)
+                #if os(iOS)
                 .modifier(ConversationDetailCardDropTarget(enabled: canReorder) { payload, after in
                     guard canReorder else { return false }
                     return arrangement.move(payload, in: reorderScope, relativeTo: state.id, after: after, cards: cards)
                 })
+                #endif
             }
         }
     }

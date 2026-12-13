@@ -22,25 +22,36 @@ public enum ProjectOutlineMetrics {
     public static let chatGroupTint = Color(red: 0.36, green: 0.32, blue: 0.86)
 }
 
-/// Common session title line. Each host supplies its live indicators and actions.
-public struct ProjectOutlineSessionRow<Leading: View, Trailing: View>: View {
+/// Chat and Task rows share the same fixed leading status and trailing unread marker.
+public struct ProjectOutlineSessionRow<Trailing: View>: View {
     private let title: String
-    private let leading: Leading
+    private let indicator: TaskActivityIndicator?
+    private let isUnread: Bool
+    private let unreadLabel: String
     private let trailing: Trailing
 
-    public init(_ title: String, @ViewBuilder leading: () -> Leading,
-                @ViewBuilder trailing: () -> Trailing) {
+    public init(_ title: String, activity: TaskSessionActivity?, lifecycleState: String = "",
+                isActive: Bool, activityLabel: String? = nil,
+                isUnread: Bool, unreadLabel: String = "未读会话",
+                @ViewBuilder trailing: () -> Trailing = { EmptyView() }) {
         self.title = title
-        self.leading = leading()
+        self.indicator = activity.map {
+            TaskActivityIndicator(activity: $0, lifecycleState: lifecycleState, label: activityLabel, isActive: isActive)
+        }
+        self.isUnread = isUnread
+        self.unreadLabel = unreadLabel
         self.trailing = trailing()
     }
 
     public var body: some View {
         HStack(spacing: ProjectOutlineMetrics.rowSpacing) {
-            leading
+            if let indicator { indicator }
             Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
             Spacer(minLength: 0)
             trailing
+            if isUnread {
+                UnreadSessionDot(label: unreadLabel).help(unreadLabel)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
@@ -161,34 +172,6 @@ public struct ChatGroupIcon: View {
             .background { MacOSAppIconShape().fill(ProjectOutlineMetrics.chatGroupTint) }
             .frame(width: ProjectOutlineMetrics.headerIconSize, height: ProjectOutlineMetrics.headerIconSize)
             .accessibilityHidden(true)
-    }
-}
-
-/// 7pt execution-state dot of an independent Session row (`TaskStatus.color` on macOS).
-public struct SessionExecutionDot: View {
-    private let state: SessionExecutionState?
-    private let label: String
-    @Environment(\.colorScheme) private var colorScheme
-
-    public init(state: SessionExecutionState?, label: String? = nil) {
-        self.state = state
-        self.label = label ?? state?.label ?? ""
-    }
-
-    private var color: Color {
-        switch state {
-        case .running:
-            return colorScheme == .dark
-                ? Color(red: 0.62, green: 0.82, blue: 0.66)
-                : Color(red: 0.08, green: 0.70, blue: 0.34)
-        case .blocked, .complete: return .orange
-        case .failed, .cancelled: return .red
-        case nil: return .secondary
-        }
-    }
-
-    public var body: some View {
-        Circle().fill(color).frame(width: 7, height: 7).accessibilityLabel(label)
     }
 }
 

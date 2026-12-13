@@ -1,9 +1,24 @@
 import Foundation
+import SwiftUI
 import Testing
 import CorptieClientCore
 @testable import CorptieConversation
 
 @MainActor struct ConversationDetailCardDragTests {
+    #if os(macOS)
+    @Test(arguments: [false, true])
+    func dropTargetsPreserveStackHeight(enabled: Bool) {
+        let cards = VStack(spacing: ConversationDetailWidgetMetrics.spacing) {
+            ForEach([60, 144, 320], id: \.self) { height in
+                Color.clear.frame(height: CGFloat(height))
+                    .modifier(ConversationDetailCardDropTarget(enabled: enabled) { _, _ in false })
+            }
+        }
+        let host = NSHostingView(rootView: cards.frame(width: 369).fixedSize(horizontal: false, vertical: true))
+        #expect(host.fittingSize.height == 60 + 144 + 320 + 2 * ConversationDetailWidgetMetrics.spacing)
+    }
+    #endif
+
     @Test(arguments: [false, true])
     func nativeDropMovesBeforeOrAfterAndRestoresExistingPreference(after: Bool) throws {
         let suite = "detail-drag-test-\(UUID())"

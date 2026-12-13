@@ -1,9 +1,32 @@
 import SwiftUI
 import XCTest
 import AppKit
+import CorptieClientCore
 @testable import CorptieMac
 
 final class SessionListRowStyleTests: XCTestCase {
+    @MainActor
+    func testRunningTurnDoesNotTakeTitleSpaceForStatusTextOrElapsedTime() throws {
+        let turn = try JSONDecoder().decode(ConversationExecutionTurn.self, from: Data(
+            #"{"turnId":"turn","bindingId":"binding","status":"running","startedAt":"2026-01-01T00:00:00Z"}"#.utf8))
+        func rowWidth(_ status: TaskStatus, unread: Bool) -> CGFloat {
+            let session = TaskSession(id: "session:status-width", title: "项目讨论", agent: "Fixture",
+                roleId: nil, sessionKind: .projectChat, status: status,
+                executionTurn: status == .running ? turn : nil,
+                progress: 0, summary: "", suggestedOptions: nil, suggestedPrompt: nil,
+                activityStatus: nil, updatedAt: "", accent: .cyan, archived: false, pinned: false,
+                sortOrder: 0, capabilities: nil, external: nil)
+            let row = ConsoleSessionListItem(showsHoverFeedback: false, title: session.title,
+                session: session, isUnread: unread, isActive: false, onOpen: {})
+            return NSHostingView(rootView: row.fixedSize()).fittingSize.width
+        }
+        let idleWidth = rowWidth(.complete, unread: false)
+        let unreadWidth = rowWidth(.complete, unread: true)
+        XCTAssertGreaterThan(unreadWidth, idleWidth)
+        XCTAssertEqual(rowWidth(.running, unread: false), idleWidth, accuracy: 0.5)
+        XCTAssertEqual(rowWidth(.running, unread: true), unreadWidth, accuracy: 0.5)
+    }
+
     @MainActor
     func testOutlineSurfaceContainsTheActualTitleButtonAndStatusAtEveryWidth() throws {
         for title in ["短标题", "消息列表 UI 持续优化", String(repeating: "很长的会话标题 ", count: 20)] {

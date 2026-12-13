@@ -527,13 +527,10 @@ struct PadProjectOutline: View {
         Button {
             onOpenSession(session.id)
         } label: {
-            ProjectOutlineSessionRow(session.title) {
-                SessionExecutionDot(state: SessionExecutionState(executionStatus: session.executionStatus))
-            } trailing: {
-                if workspace.unreadSessionIDs.contains(session.id) {
-                    UnreadSessionDot()
-                }
-            }
+            ProjectOutlineSessionRow(session.title,
+                activity: .resolve(hasBinding: true, sessionExecutionStatus: session.executionStatus, taskExecutionStatus: nil),
+                lifecycleState: session.lifecycleState ?? "", isActive: isActive,
+                isUnread: workspace.unreadSessionIDs.contains(session.id))
             .padding(.vertical, rowPadding)
             .contentShape(Rectangle())
         }
@@ -798,7 +795,7 @@ struct PadProjectOutline: View {
         let sessionID: String? = session.id
         // Use the same activity projection that drives the running Project title.
         let activity = workspace.activityByTaskID[task.id]
-            ?? .resolve(hasBinding: sessionID != nil, sessionExecutionStatus: nil,
+            ?? .resolve(hasBinding: sessionID != nil, sessionExecutionStatus: session.executionStatus,
                         taskExecutionStatus: task.executionStatus)
         let isDeleting = task.deletionStatus == "deleting"
         let reclamation = (task.hierarchy?.activity).flatMap {
@@ -811,23 +808,21 @@ struct PadProjectOutline: View {
                 onOpenSession(sessionID)
             }
         } label: {
-            ProjectOutlineSessionRow(session.title) {
-                if let sessionID, workspace.sessionsByID[sessionID]?.verificationPause != nil { Label("验证预算耗尽", systemImage: "pause.circle").font(.caption2).foregroundStyle(.orange) }
-                if !isDeleting && reclamation == nil {
-                    TaskActivityIndicator(activity: activity, lifecycleState: task.lifecycleState, isActive: isActive)
-                }
-            } trailing: {
+            ProjectOutlineSessionRow(session.title,
+                activity: isDeleting || reclamation != nil ? nil : activity,
+                lifecycleState: task.lifecycleState, isActive: isActive,
+                isUnread: workspace.unreadSessionIDs.contains(session.id)) {
                 if task.hasPendingScheduledWake {
                     ScheduledWakeIcon(isActive: isActive)
+                }
+                if workspace.sessionsByID[session.id]?.verificationPause != nil {
+                    Label("验证预算耗尽", systemImage: "pause.circle").font(.caption2).foregroundStyle(.orange)
                 }
                 if isDeleting {
                     TaskReclaimingLabel()
                 } else if let reclamation {
                     Label(LocalizedStringKey(reclamation.title), systemImage: reclamation.symbol)
                         .font(.caption2).fixedSize()
-                }
-                if let sessionID, workspace.unreadSessionIDs.contains(sessionID) {
-                    UnreadSessionDot()
                 }
             }
             .padding(.vertical, rowPadding)
