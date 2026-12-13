@@ -442,6 +442,10 @@ async function admitReliableMessage(sessionId, input, source, latencyTrace = nul
 }
 
 async function admitResolvedMessage(reference, message, source, latencyTrace, onScheduled, freshIntent = false) {
+  if (message.images.some(image => image.referenceId)) {
+    // Pinned requests require durable transactional authorization before live dispatch.
+    freshIntent = false;
+  }
   if (parseSlashCommand(message.text)) throw Object.assign(new Error("Use the explicit command endpoint"), {
     code: "INVALID_MESSAGE", statusCode: 400
   });
@@ -453,7 +457,9 @@ async function admitResolvedMessage(reference, message, source, latencyTrace, on
         && reference.ordinaryScopeEpoch !== store.ordinaryMessageEpoch?.(reference)))) {
     reference = await sessionBindingReadinessProbe.prepareForDispatch(reference);
   }
-  const logical = reference.metadata.logicalRoute ?? await store.getLogicalSessionByLegacySessionId(reference.sessionId);
+  const logical = reference.metadata.logicalRoute ?? (reference.logicalSessionId
+    ? await store.getLogicalSession(reference.logicalSessionId)
+    : await store.getLogicalSessionByLegacySessionId(reference.sessionId));
   if (reference.metadata.session.archived || reference.metadata.session.deletedAt || logical?.archived || logical?.deletedAt || !logical?.activeBinding || logical.activeBinding.state !== "active") {
     throw Object.assign(new Error("Session is not available"), { code: "SESSION_NOT_AVAILABLE", statusCode: 409 });
   }
@@ -506,7 +512,8 @@ async function resolvedConversationMessage(reference, input, latencyTrace) {
     while (next < message.images.length) {
       const index = next++;
       const image = message.images[index];
-      const stored = await chatResourceService.readImage(reference, image.managedPath);
+      const stored = await chatResourceService.readImage(reference, image.managedPath,
+        image.referenceId ? { expectedPin: image, forSubmission: true } : undefined);
       images[index] = { ...image, absolutePath: stored.path, mimeType: stored.mimeType,
         byteLength: stored.byteLength,
         ...(stored.pixelWidth && stored.pixelHeight ? { pixelWidth: stored.pixelWidth, pixelHeight: stored.pixelHeight } : {}) };
@@ -524,9 +531,14 @@ async function resolvedConversationMessage(reference, input, latencyTrace) {
 }
 
 async function enqueueUserAgentWork(session, input, source, latencyTrace = null, reference = null, knownRoute = null, onScheduled, freshIntent = false) {
-  const message = normalizeConversationMessage(input);
+  const normalized = normalizeConversationMessage(input);
+  const pinned = normalized.images.some(image => image.referenceId);
+  // All durable admission paths converge here, including queued desktop work.
+  const message = pinned
+    ? await beforeMessageDispatch(() => chatResourceService.bindMessageImages(reference, normalized))
+    : normalized;
   const activeRun = sessionHasActiveRun(session);
-  const active = (!sessionApplicationService.publishedContexts || sessionApplicationService.publishedContexts.current(reference))
+  const active = !pinned && (!sessionApplicationService.publishedContexts || sessionApplicationService.publishedContexts.current(reference))
     && admitActiveUserMessage && (source.clientReceipt || ["desktop", "feishu"].includes(source.type)) && (!activeRun || freshIntent && reference?.ordinaryDispatch) && !parseParentChildStop(message)
     && reference && reference === sessionBindingReadinessProbe.activeReference?.(session.id);
   const agent = active && session.agentId ? { agentId: session.agentId }
@@ -583,7 +595,7 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
   const prepared = active && freshIntent && mode !== true && reference.ordinaryDispatch;
   const current = () => prepared && store.ordinaryMessageEpoch(reference) === prepared.epoch;
   const ordinary = prepared && current() ? prepared : null;
-  if (publishSessionItem || store.dataRoot) {
+  if ((publishSessionItem || store.dataRoot) && !pinned) {
     const receipt = source.clientReceipt;
     const previous = !ordinary && receipt && await store.readReliableMessageIntent(receipt.deviceId, receipt.requestId);
     const replay = previous?.record || (!receipt && source.messageId && await store.getMessageDelivery(deliveryId));
@@ -601,6 +613,7 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
         guard();
       }, mode, onScheduled, ordinary, onStart);
     } else {
+      if (pinned) assertDeviceGrantCurrent(source);
       const write = store.admitUserMessage(admission);
       onScheduled?.();
       created = await write;

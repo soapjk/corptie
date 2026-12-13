@@ -238,7 +238,7 @@ final class NativePlanChecklistHeightCache {
     }
 
     func height(of plan: ConversationExecutionPlan, width: CGFloat, expanded: Bool = false) -> CGFloat {
-        if plan.taskId != nil {
+        if plan.isExecutionChecklist {
             return taskHeight(of: plan, columns: TaskExecutionChecklist.columns(for: width), expanded: expanded)
         }
         let key = Key(widthBucket: Int((width * 2).rounded()), lifecycle: plan.lifecycle,
@@ -333,7 +333,7 @@ final class NativeTimelineLayoutCache {
         }
         if row.withdrawnMessageID != nil {
             return min(164, max(120, width - 8))
-        } else if let plan = row.executionPlan, plan.taskId != nil {
+        } else if let plan = row.executionPlan, plan.isExecutionChecklist {
             return min(780, max(120, width - 14))
         } else if row.userInput != nil || row.executionPlan != nil {
             return min(ChatBubbleWidthPolicy.functionalCardMaximumWidth, max(120, width - 8))

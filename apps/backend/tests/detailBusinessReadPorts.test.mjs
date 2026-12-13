@@ -18,7 +18,8 @@ test("references and Artifact metadata never expose paths/URLs/content; fixed pe
   const references = await ports.references.read(scope, identity), artifacts = await ports.artifacts.read(scope, identity);
   assert.doesNotMatch(JSON.stringify({ references, artifacts }), /private|evil|secret|locator|storageKey/);
   assert.equal(artifacts.items[0].version, 2);
-  assert.equal(artifacts.items[0].contentHash, undefined);
+  assert.equal(artifacts.items[0].contentHash, hash);
+  assert.ok(!JSON.stringify(artifacts).includes(pendingHash));
   assert.equal(artifacts.items[0].references[0].pendingVersion, 8);
   assert.equal(artifacts.items[0].references[0].required, true);
   assert.equal(artifacts.items[0].readAvailable, true);
@@ -81,4 +82,35 @@ test("performance budget is visible before the first observed turn",async ()=>{
   const verification={sessionId:'logical:s',available:true,policy:{enabled:false,limit:3},budgets:[]};
   const ports=createDetailBusinessReadPorts({observability:{latestSummary:()=>null},verificationBudgetService:{snapshot:id=>{assert.equal(id,'logical:s');return verification;}}});
   assert.deepEqual(await ports.turn.read({logicalSessionId:'logical:s'}),{verification});
+});
+
+test("native worker without Task keeps the selected grant on both initial and subsequent pages", async () => {
+  const hash = "e".repeat(64);
+  const current = { ...scope, task: null };
+  const ports = createDetailBusinessReadPorts({ artifacts: {
+    list() { assert.fail("private sessions must not fall back to the Project list"); },
+    listForSession(_context, sessionId, taskId, options) {
+      assert.equal(sessionId, current.session.id);
+      assert.equal(taskId, null);
+      assert.equal(options.logicalSessionId, current.logicalSessionId);
+      return [{ artifactId: "artifact:png", currentVersion: 3, versions: [{ version: 1, contentHash: hash }],
+        references: [
+          { logicalSessionId: "logical:different", sessionId, referenceId: "foreign", versionPolicy: "fixed", pinnedVersion: 3 },
+          ...Array.from({ length: 20 }, (_, index) => ({ logicalSessionId: current.logicalSessionId,
+            referenceId: "pending:" + index, versionPolicy: "latest_approved", pinnedVersion: 2 })),
+          { logicalSessionId: current.logicalSessionId, referenceId: "selected", versionPolicy: "fixed", pinnedVersion: 1,
+            pinnedHash: options.offset === 0 ? hash : "d".repeat(64) }
+        ] }];
+    }
+  } });
+  const first = (await ports.artifacts.read(current, identity)).items[0];
+  assert.equal(first.version, 1);
+  assert.equal(first.references.length, 20);
+  assert.equal(first.references.at(-1).resource.id, "selected");
+  assert.equal(first.contentHash, hash);
+  assert.equal(first.readAvailable, true);
+  assert.ok(!JSON.stringify(first).includes("foreign"));
+  const conflict = (await ports.artifacts.readPage(current, identity, "20", 20)).items[0];
+  assert.equal(conflict.readAvailable, false);
+  assert.equal(conflict.contentHash, undefined);
 });

@@ -16,7 +16,13 @@ export function nativeBusinessModuleCard(name, result, { editors = false, page =
   const source = result?.data, actions = [...operations]; let data;
   switch (name) {
   case "artifacts":
-    data = { items: (source?.items ?? []).map(row => ({ artifactId: row.resource.id, title: row.title, summary: row.summary, version: row.version, readAvailable: row.readAvailable })), hasMore: source?.hasMore === true };
+    data = { items: (source?.items ?? []).map(row => {
+      const pin = row.references?.find(ref => ref.versionPolicy === "fixed" && ref.pinnedVersion === row.version)
+        ?? row.references?.find(ref => ref.pinnedVersion === row.version);
+      return { artifactId: row.resource.id, title: row.title, summary: row.summary, version: row.version,
+        ...(pin ? { referenceId: pin.resource.id } : {}),
+        ...(row.contentHash ? { contentHash: row.contentHash } : {}), readAvailable: row.readAvailable };
+    }), hasMore: source?.hasMore === true };
     actions.push(...data.items.filter(row => row.readAvailable).map(row => ({ id: `content-${nativeBusinessHash(row.artifactId).slice(0, 24)}`, kind: "read", operation: "artifact.content", label: { fallback: "打开 Artifact" }, available: true,
       target: { resourceType: "artifact", id: row.artifactId }, expectedResourceRevision: String(row.version) }))); break;
   case "focusTasks":

@@ -11,6 +11,8 @@ export async function readDeliveredMessageImage({store,artifacts,reference,itemI
   else{
     if(!artifacts)throw Object.assign(new Error('Message image is unavailable.'),{code:'MESSAGE_IMAGE_UNAVAILABLE',statusCode:404});
     resource=await artifacts.readMessageImage({session:plan.session,sessionId:plan.sessionId,artifactId:plan.artifactId,
+      logicalSessionId:plan.route?.logicalSessionId, bindingId:plan.route?.bindingId, routingVersion:plan.route?.routingVersion,
+      projectId:plan.session.projectId, referenceId:plan.referenceId,
       version:plan.version,contentHash:plan.contentHash,messageCreatedAt:plan.messageCreatedAt});
   }
   await store.readDeliveredImageAuthority(source,itemId,destination,plan.fingerprint);

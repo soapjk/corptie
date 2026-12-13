@@ -899,7 +899,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
                 ])
             }
             guard let url = attachment.displayURL else { continue }
-            ChatTimelineImageLoader.shared.load(url) { [weak self, weak button] image in
+            ChatTimelineImageLoader.shared.load(url, pin: attachment.pin) { [weak self, weak button] image in
                 guard let self, self.representedRowID == rowID,
                       self.representedImages == images else { return }
                 if image == nil { self.failedImageIndices.insert(index) }

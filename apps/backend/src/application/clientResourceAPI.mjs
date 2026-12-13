@@ -1,6 +1,13 @@
 import { createHash } from "node:crypto";
 import { deviceError } from "./clientDeviceAuthority.mjs";
 
+function requestedReference(params) {
+  const value = params?.get("referenceId");
+  if (value == null) return undefined;
+  if (params.getAll("referenceId").length !== 1 || !/^[A-Za-z0-9:_-]{1,512}$/.test(value)) throw deviceError("INVALID_QUERY", 400);
+  return value;
+}
+
 /** User-facing, Provider-neutral catalog. Only summary DTOs leave the host.
  * Local/paired users have project read authority; Agent ownership is unchanged.
  */
@@ -9,8 +16,9 @@ export class ClientResourceAPI {
   context(row, identity) { return { kind: "local_user", actorId: `resource-user:${identity.deviceId}`, projectId: row.projectId ?? null, revalidateUser: identity.revalidate }; }
   projects(params) { return this.store.readClientResourceProjects([...params]); }
   list(params) { return this.store.readClientResourceList([...params], this.writesAllowed); }
-  detail(identity, id, requestedVersion = null) {
-    return this.store.readClientResourceDetail(id, requestedVersion, this.writesAllowed);
+  detail(identity, id, requestedVersion = null, params = null) {
+    if (params && params.getAll("version").length > 1) throw deviceError("INVALID_QUERY", 400);
+    return this.store.readClientResourceDetail(id, requestedVersion, this.writesAllowed, requestedReference(params));
   }
   async row(id) {
     const row = await this.store.getArtifact(id);
@@ -37,12 +45,12 @@ export class ClientResourceAPI {
   }
   async read(identity, id, params) {
     const row = await this.row(id);
-    if ([...params.keys()].some(key => !["version", "hash", "offset", "readId"].includes(key) || params.getAll(key).length !== 1)) throw deviceError("INVALID_QUERY", 400);
+    if ([...params.keys()].some(key => !["version", "hash", "referenceId", "offset", "readId"].includes(key) || params.getAll(key).length !== 1)) throw deviceError("INVALID_QUERY", 400);
     const readId = params.get("readId");
     if (!/^[A-Za-z0-9_-]{8,128}$/.test(readId ?? "")) throw deviceError("INVALID_READ_ID", 400);
-    const result = await this.artifacts.get(this.context(row, identity), id, { version: Number(params.get("version")), contentHash: params.get("hash"),
+    const result = await this.artifacts.get(this.context(row, identity), id, { version: Number(params.get("version")), contentHash: params.get("hash"), referenceId: requestedReference(params),
       offset: Number(params.get("offset") ?? 0), limit: 65536, userRead: true, turnExecutionId: `resources:${identity.deviceId}:${readId}` });
-    return { artifactId: result.artifactId, version: result.version, contentHash: result.contentHash, mimeType: result.mimeType,
+    return { artifactId: result.artifactId, version: result.version, referenceId: result.referenceId, contentHash: result.contentHash, mimeType: result.mimeType,
       content: result.content, encoding: result.encoding, range: result.range, complete: result.complete };
   }
   async command(identity, id, input) {
@@ -54,7 +62,7 @@ export class ClientResourceAPI {
     }
     if (input.expectedRevision !== row.resourceVersion) throw deviceError("RESOURCE_REVISION_CONFLICT", 409);
     if (input.action === "metadata") await this.artifacts.updateMetadata(context, id, { title: input.title, summary: input.summary });
-    else if (input.action === "export") return this.artifacts.downloadForUser(context, id, { version: input.version, contentHash: input.hash, confirmed: input.confirmed });
+    else if (input.action === "export") return this.artifacts.downloadForUser(context, id, { version: input.version, contentHash: input.hash, referenceId: input.referenceId, confirmed: input.confirmed });
     else if (input.action === "publish") {
       if (typeof input.content !== "string" || Buffer.byteLength(input.content) > 131072) throw deviceError("RESOURCE_INPUT_INVALID", 400);
       await this.artifacts.publishVersion(context, id, { content: input.content, approvalStatus: input.approved === true ? "approved" : "draft", expectedResourceVersion: input.expectedRevision });
@@ -64,13 +72,14 @@ export class ClientResourceAPI {
       await this.artifacts.revokeArtifact(context, id, "User deleted in Resources");
       return { schemaVersion: 1, deleted: true };
     } else if (input.action === "reference") {
-      const task = input.taskId ? await this.store.getTask(input.taskId) : null;
-      const session = input.sessionId ? await this.store.getSession(input.sessionId) : null;
-      if (Boolean(task) === Boolean(session) || (task?.project_id ?? session?.projectId ?? null) !== row.projectId) throw deviceError("REFERENCE_TARGET_INVALID", 400);
-      const version = await this.store.getArtifactVersion(id, input.version);
-      if (!version) throw deviceError("RESOURCE_VERSION_NOT_FOUND", 404);
-      await this.artifacts.createReference(context, id, { taskId: task?.id, sessionId: session?.id,
-        version: version.version, relation: "implementation_spec", versionPolicy: "fixed", reuseExisting: true });
+      const target = input.logicalSessionId ?? input.sessionId;
+      if (input.logicalSessionId != null && input.sessionId != null || input.taskId != null || typeof target !== "string" || !target.trim()
+          || !Number.isSafeInteger(input.version) || input.version < 1) throw deviceError("REFERENCE_TARGET_INVALID", 400);
+      const logical = input.logicalSessionId != null || target?.startsWith?.("logical:");
+      // Resolve the target and immutable version once, inside createReference.
+      await this.artifacts.createReference(context, id, {
+        ...(logical ? { logicalSessionId: target } : { sessionId: target }),
+        version: input.version, relation: "implementation_spec", versionPolicy: "fixed", reuseExisting: true });
     } else if (input.action === "unreference") {
       if (input.confirmed !== true) throw deviceError("CONFIRMATION_REQUIRED", 409);
       const ref = await this.store.getArtifactReference(input.referenceId);

@@ -717,6 +717,18 @@ final class PadWorkspace {
     var pinnedChecklist: ConversationExecutionPlan? {
         latestConversationChecklist?.closed == true ? nil : latestConversationChecklist
     }
+    func canEditChecklist(_ plan: ConversationExecutionPlan, in sessionID: String) -> Bool {
+        guard selection == sessionID, plan.closed != true, let owner = plan.logicalSessionId, !owner.isEmpty,
+              let session = detailSession(sessionID), session.sessionPurpose != .coordinationShadow else { return false }
+        return session.logicalSessionId == owner
+    }
+
+    func openChecklistAssignment(_ assignment: ConversationExecutionPlan.Assignment) {
+        guard let id = assignment.destinationSessionID else { return }
+        let session = detailSession(id)
+        if let owner = assignment.logicalSessionId, let current = session?.logicalSessionId, current != owner { return }
+        selection = session?.id ?? id
+    }
     private(set) var displayEntries: [ConversationEntry<ClientMessage>] = []
     private(set) var displayEntryByID: [String: ConversationEntry<ClientMessage>] = [:]
     private(set) var tailDisplayRevision: UInt64 = 0
@@ -981,7 +993,11 @@ final class PadWorkspace {
         let source = visibleMessages
         // A jump to older history replaces the visible window, not the active task.
         let checklistSource = isNavigatingHistory ? messages : source
-        let latest = checklistSource.lazy.compactMap(\.executionPlan).filter { $0.taskId != nil }
+        let session = selection.flatMap { detailSession($0) }
+        let owner = session?.logicalSessionId ?? selection
+        let latest = checklistSource.lazy.compactMap(\.executionPlan).filter {
+            $0.matchesChecklistOwner(logicalSessionID: owner, historicalTaskID: session?.taskId)
+        }
             .max { $0.revision < $1.revision }
         if latestConversationChecklist != latest { latestConversationChecklist = latest }
         guard source != projectedMessages || visibleMessageLimit != projectedMessageLimit
@@ -993,7 +1009,7 @@ final class PadWorkspace {
         let projection = ConversationReplyProgressProjection.project(ConversationTimeline.makeEntries(from: source))
         let allEntries = projection.entries.filter { entry in
             guard case .message(let message) = entry.kind, let plan = message.executionPlan,
-                  plan.taskId != nil else { return true }
+                  plan.matchesChecklistOwner(logicalSessionID: owner, historicalTaskID: session?.taskId) else { return true }
             return plan.closed == true
         }
         totalDisplayEntryCount = allEntries.count

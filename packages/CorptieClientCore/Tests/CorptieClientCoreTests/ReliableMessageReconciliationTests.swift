@@ -4,6 +4,24 @@ import Testing
 @testable import CorptieClientCore
 
 struct ReliableMessageReconciliationTests {
+    @Test func attachmentReceiptCannotBeClaimedByAnotherOwnerRequestOrOperation() async throws {
+        for change in [["sessionId": "logical:old"], ["requestId": "wrong-key"], ["kind": "stop"], ["messageId": ""]] {
+            let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1")!)
+            let api = ClientSessionAPI(transport: BackendTransport(endpoint: endpoint, data: { request in
+                #expect(request.httpMethod == "GET")
+                #expect(request.url?.path == "/client/v1/commands/request_123")
+                let receipt: [String: Any] = ["schemaVersion": 1, "sessionId": "logical:owner", "requestId": "request_123",
+                                              "kind": "send", "status": "accepted", "updatedAt": "now", "messageId": "client:accepted"]
+                let body = try JSONSerialization.data(withJSONObject: receipt.merging(change) { _, new in new })
+                return (body, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }, bytes: { _ in throw URLError(.unsupportedURL) }))
+            await #expect(throws: ClientConnectionError.self) {
+                try await api.reconcileOrDeliver(sessionId: "logical:owner", requestId: "request_123", createdAt: "now",
+                    text: "fixed", images: [.init(fileName: "fixed.png", data: PinnedPNG.data)], previousAttempts: 1)
+            }
+        }
+    }
+
     @Test(arguments: [200, 404, 502])
     func attemptedAttachmentOnlyReadsItsReceipt(receiptStatus: Int) async throws {
         let probe = ReconciliationProbe(status: receiptStatus)

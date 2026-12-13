@@ -106,7 +106,8 @@ struct ConversationNativeRowBuilder {
                     managedPath: image.managedPath,
                     displayURL: imageURL(image.managedPath),
                     originalPath: image.originalPath,
-                    geometry: MessageImageGeometry(pixelWidth: image.pixelWidth, pixelHeight: image.pixelHeight)
+                    geometry: MessageImageGeometry(pixelWidth: image.pixelWidth, pixelHeight: image.pixelHeight),
+                    pin: image.pin
                 )
             }
             if item.sourceType == "local_submission" || item.sourceType == "local_acknowledgement" || item.sourceType == "local_delivery_failed" {
@@ -179,7 +180,7 @@ struct ConversationNativeRowBuilder {
                 : nil
             // Reuse the existing per-message disclosure key and revision path;
             // its historical helper name does not change checklist semantics.
-            let checklistDisclosureID = item.executionPlan?.taskId == nil ? nil
+            let checklistDisclosureID = item.executionPlan?.isExecutionChecklist != true ? nil
                 : ScheduledTriggerPresentation.expansionID(for: item.id)
             let coordinationDisclosureID = item.coordinationEvent.map { _ in CoordinationSummaryContent.expansionID(for: item.id) }
             let triggerDisclosureID = scheduledTrigger?.receipt == nil ? scheduledTrigger?.expansionID : nil
@@ -223,7 +224,7 @@ struct ConversationNativeRowBuilder {
                     ChatTimelineImage(
                         managedPath: image.managedPath,
                         displayURL: imageURL(image.managedPath),
-                        originalPath: image.originalPath
+                        originalPath: image.originalPath, pin: image.pin
                     )
                 }
                 let local: [ChatTimelineImage] = (item.sourceType == "local_submission" || item.sourceType == "local_acknowledgement" || item.sourceType == "local_delivery_failed")
@@ -595,7 +596,8 @@ struct ConversationNativeRowBuilder {
     private func itemSignature(_ item: CodexThreadItem) -> String {
         let text = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let presentationText = item.presentationText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let imageSignature = ((item.images ?? []).map(\.managedPath) + (item.localDraftImages ?? []).map(\.id)).joined(separator: ",")
+        let managed = (item.images ?? []).map { $0.managedPath + ($0.pin?.cacheIdentity ?? "") }
+        let imageSignature = (managed + (item.localDraftImages ?? []).map(\.id)).joined(separator: ",")
         var collaborationParts: [String] = []
         collaborationParts.append(item.collaborationProcessingStatus ?? "")
         collaborationParts.append(item.collaborationSenderName ?? "")
@@ -631,6 +633,7 @@ struct ConversationNativeRowBuilder {
         signatureParts.append(item.queuePosition.map(String.init) ?? "")
         signatureParts.append(item.turnStatus)
         signatureParts.append(item.executionPlan.map { "plan:\($0.revision)" } ?? "")
+        if let owner = item.executionPlan?.logicalSessionId { signatureParts.append(owner) }
         signatureParts.append(item.executionPlan?.continuation.map { "continuation:\($0.state):\($0.generation):\($0.reason ?? "")" } ?? "")
         signatureParts.append(item.coordinationProgress.map { "coordination:\($0.revision)" } ?? "")
         signatureParts.append(item.toolExecution.map { "tool:\($0.hashValue)" } ?? "")

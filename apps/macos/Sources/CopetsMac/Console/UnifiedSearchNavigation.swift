@@ -73,19 +73,21 @@ extension UnifiedConsoleView {
         }
         if hit.kind == "task" {
             let transport = try BackendTransport(endpoint: BackendEndpoint(backendClient.baseURL))
-            let request = try transport.endpoint.request(path: ClientSessionOwnershipContract.historicalTaskPath(hit.resourceId, paired: false))
-            let (data, _) = try await transport.data(for: request)
-            let target = try JSONDecoder().decode(ClientHistoricalTaskSession.self, from: data)
-            guard target.schemaVersion == 1, target.taskId == hit.resourceId else { throw ClientConnectionError.invalidResponse }
-            let owner = try ClientSessionOwnershipContract.requireLogicalID(target.logicalSessionId)
+            let target = try await ClientSessionAPI(transport: transport).historicalTaskSession(taskID: hit.resourceId, paired: false)
+            let owner = target.logicalSessionId
             let known = (backendClient.sessions + backendClient.archivedSessions).first {
-                $0.logicalSessionId == owner || $0.external?.logicalSessionId == owner
+                ($0.logicalSessionId ?? $0.external?.logicalSessionId) == owner &&
+                    (target.historicalSessionId == nil || target.historicalSessionId == $0.id)
             }
             let historicalID = target.historicalSessionId ?? known?.id ?? owner
             var session = known
             if session == nil { session = await backendClient.loadArchivedSession(id: historicalID) }
             try Task.checkCancellation()
             guard let session else { throw BackendError.message(L10n("This conversation no longer exists.")) }
+            guard session.id == historicalID else { throw ClientConnectionError.invalidResponse }
+            if let active = session.logicalSessionId ?? session.external?.logicalSessionId, active != owner {
+                throw ClientConnectionError.invalidResponse
+            }
             isShowingWorkerArchive = isArchivedWorkerSession(session)
             selectSessionAfterHighlight(session)
         } else if hit.kind == "project" || hit.kind == "work" {

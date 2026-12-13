@@ -24,8 +24,8 @@ export class ArtifactReadCoordinator {
   }
 
   async read(input = {}) {
-    const pageKey = artifactPageKey(input);
-    const readReceiptId = artifactReadReceiptId(pageKey);
+    const pageKey = inFlightPageKey(input);
+    const readReceiptId = artifactReadReceiptId(artifactPageKey(input));
     throwIfAborted(input.signal);
     const existing = this.pages.get(pageKey);
     if (existing) {
@@ -154,7 +154,7 @@ export class ArtifactReadCoordinator {
       reservationCommitted = true;
       entry.byteLength = page.byteLength;
       entry.settled = true;
-      if (this.pages.get(artifactPageKey(input)) === entry) this.pages.delete(artifactPageKey(input));
+      if (this.pages.get(inFlightPageKey(input)) === entry) this.pages.delete(inFlightPageKey(input));
       return Object.freeze({
         ...page,
         authorization,
@@ -195,7 +195,7 @@ export class ArtifactReadCoordinator {
     throwIfAborted(input.signal);
     entry.byteLength = page.byteLength;
     entry.settled = true;
-    if (this.pages.get(artifactPageKey(input)) === entry) this.pages.delete(artifactPageKey(input));
+    if (this.pages.get(inFlightPageKey(input)) === entry) this.pages.delete(inFlightPageKey(input));
     const usage = this.store.getArtifactTurnReadUsage?.(
       input.logicalSessionId, input.providerBindingId, input.turnExecutionId
     );
@@ -229,6 +229,12 @@ export class ArtifactReadCoordinator {
   }
 
 
+}
+
+// Do not coalesce a differently authorized request. Durable page receipt
+// identity stays unchanged so a retry cannot reset or double-charge a budget.
+function inFlightPageKey(input) {
+  return artifactPageKey(input) + "\0" + JSON.stringify([input.referenceId, input.contentHash, input.authorizationRevision]);
 }
 
 export function artifactPageKey(input = {}) {
@@ -273,6 +279,8 @@ export function receiptMatchesInput(receipt, input) {
     && receipt.turnExecutionId === input.turnExecutionId
     && receipt.artifactId === input.artifactId
     && receipt.version === input.version
+    && receipt.referenceId === input.referenceId
+    && receipt.authorizationRevision === input.authorizationRevision
     && receipt.byteOffset === input.offset
     && receipt.format === input.format;
 }

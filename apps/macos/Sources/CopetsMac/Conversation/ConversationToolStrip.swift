@@ -32,9 +32,10 @@ struct ConversationToolStrip<QuickMessages: View>: View {
             switch tool {
             case .quick, .queue: EmptyView()
             case .checklist:
-                if let plan, plan.closed != true, let taskID {
+                if let plan, plan.closed != true, plan.isExecutionChecklist {
                     DesktopExecutionChecklistContent(plan: plan, taskID: taskID, columns: columns,
-                        maximumScrollHeight: 260, isExpanded: true, deliveryControl: delivery)
+                        maximumScrollHeight: 260, canEdit: owner?.isCoordinationShadow == false && owner?.archived != true
+                            && plan.logicalSessionId == ownerID, isExpanded: true, deliveryControl: delivery)
                 } else { delivery }
             case .children:
                 if let parent { ConversationChildList(parent: parent, shadows: shadows, close: close) }

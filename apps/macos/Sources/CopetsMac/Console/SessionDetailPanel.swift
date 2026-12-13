@@ -193,9 +193,9 @@ struct SessionDetailPanel: View {
             } management: {
                 if richDetailReady == false { nativeDetailContent }
             } checklist: {
-                if let taskID = session.taskId {
-                    TaskExecutionChecklistDetailCard(taskID: taskID, width: railWidth - 28,
-                        active: isPresentationActive)
+                if session.resolvedSessionKind == .worker, let owner = session.logicalSessionId ?? session.external?.logicalSessionId {
+                    TaskExecutionChecklistDetailCard(logicalSessionID: owner, taskID: session.taskId, width: railWidth - 28,
+                        active: isPresentationActive, readOnly: session.isCoordinationShadow || session.archived == true)
                 }
             }
         }
@@ -425,12 +425,13 @@ struct SessionDetailPanel: View {
                 Task {
                     do {
                         let transport = CorptieAppEnvironment.backendTransport
-                        let request = try transport.endpoint.request(path: ClientSessionOwnershipContract.historicalTaskPath(target.id, paired: false))
-                        let (data, _) = try await transport.data(for: request)
-                        let resolved = try JSONDecoder().decode(ClientHistoricalTaskSession.self, from: data)
-                        guard resolved.schemaVersion == 1, resolved.taskId == target.id else { throw ClientConnectionError.invalidResponse }
-                        let owner = try ClientSessionOwnershipContract.requireLogicalID(resolved.logicalSessionId)
+                        let resolved = try await ClientSessionAPI(transport: transport).historicalTaskSession(taskID: target.id, paired: false)
+                        let owner = resolved.logicalSessionId
                         guard isPresentationActive, token == detailOpeningGeneration else { return }
+                        if let id = resolved.historicalSessionId, let known = backendClient.appState.session(id),
+                           let current = known.logicalSessionId ?? known.external?.logicalSessionId, current != owner {
+                            throw ClientConnectionError.invalidResponse
+                        }
                         AppTabRouter.shared.openSession(resolved.historicalSessionId ?? owner, source: .userSelection)
                     } catch { ClientFailureDiagnostics.log(error, operation: "historicalTaskSession") }
                 }
@@ -441,8 +442,20 @@ struct SessionDetailPanel: View {
                     do {
                         let detail = try await ClientResourceAPI(transport: CorptieAppEnvironment.backendTransport, route: .desktop).detail(target.id)
                         guard isPresentationActive, token == detailOpeningGeneration else { return }
-                        let pin = detail.references.first { $0.sessionId == (session.logicalSessionId ?? session.external?.logicalSessionId) }
-                        AppTabRouter.shared.openResource(.init(id: target.id, version: pin?.version, hash: pin?.hash, projectId: detail.resource.projectId ?? ""))
+                        let owner = session.logicalSessionId ?? session.external?.logicalSessionId
+                        let pin = detail.references.first {
+                            ConversationInspectorPolicy.matchesArtifactOwner(logicalID: owner, sessionID: session.id,
+                                referenceLogicalID: $0.logicalSessionId, referenceSessionID: $0.sessionId)
+                        }
+                        guard detail.resource.id == target.id, detail.resource.status != "revoked",
+                              detail.resource.capabilities.contains("read"),
+                              pin != nil || detail.resource.owner.type == "project" ||
+                              (detail.resource.owner.type == "session" &&
+                               ConversationInspectorPolicy.matchesArtifactOwner(logicalID: owner, sessionID: session.id,
+                                   referenceLogicalID: nil, referenceSessionID: detail.resource.owner.id))
+                        else { throw ClientConnectionError.invalidResponse }
+                        AppTabRouter.shared.openResource(.init(id: target.id, version: pin?.version, hash: pin?.hash,
+                            projectId: detail.resource.projectId, referenceId: pin?.id))
                     } catch { if isPresentationActive && token == detailOpeningGeneration { AppTabRouter.shared.navigationError = "资源打开失败，请在资源管理中重试" } }
                 }
             case "reference": if let url = detailReferenceURL(target.id) { NSWorkspace.shared.open(url) }

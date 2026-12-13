@@ -368,7 +368,13 @@ private struct ResourceDetail: View {
     @State private var metadataRefresh = 0
     @State private var editingResource: ClientResourceSummary?
     @State private var approvePublication = false
-    private var selectedVersion: ClientResourceDetail.Version? { detail?.versions.first { $0.version == version } }
+    private var selectedVersion: ClientResourceDetail.Version? {
+        guard let detail else { return nil }
+        if version == (focus.version ?? detail.resource.currentVersion) {
+            return try? detail.selection(for: focus)
+        }
+        return detail.versions.first { $0.version == version }
+    }
     private func documentActions(_ detail: ClientResourceDetail) -> some View {
         HStack(spacing: 8) {
             if openFile != nil {
@@ -395,13 +401,20 @@ private struct ResourceDetail: View {
                 if detail.resource.capabilities.contains("keep"), let pin = selectedVersion {
                     Button {
                         Task {
-                            await command("keep", fields: ["version": .number(Double(pin.version))]) {
-                                copyResourceText("\(detail.resource.id)?version=\(pin.version)")
+                            var fields: [String: ClientInspectorValue] = ["version": .number(Double(pin.version))]
+                            if let hash = pin.contentHash { fields["hash"] = .string(hash) }
+                            await command("keep", fields: fields) {
+                                let suffix = pin.contentHash.map { "&hash=" + $0 } ?? ""
+                                copyResourceText("\(detail.resource.id)?version=\(pin.version)\(suffix)")
                             }
                         }
                     } label: { Label { Text("保留并复制链接", bundle: .module) } icon: { Image(systemName: "link") } }
                     Button {
-                        Task { await command(pin.isKept == true ? "unkeep" : "keep", fields: ["version": .number(Double(pin.version))]) }
+                        Task {
+                            var fields: [String: ClientInspectorValue] = ["version": .number(Double(pin.version))]
+                            if let hash = pin.contentHash { fields["hash"] = .string(hash) }
+                            await command(pin.isKept == true ? "unkeep" : "keep", fields: fields)
+                        }
                     } label: {
                         if pin.isKept == true { Label { Text("取消保留此版本", bundle: .module) } icon: { Image(systemName: "bookmark.slash") } }
                         else { Label { Text("保留此版本", bundle: .module) } icon: { Image(systemName: "bookmark") } }
@@ -473,13 +486,19 @@ private struct ResourceDetail: View {
                                 }
                                 Button("关联当前版本") {
                                     guard let target = detail.targets.first(where: { $0.id == targetSession }) else { return }
-                                    Task { await command("reference", fields: [target.taskId == nil ? "sessionId" : "taskId": .string(target.taskId ?? target.id), "version": .number(Double(version))]) }
+                                    Task {
+                                        let targetKey = target.logicalSessionId == nil ? "sessionId" : "logicalSessionId"
+                                        await command("reference", fields: [
+                                            targetKey: .string(target.logicalSessionId ?? target.id),
+                                            "version": .number(Double(version))
+                                        ])
+                                    }
                                 }.disabled(busy || targetSession.isEmpty)
                             }
-                            ForEach(detail.references) { ref in
+                            ForEach(detail.references.filter { $0.revokedAt == nil }) { ref in
                                 HStack {
                                     Text("v\(ref.version) · \(ref.policy)").font(.caption)
-                                    if let id = ref.sessionId { Button("打开会话") { openSession(id) } }
+                                    if let id = ref.logicalSessionId ?? ref.sessionId { Button("打开会话") { openSession(id) } }
                                     if detail.resource.capabilities.contains("reference") {
                                         Button("移除引用", role: .destructive) { removingReference = ref.id }.disabled(busy)
                                     }
@@ -584,12 +603,21 @@ private struct ResourceDetail: View {
     }
     private func loadDetail(preserveVersion: Bool = false) async {
         do {
-            let value = try await api().detail(focus.id, version: preserveVersion && version > 0 ? version : focus.version); try Task.checkCancellation()
-            guard value.schemaVersion == 1, value.resource.id == focus.id else { throw ClientConnectionError.invalidResponse }
-            let selected = preserveVersion && version > 0 ? version : focus.version ?? value.resource.currentVersion
-            guard value.versions.contains(where: { $0.version == selected }) else { throw ClientConnectionError.invalidResponse }
+            let requested = preserveVersion && version > 0 ? version : focus.version
+            let selection: ClientResourceFocus
+            if let requested, preserveVersion, requested != focus.version {
+                selection = .init(id: focus.id, version: requested, hash: selectedVersion?.contentHash,
+                                  projectId: focus.projectId)
+            } else {
+                selection = focus
+            }
+            let value = try await api().detail(focus.id, version: requested, referenceId: selection.referenceId)
+            try Task.checkCancellation()
+            let selected = try value.selection(for: selection)
+            guard selected.version != loadedVersion || selectedVersion?.contentHash == selected.contentHash
+            else { throw ClientConnectionError.invalidResponse }
             detail = value; error = nil
-            version = selected
+            version = selected.version
         } catch is CancellationError { } catch { fail(error) }
     }
     private func beginRead() {
@@ -606,41 +634,23 @@ private struct ResourceDetail: View {
                ResourceImagePreview.matches(mimeType: selectedVersion.mimeType, title: detail.resource.title) {
                 let resource = detail.resource
                 binary = true
-                let target = ClientResourceFocus(id: resource.id, version: expectedVersion,
-                    hash: selectedVersion.contentHash, projectId: resource.projectId)
+                let target = detail.fileFocus(for: selectedVersion, original: focus)
                 let image: CGImage?
-                if let previewImageFile, detail.references.contains(where: { $0.version == expectedVersion }) {
+                if let previewImageFile, target.referenceId != nil {
                     let url = try await previewImageFile(target)
                     try Task.checkCancellation()
-                    image = await ResourceImagePreview.load(.file(url))
+                    image = await ResourceImagePreview.load(.file(url), hash: selectedVersion.contentHash)
                 } else if selectedVersion.byteLength > 2 * 1024 * 1024 {
                     guard selectedVersion.byteLength <= 16 * 1024 * 1024, resource.capabilities.contains("export") else {
                         error = "此图片超过当前连接的预览大小上限。"
                         return
                     }
-                    let original = try await api().export(resource, version: expectedVersion, hash: selectedVersion.contentHash)
+                    let original = try await api().export(resource, version: expectedVersion, hash: selectedVersion.contentHash, referenceId: target.referenceId)
                     try Task.checkCancellation()
-                    guard let bytes = Data(base64Encoded: original.dataBase64), bytes.count == selectedVersion.byteLength else {
-                        throw ClientConnectionError.invalidResponse
-                    }
-                    image = await ResourceImagePreview.load(.bytes(bytes))
+                    guard original.bytes.count == selectedVersion.byteLength else { throw ClientConnectionError.invalidResponse }
+                    image = await ResourceImagePreview.load(.bytes(original.bytes))
                 } else {
-                    let client = try await api()
-                    var data = Data()
-                    repeat {
-                        let page = try await client.read(resource.id, version: expectedVersion, hash: selectedVersion.contentHash,
-                                                         offset: data.count, readId: expectedRead)
-                        try Task.checkCancellation()
-                        guard page.artifactId == resource.id, page.version == expectedVersion,
-                              page.contentHash == selectedVersion.contentHash, page.range.offset == data.count,
-                              page.encoding == "base64", let content = page.content, let bytes = Data(base64Encoded: content),
-                              !bytes.isEmpty, bytes.count <= selectedVersion.byteLength - data.count else {
-                            throw ClientConnectionError.invalidResponse
-                        }
-                        data.append(bytes)
-                        guard page.range.nextOffset == (data.count == selectedVersion.byteLength ? nil : data.count)
-                        else { throw ClientConnectionError.invalidResponse }
-                    } while data.count < selectedVersion.byteLength
+                    let data = try await api().readImage(resource.id, version: selectedVersion, referenceId: target.referenceId, readId: expectedRead)
                     image = await ResourceImagePreview.load(.bytes(data))
                 }
                 try Task.checkCancellation()
@@ -654,7 +664,8 @@ private struct ResourceDetail: View {
                 error = nil
                 return
             }
-            let page = try await api().read(focus.id, version: expectedVersion, hash: selectedVersion.contentHash, offset: requested, readId: expectedRead)
+            let page = try await api().read(focus.id, version: expectedVersion, hash: selectedVersion.contentHash,
+                                          referenceId: detail?.fileFocus(for: selectedVersion, original: focus).referenceId, offset: requested, readId: expectedRead)
             try Task.checkCancellation()
             guard active, version == expectedVersion, readID == expectedRead else { return }
             guard page.artifactId == focus.id, page.version == expectedVersion,
@@ -688,37 +699,42 @@ private struct ResourceDetail: View {
     }
     private func openSelectedFile() async {
         guard !busy, active, let openFile, let selectedVersion,
-              let resource = detail?.resource, resource.capabilities.contains("read") else { return }
-        let requested = ClientResourceFocus(id: resource.id, version: selectedVersion.version,
-            hash: selectedVersion.contentHash, projectId: resource.projectId)
+              let detail, detail.resource.capabilities.contains("read") else { return }
+        let requested = detail.fileFocus(for: selectedVersion, original: focus)
         busy = true
         defer { busy = false }
         do { try await openFile(requested) }
-        catch { self.error = "无法使用系统 App 打开：\(error.localizedDescription)" }
+        catch { fail(error); self.error = "无法使用系统 App 打开：\(error.localizedDescription)" }
     }
     private func revealSelectedFile() async {
         guard !busy, active, let revealFile, let selectedVersion,
-              let resource = detail?.resource, resource.capabilities.contains("read") else { return }
-        let requested = ClientResourceFocus(id: resource.id, version: selectedVersion.version,
-            hash: selectedVersion.contentHash, projectId: resource.projectId)
+              let detail, detail.resource.capabilities.contains("read") else { return }
+        let requested = detail.fileFocus(for: selectedVersion, original: focus)
         busy = true
         defer { busy = false }
         do { try await revealFile(requested) }
-        catch { self.error = "无法打开所在文件夹：\(error.localizedDescription)" }
+        catch { fail(error); self.error = "无法打开所在文件夹：\(error.localizedDescription)" }
     }
     private func exportVersion() async {
         guard !busy, let resource = detail?.resource, let selectedVersion else { return }
         busy = true; defer { busy = false }
         do {
-            let exported = try await api().export(resource, version: selectedVersion.version, hash: selectedVersion.contentHash)
+            let exported = try await api().export(resource, version: selectedVersion.version, hash: selectedVersion.contentHash,
+                                                  referenceId: detail?.fileFocus(for: selectedVersion, original: focus).referenceId)
             try Task.checkCancellation()
-            guard let bytes = Data(base64Encoded: exported.dataBase64) else { throw ClientConnectionError.invalidResponse }
-            exportBytes = bytes; exportType = UTType(mimeType: exported.mimeType) ?? .data; exportName = exported.fileName
+            guard version == selectedVersion.version, detail?.resource.id == resource.id,
+                  exported.bytes.count == selectedVersion.byteLength else { throw ClientConnectionError.invalidResponse }
+            exportBytes = exported.bytes; exportType = UTType(mimeType: exported.mimeType) ?? .data; exportName = exported.fileName
             exportPresented = true
         } catch is CancellationError { } catch { fail(error) }
     }
     private func fail(_ error: Error) {
-        if let failure = error as? ClientServiceFailure, [401, 403, 404].contains(failure.statusCode) {
+        var status = (error as? ClientServiceFailure)?.statusCode
+        let connection = error as? ClientConnectionError
+        if case let .httpStatus(code)? = connection { status = code }
+        if [401, 403, 404, 410].contains(status ?? 0) || connection == .invalidResponse || connection == .invalidCredential ||
+            (error as? URLError)?.code == .cannotDecodeContentData {
+            readTask?.cancel(); readTask = nil; loading = false; exportPresented = false
             detail = nil; previewImage = nil; chunks = []; offset = nil; version = 0; loadedVersion = 0; readID = UUID().uuidString; exportBytes = Data()
         }
         self.error = ResourceBrowserStore.message(error)
@@ -735,12 +751,21 @@ enum ResourceImagePreview {
 
     enum Source: Sendable { case file(URL), bytes(Data) }
 
-    static func load(_ input: Source) async -> CGImage? {
-        await Task.detached(priority: .utility) {
+    static func load(_ input: Source, hash: String? = nil) async -> CGImage? {
+        await Task.detached(priority: .utility) { () -> CGImage? in
             let options = [kCGImageSourceShouldCache: false] as CFDictionary
             let source: CGImageSource?
             switch input {
-            case .file(let url): source = CGImageSourceCreateWithURL(url as CFURL, options)
+            case .file(let url):
+                if let hash {
+                    do {
+                        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+                        try ClientAttachmentIntegrity.verify(data, hash: hash)
+                        source = CGImageSourceCreateWithData(data as CFData, options)
+                    } catch { return nil }
+                } else {
+                    source = CGImageSourceCreateWithURL(url as CFURL, options)
+                }
             case .bytes(let data): source = CGImageSourceCreateWithData(data as CFData, options)
             }
             guard let source else { return nil as CGImage? }

@@ -1,3 +1,4 @@
+import { expectedImagePin } from "./attachmentPin.mjs";
 import { imageVariant, deliverImageVariant } from "./messageImagePreview.mjs";
 import { randomUUID } from "node:crypto";
 import { logSessionMessageLatency, logSessionMessageFailure, sessionMessageLatencyTraceFromHeaders } from "../utils/sessionMessageLatency.mjs";
@@ -118,14 +119,14 @@ export function handleSessionInteractionHttpRequest({
       Promise.resolve()
         .then(() => deliverImageVariant(imageVariant(url.searchParams), async () => chatResourceService.readImage(
           await requireSessionReference(sessionId),
-          url.searchParams.get("path")
+          url.searchParams.get("path"), { expectedPin: expectedImagePin(url.searchParams) }
         )))
         .then((image) => {
           response.writeHead(200, {
             ...(url.searchParams.get("variant") === "preview" ? { "x-corptie-image-variant": "preview" } : {}),
             "content-type": image.mimeType,
             "content-length": image.byteLength,
-            "cache-control": "private, max-age=31536000, immutable"
+            "cache-control": url.searchParams.has("referenceId") || url.searchParams.get("path")?.includes("/references/") ? "private, no-store" : "private, max-age=31536000, immutable"
           });
           response.end(image.data);
         })

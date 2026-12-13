@@ -30,6 +30,9 @@ const writes = {
   drainArtifactIndex: ["artifacts"], drainArtifactIndexJobs: ["artifacts"]
 };
 const freshReads = new Set([
+  // File reads bracket I/O with live grant checks. Never satisfy the second
+  // authorization with the plan captured before revocation or a route change.
+  "readArtifactMessageImage",
   // The work can become due without another SQL mutation.
   "readPendingCoordinationEffects", "executionChecklistContinuationPrepareEvent",
   "readStoreWriteReceipt", "authorizePlatformTaskCreation", "readPlatformOperationReceipt", "readBenchmarkSearchReceipt",

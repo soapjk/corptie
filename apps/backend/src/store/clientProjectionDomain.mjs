@@ -143,7 +143,7 @@ export function createClientProjectionDomain(store) {
   },
   readClientResourceProjects(params) { return new ClientResourceDatabase(store, false).projects(new URLSearchParams(params)); },
   readClientResourceList(params, writesAllowed) { return new ClientResourceDatabase(store, writesAllowed).list(new URLSearchParams(params)); },
-  readClientResourceDetail(id, version, writesAllowed) { return new ClientResourceDatabase(store, writesAllowed).detail(id, version); },
+  readClientResourceDetail(id, version, writesAllowed, referenceId) { return new ClientResourceDatabase(store, writesAllowed).detail(id, version, referenceId); },
   readClientInventoryPage(kind,parameters){const budget=new VerificationBudgetDatabaseService({store});return new ClientInventoryDatabase(store,{readVerificationPause:id=>budget.pausedForSession(id)}).list(kind,new URLSearchParams(parameters));},
   readClientMemorySourceSession(id) { return resolveMemorySourceSession(store, id); },
   prepareStartupSessionInventory() {

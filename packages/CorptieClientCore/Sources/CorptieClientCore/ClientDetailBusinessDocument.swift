@@ -144,6 +144,8 @@ public struct ClientDetailBusinessArtifact: Decodable, Equatable, Identifiable, 
     public let title: String
     public let summary: String
     public let version: Int?
+    public var contentHash: String? = nil
+    public var referenceId: String? = nil
     public let readAvailable: Bool
 }
 public struct ClientDetailBusinessArtifacts: Decodable, Equatable, Sendable {

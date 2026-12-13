@@ -339,7 +339,7 @@ struct MacSharedMessageTextCard: View {
                         itemID: row.userInputItemID, cardWidth: layout.cardWidth, copy: copy)
                 }
                 else if let plan = row.executionPlan {
-                    MacExecutionPlanCard(plan: plan, cardWidth: layout.cardWidth,
+                    MacExecutionPlanCard(plan: plan, sessionID: row.sessionID, cardWidth: layout.cardWidth,
                         expanded: row.isExpanded, toggle: toggle, copy: copy)
                 }
                 else if row.nativeStyle == .process {
@@ -630,6 +630,7 @@ private struct MacUserInputCard: View {
 
 private struct MacExecutionPlanCard: View {
     let plan: ConversationExecutionPlan
+    let sessionID: String?
     let cardWidth: CGFloat
     let expanded: Bool
     let toggle: () -> Void
@@ -637,9 +638,14 @@ private struct MacExecutionPlanCard: View {
 
     var body: some View {
         Group {
-            if let taskID = plan.taskId {
-                DesktopExecutionChecklistContent(plan: plan, taskID: taskID, columns: TaskExecutionChecklist.columns(for: cardWidth - 28), canEdit: plan.closed != true,
-                    isExpanded: expanded, onToggleExpansion: toggle, observesAssignments: plan.closed != true)
+            if plan.isExecutionChecklist {
+                let session = sessionID.flatMap { BackendClient.shared.sessionIndexStore.row(id: $0)?.session }
+                let owner = session?.logicalSessionId ?? session?.external?.logicalSessionId ?? sessionID
+                DesktopExecutionChecklistContent(plan: plan, taskID: plan.taskId, columns: TaskExecutionChecklist.columns(for: cardWidth - 28),
+                    canEdit: session?.isCoordinationShadow == false && session?.archived != true
+                        && plan.closed != true && plan.logicalSessionId == owner,
+                    isExpanded: expanded, onToggleExpansion: toggle,
+                    observesAssignments: plan.closed != true && plan.logicalSessionId == owner)
             } else {
                 IntrinsicCappedContent(maximumHeight: 300, content: ExecutionPlanChecklist(plan: plan))
             }

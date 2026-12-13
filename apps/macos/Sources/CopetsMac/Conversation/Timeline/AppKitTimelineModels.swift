@@ -265,6 +265,7 @@ struct ChatTimelineImage: Hashable {
     let displayURL: URL?
     let originalPath: String?
     var geometry: MessageImageGeometry? = nil
+    var pin: ClientMessageImageResource.Pin? = nil
     @MainActor var resolvedGeometry: MessageImageGeometry? {
         displayURL.flatMap { ChatTimelineImageLoader.shared.geometry(for: $0) } ?? geometry
     }

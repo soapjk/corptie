@@ -1,3 +1,4 @@
+import { attachmentPin, managedImagePin, invalidPin } from "./attachmentPin.mjs";
 import { isAbsolute } from "node:path";
 import { normalizedImageGeometry } from "./messageImageGeometry.mjs";
 import { isDirectUserMessageSource } from "./directUserTaskCreationAuthorization.mjs";
@@ -98,7 +99,10 @@ function normalizeConversationImage(value) {
   if (originalPath && !isAbsolute(originalPath)) {
     throw invalidMessage("Message image originalPath must be absolute when present.");
   }
-  return Object.freeze({ managedPath, originalPath, ...normalizedImageGeometry(value.pixelWidth, value.pixelHeight) });
+  const embedded = managedImagePin(managedPath);
+  const supplied = attachmentPin(value, { strict: true });
+  if (embedded && supplied && JSON.stringify(embedded) !== JSON.stringify(supplied)) throw invalidPin();
+  return Object.freeze({ managedPath, originalPath, ...(embedded ?? supplied), ...normalizedImageGeometry(value.pixelWidth, value.pixelHeight) });
 }
 
 function contentImages(content) {

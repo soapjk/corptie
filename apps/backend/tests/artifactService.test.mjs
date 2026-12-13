@@ -444,7 +444,7 @@ test("Session ownership migration preserves populated legacy versions, reference
   } finally { f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
 });
 
-test("assistantChat owns Artifacts without a Project, with global read and owner-only mutation", async () => {
+test("assistantChat owns private Artifacts without a Project and cannot borrow another Session grant", async () => {
   const f = await fixture();
   try {
     for (const id of ["chat:a", "chat:b"]) f.store.upsertSession({ id, title: id, provider: "codex-app-server", status: "running", sessionKind: "assistantChat", agentId: f.manager.agentId });
@@ -455,14 +455,14 @@ test("assistantChat owns Artifacts without a Project, with global read and owner
     assert.equal(created.scope, "session");
     assert.equal(created.boundSessionId, "chat:a");
     assert.equal((await f.service.create(a, { title: "Chat notes", content: "private ownership", idempotencyKey: "chat-create" })).artifactId, created.artifactId);
-    assert.equal((await f.service.get(b, created.artifactId, pinnedReadOptions(created))).content, "private ownership");
-    assert.equal((await f.service.get(workerContext(f), created.artifactId, pinnedReadOptions(created))).content, "private ownership");
+    await assert.rejects(f.service.get(b, created.artifactId, pinnedReadOptions(created)), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
+    await assert.rejects(f.service.get(workerContext(f), created.artifactId, pinnedReadOptions(created)), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
     const ownReference = f.service.createReference(a, created.artifactId, { sessionId: "chat:a", relation: "research_evidence" });
     assert.throws(() => f.service.revokeReference(b, ownReference.referenceId, "claim"), { code: "ARTIFACT_REFERENCE_READ_ONLY" });
     assert.ok(f.service.revokeReference(a, ownReference.referenceId, "organized elsewhere").revokedAt);
     const projectArtifact = await f.service.create(managerContext(f), { title: "Project read", content: "shared read" });
-    const crossProjectReference = f.service.createReference(a, projectArtifact.artifactId, { sessionId: "chat:a", relation: "research_evidence" });
-    assert.equal(crossProjectReference.projectId, null);
+    assert.throws(() => f.service.createReference(a, projectArtifact.artifactId, { sessionId: "chat:a", relation: "research_evidence" }),
+      { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
     await assert.rejects(() => f.service.updateMetadata(b, created.artifactId, { title: "forbidden" }), { code: "ARTIFACT_WRITE_FORBIDDEN" });
     assert.equal((await f.service.updateMetadata(a, created.artifactId, { title: "Updated" })).title, "Updated");
     const patched = await f.service.patch(a, created.artifactId, { version: 1, contentHash: created.versions[0].contentHash, idempotencyKey: "chat-patch", edits: [{ oldText: "private", newText: "session" }] });
@@ -928,11 +928,14 @@ test("filenames stay bounded and inside private storage; symlink collisions neve
   } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
 });
 
-test("Sessions read project Artifacts across Project and private ownership without individual grants", async () => {
+test("Sessions share project Artifacts within their Project and require targeted private grants", async () => {
   const f = await fixture();
   try {
     const artifact = await f.service.create(managerContext(f), { title: "Security", visibility: "project_private", content: "security requirement" });
-    assert.equal((await f.service.get(workerContext(f), artifact.artifactId, pinnedReadOptions(artifact))).content, "security requirement");
+    // An ordinary work-scope read needs no grant targeted to somebody else.
+    assert.equal((await f.service.get(workerContext(f), artifact.artifactId, {
+      version: 1, turnExecutionId: "shared-read"
+    })).content, "security requirement");
     assert.throws(() => f.service.createReference(managerContext(f), artifact.artifactId, { taskId: "task:two", relation: "security_requirement" }), { code: "ARTIFACT_CROSS_PROJECT_FORBIDDEN" });
     const securityReference = f.service.createReference(managerContext(f), artifact.artifactId, { taskId: "task:one", relation: "security_requirement", required: true, versionPolicy: "fixed" });
     assert.equal((await f.service.get(workerContext(f), artifact.artifactId, pinnedReadOptions(artifact, securityReference))).content, "security requirement");
@@ -945,14 +948,14 @@ test("Sessions read project Artifacts across Project and private ownership witho
     const taskPrivate = await f.service.create(localUserContext, {
       title: "Task private", visibility: "task_private", boundTaskId: "task:one", content: "project item only"
     });
-    assert.equal((await f.service.get(peerContext(f), taskPrivate.artifactId, pinnedReadOptions(taskPrivate))).content, "project item only");
+    await assert.rejects(f.service.get(peerContext(f), taskPrivate.artifactId, pinnedReadOptions(taskPrivate)), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
     const taskReference = f.service.createReference(managerContext(f), taskPrivate.artifactId, { taskId: "task:one", relation: "implementation_spec" });
     assert.equal((await f.service.get(workerContext(f), taskPrivate.artifactId, pinnedReadOptions(taskPrivate, taskReference))).content, "project item only");
 
     const sessionPrivate = await f.service.create(localUserContext, {
       title: "Session private", visibility: "session_private", boundSessionId: "session:manager", content: "manager only"
     });
-    assert.equal((await f.service.get(workerContext(f), sessionPrivate.artifactId, pinnedReadOptions(sessionPrivate))).content, "manager only");
+    await assert.rejects(f.service.get(workerContext(f), sessionPrivate.artifactId, pinnedReadOptions(sessionPrivate)), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
     const sessionReference = f.service.createReference(managerContext(f), sessionPrivate.artifactId, { sessionId: "session:worker", relation: "research_evidence" });
     assert.equal((await f.service.get(workerContext(f), sessionPrivate.artifactId, pinnedReadOptions(sessionPrivate, sessionReference))).content, "manager only");
 
@@ -964,14 +967,14 @@ test("Sessions read project Artifacts across Project and private ownership witho
 
     await assert.rejects(() => f.service.changeVisibility(managerContext(f), artifact.artifactId, "task_private", { confirmed: true }), { code: "ARTIFACT_TASK_REQUIRED" });
     await assert.rejects(() => f.service.changeVisibility(managerContext(f), artifact.artifactId, "repository_tracked", { confirmed: true }), { code: "ARTIFACT_VISIBILITY_TRANSITION_FORBIDDEN" });
-    assert.equal((await f.service.get(outsiderContext(f), artifact.artifactId, pinnedReadOptions(artifact))).content, "security requirement");
+    await assert.rejects(f.service.get(outsiderContext(f), artifact.artifactId, pinnedReadOptions(artifact)), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
     await assert.rejects(() => f.service.updateMetadata(outsiderContext(f), artifact.artifactId, { title: "forbidden" }), { code: "ARTIFACT_CROSS_PROJECT_FORBIDDEN" });
-    assert.ok(f.service.list(outsiderContext(f)).some(item => item.artifactId === artifact.artifactId && item.access.read && !item.access.write));
-    assert.ok((await f.service.search(outsiderContext(f), "security")).results.some(item => item.artifact.artifactId === artifact.artifactId));
+    assert.ok(!f.service.list(outsiderContext(f)).some(item => item.artifactId === artifact.artifactId));
+    assert.ok(!(await f.service.search(outsiderContext(f), "security")).results.some(item => item.artifact.artifactId === artifact.artifactId));
     f.store.upsertSession({ id: "session:chat", title: "Chat", provider: "codex-app-server", status: "running", sessionKind: "assistantChat", agentId: f.manager.agentId });
     const chat = { actorId: f.manager.agentId, sessionId: "session:chat" };
-    assert.equal((await f.service.get(chat, artifact.artifactId, pinnedReadOptions(artifact))).content, "security requirement");
-    assert.ok(f.service.list(chat).some(item => item.artifactId === artifact.artifactId && !item.access.write));
+    await assert.rejects(f.service.get(chat, artifact.artifactId, pinnedReadOptions(artifact)), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
+    assert.ok(!f.service.list(chat).some(item => item.artifactId === artifact.artifactId));
     await assert.rejects(() => f.service.updateMetadata(managerContext(f), taskPrivate.artifactId, { title: "forbidden" }), { code: "ARTIFACT_WRITE_FORBIDDEN" });
     const sharedByWorker = await f.service.create(workerContext(f), {
       title: "Shared by Worker", visibility: "project_private", scope: "project",
@@ -981,7 +984,7 @@ test("Sessions read project Artifacts across Project and private ownership witho
   } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
 });
 
-test("Project Artifacts are collaboratively writable while another Task's Artifact stays read-only", async () => {
+test("Project Artifacts are collaboratively writable while other private content requires a grant", async () => {
   const f = await fixture();
   try {
     const shared = await f.service.create(workerContext(f), {
@@ -1021,11 +1024,11 @@ test("Project Artifacts are collaboratively writable while another Task's Artifa
       idempotencyKey: "private-implementation-notes"
     });
     const privateVersion = privateArtifact.versions[0];
-    assert.equal((await f.service.get(peerContext(f), privateArtifact.artifactId, {
+    await assert.rejects(f.service.get(peerContext(f), privateArtifact.artifactId, {
       version: privateVersion.version,
       contentHash: privateVersion.contentHash,
       turnExecutionId: `test-turn:${++artifactReadTurn}`
-    })).content, "Owned by work item one");
+    }), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
     await assert.rejects(
       () => f.service.updateMetadata(peerContext(f), privateArtifact.artifactId, { summary: "unauthorized" }),
       { code: "ARTIFACT_READ_ONLY" }
@@ -1336,8 +1339,8 @@ test("parallel Worker Sessions owned by one Agent create Artifacts within their 
     ]);
     assert.equal(originalPage.content, "original");
     assert.equal(parallelPage.content, "parallel");
-    assert.equal((await f.service.get(workerContext(f), parallel.artifactId, pinnedReadOptions(parallel))).content, "parallel");
-    assert.equal((await f.service.get(parallelContext, original.artifactId, pinnedReadOptions(original))).content, "original");
+    await assert.rejects(f.service.get(workerContext(f), parallel.artifactId, pinnedReadOptions(parallel)), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
+    await assert.rejects(f.service.get(parallelContext, original.artifactId, pinnedReadOptions(original)), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
     await assert.rejects(() => f.service.updateMetadata(parallelContext, original.artifactId, { title: "forbidden" }), { code: "ARTIFACT_READ_ONLY" });
   } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
 });
@@ -1406,9 +1409,9 @@ test("fixed-triple pages preserve UTF-8 boundaries, raw base64 offsets, hashes, 
       offset: 2, limit: 4, format: "base64", turnExecutionId: "turn:base64"
     }));
     assert.deepEqual(Buffer.from(binary.content, "base64"), Buffer.from(content).subarray(2, 6));
-    assert.equal((await f.service.get(workerContext(f), artifact.artifactId, pinnedReadOptions(artifact, reference, {
+    await assert.rejects(f.service.get(workerContext(f), artifact.artifactId, pinnedReadOptions(artifact, reference, {
       contentHash: "f".repeat(64)
-    }))).content, content);
+    })), { code: "ARTIFACT_VERSION_HASH_MISMATCH" });
 
     const published = await f.service.publishVersion(managerContext(f), artifact.artifactId, {
       content: "new body", mimeType: "text/plain", approvalStatus: "approved"
@@ -1842,7 +1845,8 @@ test("message image previews pin legacy links, enforce work scope and recheck re
     assert.equal((await f.service.readMessageImage(input)).version, 1);
     await assert.rejects(f.service.readMessageImage({ ...input, messageCreatedAt: '2026-08-22T12:00:00.000Z' }));
     await assert.rejects(f.service.readMessageImage({ ...input, sessionId: 'session:outsider' }));
-    assert.equal((await f.service.readMessageImage({ ...input, version: 1, contentHash: '0'.repeat(64) })).version, 1);
+    await assert.rejects(f.service.readMessageImage({ ...input, version: 1, contentHash: '0'.repeat(64) }),
+      { code: "ARTIFACT_VERSION_HASH_MISMATCH" });
     f.service.revokeArtifact(managerContext(f), artifact.artifactId, 'test');
     await assert.rejects(f.service.readMessageImage(input));
   } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }

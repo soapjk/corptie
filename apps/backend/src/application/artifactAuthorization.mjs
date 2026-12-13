@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { canReadArtifact } from "../domain/sessionAuthorization.mjs";
+import { authenticatedArtifactInvocation } from "./artifactAuthorityPort.mjs";
 import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
 
 export class SessionAuthorizationResolver {
@@ -9,18 +11,27 @@ export class SessionAuthorizationResolver {
 
   resolve(input = {}) {
     const invocation = input.invocationContext?.revalidate();
-    const claimedLogicalSessionId = normalized(invocation?.metadata.logicalSessionId ?? input.authenticatedLogicalSessionId ?? input.logicalSessionId);
+    if (input.invocationContext) input = authenticatedArtifactInvocation({
+      ...input, logicalSessionId: input.authenticatedLogicalSessionId ?? input.logicalSessionId
+    }, invocation);
+    const claimedLogicalSessionId = normalized(input.logicalSessionId ?? input.authenticatedLogicalSessionId);
     const claimedProductSessionId = normalized(input.sessionId);
-    const logical = claimedLogicalSessionId
-      ? this.store.getLogicalSession(claimedLogicalSessionId)
+    const claimedRoutingVersion = input.routingVersion;
+    const owner = claimedLogicalSessionId && this.store.getSessionOwnership
+      ? this.store.getSessionOwnership(claimedLogicalSessionId) : null;
+    const logical = owner ? { ...owner, legacySessionId: owner.historicalSessionId,
+      activeBinding: owner.bindingId ? { bindingId: owner.bindingId } : null }
+      : claimedLogicalSessionId ? (this.store.getSessionOwnership ? null : this.store.getLogicalSession(claimedLogicalSessionId))
       : claimedProductSessionId ? this.store.getLogicalSessionByLegacySessionId(claimedProductSessionId) : null;
+    if (claimedRoutingVersion != null && logical?.routingVersion !== claimedRoutingVersion)
+      throw bindingError("Authenticated Session route changed.");
     if (claimedLogicalSessionId && !logical) throw bindingError("Authenticated logical Session is not active.");
     if (claimedProductSessionId && logical?.legacySessionId && logical.legacySessionId !== claimedProductSessionId) {
       throw bindingError("Logical Session and product Session bindings do not match.");
     }
     const productSessionId = logical?.legacySessionId ?? claimedProductSessionId;
     const session = productSessionId ? this.store.getSession(productSessionId) : null;
-    if (!session) throw bindingError("Artifact access requires an authenticated active Session.");
+    if (!session || session.deletedAt || logical?.deletedAt) throw bindingError("Artifact access requires an authenticated active Session.");
     const agent = session.agentId ? this.store.getAgent(session.agentId) : null;
     if (!agent) throw bindingError("Session Agent binding is invalid.");
     if (!invocation && input.actorId && input.actorId !== session.agentId) throw bindingError("Authenticated Agent does not match the Session binding.");
@@ -29,24 +40,40 @@ export class SessionAuthorizationResolver {
     if (input.expectedSessionKind && input.expectedSessionKind !== sessionKind) throw bindingError("Session kind changed.");
     const project = session.projectId ? this.store.getProject(session.projectId) : null;
     if (sessionKind !== "assistantChat" && !project) throw bindingError("Session Project binding is invalid.");
-    let task = null;
+    if (owner && (!owner.historicalSessionId || owner.historicalSessionId !== session.id
+        || (owner.projectId && (owner.projectId !== project?.id || owner.sessionKind !== sessionKind))
+        || (owner.taskId && session.taskId && owner.taskId !== session.taskId))) {
+      throw bindingError("Artifact Session ownership changed.");
+    }
+    let task = null, delegatedOwner = null;
+    if (input.projectId != null && input.projectId !== project?.id) throw bindingError("Authenticated Project changed.");
     if (sessionKind === "worker") {
-      task = session.taskId ? this.store.getTask(session.taskId) : null;
-      // Only the host's read port opts in. Ordinary Artifact tools and every
-      // write still require the exact current Session; a shadow is not its owner.
-      const delegatedRead = input.allowCoordinationRead === true && logical
-        && coordinationDelegation(this.store, logical.logicalSessionId)?.taskId === task?.id;
-      if (!task || task.project_id !== project.id
-        || task.current_session_id !== session.id && !delegatedRead
-        || task.deletion_status === "deleting") {
-        throw bindingError("Worker Session no longer owns its exact Task binding.");
+      if (input.requireLogicalBinding && !logical?.activeBinding) throw bindingError("An active Worker route is required.");
+      const taskId = owner?.taskId ?? session.taskId;
+      const shadow = session.sessionPurpose === "coordinationShadow" || session.shadowOwnerSessionId;
+      const delegation = shadow && input.allowCoordinationRead === true && logical && taskId
+        ? coordinationDelegation(this.store, logical.logicalSessionId) : null;
+      const delegatedRead = !!delegation && delegation.taskId === taskId;
+      if (delegatedRead) delegatedOwner = delegation.ownerSessionId;
+      if (shadow && !delegatedRead) throw bindingError("A shadow cannot modify its owner's attachments.");
+      // A resolved logical owner already carries the project and binding.
+      // Only historical, unrouted workers need the former Task check.
+      if (logical?.activeBinding && (logical.projectId || taskId)) {
+        task = taskId ? { id: taskId, project_id: project.id, resource_version: owner?.resourceVersion } : null;
+      } else {
+        task = taskId ? this.store.getTask(taskId) : null;
+        if (owner || !task || task.project_id !== project.id
+          || task.current_session_id !== session.id && !delegatedRead
+          || ["deleting","deleted"].includes(task.deletion_status)) {
+          throw bindingError("Worker Session no longer owns its exact Task binding.");
+        }
       }
     }
     const logicalSessionId = logical?.logicalSessionId ?? session.external?.logicalSessionId ?? session.id;
     const claimedProviderBindingId = normalized(input.providerBindingId);
     const activeProviderBindingId = logical?.activeBinding?.bindingId ?? null;
-    if (!invocation && claimedProviderBindingId && activeProviderBindingId
-      && claimedProviderBindingId !== activeProviderBindingId) {
+    if (claimedProviderBindingId && claimedProviderBindingId !== activeProviderBindingId
+        && (activeProviderBindingId || logical || claimedProviderBindingId !== "product-session:" + session.id)) {
       throw bindingError("Provider binding is not the logical Session's active route.");
     }
     const providerBindingId = activeProviderBindingId
@@ -54,6 +81,7 @@ export class SessionAuthorizationResolver {
       ?? `product-session:${session.id}`;
     const authorizationRevision = revision([
       logicalSessionId, logical?.routingVersion ?? 0, providerBindingId,
+      ...(owner?.permissionSnapshotJson && owner.permissionSnapshotJson !== "{}" ? [owner.permissionSnapshotJson] : []),
       session.id, session.updatedAt ?? "", sessionKind, session.agentId,
       project?.id, task?.id ?? "", task?.resource_version ?? 0,
       task?.updated_at ?? ""
@@ -61,6 +89,11 @@ export class SessionAuthorizationResolver {
     return Object.freeze({
       logicalSessionId,
       productSessionId: session.id,
+      routingVersion: logical?.routingVersion ?? null,
+      sessionOwned: Boolean(logical?.projectId),
+      delegatedOwner,
+      permissionRevision: owner?.permissionSnapshotJson != null ? revision([owner.permissionSnapshotJson]) : null,
+      archived: Boolean(session.archived || logical?.archived),
       sessionKind,
       agentId: session.agentId,
       projectId: project?.id ?? null,
@@ -82,23 +115,39 @@ export class ArtifactReferenceAuthorizer {
   authorize(context, request = {}) {
     const artifactId = required(request.artifactId, "artifactId");
     const explicitReferenceId = normalized(request.referenceId);
-    if (!explicitReferenceId) throw hiddenArtifactError();
-    const records = this.store.getArtifactAuthorizationRecords(artifactId, explicitReferenceId, Number.isSafeInteger(request.version) ? request.version : null);
+    if (!explicitReferenceId || explicitReferenceId !== request.referenceId) throw hiddenArtifactError();
+    const records = this.store.getArtifactAuthorizationRecords(artifactId, explicitReferenceId,
+      Number.isSafeInteger(request.version) ? request.version : null, context.imageViewer ?? null);
+    if (context.imageViewer) {
+      const viewer = records?.viewer, claimed = context.imageViewer;
+      if (!viewer || !viewer.sessionId || viewer.sessionId !== claimed.sessionId
+          || (claimed.logicalSessionId && viewer.logicalSessionId !== claimed.logicalSessionId)
+          || (claimed.projectId !== undefined && viewer.projectId !== claimed.projectId)
+          || (claimed.bindingId && viewer.bindingId !== claimed.bindingId)
+          || (claimed.routingVersion != null && viewer.routingVersion !== claimed.routingVersion)
+          || (claimed.forSubmission && (viewer.readOnly || !viewer.bindingId))) throw hiddenArtifactError();
+      context = { ...viewer, authorizationRevision: revision([
+        context.authorizationRevision, viewer.logicalSessionId, viewer.sessionId, viewer.projectId,
+        viewer.routingVersion, viewer.bindingId, viewer.kind, viewer.taskId, viewer.readOnly
+      ]) };
+    }
     const artifact = records?.artifact;
     if (!artifact || artifact.status === "revoked") {
       throw hiddenArtifactError();
     }
-    const isManager = ["projectChat", "local_user", "platform_admin"].includes(context.kind);
     const reference = records?.reference;
-    if (!reference || reference.artifactId !== artifactId || reference.revokedAt ||
-      !(context.productSessionId || isManager || reference.authorizedByActorId === "system:work-scope-read" ||
-        (context.taskId && reference.taskId === context.taskId))) throw hiddenArtifactError();
+    if (!reference || reference.referenceId !== explicitReferenceId || reference.artifactId !== artifactId
+        || artifact.artifactId !== artifactId || reference.revokedAt
+        || reference.projectId !== artifact.projectId || context.projectId !== artifact.projectId
+        || !referenceAudience(context, artifact, reference)) throw hiddenArtifactError();
     const version = positiveInteger(request.version, "version");
     if (reference.pinnedVersion !== version) {
       throw artifactError("ARTIFACT_VERSION_NOT_PINNED", "Requested Artifact version is not pinned by an active Reference.", 403);
     }
     const artifactVersion = records?.version;
     if (!artifactVersion) throw artifactError("ARTIFACT_VERSION_NOT_FOUND", "Pinned Artifact version is missing.", 404);
+    if (artifactVersion.artifactId !== artifactId || artifactVersion.version !== version) throw hiddenArtifactError();
+    const contentHash = checkedArtifactHash(request.contentHash, reference.pinnedHash, artifactVersion.contentHash);
     const authorizationRevision = revision([
       context.authorizationRevision,
       artifact.resourceVersion,
@@ -107,7 +156,7 @@ export class ArtifactReferenceAuthorizer {
       reference.revokedAt ?? "",
       reference.pinnedVersion
     ]);
-    return Object.freeze({ artifact, version: artifactVersion, reference, authorizationRevision });
+    return Object.freeze({ artifact, version: artifactVersion, reference, authorizationRevision, contentHash });
   }
 }
 
@@ -145,3 +194,33 @@ function required(value, field) {
 }
 
 function normalized(value) { return typeof value === "string" && value.trim() ? value.trim() : null; }
+
+// An explicit reference names its own audience. A system-created work-scope
+// reference carries only the reader's existing access to this Artifact.
+function referenceAudience(context, artifact, reference) {
+  if (["local_user", "platform_admin"].includes(context.kind)) return true;
+  const session = context.productSessionId ?? context.sessionId;
+  if (!session || !["worker", "projectChat", "assistantChat"].includes(context.kind)) return false;
+  if (context.kind === "projectChat" && context.projectId) return true;
+  if (reference.sessionId || reference.taskId) {
+    return (!reference.sessionId || [session, context.logicalSessionId, context.delegatedOwner].includes(reference.sessionId))
+      && (!reference.taskId || reference.taskId === context.taskId);
+  }
+  return reference.authorizedByActorId === "system:work-scope-read" && canReadArtifact(context, artifact);
+}
+
+export function checkedArtifactHash(...values) {
+  let expected;
+  for (const value of values) {
+    if (value == null) continue;
+    if (typeof value !== "string" || !/^[a-f0-9]{64}$/.test(value) || (expected && expected !== value)) {
+      throw artifactError("ARTIFACT_VERSION_HASH_MISMATCH", "The fixed Artifact content does not match.", 409);
+    }
+    expected = value;
+  }
+  return expected;
+}
+
+export function verifyArtifactBytes(bytes, ...hashes) {
+  return checkedArtifactHash(...hashes, createHash("sha256").update(bytes).digest("hex"));
+}

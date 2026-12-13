@@ -1,3 +1,4 @@
+import { expectedImagePin } from "./attachmentPin.mjs";
 import { DEFAULT_SESSION_HISTORY_WINDOW } from "./sessionHistoryWindow.mjs";
 import { publicClientMessage } from "./publicClientMessage.mjs";
 import { imageVariant, deliverImageVariant } from "./messageImagePreview.mjs";
@@ -490,11 +491,11 @@ export class ClientSessionAPI {
 
   async image(identity, id, query) {
     const { sessionId } = await this.session(id);
-    if ([...query.keys()].some(k => !["path", "variant"].includes(k)) || query.getAll("path").length !== 1) throw deviceError("INVALID_QUERY", 400);
+    if ([...query.keys()].some(k => !["path", "variant", "referenceId", "artifactId", "version", "contentHash"].includes(k)) || query.getAll("path").length !== 1) throw deviceError("INVALID_QUERY", 400);
     const managedPath = query.get("path");
     if (!managedPath || managedPath.length > 1024 || !this.images?.read) throw deviceError("IMAGE_NOT_AVAILABLE", 404);
     let image;
-    try { image = await deliverImageVariant(imageVariant(query), () => this.images.read(sessionId, managedPath)); }
+    try { image = await deliverImageVariant(imageVariant(query), () => this.images.read(sessionId, managedPath, expectedImagePin(query))); }
     catch (error) {
       // Foreign paths read as absent: the device must not learn which paths exist on the host.
       if ([403, 404].includes(error?.statusCode) || error?.code === "CHAT_IMAGE_FORBIDDEN" || error?.code === "CHAT_IMAGE_MISSING") throw deviceError("IMAGE_NOT_AVAILABLE", 404);
