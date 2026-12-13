@@ -9,6 +9,51 @@ import {clientProjectionFixture} from './helpers/clientProjectionFixture.mjs';
 
 test('database projection executors reject main-thread entry',()=>assert.throws(()=>createClientProjectionDomain({}),/Worker/));
 
+test("Work titles can join a current worker across both list snapshots and turn-only changes", async t => {
+  const f = await clientProjectionFixture(t);
+  const session = f.addSession();
+  f.seed.bindSessionToTask(session.id, f.task.id, f.project.id);
+  const turn = {sessionId: session.id, bindingId: "binding:work", routingVersion: 1, turnId: "turn:work"};
+  const mobile = new ClientReadAPI(f.store);
+  const snapshot = await f.store.readClientControlPlaneSnapshot({});
+  const inventory = await mobile.realtimeSnapshot();
+  const checkBinding = (task, worker) => {
+    assert.equal(task.currentSessionId, worker.id);
+    assert.equal(worker.logicalSessionId, "logical:" + session.id);
+    assert.notEqual(worker.logicalSessionId, worker.id);
+    assert.equal(worker.taskId, task.id);
+    assert.equal(worker.projectId, task.projectId);
+    assert.equal(worker.sessionKind, "worker");
+  };
+  for (const list of [snapshot.state, inventory]) {
+    const task = list.tasks.find(row => row.id === f.task.id);
+    const worker = list.sessions.find(row => row.id === session.id);
+    checkBinding(task, worker);
+    assert.equal(worker.executionStatus, "completed");
+    // Task lists currently carry a row reference. Hierarchy responses can
+    // additionally carry a logical owner. Never conflate the two fields.
+    if (task.logicalSessionId != null) assert.equal(task.logicalSessionId, worker.logicalSessionId);
+  }
+  let revision = snapshot.revision;
+  assert.equal(inventory.revision, revision);
+  for (const executionStatus of ["running", "completed"]) {
+    f.seed.upsertSessionTurn({...turn, executionStatus});
+    const desktop = await f.store.readClientControlPlaneChanges(revision, {});
+    const device = await f.store.readClientInventoryChanges(revision);
+    assert.equal(desktop.snapshotRequired, false);
+    assert.equal(device.reset, false);
+    assert.equal(device.revision, desktop.revision);
+    assert.deepEqual(desktop.upserts.tasks, []);
+    assert.equal(desktop.upserts.sessions[0].status, "complete");
+    assert.equal(desktop.upserts.sessions[0].executionStatus, executionStatus);
+    assert.equal(device.upserts.sessions[0].executionStatus, executionStatus);
+    checkBinding(snapshot.state.tasks.find(row => row.id === f.task.id), desktop.upserts.sessions[0]);
+    checkBinding(device.upserts.tasks[0], device.upserts.sessions[0]);
+    assert.equal(Object.hasOwn(device.upserts.sessions[0], "external"), false);
+    revision = desktop.revision;
+  }
+});
+
 test('real Worker snapshots and incremental reads preserve authoritative cursors, archive membership and revision',async t=>{
  const f=await clientProjectionFixture(t),session=f.addSession('session:projection',{sessionKind:'assistantChat',taskId:null});
  f.seed.upsertTimelineItemProjection(session.id,{id:'answer:1',type:'agentMessage',text:'answer',createdAt:'2026-09-30T10:00:00Z'});

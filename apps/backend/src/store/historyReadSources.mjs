@@ -16,10 +16,11 @@ export function memorySequenceSource(database) {
     : `(SELECT session_id,sequence FROM session_events WHERE ${memoryMessagePredicate()})`;
 }
 
-export function historyVisibility(database, alias = "session_items") {
+export function historyVisibility(database, alias = "session_items", includePending = false) {
+  const queue = includePending ? "" : `AND ${alias}.queue_visibility=0`;
   if (migrationComplete(database,"mailbox-inputs-outside-conversation-v2") &&
-      migrationComplete(database,"session-item-legacy-provider-noise-v1")) return "";
-  return `AND NOT (${alias}.type='system' AND ${alias}.title IS 'Claude Code'
+      migrationComplete(database,"session-item-legacy-provider-noise-v1")) return queue;
+  return `${queue} AND NOT (${alias}.type='system' AND ${alias}.title IS 'Claude Code'
     OR ${alias}.type='taskComplete' AND ${alias}.title IS 'Turn failed')
     AND CASE WHEN ${alias}.type IN ('automationEvent', 'userMessage') THEN
       NOT EXISTS (SELECT 1 FROM legacy_mailbox_items m WHERE m.session_id=${alias}.session_id AND m.item_id=${alias}.id) ELSE 1 END`;

@@ -5,6 +5,21 @@ import { validateInteractionAnswers, withSubmittedUserInputAnswers } from "../ap
 const fail = (code, message = code) => { throw Object.assign(new Error(message), { code, statusCode: 409 }); };
 const metadata = item => { try { return JSON.parse(item?.rawMetadataJSON ?? "{}") ?? {}; } catch { return {}; } };
 
+export function sessionInterruptTarget(store, sessionId, { includeRunningWork = false } = {}) {
+  const target = store.selectOne(`
+    SELECT s.id AS sessionId, l.logical_session_id AS logicalSessionId, l.routing_version AS routingVersion,
+           b.binding_id AS bindingId, b.provider_id AS providerId, b.provider_session_id AS providerSessionId,
+           COALESCE((SELECT t.turn_id FROM session_turns t
+                     WHERE t.session_id=s.id AND t.binding_id=b.binding_id AND t.execution_status IN ('running','blocked')
+                     ORDER BY t.updated_at DESC,t.turn_id DESC LIMIT 1), json_extract(s.raw_json,'$.activeTurnId'),
+              ${includeRunningWork ? `(SELECT a.target_turn_id FROM agent_operations a
+                WHERE a.session_id=s.id AND a.status='running' ORDER BY a.started_at ASC LIMIT 1)` : "NULL"}) AS turnId
+    FROM logical_sessions l JOIN sessions s ON s.id=l.legacy_session_id
+    JOIN provider_thread_bindings b ON b.provider_thread_id=l.active_thread_id AND b.state='active'
+    WHERE (l.logical_session_id=? OR l.legacy_session_id=?) AND l.deleted_at IS NULL AND s.deleted_at IS NULL`, [sessionId, sessionId]);
+  return target;
+}
+
 export function createSessionInteractionDomain(store) {
   if (isMainThread) throw new Error("Database domain execution requires a database Worker.");
   function route(sessionId, bindingId) {
@@ -13,18 +28,8 @@ export function createSessionInteractionDomain(store) {
     return logical;
   }
   return {
-    readSessionInterruptTarget(sessionId, { includeRunningWork = false } = {}) {
-      const target = store.selectOne(`
-        SELECT s.id AS sessionId, l.logical_session_id AS logicalSessionId, l.routing_version AS routingVersion,
-               b.binding_id AS bindingId, b.provider_id AS providerId, b.provider_session_id AS providerSessionId,
-               COALESCE((SELECT t.turn_id FROM session_turns t
-                         WHERE t.session_id=s.id AND t.binding_id=b.binding_id AND t.execution_status IN ('running','blocked')
-                         ORDER BY t.updated_at DESC,t.turn_id DESC LIMIT 1), json_extract(s.raw_json,'$.activeTurnId')) AS turnId
-        FROM logical_sessions l JOIN sessions s ON s.id=l.legacy_session_id
-        JOIN provider_thread_bindings b ON b.provider_thread_id=l.active_thread_id AND b.state='active'
-        WHERE (l.logical_session_id=? OR l.legacy_session_id=?) AND l.deleted_at IS NULL AND s.deleted_at IS NULL`, [sessionId, sessionId]);
-      if (target && !target.turnId && includeRunningWork) target.turnId = store.getRunningAgentTaskForSession(target.sessionId)?.targetTurnId ?? null;
-      return target;
+    readSessionInterruptTarget(sessionId, options) {
+      return sessionInterruptTarget(store, sessionId, options);
     },
     claimSessionUserInput({ sessionId, bindingId, input, expectedStatus }) {
       route(sessionId, bindingId);

@@ -249,3 +249,20 @@
 "计划等待你决定" = "Plan awaiting your decision";
 
 "计划已暂停" = "Plan paused";
+"消息队列" = "Message queue";
+"停止当前运行并暂停消息队列" = "Stop the current run and pause the message queue";
+"暂停队列" = "Pause queue";
+"继续队列" = "Resume queue";
+"取消排队消息" = "Cancel queued message";
+"暂无排队消息" = "No queued messages";
+"队列已变化，请查看最新状态" = "The queue changed. Check its current state.";
+"操作未确认，请核对队列状态" = "Action unconfirmed. Check the queue before trying again.";
+"无法读取消息队列" = "Could not load the message queue.";
+"取消" = "Cancel";
+"图片" = "Images";
+"快捷按钮" = "Shortcuts";
+"清单" = "Checklist";
+"快捷消息" = "Quick messages";
+"通知" = "Notifications";
+"子任务" = "Subtasks";
+"加载更多" = "Load more";

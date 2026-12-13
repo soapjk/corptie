@@ -1,3 +1,6 @@
+import { isUserConversation } from "../application/conversationMessage.mjs";
+import { manualChildHold, isDirectUserOperation } from "../application/manualChildStop.mjs";
+import { queueBlock, queueHead, startQueueMessage } from "./messageQueue.mjs";
 import { coordinationDelegation, delegatedWorktreePaths } from "../domain/coordinationDelegation.mjs";
 import { randomUUID } from "node:crypto";
 import { isMainThread } from "node:worker_threads";
@@ -41,6 +44,14 @@ export class CoordinationRequestDatabaseService {
       if (operation) this.store.updateAgentTask(operation.taskId, { status: "completed", lastError: null });
       this.schedule(previous.request_id); return previous;
     }
+    // An admission can race a cancellation or a mode change while the
+    // gateway resolves its route. Never reclaim a retired transport row.
+    if (operation) {
+      const current = this.store.getAgentTask(operation.taskId);
+      if (!current || current.sessionId !== reference.sessionId ||
+          !["queued","running"].includes(current.status) || current.source?.liveDispatchReserved)
+        throw fault("SESSION_BUSY");
+    }
     const id = `request:${randomUUID()}`, timestamp = now();
     this.store.runInTransaction(() => {
       this.store.db.run(`INSERT INTO coordination_requests
@@ -66,7 +77,7 @@ export class CoordinationRequestDatabaseService {
     if (!this.accepts(reference, { type: "desktop" })) return;
     for (const operation of this.store.listQueuedAgentTasksForSession(reference.sessionId, 100)) {
       const source = operation.source ?? {};
-      if (operation.kind !== "user" || !["desktop", "remote-client", "feishu"].includes(source.type)) continue;
+      if (operation.kind !== "user" || source.liveDispatchReserved || source.runtimeDispatchAttempted || !["desktop", "remote-client", "feishu"].includes(source.type)) continue;
       this.admit(reference, source.messageContent ?? { text: operation.text, images: [] }, source,
         source.deliveryId && this.store.getMessageDelivery(source.deliveryId), operation);
       this.forgetQueued(reference.sessionId, operation.taskId);
@@ -80,14 +91,41 @@ export class CoordinationRequestDatabaseService {
       WHERE main_session_id=? AND request_id<>COALESCE(?,'') ${activeOnly ? "AND (status NOT IN ('completed','cancelled') OR cleanup_error IS NOT NULL)" : ""}
       ORDER BY CASE WHEN status IN ('accepted','preparing','running','waiting') THEN 0 ELSE 1 END,created_at DESC LIMIT ? OFFSET ?`, [mainId, exclude, Math.min(100,limit), Math.max(0,offset)]);
   }
+  // Wake only the next accepted user request. Starting it wakes its
+  // successor without serializing already running Super Mode turns.
+  wakeQueued(sessionId, { fromRequest = false } = {}) {
+    const next = queueHead(this.store,sessionId);
+    if (!next?.task_id || next.paused) return;
+    if (!next.request_id) {
+      // A concurrent admission may not yet have handed off to its
+      // executor. Wake registered work without taking ownership of it.
+      if (fromRequest) this.enqueueEffect("queue.wake",{sessionId,drainOnly:true});
+      return;
+    }
+    this.enqueueEffect("coordination.request",{requestId:next.request_id,attempt:next.attempt},
+      {requestId:next.request_id,attempt:next.attempt,wake:randomUUID()});
+  }
   schedule(id) {
     const row=this.get(id);if(!row||terminal.has(row.status)||row.status==='waiting')return null;
-    return this.enqueueEffect('coordination.request',{requestId:id,attempt:row.attempt},{requestId:id,attempt:row.attempt});
+    if (row.status === "accepted" && row.operation_id && this.store.selectOne(`SELECT 1
+      FROM logical_sessions l JOIN session_message_queues s ON s.session_id=l.legacy_session_id
+      JOIN pending_user_messages q ON q.session_id=s.session_id
+      WHERE l.logical_session_id=? AND s.paused=1 AND q.task_id=?`, [row.main_session_id,row.operation_id])) return null;
+    return this.enqueueEffect('coordination.request' ,{requestId:id,attempt:row.attempt},{requestId:id,attempt:row.attempt});
   }
   prepareRun(id) {
     const row=this.get(id);
     if(!row || terminal.has(row.status) || row.status === "running" || row.status === "waiting")return null;
     const main=this.owner(row),session=this.store.getSession(main.sessionId);
+    const operation = row.operation_id && this.store.getAgentTask(row.operation_id);
+    if (operation && row.status === "accepted" && this.store.selectOne(
+      "SELECT 1 FROM pending_user_messages WHERE session_id=? AND task_id=?", [main.sessionId,operation.taskId])) {
+      if (queueBlock(this.store, operation, row.main_session_id)) return null;
+      const hold = manualChildHold(this.store,session.taskId);
+      if (hold && (!isDirectUserOperation(operation) || operation.createdAt < hold.stoppedAt)) return null;
+      startQueueMessage(this.store, operation, now());
+      this.wakeQueued(main.sessionId,{fromRequest:true});
+    }
     this.update(id,{status:'preparing'});this.publishStatus(id);
     const items=[];let before={createdAt:row.created_at,id:'\uffff'},hasMore=false,pages=0;
     if(!row.context_json)do{
@@ -205,6 +243,11 @@ export class CoordinationRequestDatabaseService {
     const message = row.message_json ? JSON.parse(row.message_json) : source.messageContent ?? { text: delivery?.text ?? "" };
     if (!message.text && !message.images?.length) throw fault("REQUEST_INPUT_UNAVAILABLE");
     // An explicit retry starts a fresh execution while retaining original input identity.
+    if (isUserConversation(operation)) {
+      this.store.db.run("UPDATE session_items SET queue_visibility=1 WHERE session_id=? AND id=? AND queue_visibility=0",
+        [operation.sessionId,operation.taskId]);
+      this.store.notifyTimelineDirty(operation.sessionId);
+    }
     this.update(id, { status: "accepted", phase: "reading", shadow_session_id: null,
       message_json: JSON.stringify(message), source_json: JSON.stringify(source), response_item_id:null, error_code: null, error_message: null });
     if (row.delivery_id && this.store.getMessageDelivery(row.delivery_id)) {
@@ -217,9 +260,24 @@ export class CoordinationRequestDatabaseService {
     this.emitEvent("SessionCoordinationMilestone",{turnId:id,item},{sessionId:main.sessionId});
     this.publishStatus(id); this.schedule(id); return this.get(id);
   }
-  cancel(mainId,id) {
+  cancel(mainId,id,queuedOnly=false) {
     const row=this.get(id);if(!row||row.main_session_id!==mainId)throw fault('REQUEST_NOT_FOUND');
-    this.owner(row);if(terminal.has(row.status))return row;
+    const main = this.owner(row);
+    if (queuedOnly) {
+      if (row.status !== "accepted" || row.shadow_session_id || !row.operation_id) throw fault("SESSION_BUSY");
+      this.store.db.run(`UPDATE session_items SET queue_visibility=2 WHERE session_id=? AND id=? AND queue_visibility=1`,
+        [main.sessionId,row.operation_id]);
+      if (!this.store.db.getRowsModified()) throw fault("SESSION_BUSY");
+      this.update(id,{status:"cancelled",phase:"queue_cancelled"});
+      if (row.delivery_id) this.store.updateMessageDelivery(row.delivery_id,{status:"cancelled"});
+      this.store.notifyTimelineDirty(main.sessionId);
+      this.publishStatus(id);
+      this.wakeDependents(id);
+      this.wakeQueued(main.sessionId,{fromRequest:true});
+      this.reclaim(this.get(id));
+      return this.get(id);
+    }
+    if(terminal.has(row.status))return row;
     if(row.shadow_session_id)this.update(id,{cleanup_error:'资源清理中'});
     this.finish(id,'cancelled');
     this.enqueueEffect('coordination.request_interrupt',{requestId:id,shadowId:row.shadow_session_id??null},{requestId:id,attempt:row.attempt});
@@ -293,6 +351,13 @@ export class CoordinationRequestDatabaseService {
   finish(id, status, error = null) {
     const row = this.get(id);
     if (!row || terminal.has(row.status)) return;
+    if (row.status === "accepted" && row.operation_id) {
+      const operation = this.store.getAgentTask(row.operation_id);
+      if (operation) {
+        startQueueMessage(this.store, operation, now());
+        this.wakeQueued(operation.sessionId,{fromRequest:true});
+      }
+    }
     this.update(id, { status, error_code: error?.code ?? null, error_message: error?.message ?? null });
     if (row.delivery_id && this.store.getMessageDelivery(row.delivery_id)) {
       this.store.updateMessageDelivery(row.delivery_id, { status: status === "completed" ? "completed" : status,
@@ -367,7 +432,7 @@ export class CoordinationRequestDatabaseService {
   recover(after='') {
     const rows=this.store.selectAll('SELECT * FROM coordination_requests WHERE request_id>? ORDER BY request_id LIMIT 100',[after]);
     for(const row of rows){
-      if(terminal.has(row.status)){if(row.status!=='completed'&&!row.response_item_id)this.projectFailure(row,row.status);if(row.context_json||row.message_json)this.reclaim(row);continue;}
+      if(terminal.has(row.status)){if(row.status!=='completed'&&row.phase!=='queue_cancelled'&&!row.response_item_id)this.projectFailure(row,row.status);if(row.context_json||row.message_json)this.reclaim(row);continue;}
       if(row.response_item_id){this.finish(row.request_id,'completed');this.reclaim(this.get(row.request_id));continue;}
       if (row.phase === "native_turn") {
         const receipt = JSON.parse(row.context_json).nativeReceipt;

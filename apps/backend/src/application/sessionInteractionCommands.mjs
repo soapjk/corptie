@@ -5,27 +5,61 @@ import { approvalRequestIsCurrent } from "./clientSessionAPI.mjs";
 export function createSessionInteractionCommands({
   store, requireSessionReference, sessionApplicationService, providerEventIngestion,
   handleCommittedProviderTerminalLifecycle, sendUnifiedSessionMessage, emitEvent, now,
+  holdLiveInterrupt = () => null, pauseForUserInterrupt,
   liveInterruptTarget = () => null, interruptTimeoutMs = 15_000, onInterruptRequested = () => {}, mcpInteractions = null, childTaskDiscard = () => null, coordinationDecisions = () => null
 }) {
   const interrupts = new Map();
   async function interruptUnifiedSession(sessionId, source = { type: "desktop" }, options = {}) {
-    let target = liveInterruptTarget(sessionId, options.expectedBindingId, options.expectedTurnId);
-    const lookup = target ? "live" : "store";
-    const started = performance.now();
-    target ??= await store.readSessionInterruptTarget(sessionId, { includeRunningWork: options.reason === "parent_user_interrupt" });
-    if (!target) throw Object.assign(new Error("Session has no active Provider binding."), { code: "NO_ACTIVE_RUN", statusCode: 409 });
-    if ((options.expectedBindingId && options.expectedBindingId !== target.bindingId)
-      || (options.expectedTurnId && options.expectedTurnId !== target.turnId)) {
-      throw Object.assign(new Error("The target execution changed before interruption."), { code: "SESSION_INTERRUPT_TARGET_CHANGED", statusCode: 409 });
+    const reason = options.reason ?? "user_interrupt";
+    const userStop = reason === "user_interrupt";
+    const hold = userStop && (options.liveHold ?? holdLiveInterrupt(sessionId, options.expectedTurnId, options.expectedBindingId));
+    try {
+      let target = hold?.target ?? liveInterruptTarget(sessionId, options.expectedBindingId, options.expectedTurnId);
+      const lookup = target ? "live" : "store";
+      const started = performance.now();
+      target ??= await store.readSessionInterruptTarget(sessionId, { includeRunningWork: userStop || reason === "parent_user_interrupt" });
+      if (!target || (userStop && !target.turnId))
+        throw Object.assign(new Error("Session has no active Provider turn."), { code: "NO_ACTIVE_RUN", statusCode: 409 });
+      if ((options.expectedBindingId && options.expectedBindingId !== target.bindingId)
+        || (options.expectedTurnId && options.expectedTurnId !== target.turnId)
+        || (hold && sessionId !== target.sessionId && sessionId !== target.logicalSessionId)) {
+        throw Object.assign(new Error("The target execution changed before interruption."), { code: "SESSION_INTERRUPT_TARGET_CHANGED", statusCode: 409 });
+      }
+      const key = JSON.stringify([target.sessionId, target.bindingId, target.turnId, reason]);
+      let pending = interrupts.get(key);
+      if (!pending) {
+        pending = dispatchStop(target, source, options, lookup, started, userStop, hold).finally(() => interrupts.delete(key));
+        interrupts.set(key, pending);
+      }
+      const result = await pending;
+      if (options.returnQueueState) return result;
+      return options.ackOnly ? result.session : result.session ?? await store.getSession(target.sessionId);
+    } finally {
+      if (hold && hold !== options.liveHold) hold.release();
     }
-    const key = JSON.stringify([target.bindingId, target.turnId, options.reason ?? "user_interrupt"]);
-    let pending = interrupts.get(key);
-    if (!pending) {
-      pending = stopTarget(target, source, options, lookup, started).finally(() => interrupts.delete(key));
-      interrupts.set(key, pending);
+  }
+
+  async function dispatchStop(target, source, options, lookup, started, userStop, hold) {
+    // This write is the prerequisite for a user interrupt. Runtime cleanup
+    // remains independent and cannot release the queue on timeout or error.
+    let messageQueue;
+    if (userStop) {
+      try {
+        messageQueue = await pauseForUserInterrupt(target, Boolean(hold));
+        if (!messageQueue?.paused) throw new Error("Queue pause was not acknowledged");
+      } catch (error) {
+        if (error.code === "SESSION_INTERRUPT_TARGET_CHANGED") throw error;
+        throw Object.assign(new Error("Queue pause unconfirmed. Stop was not sent.", { cause: error }),
+          { code: "QUEUE_PAUSE_UNCONFIRMED", statusCode: 503 });
+      }
+      if (hold?.finished()) return { session: null, messageQueue, alreadyEnded: true };
     }
-    const result = await pending;
-    return options.ackOnly ? result : result ?? await store.getSession(target.sessionId);
+    try {
+      return { session: await stopTarget(target, source, options, lookup, started), messageQueue };
+    } catch (error) {
+      if (messageQueue) error.messageQueue = messageQueue;
+      throw error;
+    }
   }
 
   async function stopTarget(reference, source, options, lookup, started) {

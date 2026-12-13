@@ -91,7 +91,7 @@ export function buildQuickMessageBatch(store, batchSize = 200) {
   const last = rows.at(-1)?.rowid ?? state.high_row;
   const ready = rows.length < batchSize || last >= state.high_row;
   store.runInTransaction(() => {
-    for (const row of db.all(`SELECT rowid,session_id,text,type,status,presentation_role,raw_metadata_json,created_at
+    for (const row of db.all(`SELECT rowid,session_id,text,type,status,queue_visibility,presentation_role,raw_metadata_json,created_at
         FROM session_items WHERE rowid>? AND rowid<=? AND type='userMessage' AND length(text) BETWEEN 1 AND 80`,
         [state.last_row, last])) {
       writeContribution(db, row);
@@ -113,7 +113,7 @@ function writeContribution(db, row) {
 }
 
 export function refreshMessageContribution(db, sessionId, itemId) {
-  const row = db.get(`SELECT rowid,session_id,type,status,presentation_role,raw_metadata_json,
+  const row = db.get(`SELECT rowid,session_id,type,status,queue_visibility,presentation_role,raw_metadata_json,
     CASE WHEN length(text) BETWEEN 1 AND 80 THEN text END AS text,created_at
     FROM session_items WHERE session_id=? AND id=?`, [sessionId, itemId]);
   writeContribution(db, row);

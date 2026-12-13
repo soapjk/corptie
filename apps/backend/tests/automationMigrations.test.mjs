@@ -4,7 +4,7 @@ import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { migrateAutomationSources, migrateAutomationCompletedStatusV1 } from "../src/store/migrations/automationMigrations.mjs";
 import { EXPECTED_SCHEMA_VERSION } from "../src/store/schemaVersion.mjs";
 
-test("upgrading v37 permits a null deadline without losing dates, sources, runs, triggers or indexes", async () => {
+for (const version of [37, 38]) test(`upgrading v${version} permits a null deadline without losing dates, sources, runs, triggers or indexes`, async () => {
   const store = new CorptieStore({
     dbPath: ":memory:", configPath: "/unused-automation-migration-config", manageProcessEnvironment: false
   });
@@ -21,7 +21,7 @@ test("upgrading v37 permits a null deadline without losing dates, sources, runs,
     store.db.run("DROP TABLE scheduled_session_tasks");
     store.db.run(legacy);
     for (const object of dependencies) store.db.run(object.sql);
-    store.db.run("PRAGMA user_version = 37");
+    store.db.run(`PRAGMA user_version = ${version}`);
     const input = {
       taskId: "bounded", logicalSessionId: "logical:test", name: "Existing plan",
       scheduleType: "interval", intervalSeconds: 3600, timezone: "UTC", message: { text: "check" },

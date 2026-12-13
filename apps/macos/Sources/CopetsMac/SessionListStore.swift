@@ -45,9 +45,15 @@ enum SessionListTitlePolicy {
     }
 }
 
-/// Immutable lookup built once at the Session collection update boundary.
-/// Selection uses collection order; activity deliberately uses the latest
-/// active fallback, matching the existing two presentation policies.
+private extension CorptieTask {
+    var activityBinding: TaskActivityBinding? {
+        TaskActivityBinding(taskID: id, projectID: projectId, logicalSessionID: logicalSessionId,
+                            currentSessionID: currentSessionId, archived: archived == true,
+                            lifecycleState: lifecycleState, purpose: sessionPurpose)
+    }
+}
+
+/// Indexed once at the Session collection update boundary.
 struct TaskSessionLookup {
     private var byID: [String: TaskSession] = [:]
     private var logicalMembers: [String: Set<String>] = [:]
@@ -147,10 +153,18 @@ struct TaskSessionLookup {
     func session(for task: CorptieTask) -> TaskSession? { currentSession(for: task) }
 
     func activity(for task: CorptieTask) -> TaskSessionActivity {
-        let bound = currentSession(for: task)
-        return TaskSessionActivity.resolve(hasBinding: task.logicalSessionId != nil || bound != nil,
-            sessionExecutionStatus: bound?.executionTaskStatus.rawValue,
-            taskExecutionStatus: task.executionStatus)
+        guard let binding = task.activityBinding else { return .noSession }
+        let bound: TaskSession?
+        switch binding.key {
+        case .logical: bound = currentSession(for: task)
+        case .row(let id): bound = byID[id]
+        }
+        guard let bound, !bound.isCoordinationShadow,
+              binding.matches(taskID: bound.taskId, projectID: bound.projectId, kind: bound.sessionKind?.rawValue,
+                              purpose: bound.sessionPurpose, archived: bound.archived == true,
+                              lifecycleState: bound.lifecycleState) else { return .noSession }
+        return .resolve(hasBinding: true, sessionExecutionStatus: bound.executionStatus ?? bound.status.rawValue,
+                        taskExecutionStatus: task.executionStatus)
     }
 }
 
@@ -220,17 +234,16 @@ final class SessionIndexStore: ObservableObject {
     private var unreadAssistantCount = 0
     private var unreadProjectCounts: [String: Int] = [:]
     private var projectTasks: [String: CorptieTask] = [:]
-    private var boundTasksBySession: [String: Set<String>] = [:]
+    private var boundTasksBySession: [TaskActivityBinding.Key: Set<String>] = [:]
     private var processingTasks: Set<String> = []
     private var processingCounts: [String: Int] = [:]
 
     func updateProjectTasks(_ tasks: [CorptieTask]) {
         projectTasks = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         boundTasksBySession = [:]; processingTasks = []; processingCounts = [:]
-        for task in tasks {
-            if let id = task.logicalSessionId?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty {
-                boundTasksBySession[id, default: []].insert(task.id)
-            }
+        for task in projectTasks.values {
+            guard let binding = task.activityBinding else { continue }
+            boundTasksBySession[binding.key, default: []].insert(task.id)
             if taskSessionLookup.activity(for: task) == .processing {
                 processingTasks.insert(task.id); processingCounts[task.projectId, default: 0] += 1
             }
@@ -287,9 +300,9 @@ final class SessionIndexStore: ObservableObject {
             if old?.lastMessageAt != new?.lastMessageAt || old?.projectId != new?.projectId
                 || old?.taskId != new?.taskId || old?.archived != new?.archived { activityChanged = true }
             for session in [old, new].compactMap({ $0 }) {
-                if let id = session.taskId { affectedTasks.insert(id) }
+                affectedTasks.formUnion(boundTasksBySession[.row(session.id)] ?? [])
                 if let owner = session.logicalSessionId ?? session.external?.logicalSessionId {
-                    affectedTasks.formUnion(boundTasksBySession[owner] ?? [])
+                    affectedTasks.formUnion(boundTasksBySession[.logical(owner)] ?? [])
                 }
             }
         }

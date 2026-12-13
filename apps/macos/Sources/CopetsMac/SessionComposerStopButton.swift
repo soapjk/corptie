@@ -29,8 +29,8 @@ struct SessionComposerStopSurface: View {
                session.canInterruptNow {
                 let stopping = stopRequests.contains(session)
                 ComposerStopControl(disabled: !online || stopping, stopping: stopping, action: interrupt)
-                .help(L10n("Stop current run"))
-                .accessibilityLabel(L10n("Stop current run"))
+                .help(L10n("Stop run and pause message queue"))
+                .accessibilityLabel(L10n("Stop run and pause message queue"))
                 .accessibilityValue(stopping ? L10n("Stopping") : "")
                 .accessibilityIdentifier("conversation-stop")
             }

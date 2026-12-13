@@ -183,22 +183,24 @@ struct SessionMessageComposerSurface: View {
                let activity = session.activityStatus, activity.hasPrefix("模型容量已满") {
                 HStack {
                     Text(activity).font(.callout)
-                    if let turn = session.executionTurn?.turnId, allowsModelSwitch && session.canInterruptNow &&
+                    if session.executionTurn?.turnId != nil, allowsModelSwitch && session.canInterruptNow &&
                         (session.capabilities?.canSwitchModel == true || session.canSwitchModelNow) {
                         Button("停止等待并切换模型") {
-                            guard allowsActions, !stoppingCapacityWait else { return }
+                            guard allowsActions, !stoppingCapacityWait,
+                                  let request = DesktopSessionSync.beginStop(session, surface: .sessionDetailComposerControl)
+                            else { return }
                             stoppingCapacityWait = true
                             Task { @MainActor in
                                 defer { stoppingCapacityWait = false }
                                 do {
-                                    let source = SessionInterruptSource.userAction(surface: .sessionDetailComposerControl)
-                                    try await DesktopSessionSync.client().stop(turnID: turn, in: session.id,
-                                        commandID: source.interactionId)
+                                    try await DesktopSessionSync.client().stop(request)
                                     guard acceptsPresentationUpdates, allowsActions, backendClient.selectedSession?.id == session.id else { return }
                                     capacityPickerSessionID = session.id
                                 } catch {
                                     ClientFailureDiagnostics.log(error, operation: "MessageComposer." + #function)
-                                    if acceptsPresentationUpdates { capacityStopError = error.localizedDescription }
+                                    if acceptsPresentationUpdates, backendClient.selectedSession?.id == session.id {
+                                        capacityStopError = error.localizedDescription
+                                    }
                                 }
                             }
                         }
@@ -361,7 +363,9 @@ struct SessionMessageComposerSurface: View {
                     let ownerID = session.logicalSessionId ?? session.external?.logicalSessionId
                     ComposerSuperModeControl(ownerID: ownerID, enabled: session.superAgentEnabled ?? false,
                         compact: toolbarCompact, available: ownerID != nil && session.superAgentEnabled != nil
-                            && online && allowsActions && !viewsHistoricalThread && session.archived != true)
+                            && online && allowsActions && !viewsHistoricalThread && session.archived != true,
+                        isActive: renderInputs?.activity.isActive ?? true)
+                        .id(ownerID)
                         .id(session.id)
                 }
                 SessionComposerPermissionControl(session: session, backend: backendClient,

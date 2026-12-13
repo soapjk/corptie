@@ -117,6 +117,7 @@ public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
     public let summary: String?
     public let id: String
     public let logicalSessionId: String?
+    public let archived: Bool
     public var lifecycleState: String? = nil
     public var parentLogicalSessionId: String? = nil
     public var routingVersion: Int? = nil
@@ -138,7 +139,7 @@ public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case sessionPurpose, syncRevision
-        case lifecycleState, parentLogicalSessionId, routingVersion, bindingId
+        case archived, lifecycleState, parentLogicalSessionId, routingVersion, bindingId
         case id, logicalSessionId, title, projectId, taskId, sessionKind, executionStatus, activityStatus, summary
         case hasRunningRequestShadow, runningRequestShadowCount
         case lastAgentMessageSequence, lastReadMessageSequence, lastMessageAt, updatedAt, verificationPause, executionTurn
@@ -153,6 +154,7 @@ public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
         verificationPause = try container.decodeIfPresent(ClientVerificationPause.self, forKey: .verificationPause)
         id = try container.decode(String.self, forKey: .id)
         logicalSessionId = try container.decodeIfPresent(String.self, forKey: .logicalSessionId)
+        archived = try container.decodeIfPresent(Bool.self, forKey: .archived) ?? false
         lifecycleState = try container.decodeIfPresent(String.self, forKey: .lifecycleState)
         parentLogicalSessionId = try container.decodeIfPresent(String.self, forKey: .parentLogicalSessionId)
         routingVersion = try container.decodeIfPresent(Int.self, forKey: .routingVersion)

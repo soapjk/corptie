@@ -161,11 +161,13 @@ export class MessageDeliveryRepository {
       this.db.run(
         `UPDATE session_items SET
            status = ?,
+           queue_visibility = CASE WHEN queue_visibility=1 AND ? IN ('failed','unknown','accepted','completed','dispatching')
+             THEN 0 ELSE queue_visibility END,
            turn_id = COALESCE(?, turn_id)
          WHERE session_id = ? AND id = ?
            AND (status IS NOT ? OR (? IS NOT NULL AND turn_id IS NOT ?))`,
         [
-          messageStatus,
+          messageStatus, messageStatus,
           value("providerTurnId", current.providerTurnId),
           current.sessionId,
           current.messageId,

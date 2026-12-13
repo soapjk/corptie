@@ -1,5 +1,49 @@
 import Foundation
 import OSLog
+import os
+
+/// Scope is the authenticated connection. This holds only identities, never
+/// message bodies. A click closes the writer before awaiting a connection.
+public final class SessionStopGate: Sendable {
+    private let owners = OSAllocatedUnfairLock(initialState: [String: UUID]())
+
+    public struct Request: Sendable {
+        fileprivate let gate: SessionStopGate
+        fileprivate let token: UUID
+        fileprivate let aliases: Set<String>
+        fileprivate let sessionID: String
+        fileprivate let turnID: String
+        fileprivate let bindingID: String?
+        fileprivate let commandID: String
+    }
+
+    public init() {}
+
+    public func begin(sessionID: String, logicalID: String? = nil, turnID: String,
+                      bindingID: String? = nil, commandID: String = UUID().uuidString) -> Request? {
+        let aliases = Set([sessionID, logicalID].compactMap { $0 }.filter { !$0.isEmpty })
+        guard !sessionID.isEmpty, !turnID.isEmpty else { return nil }
+        return owners.withLock { values in
+            guard aliases.allSatisfy({ values[$0] == nil }) else { return nil }
+            let token = UUID()
+            for id in aliases { values[id] = token }
+            return Request(gate: self, token: token, aliases: aliases, sessionID: sessionID, turnID: turnID,
+                           bindingID: bindingID?.isEmpty == false ? bindingID : nil, commandID: commandID)
+        }
+    }
+
+    public func holds(_ id: String) -> Bool { owners.withLock { $0[id] != nil } }
+
+    fileprivate func owns(_ request: Request) -> Bool {
+        owners.withLock { $0[request.sessionID] == request.token }
+    }
+
+    fileprivate func finish(_ request: Request) {
+        owners.withLock { values in
+            for id in request.aliases where values[id] == request.token { values.removeValue(forKey: id) }
+        }
+    }
+}
 
 public actor SessionSyncClient {
     public typealias SocketFactory = @Sendable () async throws -> any SessionSyncSocket
@@ -20,6 +64,9 @@ public actor SessionSyncClient {
         init(_ key: SessionSubscriptionKey) { projection = .init(id: key.id) }
         // Live observations have no durable cursor and never enter a checkpoint.
         var liveOperations: [SyncValue] = []
+        // A stop receipt can beat its journal delta. Do not advance the
+        // durable cursor or mix this transient summary into a checkpoint.
+        var confirmedPause: ClientMessageQueueSummary?
 
         func receiveLive(_ operation: SyncValue) {
             let field = operation["itemId"].text == nil ? "turnId" : "itemId"
@@ -47,6 +94,12 @@ public actor SessionSyncClient {
                             || (turn.status == "running" && op["op"].text == "turn.start") { return true }
                 do { try visible.perform(op); return false } catch { return true }
             }
+            if let pause = confirmedPause {
+                if pause.revision > (visible.view.messageQueue?.revision ?? -1) {
+                    visible.view.messageQueue = pause
+                } else { confirmedPause = nil }
+            }
+            if !liveOperations.isEmpty { visible.view.queueChangeBase = nil }
             for observer in observers.values { observer.yield(visible.view) }
         }
     }
@@ -99,16 +152,21 @@ public actor SessionSyncClient {
     private var batches: [String: Batch] = [:]
     private var bufferedBytes = 0
 
-    public init(connect: @escaping SocketFactory, history: @escaping HistoryLoader, cache: SessionSyncCache? = nil) {
+    public nonisolated let stopGate: SessionStopGate
+
+    public init(connect: @escaping SocketFactory, history: @escaping HistoryLoader, cache: SessionSyncCache? = nil,
+                stopGate: SessionStopGate = SessionStopGate()) {
+        self.stopGate = stopGate
         self.connect = connect
         self.history = history
         self.cache = cache
     }
 
-    public init(transport: @escaping @Sendable () async throws -> BackendTransport, cache: SessionSyncCache? = nil) {
+    public init(transport: @escaping @Sendable () async throws -> BackendTransport, cache: SessionSyncCache? = nil,
+                stopGate: SessionStopGate = SessionStopGate()) {
         self.init(connect: { try await transport().openSessionSyncSocket() }, history: { id, cursor in
             try await ClientSessionAPI(transport: transport()).messages(sessionId: id, before: cursor)
-        }, cache: cache)
+        }, cache: cache, stopGate: stopGate)
     }
 
     public func openSession(_ id: String) -> SessionHandle { observe(.init(scope: "session", id: id)) }
@@ -240,15 +298,55 @@ public actor SessionSyncClient {
     }
 
     public func interrupt(_ turn: String, in id: String, commandID: String) async throws -> SessionSyncReceipt {
-        try await command("interrupt", id, commandID, ["turnId": .string(turn)])
+        guard let request = stopGate.begin(sessionID: id, turnID: turn, commandID: commandID)
+        else { throw ClientServiceFailure(statusCode: 409, code: "STOP_IN_PROGRESS") }
+        return try await interrupt(request)
+    }
+
+    private func interrupt(_ request: SessionStopGate.Request) async throws -> SessionSyncReceipt {
+        guard request.gate === stopGate, stopGate.owns(request) else {
+            request.gate.finish(request)
+            throw CancellationError()
+        }
+        var confirmed = false
+        defer {
+            request.gate.finish(request)
+            // Only unsubmitted frames may be handed to the paused host.
+            // Unconfirmed attempts remain with the original encrypted outbox.
+            for id in commandOrder {
+                guard let p = pending[id], !p.submitted, p.frame["operation"].text == "send",
+                      request.aliases.contains(p.sessionID) else { continue }
+                if confirmed { sendPending(id) }
+                else { fail(id, ClientServiceFailure(statusCode: 409, code: "QUEUE_PAUSE_UNCONFIRMED")) }
+            }
+        }
+        var params: [String: SyncValue] = ["turnId": .string(request.turnID)]
+        if let binding = request.bindingID { params["bindingId"] = .string(binding) }
+        let receipt = try await command("interrupt", request.sessionID, request.commandID, params)
+        confirmed = receipt.messageQueue?.paused == true
+        return receipt
     }
 
     public func stop(turnID: String, in sessionID: String, commandID: String = UUID().uuidString) async throws {
-        let receipt = try await interrupt(turnID, in: sessionID, commandID: commandID)
-        guard receipt.status == "accepted" else {
-            throw ClientServiceFailure(statusCode: receipt.error?.retryable == true ? 503 : 409,
-                code: receipt.error?.code ?? "INTERRUPT_REJECTED", message: receipt.error?.message)
+        guard let request = stopGate.begin(sessionID: sessionID, turnID: turnID, commandID: commandID)
+        else { throw ClientServiceFailure(statusCode: 409, code: "STOP_IN_PROGRESS") }
+        try await stop(request)
+    }
+
+    @discardableResult
+    public func stop(_ request: SessionStopGate.Request) async throws -> SessionSyncReceipt {
+        let receipt: SessionSyncReceipt
+        do { receipt = try await interrupt(request) }
+        catch is CancellationError { throw CancellationError() }
+        catch {
+            throw SessionStopFailure(code: "STOP_OUTCOME_UNCONFIRMED", messageQueue: nil, reason: "未收到停止回执，当前执行状态待确认。")
         }
+        guard receipt.status == "accepted", receipt.messageQueue?.paused == true else {
+            throw SessionStopFailure(code: receipt.error?.code ?? "QUEUE_PAUSE_UNCONFIRMED",
+                messageQueue: receipt.messageQueue,
+                reason: receipt.error?.message ?? (receipt.alreadyEnded ? "目标轮次已结束。" : "停止请求未获完整确认。"))
+        }
+        return receipt
     }
 
     struct SubmittedWithoutReceipt: Error {}
@@ -297,6 +395,7 @@ public actor SessionSyncClient {
             fail(id, URLError(.networkConnectionLost))
             return
         }
+        if p.frame["operation"].text == "send", stopGate.holds(p.sessionID) { return }
         pending[id]?.sentOn = generation
         enqueue(p.frame)
     }
@@ -449,6 +548,12 @@ public actor SessionSyncClient {
                 }
                 if let id = frame["commandId"].text {
                     guard let command = pending[id], command.sentOn == token else { return }
+                    // A send may have been enqueued before the click but still
+                    // be waiting for the preceding WebSocket write.
+                    if frame["operation"].text == "send", stopGate.holds(command.sessionID) {
+                        pending[id]?.sentOn = nil
+                        return
+                    }
                     pending[id]?.submitted = true
                     if command.tracksSubmission { pending[id]?.timeout = timeout(for: id) }
                 }
@@ -466,7 +571,10 @@ public actor SessionSyncClient {
         let field = key.scope == "session" ? "sessionId" : "projectId"
         var frame: [String: SyncValue] = ["type": .string("subscribe"), "subscriptionId": .string(slot.id),
                                          "scope": .string(key.scope), field: .string(key.id)]
-        if key.scope == "session" { frame["live"] = .bool(true) }
+        if key.scope == "session" {
+            frame["live"] = .bool(true)
+            frame["messageQueue"] = .bool(true)
+        }
         if !snapshot, let revision = slot.projection.view.revision { frame["afterRevision"] = .string(revision) }
         Self.logger.notice("subscribe session=\(key.id, privacy: .public) subscription=\(slot.id, privacy: .public) cursor=\(frame["afterRevision"]?.text ?? "none", privacy: .public)")
         enqueue(.object(frame))
@@ -663,6 +771,22 @@ public actor SessionSyncClient {
         let status = try frame.required("status")
         guard status == "accepted" || status == "rejected" else { throw SyncMergeError.invalid }
         let error = try status == "rejected" ? frame["error"].decode(SessionSyncFailure.self) : nil
+        var queue: ClientMessageQueueSummary?
+        let ended = frame["alreadyEnded"].flag || frame["turn"]["op"].text == "turn.finish"
+        if p.frame["operation"].text == "interrupt" {
+            guard frame["turnId"].text.map({ $0 == p.frame["params"]["turnId"].text }) != false else {
+                throw SyncMergeError.invalid
+            }
+            if frame["messageQueue"] != .null {
+                queue = try frame["messageQueue"].decode(ClientMessageQueueSummary.self).validated()
+                if let queue, let slot = slots[.init(scope: "session", id: p.sessionID)],
+                   queue.revision > max(slot.projection.view.messageQueue?.revision ?? -1, slot.confirmedPause?.revision ?? -1) {
+                    slot.confirmedPause = queue
+                    slot.publish()
+                }
+            }
+            if ended || queue == nil { clearStopping(p) }
+        }
         pending[id] = nil
         commandOrder.removeAll { $0 == id }
         p.timeout?.cancel()
@@ -681,7 +805,7 @@ public actor SessionSyncClient {
                                               messageID: frame["messageId"].text, turnID: frame["turnId"].text, error: error,
                                               confirmation: frame["confirmation"]["requestId"].text.flatMap { requestId in
                                                   frame["confirmation"]["status"].text.map { SessionChannelConfirmationReceipt(requestId: requestId, status: $0) }
-                                              }))
+                                              }, messageQueue: queue, alreadyEnded: ended))
         stopIfIdle()
     }
 
@@ -721,6 +845,7 @@ public actor SessionSyncClient {
 /// subscriptions and cache preparation, including during concurrent cold opens.
 @MainActor
 public final class SessionSyncBinding {
+    public private(set) var stopGate = SessionStopGate()
     private var scope: String?
     private var creation: Task<SessionSyncClient, Never>?
     private var generation = 0
@@ -730,11 +855,12 @@ public final class SessionSyncBinding {
     public func client(scope: String, cache: @escaping @MainActor () async -> SessionSyncCache? = { nil },
                        transport: @escaping @Sendable () async throws -> BackendTransport) async -> SessionSyncClient {
         if self.scope == scope, let creation { return await creation.value }
-        retire()
+        if self.scope != nil { retire() }
         self.scope = scope
+        let stopGate = self.stopGate
         let current = generation
         let creation = Task {
-            let client = await SessionSyncClient(transport: transport, cache: cache())
+            let client = await SessionSyncClient(transport: transport, cache: cache(), stopGate: stopGate)
             if current != generation { await client.shutdown() }
             return client
         }
@@ -743,6 +869,7 @@ public final class SessionSyncBinding {
     }
 
     public func retire() {
+        stopGate = SessionStopGate()
         generation += 1
         if let creation { Task { await creation.value.shutdown() } }
         creation = nil

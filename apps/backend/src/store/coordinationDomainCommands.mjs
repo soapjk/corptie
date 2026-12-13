@@ -74,6 +74,10 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
         for (const row of store.selectAll("SELECT DISTINCT executor_task_id FROM verification_budget_charges WHERE instruction_id=? AND executor_task_id IS NOT NULL",[value.instructionId]))
           dispatch.progress.scheduleTask(row.executor_task_id);
       }
+      if (value.sessionId && !value.paused) {
+        const sessionId = store.getLogicalSession(value.sessionId)?.legacySessionId;
+        if (sessionId) requests.wakeQueued(sessionId);
+      }
       const notice = budget.notice(value);
       const recipients = new Set([value.sessionId, ...(value.instructionId ? store.selectAll(
         "SELECT DISTINCT executor_session_id FROM verification_budget_charges WHERE instruction_id=?", [value.instructionId])

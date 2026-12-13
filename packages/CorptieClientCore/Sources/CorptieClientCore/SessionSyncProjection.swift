@@ -54,6 +54,7 @@ struct SessionSyncProjection {
         view.revision = try SyncRevision(.string(checkpoint.revision)).raw
         guard Set(checkpoint.messages.map(\.id)).count == checkpoint.messages.count else { throw SyncMergeError.invalid }
         view.messages = checkpoint.messages
+        view.messageQueue = try checkpoint.messageQueue?.validated()
         view.turns = checkpoint.turns
         view.activeTurnID = checkpoint.activeTurnID
         view.latestFinishedTurnID = checkpoint.latestFinishedTurnID
@@ -66,7 +67,7 @@ struct SessionSyncProjection {
         guard let revision = view.revision else { return nil }
         return .init(sessionID: view.sessionID, revision: revision, messages: view.messages, turns: view.turns,
                      activeTurnID: view.activeTurnID, latestFinishedTurnID: view.latestFinishedTurnID, before: view.before,
-                     deleted: deleted)
+                     deleted: deleted, messageQueue: view.messageQueue, queueFormat: 1)
     }
 
     private mutating func put(_ item: ClientMessage) {
@@ -103,6 +104,9 @@ struct SessionSyncProjection {
             guard case .object = snapshot else { throw SyncMergeError.invalid }
             if scope == "session" {
                 for row in try snapshot.list("items") { next.put(try row.decode(ClientMessage.self)) }
+                if snapshot["messageQueue"] != .null {
+                    next.view.messageQueue = try snapshot["messageQueue"].decode(ClientMessageQueueSummary.self).validated()
+                }
                 next.view.before = snapshot["nextBefore"].text
                 let execution = snapshot["execution"]
                 for turn in execution["turns"].items {
@@ -127,7 +131,7 @@ struct SessionSyncProjection {
             var next = self
             next.view.summaryBaseRevision = base.raw
             next.view.changedSummaryIDs.removeAll(keepingCapacity: true)
-            var textOnly = true
+            var textOnly = true, queueOnly = true
             var textID: String?
             var last = base
             for change in try frame.list("changes") {
@@ -138,6 +142,9 @@ struct SessionSyncProjection {
                 for op in ops {
                     if op["op"].text == "message.append", let id = op["messageId"].text,
                        textID == nil || textID == id { textID = id } else { textOnly = false }
+                    if op["op"].text != "queue.update" || op["hiddenItemId"].text.flatMap({ next.index[$0] }) != nil {
+                        queueOnly = false
+                    }
                     try next.perform(op, revision: r.raw)
                 }
                 for op in ops where op["op"].text == "turn.finish" && op["outcome"].text == "succeeded" {
@@ -149,6 +156,7 @@ struct SessionSyncProjection {
                 last = r
             }
             guard last == revision else { throw SyncMergeError.gap }
+            next.view.queueChangeBase = queueOnly ? base.raw : nil
             next.view.textChangeIndex = textOnly ? textID.flatMap { next.index[$0] } : nil
             next.view.textChangeBase = next.view.textChangeIndex == nil ? nil : base.raw
             next.view.revision = revision.raw
@@ -182,6 +190,16 @@ struct SessionSyncProjection {
 
     mutating func perform(_ op: SyncValue, revision: String? = nil) throws {
         switch try op.required("op") {
+        case "queue.update":
+            let summary = try op["messageQueue"].decode(ClientMessageQueueSummary.self).validated()
+            guard summary.revision >= (view.messageQueue?.revision ?? 0) else { throw SyncMergeError.gap }
+            view.messageQueue = summary
+            if let id = op["hiddenItemId"].text, let i = index[id] {
+                guard view.messages[i].type == "userMessage" else { throw SyncMergeError.invalid }
+                deleted.insert(id)
+                view.messages.remove(at: i)
+                rebuildIndex()
+            }
         case "turn.start": try installTurn(op, status: "running")
         case "turn.wait": try installTurn(op, status: "waiting")
         case "turn.finish":

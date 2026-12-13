@@ -105,7 +105,31 @@ final class SessionTimelineLocalOverlayTests: XCTestCase {
         XCTAssertEqual(overlay.applyingFailures(to: fixture.detail, sessionID: "other"), fixture.detail)
     }
 
-    func testSendPublishesProcessingSynchronouslyAndRejectionRemovesOnlyTheLocalRow() async throws {
+    func testAdmissionAcknowledgementAloneNeverPublishesAQueuedRow() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outbox = ReliableMessageOutbox(directory: directory, key: SymmetricKey(size: .bits256))
+        let sender = LoopbackMessageSender(outbox: outbox, synchronizedSend: { _, id, _ in id })
+        let fixture = ChatPerformanceFixture.make(configuration: .init(turnCount: 1, rawItemCount: 3, longMessageCharacters: 32))
+        var session = fixture.session
+        session.logicalSessionId = "logical:queue-test"
+        let commands = SessionCommandController()
+        var current = fixture.detail
+        let controller = SessionMessageController(baseURL: URL(string: "http://127.0.0.1")!, commands: commands,
+            timelineLocalOverlay: SessionTimelineLocalOverlay(), currentSession: { session },
+            currentDetail: { current }, activeSessions: { [session] }, cachedDetail: { _ in current },
+            storeDetail: { value, _ in current = value }, publishReplacement: { _ in }, selectSession: { _ in },
+            loadWorkspaceRecoveryStatus: { _ in }, currentError: { nil }, reportError: { _ in }, messageSender: sender)
+        var acknowledged = false
+        XCTAssertTrue(controller.sendText("pending", images: [], to: session, reloadDetail: true,
+            isChoiceSelection: false, onSuccess: { acknowledged = true }, onFailure: { XCTFail("Admission failed") }))
+        XCTAssertEqual(current.items, fixture.detail.items)
+        for _ in 0..<500 where !acknowledged { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(acknowledged)
+        XCTAssertEqual(current.items, fixture.detail.items)
+    }
+
+    func testSubmissionWaitsForDispatchAndRejectionKeepsTheFailedRow() async throws {
         try await assertSubmissionOutcome(rejected: true)
     }
 
@@ -123,24 +147,29 @@ final class SessionTimelineLocalOverlayTests: XCTestCase {
                     code: rejected ? "SESSION_BINDING_CHANGED" : "COMMAND_OUTCOME_UNCERTAIN")
             })
             let fixture = ChatPerformanceFixture.make(configuration: .init(turnCount: 1, rawItemCount: 3, longMessageCharacters: 32))
+            var session = fixture.session
+            session.logicalSessionId = "logical:queue-test"
             let commands = SessionCommandController()
             var current = fixture.detail
             var callbacks: [String] = []
             let controller = SessionMessageController(baseURL: URL(string: "http://127.0.0.1")!, commands: commands,
-                timelineLocalOverlay: SessionTimelineLocalOverlay(), currentSession: { reloadDetail ? fixture.session : nil },
-                currentDetail: { current }, activeSessions: { [fixture.session] }, cachedDetail: { _ in current },
+                timelineLocalOverlay: SessionTimelineLocalOverlay(), currentSession: { reloadDetail ? session : nil },
+                currentDetail: { current }, activeSessions: { [session] }, cachedDetail: { _ in current },
                 storeDetail: { value, _ in current = value }, publishReplacement: { _ in }, selectSession: { _ in },
                 loadWorkspaceRecoveryStatus: { _ in }, currentError: { nil }, reportError: { _ in }, messageSender: sender)
             XCTAssertTrue(controller.sendText("instant request", images: [],
-                onPersisted: { callbacks.append("persisted") }, to: fixture.session, reloadDetail: reloadDetail,
+                onPersisted: { callbacks.append("persisted") }, to: session, reloadDetail: reloadDetail,
                 isChoiceSelection: false, onSuccess: { callbacks.append("retained") }, onFailure: { callbacks.append("rejected") }))
-            XCTAssertEqual(current.items.last?.text, "instant request", "Publication must happen before sendText returns")
-            XCTAssertEqual(current.items.last?.sourceType, "local_submission")
+            XCTAssertEqual(current.items, fixture.detail.items)
+            XCTAssertTrue(commands.isSendingMessage)
             for _ in 0..<500 where callbacks.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
             XCTAssertEqual(callbacks, ["rejected"])
-            XCTAssertTrue(current.items.contains { $0.sourceType == "local_delivery_failed" })
+            let failed = current.items.filter { $0.sourceType == "local_delivery_failed" }
+            XCTAssertEqual(failed.count, 1)
+            XCTAssertEqual(failed.first?.status, rejected ? "failed" : "unknown")
+            XCTAssertEqual(failed.first?.text, "instant request")
             if !rejected { XCTAssertTrue(current.items.contains { $0.sourceType == "local_session_error" }) }
-            XCTAssertNotNil(commands.sendFailures[fixture.session.id])
+            XCTAssertNotNil(commands.sendFailures[session.id])
             for _ in 0..<100 {
                 if !(try await outbox.all()).isEmpty { break }
                 try await Task.sleep(for: .milliseconds(10))

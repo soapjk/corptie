@@ -18,6 +18,23 @@ struct ComposerShellMetricsTests {
     }
 
     #if os(macOS)
+    @Test @MainActor func collapsedQueueAndAllShortcutsFitNarrowWidthsWithoutFetchingRows() throws {
+        let state = ClientMessageQueueState(sessionID: "s")
+        let json = #"{"schemaVersion":1,"count":123,"paused":true,"generation":1,"revision":125}"#
+        state.accept(try JSONDecoder().decode(ClientMessageQueueSummary.self, from: Data(json.utf8)))
+        let bar = ConversationShortcutBar(checklistBadge: "123/200", childCount: 300, runningChildren: false,
+            noticeCount: 99, showsQuickMessages: true, messageQueue: ConversationMessageQueue(state: state) {
+                Issue.record("Collapsed queue performed a request")
+                throw CancellationError()
+            }, quickMessages: { _ in EmptyView() }, panel: { _, _ in EmptyView() })
+        for width: CGFloat in [240, 320, 820] {
+            let host = NSHostingView(rootView: bar.frame(width: width))
+            host.layoutSubtreeIfNeeded()
+            #expect(host.fittingSize.width == width)
+            #expect(host.fittingSize.height == 30)
+        }
+    }
+
     @Test @MainActor func toolbarKeepsActionsAndContextInOneRow() {
         func height(at width: CGFloat) -> CGFloat {
             let toolbar = SessionComposerToolbar {

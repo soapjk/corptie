@@ -33,6 +33,16 @@ enum DesktopSessionSync {
 
     private static let binding = SessionSyncBinding()
 
+    static func beginStop(_ session: TaskSession, surface: SessionInterruptSurface) -> SessionStopGate.Request? {
+        guard let turn = session.executionTurn else { return nil }
+        let source = SessionInterruptSource.userAction(surface: surface)
+        return binding.stopGate.begin(sessionID: session.id,
+            logicalID: session.logicalSessionId ?? session.external?.logicalSessionId,
+            turnID: turn.turnId, bindingID: turn.bindingId, commandID: source.interactionId)
+    }
+
+    static func stopPending(in id: String) -> Bool { binding.stopGate.holds(id) }
+
     static func client() async -> SessionSyncClient {
         if BackendClient.shared.settings == nil { await BackendClient.shared.loadSettings() }
         guard let dataRoot = BackendClient.shared.settings?.dataRoot else {
@@ -101,6 +111,7 @@ extension BackendClient {
                 }
                 break
             }
+            if state.receiveQueue(update) { continue }
             if let change = update.textChange(after: state.syncRevision), update.stoppingTurnID == nil,
                state.syncActivity == nil, update.before == state.syncBefore,
                let current = appState.session(session.id), SessionTimelineBindingReconciler.sameRoute(session, current),

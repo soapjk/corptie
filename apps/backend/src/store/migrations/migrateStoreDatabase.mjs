@@ -42,6 +42,7 @@ import { migrateTaskDomainV1, migrateTaskGoalRemovalV1, migrateTaskDefinitionRem
 import { migrateSshWorkspaces } from "../sshWorkspaceRepository.mjs";
 
 import { migrateDispatchResponses, migrateMailboxTimeline } from "./mailboxTimelineMigrations.mjs";
+import { migrateMessageQueue } from "./messageQueue.mjs";
 import { migrateStoreWriteReceipts } from "./writeReceiptMigrations.mjs";
 
 // Coarse, stable phase names for migration progress reporting. The migration
@@ -532,6 +533,7 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     runDataMigrationOnce("session-latest-memory-hits-v1", () => installLatestMemoryHits(db));
     installExplicitWriteIndexes(db, runDataMigrationOnce);
     prepareSessionOwnershipColumns(ensureColumn);
+    migrateMessageQueue({ db, ensureColumn, runDataMigrationOnce });
     report(7); // finalize
 
 }

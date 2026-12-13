@@ -229,6 +229,35 @@ private struct FrameProbe: NSViewRepresentable {
 }
 
 @MainActor struct ProjectTitleFlowLayerTests {
+    @Test func hostedTitleStartsAndStopsFlowWithoutResizingTheHeader() throws {
+        _ = NSApplication.shared
+        let name = "Running Project 工作列"
+        let host = NSHostingView(rootView: ConsoleProjectTitle(title: name, isWorking: false))
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 240, height: 24),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil; window.close() }
+        func flow(in view: NSView) -> ProjectTitleFlowLayerView? {
+            if let layer = view as? ProjectTitleFlowLayerView { return layer }
+            return view.subviews.lazy.compactMap(flow).first
+        }
+        let size = host.fittingSize
+        for (working, active) in [(true, true), (true, false), (true, true), (false, true)] {
+            host.rootView = ConsoleProjectTitle(title: name, isWorking: working, isActive: active)
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            #expect(host.fittingSize == size)
+            if working && active && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                let layer = try #require(flow(in: host))
+                #expect(layer.hasFlowAnimation)
+                #expect(layer.isPlaybackPaused) // the test window is never ordered on screen
+            } else {
+                #expect(flow(in: host) == nil)
+            }
+        }
+    }
+
     @Test func runningTitleInstallsACompositorAnimationAndPausesWithoutAWindow() throws {
         let view = ProjectTitleFlowLayerView(frame: NSRect(x: 0, y: 0, width: 240, height: 18))
         view.configure(title: "Running Project", fontSize: 13, weight: .regular)

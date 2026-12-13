@@ -88,6 +88,7 @@ struct PadMessageDeliveryTests {
             #"{"id":"client:server","type":"userMessage","text":"same instruction","userMessageStatus":"processing"}"#.utf8))
         if timelineFirst { workspace.applyLatestWindow([authoritative], cursor: nil, revision: 1) }
         workspace.acknowledgeOutgoing(localID: "client:local", messageID: "client:server", sessionID: "session")
+        if !timelineFirst { #expect(workspace.visibleMessages.isEmpty) }
         if !timelineFirst { workspace.applyLatestWindow([authoritative], cursor: nil, revision: 1) }
         #expect(workspace.visibleMessages.map(\.id) == ["client:server"])
         #expect(workspace.outgoingMessages["session"]?.isEmpty == true)
@@ -115,14 +116,14 @@ struct PadMessageDeliveryTests {
         #expect(workspace.outgoingMessages["other"]?.count == 1)
     }
 
-    @Test func receiptIdentityReplacementPreservesLocalInstructionOrder() {
+    @Test func receiptDoesNotInsertPendingMessageOrAffectOtherRows() {
         let workspace = PadWorkspace()
         workspace.selection = "session"
         workspace.outgoingMessages["session"] = [.init(id: "client:first-local", text: "first"), .init(id: "client:second", text: "second")]
         workspace.acknowledgeOutgoing(localID: "client:first-local", messageID: "client:first-server", sessionID: "session")
-        #expect(workspace.visibleMessages.map(\.id) == ["client:first-server", "client:second"])
+        #expect(workspace.visibleMessages.map(\.id) == ["client:second"])
         workspace.acknowledgeOutgoing(localID: "client:first-server", messageID: "client:first-server", sessionID: "session")
-        #expect(workspace.visibleMessages.map(\.id) == ["client:first-server", "client:second"])
+        #expect(workspace.visibleMessages.map(\.id) == ["client:second"])
     }
 
     @Test func wrongRelayIdentityCannotSend() async throws {
@@ -153,6 +154,8 @@ struct PadMessageDeliveryTests {
     @Test func unsupportedBackendDoesNotSilentlyFallBackToUnreliableSend() async throws {
         let workspace = PadWorkspace()
         workspace.selection = "session"
+        workspace.sessionsByID["session"] = try JSONDecoder().decode(ClientSession.self, from: Data(
+            #"{"id":"session","logicalSessionId":"logical:session","title":"Session","executionStatus":"idle","updatedAt":"now"}"#.utf8))
         workspace.drafts["session"] = "keep draft"
         let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
             data: { _ in Issue.record("No request should be dispatched"); throw URLError(.cancelled) },
@@ -195,14 +198,28 @@ struct PadMessageDeliveryTests {
         #expect(await harness.requestIDs.isEmpty)
         #expect(await harness.receiptReads.isEmpty)
         #expect(workspace.outgoingStates[record.messageID] == "发送失败")
-        await workspace.retryFailedMessage(connection, sessionID: "session", messageID: record.messageID)
-        await workspace.messageDeliveryLifetime.waitForCurrentWorker()
+        // A missing receipt after submission requires explicit confirmation
+        // before sending again, with the same immutable identity each time.
+        let attempts = loseAcknowledgement ? 1 : scenario == 2 ? 3 : 2
+        for attempt in 1...attempts {
+            await workspace.retryFailedMessage(connection, sessionID: "session", messageID: record.messageID)
+            await workspace.messageDeliveryLifetime.waitForCurrentWorker()
+            if !loseAcknowledgement {
+                let sent = await harness.requestIDs
+                #expect(sent == Array(repeating: record.id, count: attempt))
+            }
+            if attempt < attempts {
+                #expect(try await workspace.messageOutbox.all().first?.state == .rejected)
+                #expect(workspace.visibleMessages.filter { $0.id == record.messageID }.count == 1)
+            }
+        }
         if scenario == 2 {
             #expect(await harness.requestIDs == Array(repeating: record.id, count: 3))
             #expect(workspace.outgoingStates[record.messageID] == "发送失败")
             return
         }
         #expect(try await workspace.messageOutbox.all().isEmpty)
+        #expect(workspace.visibleMessages.isEmpty)
         if loseAcknowledgement {
             #expect(await harness.receiptReads == [record.id])
             #expect(await harness.requestIDs.isEmpty)
@@ -241,6 +258,46 @@ struct PadMessageDeliveryTests {
         #expect(!PadWorkspace.deliveryFailureIsPermanent(CloudRelayTransportError.disconnected))
     }
 
+    @Test func localStopRetainsUnsubmittedPayloadAndRequiresConfirmationOnlyForThisSession() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let key = SymmetricKey(size: .bits256)
+        let outbox = ReliableMessageOutbox(directory: directory, key: key)
+        let connection = try deletionConnection()
+        connection.connected = false
+        let workspace = PadWorkspace(messageOutbox: outbox)
+        let first = ReliableOutgoingMessage(serverID: "server", deviceID: "device", sessionID: "logical",
+            displaySessionID: "current", text: "B-private")
+        let other = ReliableOutgoingMessage(serverID: "server", deviceID: "device", sessionID: "another",
+            displaySessionID: "another", text: "B-private")
+        try await outbox.save(first)
+        try await outbox.save(other)
+        let payload = directory.appendingPathComponent(first.id + ".sealed")
+        let original = try Data(contentsOf: payload)
+        workspace.selection = "current"
+        workspace.stoppingSessions.insert("current")
+        #expect(workspace.stopSubmissionInFlight)
+        workspace.selection = "another"
+        #expect(!workspace.stopSubmissionInFlight)
+        await workspace.runMessageDelivery(connection)
+        #expect(workspace.deferredStopDeliveries == ["current"])
+        #expect(workspace.outgoingStates[other.messageID] == "已保存，等待发送")
+        #expect(workspace.outgoingStates[first.messageID] == nil)
+        workspace.messageDeliveryLifetime.setActive(false)
+        await workspace.finishStopDelivery(connection, sessionID: "current",
+            scope: connection.automationNotificationScope, paused: false)
+        let records = try await outbox.all()
+        #expect(records.first(where: { $0.id == first.id })?.state == .rejected)
+        #expect(records.first(where: { $0.id == other.id })?.state == .waiting)
+        #expect(try Data(contentsOf: payload) == original)
+        #expect(original.range(of: Data(first.text.utf8)) == nil)
+        let restored = ReliableMessageOutbox(directory: directory, key: key)
+        let held = try await restored.all().first(where: { $0.id == first.id })
+        #expect(held?.state == .rejected)
+        #expect(held?.errorCode == "QUEUE_PAUSE_UNCONFIRMED")
+        #expect(held?.messageID == first.messageID)
+    }
+
     @Test func offlineDeliveryWaitsWithoutConsumingAnyAttempt() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -262,6 +319,7 @@ struct PadMessageDeliveryTests {
         #expect(waiting.state == .waiting)
         #expect(await probe.count == 0)
         #expect(workspace.outgoingStates[record.messageID] == "已保存，等待发送")
+        #expect(workspace.visibleMessages.isEmpty)
     }
 
     @Test func failedMessageIsNotSubmittedAgain() async throws {

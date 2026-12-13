@@ -16,7 +16,7 @@ export function eligibleQuickMessage(text) {
 // Only eligibility/text changes affect statistics. Status/echo churn for the
 // same accepted user message and streaming Agent output do not wake readers.
 export function quickMessageContribution(row) {
-  if (!row || row.type !== "userMessage" || !["", "user"].includes(row.presentation_role ?? "")
+  if (!row || row.queue_visibility || row.type !== "userMessage" || !["", "user"].includes(row.presentation_role ?? "")
       || ["failed", "cancelled"].includes(row.status)) return null;
   try { if (JSON.parse(row.raw_metadata_json ?? "{}").images?.length) return null; } catch { return null; }
   return eligibleQuickMessage(row.text);

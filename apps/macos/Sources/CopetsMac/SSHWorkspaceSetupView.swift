@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 
 struct SSHConnectionResource: Decodable, Identifiable, Hashable {
@@ -57,6 +58,7 @@ private struct SSHConfigurationAPIError: Decodable { let error: String; let code
 
 @MainActor
 protocol SSHWorkspaceAPI {
+    func checkHost(_ connectionId: String) async throws -> String
     func removeConnection(_ id: String) async throws
     func listConnections() async throws -> SSHConnectionsEnvelope
     func inspectAlias(_ alias: String) async throws -> SSHHostInspection
@@ -72,6 +74,10 @@ protocol SSHWorkspaceAPI {
 @MainActor
 struct SSHWorkspaceHTTPClient: SSHWorkspaceAPI {
     var baseURL = CorptieAppEnvironment.backendBaseURL
+    var send: @MainActor (URLRequest) async throws -> (Data, URLResponse) = { request in
+        let (data, response) = try await URLSession.shared.data(for: request)
+        return (data, response)
+    }
 
     private func sourceKey(_ source: String) -> String { source.contains(where: { $0.isWhitespace }) || source.hasPrefix("/") ? "command" : "hostAlias" }
 
@@ -129,7 +135,7 @@ struct SSHWorkspaceHTTPClient: SSHWorkspaceAPI {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONEncoder().encode(input)
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await send(request)
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             let failure = try? JSONDecoder().decode(SSHConfigurationAPIError.self, from: data)
@@ -140,24 +146,79 @@ struct SSHWorkspaceHTTPClient: SSHWorkspaceAPI {
     }
 }
 
-/// A single source of connection parameters; selecting either input clears the other.
-struct SSHConnectionInput {
-    private(set) var command = ""
-    private(set) var alias = ""
-    var canInspect: Bool { !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !alias.isEmpty }
-
-    mutating func enterCommand(_ value: String) {
-        command = value
-        alias = ""
+/// A confirmation is valid only for the input and host key that passed the login test.
+@MainActor @Observable
+final class SSHConnectionInput {
+    private struct Review {
+        let label: String
+        let fingerprint: String
+        let serviceDetected: Bool
     }
 
-    mutating func selectAlias(_ value: String) {
+    private(set) var command = ""
+    private(set) var alias = ""
+    @ObservationIgnored private var revision = 0
+    private var review: Review?
+    private(set) var savedConnection: SSHConnectionResource?
+    var serviceDetected: Bool? { review?.serviceDetected }
+    private var source: String { alias.isEmpty ? command.trimmingCharacters(in: .whitespacesAndNewlines) : alias }
+    var canInspect: Bool { !source.isEmpty }
+
+    func enterCommand(_ value: String) {
+        command = value
+        alias = ""
+        resetReview()
+    }
+
+    func selectAlias(_ value: String) {
         alias = value
         command = ""
+        resetReview()
+    }
+
+    private func resetReview() {
+        revision += 1
+        review = nil
+        savedConnection = nil
+    }
+
+    func test(using client: any SSHWorkspaceAPI) async throws {
+        resetReview()
+        let startedAt = revision
+        let target = source
+        guard !target.isEmpty else { return }
+        let inspection: SSHHostInspection
+        if alias.isEmpty { inspection = try await client.inspectCommand(target) }
+        else { inspection = try await client.inspectAlias(target) }
+        guard let fingerprint = inspection.keys.first?.fingerprint, !fingerprint.isEmpty else {
+            throw URLError(.cannotParseResponse)
+        }
+        try Task.checkCancellation()
+        guard revision == startedAt else { return }
+        let detected = try await client.testConnection(source: target, fingerprint: fingerprint)
+        try Task.checkCancellation()
+        guard revision == startedAt else { return }
+        review = Review(label: inspection.hostAlias, fingerprint: fingerprint, serviceDetected: detected)
+    }
+
+    func confirm(using client: any SSHWorkspaceAPI) async throws {
+        guard let review else { return }
+        // A failed confirmation must not leave an old success message or a reusable pin.
+        self.review = nil
+        let startedAt = revision
+        let target = source
+        let envelope: SSHConnectionEnvelope
+        if alias.isEmpty {
+            envelope = try await client.registerCommand(target, label: review.label, fingerprint: review.fingerprint)
+        } else {
+            envelope = try await client.registerConnection(alias: target, label: review.label, fingerprint: review.fingerprint)
+        }
+        try Task.checkCancellation()
+        guard revision == startedAt else { return }
+        savedConnection = envelope.connection
     }
 }
 
-/// Local configuration only. Saving does not connect, copy a repository, or start an Agent.
 struct SSHWorkspaceSetupView: View {
     @Binding var workspaceId: String?
     var hostSetup = false
@@ -167,17 +228,12 @@ struct SSHWorkspaceSetupView: View {
     @State private var connections: [SSHConnectionResource] = []
     @State private var aliases: [String] = []
     @State private var selectedConnection = ""
-    @State private var input = SSHConnectionInput()
-    private var command: String { input.command }
-    private var selectedAlias: String { input.alias }
-    @State private var selectedFingerprint = ""
+    @State var input = SSHConnectionInput()
     @State private var rootPath = ""
-    @State private var connectionLabel = ""
     @State private var errorMessage: String?
-    @State private var savedConnection: SSHConnectionResource?
+    private var savedConnection: SSHConnectionResource? { input.savedConnection }
     @State private var confirmingRemoval = false
     @State private var removedLabel: String?
-    @State private var serviceDetected: Bool?
     @State private var isBusy = false
     @State private var operation: Task<Void, Never>?
     var client: any SSHWorkspaceAPI = SSHWorkspaceHTTPClient()
@@ -216,7 +272,7 @@ struct SSHWorkspaceSetupView: View {
             .disabled(isBusy)
 
             if hostSetup {
-                if let backendStatus { Text(backendStatus) }
+                if let backendStatus { Text(backendStatus).accessibilityIdentifier("ssh.connection.health") }
             } else if !selectedConnection.isEmpty {
                 Text(L10n("保存仅记录本机配置。尚未验证远端仓库、Provider 工具路由和进程管理，暂不能用于项目执行。"))
                     .font(.callout).foregroundStyle(.secondary)
@@ -227,6 +283,7 @@ struct SSHWorkspaceSetupView: View {
             }
             if let errorMessage {
                 Text(errorMessage).font(.callout).foregroundStyle(.red).textSelection(.enabled)
+                    .accessibilityIdentifier("ssh.connection.error")
             }
             HStack {
                 if isBusy { ProgressView().controlSize(.small) }
@@ -236,6 +293,7 @@ struct SSHWorkspaceSetupView: View {
                 if hostSetup {
                     Button(L10n("测试主机连接")) { run(checkBackend) }
                         .disabled(isBusy || selectedConnection.isEmpty)
+                        .accessibilityIdentifier("ssh.connection.checkHost")
                 } else if !selectedConnection.isEmpty {
                     Button(L10n("保存配置")) { run(saveWorkspace) }
                         .keyboardShortcut(.defaultAction)
@@ -259,7 +317,7 @@ struct SSHWorkspaceSetupView: View {
 
     @MainActor private func checkBackend() async throws {
         backendStatus = nil
-        backendStatus = try await SSHWorkspaceHTTPClient().checkHost(selectedConnection)
+        backendStatus = try await client.checkHost(selectedConnection)
     }
 
     private var connectionForm: some View {
@@ -276,28 +334,24 @@ struct SSHWorkspaceSetupView: View {
                 Text(L10n("未找到本机 Host 别名，可在上方输入 SSH 命令。"))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Button(L10n("测试连接")) { run(testConnection) }
+            Button(L10n("测试连接")) { run { try await input.test(using: client) } }
                 .disabled(!input.canInspect)
                 .accessibilityIdentifier("ssh.connection.test")
-            if let serviceDetected {
+            if let serviceDetected = input.serviceDetected {
                 Text(serviceDetected ? L10n("SSH 已连通，已检测到 Corptie 服务") : L10n("SSH 已连通，未检测到 Corptie 服务"))
                     .font(.callout)
+                    .accessibilityIdentifier("ssh.connection.result")
                 Button(L10n("确认连接")) { run(registerConnection) }
                     .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("ssh.connection.confirm")
             }
         }
         .padding(.vertical, 8)
     }
 
-    private var connectionSource: String {
-        selectedAlias.isEmpty ? command.trimmingCharacters(in: .whitespacesAndNewlines) : selectedAlias
-    }
-
     private func invalidateSelection() {
-        serviceDetected = nil
-        connectionLabel = ""
-        selectedFingerprint = ""
         selectedConnection = ""
+        backendStatus = nil
         errorMessage = nil
     }
 
@@ -318,7 +372,6 @@ struct SSHWorkspaceSetupView: View {
         guard let target = connections.first(where: { $0.id == selectedConnection }) else { return }
         try await client.removeConnection(target.id)
         connections.removeAll { $0.id == target.id }
-        savedConnection = nil
         input = SSHConnectionInput()
         invalidateSelection()
         rootPath = ""
@@ -338,27 +391,12 @@ struct SSHWorkspaceSetupView: View {
         } catch { if !Task.isCancelled { errorMessage = error.localizedDescription } }
     }
 
-    @MainActor private func testConnection() async throws {
-        serviceDetected = nil
-        let result: SSHHostInspection
-        if command.isEmpty { result = try await client.inspectAlias(selectedAlias) }
-        else { result = try await client.inspectCommand(command) }
-        selectedFingerprint = result.keys.first?.fingerprint ?? ""
-        connectionLabel = result.hostAlias
-        serviceDetected = try await client.testConnection(source: connectionSource, fingerprint: selectedFingerprint)
-    }
-
     @MainActor private func registerConnection() async throws {
-        let envelope: SSHConnectionEnvelope
-        if command.isEmpty {
-            envelope = try await client.registerConnection(alias: selectedAlias, label: connectionLabel, fingerprint: selectedFingerprint)
-        } else {
-            envelope = try await client.registerCommand(command, label: connectionLabel, fingerprint: selectedFingerprint)
-        }
-        connections.removeAll { $0.connectionId == envelope.connection.connectionId }
-        connections.append(envelope.connection)
-        savedConnection = envelope.connection
-        selectedConnection = envelope.connection.connectionId
+        try await input.confirm(using: client)
+        guard let connection = input.savedConnection else { return }
+        connections.removeAll { $0.connectionId == connection.connectionId }
+        connections.append(connection)
+        selectedConnection = connection.connectionId
     }
 
     @MainActor private func saveWorkspace() async throws {

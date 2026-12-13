@@ -1,3 +1,5 @@
+import { awaitingDispatchReceipt } from "../utils/dispatchDecision.mjs";
+import { queueBlock, startQueueMessage } from "./messageQueue.mjs";
 import { refreshMessageContribution } from "./quickMessageIndex.mjs";
 import { stageDispatchAudits } from "./dispatchMemoryAudit.mjs";
 import { withSubmittedUserInputAnswers } from "../application/interactionInput.mjs";
@@ -126,12 +128,17 @@ export const messageDomainHandlers = Object.freeze({
           if (!owner || owner.archived || owner.deletedAt || route?.archived || route?.transitionState
               || route?.activeBinding?.state !== "active" || route.activeBinding.bindingId !== delivery.bindingId
               || route.activeBinding.routingVersion !== input.binding.routingVersion) fail("STALE_WORKSPACE_ROUTE");
-          const {dispatchBlock, liveDispatchReserved, ...source} = task.source;
+          const {dispatchBlock, liveDispatchReserved, runtimeDispatchAttempted, ...source} = task.source;
           const queued = store.updateAgentTask(task.taskId, {status:"queued", startedAt:null, completedAt:null, lastError:null, source});
           // This failure occurred before Provider submission. Release the old
           // dispatch claim so the ordinary dispatcher can claim this same row.
           const reopened = store.updateMessageDelivery(delivery.deliveryId,
             {status:"queued", attemptCount:0, lastAttemptAt:null, lastError:null}, {manualBindingRetry:true});
+          if (isUserConversation(queued)) {
+            store.db.run("UPDATE session_items SET queue_visibility=1 WHERE session_id=? AND id=? AND queue_visibility=0",
+              [queued.sessionId, queued.taskId]);
+            store.notifyTimelineDirty(queued.sessionId);
+          }
           return {inserted:true, delivery:reopened, task:queued, outbox:null};
         }
         return { inserted: false, delivery, task, ...(input.source.syncCommandId ? {} : { message: store.getSessionItem(input.sessionId, previous.receipt.messageId) }), outbox: null };
@@ -195,6 +202,15 @@ export const messageDomainHandlers = Object.freeze({
         store.rerouteUnsentMessageDelivery(deliveryId, route.activeBinding);
       } else if (reference.routingVersion != null && delivery.routingVersion !== reference.routingVersion) {
         return { allowed: false, code: "STALE_WORKSPACE_ROUTE" };
+      }
+      // Legacy send/recovery paths can reach this boundary without the
+      // runtime dispatch claim. Only an unclaimed user input may be parked.
+      if (store.selectOne("SELECT 1 FROM pending_user_messages WHERE session_id=? AND task_id=?",
+          [sessionId, delivery.messageId])) {
+        const operation = store.getAgentTask(delivery.messageId);
+        const code = queueBlock(store, operation, route?.logicalSessionId);
+        if (code) return { allowed: false, code };
+        startQueueMessage(store, operation, startedAt);
       }
       const updated = store.updateMessageDelivery(deliveryId, { status: "dispatching",
         attemptCount: delivery.attemptCount + 1, lastAttemptAt: startedAt, lastError: null });
@@ -321,7 +337,8 @@ export const messageDomainHandlers = Object.freeze({
   },
   cancelQueuedUserMessage(store, { sessionId, taskId }) {
     const current = store.getAgentTask(taskId);
-    if (!current || current.sessionId !== sessionId || current.kind !== "user" || current.status !== "queued") return null;
+    if (!current || current.sessionId !== sessionId || !isUserConversation(current) || current.status !== "queued" || current.startedAt || current.targetTurnId
+        || current.source?.runtimeDispatchAttempted || awaitingDispatchReceipt(current)) return null;
     const delivery = current.source?.deliveryId ? store.getMessageDelivery(current.source.deliveryId) : null;
     if (delivery && (delivery.sessionId !== sessionId || delivery.status !== "queued" || delivery.attemptCount !== 0
         || delivery.providerTurnId || delivery.providerAcknowledgedAt || delivery.lastAttemptAt)) return null;

@@ -386,6 +386,25 @@ public struct SessionQuotaResetDetails: View {
     }
 }
 
+/// A reason can repeat the status alone or the whole "title · status" row.
+/// Compare the summary separately so real detail retains its original formatting.
+enum ConversationStatusDetail {
+    private static let separators = CharacterSet.whitespacesAndNewlines
+        .union(CharacterSet(charactersIn: "·:：—-。.…"))
+
+    static func reason(_ text: String?, status: String, rawStatus: String, title: String? = nil) -> String? {
+        guard let reason = text?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty else { return nil }
+        func repeatsStatus(_ text: String) -> Bool {
+            let value = text.trimmingCharacters(in: separators)
+            return value.isEmpty || value == status || value.caseInsensitiveCompare(rawStatus) == .orderedSame
+        }
+        guard !repeatsStatus(reason) else { return nil }
+        if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty,
+           reason.hasPrefix(title), repeatsStatus(String(reason.dropFirst(title.count))) { return nil }
+        return reason
+    }
+}
+
 /// Compact readiness, execution and usage strip above the editor on both platforms.
 public struct ConversationComposerStatusRow<Usage: View>: View {
     public let isReady: Bool
@@ -400,7 +419,6 @@ public struct ConversationComposerStatusRow<Usage: View>: View {
     private let compact: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showingNotReadyReason = false
-    @State private var showingActivity = false
 
     public init(isReady: Bool, readinessTitle: String, readinessMessage: String,
                 readinessCode: String?, executionState: SessionExecutionState?, activity: String?,
@@ -426,6 +444,54 @@ public struct ConversationComposerStatusRow<Usage: View>: View {
         }
     }
 
+    var executionDetail: String? {
+        guard let executionState, executionState == .blocked || executionState == .failed else { return nil }
+        return ConversationStatusDetail.reason(activity, status: Self.compactStatus(for: executionState),
+                                               rawStatus: executionState.label)
+    }
+
+    private var executionLabel: some View {
+        Group {
+            if let executionState {
+                SessionExecutionStatusText(state: executionState,
+                    label: Self.compactStatus(for: executionState), compact: compact)
+            } else if compact {
+                Circle().fill(Color.secondary)
+                    .frame(width: 7, height: 7)
+                    .transition(.opacity.combined(with: .scale(scale: 0.6)))
+            } else {
+                Text(Self.compactStatus(for: nil))
+                    .transition(.opacity)
+            }
+        }
+        .lineLimit(1)
+        .frame(minWidth: compact ? 8 : 32, minHeight: 32, alignment: .leading)
+    }
+
+    @ViewBuilder private var executionStatus: some View {
+        let title = Self.compactStatus(for: executionState)
+        if let reason = executionDetail {
+            ConversationCardButton {
+                executionLabel.contentShape(Rectangle())
+            } detail: { _ in
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(title).font(.headline)
+                    Text(reason).font(.callout).textSelection(.enabled)
+                }
+                .padding(16)
+                .frame(idealWidth: 280, maxWidth: 320, alignment: .leading)
+            }
+            .accessibilityLabel(title)
+            .accessibilityValue(reason)
+            .accessibilityHint("查看执行详情")
+        } else {
+            executionLabel
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(title)
+                .accessibilityAddTraits(.isStaticText)
+        }
+    }
+
     public var body: some View {
         HStack(spacing: 10) {
             HStack(spacing: 2) {
@@ -445,43 +511,12 @@ public struct ConversationComposerStatusRow<Usage: View>: View {
                         SessionNotReadyDetail(title: readinessTitle, message: readinessMessage, code: readinessCode)
                     }
                 }
-                Button { showingActivity = true } label: {
-                    Group {
-                        if let executionState {
-                            SessionExecutionStatusText(state: executionState,
-                                label: Self.compactStatus(for: executionState), compact: compact)
-                        } else if compact {
-                            Circle().fill(Color.secondary)
-                                .frame(width: 7, height: 7)
-                                .transition(.opacity.combined(with: .scale(scale: 0.6)))
-                        } else {
-                            Text(Self.compactStatus(for: nil))
-                                .transition(.opacity)
-                        }
-                    }
-                    .lineLimit(1)
-                    .frame(minWidth: compact ? 8 : 32, minHeight: 32, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Self.compactStatus(for: executionState))
-                .accessibilityValue(activity ?? "")
-                .accessibilityHint("查看执行详情")
-                .conversationCard(isPresented: $showingActivity) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(Self.compactStatus(for: executionState)).font(.headline)
-                        if let activity, !activity.isEmpty {
-                            Text(activity).font(.callout).textSelection(.enabled)
-                        }
-                    }
-                    .padding(16)
-                    .frame(idealWidth: 280, maxWidth: 320, alignment: .leading)
-                }
+                executionStatus
+                    .accessibilityIdentifier("conversation-execution-state")
             }
             .padding(.leading, 2)
             .padding(.trailing, 5)
             .frame(height: 32, alignment: .leading)
-            .accessibilityIdentifier("conversation-execution-state")
             usage
         }
         .font(.system(size: 9, weight: .semibold))

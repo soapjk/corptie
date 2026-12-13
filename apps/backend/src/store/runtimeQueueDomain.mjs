@@ -1,3 +1,6 @@
+import { sessionInterruptTarget } from "./sessionInteractionDomain.mjs";
+import { queueBlock, queueHead, queueSummary, readMessageQueue, startQueueMessage } from "./messageQueue.mjs";
+import { agentTaskFromRow } from "./repositories/agentWorkQueueRepository.mjs";
 import { messageDomainHandlers } from "./messageDomainCommands.mjs";
 import { runtimeQueueRunIdentity } from "../utils/agentWorkQueue.mjs";
 import { isInteractiveClientMessage } from "../application/conversationMessage.mjs";
@@ -48,6 +51,9 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
   }
   function block(task, reason) {
     if (!task || reason.allowed || reason.kind === 'settled' || terminalStatuses.has(task.status)) return task;
+    // The queue switch is independent of dispatchBlock (including budget,
+    // provider and workspace holds). Never rewrite every pending operation.
+    if (reason.code === "MESSAGE_QUEUE_PAUSED" || reason.code === "MESSAGE_QUEUE_PREDECESSOR") return task;
     const reasonDTO = { code: reason.code, kind: reason.kind,
       message: redactInlineSecrets(String(reason.message ?? reason.code)).slice(0, 1200),
       ...(reason.instructionId ? { instructionId: reason.instructionId } : {}),
@@ -73,6 +79,8 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
     if (!session || session.archived || session.deletedAt || session.status === 'deleted') return dispatchBlocked('RECIPIENT_SESSION_NOT_FOUND', 'blocked');
     if (session.taskId && childReclamationActive(store, session.taskId))
       return dispatchBlocked('CHILD_RECLAMATION_IN_PROGRESS','rejected','宿主已接管该子任务并正在回收。');
+    const blocked = queueBlock(store, task, logical?.logicalSessionId);
+    if (blocked) return dispatchBlocked(blocked, "paused");
     if (logical?.transitionState) return dispatchBlocked('WORKSPACE_TRANSITION_IN_PROGRESS');
     if (logical && logical.activeBinding?.state !== 'active') return dispatchBlocked('MAILBOX_ROUTE_UNAVAILABLE', 'blocked');
     if (task.source?.type === 'mailbox_event' && task.source.dispatchBlock?.code === 'SESSION_BUSY'
@@ -96,6 +104,7 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
     const { dispatchBlock, ...source } = task.source ?? {};
     task = store.updateAgentTask(task.taskId, { source: { ...source, runtimeDispatchAttempted: true,
       ...(source.mailboxMessageId ? { mailboxDispatchAttempted: true } : {}) }, lastError: null });
+    if (startQueueMessage(store, task, task.startedAt)) requests.wakeQueued(task.sessionId);
     if (dispatchBlock) emit('AgentWorkDispatchReady', task);
     emit('AgentWorkPreparing', task);
     return task;
@@ -138,6 +147,51 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
     return policy(task, supportsNoTools, session, logical, bound).allowed;
   }
   return {
+    cancelQueuedUserMessage(input) {
+      const cancelled = messageDomainHandlers.cancelQueuedUserMessage(store, input);
+      if (cancelled) requests.wakeQueued(input.sessionId);
+      return cancelled;
+    },
+    readMessageQueue(sessionId, after) { return readMessageQueue(store, sessionId, after); },
+    setMessageQueuePaused(sessionId, paused, generation, stop = null) {
+      const session = store.getSession(sessionId);
+      if (!session || session.deletedAt || session.archived || typeof paused !== "boolean")
+        throw Object.assign(new Error("Session unavailable"), { code: "SESSION_NOT_AVAILABLE" });
+      // Only the host's authenticated interrupt path can supply this target.
+      // Check the binding and execution inside the same writer transaction as
+      // the pause. An exact live observation may precede its DB projection or
+      // have finished while its lane was held, but cannot replace another turn.
+      if (stop) {
+        const target = sessionInterruptTarget(store, sessionId, { includeRunningWork: true });
+        if (!paused || !stop.turnId || !target || target.sessionId !== sessionId
+            || target.bindingId !== stop.bindingId || target.routingVersion !== stop.routingVersion
+            || target.providerSessionId !== stop.providerSessionId || target.providerId !== stop.providerId
+            || (target.turnId ? target.turnId !== stop.turnId : !stop.live)) {
+          throw Object.assign(new Error("The execution changed before the queue could be paused."),
+            { code: "SESSION_INTERRUPT_TARGET_CHANGED", statusCode: 409 });
+        }
+      }
+      const current = queueSummary(store.selectOne("SELECT * FROM session_message_queues WHERE session_id=?", [sessionId]));
+      // A Stop supersedes even an existing manual pause. A Resume issued
+      // against the old generation must not undo the newly confirmed Stop.
+      if (!stop && (current.paused === paused || current.generation !== generation)) return current;
+      store.db.run(`INSERT INTO session_message_queues(session_id,paused,generation,revision) VALUES(?,?,1,1)
+        ON CONFLICT(session_id) DO UPDATE SET paused=excluded.paused,generation=generation+1,revision=revision+1`,
+        [sessionId,Number(paused)]);
+      if (paused) {
+        // The runtime has fenced the lane and awaited its queued admissions.
+        // Release only never-started live reservations in this same commit.
+        store.db.run(`UPDATE agent_operations SET source_json=json_remove(source_json,'$.liveDispatchReserved')
+          WHERE session_id=? AND kind='user' AND status='queued' AND started_at IS NULL
+            AND json_extract(source_json,'$.liveDispatchReserved')=1
+            AND task_id IN (SELECT task_id FROM pending_user_messages WHERE session_id=?)`, [sessionId,sessionId]);
+      } else {
+        requests.wakeQueued(sessionId);
+      }
+      store.scheduleSave();
+      store.notifyTimelineDirty(sessionId);
+      return { ...current, paused, generation: current.generation + 1, revision: current.revision + 1 };
+    },
     endMessageReceiptWait({ sessionId, taskId }) {
       const task = store.getAgentTask(taskId);
       if (!task || task.sessionId !== sessionId || task.kind !== "user" || !isDirectUserMessageSource(task.source?.type)) return null;
@@ -185,6 +239,7 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
         throw new Error("Live message projection could not start its task.");
       const {liveDispatchReserved, ...source} = pending.source;
       const task = store.updateAgentTask(taskId, { startedAt, source: { ...source, runtimeDispatchAttempted: true } });
+      if (startQueueMessage(store, task, startedAt)) requests.wakeQueued(sessionId);
       store.updateMessageDelivery(delivery.deliveryId, { status: "dispatching", attemptCount: 1, lastAttemptAt: startedAt });
       return { task };
     },
@@ -203,19 +258,21 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
       if (!Array.isArray(taskIds) || taskIds.length > 1000) throw new Error('Runtime queue pages are bounded to 1000 operations.');
       const session = store.getSession(sessionId), logical = store.getLogicalSessionByLegacySessionId(sessionId);
       const running = store.getRunningAgentTaskForSession(sessionId);
-      const prior = includePredecessors ? store.selectAll(`SELECT task_id FROM agent_operations
+      const prior = includePredecessors ? store.selectAll(`SELECT * FROM agent_operations
         WHERE session_id=? AND status='queued' AND COALESCE(json_extract(source_json,'$.liveDispatchReserved'),0)=0
         ORDER BY priority DESC,created_at,task_id LIMIT 1000`, [sessionId]) : [];
-      const rows = taskIds.length ? store.selectAll(`SELECT task_id FROM agent_operations
+      const rows = taskIds.length ? store.selectAll(`SELECT * FROM agent_operations
         WHERE session_id=? AND status='queued' AND task_id IN (${taskIds.map(() => '?').join(',')})
         ORDER BY CASE WHEN json_extract(source_json,'$.coordinationPurpose')='parent_report' THEN 1 ELSE 0 END,
           priority DESC,created_at ASC,task_id ASC`, [sessionId, ...taskIds]) : [];
+      const head = prior.length || rows.length ? queueHead(store,sessionId) : null;
       return { session, logical, boundAgent: core.getAgentForSession(sessionId), running,
         ...(includePredecessors && { priorUnsettled: store.hasUnsettledSessionTurn(sessionId) ||
           Boolean(store.selectOne("SELECT 1 FROM message_deliveries WHERE session_id=? AND status IN ('dispatching','accepted','processing') LIMIT 1", [sessionId])) }),
         receiptTurnId: recoveredReceiptTurn(running),
         terminal: running ? store.terminalTurnForAgentWork(running) : null,
-        queued: [...new Set([...prior, ...rows].map(row => row.task_id))].map(id => store.getAgentTask(id)),
+        queued: [...new Map([...prior, ...rows].map(row => [row.task_id, row])).values()].map(agentTaskFromRow),
+        queuePaused: Boolean(head?.paused), queueHead:head?.task_id ?? null,
         runIdentity: runtimeQueueRunIdentity(session, logical) };
     },
     decideRuntimeQueueOperation(expected, supportsNoTools = false) {

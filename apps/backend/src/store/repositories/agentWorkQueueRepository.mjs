@@ -1,3 +1,4 @@
+import { isUserConversation } from "../../application/conversationMessage.mjs";
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 import { parseJson } from "../storedJson.mjs";
 
@@ -193,10 +194,14 @@ export class AgentWorkQueueRepository {
     this.db.run(
       `UPDATE agent_operations SET status = 'running', started_at = ?, updated_at = ?, last_error = NULL
        WHERE task_id = ? AND status = 'queued'
+         AND (?=0 OR NOT EXISTS (SELECT 1 FROM session_message_queues q
+           WHERE q.session_id=agent_operations.session_id AND q.paused=1))
          AND (COALESCE(json_extract(source_json,'$.coordinationPurpose'),'') <> 'parent_report' OR NOT EXISTS (
            SELECT 1 FROM agent_operations pending WHERE pending.session_id=agent_operations.session_id
            AND pending.task_id<>agent_operations.task_id AND pending.status='queued' AND pending.kind='user'
            AND COALESCE(json_extract(pending.source_json,'$.type'),'') NOT IN ('mailbox_event','scheduled_session_task')
+           AND NOT EXISTS (SELECT 1 FROM session_message_queues s JOIN pending_user_messages q ON s.session_id=q.session_id
+             WHERE s.session_id=pending.session_id AND s.paused=1 AND q.task_id=pending.task_id)
          ))
          AND NOT EXISTS (
            SELECT 1 FROM agent_operations running
@@ -206,7 +211,7 @@ export class AgentWorkQueueRepository {
            SELECT 1 FROM logical_sessions logical
            WHERE logical.legacy_session_id = ? AND logical.transition_state IS NOT NULL
          )`,
-      [timestamp, timestamp, taskId, item.sessionId, item.sessionId]
+      [timestamp, timestamp, taskId, Number(isUserConversation(item)), item.sessionId, item.sessionId]
     );
     if (this.db.getRowsModified() === 0) return null;
     this.scheduleSave();
@@ -268,7 +273,7 @@ export class AgentWorkQueueRepository {
   }
 }
 
-function agentTaskFromRow(row) {
+export function agentTaskFromRow(row) {
   return {
     taskId: row.task_id,
     agentId: row.agent_id,

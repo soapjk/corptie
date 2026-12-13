@@ -1,4 +1,4 @@
-import { isInteractiveClientMessage } from "../application/conversationMessage.mjs";
+import { isInteractiveClientMessage, isUserConversation } from "../application/conversationMessage.mjs";
 import { awaitingDispatchReceipt } from '../utils/dispatchDecision.mjs';
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { dispatchReady, dispatchBlocked } from "../utils/dispatchDecision.mjs";
@@ -24,6 +24,9 @@ export function createRuntimeAgentWorkQueue({
   function contextPublished(sessionId) {
     if (waitingForContext.delete(sessionId)) scheduleAgentWorkDrain(sessionId);
   }
+  // Park only observed user operations. The periodic recovery tick must
+  // still see unrelated work, without rereading every paused message.
+  const parked = new Map();
   const selectedModes = new Map();
   const pendingSettlements = new Map();
   const watchedSessions = new Set();
@@ -35,6 +38,8 @@ export function createRuntimeAgentWorkQueue({
   }
   function forgetRuntimeQueuedWork(sessionId, taskId) {
     selectedModes.delete(taskId);
+    const held = parked.get(sessionId);
+    if (held?.delete(taskId) && !held.size) parked.delete(sessionId);
     const ids = queuedBySession.get(sessionId);
     if (!ids) return;
     ids.delete(taskId); if (!ids.size) queuedBySession.delete(sessionId);
@@ -140,6 +145,28 @@ export function createRuntimeAgentWorkQueue({
   // orders database projections and is never awaited to start the next Provider turn.
   const liveSessions = new Map();
   const physicalRoutes = new Map();
+  const logicalLanes = new Map();
+
+  // A validated stop frame can race the terminal before the asynchronous
+  // authorization / receipt lookup finishes. Temporarily reserve ONLY the
+  // matching head. No queue mutation is authorized by this observation.
+  function holdLiveInterrupt(sessionId, expectedTurnId, expectedBindingId) {
+    const lane = liveSessions.get(sessionId) ?? logicalLanes.get(sessionId);
+    const current = lane?.current;
+    if (!current?.turnId || (expectedTurnId && current.turnId !== expectedTurnId)
+        || (expectedBindingId && current.reference.bindingId !== expectedBindingId)) return null;
+    const {logicalSessionId, bindingId, routingVersion, providerId, providerSessionId} = current.reference;
+    const target = { sessionId: lane.sessionId, logicalSessionId, bindingId, routingVersion,
+      providerId, providerSessionId, turnId: current.turnId };
+    lane.holds++;
+    let released = false;
+    return { target, finished: () => lane.current !== current, release() {
+      if (released) return;
+      released = true;
+      if (--lane.holds === 0 && !lane.current && !lane.waitingForPrior && liveSessions.get(lane.sessionId) === lane)
+        advanceLive(lane, lane.tail);
+    } };
+  }
   const routeKey = ref => JSON.stringify([ref.providerId, ref.providerSessionId]);
   const terminalStatus = new Map([["turn.completed", "completed"], ["turn.failed", "failed"], ["turn.cancelled", "cancelled"]]);
 
@@ -161,11 +188,14 @@ export function createRuntimeAgentWorkQueue({
     lane.current = null;
     lane.tail = persistence;
     persistence.catch(error => logError("agent-work.persist-live-turn", error, {sessionId:lane.sessionId}));
+    if (lane.holds || changingQueues.has(lane.sessionId) || lane.waiting[0]?.removing ||
+        (pausedQueues.has(lane.sessionId) && lane.waiting.length)) return;
     const next = lane.waiting.shift();
     if (next) startLive(lane, next);
     else persistence.finally(() => {
-      if (lane.current || lane.tail !== persistence) return;
+      if (lane.current || lane.waiting.length || lane.tail !== persistence || lane.holds || changingQueues.has(lane.sessionId)) return;
       liveSessions.delete(lane.sessionId);
+      if (logicalLanes.get(lane.logicalSessionId) === lane) logicalLanes.delete(lane.logicalSessionId);
       if (physicalRoutes.get(lane.key) === lane) physicalRoutes.delete(lane.key);
       if (queuedBySession.has(lane.sessionId)) scheduleAgentWorkDrain?.(lane.sessionId);
     }).catch(() => {});
@@ -181,9 +211,14 @@ export function createRuntimeAgentWorkQueue({
   }
 
   function startLive(lane, entry) {
+    if (lane.holds || pausedQueues.has(lane.sessionId) || changingQueues.has(lane.sessionId) || entry.removing) {
+      lane.waiting.unshift(entry);
+      return;
+    }
     lane.current = entry;
     const {input, reference, assertBindingCurrent, ordinaryDispatch} = entry;
     const startedAt = new Date().toISOString();
+    entry.onStart?.(startedAt);
     const claimed = {...entry.task, status:"running", startedAt,
       source:{...entry.task.source, runtimeDispatchAttempted:true}};
     const delivery = {deliveryId:input.deliveryId, sessionId:lane.sessionId, bindingId:reference.bindingId,
@@ -220,29 +255,96 @@ export function createRuntimeAgentWorkQueue({
     });
   }
 
+  // Pause and cancellation linearize with lane.current before the first
+  // await. A pending cancellation holds its place so a failed cancellation
+  // cannot move the head behind its successor.
+  const changingQueues = new Map(), pausedQueues = new Set();
+  let switchRevision = 0;
+  async function pauseForUserInterrupt(target, live) {
+    const { sessionId, turnId, bindingId, routingVersion, providerSessionId, providerId } = target;
+    return setMessageQueuePaused(sessionId, true, null,
+      { turnId, bindingId, routingVersion, providerSessionId, providerId, live });
+  }
+  async function setMessageQueuePaused(sessionId, paused, generation, stop = null) {
+    while (changingQueues.has(sessionId)) await changingQueues.get(sessionId);
+    const gate = Promise.withResolvers();
+    changingQueues.set(sessionId, gate.promise);
+    switchRevision++;
+    let lane = liveSessions.get(sessionId);
+    try {
+      if (stop && lane?.current && (lane.current.turnId !== stop.turnId
+          || lane.current.reference.bindingId !== stop.bindingId)) {
+        throw Object.assign(new Error("A different turn already owns the session."),
+          {code: "SESSION_INTERRUPT_TARGET_CHANGED", statusCode: 409});
+      }
+      if (lane) {
+        // A live start which already owns the lane must project before the
+        // writer releases reservations. Its Provider turn keeps running.
+        await Promise.allSettled([lane.current?.projection, ...lane.waiting.map(entry => entry.projection)]);
+      }
+      let state;
+      let uncertainStop;
+      try { state = await store.setMessageQueuePaused(sessionId, paused, generation, stop); }
+      catch (error) {
+        if (error.outcome !== "unknown" && !error.committed) throw error;
+        // Reconcile a lost acknowledgement without repeating the write.
+        pausedQueues.add(sessionId);
+        state = await store.readMessageQueue(sessionId);
+        // A pre-existing pause does not prove that this exact target was
+        // validated. Reconcile the gate but never interrupt on a lost write.
+        if (stop) uncertainStop = error;
+      }
+      if (state.paused) {
+        pausedQueues.add(sessionId);
+        for (const entry of lane?.waiting.splice(0) ?? [])
+          registerRuntimeQueuedWork(sessionId, entry.task.taskId, entry.superAgentEnabled);
+      } else {
+        pausedQueues.delete(sessionId);
+        for (const id of parked.get(sessionId) ?? []) registerRuntimeQueuedWork(sessionId, id);
+        parked.delete(sessionId);
+      }
+      if (uncertainStop) throw uncertainStop;
+      return state;
+    } finally {
+      switchRevision++;
+      changingQueues.delete(sessionId);
+      gate.resolve();
+      if (lane && !lane.current && liveSessions.get(sessionId) === lane) {
+        if (!lane.waiting.length) lane.waitingForPrior = false;
+        if (!lane.waitingForPrior) advanceLive(lane, lane.tail);
+      }
+      scheduleAgentWorkDrain?.(sessionId);
+    }
+  }
+
   async function withLiveQueueRemoval(sessionId, taskId, remove) {
     const lane = liveSessions.get(sessionId);
-    if (lane?.current?.task.taskId === taskId)
-      throw Object.assign(new Error("This message has already started dispatch."), {code:"SESSION_BUSY"});
-    const index = lane?.waiting.findIndex(entry => entry.task.taskId === taskId) ?? -1;
-    if (index < 0) return remove();
-    const [entry] = lane.waiting.splice(index, 1);
+    const entry = lane?.waiting.find(item => item.task.taskId === taskId);
+    if (lane?.current?.task.taskId === taskId || entry?.removing)
+      throw Object.assign(new Error("This message is no longer available."), {code:"SESSION_BUSY"});
+    if (!entry) return remove();
+    entry.removing = true;
+    let release = false;
     try {
       await entry.projection;
-      return await remove();
+      const result = await remove();
+      release = true;
+      return result;
     } catch (error) {
-      // Restore only an unambiguous rejection. A lost cancellation acknowledgement
-      // must never cause a message which may have been cancelled to be sent.
-      if (error.outcome !== "unknown" && !error.committed) {
-        const owner = liveSessions.get(sessionId) ?? lane;
-        if (!liveSessions.has(sessionId)) {
-          liveSessions.set(sessionId, owner);
-          physicalRoutes.set(owner.key, owner);
-        }
-        if (owner.current || owner.waitingForPrior) owner.waiting.splice(index, 0, entry);
-        else startLive(owner, entry);
+      release = error.outcome === "unknown" || error.committed;
+      if (release) {
+        // Never replay an uncertain cancellation. Only a proven queued row
+        // may be handed back to the transactional dispatcher.
+        if (await store.releaseLiveQueuedMessage(sessionId, taskId))
+          registerRuntimeQueuedWork(sessionId, taskId, entry.superAgentEnabled);
       }
       throw error;
+    } finally {
+      entry.removing = false;
+      const index = lane.waiting.indexOf(entry);
+      if (release && index >= 0) lane.waiting.splice(index, 1);
+      if (liveSessions.get(sessionId) === lane && !lane.current && !lane.waitingForPrior)
+        advanceLive(lane, lane.tail);
     }
   }
 
@@ -272,14 +374,21 @@ export function createRuntimeAgentWorkQueue({
     await Promise.allSettled(writes);
   }
 
-  async function admitActiveUserMessage(input, reference, assertBindingCurrent, superAgentEnabled, onScheduled, ordinaryDispatch) {
+  async function admitActiveUserMessage(input, reference, assertBindingCurrent, superAgentEnabled, onScheduled, ordinaryDispatch, onStart) {
     const scheduled = write => {
       onScheduled?.();
       return write;
     };
     const session = reference.metadata.session;
     const sessionId = session.id;
+    while (changingQueues.has(sessionId)) await changingQueues.get(sessionId);
+    if (pausedQueues.has(sessionId) && isUserConversation({kind:"user", source:input.source}))
+      return scheduled(store.admitUserMessage(input, { requireBoundRole: true }));
     let lane = liveSessions.get(sessionId);
+    // Released live reservations are now owned by the transactional drain.
+    // A fresh fast send cannot overtake them while the prior turn finishes.
+    if (ordinaryDispatch && queuedBySession.has(sessionId) && !lane?.waitingForPrior)
+      return scheduled(store.admitUserMessage(input, { requireBoundRole: true }));
     if (ordinaryDispatch && lane && lane.key !== routeKey(reference))
       throw Object.assign(new Error("Previous Session binding still has live work."), {code:"SESSION_BINDING_CHANGED", dispatchState:"not_sent"});
     if (ordinaryDispatch) {
@@ -287,16 +396,18 @@ export function createRuntimeAgentWorkQueue({
       if (!lane) {
         const waitingForPrior = ordinaryDispatch.busy || draining.has(sessionId) || queuedBySession.has(sessionId)
           || watchedSessions.has(sessionId) || pendingSettlements.has(sessionId);
-        lane = {sessionId, key:routeKey(reference), current:null, waiting:[], waitingForPrior, tail:Promise.resolve()};
+        lane = {sessionId, logicalSessionId:reference.logicalSessionId, holds:0,
+          key:routeKey(reference), current:null, waiting:[], waitingForPrior, tail:Promise.resolve()};
         liveSessions.set(sessionId, lane);
+        if (lane.logicalSessionId) logicalLanes.set(lane.logicalSessionId, lane);
         physicalRoutes.set(lane.key, lane);
       }
       const {clientReceipt, ...source} = input.source;
-      const queued = Boolean(lane.current || lane.waitingForPrior);
+      const queued = Boolean(lane.current || lane.holds || lane.waitingForPrior || lane.waiting.length);
       const task = {kind:"user", sessionId, taskId:input.messageId, agentId:input.agentId,
         status:queued ? "queued" : "running", createdAt:input.createdAt, text:input.text, source};
       const entry = {input, reference, assertBindingCurrent, ordinaryDispatch, superAgentEnabled,
-        task, queued, earlyEnds:new Map()};
+        task, queued, onStart, earlyEnds:new Map()};
       if (queued) {
         entry.projection = persistLiveAdmission({...input, source:{...input.source, liveDispatchReserved:true}}, {requireBoundRole:true});
         entry.projection.catch(error => logError("agent-work.persist-queued-admission", error, {sessionId,taskId:task.taskId}));
@@ -321,11 +432,13 @@ export function createRuntimeAgentWorkQueue({
     try {
       const task = { kind: "user", sessionId, taskId: input.messageId, agentId: input.agentId, source: input.source, text: input.text };
       const host = await hostDecision(task, { session });
-      if (!host.allowed) return await scheduled(store.admitUserMessage(input, { requireBoundRole: true }));
+      if (!host.allowed || changingQueues.has(sessionId) || pausedQueues.has(sessionId))
+        return await scheduled(store.admitUserMessage(input, { requireBoundRole: true }));
       const admitted = await scheduled(store.command("admitUserMessage",
         [input, { claimIdle: true, supportsNoTools: host.supportsNoTools === true }]));
       if (admitted.inserted && admitted.task.status === "running") {
         const { task, delivery, directUserIntentContext } = admitted;
+        onStart?.(task.startedAt);
         dispatch = dispatchClaimed(task, null, { reference, delivery, directUserIntentContext, superAgentEnabled,
           assertBindingCurrent }).catch(error => logError("agent-work.active-dispatch", error, { sessionId, taskId: task.taskId }));
       }
@@ -363,7 +476,26 @@ export function createRuntimeAgentWorkQueue({
   async function drain(sessionId) {
     const pending = pendingSettlements.get(sessionId);
     if (pending) { await settleFailure(sessionId, pending); return; }
+    const observedSwitch = switchRevision;
     let state = await snapshot(sessionId);
+    if (state.queuePaused && observedSwitch === switchRevision && !changingQueues.has(sessionId))
+      pausedQueues.add(sessionId);
+    if (state.queuePaused || pausedQueues.has(sessionId) || changingQueues.has(sessionId)) {
+      const active = queuedBySession.get(sessionId);
+      state.queued = state.queued.filter(task => {
+        if (!isUserConversation(task)) return true;
+        // Never park from an old read that may have raced Resume.
+        if (pausedQueues.has(sessionId) && active?.delete(task.taskId)) {
+          if (!parked.has(sessionId)) parked.set(sessionId, new Set());
+          parked.get(sessionId).add(task.taskId);
+        }
+        return false;
+      });
+      if (active && !active.size) queuedBySession.delete(sessionId);
+    } else if (state.queueHead) {
+      state.queued = state.queued.filter(task => !task.source?.deliveryId || !isUserConversation(task)
+        || task.taskId === state.queueHead);
+    }
     if (state.running) {
       if (awaitingDispatchReceipt(state.running) && !state.terminal && !state.receiptTurnId) {
         await wait(state, dispatchBlocked('PREVIOUS_MESSAGE_RECEIPT_PENDING', 'waiting', '上一条消息的投递结果未知，可在原消息上结束等待。'));
@@ -393,9 +525,7 @@ export function createRuntimeAgentWorkQueue({
           return;
         }
         lane.waitingForPrior = false;
-        const next = lane.waiting.shift();
-        if (next) startLive(lane, next);
-        else advanceLive(lane, lane.tail);
+        advanceLive(lane, lane.tail);
         return;
       }
     }
@@ -403,6 +533,7 @@ export function createRuntimeAgentWorkQueue({
     let next = null, claimed = null, host;
     for (const candidate of state.queued) {
       host = await hostDecision(candidate, state);
+      if (isUserConversation(candidate) && (changingQueues.has(sessionId) || pausedQueues.has(sessionId))) continue;
       if (host.allowed && candidate.kind === "user" && state.logical?.activeBinding?.state === "active"
           && !state.logical.archived && !state.session.archived && hasDispatchContext
           && !hasDispatchContext({ sessionId, bindingId: state.logical.activeBinding.bindingId, routingVersion: state.logical.routingVersion })) {
@@ -445,6 +576,7 @@ export function createRuntimeAgentWorkQueue({
       if (timer) { clearTimeout(timer); timers.delete(sessionId); }
       host = await hostDecision(next, state);
       if (!host.allowed) { await block(next, host); return; }
+      if (isUserConversation(next) && (changingQueues.has(sessionId) || pausedQueues.has(sessionId))) return;
       claimed = await store.claimRuntimeQueueOperation(next, host.supportsNoTools === true);
       if (!claimed) return;
       watchedSessions.add(sessionId);
@@ -457,6 +589,8 @@ export function createRuntimeAgentWorkQueue({
         catch { /* The acknowledged claim is released below without dispatch. */ }
       }
       host = await hostDecision(claimed, state);
+      if (isUserConversation(claimed) && (changingQueues.has(sessionId) || pausedQueues.has(sessionId)))
+        host = dispatchBlocked("MESSAGE_QUEUE_PAUSED", "paused");
       const prepared = await store.prepareRuntimeQueueDispatch(claimed, { observedRun: state.runIdentity,
         reconciledIdle: idle, hostDecision: host, supportsNoTools: host.supportsNoTools === true });
       if (!prepared?.prepared) {
@@ -551,6 +685,6 @@ export function createRuntimeAgentWorkQueue({
     await Promise.all([drains, discoveryFlight]);
     await Promise.all(sessions().map(drainAgentWork));
   }
-  return { contextPublished, admitActiveUserMessage, receiveLiveProviderEvent, withLiveQueueRemoval, releaseLiveReceiptWait, closeLiveWrites, flushLiveWrites, registerRuntimeQueuedWork, forgetRuntimeQueuedWork, moveRuntimeQueuedWork,
+  return { contextPublished, holdLiveInterrupt, pauseForUserInterrupt, setMessageQueuePaused, admitActiveUserMessage, receiveLiveProviderEvent, withLiveQueueRemoval, releaseLiveReceiptWait, closeLiveWrites, flushLiveWrites, registerRuntimeQueuedWork, forgetRuntimeQueuedWork, moveRuntimeQueuedWork,
     runtimeQueuePosition, drainAgentWork, tickAgentWorkQueue };
 }

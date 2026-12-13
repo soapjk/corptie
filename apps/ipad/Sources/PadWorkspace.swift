@@ -698,6 +698,7 @@ final class PadWorkspace {
     var syncActiveTurnID: String?
     var syncStoppingTurnID: String?
     var syncPageRevision: String?
+    private(set) var messageQueue = ClientMessageQueueState(sessionID: "")
     @ObservationIgnored var syncHandle: SessionHandle?
 
     var selection: String? {
@@ -954,24 +955,13 @@ final class PadWorkspace {
     }
 
     func acknowledgeOutgoing(localID: String, messageID: String, sessionID: String) {
-        // Historical journal entries and duplicate ACKs must not reproject a
-        // long timeline when there is no corresponding local placeholder.
-        guard let index = outgoingMessages[sessionID]?.firstIndex(where: { $0.id == localID }) else { return }
-        var items = outgoingMessages[sessionID]!
-        let item = items[index]
-        outgoingStates.removeValue(forKey: localID)
-        if hasAuthoritativeMessage(messageID, sessionID: sessionID)
-            || items.enumerated().contains(where: { $0.offset != index && $0.element.id == messageID }) {
-            items.remove(at: index)
-        } else {
-            // Receipt identity changes must not move an earlier instruction
-            // behind later locally queued instructions.
-            items[index] = ClientMessage(id: messageID, text: item.text, submissionState: .waiting, createdAt: item.createdAt)
-            outgoingStates[messageID] = "后端已接收"
+        // An ACK retires the local failure/unknown row even if the server
+        // keeps this message queued or it is cancelled before dispatch.
+        for id in [localID, messageID] where outgoingStates[id] != nil {
+            outgoingStates.removeValue(forKey: id)
         }
-        if outgoingMessages[sessionID] != items { outgoingMessages[sessionID] = items }
-        reconcileAuthoritativeOutgoing()
-        refreshDisplayEntries()
+        guard outgoingMessages[sessionID]?.contains(where: { $0.id == localID || $0.id == messageID }) == true else { return }
+        outgoingMessages[sessionID]?.removeAll { $0.id == localID || $0.id == messageID }
     }
 
     private static func sameDisplayedTail(_ lhs: ConversationEntry<ClientMessage>?,
@@ -1183,7 +1173,9 @@ final class PadWorkspace {
     }
     var capabilityRefreshRevision = 0
     var refreshingCapabilities = false
-    var stopSubmissionInFlight = false
+    var stoppingSessions = Set<String>()
+    var stopSubmissionInFlight: Bool { selection.map { stoppingSessions.contains($0) } ?? false }
+    @ObservationIgnored var deferredStopDeliveries = Set<String>()
     @ObservationIgnored var capabilityRequestToken: UUID?
     @ObservationIgnored var capabilityRequestKey: String?
     @ObservationIgnored var verifiedCapabilityKey: String?
@@ -1328,6 +1320,7 @@ final class PadWorkspace {
                 || sessionIDByTaskID[task.id] == sessionID
                 || normalizedSessionID(sessionIDByTaskID[task.id] ?? "") == normalized
                 || (task.logicalSessionId != nil && session?.logicalSessionId == task.logicalSessionId)
+                || (task.currentSessionId == sessionID && activitySession(for: task)?.id == sessionID)
             if matches {
                 latestSessionActivityByTask[task.id] = max(latestSessionActivityByTask[task.id] ?? "", timestamp)
                 latestSessionActivityByProject[task.projectId] = max(latestSessionActivityByProject[task.projectId] ?? "", timestamp)
@@ -1454,6 +1447,13 @@ final class PadWorkspace {
                 conversationNotice = update.status == .removed ? "无法访问该会话" : "请重新连接账户"
                 break
             }
+            messageQueue.receive(update)
+            if update.onlyQueueChanged(after: syncPageRevision), update.before == before,
+               update.stoppingTurnID == syncStoppingTurnID {
+                syncPageRevision = update.revision
+                lastTimelineRevision = update.revision.flatMap(Int.init)
+                continue
+            }
             if applyVisibleTextChange(update) { continue }
             do {
                 let page = try await Task.detached(priority: .userInitiated) {
@@ -1529,6 +1529,7 @@ final class PadWorkspace {
     }
 
     func selectSession(from oldID: String?, to newID: String?) {
+        messageQueue = ClientMessageQueueState(sessionID: newID ?? "")
         syncTurn = nil
         syncExecutionStatus = nil
         syncActivity = nil
@@ -1846,6 +1847,25 @@ final class PadWorkspace {
         }
     }
 
+    /// Use separate namespaces here. detailSession accepts either kind of
+    /// reference for navigation, which would let a row ID mask a logical ID.
+    private func activitySession(for task: ClientTask) -> ClientSession? {
+        guard let binding = TaskActivityBinding(taskID: task.id, projectID: task.projectId,
+            logicalSessionID: task.logicalSessionId, currentSessionID: task.currentSessionId,
+            archived: task.archived, lifecycleState: task.lifecycleState, purpose: task.sessionPurpose)
+        else { return nil }
+        let session: ClientSession?
+        switch binding.key {
+        case .logical(let id): session = logicalSessionAliases[id].flatMap { sessionsByID[$0] }
+        case .row(let id): session = sessionsByID[id]
+        }
+        guard let session,
+              binding.matches(taskID: session.taskId, projectID: session.projectId, kind: session.sessionKind,
+                              purpose: session.sessionPurpose, archived: session.archived,
+                              lifecycleState: session.lifecycleState) else { return nil }
+        return session
+    }
+
     func rebuildGroups() {
         // The desktop outline hides archived Tasks (`archived != true`) and completed Tasks (`lifecycleState != "done"`).
         // Also filter tasks whose bound currentSessionId is known unavailable (session was archived by effectiveSessionArchivedSQL).
@@ -1866,8 +1886,6 @@ final class PadWorkspace {
         var activity: [String: TaskSessionActivity] = [:]
         var resolvedSessionIDs: [String: String] = [:]
         var processing: Set<String> = []
-        // Device inventory contains only live Sessions. Index once, never scan per rendered row.
-        var latestByTask: [String: ClientSession] = [:]
         var latestByProject: [String: String] = [:]
         var latestActivityByTask: [String: String] = [:]
         for session in sessions {
@@ -1882,12 +1900,9 @@ final class PadWorkspace {
                     latestActivityByTask[taskID] = max(latestActivityByTask[taskID] ?? "", messageAt)
                 }
             }
-            guard let taskID = session.taskId else { continue }
-            if latestByTask[taskID].map({ $0.updatedAt < session.updatedAt }) ?? true {
-                latestByTask[taskID] = session
-            }
         }
         for task in tasks {
+            // A display-only row match must never populate navigation targets.
             let bindingID = task.logicalSessionId?.trimmingCharacters(in: .whitespacesAndNewlines)
             let bound = bindingID.flatMap { detailSession($0) }
             if let sessionID = bound?.id ?? bindingID, !sessionID.isEmpty {
@@ -1902,10 +1917,10 @@ final class PadWorkspace {
             if let taskActivity = latestActivityByTask[task.id], !taskActivity.isEmpty {
                 latestByProject[task.projectId] = max(latestByProject[task.projectId] ?? "", taskActivity)
             }
-            let status = bound?.executionStatus ?? task.executionStatus
-            execution[task.id] = status
-            let resolved = TaskSessionActivity.resolve(hasBinding: bindingID?.isEmpty == false || bound != nil,
-                sessionExecutionStatus: bound?.executionStatus, taskExecutionStatus: task.executionStatus)
+            let current = activitySession(for: task)
+            execution[task.id] = current?.executionStatus ?? task.executionStatus
+            let resolved = TaskSessionActivity.resolve(hasBinding: current != nil,
+                sessionExecutionStatus: current?.executionStatus, taskExecutionStatus: task.executionStatus)
             activity[task.id] = resolved
             if resolved == .processing {
                 processing.insert(task.projectId)
@@ -2109,6 +2124,7 @@ final class PadWorkspace {
     }
 
     func clearSelectionState() {
+        messageQueue = ClientMessageQueueState(sessionID: selection ?? "")
         syncTurn = nil
         syncExecutionStatus = nil
         syncActivity = nil

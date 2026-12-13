@@ -575,6 +575,11 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
     rawMetadataJSON: source.syncCommandId ? JSON.stringify({commandId:source.syncCommandId,clientMessageId:source.syncClientMessageId}) : null
   };
   let announced = false;
+  const onStart = startedAt => {
+    if (!announced) return;
+    publishSessionItem?.(session.id, { ...liveItem, createdAt: startedAt ?? liveItem.createdAt,
+      status: "dispatching", userMessageStatus: "preparing" });
+  };
   const prepared = active && freshIntent && mode !== true && reference.ordinaryDispatch;
   const current = () => prepared && store.ordinaryMessageEpoch(reference) === prepared.epoch;
   const ordinary = prepared && current() ? prepared : null;
@@ -584,7 +589,6 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
     const replay = previous?.record || (!receipt && source.messageId && await store.getMessageDelivery(deliveryId));
     if (!replay && !previous?.commandConflict && !previous?.deleted) {
       assertDeviceGrantCurrent(source);
-      publishSessionItem?.(session.id, liveItem);
       announced = true;
     }
   }
@@ -595,7 +599,7 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
       created = await admitActiveUserMessage(admission, reference, () => {
         store.assertOrdinarySendAllowed?.(reference);
         guard();
-      }, mode, onScheduled, ordinary);
+      }, mode, onScheduled, ordinary, onStart);
     } else {
       const write = store.admitUserMessage(admission);
       onScheduled?.();

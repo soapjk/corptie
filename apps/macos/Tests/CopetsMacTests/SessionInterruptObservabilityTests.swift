@@ -32,6 +32,27 @@ struct SessionInterruptObservabilityTests {
         #expect(!requests.contains(next))
     }
 
+    @MainActor @Test
+    func stopClickFencesDisplayedAndLogicalMessageIDsBeforeConnectionLookup() async throws {
+        var session = TaskSession(id: "stop-session", title: "s", agent: "Fixture", roleId: nil,
+            status: .running, progress: 0, summary: "", suggestedOptions: nil, suggestedPrompt: nil,
+            activityStatus: nil, updatedAt: "", accent: .cyan, archived: false, pinned: false,
+            sortOrder: 0, capabilities: nil, external: nil)
+        session.logicalSessionId = "stop-logical"
+        session.executionTurn = try JSONDecoder().decode(ConversationExecutionTurn.self,
+            from: Data(#"{"turnId":"A","bindingId":"b","status":"running"}"#.utf8))
+        let request = try #require(DesktopSessionSync.beginStop(session, surface: .taskDetailExecutionControl))
+        #expect(DesktopSessionSync.stopPending(in: session.id))
+        #expect(DesktopSessionSync.stopPending(in: "stop-logical"))
+        #expect(!DesktopSessionSync.stopPending(in: "another"))
+        #expect(DesktopSessionSync.beginStop(session, surface: .sessionDetailComposerControl) == nil)
+        let switched = SessionSyncClient(connect: { throw CancellationError() }, history: { _, _ in throw CancellationError() })
+        do { _ = try await switched.stop(request); Issue.record("A different connection used the old stop") }
+        catch is CancellationError {}
+        #expect(!DesktopSessionSync.stopPending(in: session.id))
+        #expect(!DesktopSessionSync.stopPending(in: "stop-logical"))
+    }
+
     @Test
     func interruptRequestEncodesExactClientInteractionSource() throws {
         let source = SessionInterruptSource.userAction(
