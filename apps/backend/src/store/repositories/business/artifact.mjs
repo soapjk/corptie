@@ -1,3 +1,13 @@
+// Reuse the same reverse ownership check when an authenticated Worker
+// commits a file, prepares a pinned image or admits it to the queue.
+export const attachmentWorkerJoin = `LEFT JOIN tasks attachment_worker
+  ON attachment_worker.id=s.task_id AND attachment_worker.current_session_id=s.id
+  AND attachment_worker.project_id=s.project_id AND attachment_worker.archived=0
+  AND attachment_worker.deletion_status IS NULL`;
+export const attachmentWorkerCurrent = `(s.session_kind<>'worker' OR (
+  (l.role_id IS NULL OR l.role_id=s.agent_id)
+  AND ((s.task_id IS NULL AND l.historical_task_id IS NULL) OR attachment_worker.id IS NOT NULL)))`;
+
 export function createArtifactRecords(store) {
   return {
     // One transactional check after preparing an attachment. A retired
@@ -5,14 +15,15 @@ export function createArtifactRecords(store) {
     // must not obtain a receipt for the prepared file.
     currentWorkerBinding(logicalSessionId) {
       return store.selectOne(`SELECT l.legacy_session_id AS historicalSessionId, l.routing_version AS routingVersion,
-        b.binding_id AS bindingId,b.permission_snapshot_json AS permissionSnapshotJson,
+        l.ownership_revision AS ownershipRevision,b.binding_id AS bindingId,b.permission_snapshot_json AS permissionSnapshotJson,
         COALESCE(l.project_id,s.project_id) AS projectId,COALESCE(l.historical_task_id,s.task_id) AS taskId,
-        l.historical_parent_task_id AS parentTaskId,COALESCE(l.role_id,s.agent_id) AS agentId
-        FROM logical_sessions l JOIN sessions s ON s.id=l.legacy_session_id
+        attachment_worker.parent_task_id AS parentTaskId,COALESCE(l.role_id,s.agent_id) AS agentId
+        FROM logical_sessions l JOIN sessions s ON s.id=l.legacy_session_id AND s.session_kind='worker'
+        ${attachmentWorkerJoin}
         JOIN provider_thread_bindings b ON b.provider_thread_id=l.active_thread_id
           AND b.logical_session_id=l.logical_session_id AND b.routing_version=l.routing_version AND b.state='active'
         WHERE l.logical_session_id=? AND l.deleted_at IS NULL AND s.deleted_at IS NULL
-          AND l.archived=0 AND s.archived=0 AND l.transition_state IS NULL
+          AND l.archived=0 AND s.archived=0 AND l.transition_state IS NULL AND ${attachmentWorkerCurrent}
           AND (l.project_id IS NULL OR (l.project_id=s.project_id AND l.session_kind='worker'))
           AND (l.historical_task_id IS NULL OR s.task_id IS NULL OR s.task_id=l.historical_task_id)
           AND NOT EXISTS(SELECT 1 FROM coordination_shadow_sessions sh WHERE sh.shadow_session_id=l.logical_session_id)

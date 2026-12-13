@@ -552,7 +552,7 @@ test("Task creation validates Workspace file authority and returns durable file 
   }
 });
 
-test("same-Project Project Sessions discover private Task Artifacts as read-only while explicit References remain fixed", async () => {
+for (const scope of ["task", "session"]) test(`same-Project workers need an explicit read-only grant for private ${scope} attachments`, async () => {
   const f = await fixture();
   try {
     const agentA = f.store.createAgent({ id: "agent:share-a", name: "Share A", role: "independentContributor" });
@@ -583,6 +583,9 @@ test("same-Project Project Sessions discover private Task Artifacts as read-only
     f.store.db.run("UPDATE tasks SET current_session_id=? WHERE id=?", ["provider:share-a", projectA.id]);
     f.store.db.run("UPDATE tasks SET current_session_id=? WHERE id=?", ["provider:share-b", projectB.id]);
     f.store.db.run("UPDATE tasks SET current_session_id=? WHERE id=?", ["provider:share-unrelated", unrelated.id]);
+    // Cover both legacy routes and routes already carrying canonical ownership.
+    f.store.db.run(`UPDATE logical_sessions SET project_id=?,session_kind=?,resource_id=NULL
+      WHERE legacy_session_id LIKE 'provider:share-%'`, scope === "task" ? [null, "assistantChat"] : [project.id, "worker"]);
     const contextA = { actorId: agentA.agentId, sessionId: "provider:share-a", projectId: project.id, taskId: projectA.id };
     const contextB = { actorId: agentB.agentId, sessionId: "provider:share-b", projectId: project.id, taskId: projectB.id };
     const contextU = { actorId: agentU.agentId, sessionId: "provider:share-unrelated", projectId: project.id, taskId: unrelated.id };
@@ -590,22 +593,18 @@ test("same-Project Project Sessions discover private Task Artifacts as read-only
       title: "A contract", content: "read-only from A", idempotencyKey: "artifact:a"
     });
     assert.equal(f.store.listArtifactReferences({ artifactId: artifactA.artifactId, taskId: projectB.id }).length, 0);
-    assert.equal(
-      (await readPinnedArtifact(f.artifactService, contextB, artifactA, artifactA.references[0])).content,
-      "read-only from A"
-    );
-    assert.equal((await f.artifactService.list(contextB)).find((artifact) => artifact.artifactId === artifactA.artifactId)?.access.write, false);
-    assert.equal((await f.artifactService.search(contextB, "A contract")).results.length, 1);
-    assert.equal(
-      (await readPinnedArtifact(f.artifactService, contextU, artifactA, artifactA.references[0])).content,
-      "read-only from A"
-    );
+    assert.equal(artifactA.scope, scope);
+    const denied = { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" };
+    for (const context of [contextB, contextU])
+      await assert.rejects(readPinnedArtifact(f.artifactService, context, artifactA, artifactA.references[0]), denied);
+    assert.equal((await f.artifactService.list(contextB)).some(artifact => artifact.artifactId === artifactA.artifactId), false);
+    assert.equal((await f.artifactService.search(contextB, "A contract")).results.length, 0);
     const artifactAVersion = artifactA.versions[0];
-    assert.equal((await f.artifactService.get(contextU, artifactA.artifactId, {
+    await assert.rejects(f.artifactService.get(contextU, artifactA.artifactId, {
       version: artifactAVersion.version,
       contentHash: artifactAVersion.contentHash,
       turnExecutionId: `collaboration-artifact-turn:${++collaborationArtifactTurn}`
-    })).content, "read-only from A");
+    }), denied);
     const sharedA = (await f.service.shareArtifact({ sessionId: "provider:share-a" }, agentA.agentId, {
       taskId: projectB.id, artifactId: artifactA.artifactId,
       relation: "handoff", required: true, versionPolicy: "fixed"
@@ -614,6 +613,7 @@ test("same-Project Project Sessions discover private Task Artifacts as read-only
     assert.equal(sharedA.reference.taskId, projectB.id);
     assert.equal(sharedA.reference.pinnedVersion, 1);
     assert.equal((await readPinnedArtifact(f.artifactService, contextB, artifactA, sharedA.reference)).content, "read-only from A");
+    await assert.rejects(readPinnedArtifact(f.artifactService, contextU, artifactA, sharedA.reference), denied);
     const replay = (await f.service.shareArtifact({ sessionId: "provider:share-a" }, agentA.agentId, {
       taskId: projectB.id, artifactId: artifactA.artifactId,
       relation: "handoff", required: true, versionPolicy: "fixed"
@@ -622,7 +622,7 @@ test("same-Project Project Sessions discover private Task Artifacts as read-only
     assert.equal(f.store.listArtifactReferences({ artifactId: artifactA.artifactId, taskId: projectB.id }).length, 1);
     await assert.rejects(() => f.artifactService.publishVersion(contextB, artifactA.artifactId, {
       content: "recipient mutation"
-    }), { code: "ARTIFACT_PRIVATE_PUBLISH_FORBIDDEN" });
+    }), { code: scope === "task" ? "ARTIFACT_PRIVATE_PUBLISH_FORBIDDEN" : "ARTIFACT_NOT_FOUND" });
     (await assert.rejects(async () => (await f.service.shareArtifact({ sessionId: "provider:share-b" }, agentB.agentId, {
       taskId: projectA.id, artifactId: artifactA.artifactId
     })), { code: "ARTIFACT_RESHARE_FORBIDDEN" }));
@@ -633,10 +633,7 @@ test("same-Project Project Sessions discover private Task Artifacts as read-only
     const artifactB = await f.artifactService.create(contextB, {
       title: "B evidence", content: "read-only from B", idempotencyKey: "artifact:b"
     });
-    assert.equal(
-      (await readPinnedArtifact(f.artifactService, contextA, artifactB, artifactB.references[0])).content,
-      "read-only from B"
-    );
+    await assert.rejects(readPinnedArtifact(f.artifactService, contextA, artifactB, artifactB.references[0]), denied);
     f.store.removeTaskDependency(projectB.id, projectA.id);
     assert.equal((await readPinnedArtifact(f.artifactService, contextB, artifactB, artifactB.references[0])).content, "read-only from B");
   } finally {

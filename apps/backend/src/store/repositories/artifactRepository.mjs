@@ -1,5 +1,6 @@
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 import { parseJson } from "../storedJson.mjs";
+import { attachmentWorkerCurrent, attachmentWorkerJoin } from "./business/artifact.mjs";
 
 // The application service owns cross-record transactions via CorptieStore.
 // This repository never opens a separate connection or commits caller work.
@@ -395,11 +396,18 @@ export class ArtifactRepository {
   }
 
   getArtifactWorkerPublishOperation(actorScopeId, idempotencyKey, logicalSessionId = null) {
-    return this.selectOne(
+    const operation = this.selectOne(
       `SELECT * FROM ${logicalSessionId ? 'artifact_session_publish_operations' : 'artifact_worker_publish_operations'}
-       WHERE actor_scope_id = ? AND idempotency_key = ?`,
-      [actorScopeId, idempotencyKey]
+       WHERE actor_scope_id = ? AND idempotency_key = ?${logicalSessionId ? " AND logical_session_id = ?" : ""}`,
+      [actorScopeId, idempotencyKey, ...(logicalSessionId ? [logicalSessionId] : [])]
     );
+    if (operation || !logicalSessionId) return operation;
+    const migrated = this.selectOne(`SELECT request_hash,receipt_json FROM artifact_ownership_operations
+      WHERE session_id=? AND idempotency_key=?`, ["artifact-publish:" + actorScopeId, idempotencyKey]);
+    if (!migrated) return null;
+    const receipt = JSON.parse(migrated.receipt_json);
+    if (receipt.logical_session_id !== logicalSessionId || !receipt.legacy_task_id) return null;
+    return { ...receipt, request_fingerprint: migrated.request_hash };
   }
 
   createArtifactWorkerPublishOperation(input) {
@@ -432,9 +440,11 @@ export class ArtifactRepository {
     const viewerJoin = viewer ? `JOIN sessions s ON s.id=? AND s.deleted_at IS NULL
       LEFT JOIN logical_sessions l ON l.legacy_session_id=s.id ${viewer.logicalSessionId ? "AND l.logical_session_id=?" : ""}
       LEFT JOIN provider_thread_bindings b ON b.provider_thread_id=l.active_thread_id AND b.logical_session_id=l.logical_session_id
-        AND b.state='active' AND b.routing_version=l.routing_version` : "";
+        AND b.state='active' AND b.routing_version=l.routing_version
+      ${viewer.forSubmission ? attachmentWorkerJoin : ""}` : "";
     const viewerGuard = viewer ? `AND l.deleted_at IS NULL AND (l.project_id IS NULL OR (l.project_id IS s.project_id AND l.session_kind=s.session_kind))
-      AND (l.historical_task_id IS NULL OR s.task_id IS NULL OR l.historical_task_id=s.task_id)` : "";
+      AND (l.historical_task_id IS NULL OR s.task_id IS NULL OR l.historical_task_id=s.task_id)
+      ${viewer.forSubmission ? "AND " + attachmentWorkerCurrent : ""}` : "";
     const viewerArgs = viewer ? [viewer.sessionId, ...(viewer.logicalSessionId ? [viewer.logicalSessionId] : [])] : [];
     const row = this.selectOne(`SELECT a.*, ${viewerFields}
       json_object('reference_id', r.reference_id, 'artifact_id', r.artifact_id,

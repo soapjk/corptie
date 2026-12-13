@@ -549,6 +549,14 @@ export class SessionCollaborationDatabaseService {
     if (scope.session.sessionKind === "worker" && target.id === scope.session.taskId) {
       throw coded("ARTIFACT_SHARE_TARGET_REQUIRED", "Choose another explicitly related Task as the read-only Artifact recipient.", 400);
     }
+    if (scope.session.sessionKind === "worker") {
+      const artifact = this.store.getArtifact(required(input.artifactId, "artifact_reference.artifact_id"));
+      const owned = artifact?.projectId === scope.session.projectId && (
+        artifact.scope === "task" && !!scope.session.taskId && artifact.boundTaskId === scope.session.taskId
+        || artifact.scope === "session" && artifact.boundSessionId === scope.session.id);
+      if (!owned) throw coded("ARTIFACT_RESHARE_FORBIDDEN",
+        "Only the owner may share a private attachment. A read-only grant cannot be re-shared.", 403);
+    }
     const prepared = this.#prepareArtifactReference(scope, {
       artifactId: input.artifactId,
       relation: input.relation,
@@ -556,14 +564,6 @@ export class SessionCollaborationDatabaseService {
       versionPolicy: input.versionPolicy,
       version: input.version
     });
-    const artifact = this.store.getArtifact(prepared.artifactId);
-    if (scope.session.sessionKind === "worker" && artifact?.boundTaskId !== scope.session.taskId) {
-      throw coded(
-        "ARTIFACT_RESHARE_FORBIDDEN",
-        "Worker Sessions may share only Artifacts owned by their current Task; received read-only Artifacts cannot be re-shared.",
-        403
-      );
-    }
     let reference;
     let idempotentReplay = false;
     this.store.runInTransaction(() => {

@@ -47,8 +47,20 @@ test("same Agent parallel Workers read project Artifacts but mutate only exact T
     store.updateAgent(agent.agentId, { currentSessionId: "session:a" });
     assert.equal((await service.get(context("a"), artifactA.artifactId, pinned(artifactA))).content, "a");
     assert.equal((await service.get(context("b"), artifactB.artifactId, pinned(artifactB))).content, "b");
-    assert.equal((await service.get(context("a"), artifactB.artifactId, pinned(artifactB))).content, "b");
-    assert.equal((await service.get(context("b"), artifactA.artifactId, pinned(artifactA))).content, "a");
+    const denied = { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" };
+    for (const [reader, peer] of [["a", artifactB], ["b", artifactA]]) {
+      const request = pinned(peer);
+      await assert.rejects(service.get(context(reader), peer.artifactId, request), denied);
+      await assert.rejects(service.get(context(reader), peer.artifactId, { ...request, referenceId: undefined }), denied);
+    }
+    const shared = await service.create(context("a"), {
+      title: "Project evidence", scope: "project", content: "shared", idempotencyKey: "project-evidence"
+    });
+    const request = pinned(shared);
+    await assert.rejects(service.get(context("b"), shared.artifactId, request), denied);
+    const page = await service.get(context("b"), shared.artifactId, { ...request, referenceId: undefined });
+    assert.equal(page.content, "shared");
+    assert.notEqual(page.referenceId, request.referenceId);
     await assert.rejects(() => service.updateMetadata(context("a"), artifactB.artifactId, { title: "forbidden" }), { code: "ARTIFACT_READ_ONLY" });
     await assert.rejects(() => service.updateMetadata(context("b"), artifactA.artifactId, { title: "forbidden" }), { code: "ARTIFACT_READ_ONLY" });
     store.updateAgent(agent.agentId, { currentSessionId: "session:b" });

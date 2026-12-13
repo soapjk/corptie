@@ -74,6 +74,8 @@ export class SessionOwnershipRepository {
       COALESCE(s.status,'idle') AS executionStatus,
       l.routing_version AS routingVersion,l.active_workspace_id AS activeWorkspaceId,
       l.archived,l.deleted_at AS deletedAt,b.binding_id AS bindingId,
+      l.project_id AS logicalProjectId,
+      b.routing_version AS bindingRoutingVersion,l.transition_state AS transitionState,
       b.provider_id AS providerId,b.provider_session_id AS providerSessionId,
       b.permission_snapshot_json AS permissionSnapshotJson
       ${management ? `,(SELECT json_group_array(json_object('id',a.agent_id,'name',a.name))

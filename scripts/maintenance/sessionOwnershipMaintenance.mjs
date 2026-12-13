@@ -4,6 +4,7 @@ import { backupSessionOwnershipDatabase, createSessionRecoveryCheckpoint,
   sessionOwnershipMeasurementConditions } from './sessionOwnershipRecovery.mjs';
 import { inspectSessionOwnershipCutover, sealLegacyTaskWrites } from '../../apps/backend/src/store/sessionOwnershipCutover.mjs';
 import { migrateSessionArtifactOwnership } from '../../apps/backend/src/store/sessionArtifactOwnershipMigration.mjs';
+import { migrateSessionArtifactPublishReceipts } from '../../apps/backend/src/store/sessionArtifactPublishMigration.mjs';
 
 // Application-owned maintenance lease must stop HTTP/tool writes, automation,
 // Provider ingress and every database writer before handing over the connection.
@@ -18,7 +19,7 @@ export async function prepareSessionOwnershipCutover({ db, lease, backupPath, ch
   const backup = backupSessionOwnershipDatabase(db, backupPath);
   for (const [phase, migrate] of [['sessions', migrateSessionOwnership],
     ['resource-identities', migrateSessionResourceIdentity], ['messages', migrateSessionTimelineOwnership], ['parents', migrateSessionParentOwnership],
-    ['artifacts', migrateSessionArtifactOwnership]]) {
+    ['artifacts', migrateSessionArtifactOwnership], ['artifact-publications', migrateSessionArtifactPublishReceipts]]) {
     for (;;) {
       signal?.throwIfAborted();
       await lease.assertQuiescent();
