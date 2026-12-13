@@ -128,6 +128,31 @@ struct PadConversationShortcuts: View {
 
 }
 
+private struct PadComposerSuperMode: View {
+    let connection: PadConnection
+    let workspace: PadWorkspace
+    let sessionID: String
+    let compact: Bool
+    @Environment(PadEntityCommandState.self) private var commands: PadEntityCommandState?
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        if let session = workspace.detailSession(sessionID), session.sessionKind == "worker",
+           session.sessionPurpose != .coordinationShadow {
+            let mode = commands.flatMap {
+                PadSuperMode.setting(connection: connection, workspace: workspace, commands: $0, sessionID: sessionID)
+            }
+            ComposerSuperModeControl(ownerID: mode?.ownerID, enabled: mode?.enabled ?? false,
+                compact: compact, available: mode?.available == true, isActive: scenePhase == .active) { enabled, owner in
+                    guard let mode else { return "会话模式尚未同步" }
+                    return await mode.setMode(enabled, owner)
+                }
+                .id(mode?.ownerID)
+                .id(session.id)
+        }
+    }
+}
+
 struct PadComposer<Header: View>: View {
     let connection: PadConnection
     @Bindable var workspace: PadWorkspace
@@ -139,6 +164,7 @@ struct PadComposer<Header: View>: View {
     @State private var editor = PadComposerEditor()
     @State private var inputHeight = ComposerShellMetrics.minimumInputHeight
     @State private var composerWidth: CGFloat = 0
+    @State private var toolbarCompact = true
     @State private var mentionQuery: ComposerMentionQuery?
     @State private var mentionSelectionIndex = 0
     @State private var mentionAbilities: [ComposerMentionCatalog.Ability] = []
@@ -180,6 +206,7 @@ struct PadComposer<Header: View>: View {
             } status: {
                 header()
             } controls: {
+                PadComposerSuperMode(connection: connection, workspace: workspace, sessionID: sessionID, compact: toolbarCompact)
                 ComposerActionSurface(showsModel: workspace.capabilities?.composer == true, showsStop: canStop) {
                     PadModelMenu(connection: connection, workspace: workspace, sessionID: sessionID,
                                  maxWidth: ComposerShellMetrics.modelMenuMaxWidth(composerWidth: composerWidth))
@@ -278,6 +305,9 @@ struct PadComposer<Header: View>: View {
             }
         }
         .onPreferenceChange(PadComposerWidthKey.self) { width in
+            if let compact = ComposerToolbarDensity.compactPreference(for: width), compact != toolbarCompact {
+                toolbarCompact = compact
+            }
             let rounded = width.rounded(.down)
             if rounded != composerWidth { composerWidth = rounded }
         }

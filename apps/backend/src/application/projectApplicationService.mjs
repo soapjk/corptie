@@ -62,7 +62,7 @@ export class ProjectApplicationService {
         if (!task.coordination_enabled) await this.assertCoordinationCanEnable(task);
       }
       const finishMode = this.setSessionMode?.(id, task?.current_session_id, patch.coordinationEnabled);
-      return { saving: this.#saveTask(id, patch, finishMode) };
+      return { saving: this.#saveTask(id, patch, finishMode, task?.current_session_id) };
     };
     const previous = this.#modeSelections.get(id);
     const selection = previous ? previous.catch(() => {}).then(select) : select();
@@ -74,10 +74,11 @@ export class ProjectApplicationService {
       if (this.#modeSelections.get(id) === selection) this.#modeSelections.delete(id);
     }
   }
-  async #saveTask(id, patch, finishMode) {
+  async #saveTask(id, patch, finishMode, modeSessionId) {
     let result;
     try {
-      result = await this.#call("projectTaskUpdateTask", id, patch);
+      result = modeSessionId ? await this.#call("projectTaskUpdateTask", id, patch, modeSessionId)
+        : await this.#call("projectTaskUpdateTask", id, patch);
       if (result.refusal) throw Object.assign(new Error(result.refusal.message), result.refusal);
     } catch (error) {
       if (error.outcome !== "unknown") finishMode?.(false);

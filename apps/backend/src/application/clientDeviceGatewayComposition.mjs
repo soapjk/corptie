@@ -206,6 +206,7 @@ export function startClientDeviceGateway({
         inspectProjectLocalState: projectId => projectInitializationService.localState(projectId),
         repairProjectLocalState: projectId => projectInitializationService.localState(projectId, { repair: true }),
         updateTask: (taskId, patch, task) => projectService.updateTask(taskId, patch, task),
+        assertCoordinationCanEnable: task => projectService.assertCoordinationCanEnable(task),
         setTaskArchived: async (taskId, archived) => {
           const task = await setTaskArchivedForEntityRoutes(taskId, archived);
           projectService.emit("TaskChanged", task, archived ? "archived" : "unarchived");

@@ -4,6 +4,19 @@ import CorptieClientCore
 import CorptieConversation
 import CorptieClientSecurity
 
+/// Keep command and receipt observation outside the dashboard and its card builders.
+private struct PadDetailSuperMode: ViewModifier {
+    let connection: PadConnection
+    let workspace: PadWorkspace
+    let commands: PadEntityCommandState
+    let sessionID: String
+
+    func body(content: Content) -> some View {
+        content.environment(\.conversationSuperMode, PadSuperMode.setting(
+            connection: connection, workspace: workspace, commands: commands, sessionID: sessionID))
+    }
+}
+
 /// Pure resident-state projection. Opening the rail never requests a timeline.
 struct PadConversationInspector: View {
     @Bindable var workspace: PadWorkspace
@@ -74,6 +87,7 @@ struct PadConversationInspector: View {
                         },openParent:{ id in if let target=permittedDetailSession(id) { workspace.selection=target } })
                         .id("\(connection.serverID):\(connection.address):\(session.id)")
                 }
+                .modifier(PadDetailSuperMode(connection: connection, workspace: workspace, commands: entityCommands, sessionID: sessionID))
                 .id(resourceScope)
             } else {
                 ContentUnavailableView("会话尚未同步", systemImage: "bubble.left.and.bubble.right")

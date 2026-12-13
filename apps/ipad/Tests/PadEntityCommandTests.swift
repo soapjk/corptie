@@ -1,11 +1,87 @@
 import Foundation
 import Testing
 import CorptieClientCore
+import CorptieConversation
 @testable import CorptieMobileState
 
 /// Project / Task management commands: one persisted request id, no replay, receipt-driven outcome.
 @MainActor @Suite(.serialized)
 struct PadEntityCommandTests {
+    private func modeWorkspace(_ defaults: UserDefaults) throws -> PadWorkspace {
+        let workspace = PadWorkspace(defaults: defaults)
+        let data = #"{"id":"session:a","logicalSessionId":"logical:a","taskId":"task:a","sessionKind":"worker","title":"T","executionStatus":"idle","superAgentEnabled":false,"superAgentRevision":2,"updatedAt":"now"}"#
+        workspace.sessions = [try JSONDecoder().decode(ClientSession.self, from: Data(data.utf8))]
+        workspace.rebuildGroups()
+        workspace.selection = "session:a"
+        return workspace
+    }
+
+    @Test func composerAndDetailUseTheSameConfirmedSessionMode() async throws {
+        let (state, connection, defaults, name) = try fixture()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let workspace = try modeWorkspace(defaults)
+        func setting() throws -> ConversationSuperModeSetting {
+            try #require(PadSuperMode.setting(connection: connection, workspace: workspace, commands: state, sessionID: "session:a"))
+        }
+        connection.connected = true
+        let composer = try setting()
+        #expect(composer.available && !composer.enabled)
+        EntityProtocol.mode = "mode-on"
+        let error = await composer.setMode(true, composer.ownerID)
+        #expect(error == nil)
+        #expect(EntityProtocol.posts == 1 && EntityProtocol.reads == 0)
+        #expect(EntityProtocol.lastPath == "/client/v1/sessions/logical:a/update")
+        workspace.acceptSuperMode(try #require(state.outcome), connection: connection)
+        workspace.rebuildGroups() // an older inventory page must not undo the receipt
+        let detail = try setting()
+        #expect(detail.enabled)
+        EntityProtocol.mode = "mode-off"
+        let second = await detail.setMode(false, detail.ownerID)
+        #expect(second == nil)
+        workspace.acceptSuperMode(try #require(state.outcome), connection: connection)
+        let updated = try setting()
+        #expect(!updated.enabled)
+        #expect(EntityProtocol.posts == 2)
+    }
+
+    @Test func superModeIgnoresStaleSelectionAndMismatchedConfirmation() async throws {
+        let (state, connection, defaults, name) = try fixture()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let workspace = try modeWorkspace(defaults)
+        connection.connected = false
+        let offline = try #require(PadSuperMode.setting(connection: connection, workspace: workspace, commands: state, sessionID: "session:a"))
+        #expect(!offline.available)
+        connection.connected = true
+        let setting = try #require(PadSuperMode.setting(connection: connection, workspace: workspace, commands: state, sessionID: "session:a"))
+        workspace.selection = "session:b"
+        let stale = await setting.setMode(true, setting.ownerID)
+        #expect(stale != nil && EntityProtocol.posts == 0)
+        workspace.selection = "session:a"
+        EntityProtocol.mode = "mode-wrong-owner"
+        let mismatch = await setting.setMode(true, setting.ownerID)
+        #expect(mismatch != nil && state.outcome == nil && !state.isBusy)
+        #expect(EntityProtocol.posts == 1)
+        #expect(PadSuperMode.setting(connection: connection, workspace: workspace, commands: state, sessionID: "session:a")?.enabled == false)
+    }
+
+    @Test func lostSuperModeReplyOnlyReconcilesTheOriginalRequest() async throws {
+        let (state, connection, defaults, name) = try fixture()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let workspace = try modeWorkspace(defaults)
+        connection.connected = true
+        let setting = try #require(PadSuperMode.setting(connection: connection, workspace: workspace, commands: state, sessionID: "session:a"))
+        EntityProtocol.mode = "drop"
+        _ = await setting.setMode(true, setting.ownerID)
+        #expect(state.isBusy)
+        _ = await setting.setMode(true, setting.ownerID)
+        #expect(PadSuperMode.setting(connection: connection, workspace: workspace, commands: state, sessionID: "session:a")?.enabled == false)
+        EntityProtocol.mode = "mode-on"
+        await state.reconcile(connection)
+        workspace.acceptSuperMode(try #require(state.outcome), connection: connection)
+        #expect(PadSuperMode.setting(connection: connection, workspace: workspace, commands: state, sessionID: "session:a")?.enabled == true)
+        #expect(EntityProtocol.posts == 1 && EntityProtocol.reads == 1)
+    }
+
     @Test func chatCreationUsesSharedCommandJournalAndRecoversWithoutReposting() async throws {
         let (state, connection, defaults, name) = try fixture()
         defer { defaults.removePersistentDomain(forName: name) }
@@ -207,6 +283,13 @@ private final class EntityProtocol: URLProtocol, @unchecked Sendable {
             if mode == "busy" { value["errorCode"] = "TASK_ARCHIVE_BUSY" }
             if mode == "completed" { value["entityResult"] = ["taskId": "task:a", "archived": true] }
             if mode == "chat-completed" { value["entityResult"] = ["sessionId": "session:new", "title": "Chat"] }
+            if mode.hasPrefix("mode-") {
+                value["kind"] = "task_update"
+                value["status"] = "completed"
+                value["entityResult"] = ["sessionId": "session:a", "taskId": "task:a",
+                    "logicalSessionId": mode == "mode-wrong-owner" ? "logical:b" : "logical:a",
+                    "coordinationEnabled": mode != "mode-off", "resourceVersion": mode == "mode-off" ? 4 : 3] as [String: Any]
+            }
             respond(200, value)
         }
     }

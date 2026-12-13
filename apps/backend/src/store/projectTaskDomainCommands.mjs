@@ -354,9 +354,12 @@ export const projectTaskDomainHandlers=Object.freeze({
   projectTaskUpdateTask(store,...args) {
     try {
       const service = new ProjectTaskDatabaseService({store});
-      const [id, patch] = args;
+      const [id, patch, modeSessionId] = args;
       const hasSetting = typeof patch?.coordinationEnabled === "boolean";
       const before = hasSetting ? service.getTask(id) : null;
+      if (hasSetting && modeSessionId && (before.current_session_id !== modeSessionId || before.archived || before.deletion_status)) {
+        throw Object.assign(new Error("Coordination Session changed."), {code:"COORDINATION_SESSION_REQUIRED",statusCode:409});
+      }
       if (hasSetting && Object.keys(patch).length === 1 && before.coordination_enabled === Number(patch.coordinationEnabled)) {
         return { value: before, unchanged: true };
       }

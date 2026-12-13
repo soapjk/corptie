@@ -36,6 +36,10 @@ const projectors = {
   sessions: (row, _store, context) => ({ id: row.id, title: row.title, projectId: row.projectId ?? null,
     ...(typeof row.external?.logicalSessionId === "string" && row.external.logicalSessionId.length <= 512
       && row.external.logicalSessionId.length > 0 ? { logicalSessionId: row.external.logicalSessionId } : {}),
+    ...(row.sessionKind === "worker" && row.sessionPurpose !== "coordinationShadow"
+      && typeof row.superAgentEnabled === "boolean" && Number.isSafeInteger(row.superAgentRevision)
+      ? { superAgentEnabled: row.superAgentEnabled, superAgentRevision: row.superAgentRevision } : {}),
+    ...(row.archived === true ? { archived: true } : {}),
     sessionPurpose: row.sessionPurpose, processingSource: row.processingSource ?? null, taskId: row.taskId ?? null, sessionKind: row.sessionKind, executionStatus: row.executionStatus ?? row.status, executionTurn: row.executionTurn ?? null, verificationPause: context.readVerificationPause?.(row.logicalSessionId ?? row.external?.logicalSessionId ?? row.id) ?? context.readVerificationPause?.(row.id) ?? null,
     runningRequestShadowCount: row.runningRequestShadowCount,
     hasRunningRequestShadow: row.hasRunningRequestShadow === true,

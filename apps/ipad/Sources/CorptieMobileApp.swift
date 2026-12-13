@@ -419,6 +419,7 @@ struct WorkspaceView: View {
                 compactWorkspace(commands)
             }
         }
+        .environment(commands)
         .onAppear {
             if startInCreation && !openedInitialCreation {
                 openedInitialCreation = true
@@ -482,6 +483,7 @@ struct WorkspaceView: View {
             if let receipt = workspace.pushedReceipt { commands.acceptPushed(receipt) }
         }
         .onChange(of: commands.outcome) { _, outcome in
+            if let outcome, commands.matches(connection) { workspace.acceptSuperMode(outcome, connection: connection) }
             guard !creatingConversation, outcome?.pending.kind == "chat_create", outcome?.status == "completed",
                   let id = outcome?.result?.sessionId else { return }
             isChatExpanded = true

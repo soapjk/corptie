@@ -109,6 +109,8 @@ public struct ClientTask: Decodable, Sendable, Identifiable, Equatable {
     }
 }
 public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
+    public let superAgentEnabled: Bool?
+    public let superAgentRevision: Int?
     public var syncRevision: String? = nil
     public var executionTurn: ConversationExecutionTurn? = nil
     public var hasRunningRequestShadow = false
@@ -141,7 +143,7 @@ public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
         case sessionPurpose, syncRevision
         case archived, lifecycleState, parentLogicalSessionId, routingVersion, bindingId
         case id, logicalSessionId, title, projectId, taskId, sessionKind, executionStatus, activityStatus, summary
-        case hasRunningRequestShadow, runningRequestShadowCount
+        case hasRunningRequestShadow, runningRequestShadowCount, superAgentEnabled, superAgentRevision
         case lastAgentMessageSequence, lastReadMessageSequence, lastMessageAt, updatedAt, verificationPause, executionTurn
     }
     public init(from decoder: Decoder) throws {
@@ -149,6 +151,8 @@ public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
         syncRevision = try container.decodeIfPresent(String.self, forKey: .syncRevision)
         executionTurn = try container.decodeIfPresent(ConversationExecutionTurn.self, forKey: .executionTurn)
         sessionPurpose = try container.decodeIfPresent(SessionPurpose.self, forKey: .sessionPurpose)
+        superAgentEnabled = try container.decodeIfPresent(Bool.self, forKey: .superAgentEnabled)
+        superAgentRevision = try container.decodeIfPresent(Int.self, forKey: .superAgentRevision)
         hasRunningRequestShadow = try container.decodeIfPresent(Bool.self, forKey: .hasRunningRequestShadow) ?? false
         runningRequestShadowCount = try container.decodeIfPresent(Int.self, forKey: .runningRequestShadowCount) ?? (hasRunningRequestShadow ? 1 : 0)
         verificationPause = try container.decodeIfPresent(ClientVerificationPause.self, forKey: .verificationPause)

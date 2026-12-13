@@ -24,6 +24,8 @@ export function sessionProjectionSelectSQL() {
     projection_logical.parent_logical_session_id AS projection_owner_parent_id,
     projection_logical.session_kind AS projection_owner_kind,
     projection_logical.coordination_enabled AS projection_owner_coordination,
+    projection_logical.ownership_revision AS projection_owner_revision,
+    projection_task.resource_version AS projection_task_revision,
     projection_logical.role_id AS projection_owner_role_id,
     projection_logical.transition_state AS projection_transition_state,
     projection_logical.routing_version AS projection_routing_version,

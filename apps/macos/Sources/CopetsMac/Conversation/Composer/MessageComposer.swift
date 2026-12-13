@@ -364,7 +364,13 @@ struct SessionMessageComposerSurface: View {
                     ComposerSuperModeControl(ownerID: ownerID, enabled: session.superAgentEnabled ?? false,
                         compact: toolbarCompact, available: ownerID != nil && session.superAgentEnabled != nil
                             && online && allowsActions && !viewsHistoricalThread && session.archived != true,
-                        isActive: renderInputs?.activity.isActive ?? true)
+                        isActive: renderInputs?.activity.isActive ?? true, localize: L10n) { value, ownerID in
+                            let client = EntityAPIClient.shared
+                            guard await client.setComposerSuperMode(value, logicalSessionID: ownerID) else {
+                                return client.errorMessage ?? L10n("模式切换失败")
+                            }
+                            return nil
+                        }
                         .id(ownerID)
                         .id(session.id)
                 }
@@ -731,22 +737,6 @@ struct SessionMessageComposerSurface: View {
 
     private var modelMenuMaxWidth: CGFloat {
         176
-    }
-}
-
-/// Widths at which the composer toolbar folds / unfolds its low-value captions.
-/// The 80pt band is hysteresis: a drag crossing the boundary once does not
-/// oscillate the layout while the pointer hovers near the threshold.
-enum ComposerToolbarDensity {
-    static let collapseBelow: CGFloat = 520
-    static let restoreAbove: CGFloat = 600
-
-    /// Keep the current density for an unmeasured width or inside the band.
-    static func compactPreference(for width: CGFloat) -> Bool? {
-        guard width.isFinite, width > 0 else { return nil }
-        if width < collapseBelow { return true }
-        if width > restoreAbove { return false }
-        return nil
     }
 }
 

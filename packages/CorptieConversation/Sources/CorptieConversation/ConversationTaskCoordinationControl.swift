@@ -12,6 +12,7 @@ struct ConversationRequestWindow {
 
 /// One shared native control; no timer, global observation or optimistic state.
 public struct ConversationTaskCoordinationControl: View {
+    @Environment(\.conversationSuperMode) private var superMode
     public let enabled: Bool
     public let updating: Bool
     public let canChangeMode: Bool
@@ -39,7 +40,7 @@ public struct ConversationTaskCoordinationControl: View {
                 supported: execution?.status != "unsupported", onChange: onChange)
                 .disabled(!canChangeMode)
             #endif
-            if enabled {
+            if superMode?.enabled ?? enabled {
                 Text(execution?.statusLabel ?? "执行限制尚未验证")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -116,21 +117,62 @@ public struct ConversationTaskCoordinationControl: View {
     }
 }
 
+/// A paired Session can supply its composer setting to both Detail presentations.
+/// The card still applies its own authorization and Provider restrictions.
+public struct ConversationSuperModeSetting: Equatable, Sendable {
+    private let mode: ClientSessionSuperMode
+    private let scope: ClientDetailBusinessScope
+    public var taskID: String? { mode.taskID }
+    public var ownerID: String { mode.ownerID }
+    public var enabled: Bool { mode.enabled }
+    public let available: Bool
+    public let setMode: @MainActor @Sendable (Bool, String) async -> String?
+
+    public init(mode: ClientSessionSuperMode, scope: ClientDetailBusinessScope, available: Bool,
+                setMode: @escaping @MainActor @Sendable (Bool, String) async -> String?) {
+        self.mode = mode
+        self.scope = scope
+        self.available = available
+        self.setMode = setMode
+    }
+
+    // A closure rebuilt for the same Session and credential is the same action.
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.mode == rhs.mode && lhs.scope == rhs.scope && lhs.available == rhs.available
+    }
+}
+
+public extension EnvironmentValues {
+    @Entry var conversationSuperMode: ConversationSuperModeSetting? = nil
+}
+
 /// The same capability-aware switch, without operational reports in the compact Detail card.
 struct TaskCoordinationToggle: View {
+    @Environment(\.conversationSuperMode) private var mode
+    @State private var failure: String?
     let enabled: Bool
     var updating = false
     var supported = true
+    var taskID: String?
     let onChange: (Bool) -> Void
 
     var body: some View {
-        Toggle(isOn: Binding(get: { enabled }, set: onChange)) {
+        let matches = taskID == nil || mode == nil || taskID == mode?.taskID
+        let current = matches ? mode?.enabled ?? enabled : enabled
+        Toggle(isOn: Binding(get: { current }, set: { target in
+            guard matches else { return }
+            guard let mode else { onChange(target); return }
+            guard mode.available else { return }
+            failure = nil
+            Task { failure = await mode.setMode(target, mode.ownerID) }
+        })) {
             Text("Super Agent 模式", bundle: .module)
         }
             .toggleStyle(.switch)
-            .disabled(updating || (!enabled && !supported))
+            .disabled(!matches || updating || mode?.available == false || (!current && !supported))
             .accessibilityIdentifier("task.coordination.toggle")
             .help(Text("开启后由请求影子承接用户指令；子任务始终由汇总影子管理，关闭后仍会交付和回收。", bundle: .module))
+        if let failure { Text(failure).font(.caption).foregroundStyle(.red) }
     }
 }
 
