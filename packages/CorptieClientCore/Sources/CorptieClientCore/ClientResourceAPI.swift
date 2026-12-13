@@ -101,9 +101,15 @@ public struct ClientResourceDetail: Decodable, Sendable {
     }
 
     public func fileFocus(for selected: Version, original: ClientResourceFocus) -> ClientResourceFocus {
+        // An explicit grant stays attached even if a refresh no longer
+        // lists it. Opening the file must then fail at the authority check.
+        let sameVersion = (original.version ?? resource.currentVersion) == selected.version
+        if sameVersion, let referenceId = original.referenceId {
+            return .init(id: original.id, version: selected.version, hash: original.hash ?? selected.contentHash,
+                         projectId: original.projectId ?? resource.projectId, referenceId: referenceId)
+        }
         let reference = references.first {
-            $0.revokedAt == nil && $0.version == selected.version && ($0.hash == nil || $0.hash == selected.contentHash) &&
-            ((original.version ?? resource.currentVersion) != selected.version || original.referenceId == nil || original.referenceId == $0.id)
+            $0.revokedAt == nil && $0.version == selected.version && ($0.hash == nil || $0.hash == selected.contentHash)
         }
         return .init(id: resource.id, version: selected.version, hash: selected.contentHash,
                      projectId: resource.projectId, referenceId: reference?.id)
@@ -209,15 +215,17 @@ public struct ClientResourceAPI: Sendable {
     public func readImage(_ id: String, version: ClientResourceDetail.Version, referenceId: String? = nil, readId: String) async throws -> Data {
         guard (1...(2 * 1024 * 1024)).contains(version.byteLength) else { throw ClientConnectionError.invalidResponse }
         var expectedHash = version.contentHash
+        var expectedReference = referenceId
         var data = Data()
         data.reserveCapacity(version.byteLength)
         for _ in 0..<32 {
             try Task.checkCancellation()
-            let page = try await readPage(id, version: version.version, hash: expectedHash, referenceId: referenceId,
+            let page = try await readPage(id, version: version.version, hash: expectedHash, referenceId: expectedReference,
                                           offset: data.count, readId: readId, verifyingBytes: true)
             try Task.checkCancellation()
             expectedHash = expectedHash ?? page.contentHash
-            guard page.mimeType == version.mimeType, page.encoding == "base64", let content = page.content,
+            expectedReference = expectedReference ?? page.referenceId
+            guard expectedReference?.isEmpty != true, page.mimeType == version.mimeType, page.encoding == "base64", let content = page.content,
                   let bytes = Data(base64Encoded: content), !bytes.isEmpty, bytes.count <= version.byteLength - data.count
             else { throw ClientConnectionError.invalidResponse }
             data.append(bytes)

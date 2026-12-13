@@ -38,6 +38,81 @@ private final class ArtifactCollectionProtocol: URLProtocol, @unchecked Sendable
     }
 }
 
+private final class AttachmentCreationProtocol: URLProtocol, @unchecked Sendable {
+    private final class Requests: @unchecked Sendable {
+        private let lock = NSLock()
+        private var pending: [String: String] = [:]
+        func firstAttempt(_ id: String, key: String) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if let expected = pending.removeValue(forKey: id) {
+                XCTAssertEqual(key, expected)
+                return false
+            }
+            pending[id] = key
+            return true
+        }
+    }
+    private static let requests = Requests()
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        do {
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(url.path, "/projects/p/artifacts")
+            var bytes = request.httpBody ?? Data()
+            if bytes.isEmpty, let stream = request.httpBodyStream {
+                stream.open()
+                defer { stream.close() }
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                while true {
+                    let count = stream.read(&buffer, maxLength: 4096)
+                    if count <= 0 { break }
+                    bytes.append(contentsOf: buffer.prefix(count))
+                }
+            }
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+            let key = try XCTUnwrap(body["idempotencyKey"] as? String)
+            let title = try XCTUnwrap(body["title"] as? String)
+            XCTAssertEqual(body["logicalSessionId"] as? String, "logical:one")
+            XCTAssertEqual(body["visibility"] as? String, "session_private")
+            XCTAssertNil(body["boundTaskId"])
+            XCTAssertNil(body["sessionId"])
+            let importing = body["importPath"] != nil
+            XCTAssertEqual(body["relation"] as? String, importing ? "implementation_spec" : "handoff")
+            XCTAssertEqual(body["versionPolicy"] as? String, "fixed")
+            XCTAssertEqual(body["required"] as? Bool, !importing)
+            if Self.requests.firstAttempt(title, key: key) {
+                client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+                return
+            }
+            let hash = String(repeating: "a", count: 64)
+            let version: [String: Any] = ["artifactId": "artifact:one", "version": 1, "byteLength": 4,
+                "mimeType": importing ? "image/png" : "text/markdown", "approvalStatus": "approved",
+                "createdByActorId": "local", "createdAt": "now", "contentHash": hash]
+            let reference: [String: Any] = ["artifactId": "artifact:one", "referenceId": "artifact_reference:one",
+                "projectId": "p", "logicalSessionId": "logical:one", "relation": importing ? "implementation_spec" : "handoff",
+                "required": !importing, "versionPolicy": "fixed", "pinnedVersion": 1, "pinnedHash": hash,
+                "authorizedByActorId": "local", "authorizedAt": "now", "resourceVersion": 1]
+            let artifact: [String: Any] = ["artifactId": "artifact:one", "referenceId": "artifact_reference:one",
+                "projectId": "p", "title": title, "summary": "", "status": "active", "visibility": "session_private",
+                "boundSessionId": "logical:one", "currentVersion": 1, "version": 1, "contentHash": hash,
+                "createdByActorId": "local", "createdAt": "now", "updatedAt": "now", "resourceVersion": 1,
+                "versions": [version], "references": [reference], "audit": []]
+            let receipt: [String: Any] = ["sourcePath": "/fixture/fixed.png", "sourcePreserved": true, "byteLength": 4,
+                "contentHash": hash, "remoteWrite": false]
+            let response: [String: Any] = importing ? ["artifact": artifact, "receipt": receipt] : artifact
+            let data = try JSONSerialization.data(withJSONObject: response)
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 201, httpVersion: nil, headerFields: nil)!,
+                                cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch { client?.urlProtocol(self, didFailWithError: error) }
+    }
+}
+
 @MainActor final class ArtifactCollectionCacheTests: XCTestCase {
     private func makeClient(limit: Int = 32) -> (ArtifactAPIClient, URLSession) {
         let configuration = URLSessionConfiguration.ephemeral
@@ -46,6 +121,32 @@ private final class ArtifactCollectionProtocol: URLProtocol, @unchecked Sendable
         return (ArtifactAPIClient(baseURL: URL(string: "http://artifact-cache.test")!,
             urlSession: session, collectionCacheLimit: limit, resolveOwner: { "logical:" + $0 }), session)
     }
+    func testCreateAndImportReuseOneRequestKeyAndOneReferenceAfterReplyLoss() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [AttachmentCreationProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let client = ArtifactAPIClient(baseURL: URL(string: "http://artifact-cache.test")!,
+            urlSession: session, resolveOwner: { "logical:" + $0 })
+        for importing in [false, true] {
+            func submit() async -> ProjectArtifact? {
+                if importing {
+                    let result = await client.importFile(projectId: "p", fileURL: URL(fileURLWithPath: "/fixture/fixed.png"),
+                        visibility: .sessionPrivate, boundTaskId: "one")
+                    return result?.artifact
+                }
+                return await client.create(projectId: "p", title: "body", summary: "", content: "body",
+                    visibility: .sessionPrivate, boundTaskId: "one", relation: "handoff", required: true)
+            }
+            let lost = await submit()
+            XCTAssertNil(lost)
+            let replay = await submit()
+            XCTAssertEqual(replay?.referenceId, "artifact_reference:one")
+            XCTAssertEqual(replay?.references.count, 1)
+            XCTAssertEqual(replay?.versions.first?.contentHash, replay?.contentHash)
+        }
+    }
+
     func testPageFromAnotherOwnerCannotPopulateTheCache() async {
         let (client, session) = makeClient()
         defer { session.invalidateAndCancel() }

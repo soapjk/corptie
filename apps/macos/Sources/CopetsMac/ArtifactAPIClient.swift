@@ -345,7 +345,7 @@ final class ArtifactAPIClient: ObservableObject {
         }
         body["visibility"] = target == nil ? visibility.rawValue : ArtifactVisibility.sessionPrivate.rawValue
         // Retain only a digest and request key across an uncertain response.
-        guard let bytes = try? JSONSerialization.data(withJSONObject: [projectId, body], options: .sortedKeys) else {
+        guard let bytes = try? JSONSerialization.data(withJSONObject: [projectId, body] as [Any], options: .sortedKeys) else {
             errorMessage = "无法编码附件请求，原内容已保留。"
             return nil
         }

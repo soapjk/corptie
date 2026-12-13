@@ -168,7 +168,7 @@ export class AsyncArtifactService {
       throw error;
     }
     const committed = await knowledgeCommand(this.store, "commitArtifactPage", [{ readReceiptId: plan.readReceiptId,
-      byteLength: page.byteLength, context, id: artifactId, options: settings }]);
+      byteLength: page.byteLength, context, id: artifactId, options: { ...settings, referenceId: plan.input.referenceId } }]);
     return { artifactId, version: plan.input.version, referenceId: plan.input.referenceId, contentHash: page.contentHash,
       mimeType: plan.authorized.version.mimeType, totalBytes: page.totalBytes ?? 0,
       encoding: page.encoding, content: page.content,
@@ -443,6 +443,7 @@ export class AsyncArtifactService {
     const context = await artifactAuthorityDTO(contextInput), plan = await this.store.readArtifactPatchPlan(context, artifactId, patch);
     if (plan.replay) return plan.replay;
     const buffer = await this.readVersionBytes(plan.base);
+    if (input.contentHash != null) verifyArtifactBytes(buffer, input.contentHash, plan.base.contentHash);
     let content = buffer.toString("utf8");
     for (const edit of edits) {
       if (typeof edit.oldText !== "string" || !edit.oldText.length || typeof edit.newText !== "string") throw Object.assign(new Error("Invalid text edit."), { code: "ARTIFACT_INVALID_INPUT" });

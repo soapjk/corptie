@@ -56,7 +56,7 @@ export function createClientInspectorDatabase(store, coordinationState) {
       });
       return {revision, changes, reset:!rows.length};
     },
-    readClientInspectorScope(id, actorId) {
+    readClientInspectorScope(id, actorId, pinnedRead = false) {
       // A canonical request uses the ownership lookup instead of resolving
       // a historical alias. Keep taskId only for matching pre-cutover grants.
       const canonical = typeof id === "string" && id.startsWith("logical:");
@@ -67,7 +67,9 @@ export function createClientInspectorDatabase(store, coordinationState) {
       if (!reference?.session || reference.session.archived || reference.session.deletedAt || reference.logical?.archived)
         throw deviceError("SESSION_NOT_FOUND", 404);
       const { session, logical, sessionId } = reference;
-      const task = session.taskId ? store.getTask(session.taskId) : null;
+      // The explicit grant query validates the current projection and
+      // matches historical_task_id directly. No Task DTO is consumed here.
+      const task = session.taskId && !(pinnedRead && owner?.projectId) ? store.getTask(session.taskId) : null;
       const projectId = logical?.projectId ?? session.projectId ?? task?.project_id ?? null;
       if ((session.projectId && session.projectId !== projectId) || (task && task.project_id !== projectId)
           || (owner?.taskId && session.taskId && owner.taskId !== session.taskId)

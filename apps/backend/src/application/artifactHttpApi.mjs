@@ -78,9 +78,12 @@ export function handleArtifactHttpRequest({ request, response, url, service, req
         const creation = { ...mapInput(input), logicalSessionId: input.logicalSessionId,
           relation: input.relation, required: input.required, versionPolicy: input.versionPolicy };
         if (input.sessionId != null || input.taskId != null || input.referenceId != null
-            || (input.logicalSessionId != null && (input.boundTaskId != null || input.boundSessionId != null))) {
+            || input.boundTaskId != null || input.boundSessionId != null
+            || (input.scope != null && input.scope !== (input.logicalSessionId != null ? "session" : "project"))) {
           throw httpError("ARTIFACT_INVALID_INPUT", "Conflicting attachment selectors.", 400);
         }
+        if (input.logicalSessionId == null && ["session_private", "task_private"].includes(input.visibility))
+          throw httpError("SESSION_OWNERSHIP_UPGRADE_REQUIRED", "Session ownership is required for private attachments.", 409);
         const artifact = input.importPath
           ? await service.importLocalFile(context, { ...creation, path: input.importPath })
           : await service.create(context, creation);

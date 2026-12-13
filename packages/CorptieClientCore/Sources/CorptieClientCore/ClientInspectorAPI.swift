@@ -155,8 +155,8 @@ public struct ClientInspectorAPI: Sendable {
                   expectedReference == nil || value["referenceId"].text == expectedReference,
                   expectedHash == nil || value["contentHash"].text == expectedHash,
                   range["offset"].number == offset, let length = range["byteLength"].number, length >= 0, length <= 65536,
-                  value["complete"].flag ? range["nextOffset"] == .null
-                    : (length > 0 && range["nextOffset"].number == offset + length) else {
+                  (value["complete"].flag ? range["nextOffset"] == .null
+                    : (length > 0 && range["nextOffset"].number == offset + length)) else {
                 throw ClientConnectionError.invalidResponse
             }
         }

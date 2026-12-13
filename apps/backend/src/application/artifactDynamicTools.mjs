@@ -38,6 +38,7 @@ export const artifactDynamicTools = Object.freeze([
   tool("corptie_artifact_patch", "Apply ordered exact text replacements to a current fixed Artifact version. Each old_text must match exactly once. Publishes an immutable version with concurrency protection and a durable idempotent receipt; Session and audit source are runtime-bound.", {
     artifact_id: artifactId, version,
     reference_id: { type: "string", pattern: "^artifact_reference:" },
+    content_hash: { type: "string", pattern: "^[a-f0-9]{64}$" },
     idempotency_key: { type: "string", minLength: 1, maxLength: 200 },
     edits: { type: "array", minItems: 1, maxItems: 100, items: {
       type: "object", additionalProperties: false,
@@ -53,7 +54,7 @@ export const artifactDynamicTools = Object.freeze([
     artifact_id: artifactId, version,
     path: { type: "string", minLength: 1, pattern: "^artifacts/.+", description: "Must start with artifacts/, e.g. artifacts/report.pdf, within project .corptie/artifacts/. No absolute paths or parent traversal." }
   }, ["artifact_id", "version", "path"]),
-  tool("corptie_artifact_create", "Create requested files or final file deliverables. Ordinary code and verification can deliver zero files. Use patch or publish for revisions. Runtime-bound ownership: assistantChat defaults to its own Session, Worker to its Task, Project Chat to its Project. Workers may also create Project-scoped Artifacts. Other owners' Artifacts are read-only; creation uses a Session-scoped idempotency key. To deliver an image to the user, include ![description](artifact:ID?version=VERSION&hash=CONTENT_HASH) in the final reply using the returned immutable version/hash. Tool image inspection alone is not image delivery; preserve PNG/JPEG bytes rather than wrapping screenshots in SVG.", {
+  tool("corptie_artifact_create", "Create requested files or final file deliverables. Ordinary code and verification can deliver zero files. Use patch or publish for revisions. Runtime-bound ownership: assistantChat defaults to its own Session, Worker to its bound logical Session, Project Chat to its Project. Workers may also create Project-scoped Artifacts. Other owners' Artifacts are read-only; creation uses a Session-scoped idempotency key. To deliver an image to the user, include ![description](artifact:ID?version=VERSION&hash=CONTENT_HASH) in the final reply using the returned immutable version/hash. Tool image inspection alone is not image delivery; preserve PNG/JPEG bytes rather than wrapping screenshots in SVG.", {
     title: { type: "string", minLength: 1 }, summary: { type: "string" }, content: { type: "string" },
     content_encoding: { type: "string", enum: ["utf-8", "base64"], description: "Use base64 for original raster image bytes, bounded to 16 MiB decoded; default utf-8 preserves document creation." },
     visibility: { type: "string", enum: ["project_private", "task_private", "session_private", "repository_tracked"] },
@@ -82,7 +83,7 @@ export const artifactDynamicTools = Object.freeze([
     tags: { type: "array", items: { type: "string" } }, aliases: { type: "array", items: { type: "string" } },
     keywords: { type: "array", items: { type: "string" } }
   }, ["artifact_id"]),
-  tool("corptie_artifact_publish_version", "Publish a new immutable version. For the current Task's private Artifact, expected_resource_version, expected_pinned_version, and idempotency_key are required and the active fixed Reference is atomically repinned. Project-public Artifacts use their normal shared management policy.", {
+  tool("corptie_artifact_publish_version", "Publish a new immutable version. For a private Artifact of the current Session, expected_resource_version, expected_pinned_version, and idempotency_key are required and the active fixed Reference is atomically repinned. Project-public Artifacts use their normal shared management policy.", {
     artifact_id: artifactId, content: { type: "string" }, summary: { type: "string" },
     attachments, mime_type: { type: "string" }, approval_status: { type: "string", enum: ["draft", "approved"] },
     reference_id: { type: "string", pattern: "^artifact_reference:" },
@@ -141,7 +142,7 @@ async function executeArtifactTool(service, input, options) {
       taskId: args.task_id, sessionId: args.session_id, idempotencyKey: args.idempotency_key
     });
     case "corptie_artifact_patch": return service.patch(context, args.artifact_id, {
-      version: args.version, referenceId: args.reference_id,
+      version: args.version, referenceId: args.reference_id, contentHash: args.content_hash,
       idempotencyKey: args.idempotency_key,
       edits: args.edits.map(edit => ({ oldText: edit.old_text, newText: edit.new_text }))
     });

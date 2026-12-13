@@ -4,6 +4,56 @@ import Testing
 @testable import CorptieClientCore
 
 struct ClientImageDownloadTests {
+    @Test func managedImageForResendRejectsChangedPNGAndKeepsTheOriginalGrant() async throws {
+        let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1")!)
+        let pin = try #require(ClientMessageImageResource.Pin(referenceId: "artifact_reference:fixed",
+            artifactId: "artifact:one", version: 1, contentHash: PinnedPNG.hash))
+        for altered in [false, true] {
+            let api = ClientSessionAPI(transport: BackendTransport(endpoint: endpoint, data: { request in
+                let url = try #require(request.url)
+                let query = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+                #expect(query.contains(.init(name: "referenceId", value: "artifact_reference:fixed")))
+                #expect(query.contains(.init(name: "contentHash", value: PinnedPNG.hash)))
+                var bytes = PinnedPNG.data
+                if altered { bytes[0] ^= 1 }
+                return (bytes, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "image/png"])!)
+            }, bytes: { _ in throw URLError(.unsupportedURL) }))
+            if altered {
+                await #expect(throws: URLError.self) { try await api.image(sessionId: "logical:one", managedPath: "one", pin: pin) }
+            } else {
+                let original = try await api.image(sessionId: "logical:one", managedPath: "one", pin: pin)
+                #expect(original?.data == PinnedPNG.data)
+            }
+        }
+    }
+
+    @Test func inspectorRejectsPageFromAnotherGrantVersionOrOffset() async throws {
+        let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1")!)
+        let fields: [String: ClientInspectorValue] = ["id": .string("artifact:one"), "referenceId": .string("artifact_reference:fixed"),
+            "version": .number(1), "contentHash": .string(PinnedPNG.hash), "offset": .number(4), "readId": .string("document-1234")]
+        for changed in ["", "artifactId", "referenceId", "version", "contentHash", "offset", "nextOffset"] {
+            var page: [String: Any] = ["artifactId": "artifact:one", "referenceId": "artifact_reference:fixed",
+                "version": 1, "contentHash": PinnedPNG.hash, "complete": false, "content": "abcd", "encoding": "text",
+                "range": ["offset": changed == "offset" ? 0 : 4, "byteLength": 4, "nextOffset": changed == "nextOffset" ? 9 : 8]]
+            if changed == "version" { page[changed] = 2 }
+            if ["artifactId", "referenceId", "contentHash"].contains(changed) { page[changed] = "wrong" }
+            let data = try JSONSerialization.data(withJSONObject: page)
+            let api = ClientInspectorAPI(transport: BackendTransport(endpoint: endpoint, data: { request in
+                let url = try #require(request.url)
+                #expect(url.path.hasSuffix("/sessions/logical:one/inspector/read"))
+                return (data, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }, bytes: { _ in throw URLError(.unsupportedURL) }))
+            if changed.isEmpty {
+                let result = try await api.read(sessionID: "logical:one", resource: "artifact", parameters: fields)
+                #expect(result["range"]["nextOffset"].number == 8)
+            } else {
+                await #expect(throws: ClientConnectionError.self) {
+                    try await api.read(sessionID: "logical:one", resource: "artifact", parameters: fields)
+                }
+            }
+        }
+    }
+
     @Test func managedOriginalBindsExpectedPinWithoutSendingClientAuthority() async throws {
         let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1")!)
         let api = ClientSessionAPI(transport: BackendTransport(endpoint: endpoint, data: { _ in throw URLError(.unsupportedURL) },

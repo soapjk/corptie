@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { canReadArtifact } from "../domain/sessionAuthorization.mjs";
+import { authenticatedArtifactInvocation } from "./artifactAuthorityPort.mjs";
 import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
 
 export class SessionAuthorizationResolver {
@@ -10,11 +11,12 @@ export class SessionAuthorizationResolver {
 
   resolve(input = {}) {
     const invocation = input.invocationContext?.revalidate();
-    const claimedLogicalSessionId = normalized(invocation?.metadata.logicalSessionId ?? input.authenticatedLogicalSessionId ?? input.logicalSessionId);
+    if (input.invocationContext) input = authenticatedArtifactInvocation({
+      ...input, logicalSessionId: input.authenticatedLogicalSessionId ?? input.logicalSessionId
+    }, invocation);
+    const claimedLogicalSessionId = normalized(input.logicalSessionId ?? input.authenticatedLogicalSessionId);
     const claimedProductSessionId = normalized(input.sessionId);
-    const claimedRoutingVersion = invocation?.metadata.routingVersion ?? input.routingVersion;
-    if (invocation && input.authenticatedLogicalSessionId && claimedLogicalSessionId !== input.authenticatedLogicalSessionId)
-      throw bindingError("Authenticated Session changed.");
+    const claimedRoutingVersion = input.routingVersion;
     const owner = claimedLogicalSessionId && this.store.getSessionOwnership
       ? this.store.getSessionOwnership(claimedLogicalSessionId) : null;
     const logical = owner ? { ...owner, legacySessionId: owner.historicalSessionId,
@@ -44,7 +46,9 @@ export class SessionAuthorizationResolver {
       throw bindingError("Artifact Session ownership changed.");
     }
     let task = null, delegatedOwner = null;
+    if (input.projectId != null && input.projectId !== project?.id) throw bindingError("Authenticated Project changed.");
     if (sessionKind === "worker") {
+      if (input.requireLogicalBinding && !logical?.activeBinding) throw bindingError("An active Worker route is required.");
       const taskId = owner?.taskId ?? session.taskId;
       const shadow = session.sessionPurpose === "coordinationShadow" || session.shadowOwnerSessionId;
       const delegation = shadow && input.allowCoordinationRead === true && logical && taskId
@@ -66,7 +70,7 @@ export class SessionAuthorizationResolver {
       }
     }
     const logicalSessionId = logical?.logicalSessionId ?? session.external?.logicalSessionId ?? session.id;
-    const claimedProviderBindingId = normalized(invocation?.metadata.providerBindingId ?? input.providerBindingId);
+    const claimedProviderBindingId = normalized(input.providerBindingId);
     const activeProviderBindingId = logical?.activeBinding?.bindingId ?? null;
     if (claimedProviderBindingId && claimedProviderBindingId !== activeProviderBindingId
         && (activeProviderBindingId || logical || claimedProviderBindingId !== "product-session:" + session.id)) {
@@ -122,7 +126,10 @@ export class ArtifactReferenceAuthorizer {
           || (claimed.bindingId && viewer.bindingId !== claimed.bindingId)
           || (claimed.routingVersion != null && viewer.routingVersion !== claimed.routingVersion)
           || (claimed.forSubmission && (viewer.readOnly || !viewer.bindingId))) throw hiddenArtifactError();
-      context = viewer;
+      context = { ...viewer, authorizationRevision: revision([
+        context.authorizationRevision, viewer.logicalSessionId, viewer.sessionId, viewer.projectId,
+        viewer.routingVersion, viewer.bindingId, viewer.kind, viewer.taskId, viewer.readOnly
+      ]) };
     }
     const artifact = records?.artifact;
     if (!artifact || artifact.status === "revoked") {

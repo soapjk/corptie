@@ -10,6 +10,7 @@ import { ArtifactService } from "../src/application/artifactService.mjs";
 import { AsyncArtifactService } from "../src/application/asyncArtifactService.mjs";
 import { createArtifactFileDomain } from "../src/store/artifactFileDomain.mjs";
 import { callArtifactDynamicTool } from "../src/application/artifactDynamicTools.mjs";
+import { artifactAuthorityDTO } from "../src/application/artifactAuthorityPort.mjs";
 import { handleSessionArtifactHttp } from "../src/application/sessionArtifactHttp.mjs";
 import { ClientResourceAPI } from "../src/application/clientResourceAPI.mjs";
 import { ClientInspectorAPI } from "../src/application/clientInspectorAPI.mjs";
@@ -73,13 +74,17 @@ async function countArtifactSQL(store, operation) {
   const changes = () => db.get("SELECT total_changes() AS n").n;
   const before = changes(), methods = ["get", "all", "iterate", "run"];
   const original = new Map(methods.map(name => [name, db[name]]));
-  const counts = { reads: 0, writes: 0, taskLookups: 0, grantLookups: 0, rowsChanged: 0 };
+  const counts = { reads: 0, writes: 0, taskLookups: 0, grantLookups: 0, bindingChecks: 0, joinedGrants: 0, rowsChanged: 0 };
   for (const [name, fn] of original) {
     db[name] = function (sql, ...args) {
       if (name !== "run") {
         counts.reads++;
         if (/\bFROM\s+tasks\b/i.test(sql)) counts.taskLookups++;
         if (/\b(?:FROM|JOIN)\s+artifact_(?:versions|references)\b/i.test(sql)) counts.grantLookups++;
+        if (/FROM\s+logical_sessions\s+l\s+JOIN\s+sessions\s+s\b/i.test(sql)
+            && /JOIN\s+provider_thread_bindings\s+b\b/i.test(sql)) counts.bindingChecks++;
+        if (/JOIN\s+artifact_references\s+r\s+ON\s+r.reference_id\s*=\s*\?/i.test(sql)
+            && /JOIN\s+artifact_versions\s+v\b/i.test(sql)) counts.joinedGrants++;
       } else if (/^\s*(?:INSERT|REPLACE|UPDATE|DELETE)\b/i.test(sql)) counts.writes++;
       return fn.call(this, sql, ...args);
     };
@@ -137,7 +142,8 @@ test("isolated PNG tool replay preserves the fixed reference, original bytes and
   assert.equal(first.result.versions[0].contentHash, screenshotHash);
   assert.equal(replay.result.versions[0].contentHash, screenshotHash);
   assert.equal(page.contentHash, screenshotHash);
-  assert.ok(first.counts.taskLookups <= 1, "only the transactional ownership check can remain");
+  assert.equal(first.counts.bindingChecks, 1, "the Worker must recheck the active binding in its commit transaction");
+  assert.ok(first.counts.taskLookups <= 1, "only the legacy storage directory title can require a Task lookup");
 });
 
 test("local private PNG import and paired reads retain the same grant across a lost reply and refuse a swapped audience", async t => {
@@ -213,7 +219,10 @@ test("local private PNG import and paired reads retain the same grant across a l
   await assert.rejects(page("ipad"), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
   assert.equal((await page("iphone", main, { referenceId: grant.referenceId, readId: "new-grant" })).contentHash, contentHash);
   store.db.run("UPDATE logical_sessions SET historical_task_id=? WHERE logical_session_id=?", ["task:other", main.logicalSessionId]);
-  await assert.rejects(page("ipad", main, { referenceId: grant.referenceId }), { code: "DETAIL_SCOPE_CHANGED" });
+  // Either the Session projection or the joined grant guard must catch
+  // inconsistent historical ownership before bytes reach the client.
+  await assert.rejects(page("ipad", main, { referenceId: grant.referenceId }),
+    error => ["DETAIL_SCOPE_CHANGED", "ARTIFACT_NOT_FOUND_OR_FORBIDDEN"].includes(error.code));
   await assert.rejects(save(), { code: "ARTIFACT_REFERENCE_TARGET_FORBIDDEN" });
   t.diagnostic(JSON.stringify({ localPrivateCreate: first.counts, localPrivateRetry: retried.counts }));
 });
@@ -266,6 +275,13 @@ test("inspector worker without a Task keeps imports private and pages by authori
   assert.equal(sharedRead.content, "same project");
   const stale = { ...scope, routingVersion: scope.routingVersion + 1 };
   await assert.rejects(inspector.perform(stale, "artifact.import", file, "stale-key"), { code: "ARTIFACT_SESSION_BINDING_INVALID" });
+  await inspector.perform(scope, "artifact.revoke", { id: first.artifactId, confirmed: true });
+  await assert.rejects(inspector.perform(scope, "artifact.supersede", { id: first.artifactId, confirmed: true }),
+    { code: "ARTIFACT_REVOKED" });
+  assert.equal(store.getArtifact(first.artifactId).status, "revoked");
+  await assert.rejects(inspector.read({ deviceId: "paired" }, owner.logicalSessionId, "artifact", {
+    id: first.artifactId, referenceId: first.referenceId, version: 1, contentHash: screenshotHash, readId: "withdrawn"
+  }), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
   t.diagnostic(JSON.stringify({ inspectorOne: one.counts, inspectorFullPage: many.counts }));
 });
 
@@ -296,7 +312,7 @@ test("local Session creation rolls back on lost grant or owner change before com
   finally { artifacts.createDatabaseSteps = original; }
   for (const table of ["artifacts", "artifact_versions", "artifact_references"])
     assert.equal(store.db.get("SELECT COUNT(*) AS n FROM " + table).n, 0);
-  const other = store.createProject({ name: "Foreign" });
+  const other = store.createProject({ name: "Foreign", contributorAgentIds: [store.getSession(main.sessionId).agentId] });
   await assert.rejects(artifacts.create({ ...local, projectId: other.id }, input), { code: "ARTIFACT_REFERENCE_TARGET_FORBIDDEN" });
   await assert.rejects(artifacts.create(local, { ...input, boundTaskId: f.task.id }), { code: "ARTIFACT_SCOPE_INVALID" });
   const [created, replay] = await Promise.all([artifacts.create(local, input), artifacts.create(local, input)]);
@@ -385,6 +401,7 @@ test("Mac sync PNG survives a lost admission receipt, projects to mobile and can
   assert.deepEqual(protectedRead.result.data, screenshot);
   assert.equal(protectedRead.counts.grantLookups, 2, "one indexed grant check on each side of file I/O");
   assert.equal(protectedRead.counts.reads, 2);
+  assert.equal(protectedRead.counts.joinedGrants, 2);
   assert.equal(protectedRead.counts.writes, 0);
   await assert.rejects(resources.readImage(reference, image.managedPath, { expectedPin: { ...pin, version: 2 } }),
     { code: "INVALID_MESSAGE" });
@@ -532,6 +549,70 @@ test("native logical worker pins a private PNG and replays without any Task iden
   await assert.rejects(artifacts.readMessageImage(request), { code: "MESSAGE_IMAGE_UNAVAILABLE" });
   assert.deepEqual((await artifacts.readMessageImage({ ...request, referenceId: grant.referenceId })).data, screenshot);
   await assert.rejects(save(), { code: "ARTIFACT_IDEMPOTENCY_STATE_INVALID" });
+});
+
+test("an authenticated tool cannot silently follow a replacement Provider binding", async t => {
+  const f = await fixture(t);
+  const capture = { ...f.context, routingVersion: f.store.getLogicalSession(f.main.logicalSessionId).routingVersion };
+  for (const mismatch of [{ sessionId: "session:other" }, { logicalSessionId: "logical:other" },
+    { providerBindingId: "binding:replacement" }, { routingVersion: capture.routingVersion + 1 }]) {
+    const invocationContext = { revalidate: () => ({ metadata: { ...capture, ...mismatch } }) };
+    await assert.rejects(artifactAuthorityDTO({ ...capture, invocationContext }), { code: "ARTIFACT_SESSION_BINDING_INVALID" });
+    await assert.rejects(f.artifacts.create({ ...capture, invocationContext },
+      { title: "wrong", content: screenshot, idempotencyKey: "wrong-route" }), { code: "ARTIFACT_SESSION_BINDING_INVALID" });
+  }
+  assert.equal(f.store.listArtifactsByProject(f.project.id).length, 0);
+});
+
+test("an exact Session patch repins once, restores its receipt and refuses a revoked pin", async t => {
+  const f = await fixture(t);
+  const { main, task, project, store, artifacts } = f;
+  store.db.run("UPDATE logical_sessions SET project_id=?, historical_task_id=?, session_kind='worker' WHERE logical_session_id=?",
+    [project.id, task.id, main.logicalSessionId]);
+  const created = await artifacts.create(f.context, { content: "original", title: "Session text", idempotencyKey: "create-base" });
+  const hash = text => createHash("sha256").update(text).digest("hex");
+  const patch = (changes = {}) => callArtifactDynamicTool(artifacts, { metadata: f.context, tool: "corptie_artifact_patch",
+    arguments: { artifact_id: created.artifactId, version: 1, reference_id: created.referenceId,
+      content_hash: hash("original"), idempotency_key: "patch-base",
+      edits: [{ old_text: "original", new_text: "edited" }], ...changes } });
+  await assert.rejects(patch({ content_hash: hash("different") }), { code: "ARTIFACT_VERSION_HASH_MISMATCH" });
+  const result = await patch();
+  assert.equal(result.referenceId, created.referenceId);
+  assert.equal(result.version, 2);
+  assert.equal(result.contentHash, hash("edited"));
+  assert.equal(store.getArtifactReference(created.referenceId).pinnedVersion, 2);
+  const retry = await countArtifactSQL(store, patch);
+  assert.equal(retry.result.idempotentReplay, true);
+  assert.equal(retry.result.contentHash, result.contentHash);
+  assert.equal(retry.counts.writes, 0);
+  artifacts.revokeReference({ kind: "local_user", projectId: project.id }, created.referenceId, "withdraw");
+  await assert.rejects(patch(), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
+  assert.equal(store.listArtifactVersions(created.artifactId).length, 2);
+});
+
+test("project publication honors an explicit inspector grant even when the project is shared", async t => {
+  const f = await fixture(t);
+  const { artifacts, project, main, store } = f;
+  const peer = f.open("peer");
+  const local = { kind: "local_user", projectId: project.id };
+  const shared = await artifacts.create(local, { title: "Project", content: "v1" });
+  const grant = artifacts.createReference(local, shared.artifactId, {
+    logicalSessionId: main.logicalSessionId, version: 1, relation: "handoff" });
+  const inspector = new ClientInspectorAPI({ artifacts, databaseStore: createClientInspectorDatabase(store) });
+  const publish = async (target, changes = {}) => inspector.perform(
+    await inspector.readScope(target.logicalSessionId, { deviceId: "ipad" }), "artifact.publish", {
+      id: shared.artifactId, referenceId: grant.referenceId, content: "v2",
+      expectedPinnedVersion: 1, expectedPinnedHash: createHash("sha256").update("v1").digest("hex"), ...changes
+    }, "shared-update");
+  await assert.rejects(publish(peer), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
+  await assert.rejects(publish(main, { expectedPinnedVersion: 2 }), { code: "ARTIFACT_VERSION_NOT_PINNED" });
+  await assert.rejects(publish(main, { expectedPinnedHash: "0".repeat(64) }), { code: "ARTIFACT_REFERENCE_PIN_CONFLICT" });
+  assert.equal(store.getArtifact(shared.artifactId).currentVersion, 1);
+  assert.equal((await publish(main)).version.version, 2);
+  assert.equal(store.getArtifactReference(grant.referenceId).pinnedVersion, 1);
+  artifacts.revokeReference(local, grant.referenceId, "withdraw");
+  await assert.rejects(publish(main), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
+  assert.equal(store.getArtifact(shared.artifactId).currentVersion, 2);
 });
 
 for (const change of ["route", "permissions"]) test("isolated PNG cannot commit after a change to " + change, async t => {

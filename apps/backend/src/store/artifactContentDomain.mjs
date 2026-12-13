@@ -48,7 +48,9 @@ export function createArtifactContentDomain(store, service, authority) {
         if (checked.replay) steps = (function* () { return checked.replay; })();
         else {
           const publication = service.publishVersionDatabaseSteps(context, request.artifactId, input,
-            (version, hash) => { request.patchResult = service.commitPatchDatabase(context, request.artifactId, request.patch, version, hash); });
+            (version, hash, referenceId) => {
+              request.patchResult = service.commitPatchDatabase(context, request.artifactId, request.patch, version, hash, referenceId);
+            });
           steps = (function* () { yield* publication; return request.patchResult; })();
         }
       } else steps = action === "create" ? service[stepsFor[action]](context, input)

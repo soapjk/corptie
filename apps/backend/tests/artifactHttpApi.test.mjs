@@ -48,6 +48,13 @@ test("desktop create and import pass only the requested Session audience to the 
     const result = await exchange({ method: "POST", path, service, body: { ...fields, [selector]: "forged" } });
     assert.equal(result.statusCode, 400);
   }
+  for (const body of [{ visibility: "task_private", boundTaskId: "task:old" },
+    { visibility: "session_private", boundSessionId: "session:old" }, { ...fields, scope: "project" }]) {
+    const result = await exchange({ method: "POST", path, service, body });
+    assert.equal(result.statusCode, 400);
+  }
+  const obsolete = await exchange({ method: "POST", path, service, body: { visibility: "session_private" } });
+  assert.equal(obsolete.statusCode, 409);
   assert.equal(calls.length, 2);
 });
 

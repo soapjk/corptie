@@ -88,24 +88,26 @@ extension ClientSessionOwnershipContract {
               responseFields: ["logicalSessionId", "artifact", "version", "reference", "referenceId", "contentHash", "idempotentReplay"],
               consumers: ["ArtifactAPIClient.publish"]),
         .init(method: "GET", route: "resources/:artifactId",
-              requestFields: ["version"],
+              requestFields: ["version", "referenceId"],
               responseFields: ["schemaVersion", "resource", "versions[].contentHash", "references[].id", "references[].version",
                                "references[].hash", "references[].logicalSessionId", "targets[].logicalSessionId", "versionsTruncated", "referencesTruncated"],
               consumers: ["ClientResourceAPI.detail", "ResourceDetail.loadDetail"]),
         .init(method: "GET", route: "resources/:artifactId/read",
-              requestFields: ["version", "hash", "offset", "readId"],
-              responseFields: ["artifactId", "version", "contentHash", "mimeType", "content", "encoding", "range", "complete"],
+              requestFields: ["version", "hash", "referenceId", "offset", "readId"],
+              responseFields: ["artifactId", "referenceId", "version", "contentHash", "mimeType", "content", "encoding", "range", "complete"],
               consumers: ["ClientResourceAPI.read", "ClientResourceAPI.readImage"]),
         .init(method: "POST", route: "resources/:artifactId/commands",
-              requestFields: ["action", "expectedRevision", "version", "hash (export/keep/unkeep)", "sessionId (logical owner for reference)",
-                              "referenceId (unreference)", "confirmed (export/unreference)"],
-              responseFields: ["resource detail or export with schemaVersion, fileName, mimeType, dataBase64"],
+              requestFields: ["action", "expectedRevision", "version", "hash (export/keep/unkeep)", "logicalSessionId (reference)",
+                              "referenceId (export/unreference)", "confirmed (export/unreference)"],
+              responseFields: ["resource detail or export", "schemaVersion", "artifactId", "referenceId", "version", "contentHash",
+                               "fileName", "mimeType", "dataBase64"],
               consumers: ["ResourceDetail.command", "ClientResourceAPI.export"]),
         .init(method: "GET", route: "sessions/:logicalSessionId/resources",
               requestFields: ["itemId", "path", "variant"], responseFields: ["image bytes for this authored destination"],
               consumers: ["ClientSessionAPI.messageImage", "ChatTimelineImageLoader", "PadMessageImageStore"]),
         .init(method: "GET", route: "sessions/:logicalSessionId/images",
-              requestFields: ["path", "variant"], responseFields: ["authorized managed image bytes"],
+              requestFields: ["path", "variant", "artifactId", "referenceId", "version", "contentHash"],
+              responseFields: ["authorized managed image bytes"],
               consumers: ["ClientSessionAPI.messageImage", "MacCredentialServices"]),
         .init(method: "GET", route: "history/tasks/:taskId/session", requestFields: [],
               responseFields: ["schemaVersion", "taskId", "logicalSessionId", "historicalSessionId"],
@@ -205,47 +207,50 @@ extension ClientSessionOwnershipContract {
               responseFields: ["taskResult.logicalSessionId", "session.logicalSessionId", "original receipt"],
               consumers: ["UnifiedCreationService", "ClientTaskCreation", "EntityAPIClient.createCorptieTask"]),
         .init(method: "POST", route: "projects/:projectId/artifacts",
-              requestFields: ["logicalSessionId replaces boundTaskId for session-owned create/import", "original content/importPath/title/visibility"],
-              responseFields: ["original ArtifactImportEnvelope/ProjectArtifact"],
+              requestFields: ["logicalSessionId", "idempotencyKey", "title", "summary", "content", "importPath", "visibility",
+                              "relation", "required", "versionPolicy"],
+              responseFields: ["ProjectArtifact or ArtifactImportEnvelope.artifact", "artifactId", "boundSessionId", "referenceId",
+                               "version", "contentHash", "references[].logicalSessionId", "references[].pinnedVersion",
+                               "references[].pinnedHash", "versions[].contentHash", "receipt.contentHash (import)"],
               consumers: ["ArtifactAPIClient.create/importFile"]),
+        .init(method: "POST", route: "sessions/:logicalSessionId/inspector/commands",
+              requestFields: ["requestId", "action", "fields", "fields.id", "fields.referenceId (publish)",
+                              "fields.expectedResourceVersion", "fields.expectedPinnedVersion", "fields.expectedPinnedHash"],
+              responseFields: ["ClientCommandReceipt", "artifactId", "referenceId", "version", "contentHash"],
+              consumers: ["ClientInspectorAPI.command", "PadInspectorStore.command"]),
+        .init(method: "POST", route: "sessions/:logicalSessionId/inspector/read",
+              requestFields: ["resource", "parameters.id", "parameters.referenceId", "parameters.version",
+                              "parameters.contentHash", "parameters.readId", "parameters.offset"],
+              responseFields: ["artifactId", "referenceId", "version", "contentHash", "range", "content", "encoding", "complete"],
+              consumers: ["ClientInspectorAPI.read", "PadInspectorEditors"]),
         .init(method: "GET", route: "history/tasks/:taskId[/snapshots]",
               requestFields: [], responseFields: ["original task resource / snapshots"],
               consumers: ["EntityAPIClient.task/taskSnapshots"])
     ]
 
-    /// Static call accounting, not SQL measurements. No new per-message lookup.
-    /// Migrating the server implementation is required before these consumers ship.
+    /// Static differences for each named path. Excludes transport authentication,
+    /// file I/O and existing command journals. Parent integration measures totals.
     public static let databaseCallAccounting: [String: String] = [
-        "consumer route substitutions": "SQL +0 reads/+0 writes in consumer code; one existing HTTP command remains one command; server counts pending unified verification",
-        "EntityAPIClient.createSession": "removed one preliminary history Task GET; uses existing inventory ownership; server SELECT savings not measured",
-        "historical navigation": "one authorized history resolver GET per explicit old Task link; zero resolver calls for new commands",
-        "creation recovery": "one original operation receipt GET replaces Task startup GET; no new ID mapping query; same retry key",
-        "artifact authorization": "existing prepared shared backend diff replaces 3 SELECT with 1 indexed joined SELECT: static -2 reads/+0 writes; not measured",
-        "session artifact list": "sessionArtifactHttp nonempty page excluding transport auth/cache: 7 to 6 reads, no writes. includeTotal=false saves the optional COUNT",
-        "macOS pinned publication": "expectedPinnedHash adds 1 version read in prepare and 1 in commit (+2 reads/+0 writes) plus a file digest when known",
-        "macOS local file": "reuse the detail selection to remove 1 redundant HTTP detail GET per open/reveal/preview. SQL depends on detail and reference count",
-        "protected original": "explicit reopen reruns the authenticated image GET instead of serving a memory hit. In-flight requests still coalesce. SQL depends on the source",
-        "PNG pages": "1 GET per 64 KiB page with the same readId. Client hash verification adds no SQL. The host accounts for each authorized page",
-        "screenshot ownership": "target -2 reads/+0 writes, in-transaction binding check retained; migration owner must implement and measure",
-        "message referenceId": "target +0 SQL by original message INSERT; migration owner must integrate and measure"
+        "consumer route substitutions": "No direct client SQL. Existing request and receipt keys are retained.",
+        "EntityAPIClient.createSession": "Uses inventory ownership and removes one preliminary history Task GET.",
+        "historical navigation": "One resolver GET per explicit old Task link. No resolver for new commands.",
+        "creation recovery": "One original operation receipt GET replaces a Task startup GET.",
+        "artifact authorization": "3 SELECT to 1 indexed join per explicit grant check. No new writes.",
+        "session artifact list": "7 to 6 reads for a nonempty page excluding transport auth/cache. Historical Task GET adds one resolver. includeTotal adds one COUNT.",
+        "inspector Session list": "1 + 3N to 1 + 3 reads for a nonempty page and its details, excluding scope. Lookahead omits COUNT.",
+        "latest approved grants": "A joined lookup removes one Task SELECT per historical grant. No new writes.",
+        "private creation": "Two macOS POSTs to one. One joined target/project read per phase. Same grant and audit writes, no separate local receipt INSERT.",
+        "taskless worker import": "Correcting project-only fallback adds two required INSERTs for the private grant and audit.",
+        "macOS pinned publication": "A known expectedPinnedHash adds one version read in prepare and one in commit, no writes.",
+        "macOS local file": "Reuses the selected grant and removes one detail GET per open/reveal/preview.",
+        "protected image": "Two joined grant checks around I/O per protected fetch. No grant writes. Reopens reauthorize and concurrent requests coalesce.",
+        "PNG pages": "One GET per 64 KiB page, same readId and grant. Client SHA-256 adds no SQL.",
+        "screenshot ownership": "Three ownership reads to one in-transaction binding check. No new ownership or idempotency writes.",
+        "message referenceId": "Uses original message INSERT and existing admission guard. No per-message SQL added. Retrying a rejected binding needs a fresh guard."
     ]
 }
 
-
-// Shared backend edits already present in this worktree, reserved for the
-// migration owner to integrate (consumer work must not rewrite these files):
-// store/repositories/artifactRepository.mjs: getArtifactAuthorizationRecords
-// joins artifact + reference + fixed version, preserving existing row mappers.
-// application/artifactAuthorization.mjs: consumes that joined result and keeps
-// missing/revoked/pin-mismatch outcomes. Reauthorize the same reference after file I/O.
-// store/storeRepositoryDelegates.mjs, store/storeDomainContract.mjs,
-// store/queryCachePolicy.mjs: register the same read method and cache domain.
-// application/artifactService.mjs: createWorkerDatabaseSteps fresh/replay result
-// includes the existing referenceId; receipt/attachment write counts unchanged.
-// tests/artifactRepository.test.mjs, tests/artifactService.test.mjs: added joined
-// authorization and idempotent reference replay/conflict cases; NOT executed.
-//
-// Additional wire fields required by consumer code:
+// Wire fields used by consumers:
 // - GET /resources/:id and /client/v1/resources/:id use version + referenceId.
 //   GET .../:id/read adds hash, offset, readId. POST .../:id/commands export
 //   accepts version, referenceId, hash and expectedRevision. Results carry

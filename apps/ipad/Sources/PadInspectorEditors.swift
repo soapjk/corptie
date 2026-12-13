@@ -200,8 +200,12 @@ struct PadInspectorDocumentView: View {
             var request = parameters
             if !reset { request[document.resource == "artifact" ? "offset" : "cursor"] = nextPage }
             let api = ClientInspectorAPI(transport: try await connection.transport())
-            let target = document.resource == "artifact" ? try ClientSessionOwnershipContract.requireLogicalID(
-                store.snapshot?.environment["logicalSessionId"].text) : sessionID
+            let target: String
+            if document.resource == "artifact" {
+                target = try ClientSessionOwnershipContract.requireLogicalID(store.snapshot?.environment["logicalSessionId"].text)
+            } else {
+                target = sessionID
+            }
             let value = try await api.read(sessionID: target, resource: document.resource, parameters: request)
             guard !Task.isCancelled, requestedVersion == version, readGeneration == generation else { return }
             if document.resource == "artifact" {
@@ -211,7 +215,7 @@ struct PadInspectorDocumentView: View {
                 }
                 let text = value["content"].text ?? ""
                 let binary = value["encoding"].text == "base64"
-                let bytes = binary ? Data(base64Encoded: text) : Data(text.utf8)
+                let bytes: Data? = binary ? Data(base64Encoded: text) : Data(text.utf8)
                 guard let bytes, value["range"]["byteLength"].number == Double(bytes.count) else {
                     throw ClientConnectionError.invalidResponse
                 }

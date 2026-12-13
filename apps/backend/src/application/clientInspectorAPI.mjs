@@ -55,8 +55,8 @@ export class ClientInspectorAPI {
       task, projectId, actor: { type: "user", id: `client-device:${identity.deviceId}` },
       context: { kind: "local_user", actorId: `client-device:${identity.deviceId}`, projectId } };
   }
-  readScope(id, identity) {
-    return this.databaseStore.readClientInspectorScope(id, `client-device:${identity.deviceId}`);
+  readScope(id, identity, pinnedRead = false) {
+    return this.databaseStore.readClientInspectorScope(id, `client-device:${identity.deviceId}`, pinnedRead);
   }
   async snapshot(identity, id) {
     const scope = await this.readScope(id, identity);
@@ -93,7 +93,7 @@ export class ClientInspectorAPI {
     const rows = sessionOnly && this.artifacts.listForSession
       ? await this.artifacts.listForSession(context, scope.sessionId, scope.historicalTaskId ?? task?.id ?? null, options)
       : task ? await this.artifacts.listForTask(context, task.id, options)
-      : sessionOnly && projectId ? [] : await this.artifacts.list(context, options);
+      : sessionOnly ? [] : await this.artifacts.list(context, options);
     const items = rows.slice(0, 20).map(item => publicArtifactResult({ ...item, audit: (item.audit ?? []).slice(0, 30) }));
     return { items, hasMore: rows.length > 20, nextOffset: rows.length > 20 ? offset + items.length : null };
   }
@@ -101,7 +101,7 @@ export class ClientInspectorAPI {
     return this.databaseStore.readClientInspectorMemoryPage(databaseScope(scope), cursor ?? null);
   }
   async read(identity, sessionId, resource, input = {}) {
-    const scope = await this.readScope(sessionId, identity);
+    const scope = await this.readScope(sessionId, identity, resource === "artifact" && input.referenceId != null);
     if (resource === "abilities" && this.abilities) return this.abilities.inspect(scope.logicalSessionId ?? scope.sessionId);
     if (resource === "session-worktree") {
       if (!this.readSessionWorktree) throw deviceError("ROUTE_NOT_AVAILABLE", 404);
@@ -175,15 +175,18 @@ export class ClientInspectorAPI {
       kind: `inspector:${input.action}`, entityId: scope.sessionId, requestId: input.requestId,
       fields: input.fields, uncertainCode: "INSPECTOR_OUTCOME_UNCERTAIN",
       run: async fingerprint => {
-        const current = await this.readScope(sessionId, identity);
+        let current = await this.readScope(sessionId, identity);
         if (input.action.startsWith("artifact.")) {
-          if (current.logicalSessionId !== scope.logicalSessionId || current.sessionId !== scope.sessionId
+          if (current.logicalSessionId !== sessionId || current.logicalSessionId !== scope.logicalSessionId || current.sessionId !== scope.sessionId
               || current.projectId !== scope.projectId || current.routingVersion !== scope.routingVersion)
             throw deviceError("DETAIL_SCOPE_CHANGED", 409);
-          if (revalidate) current.context.revalidateUser = async () => {
-            if (clientCommandPrincipalKey(await revalidate()) !== clientCommandPrincipalKey(identity))
-              throw deviceError("INVALID_CREDENTIAL", 401);
-          };
+          if (revalidate) {
+            const revalidateUser = async () => {
+              if (clientCommandPrincipalKey(await revalidate()) !== clientCommandPrincipalKey(identity))
+                throw deviceError("INVALID_CREDENTIAL", 401);
+            };
+            current = { ...current, context: { ...current.context, revalidateUser } };
+          }
         }
         return this.perform(current, input.action, input.fields, fingerprint);
       }

@@ -104,6 +104,8 @@ import Testing
             #expect(throws: ClientConnectionError.self) { try detail.selection(for: rejected) }
         }
         let selected = try #require(detail.versions.first)
+        let withdrawn = ClientResourceFocus(id: "artifact:one", version: 3, hash: PinnedPNG.hash, referenceId: "revoked")
+        #expect(detail.fileFocus(for: selected, original: withdrawn) == withdrawn)
         for defect in ["reference", "artifact", "version", "hash", "bytes", "offset", "empty", "denied", "partial"] {
             let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!), data: { request in
                 let url = try #require(request.url)
@@ -130,6 +132,30 @@ import Testing
         }, bytes: { _ in throw URLError(.unsupportedURL) })
         await #expect(throws: ClientConnectionError.self) {
             try await ClientResourceAPI(transport: transport, route: .desktop).list(cursor: "stuck")
+        }
+    }
+
+    @Test func continuationCannotSwitchTheGrantEstablishedByTheFirstPage() async throws {
+        let resource = try detail()
+        let version = try #require(resource.versions.first)
+        for route in [ClientResourceAPI.Route.desktop, .pairedDevice] {
+            let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!), data: { request in
+                let url = try #require(request.url)
+                let query = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+                let first = query.first { $0.name == "offset" }?.value == "0"
+                #expect(query.first { $0.name == "referenceId" }?.value == (first ? nil : "fixed"))
+                let bytes = first ? PinnedPNG.data.prefix(20) : PinnedPNG.data.dropFirst(20)
+                let json = """
+                {"artifactId":"artifact:one","version":3,"referenceId":"\(first ? "fixed" : "other")",
+                 "contentHash":"\(PinnedPNG.hash)","encoding":"base64","mimeType":"image/png","content":"\(bytes.base64EncodedString())",
+                 "range":{"offset":\(first ? 0 : 20),"nextOffset":\(first ? "20" : "null")},"complete":\(!first)}
+                """
+                return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }, bytes: { _ in throw URLError(.unsupportedURL) })
+            let api = ClientResourceAPI(transport: transport, route: route)
+            await #expect(throws: ClientConnectionError.self) {
+                try await api.readImage("artifact:one", version: version, readId: "read-fixed")
+            }
         }
     }
 
