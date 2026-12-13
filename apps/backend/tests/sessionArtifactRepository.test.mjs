@@ -4,6 +4,14 @@ import { DatabaseSync } from 'node:sqlite';
 import { ArtifactRepository } from '../src/store/repositories/artifactRepository.mjs';
 import { ArtifactReferenceAuthorizer } from '../src/application/artifactAuthorization.mjs';
 import { artifactSchemaSql } from '../src/store/migrations/artifactSchemaSql.mjs';
+import { canManageArtifact } from '../src/domain/sessionAuthorization.mjs';
+
+test('a worker without a legacy resource cannot manage an unbound task attachment', () => {
+  const worker = { kind: 'worker', sessionId: 's', taskId: null, projectId: 'p' };
+  const attachment = { scope: 'task', boundTaskId: null, projectId: 'p' };
+  assert.equal(canManageArtifact(worker, attachment, {}, () => {}), false);
+  assert.equal(canManageArtifact(worker, { ...attachment, scope: 'session', boundSessionId: 's' }, {}, () => {}), true);
+});
 
 test('fixed reference authorization uses indexed point reads and enforces audience without widening project access', t => {
   const db = new DatabaseSync(':memory:');
@@ -80,7 +88,8 @@ test('publication identity join rejects another owner, project drift and deletio
 test('canonical publish receipt survives without any Task row and replays its immutable content hash', () => {
   const db = new DatabaseSync(':memory:');
   try {
-    db.exec(`CREATE TABLE artifact_session_publish_operations(actor_scope_id TEXT,project_id TEXT,logical_session_id TEXT,
+    db.exec(`CREATE TABLE artifact_ownership_operations(session_id TEXT,idempotency_key TEXT,request_hash TEXT,receipt_json TEXT);
+      CREATE TABLE artifact_session_publish_operations(actor_scope_id TEXT,project_id TEXT,logical_session_id TEXT,
       idempotency_key TEXT,request_fingerprint TEXT,artifact_id TEXT,reference_id TEXT,version INTEGER,
       operation_status TEXT,created_at TEXT,content_hash TEXT,PRIMARY KEY(actor_scope_id,idempotency_key));`);
     const repo=new ArtifactRepository({getDatabase:()=>({run:(sql,args)=>db.prepare(sql).run(...args)}),
@@ -90,6 +99,7 @@ test('canonical publish receipt survives without any Task row and replays its im
     const receipt=repo.createArtifactWorkerPublishOperation(input);
     assert.equal(receipt.logical_session_id,'logical:one'); assert.equal(receipt.content_hash,'hash');
     assert.deepEqual(repo.getArtifactWorkerPublishOperation('local-user','key','logical:one'),receipt);
+    assert.equal(repo.getArtifactWorkerPublishOperation('local-user','key','logical:other'),null);
     assert.throws(()=>repo.createArtifactWorkerPublishOperation(input),/UNIQUE/);
   } finally { db.close(); }
 });

@@ -23,11 +23,13 @@ import { normalizeConversationMessage } from "../src/application/conversationMes
 import { publicClientMessage } from "../src/application/publicClientMessage.mjs";
 import { readSessionSync } from "../src/store/sessionSyncRead.mjs";
 import { ClientResourceDatabase } from "../src/store/clientResourceDatabase.mjs";
-import { expectedImagePin } from "../src/application/attachmentPin.mjs";
+import { expectedImagePin, pinnedImagePath } from "../src/application/attachmentPin.mjs";
 import { messageDomainHandlers } from "../src/store/messageDomainCommands.mjs";
 import { startQueueMessage } from "../src/store/messageQueue.mjs";
 import { migrateSessionOwnership } from "../src/store/sessionOwnershipMigration.mjs";
-import { sealLegacyTaskWrites } from "../src/store/sessionOwnershipCutover.mjs";
+import { inspectSessionOwnershipCutover, sealLegacyTaskWrites } from "../src/store/sessionOwnershipCutover.mjs";
+import { migrateSessionArtifactOwnership } from "../src/store/sessionArtifactOwnershipMigration.mjs";
+import { migrateSessionArtifactPublishReceipts } from "../src/store/sessionArtifactPublishMigration.mjs";
 import { CoordinationReadService } from "../src/application/coordinationReadService.mjs";
 
 async function fixture(t, provider = "codex-app-server", Service = AsyncArtifactService) {
@@ -56,7 +58,7 @@ async function fixture(t, provider = "codex-app-server", Service = AsyncArtifact
     return { sessionId, logicalSessionId: route.logicalSessionId, bindingId: route.activeBinding.bindingId };
   }
   const main = open("main");
-  if (Service === AsyncArtifactService) store.bindSessionToTask(main.sessionId, task.id, project.id);
+  store.bindSessionToTask(main.sessionId, task.id, project.id);
   await artifacts.initialize({ performMaintenance: false });
   const read = new CoordinationReadService({ store:port, artifacts });
   const context = { sessionId: main.sessionId, logicalSessionId: main.logicalSessionId, providerBindingId: main.bindingId };
@@ -543,6 +545,54 @@ test("a historical Task link and the canonical Session page retain the same pre-
   await assert.rejects(page("", "/tasks/" + encodeURIComponent(task.id)), { code: "HISTORICAL_SESSION_NOT_FOUND" });
 });
 
+test("path-based legacy publish receipts replay the exact request after ownership migration", async t => {
+  const { store, artifacts, task, project, main } = await imageFixture(t);
+  const db = store.db.database;
+  const actor = { kind: "local_user", projectId: project.id };
+  const row = { artifactId: "artifact:migrated", projectId: project.id, actorId: main.sessionId, createdAt: "now" };
+  store.createArtifactMetadata({ ...row, title: "Notes", scope: "task", visibility: "task_private", boundTaskId: task.id });
+  store.createArtifactVersion({ ...row, version: 2, byteLength: 5, mimeType: "text/markdown", approvalStatus: "approved" });
+  store.updateArtifact(row.artifactId, { currentVersion: 2 });
+  store.createArtifactReference({ ...row, referenceId: "ref", taskId: task.id, relation: "handoff", required: false,
+    versionPolicy: "fixed", pinnedVersion: 2, authorizedAt: "now" });
+  const contentHash = createHash("sha256").update("saved").digest("hex");
+  const original = { artifactId: row.artifactId, taskId: task.id, expectedResourceVersion: 1, expectedPinnedVersion: 1,
+    contentHash, mimeType: "text/markdown", summary: "summary", approvalStatus: "approved", referenceId: "ref" };
+  const actorScopeId = "local-actor:local-user", idempotencyKey = "original";
+  const receipt = store.createArtifactWorkerPublishOperation({ ...row, actorScopeId, taskId: task.id,
+    idempotencyKey, requestFingerprint: createHash("sha256").update(JSON.stringify(original)).digest("hex"),
+    referenceId: "ref", version: 2 });
+  assert.equal(migrateSessionOwnership(db).ambiguous, 0);
+  assert.deepEqual(migrateSessionArtifactOwnership(db), { applied: 2, ambiguous: 0 });
+  const pending = () => inspectSessionOwnershipCutover(db).pendingArtifacts.find(x => x.table === "artifact_worker_publish_operations").count;
+  assert.equal(pending(), 1);
+  assert.deepEqual(migrateSessionArtifactPublishReceipts(db), { applied: 1, ambiguous: 0 });
+  assert.equal(pending(), 0);
+  assert.deepEqual(migrateSessionArtifactPublishReceipts(db), { applied: 0, ambiguous: 0 });
+  assert.deepEqual(store.getArtifactWorkerPublishOperation(actorScopeId, idempotencyKey), receipt);
+  assert.equal(store.getArtifactWorkerPublishOperation(actorScopeId, idempotencyKey, "logical:other"), null);
+  const replay = patch => artifacts.publishAndRepin(actor, row.artifactId, { ...main, idempotencyKey, content: "saved",
+    referenceId: "ref", summary: "summary", expectedResourceVersion: 1, expectedPinnedVersion: 1, ...patch });
+  const before = store.selectOne("SELECT total_changes() AS n").n;
+  const result = await replay();
+  assert.equal(result.idempotentReplay, true);
+  assert.equal(result.contentHash, contentHash);
+  for (const patch of [{ content: "changed" }, { referenceId: "other" }, { expectedPinnedHash: contentHash }])
+    await assert.rejects(replay(patch), { code: "ARTIFACT_IDEMPOTENCY_CONFLICT" });
+  assert.equal(store.selectOne("SELECT total_changes() AS n").n, before);
+
+  // An unrelated reference must remain unclaimed and block cutover, even
+  // when the recorded resource has only one possible session.
+  store.createArtifactVersion({ ...row, version: 3, byteLength: 5, mimeType: "text/markdown", approvalStatus: "approved" });
+  store.createArtifactReference({ ...row, referenceId: "orphan", sessionId: "someone:else", relation: "handoff",
+    required: false, versionPolicy: "fixed", pinnedVersion: 3, authorizedAt: "now" });
+  store.createArtifactWorkerPublishOperation({ ...row, actorScopeId, taskId: task.id, idempotencyKey: "orphan",
+    requestFingerprint: receipt.request_fingerprint, referenceId: "orphan", version: 3 });
+  assert.deepEqual(migrateSessionArtifactPublishReceipts(db), { applied: 0, ambiguous: 1 });
+  assert.equal(pending(), 1);
+  assert.equal(store.getArtifactWorkerPublishOperation(actorScopeId, "orphan", main.logicalSessionId), null);
+});
+
 test("native logical worker pins a private PNG and replays without any Task identity or lookup", async t => {
   const f = await ownedImageFixture(t);
   const { store, project, artifacts } = f;
@@ -654,7 +704,7 @@ test("project publication honors an explicit inspector grant even when the proje
   assert.equal(store.getArtifact(shared.artifactId).currentVersion, 2);
 });
 
-for (const change of ["route", "permissions"]) test("isolated PNG cannot commit after a change to " + change, async t => {
+for (const change of ["route", "permissions", "ownership revision", "active Worker"]) test("isolated PNG cannot commit after a change to " + change, async t => {
   const f = await imageFixture(t);
   const createSteps = f.artifacts.createDatabaseSteps.bind(f.artifacts);
   let preparedID;
@@ -668,6 +718,15 @@ for (const change of ["route", "permissions"]) test("isolated PNG cannot commit 
       if (step.value.kind === "content") {
         preparedID = step.value.args[0];
         f.store.runInTransaction(() => {
+          if (change === "ownership revision") {
+            f.store.db.run("UPDATE logical_sessions SET ownership_revision=ownership_revision+1 WHERE logical_session_id=?",
+              [f.main.logicalSessionId]);
+            return;
+          }
+          if (change === "active Worker") {
+            f.store.db.run("UPDATE tasks SET current_session_id=NULL WHERE id=?", [f.task.id]);
+            return;
+          }
           if (change === "permissions") {
             f.store.db.run("UPDATE provider_thread_bindings SET permission_snapshot_json = ? " +
               "WHERE logical_session_id = ? AND state = 'active'", [JSON.stringify({ restricted: true }), f.main.logicalSessionId]);
@@ -693,6 +752,39 @@ for (const change of ["route", "permissions"]) test("isolated PNG cannot commit 
     assert.equal(f.store.db.get("SELECT COUNT(*) AS n FROM " + table + " WHERE artifact_id = ?", [preparedID]).n, 0, table);
   }
 });
+
+for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
+  test(`retired Worker cannot reuse attachment receipts or submit an earlier pin (${provider})`, async t => {
+    const f = await fixture(t, provider, ArtifactService);
+    const { store, main, artifacts, context, task } = f;
+    const { artifactId, referenceId, version, contentHash } = await screenshotTool(f, "authority");
+    const pin = { artifactId, referenceId, version, contentHash };
+    const image = { ...pin, managedPath: pinnedImagePath("fixture", pin) };
+    const session = store.getSession(main.sessionId);
+    const binding = store.getLogicalSession(main.logicalSessionId).activeBinding;
+    const submit = { ...main, ...pin, projectId: f.project.id, routingVersion: binding.routingVersion, forSubmission: true };
+    assert.deepEqual((await artifacts.readMessageImage(submit)).data, screenshot);
+    const bindingFailure = { code: "ARTIFACT_SESSION_BINDING_INVALID" };
+    store.db.run("UPDATE provider_thread_bindings SET routing_version=routing_version+1 WHERE binding_id=?", [main.bindingId]);
+    await assert.rejects(screenshotTool(f, "authority"), bindingFailure);
+    store.db.run("UPDATE provider_thread_bindings SET routing_version=? WHERE binding_id=?", [binding.routingVersion, main.bindingId]);
+    store.db.run("UPDATE tasks SET current_session_id=NULL WHERE id=?", [task.id]);
+    await assert.rejects(screenshotTool(f, "authority"), bindingFailure);
+    for (const actor of [context, { sessionId: session.id }]) {
+      await assert.rejects(artifacts.get(actor, artifactId, { ...pin, turnExecutionId: "turn:retired" }), bindingFailure);
+    }
+    await assert.rejects(artifacts.readMessageImage(submit), { code: "MESSAGE_IMAGE_UNAVAILABLE" });
+    const deliveryId = "delivery:retired", messageId = "message:retired";
+    assert.throws(() => messageDomainHandlers.admitUserMessage(store, {
+      sessionId: session.id, binding, deliveryId, messageId, agentId: session.agentId, text: "stale",
+      content: { text: "stale", images: [image] }, source: { type: "desktop" }
+    }), { code: "MESSAGE_IMAGE_UNAVAILABLE" });
+    assert.equal(store.getMessageDelivery(deliveryId), null);
+    assert.equal(store.getAgentTask(messageId), null);
+    // The immutable reference stays available to authorized history readers.
+    assert.deepEqual((await artifacts.readMessageImage({ ...submit, forSubmission: false })).data, screenshot);
+  });
+}
 
 test("isolated PNG rejects stale routes, swapped product sessions and revoked pins", async t => {
   const f = await imageFixture(t);

@@ -17,21 +17,27 @@ export class SessionAuthorizationResolver {
     const claimedLogicalSessionId = normalized(input.logicalSessionId ?? input.authenticatedLogicalSessionId);
     const claimedProductSessionId = normalized(input.sessionId);
     const claimedRoutingVersion = input.routingVersion;
+    const claimedSession = claimedProductSessionId ? this.store.getSession(claimedProductSessionId) : null;
     const owner = claimedLogicalSessionId && this.store.getSessionOwnership
-      ? this.store.getSessionOwnership(claimedLogicalSessionId) : null;
+      ? this.store.getSessionOwnership(claimedLogicalSessionId, { creationParent: !claimedSession || !!claimedSession.taskId }) : null;
     const logical = owner ? { ...owner, legacySessionId: owner.historicalSessionId,
-      activeBinding: owner.bindingId ? { bindingId: owner.bindingId } : null }
+      // An unmigrated route can carry the default assistant kind while
+      // the active Worker still proves ownership via its resource.
+      projectId: Object.hasOwn(owner, "logicalProjectId") ? owner.logicalProjectId : owner.projectId,
+      activeBinding: owner.bindingId ? { bindingId: owner.bindingId, routingVersion: owner.bindingRoutingVersion } : null }
       : claimedLogicalSessionId ? (this.store.getSessionOwnership ? null : this.store.getLogicalSession(claimedLogicalSessionId))
       : claimedProductSessionId ? this.store.getLogicalSessionByLegacySessionId(claimedProductSessionId) : null;
     if (claimedRoutingVersion != null && logical?.routingVersion !== claimedRoutingVersion)
       throw bindingError("Authenticated Session route changed.");
-    if (claimedLogicalSessionId && !logical) throw bindingError("Authenticated logical Session is not active.");
+    if (claimedLogicalSessionId && (logical?.logicalSessionId !== claimedLogicalSessionId || !logical.legacySessionId))
+      throw bindingError("Authenticated logical Session is not active.");
     if (claimedProductSessionId && logical?.legacySessionId && logical.legacySessionId !== claimedProductSessionId) {
       throw bindingError("Logical Session and product Session bindings do not match.");
     }
     const productSessionId = logical?.legacySessionId ?? claimedProductSessionId;
-    const session = productSessionId ? this.store.getSession(productSessionId) : null;
-    if (!session || session.deletedAt || logical?.deletedAt) throw bindingError("Artifact access requires an authenticated active Session.");
+    const session = claimedProductSessionId ? claimedSession : productSessionId ? this.store.getSession(productSessionId) : null;
+    if (!session || session.id !== productSessionId || session.deletedAt || logical?.deletedAt)
+      throw bindingError("Artifact access requires an authenticated active Session.");
     const agent = session.agentId ? this.store.getAgent(session.agentId) : null;
     if (!agent) throw bindingError("Session Agent binding is invalid.");
     if (!invocation && input.actorId && input.actorId !== session.agentId) throw bindingError("Authenticated Agent does not match the Session binding.");
@@ -41,14 +47,18 @@ export class SessionAuthorizationResolver {
     const project = session.projectId ? this.store.getProject(session.projectId) : null;
     if (sessionKind !== "assistantChat" && !project) throw bindingError("Session Project binding is invalid.");
     if (owner && (!owner.historicalSessionId || owner.historicalSessionId !== session.id
-        || (owner.projectId && (owner.projectId !== project?.id || owner.sessionKind !== sessionKind))
-        || (owner.taskId && session.taskId && owner.taskId !== session.taskId))) {
+        || (owner.projectId && owner.projectId !== project?.id)
+        || (logical.projectId && owner.sessionKind !== sessionKind)
+        || (owner.mainAgentId && owner.mainAgentId !== session.agentId)
+        || (owner.taskId ?? null) !== (session.taskId ?? null))) {
       throw bindingError("Artifact Session ownership changed.");
     }
     let task = null, delegatedOwner = null;
     if (input.projectId != null && input.projectId !== project?.id) throw bindingError("Authenticated Project changed.");
     if (sessionKind === "worker") {
-      if (input.requireLogicalBinding && !logical?.activeBinding) throw bindingError("An active Worker route is required.");
+      if ((input.requireLogicalBinding || logical) && (!logical?.activeBinding
+          || logical.activeBinding.routingVersion !== logical.routingVersion || logical.transitionState || session.transitionState))
+        throw bindingError("An active Worker route is required.");
       const taskId = owner?.taskId ?? session.taskId;
       const shadow = session.sessionPurpose === "coordinationShadow" || session.shadowOwnerSessionId;
       const delegation = shadow && input.allowCoordinationRead === true && logical && taskId
@@ -56,15 +66,19 @@ export class SessionAuthorizationResolver {
       const delegatedRead = !!delegation && delegation.taskId === taskId;
       if (delegatedRead) delegatedOwner = delegation.ownerSessionId;
       if (shadow && !delegatedRead) throw bindingError("A shadow cannot modify its owner's attachments.");
-      // A resolved logical owner already carries the project and binding.
-      // Only historical, unrouted workers need the former Task check.
-      if (logical?.activeBinding && (logical.projectId || taskId)) {
-        task = taskId ? { id: taskId, project_id: project.id, resource_version: owner?.resourceVersion } : null;
+      // A live thread does not prove the resource still belongs to this
+      // Worker. The owner query checks the reverse edge in the same read.
+      if (taskId && owner) {
+        if (!delegatedRead && !owner.isCurrentWorker)
+          throw bindingError("Worker Session no longer owns its exact Task binding.");
+        task = { id: taskId, project_id: project.id, resource_version: owner.resourceVersion };
+      } else if (!taskId && logical?.projectId === project.id) {
+        task = null;
       } else {
         task = taskId ? this.store.getTask(taskId) : null;
-        if (owner || !task || task.project_id !== project.id
+        if (!task || task.project_id !== project.id || task.archived
           || task.current_session_id !== session.id && !delegatedRead
-          || ["deleting","deleted"].includes(task.deletion_status)) {
+          || task.deletion_status) {
           throw bindingError("Worker Session no longer owns its exact Task binding.");
         }
       }
@@ -79,11 +93,14 @@ export class SessionAuthorizationResolver {
     const providerBindingId = activeProviderBindingId
       ?? claimedProviderBindingId
       ?? `product-session:${session.id}`;
+    const ownershipRevision = owner?.resourceVersion ?? logical?.ownershipRevision ?? null;
+    const permissionSnapshot = owner?.permissionSnapshotJson ?? (logical?.activeBinding
+      ? JSON.stringify(logical.activeBinding.permissionSnapshot ?? {}) : null);
     const authorizationRevision = revision([
       logicalSessionId, logical?.routingVersion ?? 0, providerBindingId,
-      ...(owner?.permissionSnapshotJson && owner.permissionSnapshotJson !== "{}" ? [owner.permissionSnapshotJson] : []),
+      ...(permissionSnapshot && permissionSnapshot !== "{}" ? [permissionSnapshot] : []),
       session.id, session.updatedAt ?? "", sessionKind, session.agentId,
-      project?.id, task?.id ?? "", task?.resource_version ?? 0,
+      project?.id, task?.id ?? "", ownershipRevision ?? task?.resource_version ?? 0,
       task?.updated_at ?? ""
     ]);
     return Object.freeze({
@@ -92,7 +109,8 @@ export class SessionAuthorizationResolver {
       routingVersion: logical?.routingVersion ?? null,
       sessionOwned: Boolean(logical?.projectId),
       delegatedOwner,
-      permissionRevision: owner?.permissionSnapshotJson != null ? revision([owner.permissionSnapshotJson]) : null,
+      ownershipRevision,
+      permissionRevision: permissionSnapshot != null ? revision([permissionSnapshot]) : null,
       archived: Boolean(session.archived || logical?.archived),
       sessionKind,
       agentId: session.agentId,

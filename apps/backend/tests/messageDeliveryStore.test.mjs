@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +7,7 @@ import test from "node:test";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { pinnedImagePath } from "../src/application/attachmentPin.mjs";
 import { publicClientMessage } from "../src/application/publicClientMessage.mjs";
+import { messageDomainHandlers } from "../src/store/messageDomainCommands.mjs";
 
 async function fixture({ isolated = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "corptie-message-delivery-"));
@@ -165,7 +167,7 @@ test("public message projection retains the exact fixed image without private im
 });
 
 test("persisting a fixed PNG reference adds only its retention index and reuses lost-reply identity", async t => {
-  async function capture(pin) {
+  async function capture(pin, text = "screenshot") {
     const { directory, store } = await fixture({ isolated: true });
     try {
       const route = store.createLogicalSessionRoute({ logicalSessionId: "logical:one", legacySessionId: "session:one",
@@ -179,7 +181,7 @@ test("persisting a fixed PNG reference adds only its retention index and reuses 
         relation: "handoff", required: false, versionPolicy: "fixed", pinnedVersion: 3, authorizedAt: "now" });
       const root = "chat-resources/sessions/logical_one/images";
       const image = { managedPath: pin.referenceId ? pinnedImagePath(root, pin) : root + "/image.png", ...pin };
-      const content = { text: "screenshot", images: [image] };
+      const content = { text, images: [image] };
       const input = { deliveryId: "delivery:png", messageId: "message:png", sessionId: "session:one",
         binding, agentId: "agent:one", text: content.text, content, source: { type: "desktop", messageContent: content } };
       const calls = { reads: 0, writes: 0 };
@@ -194,7 +196,7 @@ test("persisting a fixed PNG reference adds only its retention index and reuses 
       };
       try { assert.equal(store.createUserMessageDelivery(input).inserted, true); }
       finally { store.db.measure = measure; }
-      const expectedPins = pin.referenceId ? 1 : 0;
+      const expectedPins = pin.referenceId || text.includes("artifact:") ? 1 : 0;
       assert.deepEqual(retention, { reads: expectedPins, writes: expectedPins });
       assert.equal(store.selectOne(`SELECT count(*) AS n FROM artifact_consumer_pins
         WHERE kind='message' AND source_id=? AND source_part=? AND artifact_id=? AND version=?`,
@@ -224,15 +226,32 @@ test("persisting a fixed PNG reference adds only its retention index and reuses 
           { code: "MESSAGE_IMAGE_UNAVAILABLE" });
         assert.throws(() => store.createUserMessageDelivery({ ...retry,
           binding: { ...binding, permissionSnapshot: { different: true } } }), { code: "MESSAGE_IMAGE_UNAVAILABLE" });
+        // A retry is tied to the admitted intent even when the transport has
+        // a different (already deleted) temporary message identity.
+        messageDomainHandlers.initializeReliableMessageSchema(store);
+        const clientReceipt = { deviceId: "test", requestId: "png", payloadHash: "payload",
+          acceptedAt: "2026-01-01", expiresAt: "2027-01-01" };
+        const messageId = "client:" + createHash("sha256").update("test:png").digest("hex");
+        const source = { ...input.source, clientReceipt };
+        const { task, delivery } = store.createUserMessageDelivery({ ...retry, messageId, source });
+        store.updateAgentTask(task.taskId, { status: "failed", source: { ...task.source, dispatchBlock: { code: "SESSION_BINDING_CHANGED" } } });
+        store.updateMessageDelivery(delivery.deliveryId, { status: "failed", attemptCount: 1 });
+        store.db.run("INSERT INTO deleted_user_messages VALUES(?,?,?,?)", [input.sessionId, retry.messageId, "old", "now"]);
+        clientReceipt.retryRejectedAt = messageDomainHandlers.readReliableMessageIntent(store, "test", "png", true).receipt.updatedAt;
+        const reopen = () => store.runInTransaction(() => messageDomainHandlers.admitUserMessage(store, { ...retry, source }));
         store.db.run("UPDATE artifact_references SET revoked_at=? WHERE reference_id=?", ["now", pin.referenceId]);
         const revoked = changes();
-        assert.throws(() => store.createUserMessageDelivery(retry), { code: "MESSAGE_IMAGE_UNAVAILABLE" });
+        assert.throws(() => store.createUserMessageDelivery({ ...retry, messageId: "fresh", deliveryId: "fresh" }), { code: "MESSAGE_IMAGE_UNAVAILABLE" });
+        assert.throws(reopen, { code: "MESSAGE_IMAGE_UNAVAILABLE" });
         assert.equal(changes(), revoked);
+        store.db.run("UPDATE artifact_references SET revoked_at=NULL WHERE reference_id=?", [pin.referenceId]);
+        assert.equal(reopen().delivery.messageId, messageId);
       }
       return calls;
     } finally { await store.close(); await rm(directory, { recursive: true, force: true }); }
   }
   const baseline = await capture({});
+  const markdown = await capture({}, "[screenshot](artifact:png?version=3&hash=" + "b".repeat(64) + ")");
   const pinned = await capture({ artifactId: "artifact:png", referenceId: "artifact_reference:png",
     version: 3, contentHash: "b".repeat(64) });
   t.diagnostic(JSON.stringify({ baseline, pinned, readDelta: pinned.reads - baseline.reads,
@@ -241,6 +260,7 @@ test("persisting a fixed PNG reference adds only its retention index and reuses 
   // Timeline retention reads the committed projection and indexes its
   // immutable version. Admission and grant checks must add no other calls.
   assert.deepEqual(pinned, { reads: baseline.reads + 1, writes: baseline.writes + 1 });
+  assert.deepEqual(pinned, markdown);
 });
 
 test("message image references persist in Timeline metadata without storing image bytes", async () => {

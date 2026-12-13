@@ -1056,7 +1056,7 @@ export function handleEntityHttpRequest({
       if (request.method === "GET" && taskDeletionMatch) {
         if (typeof inspectTaskDeletion !== "function") throw apiError("CAPABILITY_UNAVAILABLE", "Task deletion inspection is unavailable.", 503);
         return sendJson(response, 200, await inspectTaskDeletion(
-          decodeURIComponent(taskDeletionMatch[1]), localMacUserActor()
+          decodeURIComponent(taskDeletionMatch[1]), deletionActor(routeOwner)
         ));
       }
 
@@ -1064,12 +1064,18 @@ export function handleEntityHttpRequest({
       if (request.method === "POST" && deleteTaskMatch) {
         if (typeof deleteTaskSafely !== "function") throw apiError("CAPABILITY_UNAVAILABLE", "Safe Task deletion is unavailable.", 503);
         const input = await readJson(request);
+        if (routeOwner && (Object.hasOwn(input, "expectedTaskId") || Object.hasOwn(input, "expectedProjectId"))) {
+          if (input.expectedTaskId !== routeOwner.taskId || input.expectedProjectId !== routeOwner.projectId)
+            throw apiError("TASK_DELETE_SCOPE_INVALID", "删除目标已变更，请重新检查。", 409);
+          delete input.expectedTaskId;
+          delete input.expectedProjectId;
+        }
         rejectUnknownFields(input, new Set([
           "mode", "acknowledgeDataLoss", "deleteWorktree", "artifactDisposition",
           "stopRunning", "cancelStartup", "deleteAssociatedTasks", "cancelIntegration", "idempotencyKey"
         ]));
         return sendJson(response, 202, await deleteTaskSafely(
-          decodeURIComponent(deleteTaskMatch[1]), input, localMacUserActor()
+          decodeURIComponent(deleteTaskMatch[1]), input, deletionActor(routeOwner)
         ));
       }
 
@@ -1545,6 +1551,14 @@ function apiError(code, message, statusCode) {
 
 function localMacUserActor() {
   return { type: "user", id: "user:local-macos" };
+}
+
+function deletionActor(owner) {
+  if (!owner) return localMacUserActor();
+  if (!owner.historicalSessionId || !owner.projectId || !owner.logicalSessionId)
+    throw apiError("TASK_DELETE_SCOPE_INVALID", "无法确认所选会话的归属。", 409);
+  return { ...localMacUserActor(), selectedSessionId: owner.historicalSessionId,
+    selectedLogicalSessionId: owner.logicalSessionId, selectedProjectId: owner.projectId };
 }
 
 function headerText(request, name) {

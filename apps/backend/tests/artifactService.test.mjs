@@ -417,7 +417,7 @@ test("Session ownership migration preserves populated legacy versions, reference
       const schema = f.store.selectOne("SELECT sql FROM sqlite_master WHERE name=?", [table]).sql;
       const objects = f.store.selectAll("SELECT sql FROM sqlite_master WHERE tbl_name=? AND type IN ('index','trigger') AND sql IS NOT NULL", [table]);
       const legacy = `${table}_legacy_test`;
-      f.store.db.run(schema.replace(new RegExp(`CREATE TABLE [\"\\x60]?${table}[\"\\x60]?`, "i"), `CREATE TABLE ${legacy}`).replace(/\bwork_id\s+TEXT\b/i, "project_id TEXT NOT NULL"));
+      f.store.db.run(schema.replace(new RegExp(`CREATE TABLE [\"\\x60]?${table}[\"\\x60]?`, "i"), `CREATE TABLE ${legacy}`).replace(/\bproject_id\s+TEXT\b/i, "project_id TEXT NOT NULL"));
       f.store.db.run(`INSERT INTO ${legacy} SELECT * FROM ${table}`);
       f.store.db.run(`DROP TABLE ${table}`);
       f.store.db.run(`ALTER TABLE ${legacy} RENAME TO ${table}`);
@@ -1357,6 +1357,10 @@ test("Artifact authorization rejects a stale Provider binding for the exact logi
       boundCwd: f.directory,
       sessionName: "Artifact Worker"
     });
+    // A pre-cutover provider route has the default logical kind and no
+    // project yet. Its resource still has an explicit, reciprocal owner.
+    f.store.db.run("UPDATE logical_sessions SET project_id=NULL, session_kind='assistantChat', resource_id=NULL WHERE logical_session_id=?",
+      [logical.logicalSessionId]);
     const exactContext = {
       ...workerContext(f),
       logicalSessionId: logical.logicalSessionId,
@@ -1367,6 +1371,8 @@ test("Artifact authorization rejects a stale Provider binding for the exact logi
       ...exactContext,
       providerBindingId: "binding:stale"
     }), { code: "ARTIFACT_SESSION_BINDING_INVALID", statusCode: 409 });
+    f.store.db.run("UPDATE logical_sessions SET project_id='work:one' WHERE logical_session_id=?", [logical.logicalSessionId]);
+    assert.throws(() => f.service.list(exactContext), { code: "ARTIFACT_SESSION_BINDING_INVALID" });
   } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
 });
 

@@ -26,6 +26,22 @@ test("durable deletion ignores client target overrides and preserves authenticat
   } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
 });
 
+test("deletion admission rechecks the selected logical owner after preflight", async () => {
+  const f = await fixture();
+  try {
+    const selectedSession = { id: "session:chosen", logicalSessionId: "logical:chosen", projectId: "work:delete" };
+    f.store.createSession({ id: selectedSession.id, title: "Chosen", provider: "codex-app-server",
+      agentId: "agent:deletion", sessionKind: "worker", projectId: "work:delete", taskId: "task:delete",
+      cwd: f.directory, deferTaskProjection: true, status: "idle" });
+    f.store.createLogicalSessionRoute({ logicalSessionId: selectedSession.logicalSessionId, legacySessionId: selectedSession.id,
+      providerId: "codex-app-server", providerThreadId: "thread:chosen", providerSessionId: "thread:chosen", boundCwd: f.directory });
+    const admit = owner => f.store.beginTaskDeletionOperation("task:delete", { actor: localUser }, "delete:chosen", { selectedSession: owner });
+    assert.throws(() => admit({ ...selectedSession, logicalSessionId: "logical:other" }), { code: "TASK_DELETE_SCOPE_INVALID" });
+    assert.equal(f.store.getTask("task:delete").deletion_status, null);
+    assert.equal(admit(selectedSession).state, "queued");
+  } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
+});
+
 test("legacy recovery resolves the same Task without requesting confirmation", async () => {
   const f = await fixture();
   try {

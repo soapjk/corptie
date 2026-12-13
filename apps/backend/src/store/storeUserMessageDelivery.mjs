@@ -4,6 +4,7 @@ import { directUserMessageEvidenceForEvent } from "../application/directUserMess
 import { isDeepStrictEqual } from "node:util";
 import { isDirectUserMessageSource } from "../application/directUserTaskCreationAuthorization.mjs";
 import { createdAtFromOrNow } from "../utils/timestamps.mjs";
+import { attachmentWorkerCurrent, attachmentWorkerJoin } from "./repositories/business/artifact.mjs";
 
 // Fold the fixed-image check into the existing deletion guard. At most eight
 // pins share one statement, with point lookups on the three Artifact keys.
@@ -29,7 +30,9 @@ export function pinnedMessageGuard(store, sessionId, messageId, binding, images)
       JOIN provider_thread_bindings b ON b.provider_thread_id=l.active_thread_id AND b.logical_session_id=l.logical_session_id
         AND b.state='active' AND b.binding_id=? AND b.routing_version=l.routing_version AND b.routing_version=?
         AND json(b.permission_snapshot_json)=json(?)
+      ${attachmentWorkerJoin}
       WHERE r.revoked_at IS NULL AND r.version_policy='fixed' AND a.status<>'revoked'
+        AND ${attachmentWorkerCurrent}
         AND r.pinned_version=json_extract(p.value,'$.version') AND r.project_id IS a.project_id
         AND a.project_id IS COALESCE(l.project_id,s.project_id)
         AND (l.project_id IS NULL OR l.project_id IS s.project_id)

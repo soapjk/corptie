@@ -132,7 +132,7 @@ struct CorptieTaskDetailView: View {
             )
         }
         .sheet(isPresented: $showDeletion) {
-            TaskDeletionInspectionView(task: task, client: client, onCancel: { showDeletion = false }) { deletionPlan in
+            TaskDeletionInspectionView(task: task, client: client, onCancel: { showDeletion = false }) { task, deletionPlan in
                 CorptieTaskDeletionConfirmationView(
                     task: task,
                     plan: deletionPlan,
@@ -145,7 +145,7 @@ struct CorptieTaskDetailView: View {
                     },
                     onDelete: { force, deleteWorktree, artifactDisposition, options in
                         deleteTask(
-                            force: force,
+                            task, force: force,
                             deleteWorktree: deleteWorktree,
                             artifactDisposition: artifactDisposition, options: options
                         )
@@ -472,6 +472,7 @@ struct CorptieTaskDetailView: View {
     }
 
     private func deleteTask(
+        _ task: CorptieTask,
         force: Bool,
         deleteWorktree: Bool,
         artifactDisposition: CorptieTaskArtifactDisposition,
@@ -485,7 +486,7 @@ struct CorptieTaskDetailView: View {
         ) {
             isDeletingCorptieTask = true
             let deleted = await client.deleteCorptieTask(
-                taskId: task.id,
+                task: task,
                 force: force,
                 deleteWorktree: deleteWorktree,
                 artifactDisposition: artifactDisposition, options: options

@@ -30,7 +30,7 @@ export class TaskDeletionRepository {
     this.scheduleSave();
   }
 
-  beginTaskDeletionOperation(id, input = {}, idempotencyKey, { retryFailed = false } = {}) {
+  beginTaskDeletionOperation(id, input = {}, idempotencyKey, { retryFailed = false, selectedSession = null } = {}) {
     const key = String(idempotencyKey ?? "").trim();
     if (!key) throw new TypeError("Task deletion idempotencyKey is required.");
     let operation;
@@ -50,6 +50,16 @@ export class TaskDeletionRepository {
         error.statusCode = 404;
         throw error;
       }
+      // The selected row can move while the worktree is being inspected.
+      // Validate its mapping again in the transaction that freezes deletion.
+      if (selectedSession && (selectedSession.projectId !== task.project_id || !this.selectOne(
+        `SELECT 1 FROM logical_sessions l JOIN sessions s ON s.id=l.legacy_session_id
+         WHERE l.logical_session_id=? AND s.id=? AND s.task_id=? AND s.project_id=?
+           AND l.deleted_at IS NULL AND s.deleted_at IS NULL
+           AND (l.project_id IS NULL OR l.project_id=s.project_id)
+           AND (l.historical_task_id IS NULL OR l.historical_task_id=s.task_id)`,
+        [selectedSession.logicalSessionId, selectedSession.id, id, selectedSession.projectId]
+      ))) throw Object.assign(new Error("所选会话已不属于该任务。"), { code: "TASK_DELETE_SCOPE_INVALID", statusCode: 409 });
       const activeDeletion = this.selectOne(
         `SELECT * FROM task_deletion_operations
          WHERE task_id=? AND state IN ('queued','running') LIMIT 1`,

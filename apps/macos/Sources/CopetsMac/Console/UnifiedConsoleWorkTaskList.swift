@@ -281,7 +281,7 @@ extension UnifiedConsoleView {
             Divider()
         }
         Button(L10n("Delete Task and Associated Sessions…"), systemImage: "trash", role: .destructive) {
-            taskDeletionPresentation = task
+            taskDeletionPresentation = task.deletionTarget(for: session)
         }
         .disabled(pendingTaskDeletionIds.contains(task.id) || task.deletionStatus == "deleting")
     }

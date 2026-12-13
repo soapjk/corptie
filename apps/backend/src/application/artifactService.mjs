@@ -186,6 +186,7 @@ export class ArtifactService {
       logicalSessionId: resolved.logicalSessionId,
       providerBindingId: resolved.providerBindingId,
       delegatedOwner: resolved.delegatedOwner, permissionRevision: resolved.permissionRevision,
+      ownershipRevision: resolved.ownershipRevision,
       routingVersion: resolved.routingVersion, sessionOwned: resolved.sessionOwned, archived: resolved.archived,
       authorizationRevision: resolved.authorizationRevision
     };
@@ -1218,14 +1219,20 @@ export class ArtifactService {
       ? "approved"
       : enumValue(input.approvalStatus, new Set(["draft", "approved"]), "ARTIFACT_APPROVAL_STATUS_INVALID");
     const contentHash = sha256(buffer);
-    const requestFingerprint = sha256(Buffer.from(JSON.stringify({
-      artifactId: artifact.artifactId, taskId, ...(logicalSessionId ? { logicalSessionId, sessionId } : {}), expectedResourceVersion,
+    // An imported receipt keeps its original signed input shape. The old
+    // resource ID is evidence for this digest only, never an access grant.
+    const fingerprint = (legacyTaskId = null) => sha256(Buffer.from(JSON.stringify({
+      artifactId: artifact.artifactId, taskId: legacyTaskId ?? taskId,
+      ...(logicalSessionId && !legacyTaskId ? { logicalSessionId, sessionId } : {}), expectedResourceVersion,
       expectedPinnedVersion, contentHash, mimeType, summary, approvalStatus,
-      ...(logicalSessionId || input.expectedPinnedHash != null ? { expectedPinnedHash: input.expectedPinnedHash ?? null } : {}),
+      ...((logicalSessionId && !legacyTaskId) || input.expectedPinnedHash != null ? { expectedPinnedHash: input.expectedPinnedHash ?? null } : {}),
       referenceId: optionalText(input.referenceId), ...(input.attachments?.length ? { attachments: input.attachments } : {})
     }), "utf8"));
+    const requestFingerprint = fingerprint();
+    const replayResult = operation => this.#publishAndRepinReplay(context, operation,
+      operation.legacy_task_id ? fingerprint(operation.legacy_task_id) : requestFingerprint, contentHash);
     const replay = this.store.getArtifactWorkerPublishOperation(actorScopeId, idempotencyKey, logicalSessionId);
-    if (replay) return this.#publishAndRepinReplay(context, replay, requestFingerprint);
+    if (replay) return replayResult(replay);
 
     if (artifact.resourceVersion !== expectedResourceVersion) {
       throw artifactError("ARTIFACT_RESOURCE_VERSION_CONFLICT", "Artifact resource version changed before publish.", 409);
@@ -1317,12 +1324,12 @@ export class ArtifactService {
     } catch (error) {
       yield { kind: "rollback", prepared, error };
       const raced = this.store.getArtifactWorkerPublishOperation(actorScopeId, idempotencyKey, logicalSessionId);
-      if (raced) return this.#publishAndRepinReplay(context, raced, requestFingerprint);
+      if (raced) return replayResult(raced);
       throw error;
     }
   }
 
-  #publishAndRepinReplay(context, operation, requestFingerprint) {
+  #publishAndRepinReplay(context, operation, requestFingerprint, contentHash) {
     if (operation.request_fingerprint !== requestFingerprint
       || operation.project_id !== context.projectId) {
       throw artifactError("ARTIFACT_IDEMPOTENCY_CONFLICT", "idempotencyKey is associated with different publish input.", 409);
@@ -1339,7 +1346,7 @@ export class ArtifactService {
     }
     return this.#publishAndRepinResult(
       artifact, reference.referenceId, version.version,
-      operation.operation_status ?? "completed", true, operation.content_hash
+      operation.operation_status ?? "completed", true, operation.content_hash ?? contentHash
     );
   }
 
@@ -2797,6 +2804,7 @@ export class ArtifactService {
       if (!owner || context.archived || context.delegatedOwner
           || owner.historicalSessionId !== context.sessionId || owner.bindingId !== context.providerBindingId
           || owner.routingVersion !== context.routingVersion || (owner.taskId ?? null) !== context.taskId
+          || owner.ownershipRevision !== context.ownershipRevision
           || owner.projectId !== context.projectId || (owner.agentId && owner.agentId !== context.actorId)
           || (context.permissionRevision && sha256(Buffer.from(owner.permissionSnapshotJson ?? "")) !== context.permissionRevision)) {
         throw artifactError("ARTIFACT_SESSION_BINDING_INVALID", "The active attachment binding changed.", 409);
@@ -3298,7 +3306,8 @@ function attachmentAuthorityStamp(context, target = null) {
     target.historicalSessionId, target.routingVersion, target.taskId, target.parentTaskId])));
   if (!context.logicalSessionId) return undefined;
   return sha256(Buffer.from(JSON.stringify([context.logicalSessionId, context.sessionId, context.projectId,
-    context.actorId, context.providerBindingId, context.routingVersion, context.permissionRevision, context.taskId])));
+    context.actorId, context.providerBindingId, context.routingVersion, context.permissionRevision, context.taskId,
+    ...(context.kind === "worker" ? [context.ownershipRevision] : [])])));
 }
 
 function assertAttachmentAuthority(current, stamp, target = null) {

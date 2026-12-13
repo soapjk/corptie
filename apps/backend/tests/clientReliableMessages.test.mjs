@@ -485,17 +485,20 @@ test("only a matching manual retry reopens the original binding-rejected deliver
   const first = await f.api.reliableMessage(identity, sessionId, body, undefined, sync);
   const task = f.store.getAgentTask(first.messageId);
   const deliveryId = "delivery:" + task.taskId;
-  f.store.updateAgentTask(task.taskId, {status:"failed", source:{...task.source, dispatchBlock:{code:"SESSION_BINDING_CHANGED"}}});
+  f.store.updateAgentTask(task.taskId, {status:"failed", source:{...task.source, liveDispatchReserved:true,
+    runtimeDispatchAttempted:true, dispatchBlock:{code:"SESSION_BINDING_CHANGED"}}});
   f.store.updateMessageDelivery(deliveryId, {status:"failed", attemptCount:1});
   const receipt = () => messageDomainHandlers.readReliableMessageIntent(f.store, identity.deviceId, body.requestId, true).receipt;
   assert.equal(receipt().status, "rejected");
   const retry = {...sync, retryRejectedAt:receipt().updatedAt};
-  f.store.getLogicalSessionByLegacySessionId = () => ({activeBinding:{...binding,state:"active"}});
+  f.store.getLogicalSessionByLegacySessionId = () => ({legacySessionId:sessionId,activeBinding:{...binding,state:"active"}});
   f.api.admitReliableMessage = (id, message, source) => f.store.runInTransaction(() =>
     messageDomainHandlers.admitUserMessage(f.store, {sessionId:id, binding, source}));
   const accepted = await f.api.reliableMessage(identity, sessionId, body, undefined, retry);
   assert.equal(accepted.messageId, first.messageId);
   assert.equal(f.store.getMessageDelivery(deliveryId).status, "queued");
+  const queued = f.store.getAgentTask(task.taskId).source;
+  for (const key of ["liveDispatchReserved","runtimeDispatchAttempted","dispatchBlock"]) assert.ok(!(key in queued));
   assert.deepEqual(f.store.listQueuedAgentTasksForSession(sessionId).map(row => row.taskId), [task.taskId]);
   const claimed = messageDomainHandlers.beginMessageDispatch(f.store, {sessionId, deliveryId, reference:binding,
     startedAt:new Date().toISOString(), auditRecords:[]});

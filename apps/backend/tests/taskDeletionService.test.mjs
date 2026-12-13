@@ -18,6 +18,16 @@ test("empty children are deletable and child presence is no longer a blanket rej
   assert.equal((await parent.service.delete("task:one", { deleteWorktree: false })).ok, true);
 });
 
+test("selected desktop session must still be part of the inspected task and project", async () => {
+  const f = fixture({ task: { project_id: "p" }, sessions: [{ id: "session:selected", projectId: "p", status: "idle" }] });
+  const actor = { type: "user", selectedProjectId: "p", selectedSessionId: "session:selected" };
+  assert.equal((await f.service.inspect("task:one", actor)).status, "safe");
+  for (const changed of [{ selectedProjectId: "other" }, { selectedSessionId: "session:moved" }]) {
+    await assert.rejects(f.service.inspect("task:one", { ...actor, ...changed }), { code: "TASK_DELETE_SCOPE_INVALID" });
+  }
+  assert.deepEqual(f.calls, []);
+});
+
 test("force cannot bypass busy Sessions, including metadata-only deletion", async () => {
   const f = fixture({ sessions: [{ id: "session:busy", status: "running" }] });
   for (const deleteWorktree of [true, false]) await assert.rejects(f.service.delete("task:one", {

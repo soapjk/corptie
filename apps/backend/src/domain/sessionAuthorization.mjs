@@ -63,7 +63,7 @@ export function canManageArtifact(context, artifact, store, assertActiveWorkerBi
     assertActiveWorkerBinding(context);
     return artifact.scope === "project"
       || (artifact.scope === "session" && !!context.sessionId && artifact.boundSessionId === context.sessionId)
-      || (artifact.scope === "task" && artifact.boundTaskId === context.taskId);
+      || (artifact.scope === "task" && !!context.taskId && artifact.boundTaskId === context.taskId);
 }
 
 export function canReadArtifact(context, artifact, store) {

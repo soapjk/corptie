@@ -18,6 +18,13 @@ export function inspectSessionOwnershipCutover(db) {
     if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table))
       pendingArtifacts.push({ table, count: db.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE ${column} IS NOT NULL`).get().count });
   }
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='artifact_worker_publish_operations'").get()) {
+    const { count } = db.prepare(`SELECT COUNT(*) AS count FROM artifact_worker_publish_operations op
+      LEFT JOIN session_ownership_migration m ON m.source_table='artifact_worker_publish_operations'
+        AND m.source_id=json_array(op.actor_scope_id,op.idempotency_key)
+      WHERE m.state IS NOT 'applied'`).get();
+    pendingArtifacts.push({ table: 'artifact_worker_publish_operations', count });
+  }
   return { ready: unresolved.length === 0 && missingSessions.length === 0 && pendingParents.length === 0
     && missingOwnership.length === 0 && pendingArtifacts.every(row => row.count === 0)
     && missingMessages.every(row => row.count === 0), unresolved, missingSessions, missingMessages, pendingParents,

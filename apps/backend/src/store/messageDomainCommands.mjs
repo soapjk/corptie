@@ -132,7 +132,7 @@ export const messageDomainHandlers = Object.freeze({
               || route.activeBinding.routingVersion !== input.binding.routingVersion) fail("STALE_WORKSPACE_ROUTE");
           const images = task.source?.messageContent?.images;
           if (images?.some(image => image.referenceId)) {
-            const pin = pinnedMessageGuard(store, input.sessionId, input.messageId, input.binding, images);
+            const pin = pinnedMessageGuard(store, input.sessionId, previous.receipt.messageId, input.binding, images);
             if (pin.deleted || pin.denied) fail("MESSAGE_IMAGE_UNAVAILABLE", "Attachment is unavailable.", 404);
           }
           const {dispatchBlock, liveDispatchReserved, runtimeDispatchAttempted, ...source} = task.source;
