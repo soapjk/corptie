@@ -477,6 +477,65 @@ test("uncommitted changes in the main worktree can be committed explicitly", asy
   }
 });
 
+test("conflict cleanup follows the actual task branch as it advances, independently of main", async () => {
+  const f = await createFixture("conflict-cleanup-target", { activeFeatureWorktree: true });
+  try {
+    const goalPath = join(f.directory, "goal");
+    await git(["worktree", "add", "-b", "task/goal", goalPath], f.repository);
+    await git(["commit", "--allow-empty", "-m", "resolution"], f.activeWorktree);
+    const { worktrees } = await createGitWorkspaceSnapshot(f.repository);
+    const source = worktrees.find(tree => tree.branchName === "feature/session-worktree");
+    const goal = worktrees.find(tree => tree.branchName === "task/goal");
+    const main = worktrees.find(tree => tree.isMain);
+    const task = { id: "task:integration_conflicts:one", lifecycle_state: "completed", deletion_status: "deleting" };
+    const actor = { type: "conflict_cleanup", id: "job" };
+    const job = { status: "completed", details: {
+      conflictAutomation: { taskId: task.id, workspaceId: source.worktreeId, workspaceBranch: source.branchName },
+      plan: { targetWorktreeId: goal.worktreeId, targetBranchName: goal.branchName }
+    } };
+    const operation = { taskId: task.id, state: "running", operationId: "delete", input: { actor } };
+    const store = {
+      getTask: () => task, getTaskDeletionOperation: () => operation, updateTaskDeletionOperation: () => {},
+      getWorktreeIntegrationJob: () => job, listLogicalSessionsByWorkspaceId: () => [],
+      getGitWorktree: id => worktrees.find(tree => tree.worktreeId === id), listGitWorktrees: () => worktrees,
+      getTaskDeliveryBinding: () => ({ worktree_id: source.worktreeId, repository_id: f.repositoryId }),
+      readTaskWorktreeOccupancy: () => ({}), readTaskDeletionRecoveryScope: () => ({ source, main, sessions: [] })
+    };
+    const manager = new GitWorkspaceManager({ store });
+    manager.taskDeletionProcessProbe = async () => [];
+    const { inspectTaskWorktree } = createTaskWorktreeOperations({ store, gitWorkspaces: manager });
+    const inspect = conflictJob => inspectTaskWorktree(task.id, null, { task, sessions: [], conflictJob });
+    const remove = () => manager.removeWorktreeForRepository({ workingDirectory: f.repository,
+      repositoryId: f.repositoryId, sourceWorktreeId: source.worktreeId, taskDeletionOperationId: operation.operationId });
+    const before = await inspect(job);
+    assert.equal(before.worktree.mergedIntoMain, false);
+    operation.input.target = { taskId: task.id, repositoryId: f.repositoryId, worktreeId: source.worktreeId,
+      branchName: source.branchName, path: before.worktree.path, headOid: before.worktree.headOid };
+    await assert.rejects(remove(), { code: "CONFLICT_CLEANUP_WORKTREE_CHANGED" });
+    await git(["merge", "--ff-only", source.branchName], goalPath);
+    await git(["commit", "--allow-empty", "-m", "subsequent merge"], goalPath);
+    const goalHead = await gitOutput(["rev-parse", "HEAD"], goalPath);
+    assert.equal((await inspect()).worktree.mergedIntoMain, false);
+    assert.equal((await inspect(job)).canReclaim, true);
+    assert.equal((await inspect({ ...job, details: { ...job.details, plan: { targetWorktreeId: source.worktreeId } } })).blocker,
+      "CONFLICT_CLEANUP_WORKTREE_CHANGED");
+    await git(["commit", "--allow-empty", "-m", "new unmerged change"], f.activeWorktree);
+    await assert.rejects(remove(), { code: "CONFLICT_CLEANUP_WORKTREE_CHANGED" });
+    const changed = await inspect(job);
+    assert.equal(changed.worktree.mergedIntoMain, false);
+    await git(["merge", "--no-edit", source.branchName], goalPath);
+    operation.input.target.headOid = changed.worktree.headOid;
+    const result = await remove();
+    assert.equal(result.removed, true);
+    assert.equal(result.forced, false);
+    assert.equal(result.branchDeleted, true);
+    await git(["merge-base", "--is-ancestor", goalHead.trim(), "HEAD"], goalPath);
+    await git(["merge-base", "--is-ancestor", changed.worktree.headOid, "HEAD"], goalPath);
+  } finally {
+    await f.close();
+  }
+});
+
 test("Task deletion status inspects only the known target Worktree without rebuilding inventory", async () => {
   const fixture = await createFixture("task-delete-targeted", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({

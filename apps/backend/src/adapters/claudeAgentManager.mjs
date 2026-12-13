@@ -1,4 +1,5 @@
 import { logError } from "../utils/errorDiagnostics.mjs";
+import { sessionBusyBeforeDispatch } from "../utils/dispatchDecision.mjs";
 import { randomUUID } from "node:crypto";
 import { validateInteractionAnswers } from "../application/interactionInput.mjs";
 import { elicitationInput, elicitationResponse, interactionError } from "../application/structuredInteraction.mjs";
@@ -220,10 +221,10 @@ export class ClaudeAgentManager {
       throw new Error("Claude session not found");
     }
     if (hasPendingChoices(session)) {
-      throw new Error("Claude is waiting for your approval choice");
+      throw sessionBusyBeforeDispatch("Claude is waiting for your approval choice");
     }
     if (session.turnState === "running") {
-      throw new Error("Claude session is still processing the previous request");
+      throw sessionBusyBeforeDispatch("Claude session is still processing the previous request");
     }
     const value = String(typeof message === "string" ? message : message?.text ?? "").trim();
     const images = Array.isArray(message?.images) ? message.images : [];
@@ -247,7 +248,7 @@ export class ClaudeAgentManager {
     const providerValue = providerMessageWithSessionContext(value, options.contextPrompt);
     const content = await acpPromptContent(providerValue, images);
     const conversation = await this.ensureQueryStarted(session);
-    if (session.turnState !== "idle") throw new Error("Claude session is busy");
+    if (session.turnState !== "idle") throw sessionBusyBeforeDispatch("Claude session is busy");
     const { currentModel, currentReasoningLevel } = session;
     session.turnState = "running";
     try {

@@ -2,7 +2,7 @@ import { assertDispatchAuditScope } from "../store/dispatchMemoryAudit.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { isMissingProviderSession } from "./automaticSessionRecovery.mjs";
 import { randomUUID } from "node:crypto";
-import { isUserConversation, normalizeConversationMessage } from "./conversationMessage.mjs";
+import { isUserConversation, normalizeConversationMessage, userMessageWaitDecision } from "./conversationMessage.mjs";
 import { AGENT_PROVIDER_CAPABILITIES, validateConversationSendReceipt } from "../agent-provider/contracts.mjs";
 import { assertAgentWorkSessionReference, shouldReportAgentWorkQueued } from "../utils/agentWorkQueue.mjs";
 import { normalizeSessionMessageLatencyTrace, logSessionMessageLatency } from "../utils/sessionMessageLatency.mjs";
@@ -80,8 +80,9 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   const value = message.text;
   let reference = activeAdmission?.reference ?? (!options.fromAgentWorkQueue ? sessionBindingReadinessProbe.activeReference?.(sessionId) : null)
     ?? await beforeMessageDispatch(() => requireSessionReference(sessionId, { includeLogicalRoute: true }));
-  store.assertOrdinarySendAllowed?.(reference);
   const directAdmission = !options.fromAgentWorkQueue && !options.agentTask && isUserConversation({ kind: "user", source });
+  const slashCommand = parseSlashCommand(value);
+  if (!directAdmission || slashCommand || isClearCommand(value)) store.assertOrdinarySendAllowed?.(reference);
   if (!directAdmission && !activeAdmission) await beforeMessageDispatch(() => assertSessionRecoveryMessageBoundary(reference));
   if (message.images.length > 0 && !agentProviderRegistry.supports(
     reference.providerId,
@@ -109,7 +110,6 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   const confirmation = directAdmission && await resolveConfirmation(reference, message, source);
   if (confirmation) return confirmation;
 
-  const slashCommand = parseSlashCommand(value);
   if (directAdmission && !slashCommand && !isClearCommand(value)) {
     const freshIntent = !source.messageId && !source.deliveryId && !source.clientReceipt;
     return admitResolvedMessage(reference, message, source, latencyTrace, undefined, freshIntent);
@@ -165,7 +165,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     error.safeToRetry = true;
     error.dispatchState = "not_sent";
     const deliveryId = source.deliveryId ?? options.agentTask?.source?.deliveryId;
-    if (deliveryId) {
+    if (deliveryId && !userMessageWaitDecision(options.agentTask, error)) {
       await recordDispatchError(error, routedSessionId, deliveryId, "failed", options.agentTask?.taskId);
     }
     throw error;
@@ -327,7 +327,9 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
       reference: databaseReference(reference), result: databaseSendReceipt(result), timestamp: now(),
       operation: options.agentTask ? { taskId: options.agentTask.taskId, startedAt: options.agentTask.startedAt ?? null } : null });
   } catch (error) {
-    activeAdmission?.submitted?.reject(error);
+    // The queue owns the admission response when a temporary wait races a claim.
+    const waiting = userMessageWaitDecision(options.agentTask, error);
+    if (!waiting) activeAdmission?.submitted?.reject(error);
     if (error.code === "COMMAND_OUTCOME_UNCERTAIN") throw error;
     if (activeAdmission?.projection) await activeAdmission.projection;
     if (error.code === "PROVIDER_DISPATCH_TIMEOUT") {
@@ -350,7 +352,8 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     }
     // A database acknowledgement can be lost after commit. Neither a retry nor
     // a compensating failure write is justified without a new durable proof.
-    if ((result && error.outcome === "not_submitted") || (error.dispatchState !== "not_sent" && (error.outcome === "unknown" || error.committed === true))) {
+    if ((result && (waiting || error.outcome === "not_submitted"))
+        || (error.dispatchState !== "not_sent" && (error.outcome === "unknown" || error.committed === true))) {
       Object.assign(error, { stage: "message_dispatch_receipt", dispatchState: "unknown", deliveryId,
         providerTurnId: result?.turnId ?? null });
       throw error;
@@ -364,8 +367,8 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     }
     // Once dispatch owns the delivery, only reconcile its outcome.
     error.dispatchAttempted = true;
-    if (claim.delivery && options.agentTask && error.dispatchState === "not_sent") {
-      // Settle the failed task and its exact delivery together.
+    if (claim.delivery && options.agentTask && ["not_sent", "not_dispatched"].includes(error.dispatchState)) {
+      // Release or fail the task and its exact delivery together.
       error.unsentDeliveryId = deliveryId;
     } else if (claim.delivery) {
       await recordDispatchError(error, routedSessionId, deliveryId, "failed", options.agentTask?.taskId);
@@ -449,13 +452,18 @@ async function admitResolvedMessage(reference, message, source, latencyTrace, on
   if (parseSlashCommand(message.text)) throw Object.assign(new Error("Use the explicit command endpoint"), {
     code: "INVALID_MESSAGE", statusCode: 400
   });
-  store.assertOrdinarySendAllowed?.(reference);
-  // The context publisher owns refresh. Its reader waits for the first
-  // eligible publication and otherwise uses the last published context.
-  if (!sessionApplicationService.publishedContexts && sessionBindingReadinessProbe.prepareForDispatch
-      && (freshIntent || (reference.ordinaryScopeEpoch != null
-        && reference.ordinaryScopeEpoch !== store.ordinaryMessageEpoch?.(reference)))) {
-    reference = await sessionBindingReadinessProbe.prepareForDispatch(reference);
+  let waiting = false;
+  try {
+    store.assertOrdinarySendAllowed?.(reference);
+    // The context publisher owns refresh. Admission need not wait for it.
+    if (!sessionApplicationService.publishedContexts && sessionBindingReadinessProbe.prepareForDispatch
+        && (freshIntent || (reference.ordinaryScopeEpoch != null
+          && reference.ordinaryScopeEpoch !== store.ordinaryMessageEpoch?.(reference)))) {
+      reference = await sessionBindingReadinessProbe.prepareForDispatch(reference);
+    }
+  } catch (error) {
+    if (!userMessageWaitDecision({ kind: "user", source }, error)) throw error;
+    waiting = true;
   }
   const logical = reference.metadata.logicalRoute ?? (reference.logicalSessionId
     ? await store.getLogicalSession(reference.logicalSessionId)
@@ -475,7 +483,8 @@ async function admitResolvedMessage(reference, message, source, latencyTrace, on
       throw Object.assign(new Error("Provider capability unavailable"), { code: "CAPABILITY_UNSUPPORTED", statusCode: 409 });
     }
   }
-  return enqueueUserAgentWork(reference.metadata.session, message, source, latencyTrace, reference, logical, onScheduled, freshIntent);
+  return enqueueUserAgentWork(reference.metadata.session, message, source, latencyTrace, reference, logical, onScheduled,
+    freshIntent, waiting || Boolean(logical.transitionState));
 }
 
 async function assertSessionRecoveryMessageBoundary(reference) {
@@ -490,6 +499,7 @@ async function assertSessionRecoveryMessageBoundary(reference) {
   const error = new Error("The Session is recovering. Sending messages is temporarily unavailable.");
   error.code = "SESSION_BUSY";
   error.reason = "sessionRecovery";
+  error.dispatchState = "not_sent";
   throw error;
 }
 
@@ -530,7 +540,7 @@ async function resolvedConversationMessage(reference, input, latencyTrace) {
   return { text: message.text, images, ...(message.mentions ? { mentions: message.mentions } : {}) };
 }
 
-async function enqueueUserAgentWork(session, input, source, latencyTrace = null, reference = null, knownRoute = null, onScheduled, freshIntent = false) {
+async function enqueueUserAgentWork(session, input, source, latencyTrace = null, reference = null, knownRoute = null, onScheduled, freshIntent = false, waiting = false) {
   const normalized = normalizeConversationMessage(input);
   const pinned = normalized.images.some(image => image.referenceId);
   // All durable admission paths converge here, including queued desktop work.
@@ -592,9 +602,9 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
     publishSessionItem?.(session.id, { ...liveItem, createdAt: startedAt ?? liveItem.createdAt,
       status: "dispatching", userMessageStatus: "preparing" });
   };
-  const prepared = active && freshIntent && mode !== true && reference.ordinaryDispatch;
+  const prepared = active && !waiting && freshIntent && mode !== true && reference.ordinaryDispatch;
   const current = () => prepared && store.ordinaryMessageEpoch(reference) === prepared.epoch;
-  const ordinary = prepared && current() ? prepared : null;
+  const ordinary = prepared && current() ? (activeRun ? { ...prepared, busy: true } : prepared) : null;
   if ((publishSessionItem || store.dataRoot) && !pinned) {
     const receipt = source.clientReceipt;
     const previous = !ordinary && receipt && await store.readReliableMessageIntent(receipt.deviceId, receipt.requestId);
@@ -606,12 +616,9 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
   }
   let created;
   try {
-    if (active) {
+    if (active && !waiting) {
       const guard = sessionBindingReadinessProbe.dispatchGuard(reference);
-      created = await admitActiveUserMessage(admission, reference, () => {
-        store.assertOrdinarySendAllowed?.(reference);
-        guard();
-      }, mode, onScheduled, ordinary, onStart);
+      created = await admitActiveUserMessage(admission, reference, guard, mode, onScheduled, ordinary, onStart);
     } else {
       if (pinned) assertDeviceGrantCurrent(source);
       const write = store.admitUserMessage(admission);
@@ -627,7 +634,8 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
   delete persistedSource.clientReceipt;
   const task = created.task;
   if (created.memoryAccepted || active && created.inserted && task.status === "running") {
-    return { accepted: true, inserted: true, memoryAccepted:created.memoryAccepted, projection:created.projection, sessionId: session.id, task };
+    return { accepted: true, inserted: true, memoryAccepted:created.memoryAccepted, projection:created.projection,
+      ...(task.status === "queued" && { queued: true }), sessionId: session.id, task };
   }
   if (created.inserted === false && source.clientReceipt) {
     return { accepted: true, sessionId: session.id, task };
@@ -637,7 +645,7 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
     if (created.outbox) publishProviderEventOutbox([created.outbox]);
     return finishParentStop(reference, task, stop);
   }
-  if (reference && mode !== false && await sessionApplicationService.coordinationRequests?.accepts(reference, source, mode)) {
+  if (!waiting && reference && mode !== false && await sessionApplicationService.coordinationRequests?.accepts(reference, source, mode)) {
     const request = await sessionApplicationService.coordinationRequests.admit(reference, message, persistedSource,
       await store.getMessageDelivery(deliveryId), task);
     if (created.outbox) publishProviderEventOutbox([created.outbox]);
@@ -653,8 +661,8 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
   // The client receipt carries no queue position. Only inspect running work
   // for callers that consume the queue presentation, after dispatch is scheduled.
   if (source.clientReceipt) return { accepted: true, inserted: created.inserted, sessionId: session.id, task };
-  const running = !activeRun && await store.getRunningAgentTaskForSession(session.id);
-  const reportAsQueued = shouldReportAgentWorkQueued({
+  const running = !waiting && !activeRun && await store.getRunningAgentTaskForSession(session.id);
+  const reportAsQueued = waiting || shouldReportAgentWorkQueued({
     sessionHasActiveRun: activeRun,
     hasRunningTask: Boolean(running && running.taskId !== task.taskId),
     queuedTasksAhead: Math.max(0, queuePosition - 1)

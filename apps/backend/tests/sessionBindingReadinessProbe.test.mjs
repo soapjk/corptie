@@ -127,6 +127,22 @@ test("Provider failure becomes binding-scoped not-ready state", async () => {
   assert.equal(f.coordinator.readiness("logical:one", "binding:other"), undefined);
 });
 
+test("a write racing preparation leaves the binding available for the next queue drain", async () => {
+  const f = fixture();
+  const resolve = f.coordinator.resolveReference;
+  let busy = true;
+  f.coordinator.resolveReference = (id, options) => {
+    if (busy && options?.prepareMessage) throw Object.assign(new Error("Session policy is changing."), { code: "SESSION_BUSY" });
+    return resolve(id);
+  };
+  const pending = await f.coordinator.verify("session:one", {reuseReady: true});
+  assert.equal(pending.readiness.reasonCode, "SESSION_BUSY");
+  assert.equal(f.coordinator.readiness("logical:one", "binding:one"), undefined);
+  busy = false;
+  assert.equal((await f.coordinator.verify("session:one", {reuseReady: true})).ready, true);
+  assert.equal(f.coordinator.activeReference("session:one").bindingId, "binding:one");
+});
+
 test("a route change during verification never marks the replacement binding ready", async () => {
   let release;
   const gate = new Promise((resolve) => { release = resolve; });

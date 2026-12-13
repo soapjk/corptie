@@ -1,4 +1,5 @@
 import { logError } from "../utils/errorDiagnostics.mjs";
+import { sessionBusyBeforeDispatch } from "../utils/dispatchDecision.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { providerMessageWithSessionContext } from "../utils/sessionContextMessage.mjs";
 
@@ -842,6 +843,8 @@ export function openClackyPreDispatchRecoveryError(error, sessionId) {
 }
 
 function assertOpenClackySessionRunnable(session) {
+  if (session?.status === "running" || session?.status === "blocked")
+    throw sessionBusyBeforeDispatch("OpenClacky Session still has an active Turn.");
   if (session?.status !== "failed") return session;
   const detail = optionalText(session.sendUnavailableReason ?? session.summary)
     ?? "OpenClacky Session initialization or execution failed.";

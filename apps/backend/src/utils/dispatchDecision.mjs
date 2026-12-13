@@ -25,6 +25,10 @@ export function dispatchBlocked(code,kind="waiting",message=null) {
   return {allowed:false,kind,code,message:message ?? messages[code] ?? code};
 }
 
+export function sessionBusyBeforeDispatch(message) {
+  return Object.assign(new Error(message), { code: "SESSION_BUSY", dispatchState: "not_sent" });
+}
+
 export function awaitingDispatchReceipt(task) {
   const state = task?.executionEvidence?.restartRecovery?.state;
   return state === 'awaiting_provider_receipt' || state === 'outcome_unknown'; // Legacy persisted operations.

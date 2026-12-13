@@ -203,7 +203,7 @@ export class SessionBindingReadinessProbe {
     const reference = await this.resolveReference(sessionId);
     const logicalSessionId = reference.logicalSessionId ?? reference.sessionId;
     const bindingId = reference.bindingId ?? reference.providerBindingId ?? reference.providerSessionId;
-    if (this.#routeBlocked(reference)) return supersededVerification();
+    if (this.#routeBlocked(reference)) return transitionInProgress();
     if (options.warming && (!this.canWarm(reference) || this.readiness(logicalSessionId, bindingId)))
       return { ready: false, skipped: true };
     const stamp = sessionReadinessStamp(reference);
@@ -284,7 +284,8 @@ export class SessionBindingReadinessProbe {
         ...(options.reconcileOnly === true ? { reconcileOnly: true } : {})
       }, reference);
       const current = await this.resolveReference(reference.sessionId, { prepareMessage: outcome?.ready !== false });
-      if (attempt.cancelled || this.#routeBlocked(current)) return supersededVerification();
+      if (this.#routeBlocked(current)) return transitionInProgress();
+      if (attempt.cancelled) return supersededVerification();
       const currentBindingId = current.bindingId
         ?? current.providerBindingId
         ?? current.providerSessionId;
@@ -326,7 +327,14 @@ export class SessionBindingReadinessProbe {
         error?.code ?? "PROVIDER_SESSION_UNAVAILABLE",
         providerUnavailableMessage(error)
       );
-      if (!options.warming) this.#set(reference, bindingId, readiness);
+      // A transient write must not poison the binding or keep it verifying forever.
+      if (!options.warming && error?.code === "SESSION_BUSY") {
+        const id = reference.logicalSessionId ?? reference.sessionId;
+        if (this.readiness(id, bindingId) === VERIFYING) {
+          this.#forget(id);
+          this.onChanged(reference.sessionId);
+        }
+      } else if (!options.warming) this.#set(reference, bindingId, readiness);
       return Object.freeze({ ready: false, readiness });
     }
   }
@@ -364,6 +372,12 @@ function unavailable(code, message) {
 
 function supersededDispatch() {
   return Object.assign(new Error("Session changed while preparing the message."), { code: "SESSION_BINDING_CHANGED", dispatchState: "not_sent" });
+}
+
+function transitionInProgress() {
+  return Object.freeze({ ready: false, readiness: unavailable(
+    "WORKSPACE_TRANSITION_IN_PROGRESS", "会话正在切换工作区或恢复绑定。"
+  ) });
 }
 
 function supersededVerification() {

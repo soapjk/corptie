@@ -33,11 +33,11 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, repositoryA
     const delivery = await store.getTaskDeliveryBinding?.(taskId);
     if (delivery) {
       let repository;
-      try { repository = await gitWorkspaces.taskDeletionStatusForWorktree(delivery.repository_id, delivery.worktree_id); }
+      try { repository = await gitWorkspaces.taskDeletionStatusForWorktree(delivery.repository_id, delivery.worktree_id, snapshot?.conflictJob); }
       catch (error) { return { status: "unavailable", worktree: null, blocker: error.code ?? "WORKTREE_UNAVAILABLE", detail: error.message }; }
       const worktree = repository.worktrees[0];
       if (!worktree || worktree.availability !== "available") return { status: "unavailable", worktree, blocker: "WORKTREE_UNAVAILABLE" };
-      if (task.parent_task_id) worktree.deliveryComparison = await gitWorkspaces.taskDeletionDeliveryComparison(taskId, worktree);
+      if (task.parent_task_id && !snapshot?.conflictJob) worktree.deliveryComparison = await gitWorkspaces.taskDeletionDeliveryComparison(taskId, worktree);
       const {foreign, busy, job} = await store.readTaskWorktreeOccupancy(taskId, delivery.repository_id, worktree.worktreeId);
       const integrationBusy = integrationOccupiesWorktree(job, worktree.worktreeId);
       const operationState = await gitWorkspaces.integrationOperationState?.(worktree.path);
@@ -65,7 +65,7 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, repositoryA
         const knownWorktree = recorded ?? (await store.listGitWorktrees(repository.id)).find(row =>
           !row.isMain && row.branchName === `task/${String(task.id).split(":").at(-1)}`);
         if (!knownWorktree) return { status: "none", sessionId: null, repositoryId: repository.id, worktree: null, canReclaim: false, blocker: null };
-        const status = await gitWorkspaces.taskDeletionStatusForWorktree(repository.id, knownWorktree.worktreeId);
+        const status = await gitWorkspaces.taskDeletionStatusForWorktree(repository.id, knownWorktree.worktreeId, snapshot?.conflictJob);
         const worktree = status.worktrees[0] ?? null;
         if (!worktree) return { status: "none", sessionId: null, repositoryId: status.repositoryId, worktree: null, canReclaim: false, blocker: null };
         return {
@@ -98,7 +98,7 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, repositoryA
     }
     let repository;
     try {
-      repository = await gitWorkspaces.taskDeletionStatus(logical.logicalSessionId);
+      repository = await gitWorkspaces.taskDeletionStatus(logical.logicalSessionId, snapshot?.conflictJob);
     } catch (error) {
       return {
         status: "unavailable",

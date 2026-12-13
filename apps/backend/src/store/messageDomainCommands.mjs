@@ -183,11 +183,12 @@ export const messageDomainHandlers = Object.freeze({
     const session = store.getSession(sessionId);
     if (!session || session.deletedAt || session.archived) return { allowed: false, code: "SESSION_UNAVAILABLE" };
     const route = store.getLogicalSessionByLegacySessionId(sessionId);
-    if (!route?.activeBinding || route.archived || route.transitionState || (route.activeBinding.state !== "active"
+    if (!route?.activeBinding || route.archived || (route.activeBinding.state !== "active"
         || reference.bindingId && route.activeBinding.bindingId !== reference.bindingId
         || reference.routingVersion != null && route.activeBinding.routingVersion !== reference.routingVersion)) {
       return { allowed: false, code: "STALE_WORKSPACE_ROUTE" };
     }
+    if (route.transitionState) return { allowed: false, code: "WORKSPACE_TRANSITION_IN_PROGRESS" };
     if (sessionDispatchBusy(store, session, sessionId, deliveryId)) {
       return { allowed: false, code: "SESSION_BUSY" };
     }

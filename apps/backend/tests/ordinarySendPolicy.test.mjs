@@ -41,7 +41,7 @@ test("a late preparation cannot publish a policy read before a relevant commit",
   assert.equal(policy.epoch(valid), valid.ordinaryScopeEpoch);
   const late = policy.prepare(load);
   policy.committed("createTask", ["tasks"]);
-  await assert.rejects(late, {code:"SESSION_BINDING_CHANGED"});
+  await assert.rejects(late, {code:"SESSION_BUSY", dispatchState:"not_sent"});
   assert.notEqual(policy.epoch(valid), valid.ordinaryScopeEpoch);
 });
 

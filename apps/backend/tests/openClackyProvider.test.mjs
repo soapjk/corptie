@@ -43,6 +43,17 @@ test("OpenClacky applies creation reasoning before returning the Session", async
   assert.deepEqual(patch.body, { reasoning_effort: "high" });
 });
 
+test("OpenClacky reports a prior running or blocked turn before writing a prompt", async () => {
+  for (const status of ["running", "blocked"]) {
+    const manager = new OpenClackyManager({
+      WebSocket: FakeWebSocket,
+      fetch: async () => Response.json({ session: { id: "prior", status } })
+    });
+    manager.sendSocket = () => assert.fail("a second prompt must wait");
+    await assert.rejects(manager.send("prior", "next"), { code: "SESSION_BUSY", dispatchState: "not_sent" });
+  }
+});
+
 test("OpenClacky defers busy model and effort changes until the next dispatch", async () => {
   const patches = [];
   const manager = new OpenClackyManager({

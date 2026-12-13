@@ -2,6 +2,7 @@ import { readStartupGateway } from "../../application/startupGatewayAttachment.m
 import { acpNoticeItem, acpContentText, acpToolContentText, acpPlanSnapshot } from "../../adapters/acpTimeline.mjs";
 import { mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
 import { execFile } from "node:child_process";
+import { sessionBusyBeforeDispatch } from "../../utils/dispatchDecision.mjs";
 import { promisify } from "node:util";
 import { createRequire } from "node:module";
 import Ajv from "ajv";
@@ -185,7 +186,7 @@ export class CodexProviderRuntime {
     }
     if (!input.refreshMcp && !(!this.freshThreadIds.has(id) && this.sessions.get(id)?.pendingInstructions) && this.inspectThreadResume(id, input).ready) return { ...this.requireRecord(id).summary, alreadyLoaded: true };
     const old = this.sessions.get(id);
-    if (old?.turn) throw Object.assign(new Error("Codex session is busy"), { code: "SESSION_BUSY" });
+    if (old?.turn) throw sessionBusyBeforeDispatch("Codex session is busy");
     const operation = this.open(input, id, false, old);
     this.threadResumePromises.set(id, operation);
     try {
@@ -248,7 +249,7 @@ export class CodexProviderRuntime {
   }
   async startTurn(id, message, input = {}) {
     const record = this.requireRecord(id);
-    if (record.turn || this.threadResumePromises.has(id)) throw Object.assign(new Error("Codex turn is active"), { code: "SESSION_BUSY" });
+    if (record.turn || this.threadResumePromises.has(id)) throw sessionBusyBeforeDispatch("Codex turn is active");
     const turn = { id: randomUUID(), userText: typeof message === "string" ? message : message?.text, items: new Map(), accepted: Promise.withResolvers(), dirty: new Set() };
     record.turn = turn;
     try {
