@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import XCTest
 import class TGUIKit.TableRowView
+import class TGUIKit.TableView
 import CorptieClientCore
 import CorptieConversation
 @testable import CorptieMac
@@ -356,7 +357,23 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         }
         let initialHeight = table.rect(ofRow: try tailIndex()).height
         let initialDiffs = ChatPerformanceRecorder.shared.snapshot()[.timelineStructureDiffs]
+        @MainActor final class ReadingTrace {
+            var origins: [CGFloat] = []
+            var rowIndex: Int?
+            var rowFrames: [CGRect] = []
+        }
+        let trace = ReadingTrace()
+        let observer = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification,
+            object: clip, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                guard let index = trace.rowIndex else { return }
+                trace.origins.append(clip.bounds.minY)
+                trace.rowFrames.append(table.rect(ofRow: index))
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
         for reading in [false, true] {
+            var layoutSeconds: CFTimeInterval = 0
             if reading {
                 clip.scroll(to: CGPoint(x: 0, y: max(1, table.rect(ofRow: try tailIndex()).maxY - clip.bounds.height - 120)))
                 table.enclosingScrollView?.reflectScrolledClipView(clip)
@@ -365,6 +382,50 @@ final class AppKitChatTimelineControlTests: XCTestCase {
             let visible = table.rows(in: table.visibleRect)
             let anchor = table.isFlipped ? visible.location : NSMaxRange(visible) - 1
             let offset = (table.isFlipped ? table.rect(ofRow: anchor).minY : table.rect(ofRow: anchor).maxY) - clip.bounds.minY
+            var checkBaseline: (() -> Void)?
+            var checkUnchangedBody: (() -> Void)?
+            var presentedSamples = 0
+            if reading {
+                let cell = try XCTUnwrap(table.view(atColumn: 0, row: try tailIndex(), makeIfNecessary: false))
+                let body = try XCTUnwrap(textView(in: cell, identifier: "chat.timeline.body"))
+                let manager = try XCTUnwrap(body.layoutManager)
+                let container = try XCTUnwrap(body.textContainer)
+                manager.ensureLayout(for: container)
+                let point = body.convert(NSPoint(x: clip.bounds.midX, y: clip.bounds.midY), from: clip)
+                let glyph = manager.glyphIndex(for: NSPoint(x: point.x - body.textContainerOrigin.x,
+                    y: point.y - body.textContainerOrigin.y), in: container)
+                let character = manager.characterIndexForGlyph(at: glyph)
+                let length = body.textStorage?.length
+                func baseline() -> NSPoint {
+                    let index = manager.glyphIndexForCharacter(at: character)
+                    let line = manager.lineFragmentRect(forGlyphAt: index, effectiveRange: nil)
+                    let location = manager.location(forGlyphAt: index)
+                    return NSPoint(x: line.minX + location.x + body.textContainerOrigin.x,
+                                   y: line.minY + location.y + body.textContainerOrigin.y)
+                }
+                func presentedY() -> CGFloat? {
+                    guard window.occlusionState.contains(.visible), let layer = body.layer?.presentation(),
+                          let root = host.layer?.presentation() else { return nil }
+                    return layer.convert(baseline(), to: root).y
+                }
+                try await Task.sleep(for: .milliseconds(40))
+                trace.rowIndex = anchor
+                trace.origins = [clip.bounds.minY]
+                trace.rowFrames = [table.rect(ofRow: anchor)]
+                let y = body.convert(baseline(), to: nil).y
+                let presented = presentedY()
+                XCTAssertTrue(body.visibleRect.contains(baseline()))
+                checkBaseline = {
+                    XCTAssertTrue(body.window === window)
+                    XCTAssertEqual(body.convert(baseline(), to: nil).y, y, accuracy: 0.5,
+                        "revision \(revision), viewport \(clip.bounds), row \(table.rect(ofRow: anchor)), document \(table.frame), scroll \(trace.origins)")
+                    if let presented, let current = presentedY() {
+                        presentedSamples += 1
+                        XCTAssertEqual(current, presented, accuracy: 0.5)
+                    }
+                }
+                checkUnchangedBody = { XCTAssertEqual(body.textStorage?.length, length) }
+            }
             for chunk in 1...50 {
                 let text = rows.last!.nativeText + " 连续追加 \(chunk) " + String(repeating: "固定宽度自然换行正文 ", count: 8)
                 var next = row(id: "stream-tail", revision: rows.last!.contentRevision + 1, text: text, showsHeader: false)
@@ -373,10 +434,15 @@ final class AppKitChatTimelineControlTests: XCTestCase {
                 rows[rows.count - 1] = next
                 dock.update(rows: rows, previousRows: previous)
                 revision += 1
+                let start = CACurrentMediaTime()
                 host.rootView = page(dock.timelineRows)
                 window.layoutIfNeeded()
+                checkBaseline?()
                 await settleMainQueue()
+                layoutSeconds += CACurrentMediaTime() - start
                 if reading {
+                    if next.isStreamingReply { checkUnchangedBody?() }
+                    checkBaseline?()
                     XCTAssertEqual((table.isFlipped ? table.rect(ofRow: anchor).minY : table.rect(ofRow: anchor).maxY) - clip.bounds.minY, offset, accuracy: 1)
                 } else {
                     let bottom = clip.isFlipped ? max(0, table.bounds.height - clip.bounds.height) : 0
@@ -391,8 +457,25 @@ final class AppKitChatTimelineControlTests: XCTestCase {
                 for _ in 0..<4 {
                     try await Task.sleep(nanoseconds: 16_000_000)
                     window.layoutIfNeeded()
+                    checkBaseline?()
                     XCTAssertEqual(clip.bounds.minY, settledY, accuracy: 1, "Delayed viewport rebound")
                 }
+            }
+            print("STREAM_VISIBLE reading=\(reading) averageLayoutAndQueueMs=\(layoutSeconds * 1000 / 50)")
+            if reading {
+                trace.rowIndex = nil
+                print("STREAM_READING presentedBaselineSamples=\(presentedSamples) scroll=\(trace.origins) frames=\(trace.rowFrames)")
+                // Detect a transient reverse scroll even between frame samples.
+                for (old, new) in zip(trace.origins, trace.origins.dropFirst()) {
+                    XCTAssertGreaterThanOrEqual(new, old - 0.5, "Reading position bounced during the final append")
+                }
+                let requested = clip.bounds.minY - 80
+                clip.scroll(to: CGPoint(x: 0, y: requested))
+                table.enclosingScrollView?.reflectScrolledClipView(clip)
+                table.needsLayout = true
+                window.layoutIfNeeded()
+                await settleMainQueue()
+                XCTAssertEqual(clip.bounds.minY, requested, accuracy: 0.5, "A finished stream must release the reader")
             }
             if !reading {
                 XCTAssertGreaterThan(table.rect(ofRow: try tailIndex()).height, initialHeight + 100)
@@ -416,6 +499,167 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         }
         XCTAssertEqual(model?.nativeText, rows.last?.nativeText)
         XCTAssertEqual(model?.isStreamingReply, false)
+        let finalCell = try XCTUnwrap(table.view(atColumn: 0, row: 1, makeIfNecessary: false))
+        XCTAssertEqual(textView(in: finalCell, identifier: "chat.timeline.body")?.string, rows.last?.nativeText)
+    }
+
+    func testTelegramLongReplyRevealsLatestOnScrollJumpAndRewrite() async throws {
+        let start = String(repeating: "长回复前半段阅读位置不变。", count: 160)
+        let more = String(repeating: "继续追加。", count: 80)
+        func page(_ text: String, revision: Int, jump: Int = 0, session: String = "long") -> some View {
+            var reply = row(id: "same-id", revision: revision, text: text, showsHeader: false)
+            reply.isStreamingReply = true
+            // Exercise the ordinary diff path as well as the fast path above.
+            return AppKitChatTimelineView(sessionID: session, rows: [reply], scrollToBottomRevision: jump,
+                contentRevision: UInt64(revision), followsLatest: .constant(false), onToggleExpansion: { _ in })
+                .frame(width: 420, height: 320)
+        }
+        func findTable(_ view: NSView) -> NSTableView? {
+            if let table = view as? NSTableView { return table }
+            return view.subviews.lazy.compactMap { findTable($0) }.first
+        }
+        let host = NSHostingView(rootView: page(start, revision: 0))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 320),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        window.layoutIfNeeded()
+        await settleMainQueue()
+        let list = try XCTUnwrap(findTable(host))
+        let scroll = try XCTUnwrap(list.enclosingScrollView)
+        let clip = scroll.contentView
+        func displayed() throws -> String {
+            let cell = try XCTUnwrap(list.view(atColumn: 0, row: 1, makeIfNecessary: false))
+            return try XCTUnwrap(textView(in: cell, identifier: "chat.timeline.body")).string
+        }
+        func move(to y: CGFloat) async {
+            clip.scroll(to: NSPoint(x: 0, y: y))
+            scroll.reflectScrolledClipView(clip)
+            await settleMainQueue()
+            window.layoutIfNeeded()
+            await settleMainQueue()
+        }
+        func show(_ text: String, _ revision: Int, jump: Int = 0, session: String = "long") async {
+            host.rootView = page(text, revision: revision, jump: jump, session: session)
+            window.layoutIfNeeded()
+            await settleMainQueue()
+        }
+        await move(to: list.rect(ofRow: 1).maxY - clip.bounds.height - 80)
+        await show(start + more, 1)
+        await show(start + more + more, 2)
+        XCTAssertEqual(try displayed(), start)
+        let nearEnd = list.rect(ofRow: 1).minY + clip.bounds.height / 2
+        let anchor = list.rect(ofRow: 1).maxY - nearEnd
+        await move(to: nearEnd)
+        XCTAssertEqual(try displayed(), start + more + more)
+        XCTAssertEqual(list.rect(ofRow: 1).maxY - clip.bounds.minY, anchor, accuracy: 1)
+
+        await move(to: list.rect(ofRow: 1).maxY - clip.bounds.height - 80)
+        await show(start + more + more + more, 3)
+        XCTAssertEqual(try displayed(), start + more + more)
+        let rewritten = "修正开头。" + start
+        await show(rewritten, 4)
+        XCTAssertEqual(try displayed(), rewritten)
+        await show(rewritten + more, 5)
+        XCTAssertEqual(try displayed(), rewritten)
+        await show(rewritten + more, 5, jump: 1)
+        XCTAssertEqual(try displayed(), rewritten + more)
+        XCTAssertEqual(clip.bounds.minY, 0, accuracy: 1)
+
+        await move(to: list.rect(ofRow: 1).maxY - clip.bounds.height - 80)
+        await show(rewritten + more + more, 6, jump: 1)
+        await show("另一条会话", 6, jump: 1, session: "other")
+        XCTAssertEqual(try displayed(), "另一条会话")
+    }
+
+    func testTelegramOffscreenStreamPreservesHistoryAndWheelMotion() async throws {
+        var rows = (0..<300).map { row(id: "history-\($0)", text: "历史消息 \($0) " + String(repeating: "正文 ", count: 24), showsHeader: false) }
+        var reply = row(id: "offscreen", text: "开始", showsHeader: false)
+        reply.isStreamingReply = true
+        rows.append(reply)
+        func page(_ revision: UInt64, jump: Int = 0) -> some View {
+            AppKitChatTimelineView(sessionID: "reading-history", rows: rows, scrollToBottomRevision: jump,
+                contentRevision: revision, streamingTailRevision: revision, followsLatest: .constant(false),
+                onToggleExpansion: { _ in },
+                initialPosition: .init(rowID: "history-140", offset: 7, absoluteScrollY: 0, followsLatest: false))
+                .frame(width: 480, height: 360)
+        }
+        func findTable(_ view: NSView) -> NSTableView? {
+            if let table = view as? NSTableView { return table }
+            return view.subviews.lazy.compactMap { findTable($0) }.first
+        }
+        let host = NSHostingView(rootView: page(0))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 360),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        window.layoutIfNeeded()
+        await settleMainQueue()
+        let list = try XCTUnwrap(findTable(host))
+        let table = try XCTUnwrap(list.enclosingScrollView as? TableView)
+        let clip = table.contentView
+        let anchor = rows.count - 140
+        let before = list.rect(ofRow: anchor).maxY - clip.bounds.maxY
+        XCTAssertEqual(before, 7, accuracy: 1)
+        XCTAssertNil(list.rowView(atRow: 1, makeIfNecessary: false))
+        let initialHeight = list.rect(ofRow: 1).height
+        let initialY = clip.bounds.minY
+        var targetY = initialY
+        var layoutSeconds: CFTimeInterval = 0
+        var fullUpdates = 0
+        table.updatedItems = { _ in fullUpdates += 1 }
+        fullUpdates = 0 // Installing the callback publishes the initial rows.
+        @MainActor final class Movement {
+            var origins: [CGFloat] = []
+        }
+        let movement = Movement()
+        clip.postsBoundsChangedNotifications = true
+        let observer = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification,
+            object: clip, queue: .main) { _ in
+            MainActor.assumeIsolated { movement.origins.append(clip.bounds.minY) }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        for chunk in 1...100 {
+            if chunk == 81 {
+                XCTAssertTrue(movement.origins.allSatisfy { abs($0 - initialY) <= 1 }, "Transient jump while reading")
+                let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line,
+                    wheelCount: 1, wheel1: 1, wheel2: 0, wheel3: 0))
+                table.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: wheel)))
+                targetY = table.clipView.destination?.y ?? clip.bounds.minY
+            }
+            let previous = table.item(at: 1)
+            reply = row(id: "offscreen", revision: chunk, text: reply.nativeText + " 持续追加内容 \(chunk)", showsHeader: false)
+            reply.isStreamingReply = chunk < 100
+            rows[rows.count - 1] = reply
+            let start = CACurrentMediaTime()
+            host.rootView = page(UInt64(chunk))
+            window.layoutIfNeeded()
+            await settleMainQueue()
+            layoutSeconds += CACurrentMediaTime() - start
+            XCTAssertFalse(table.item(at: 1) === previous)
+            XCTAssertNil(list.rowView(atRow: 1, makeIfNecessary: false))
+            if chunk <= 80 {
+                XCTAssertEqual(list.rect(ofRow: anchor).maxY - clip.bounds.maxY, before, accuracy: 1)
+            } else {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        print("STREAM_OFFSCREEN averageLayoutAndQueueMs=\(layoutSeconds * 1000 / 100) fullUpdates=\(fullUpdates)")
+        XCTAssertGreaterThan(clip.bounds.minY, initialY)
+        XCTAssertEqual(clip.bounds.minY, targetY, accuracy: 1)
+        XCTAssertEqual(fullUpdates, 0, "A single streaming revision must not merge the whole table")
+        host.rootView = page(100, jump: 1)
+        window.layoutIfNeeded()
+        await settleMainQueue()
+        let cell = try XCTUnwrap(list.view(atColumn: 0, row: 1, makeIfNecessary: false))
+        let body = try XCTUnwrap(textView(in: cell, identifier: "chat.timeline.body"))
+        XCTAssertEqual(body.string, reply.nativeText)
+        XCTAssertGreaterThan(list.rect(ofRow: 1).height, initialHeight + 100)
+        XCTAssertEqual(clip.bounds.minY, 0, accuracy: 1)
     }
 
     func testTelegramStreamingReplySkipsVerticalUpdateAnimation() async throws {
@@ -707,6 +951,41 @@ final class AppKitChatTimelineControlTests: XCTestCase {
                 XCTAssertEqual(restored, MessageCardMetrics.rowInset + body.contentTopInset, accuracy: 1)
             }
         }
+    }
+
+    func testStreamingTextEditsOnlySuffixAndReappliesChangedPrefixStyles() throws {
+        let view = NativeTimelineTextView()
+        let storage = try XCTUnwrap(view.textStorage)
+        let prefix = NSMutableAttributedString(string: "阅读 👩🏽‍💻 正文", attributes: [.font: NSFont.systemFont(ofSize: 15)])
+        prefix.addAttribute(.foregroundColor, value: NSColor.systemBlue, range: NSRange(location: 0, length: 2))
+        view.replaceMessageText(prefix, animateAppend: true)
+        view.setSelectedRange(NSRange(location: 0, length: 2))
+        @MainActor final class Edits {
+            var ranges: [NSRange] = []
+        }
+        let edits = Edits()
+        let observer = NotificationCenter.default.addObserver(forName: NSTextStorage.didProcessEditingNotification,
+            object: storage, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                if let current = view.textStorage, current.editedMask.contains(.editedCharacters) {
+                    edits.ranges.append(current.editedRange)
+                }
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        let next = NSMutableAttributedString(attributedString: prefix)
+        let suffix = NSAttributedString(string: " 增量🌟", attributes: [.font: NSFont.systemFont(ofSize: 15)])
+        next.append(suffix)
+        view.replaceMessageText(next, animateAppend: true)
+        XCTAssertEqual(edits.ranges, [NSRange(location: prefix.length, length: suffix.length)])
+        XCTAssertEqual(view.selectedRange(), NSRange(location: 0, length: 2))
+        XCTAssertEqual(view.string, next.string)
+        next.addAttribute(.foregroundColor, value: NSColor.systemRed, range: NSRange(location: 1, length: 1))
+        next.append(suffix)
+        view.replaceMessageText(next, animateAppend: true)
+        XCTAssertEqual(storage.attribute(.foregroundColor, at: 1, effectiveRange: nil) as? NSColor, NSColor.systemRed)
+        XCTAssertEqual(view.selectedRange(), NSRange(location: 0, length: 2))
+        XCTAssertEqual(view.string, next.string)
     }
 
     func testFirstReplyDrawsImmediatelyAndCompletionClearsPendingFade() throws {
@@ -1422,7 +1701,11 @@ final class AppKitChatTimelineControlTests: XCTestCase {
             }
             text.setSelectedRange(NSRange(location: 10, length: 12))
             let originalY = characterY()
-            let classicHeight = harness.tableView.rect(ofRow: 10).height
+            let initialHeight = harness.tableView.rect(ofRow: 10).height
+            // The harness already starts in codexFlat. Compare the same text
+            // and width with real classic metrics, then check idempotent reflow.
+            let classic = NativeMarkdownTextCache.shared.value(text: long, style: .agent, typography: .classic)
+            let classicHeight = NativeTextKitLayout.height(of: classic, width: container.containerSize.width)
             for skin in ConversationSkin.allCases {
                 harness.coordinator.updateSkin(skin)
                 await settleMainQueue()
@@ -1431,8 +1714,8 @@ final class AppKitChatTimelineControlTests: XCTestCase {
                 XCTAssertEqual(text.string, long, "A cached message view must not be rebound to a neighbouring row")
                 XCTAssertEqual(text.selectedRange(), NSRange(location: 10, length: 12))
                 XCTAssertEqual(characterY(), originalY, accuracy: 3, "shared=\(shared)")
-                if skin == .codexFlat { XCTAssertGreaterThan(harness.tableView.rect(ofRow: 10).height, classicHeight) }
-                else { XCTAssertEqual(harness.tableView.rect(ofRow: 10).height, classicHeight) }
+                XCTAssertGreaterThan(manager.usedRect(for: container).height, classicHeight)
+                XCTAssertEqual(harness.tableView.rect(ofRow: 10).height, initialHeight)
             }
             harness.coordinator.updateSkin(.codexFlat)
             harness.coordinator.applySearchTarget(rowID: "reading-20", revision: 1)

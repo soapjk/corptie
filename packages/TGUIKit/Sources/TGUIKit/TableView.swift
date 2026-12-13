@@ -746,11 +746,6 @@ class TGFlipableTableView : NSTableView, CALayerDelegate {
         }
     }
     
-    override func setFrameSize(_ newSize: NSSize) {
-        super.setFrameSize(newSize)
-    }
-    
-    
     func draw(_ layer: CALayer, in ctx: CGContext) {
 
         
@@ -1486,6 +1481,7 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
     public private(set) var liveScrolling: Bool = false
 
     open func scrollWillStartLiveScrolling() {
+        pendingReadingAnchor = nil
         self.clipView.cancelScrolling()
         liveScrollStartPosition = documentOffset
         _scrollWillStartLiveScrolling?()
@@ -1661,9 +1657,11 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
         _scrollDidEndLiveScrolling?()
     }
     
+    var pendingReadingAnchor: (() -> Void)?
     private var scrollObservers: [NSObjectProtocol] = []
     
     private func removeScrollObservers() {
+        pendingReadingAnchor = nil
         for observer in scrollObservers {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -1692,6 +1690,9 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
                 guard let self = self, self.superview != nil else {
                     return
                 }
+                // A self-sizing row can resize the document after the table
+                // update. Resolve its anchor before publishing the viewport.
+                self.pendingReadingAnchor?()
                 if self.stickClass != nil, self.secondaryStickClass != nil {
                     self.updateStickAfterScroll(false)
                 }
@@ -4641,20 +4642,25 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
     
     
     public func replace(item:TableRowItem, at index:Int, animated:Bool) {
-        if index < count {
-            let prev = list[index]
-            listhash.removeValue(forKey: list[index].stableId)
-            list[index] = item
-            listhash[item.stableId] = item
-            item.table = self
-            item._index = index
-            if frame.width > 0 {
-                if item.premeasuredWidth != frame.width {
-                    _ = item.makeSize(frame.width, oldWidth: prev.oldWidth)
-                }
-                item.premeasuredWidth = nil
+        guard list.indices.contains(index) else { return }
+        replaceModel(item, at: index)
+        reloadData(row: index, animated: animated, presentAsNew: false)
+    }
+
+    func replaceModel(_ item: TableRowItem, at index: Int) {
+        let previous = list[index]
+        if previous.stableId != item.stableId {
+            listhash.removeValue(forKey: previous.stableId)
+        }
+        list[index] = item
+        listhash[item.stableId] = item
+        item.table = self
+        item._index = index
+        if frame.width > 0 {
+            if item.premeasuredWidth != frame.width {
+                _ = item.makeSize(frame.width, oldWidth: previous.oldWidth)
             }
-            reloadData(row: index, animated: animated, presentAsNew: false)
+            item.premeasuredWidth = nil
         }
     }
 

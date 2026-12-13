@@ -78,7 +78,10 @@ final class NativeMarkdownTextCache {
             return cached.value
         }
         if let old = values[key] { estimatedBytes -= estimatedByteCount(for: key, value: old.value) }
-        let attributed = NativeMarkdownAttributedText.make(text: text, style: style, boundary: boundary, typography: typography)
+        // Share one immutable result across the mounted body and TextKit's
+        // sizing workspace. Neither should need to snapshot the parser's buffer.
+        let rendered = NativeMarkdownAttributedText.make(text: text, style: style, boundary: boundary, typography: typography)
+        let attributed = rendered is NSMutableAttributedString ? NSAttributedString(attributedString: rendered) : rendered
         values[key] = Entry(typography: typography, value: attributed)
         touch(key)
         estimatedBytes += estimatedByteCount(for: key, value: attributed)
@@ -129,9 +132,13 @@ enum NativeTextKitLayout {
             // Support mutable callers too; immutable markdown keeps its glyphs
             // across width changes instead of constructing a new layout stack.
             if text is NSMutableAttributedString, !storage.isEqual(to: text) { storage.setAttributedString(text) }
-            container.lineBreakMode = maximumLines > 0 ? .byTruncatingTail : .byWordWrapping
-            container.maximumNumberOfLines = maximumLines
-            container.containerSize = NSSize(width: max(1, width), height: .greatestFiniteMagnitude)
+            // SwiftUI can propose the same width several times in one update.
+            // Keep TextKit's existing layout valid across identical proposals.
+            let mode: NSLineBreakMode = maximumLines > 0 ? .byTruncatingTail : .byWordWrapping
+            let size = NSSize(width: max(1, width), height: .greatestFiniteMagnitude)
+            if container.lineBreakMode != mode { container.lineBreakMode = mode }
+            if container.maximumNumberOfLines != maximumLines { container.maximumNumberOfLines = maximumLines }
+            if container.containerSize != size { container.containerSize = size }
             manager.ensureLayout(for: container)
             let used = manager.usedRect(for: container)
             return NSSize(width: ceil(used.width), height: ceil(used.height))

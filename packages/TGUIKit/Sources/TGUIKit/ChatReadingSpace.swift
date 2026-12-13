@@ -185,7 +185,9 @@ public final class ChatReadingSpace {
     private var resizes: [AnyHashable: Resize] = [:]
     private var applied: [AnyHashable: AppliedContent] = [:]
     private var tracked: [AnyHashable: Int] = [:]
-    private var viewportRevision: UInt64 = 0
+    private var viewportRevision: UInt64 = 0 {
+        didSet { table?.pendingReadingAnchor = nil }
+    }
     private var performing = 0
     private var glideDelay: CFTimeInterval = 0
     private var nextResizeKey = 0
@@ -574,9 +576,32 @@ public final class ChatReadingSpace {
         return max(0, floor(viewport - ChatReadingSpace.gap - base() - below - slack))
     }
 
+    /// A new revision of the same message leaves every row index intact.
+    public func replaceStreamingItem(_ item: TableRowItem, at index: Int) {
+        guard let table, let previous = table.optionalItem(at: index) else { return }
+        let list = table.tableView
+        let stable = previous.stableId == item.stableId
+        if stable, list.usesAutomaticRowHeights, !isAtBottom,
+           table.viewNecessary(at: index) == nil,
+           list.view(atColumn: 0, row: index, makeIfNecessary: false) == nil,
+           !list.rows(in: list.visibleRect).contains(index) {
+            // AppKit will ask for the current model and its natural height when
+            // the row comes back. Removing and reinserting it moves the viewport.
+            table.replaceModel(item, at: index)
+            return
+        }
+        performStreamingUpdate(stableIndex: stable ? index : nil) {
+            table.replace(item: item, at: index, animated: false)
+        }
+    }
+
     /// Settle a streaming text revision at its final geometry in one transaction.
     /// Nested table changes share the same pre-update viewport reference.
     public func performStreamingUpdate(_ change: () -> Void) {
+        performStreamingUpdate(stableIndex: nil, change)
+    }
+
+    private func performStreamingUpdate(stableIndex: Int?, _ change: () -> Void) {
         guard performing == 0, let table else {
             change()
             return
@@ -584,53 +609,96 @@ public final class ChatReadingSpace {
         viewportRevision &+= 1
         performing += 1
         defer { performing -= 1 }
-        let reference = capture(at: CACurrentMediaTime())
+        let atBottom = isAtBottom
         let list = table.tableView
-        let range = list.rows(in: list.visibleRect)
         // Capture the physical top of the reading viewport. In a bottom-up
         // table a growing reply moves its minY relative to the text being read.
         func readingEdge(_ rect: CGRect, flipped: Bool) -> CGFloat {
             flipped ? rect.minY : rect.maxY
         }
         let flipped = list.isFlipped
-        var readingAnchor: (TableRowItem, CGFloat)?
-        if list.usesAutomaticRowHeights, !reference.atBottom, range.length > 0 {
-            let index = flipped ? range.location : NSMaxRange(range) - 1
-            if let item = table.optionalItem(at: index), item.stableId != spacerId {
-                readingAnchor = (item, readingEdge(table.rectOf(item: item), flipped: flipped) - table.clipView.bounds.minY)
+        let viewport = table.clipView.bounds
+        var readingAnchor: (id: AnyHashable, rect: CGRect)?
+        if list.usesAutomaticRowHeights, !atBottom {
+            // Prefer the known row when the entire viewport is inside a long
+            // reply. The list's visibleRect can include extra animation rows.
+            let index: Int?
+            if let stableIndex, table.rectOf(index: stableIndex).contains(viewport) {
+                index = stableIndex
+            } else {
+                let range = list.rows(in: viewport)
+                index = range.length == 0 ? nil : (flipped ? range.location : NSMaxRange(range) - 1)
             }
+            if let index, let item = table.optionalItem(at: index), item.stableId != spacerId {
+                readingAnchor = (item.stableId, table.rectOf(index: index))
+            }
+        }
+        // Only structural changes can remove the chosen reading anchor.
+        let fallback = !atBottom && (stableIndex == nil || readingAnchor == nil) ? capture(at: CACurrentMediaTime()) : nil
+        // When the spacer is remeasured, AppKit can move the clip and the
+        // row's origin together. The reader has not moved within the row.
+        func stillReading(_ index: Int, previous: CGRect, in table: TableView) -> Bool {
+            let current = table.clipView.bounds
+            guard current.size == viewport.size else { return false }
+            if current.origin == viewport.origin { return true }
+            let rowShift = table.rectOf(index: index).minY - previous.minY
+            return stableIndex == index && abs(current.minY - viewport.minY - rowShift) < 0.5
+        }
+        func restore(_ index: Int, previous: CGRect, in table: TableView) {
+            let clip = table.clipView
+            var bounds = clip.bounds
+            let offset = readingEdge(previous, flipped: flipped) - viewport.minY
+            bounds.origin.y = readingEdge(table.rectOf(index: index), flipped: flipped) - offset
+            let origin = clip.constrainBoundsRect(bounds).origin
+            guard origin != clip.bounds.origin else { return }
+            // Do not scroll partway to an anchor beyond the old document.
+            // The clip view will report when the new size has taken effect.
+            if table.pendingReadingAnchor != nil, bounds.minY > clip.bounds.minY,
+               origin.y < bounds.minY - 0.5 { return }
+            table.pendingReadingAnchor = nil
+            clip.updateBounds(to: origin)
+            table.reflectScrolledClipView(clip)
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         cancelGlides()
+        if let index = stableIndex, let (id, previous) = readingAnchor,
+           table.optionalItem(at: index)?.stableId == id, !table.clipView.isAnimateScrolling {
+            table.pendingReadingAnchor = { [weak table] in
+                guard let table else { return }
+                guard !table.clipView.isAnimateScrolling, table.optionalItem(at: index)?.stableId == id,
+                      stillReading(index, previous: previous, in: table) else {
+                    table.pendingReadingAnchor = nil
+                    return
+                }
+                restore(index, previous: previous, in: table)
+            }
+        }
         change()
-        if table.tableView.usesAutomaticRowHeights { table.tableView.layoutSubtreeIfNeeded() }
+        if list.usesAutomaticRowHeights { list.layoutSubtreeIfNeeded() }
         update()
         if !table.clipView.isAnimateScrolling {
-            if reference.atBottom {
+            if atBottom {
                 scrollToBottom()
-            } else if let (anchor, offset) = readingAnchor, let item = table.item(stableId: anchor.stableId) {
-                var bounds = table.clipView.bounds
-                bounds.origin.y = readingEdge(table.rectOf(item: item), flipped: flipped) - offset
-                table.clipView.updateBounds(to: table.clipView.constrainBoundsRect(bounds).origin)
-                table.reflectScrolledClipView(table.clipView)
-            } else if let row = reference.rows.first(where: { $0.visible && modelTop($0.id) != nil }),
+            } else if let adjust = table.pendingReadingAnchor {
+                adjust()
+            } else if let (id, previous) = readingAnchor, let item = table.item(stableId: id) {
+                restore(item.index, previous: previous, in: table)
+            } else if let row = fallback?.rows.first(where: { $0.visible && modelTop($0.id) != nil }),
                       let top = modelTop(row.id) {
                 pin(by: row.top - top)
             }
         }
-        if let (anchor, offset) = readingAnchor {
+        if let (anchorID, previous) = readingAnchor {
             let origin = table.clipView.bounds.origin
-            let anchorID = anchor.stableId
             let revision = viewportRevision
             DispatchQueue.main.async { [weak table, weak self] in
-                guard self?.viewportRevision == revision, let table, let currentAnchor = table.item(stableId: anchorID), table.clipView.bounds.origin == origin,
-                      !table.liveScrolling, !table.clipView.isAnimateScrolling else { return }
+                guard self?.viewportRevision == revision, let table, let currentAnchor = table.item(stableId: anchorID),
+                      !table.liveScrolling, !table.clipView.isAnimateScrolling,
+                      table.clipView.bounds.size == viewport.size,
+                      table.clipView.bounds.origin == origin || stillReading(currentAnchor.index, previous: previous, in: table) else { return }
                 table.tableView.layoutSubtreeIfNeeded()
-                var bounds = table.clipView.bounds
-                bounds.origin.y = readingEdge(table.rectOf(item: currentAnchor), flipped: flipped) - offset
-                table.clipView.updateBounds(to: table.clipView.constrainBoundsRect(bounds).origin)
-                table.reflectScrolledClipView(table.clipView)
+                restore(currentAnchor.index, previous: previous, in: table)
             }
         }
         _ = table.takeRowContentChanges()
