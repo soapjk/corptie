@@ -160,3 +160,38 @@ test('device child requests omit parent version and replay once',async()=>{
   assert.equal((await f.make().createTask(identity,'session:test',request)).status,'completed');assert.equal(f.calls(),1);
  }finally{await f.close();}
 });
+
+test("paired startup recovery is scoped to the creator, current child binding and device receipt", async t=>{
+  const f=await fixture();
+  t.after(f.close);
+  const {createServer}=await import("node:http");
+  const {ClientDeviceGateway}=await import("../src/application/clientDeviceGateway.mjs");
+  f.store.createLogicalSessionRoute({logicalSessionId:"logical:source",legacySessionId:"session:test",
+    providerThreadId:"source",boundCwd:"/tmp",sessionKind:"projectChat",projectId:input.projectId});
+  const task=f.store.createTask({id:"task:new",projectId:input.projectId,title:input.title,mainAgentId:input.mainAgentId},
+    {originType:"session",creatorSessionId:"logical:source"});
+  await f.make().createTask(identity,"session:test",input);
+  f.store.createSession({id:"session:new",title:"Child",sessionKind:"worker",projectId:input.projectId,taskId:task.id,status:"idle"});
+  f.store.createLogicalSessionRoute({logicalSessionId:"logical:child",legacySessionId:"session:new",
+    providerThreadId:"child",boundCwd:"/tmp",sessionKind:"worker",projectId:input.projectId});
+  let principal=identity;
+  const calls=[];
+  const gateway=new ClientDeviceGateway({checkAdmin:()=>false,authenticate:()=>principal},{sessionAPI:{
+    store:f.store,taskCreation:{startup:async (...args)=>{ calls.push(args);return {taskId:task.id}; }}
+  }});
+  const server=createServer((req,res)=>gateway.handle(req,res));
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+  t.after(()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections();}));
+  const url=`http://127.0.0.1:${server.address().port}/client/v1/sessions/logical:child/startup-recovery`;
+  const headers={authorization:"Bearer test","content-type":"application/json"};
+  const post=data=>fetch(url,{headers,method:"POST",body:JSON.stringify(data)});
+  assert.equal((await (await fetch(url,{headers})).json()).logicalSessionId,"logical:child");
+  assert.equal((await post({startupOperationId:"start:1"})).status,200);
+  assert.equal((await post({startupOperationId:"start:1",taskId:"task:another"})).status,400);
+  principal={deviceId:"device:other"};
+  assert.equal((await fetch(url,{headers})).status,403);
+  principal=identity;
+  f.store.db.run("UPDATE sessions SET archived=1 WHERE id='session:test'");
+  assert.equal((await post({startupOperationId:"start:1"})).status,403);
+  assert.deepEqual(calls,[["session:test",task.id,null],["session:test",task.id,"start:1"]]);
+});

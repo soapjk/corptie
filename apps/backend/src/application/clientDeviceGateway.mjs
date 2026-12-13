@@ -342,9 +342,26 @@ export class ClientDeviceGateway {
         writesAllowed: this.resourceWritesAllowed, readJson: body, sendJson: reply,
         revalidate: () => { if (this.authenticateRequest(request).deviceId !== identity.deviceId) throw deviceError('DEVICE_AUTH_CHANGED', 403); }
       })) return;
-      const ownerCommand = /^\/client\/v1\/sessions\/([^/]+)\/(management|deletion|update|archive|delete)$/.exec(path);
+      const ownerCommand = /^\/client\/v1\/sessions\/([^/]+)\/(management|deletion|update|archive|delete|startup-recovery)$/.exec(path);
       if (ownerCommand && this.sessionAPI) {
         const id = decode(ownerCommand[1], 'INVALID_SESSION_ID');
+        if (ownerCommand[2] === 'startup-recovery') {
+          const retry = request.method === 'POST';
+          if (!retry && request.method !== 'GET') throw deviceError('REQUEST_NOT_ALLOWED',405);
+          if (url.searchParams.size) throw deviceError('INVALID_QUERY',400);
+          if (retry && !this.resourceWritesAllowed) throw deviceError('CAPABILITY_UNAVAILABLE',403);
+          const input = retry ? await body(request,2048) : null;
+          if (retry && (!input || Object.keys(input).length !== 1 || typeof input.startupOperationId !== 'string'
+              || !input.startupOperationId.trim() || input.startupOperationId.length > 200)) throw deviceError('INVALID_INPUT',400);
+          // Resolve both ends from the signed-in device's creation receipt.
+          const owner = await requireSessionOwner(this.sessionAPI.store,id,{recoveryDeviceId:identity.deviceId});
+          if (!owner.taskId || !owner.recoverySourceId) throw deviceError('SESSION_RECOVERY_FORBIDDEN',403);
+          if (!this.sessionAPI.taskCreation?.startup) throw deviceError('CAPABILITY_UNSUPPORTED',409);
+          if (this.authenticateRequest(request).deviceId !== identity.deviceId) throw deviceError('DEVICE_AUTH_CHANGED',403);
+          const result = await this.sessionAPI.taskCreation.startup(owner.recoverySourceId,owner.taskId,input?.startupOperationId ?? null);
+          if (this.authenticateRequest(request).deviceId !== identity.deviceId) throw deviceError('DEVICE_AUTH_CHANGED',403);
+          return reply(response,200,{...result,logicalSessionId:id,parentLogicalSessionId:owner.parentLogicalSessionId});
+        }
         if (request.method === 'GET' && ownerCommand[2] === 'deletion') {
           const owner = await requireSessionOwner(this.sessionAPI.store,id);
           if (!owner.taskId) throw deviceError('SESSION_DELETION_FLOW_REQUIRED',409);

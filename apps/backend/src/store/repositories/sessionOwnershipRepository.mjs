@@ -67,7 +67,7 @@ export class SessionOwnershipRepository {
     return this.getSessionOwnership(logicalSessionId);
   }
 
-  getSessionOwnership(logicalSessionId, { management = false, mode = false } = {}) {
+  getSessionOwnership(logicalSessionId, { management = false, mode = false, recoveryDeviceId = null } = {}) {
     return this.selectOne(`SELECT l.logical_session_id AS logicalSessionId,l.legacy_session_id AS historicalSessionId,
       COALESCE(l.resource_id,s.task_id,s.id) AS id,COALESCE(l.historical_task_id,s.task_id) AS taskId,
       CASE WHEN COALESCE(l.historical_task_id,s.task_id) IS NULL THEN 'session' ELSE 'task' END AS resourceKind,
@@ -96,6 +96,17 @@ export class SessionOwnershipRepository {
       b.routing_version AS bindingRoutingVersion,l.transition_state AS transitionState,
       b.provider_id AS providerId,b.provider_session_id AS providerSessionId,
       b.permission_snapshot_json AS permissionSnapshotJson
+      ${recoveryDeviceId ? `,(SELECT r.session_id FROM client_command_receipts r
+        JOIN task_creation_origins o ON o.task_id=t.id AND o.origin_type='session'
+        JOIN logical_sessions source ON source.logical_session_id=o.creator_session_id
+          AND source.legacy_session_id=r.session_id AND source.project_id=t.project_id
+          AND source.deleted_at IS NULL AND source.archived=0
+        JOIN sessions live ON live.id=r.session_id AND live.project_id=t.project_id
+          AND live.deleted_at IS NULL AND live.archived=0
+        WHERE r.device_id=? AND r.kind='create_task' AND r.status IN ('completed','failed')
+          AND t.deletion_status IS NULL AND t.archived=0 AND l.archived=0 AND s.archived=0
+          AND json_extract(r.result_json,'$.taskId')=t.id
+          AND json_extract(r.result_json,'$.projectId')=t.project_id LIMIT 1) AS recoverySourceId` : ''}
       ${management ? `,(SELECT json_group_array(json_object('id',a.agent_id,'name',a.name))
         FROM project_contributors pc JOIN agents a ON a.agent_id=pc.agent_id
         WHERE pc.project_id=l.project_id AND a.status<>'inactive') AS managementRolesJson` : ''}
@@ -103,7 +114,7 @@ export class SessionOwnershipRepository {
       LEFT JOIN tasks t ON t.id=s.task_id AND t.project_id=s.project_id
       LEFT JOIN provider_thread_bindings b
         ON b.provider_thread_id=l.active_thread_id AND b.logical_session_id=l.logical_session_id
-        AND b.state='active' WHERE l.logical_session_id=?`, [logicalSessionId]);
+        AND b.state='active' WHERE l.logical_session_id=?`, recoveryDeviceId ? [recoveryDeviceId,logicalSessionId] : [logicalSessionId]);
   }
 
   updateSessionOwnership(logicalSessionId, { title, projectId, parentLogicalSessionId, lifecycleState, expectedRoutingVersion }) {
